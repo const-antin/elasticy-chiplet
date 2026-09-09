@@ -35,6 +35,8 @@ import OffChipCredit::*;
 typedef 512 NUM_MAX_INSTRUCTIONS;
 
 interface ModernHeteroSystem;
+    method Action set_location(UInt#(32) x, UInt#(32) y);
+    method Location location;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
     method Action write_config(AnyGroupConfig cfg);
     method Action start();
@@ -67,6 +69,9 @@ Integer n_resources = valueOf(NUM_RESOURCES);
 // locations, scheduler reconfig targets, and router coordinates are all absolute.
 (* synthesize *)
 module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSystem);
+
+    Reg#(Bool) location_set <- mkReg(False);
+    Reg#(Maybe#(Location)) runtime_location <- mkConfigReg(tagged Invalid);
 
     Integer n = valueOf(GRID_N);
 
@@ -252,10 +257,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // Wire units into the VC interconnect through per-(unit,port) handshake bridges.
     // Each bridge carries data transparently and additionally injects/intercepts the
     // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
+    Vector#(NUM_IO, Vector#(NUM_PORTS, HandshakeFabricBridge)) io_bridges = newVector;
     for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
+        io_bridges[i] = newVector;
         Location loc = Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            io_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
                 io_units[i].sends[p], io_units[i].recvs[p],
                 io_units[i].public_output_handshakes, io_units[i].get_port_responses[p],
                 vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
@@ -263,10 +270,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 vc_interconnect.get_ctrl[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
         end
     end
+    Vector#(NUM_CU, Vector#(NUM_PORTS, HandshakeFabricBridge)) cu_bridges = newVector;
     for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
+        cu_bridges[i] = newVector;
         Location loc = Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            cu_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
                 compute_units[i].sends[p], compute_units[i].recvs[p],
                 compute_units[i].public_output_handshakes, compute_units[i].get_port_responses[p],
                 vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
@@ -274,10 +283,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 vc_interconnect.get_ctrl[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
         end
     end
+    Vector#(NUM_MMU, Vector#(NUM_PORTS, HandshakeFabricBridge)) mmu_bridges = newVector;
     for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
+        mmu_bridges[i] = newVector;
         Location loc = Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            mmu_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
                 matmul_units[i].sends[p], matmul_units[i].recvs[p],
                 matmul_units[i].public_output_handshakes, matmul_units[i].get_port_responses[p],
                 vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
@@ -285,10 +296,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 vc_interconnect.get_ctrl[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p]);
         end
     end
+    Vector#(NUM_PMU, Vector#(NUM_PORTS, HandshakeFabricBridge)) pmu_bridges = newVector;
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
+        pmu_bridges[i] = newVector;
         Location loc = Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            pmu_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
                 pmu_units[i].sends[p], pmu_units[i].recvs[p],
                 pmu_units[i].public_output_handshakes, pmu_units[i].get_port_responses[p],
                 vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
@@ -441,7 +454,46 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     interface decoder = instruction_decoder;
 
-    method Action write_config(AnyGroupConfig cfg);
+    // Location is a one-time transaction propagated before any configuration.
+    // Constructor arguments above remain static: no Reg is passed through a
+    // synthesized module boundary (which Bluesim does not support).
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        if (x > fromInteger(64 - valueOf(HETERO_IC_WIDTH)) ||
+            y > fromInteger(64 - valueOf(HETERO_IC_HEIGHT))) begin
+            $display("FAIL: chiplet location exceeds coordinate capacity (%0d,%0d)", x, y);
+            $finish(1);
+        end
+        runtime_location <= tagged Valid Location { x: truncate(x), y: truncate(y) };
+        location_set <= True;
+        vc_interconnect.set_location(x, y);
+        for (Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(io_x(i)), y: truncate(y) + to_yloc(io_y(i)) };
+            io_units[i].set_location(loc);
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                io_bridges[i][p].set_location(loc);
+        end
+        for (Integer i=0; i<valueOf(NUM_CU); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(cu_x(i)), y: truncate(y) + to_yloc(cu_y(i)) };
+            compute_units[i].set_location(loc);
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                cu_bridges[i][p].set_location(loc);
+        end
+        for (Integer i=0; i<valueOf(NUM_MMU); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(mmu_x(i)), y: truncate(y) + to_yloc(mmu_y(i)) };
+            matmul_units[i].set_location(loc);
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                mmu_bridges[i][p].set_location(loc);
+        end
+        for (Integer i=0; i<valueOf(NUM_PMU); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(pmu_gx(fromInteger(i))), y: truncate(y) + to_yloc(pmu_gy(fromInteger(i))) };
+            pmu_units[i].set_location(loc);
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                pmu_bridges[i][p].set_location(loc);
+        end
+    endmethod
+    method Location location = fromMaybe(Location { x: truncate(x_off), y: truncate(y_off) }, runtime_location);
+
+    method Action write_config(AnyGroupConfig cfg) if (location_set);
         case (cfg) matches
             tagged Tag_IO_3META .c:
                 for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(c, c.ready);
@@ -456,7 +508,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         endcase
     endmethod
 
-    method Action start();
+    method Action start() if (location_set);
         for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].start();
         for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].start();
         for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].start();
@@ -481,7 +533,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     interface credit_edge_top    = vc_interconnect.credit_edge_top;
     interface credit_edge_bottom = vc_interconnect.credit_edge_bottom;
 
-    method Bool is_initialized = True;
+    method Bool is_initialized = location_set;
 
     method Bool is_any_active = rg_act_inject || rg_act_egress_io || rg_act_egress_pmu
                              || rg_act_egress_mmu || rg_act_egress_cu;
@@ -498,6 +550,9 @@ endmodule
 module mkModernHeteroSystemTest (Empty);
 
     ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
+    rule initialize_location (!sys.is_initialized);
+        sys.set_location(0, 0);
+    endrule
 
     Reg#(Bool) rg_executing <- mkReg(False);
     Reg#(UInt#(32)) rg_cycle <- mkReg(0);

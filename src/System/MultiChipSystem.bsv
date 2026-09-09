@@ -74,6 +74,9 @@ module mkMultiChipSystem (MultiChipSystem);
         for (Integer cx = 0; cx < cx_n; cx = cx + 1) begin
             Integer idx = cy * cx_n + cx;
             chips[idx] <- mkModernHeteroSystem(fromInteger(cx * w), fromInteger(cy * h));
+            rule initialize_location (!chips[idx].is_initialized);
+                chips[idx].set_location(fromInteger(cx * w), fromInteger(cy * h));
+            endrule
         end
 
     // Credit-less cross-chip links: only the DATA edges are bridged. The credit edges are

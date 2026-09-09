@@ -1,6 +1,7 @@
 package Reconfigurable_MATMUL_0PRE_0POST;
 
-import Types::*; import Parameters::*; import ALU::*;
+import Types::*; import Parameters::*;
+import ConfigReg::*; import ALU::*;
 import Vector::*; import List::*;
 import ReconfigurableScalarUnit::*;
 import ReconfigurableMatmulUnit::*;
@@ -31,6 +32,7 @@ typedef 2 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurableMATMUL_0PRE_0POST;
+    method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
@@ -73,6 +75,10 @@ endfunction
 
 (* synthesize *)
 module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATMUL_0PRE_0POST);
+
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Reg#(Bool) location_locked <- mkReg(False);
+    Location active_location = fromMaybe(location, relocated_location);
 
     let scheduler <- mkMMUScheduler(location);
 
@@ -136,7 +142,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         dbg_done_ctr <= dbg_done_ctr + 1;
         if (dbg_done_ctr[7:0] == 0)
             $display("DONE_DBG MMU loc=(%0d,%0d) mmu1=%0d cu1=%0d",
-                location.x, location.y,
+                active_location.x, active_location.y,
                 mmu1.all_outputs_end_token_dequeued(),
                 cu1.all_outputs_end_token_dequeued());
     endrule
@@ -354,7 +360,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
 `ifndef SYNTHESIS
-                $display("WARN MMU loc=(%0d,%0d) port=%0d: draining output to Invalid target", location.x, location.y, i);
+                $display("WARN MMU loc=(%0d,%0d) port=%0d: draining output to Invalid target", active_location.x, active_location.y, i);
 `endif
                 output_fifo[i].deq;
             end
@@ -386,8 +392,25 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         reconfig_applied_pulse.send();
     endrule
 
-    method Action write_config(ReconfigurableMATMUL_0PRE_0POST_Config cfg, Bool ready) = scheduler.write_config(cfg, ready);
-    method Action start() = scheduler.start();
+    method Action set_location(Location new_location)
+        if (!location_locked && !isValid(relocated_location));
+        location_locked <= True;
+        relocated_location <= tagged Valid new_location;
+        scheduler.set_location(new_location);
+        for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+            input_handshakes[p].set_location(new_location);
+            output_handshakes[p].set_location(new_location);
+        end
+    endmethod
+
+    method Action write_config(ReconfigurableMATMUL_0PRE_0POST_Config cfg, Bool ready);
+        location_locked <= True;
+        scheduler.write_config(cfg, ready);
+    endmethod
+    method Action start();
+        location_locked <= True;
+        scheduler.start();
+    endmethod
     method Bool is_finished() = scheduler.is_finished();
 
     interface recvs = map(get_recv, frominterconnect_fifof);

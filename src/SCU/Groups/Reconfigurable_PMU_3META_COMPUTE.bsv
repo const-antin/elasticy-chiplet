@@ -1,6 +1,7 @@
 package Reconfigurable_PMU_3META_COMPUTE;
 
 import Types::*; import Parameters::*;
+import ConfigReg::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
@@ -51,6 +52,7 @@ typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
+    method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
@@ -95,6 +97,10 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         Location neighbor_location,
         Bit#(4) neighbor_flags_bits
     ) (ReconfigurablePMU_3META_COMPUTE);
+
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Reg#(Bool) location_locked <- mkReg(False);
+    Location active_location = fromMaybe(location, relocated_location);
 
     let scheduler <- mkPMUScheduler(location);
 
@@ -182,7 +188,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         dbg_done_ctr <= dbg_done_ctr + 1;
         if (dbg_done_ctr[7:0] == 0)
             $display("DONE_DBG PMC loc=(%0d,%0d) pmu=%0d mu1=%0d mu2=%0d mu3=%0d cu1=%0d",
-                location.x, location.y,
+                active_location.x, active_location.y,
                 pmu1.all_outputs_end_token_dequeued(),
                 mu1.all_outputs_end_token_dequeued(),
                 mu2.all_outputs_end_token_dequeued(),
@@ -464,8 +470,25 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         reconfig_applied_pulse.send();
     endrule
 
-    method Action write_config(ReconfigurablePMU_3META_COMPUTE_Config cfg, Bool ready) = scheduler.write_config(cfg, ready);
-    method Action start() = scheduler.start();
+    method Action set_location(Location new_location)
+        if (!location_locked && !isValid(relocated_location));
+        location_locked <= True;
+        relocated_location <= tagged Valid new_location;
+        scheduler.set_location(new_location);
+        for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+            input_handshakes[p].set_location(new_location);
+            output_handshakes[p].set_location(new_location);
+        end
+    endmethod
+
+    method Action write_config(ReconfigurablePMU_3META_COMPUTE_Config cfg, Bool ready);
+        location_locked <= True;
+        scheduler.write_config(cfg, ready);
+    endmethod
+    method Action start();
+        location_locked <= True;
+        scheduler.start();
+    endmethod
     method Bool is_finished() = scheduler.is_finished();
 
     interface recvs = map(get_recv, frominterconnect_fifof);

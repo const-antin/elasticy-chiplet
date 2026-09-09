@@ -7,6 +7,7 @@ import CommitIfc::*;
 import Types::*;
 import InterconnectTypes::*;
 import Parameters::*;
+import ConfigReg::*;
 
 import HandshakeTypes::*;
 
@@ -28,6 +29,7 @@ function Bool is_end_token_msg(ChannelMessageBits bits);
 endfunction
 
 interface OutputHandshake_IFC;
+    method Action set_location(Location new_location);
 
     // Important: This one has to be called with the TARGET (gpid + location), not with the unit itself.
     method Action reconfigure(Maybe#(TargetLoc) new_target);
@@ -48,6 +50,10 @@ typedef union tagged {
 
 (* synthesize *)
 module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
+
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Reg#(Bool) location_locked <- mkReg(False);
+    Location active_location = fromMaybe(location, relocated_location);
 
     PulseWire reconfigure_pulse <- mkPulseWire;
 
@@ -78,7 +84,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     current_config <= tagged Valid as_channel_message(in).id;
                     // requester_port is stamped by the group-level control injector (which knows this handshake's port index).
                     // target_location comes from the config target so the scheduler can route without a stored sid->location table.
-                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location, ctr: 0, requester_port: 0, target_location: target_loc });
+                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: active_location, ctr: 0, requester_port: 0, target_location: target_loc });
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
                 end
             end
@@ -118,7 +124,14 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Configured -> Idle (end token, output drained)"));
     endrule
 
+    method Action set_location(Location new_location)
+        if (!location_locked && !isValid(relocated_location));
+        location_locked <= True;
+        relocated_location <= tagged Valid new_location;
+    endmethod
+
     method Action reconfigure(Maybe#(TargetLoc) new_target) if (state[0] == Idle);
+        location_locked <= True;
         case (new_target) matches
             tagged Valid .t: begin
                 current_config <= tagged Valid t.gpid;

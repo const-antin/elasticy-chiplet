@@ -100,6 +100,10 @@ endmodule
 // ============================================================================
 
 interface VCRouterIfc#(type data_t, numeric type num_vcs);
+    // Optional one-time relocation before traffic; constructor coordinates are
+    // retained for existing statically placed users.
+    method Action set_location(UInt#(32) x, UInt#(32) y);
+    method Bool location_initialized;
     interface SendCommit#(VCFlit#(data_t)) out_top_0;
     interface SendCommit#(VCFlit#(data_t)) out_top_1;
     interface SendCommit#(VCFlit#(data_t)) out_bottom_0;
@@ -186,8 +190,11 @@ endfunction
 module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     provisos (Bits#(data_t, data_t_size));
 
-    XLoc x_loc = truncate(x_int);
-    YLoc y_loc = truncate(y_int);
+    Reg#(Maybe#(XLoc)) relocated_x <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(YLoc)) relocated_y <- mkConfigReg(tagged Invalid);
+    XLoc x_loc = fromMaybe(truncate(x_int), relocated_x);
+    YLoc y_loc = fromMaybe(truncate(y_int), relocated_y);
+    Reg#(Bool) location_set <- mkReg(False);
 
     // 36 input FIFOs: 4 dirs x 4 VCs x 2 sublanes + 4 ext.
     // Sublane a receives flit0 from wide links; sublane b receives flit1.
@@ -897,6 +904,13 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
 
     interface ext_in = cons(e0, cons(e1, cons(e2, cons(e3, nil))));
 
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        relocated_x <= tagged Valid truncate(x);
+        relocated_y <= tagged Valid truncate(y);
+        location_set <= True;
+    endmethod
+    method Bool location_initialized = location_set;
+
     method UInt#(32) stats_demand_top = stats_dem_t;
     method UInt#(32) stats_demand_bottom = stats_dem_b;
     method UInt#(32) stats_demand_left = stats_dem_l;
@@ -924,6 +938,9 @@ endmodule
 // ============================================================================
 
 interface VCInputUnitIfc;
+    method Action set_location(UInt#(32) x, UInt#(32) y,
+        UInt#(32) chip_x, UInt#(32) chip_y, UInt#(32) corner_x, UInt#(32) corner_y);
+    method Bool location_initialized;
     method ActionValue#(VCDataFlit) get_next();
     method Action put_credit(VCCreditFlit credit);
     interface RecvCommit#(DataWithTarget) recv;
@@ -931,12 +948,25 @@ interface VCInputUnitIfc;
 endinterface
 
 module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) corner_x, Int#(32) corner_y, UInt#(32) chip_x0, UInt#(32) chip_y0, UInt#(32) chip_w, UInt#(32) chip_h, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
-    XLoc xl = unpack(truncate(pack(x)));
-    YLoc yl = unpack(truncate(pack(y)));
+    Reg#(Maybe#(Int#(32))) relocated_current_x <- mkConfigReg(tagged Invalid);
+    Int#(32) current_x = fromMaybe(x, relocated_current_x);
+    Reg#(Maybe#(Int#(32))) relocated_current_y <- mkConfigReg(tagged Invalid);
+    Int#(32) current_y = fromMaybe(y, relocated_current_y);
+    Reg#(Maybe#(Int#(32))) relocated_current_corner_x <- mkConfigReg(tagged Invalid);
+    Int#(32) current_corner_x = fromMaybe(corner_x, relocated_current_corner_x);
+    Reg#(Maybe#(Int#(32))) relocated_current_corner_y <- mkConfigReg(tagged Invalid);
+    Int#(32) current_corner_y = fromMaybe(corner_y, relocated_current_corner_y);
+    Reg#(Maybe#(UInt#(32))) relocated_current_chip_x <- mkConfigReg(tagged Invalid);
+    UInt#(32) current_chip_x = fromMaybe(chip_x0, relocated_current_chip_x);
+    Reg#(Maybe#(UInt#(32))) relocated_current_chip_y <- mkConfigReg(tagged Invalid);
+    UInt#(32) current_chip_y = fromMaybe(chip_y0, relocated_current_chip_y);
+    Reg#(Bool) location_set <- mkReg(False);
+    XLoc xl = unpack(truncate(pack(current_x)));
+    YLoc yl = unpack(truncate(pack(current_y)));
 
     // This input unit sits at the chip's scheduler-injection corner: such corners
     // inject scheduler traffic without participating in credit flow control.
-    Bool is_corner = (x == corner_x && y == corner_y);
+    Bool is_corner = (current_x == current_corner_x && current_y == current_corner_y);
 
     Wire#(DataWithTarget) data_attached <- mkWire;
     Wire#(Bool) accepted <- mkDWire(False);
@@ -963,8 +993,8 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
     Bool is_off_chip_target = False;
 `else
     Bool is_off_chip_target = is_non_zero_dest &&
-        ((tgt_x < chip_x0) || (tgt_x >= chip_x0 + chip_w) ||
-         (tgt_y < chip_y0) || (tgt_y >= chip_y0 + chip_h));
+        ((tgt_x < current_chip_x) || (tgt_x >= current_chip_x + chip_w) ||
+         (tgt_y < current_chip_y) || (tgt_y >= current_chip_y + chip_h));
 `endif
 
     Bool is_credit_relevant = !is_corner && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data) && !is_off_chip_target;
@@ -976,7 +1006,7 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
     rule handle_input if (credit_reg[1] > 0 || is_corner || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_off_chip_target || is_new_target);
         `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
-        dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
+        dbg.log_cu_to_ic(data_attached.data, t, port_id, current_x, current_y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
         `endif
         if (is_credit_relevant) begin
             if (is_new_target) begin
@@ -1031,6 +1061,17 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
         endmethod
     endinterface
 
+    method Action set_location(UInt#(32) new_x, UInt#(32) new_y,
+        UInt#(32) chip_x, UInt#(32) chip_y, UInt#(32) new_corner_x, UInt#(32) new_corner_y) if (!location_set);
+        relocated_current_x <= tagged Valid unpack(pack(new_x));
+        relocated_current_y <= tagged Valid unpack(pack(new_y));
+        relocated_current_chip_x <= tagged Valid chip_x;
+        relocated_current_chip_y <= tagged Valid chip_y;
+        relocated_current_corner_x <= tagged Valid unpack(pack(new_corner_x));
+        relocated_current_corner_y <= tagged Valid unpack(pack(new_corner_y));
+        location_set <= True;
+    endmethod
+    method Bool location_initialized = location_set;
     method UInt#(32) stats_blocked_count = stats_blocked;
 endmodule
 
@@ -1039,6 +1080,9 @@ endmodule
 // ============================================================================
 
 interface VCOutputUnitIfc;
+    method Action set_location(UInt#(32) x, UInt#(32) y,
+        UInt#(32) chip_x, UInt#(32) chip_y);
+    method Bool location_initialized;
     method Action put(VCDataFlit data);
     method ActionValue#(VCCreditFlit) get_credit();
     interface SendCommit#(ChannelMessageBits) send;
@@ -1053,8 +1097,17 @@ interface VCOutputUnitIfc;
 endinterface
 
 module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) chip_x0, UInt#(32) chip_y0, UInt#(32) chip_w, UInt#(32) chip_h, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
-    XLoc xl = unpack(truncate(pack(x)));
-    YLoc yl = unpack(truncate(pack(y)));
+    Reg#(Maybe#(Int#(32))) relocated_current_x <- mkConfigReg(tagged Invalid);
+    Int#(32) current_x = fromMaybe(x, relocated_current_x);
+    Reg#(Maybe#(Int#(32))) relocated_current_y <- mkConfigReg(tagged Invalid);
+    Int#(32) current_y = fromMaybe(y, relocated_current_y);
+    Reg#(Maybe#(UInt#(32))) relocated_current_chip_x <- mkConfigReg(tagged Invalid);
+    UInt#(32) current_chip_x = fromMaybe(chip_x0, relocated_current_chip_x);
+    Reg#(Maybe#(UInt#(32))) relocated_current_chip_y <- mkConfigReg(tagged Invalid);
+    UInt#(32) current_chip_y = fromMaybe(chip_y0, relocated_current_chip_y);
+    Reg#(Bool) location_set <- mkReg(False);
+    XLoc xl = unpack(truncate(pack(current_x)));
+    YLoc yl = unpack(truncate(pack(current_y)));
 
     FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
     FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 10);
@@ -1081,7 +1134,7 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
         let data = data_out.first;
         `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
-        dbg.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), x, y);
+        dbg.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), current_x, current_y);
         `endif
         data_out.deq;
         // Symmetric to the input unit's off-chip check: if this flit originated on another
@@ -1093,8 +1146,8 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
         Bool off_chip_source = False;
 `else
         Bool off_chip_source =
-            (src_x < chip_x0) || (src_x >= chip_x0 + chip_w) ||
-            (src_y < chip_y0) || (src_y >= chip_y0 + chip_h);
+            (src_x < current_chip_x) || (src_x >= current_chip_x + chip_w) ||
+            (src_y < current_chip_y) || (src_y >= current_chip_y + chip_h);
 `endif
         if (!vc_data_is_credit_free(data.data) && !off_chip_source)
             credit_fifo.enq(VCCreditFlit {
@@ -1115,7 +1168,7 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
         let data = ctrl_out.first;
         `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
-        dbg_ctrl.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), x, y);
+        dbg_ctrl.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), current_x, current_y);
         `endif
         ctrl_out.deq;
     endrule
@@ -1184,6 +1237,15 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
         endmethod
     endinterface
 
+    method Action set_location(UInt#(32) new_x, UInt#(32) new_y,
+        UInt#(32) chip_x, UInt#(32) chip_y) if (!location_set);
+        relocated_current_x <= tagged Valid unpack(pack(new_x));
+        relocated_current_y <= tagged Valid unpack(pack(new_y));
+        relocated_current_chip_x <= tagged Valid chip_x;
+        relocated_current_chip_y <= tagged Valid chip_y;
+        location_set <= True;
+    endmethod
+    method Bool location_initialized = location_set;
     method UInt#(32) stats_starved_count = stats_starved;
     method UInt#(32) stats_delivered_count = stats_delivered;
     method UInt#(32) stats_consumer_stall_count = stats_consumer_stall;
@@ -1195,6 +1257,8 @@ endmodule
 // ============================================================================
 
 interface VCInterconnectIfc#(numeric type width, numeric type height, numeric type num_ports);
+    method Action set_location(UInt#(32) x, UInt#(32) y);
+    method Bool location_initialized;
     interface Vector#(height, Vector#(width, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
     interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
     // Privileged control egress (Tag_Response), one per (node, port), separate from
@@ -1218,6 +1282,7 @@ endinterface
 module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_off) (VCInterconnectIfc#(width, height, num_ports))
     provisos (Add#(1, _a, num_ports), Add#(num_ports, 0, 4));
 
+    Reg#(Bool) location_set <- mkReg(False);
     Int#(32) nports = fromInteger(valueOf(num_ports));
     Int#(32) corner_x = unpack(pack(x_off));
     Int#(32) corner_y = unpack(pack(y_off));
@@ -1454,6 +1519,24 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
     function VCRouterEdge#(Credit) c_right(Integer i)  = mkRouterEdgeRight(credit_routers[i][w_last]);
     function VCRouterEdge#(Credit) c_top(Integer j)    = mkRouterEdgeTop(credit_routers[0][j]);
     function VCRouterEdge#(Credit) c_bottom(Integer j) = mkRouterEdgeBottom(credit_routers[h_last][j]);
+
+    // Only method arguments carry runtime coordinates down the hierarchy.
+    // Child constructors above deliberately retain the static x_off/y_off.
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        for (Integer iy = 0; iy < valueOf(height); iy = iy + 1)
+            for (Integer ix = 0; ix < valueOf(width); ix = ix + 1) begin
+                UInt#(32) absolute_x = x + fromInteger(ix);
+                UInt#(32) absolute_y = y + fromInteger(iy);
+                data_routers[iy][ix].set_location(absolute_x, absolute_y);
+                credit_routers[iy][ix].set_location(absolute_x, absolute_y);
+                for (Integer ip = 0; ip < valueOf(num_ports); ip = ip + 1) begin
+                    input_units[iy][ix][ip].set_location(absolute_x, absolute_y, x, y, x, y);
+                    output_units[iy][ix][ip].set_location(absolute_x, absolute_y, x, y);
+                end
+            end
+        location_set <= True;
+    endmethod
+    method Bool location_initialized = location_set;
 
     interface recv = map(map(map(do_recv)), input_units);
     interface get = map(map(map(do_send)), output_units);

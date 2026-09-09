@@ -4,6 +4,7 @@ import SpecialFIFOs::*;
 
 import Types::*;
 import Parameters::*;
+import ConfigReg::*;
 
 import HandshakeTypes::*;
 
@@ -14,6 +15,7 @@ import HandshakeTypes::*;
 `define DEBUG_HANDSHAKEINPUT_DISPLAY(args) (`DEBUG_HANDSHAKEINPUT != 0 ? $display args : noAction)
 
 interface InputHandshake_IFC;
+    method Action set_location(Location new_location);
     method Action reconfigure(GlobalPortID global_port_id);
     method Bool can_reconfigure();
 
@@ -41,6 +43,10 @@ module mkInputHandshake#(
     Location location
 ) (InputHandshake_IFC);
 
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Reg#(Bool) location_locked <- mkReg(False);
+    Location active_location = fromMaybe(location, relocated_location);
+
     PulseWire reconfigure_pulse <- mkPulseWire;
 
     Reg#(InputState) state <- mkReg(Idle);
@@ -67,7 +73,7 @@ module mkInputHandshake#(
                 `DEBUG_HANDSHAKEINPUT_DISPLAY(("Replaying cached request, moving from Idle to Active. Request: ", fshow(request_type.Valid)));
                 response_fifo.enq(tagged Tag_Response Response {
                     request: request_type.Valid,
-                    location: location
+                    location: active_location
                 });
                 state <= Active;
                 request_type <= tagged Invalid;
@@ -80,7 +86,7 @@ module mkInputHandshake#(
                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Idle to Active. Request details: ", fshow(rq)));
                         response_fifo.enq(tagged Tag_Response Response {
                             request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location},
-                            location: location
+                            location: active_location
                         });
                         state <= Active;
                         input_data.deq();
@@ -117,7 +123,14 @@ module mkInputHandshake#(
         return response_fifo.first;
     endmethod
 
+    method Action set_location(Location new_location)
+        if (!location_locked && !isValid(relocated_location));
+        location_locked <= True;
+        relocated_location <= tagged Valid new_location;
+    endmethod
+
     method Action reconfigure(GlobalPortID incoming_global_port_id) if (state == Idle);
+        location_locked <= True;
         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Reconfiguring input handshake to ", fshow(incoming_global_port_id)));
         reconfigure_pulse.send();
         current_config <= tagged Valid incoming_global_port_id;

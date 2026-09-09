@@ -27,9 +27,14 @@ import CommitIfc::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import Vector::*;
+import ConfigReg::*;
+
+interface HandshakeFabricBridge;
+    method Action set_location(Location location);
+endinterface
 
 module mkHandshakeFabricBridge#(
-    Location loc,
+    Location initial_location,
     Integer p_int,
     SendCommit#(DataWithPTarget) unit_send,
     RecvCommit#(ChannelMessageBits) unit_recv,
@@ -40,7 +45,11 @@ module mkHandshakeFabricBridge#(
     // Dedicated privileged egress lane out of the fabric output unit, carrying only
     // Tag_Response so it bypasses head-of-line blocking behind data on fabric_get.
     SendCommit#(ChannelMessageBits) fabric_get_ctrl
-) (Empty);
+) (HandshakeFabricBridge);
+
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Location loc = fromMaybe(initial_location, relocated_location);
+    Reg#(Bool) location_set <- mkReg(False);
 
     PortID p = fromInteger(p_int);
     PublicOutputHandshake poh = all_poh[p_int];
@@ -117,6 +126,10 @@ module mkHandshakeFabricBridge#(
     rule egress_data_ack (unit_recv.accept());
         fabric_get.ack();
     endrule
+    method Action set_location(Location location) if (!location_set);
+        relocated_location <= tagged Valid location;
+        location_set <= True;
+    endmethod
 endmodule
 
 endpackage

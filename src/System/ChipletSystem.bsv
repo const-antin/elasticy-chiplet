@@ -94,6 +94,9 @@ module mkChipletSystem(ChipletSystem);
         for (Integer cx = 0; cx < nx; cx = cx + 1) begin
             Integer c = cy * nx + cx;
             chips[c] <- mkModernHeteroSystem(fromInteger(cx*w), fromInteger(cy*h));
+            rule initialize_location (!chips[c].is_initialized);
+                chips[c].set_location(fromInteger(cx*w), fromInteger(cy*h));
+            endrule
             budgets[c] = newVector;
             for (Integer d = 0; d < 8; d = d + 1) begin
                 Integer idx = c * 8 + d;

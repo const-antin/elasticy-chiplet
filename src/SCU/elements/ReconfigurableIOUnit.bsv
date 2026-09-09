@@ -22,7 +22,9 @@ import PathForId::*;
 `include "DebugCommon.bsv"
 `define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEIOUNIT != 0 ? $display args : noAction)
 
-`ifdef DEBUG_AW_TRACE
+// Structured writer events are part of the simulation/analysis interface.
+// Keep them enabled independently of optional diagnostic logging.
+`ifndef SYNTHESIS
 `define AW_TRACE_DISPLAY(args) $display args
 `else
 `define AW_TRACE_DISPLAY(args) if (False) $display args
@@ -1474,7 +1476,7 @@ module mkAW_Linear#(
                 seen <= seen + 1;
 
                 let t <- get_time();
-                `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d]",
+                `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d end:0]",
                     t, file_path_id,
                     tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
                     tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7],
@@ -1495,6 +1497,10 @@ module mkAW_Linear#(
     rule handle_end_token (configured == CONFIGURED && !reconfiguring);
         if (data_in.body matches tagged Tag_EndToken) begin
             rg_outputs_end_token_acked[1] <= True;
+            let t <- get_time();
+            `AW_TRACE_DISPLAY(("[AW_END CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:0 end:1]",
+                t, file_path_id, tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
+                tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7]));
             `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
             input_used.send();
         end
@@ -1688,7 +1694,7 @@ module mkAW_Random#(
                     blkCount <= blkCount + 1;
 
                     let t <- get_time();
-                    `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d]",
+                    `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d end:0]",
                         t, file_path_id,
                         tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
                         tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7],
@@ -1729,6 +1735,12 @@ module mkAW_Random#(
         // write while the other stream is still in flight.
         if (next_recv[0] && next_recv[1]) begin
             rg_outputs_end_token_acked[1] <= True;
+            if (!(rg_input_end_recv[0] && rg_input_end_recv[1])) begin
+                let t <- get_time();
+                `AW_TRACE_DISPLAY(("[AW_END CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:0 end:1]",
+                    t, file_path_id, tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
+                    tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7]));
+            end
         end
     endrule
 

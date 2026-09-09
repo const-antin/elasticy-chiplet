@@ -2,6 +2,7 @@ package Reconfigurable_COMPUTE_DIRECT;
 
 import Types::*;
 import Parameters::*;
+import ConfigReg::*;
 import Vector::*;
 import List::*;
 import ReconfigurableScalarUnit::*;
@@ -35,6 +36,7 @@ endfunction
 typedef 3 NUM_STAGES;
 
 interface ReconfigurableCOMPUTE_DIRECT;
+    method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
@@ -50,6 +52,10 @@ endinterface
 
 (* synthesize *)
 module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE_DIRECT);
+
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Reg#(Bool) location_locked <- mkReg(False);
+    Location active_location = fromMaybe(location, relocated_location);
 
     let scheduler <- mkCUScheduler(location);
 
@@ -321,7 +327,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
 `ifndef SYNTHESIS
-                $display("WARN CU loc=(%0d,%0d) port=%0d: draining output to Invalid target", location.x, location.y, i);
+                $display("WARN CU loc=(%0d,%0d) port=%0d: draining output to Invalid target", active_location.x, active_location.y, i);
 `endif
                 output_fifo[i].deq;
             end
@@ -353,8 +359,25 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
         reconfig_applied_pulse.send();
     endrule
 
-    method Action write_config(ReconfigurableCOMPUTE_DIRECT_Config cfg, Bool ready) = scheduler.write_config(cfg, ready);
-    method Action start() = scheduler.start();
+    method Action set_location(Location new_location)
+        if (!location_locked && !isValid(relocated_location));
+        location_locked <= True;
+        relocated_location <= tagged Valid new_location;
+        scheduler.set_location(new_location);
+        for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+            input_handshakes[p].set_location(new_location);
+            output_handshakes[p].set_location(new_location);
+        end
+    endmethod
+
+    method Action write_config(ReconfigurableCOMPUTE_DIRECT_Config cfg, Bool ready);
+        location_locked <= True;
+        scheduler.write_config(cfg, ready);
+    endmethod
+    method Action start();
+        location_locked <= True;
+        scheduler.start();
+    endmethod
     method Bool is_finished() = scheduler.is_finished();
 
     interface recvs = map(get_recv, frominterconnect_fifof);

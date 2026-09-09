@@ -6,6 +6,7 @@ import RegFile::*;
 import Types::*;
 import StmtFSM::*;
 import Parameters::*;
+import ConfigReg::*;
 import DReg::*;
 import Configs::*;
 import HandshakeTypes::*;
@@ -26,6 +27,7 @@ typedef 8 MAX_ORDER_WAITING;
 // fabric round-trip, because the scheduler and the resource it schedules
 // share the same module instance.
 interface Scheduler#(numeric type num_slots, type config_type);
+    method Action set_location(Location new_location);
     method Action write_config(config_type cfg, Bool ready);
     method Action start();
     method Bool is_finished();
@@ -56,6 +58,11 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
     HasOrderIndex#(config_type),
     Add#(1, e__, num_slots));
 
+    // Optional one-time relocation; constructor coordinates remain the default.
+    // A constant Invalid reset avoids using a runtime port as a register reset.
+    Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
+    Reg#(Bool) location_locked <- mkReg(False);
+    Location active_location = fromMaybe(location, relocated_location);
     Reg#(Bool) started <- mkReg(False);
     Reg#(Maybe#(StreamID)) presently_mapped <- mkReg(tagged Invalid);
     Reg#(Bool) resource_busy <- mkReg(False);
@@ -217,18 +224,25 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
                    && order_waiting_count == 0 && !isValid(promote_state);
         if (!fin && pack(dbg_fin_ctr)[9:0] == 0)
             $display("SCHED_NOTFIN loc=(%0d,%0d) busy=%b readyNE=%b ow=%0d promote=%0d",
-                     location.x, location.y,
+                     active_location.x, active_location.y,
                      resource_busy, ready_fifo.notEmpty, order_waiting_count,
                      isValid(promote_state) ? 1 : 0);
     endrule
 `endif
 
+    method Action set_location(Location new_location)
+        if (!location_locked && !started && !isValid(relocated_location));
+        location_locked <= True;
+        relocated_location <= tagged Valid new_location;
+    endmethod
+
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
-        if (getPlacement(cfg) matches tagged Valid .loc &&& loc == location) begin
+        location_locked <= True;
+        if (getPlacement(cfg) matches tagged Valid .loc &&& loc == active_location) begin
             UInt#(32) full_id = zeroExtend(getStreamID(cfg).id);
             if (full_id >= fromInteger(valueOf(num_slots))) begin
                 $display("SCHEDULER_STREAM_ID_OUT_OF_RANGE loc=(%0d,%0d) sid=%0d capacity=%0d",
-                    location.x, location.y, getStreamID(cfg).id, valueOf(num_slots));
+                    active_location.x, active_location.y, getStreamID(cfg).id, valueOf(num_slots));
                 $finish(1);
             end else begin
             UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
