@@ -56,6 +56,18 @@ def test_frozen_artifacts_detect_mutation(tmp_path):
         runner.verify_artifacts(snapshot)
 
 
+def test_instruction_source_rejects_stale_workload(tmp_path):
+    runner = load_runner()
+    source = tmp_path / 'encoded.hex'
+    source.write_text('new program\n')
+    installed = tmp_path / 'instructions.hex'
+    installed.write_text('old program\n')
+    with pytest.raises(ValueError, match='differs from the encoder output'):
+        runner.verify_instruction_source(tmp_path, source)
+    installed.write_bytes(source.read_bytes())
+    runner.verify_instruction_source(tmp_path, source)
+
+
 def test_plot_breaks_series_and_annotates_failed_sample(tmp_path, monkeypatch):
     runner = load_runner()
     rows = [

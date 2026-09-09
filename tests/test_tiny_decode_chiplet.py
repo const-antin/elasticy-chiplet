@@ -1,11 +1,34 @@
 """Standalone decode pilot: ownership, actual numerical output and writeback."""
 import numpy as np
+import pytest
 import torch
 
 from programs.tiny_decode_chiplet import build_graph, make_inputs, reference
 from sim import HBMConfig, SimConfig, simulate
 from step_py.ops import BinaryMap, BinaryMapAccum, RandomOffChipStore
 from step_py.functions import map_fn
+
+
+@pytest.mark.parametrize('batch,sequence_length', [(2, 64), (16, 2048)])
+def test_batched_decode_keeps_requests_and_cache_updates_separate(tmp_path, monkeypatch, batch, sequence_length):
+    monkeypatch.chdir(tmp_path)
+    sizes = dict(batch=batch, sequence_length=sequence_length, head_dim=128)
+    graph = build_graph(**sizes)
+    simulate(graph, False, HBMConfig(64, 32, 2, 2, 1, 14),
+             SimConfig(channel_depth=2, functional_sim=True), 'decode.pb')
+    q, k, v, kc, vc = make_inputs(**sizes)
+    kc, vc = kc.reshape(batch, sequence_length, 128), vc.reshape(batch, sequence_length, 128)
+    kc[:, -1], vc[:, -1] = k, v
+    expected = torch.softmax(torch.einsum('bd,bsd->bs', q, kc), -1)
+    expected = torch.einsum('bs,bsd->bd', expected, vc)
+    torch.testing.assert_close(torch.from_numpy(np.load('output.npy')).reshape(batch, 128),
+                               expected, atol=2e-6, rtol=2e-5)
+    for store in (n for n in graph if isinstance(n, RandomOffChipStore)):
+        cache = vc if store.transposed else kc
+        column = store.chiplet_placement.shard - 2
+        expected_cache = cache[:, :, column * 64:(column + 1) * 64]
+        actual = torch.from_numpy(np.load(store.store_file_name + '.npy'))
+        torch.testing.assert_close(actual.reshape_as(expected_cache), expected_cache)
 
 
 def test_tiny_decode_numerics_and_ownership(tmp_path, monkeypatch):

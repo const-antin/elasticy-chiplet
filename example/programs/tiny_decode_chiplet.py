@@ -18,34 +18,41 @@ OUTPUT_STEM = 'tiny_decode_chiplet'
 DEFAULT_SEED = 42
 
 
-def make_inputs(seed=DEFAULT_SEED):
+def make_inputs(seed=DEFAULT_SEED, *, batch=1, sequence_length=32, head_dim=32):
+    if batch < 1 or sequence_length < 32 or sequence_length % 32 or head_dim % 32 or head_dim < 32:
+        raise ValueError('positive batch and sequence/head dimensions divisible by 32 required')
     generator = torch.Generator().manual_seed(seed)
-    return [torch.randn(rows, 32, generator=generator) * 0.1
-            for rows in (1, 1, 1, 32, 32)]
+    return [torch.randn(rows, head_dim, generator=generator) * 0.1
+            for rows in (batch, batch, batch, batch * sequence_length, batch * sequence_length)]
 
 
-def reference(seed=DEFAULT_SEED):
-    q, k, v, k_cache, v_cache = make_inputs(seed)
-    k_cache[-1], v_cache[-1] = k[0], v[0]
-    return torch.softmax(q @ k_cache.T, dim=-1) @ v_cache
+def reference(seed=DEFAULT_SEED, *, batch=1, sequence_length=32, head_dim=32):
+    q, k, v, k_cache, v_cache = make_inputs(seed, batch=batch,
+                                         sequence_length=sequence_length, head_dim=head_dim)
+    k_cache = k_cache.reshape(batch, sequence_length, head_dim)
+    v_cache = v_cache.reshape(batch, sequence_length, head_dim)
+    k_cache[:, -1], v_cache[:, -1] = k, v
+    scores = torch.einsum('bd,bsd->bs', q, k_cache)
+    return torch.einsum('bs,bsd->bd', torch.softmax(scores, dim=-1), v_cache)
 
 
-def build_graph(seed=DEFAULT_SEED, chiplet_domain=0):
-    q, k, v, k_cache, v_cache = make_inputs(seed)
+def build_graph(seed=DEFAULT_SEED, chiplet_domain=0, *, batch=1, sequence_length=32, head_dim=32):
+    q, k, v, k_cache, v_cache = make_inputs(seed, batch=batch,
+                                         sequence_length=sequence_length, head_dim=head_dim)
     graph = MultiDiGraph()
     config = dataclasses.replace(SmallerQwen1_5b(), num_heads=1,
                                  num_kv_heads=1, query_per_kvhead=1,
-                                 head_dim=32, hidden_dim=32, dim=32)
+                                 head_dim=head_dim, hidden_dim=head_dim, dim=head_dim)
     def load(tensor):
-        return LinearOffChipLoad(tensor, stride=(1, 1), out_shape_tiled=(1, 1),
-                                 tile_row=1, tile_col=32, par_dispatch=1)
+        return LinearOffChipLoad(tensor, stride=(1, 1), out_shape_tiled=(batch, 1),
+                                 tile_row=1, tile_col=head_dim, par_dispatch=1)
     output = build_static_sequence_tp(
         graph, config, load(q), load(k), load(v), k_cache, v_cache,
-        idx=torch.tensor([0], dtype=torch.uint64),
-        seq_len=torch.tensor([2], dtype=torch.uint64),
-        offset=torch.tensor([15], dtype=torch.uint64),
+        idx=torch.arange(batch, dtype=torch.int64).to(torch.uint64),
+        seq_len=torch.full((batch,), sequence_length // 16, dtype=torch.uint64),
+        offset=torch.full((batch,), 15, dtype=torch.uint64),
         metadata_fifo_depth=1, cache_write_back_fifo_depth=1,
-        cache_row_offset_tiled=2, tile_N=16,
+        cache_row_offset_tiled=sequence_length // 16, tile_N=16,
         compute_bw={name: 256 for name in (
             'matmul', 'exp', 'multv', 'tile_wise_rowsum',
             'intra_tile_rowsum', 'softmax_div')},

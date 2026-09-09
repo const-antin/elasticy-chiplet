@@ -7,6 +7,7 @@ Run step-perf against the mathematical reference separately.
 """
 import argparse
 import csv
+from fractions import Fraction
 import hashlib
 import importlib.util
 import json
@@ -24,6 +25,13 @@ def artifact_hashes(paths):
 def verify_artifacts(expected):
     if artifact_hashes(expected) != expected:
         raise ValueError('frozen executable/instruction/placement artifacts changed')
+
+
+def verify_instruction_source(run_dir, source):
+    """Reject a run directory still holding a previous workload's program."""
+    if (Path(run_dir) / 'instructions.hex').read_bytes() != Path(source).read_bytes():
+        raise ValueError('run-dir instructions.hex differs from the encoder output; '
+                         'install the freshly encoded instructions before sweeping')
 
 
 def completed_cycles(log, returncode):
@@ -53,7 +61,7 @@ def output_fingerprints(outputs):
     return result
 
 
-def plot_results(rows, destination):
+def plot_results(rows, destination, title=None):
     passed = [r for r in rows if r['status'] == 'pass' and not r['bypass']]
     if not passed:
         return
@@ -63,7 +71,8 @@ def plot_results(rows, destination):
     sampled = [r for r in rows if not r['bypass']]
     sampled.sort(key=lambda r: r['credits'] / r['period'])
     fig, ax = plt.subplots(figsize=(7, 4))
-    ax.plot([r['credits'] / r['period'] for r in sampled],
+    rates = [r['credits'] / r['period'] for r in sampled]
+    ax.plot(rates,
             [r['normalized_cycles'] if r['status'] == 'pass' else float('nan')
              for r in sampled], 'o-')
     for row in sampled:
@@ -73,12 +82,22 @@ def plot_results(rows, destination):
                         ha='center', va='bottom', rotation=90)
     ax.axhline(1.2, color='tab:red', linestyle='--', label='20% degradation')
     ax.axhline(1, color='gray', linestyle=':', label='Unthrottled baseline')
-    ax.set(xscale='log', xlabel='Physical data transfers / cycle / side / direction',
+    ax.set(xscale='log', xlabel='Inter-chiplet tiles / cycle / side / direction',
            ylabel='Execution cycles / own unthrottled baseline')
+    ax.xaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(
+            lambda value, _:
+                f'{Fraction(value).limit_denominator(64).numerator}/'
+                f'{Fraction(value).limit_denominator(64).denominator}'
+                if value > 0 else '0'))
+    ax.set_xticks(sorted(set(rates)))
+    if title:
+        ax.set_title(title)
     ax.grid(alpha=.25)
     ax.legend()
     fig.tight_layout()
     fig.savefig(destination, dpi=160)
+    fig.savefig(Path(destination).with_suffix('.svg'), format='svg')
     plt.close(fig)
 
 
@@ -86,6 +105,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executable', required=True, type=Path)
     parser.add_argument('--run-dir', required=True, type=Path)
+    parser.add_argument('--instruction-source', type=Path,
+                        help='Fresh encoder output to compare against run-dir instructions.hex')
     parser.add_argument('--results', required=True, type=Path)
     parser.add_argument('--artifact', action='append', type=Path, required=True,
                         help='Frozen placement/config/reader artifact; repeat as needed')
@@ -94,10 +115,14 @@ def main():
     parser.add_argument('--timeout-secs', type=float, default=240)
     parser.add_argument('--grid-x', type=int, default=2)
     parser.add_argument('--grid-y', type=int, default=2)
+    parser.add_argument('--plot-title', default=None,
+                        help='Optional title describing the fabric and workload')
     args = parser.parse_args()
     run_dir = args.run_dir.resolve()
     executable = args.executable.resolve()
     results = args.results.resolve()
+    if args.instruction_source is not None:
+        verify_instruction_source(run_dir, args.instruction_source)
     if args.timeout_secs <= 0:
         parser.error('timeout must be positive')
     outputs = {}
@@ -178,7 +203,7 @@ def main():
         if index == 0 and row['status'] != 'pass':
             raise SystemExit('Baseline failed; no valid sweep can be normalized')
     verify_artifacts(frozen)
-    plot_results(rows, results / 'normalized_cycles.png')
+    plot_results(rows, results / 'normalized_cycles.png', args.plot_title)
     if any(row['status'] != 'pass' for row in rows):
         raise SystemExit('Some points failed; inspect sweep.csv (no failed point plotted)')
 

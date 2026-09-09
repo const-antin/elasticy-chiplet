@@ -1,7 +1,8 @@
-"""The paired batch-16 GEMM on a 2x2 K-by-N spatial grid.
+"""The paired batch-16 GEMM workload on a 2x2 K-by-N spatial grid.
 
-CHIPLET_LINEAR_K and CHIPLET_LINEAR_N override the common 1024 dimensions
-for measured pilots; both examples retain identical seeded inputs and weights.
+CHIPLET_LINEAR_M, CHIPLET_LINEAR_K and CHIPLET_LINEAR_N override M=16,
+K=1024 and N=1024. Set all three to 1024 for a square GEMM. At the default
+dimensions, both chiplet examples use identical seeded inputs and weights.
 Each column computes one full-width logical N shard. This keeps shared
 activation broadcasts independent of column-major output draining; physical
 hardware tiles remain 16x16 after lowering.
@@ -21,8 +22,9 @@ DEFAULT_SEED = 42
 
 def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     generator = torch.Generator().manual_seed(seed)
+    m = int(os.environ.get('CHIPLET_LINEAR_M', '16'))
     k, n = int(os.environ.get('CHIPLET_LINEAR_K', '1024')), int(os.environ.get('CHIPLET_LINEAR_N', '1024'))
-    x = torch.randn(16, k, generator=generator)
+    x = torch.randn(m, k, generator=generator)
     weight = torch.randn(n, k, generator=generator) * (k ** -0.5)
     graph = MultiDiGraph()
     result = Linear_Spatial(graph, x, weight, LinearTileConfig(16, 16, n // 2),

@@ -1,0 +1,16 @@
+{
+  "artifacts": {
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/elasticy/build/bin/mkChipletSystemTest_b_sim": "48b192aad8d10be2bbe9adf7da0d17dc530b5699055159f0052904b3f45defea",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/elasticy/build/bin/mkChipletSystemTest_b_sim.so": "6c3d52fa79714ce69c0087fce09ab9b11d176e26754648648e2a74064420bf5d",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/instructions.hex": "f66c8b8a94e1b3c387b91cc63567cb5c69f9c664b3da1f27f1dc09c1094f3e40",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/0.hex": "61883151e99b325c10f4f11865a69f348c9469413ebe0378bc5527b244663cec",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/1.hex": "579c4cdf347e84430f319e25e6ec4ed420d109b1232a3b891e1bb247dee64784",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/3.hex": "1b1e29051f8fbff320fd03ad271b5666b058a25f32f268e7dad1f054b2943802",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/5.hex": "5a4b604c675bcc70cb244a3e6e787b94ce5edb116a6f348384566e4af2908747",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/8.hex": "fe0fcd4a7d10703f6402e4e82443f27dcfb227951c28d1bc36bf58fe194bda5d",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/step/11.hex": "cddd0d938f30bf93bef250ac4352bc87eefe156a9388b6b53af1e3ff70768acb"
+  },
+  "baseline": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/spatial_gemm_m1024_k1024_n1024/sweep_long/00",
+  "expected_tiles": 4096,
+  "validation": "transport consistency, not floating-point numerics"
+}

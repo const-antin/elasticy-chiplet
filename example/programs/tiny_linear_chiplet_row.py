@@ -1,4 +1,4 @@
-"""Batch-16 GEMM with four K shards and a balanced reduction.
+"""Batch-16 GEMM workload with four K shards and a balanced reduction.
 
 CHIPLET_LINEAR_K and CHIPLET_LINEAR_N override the common 1024 dimensions
 for measured pilots; both examples retain identical seeded inputs and weights.

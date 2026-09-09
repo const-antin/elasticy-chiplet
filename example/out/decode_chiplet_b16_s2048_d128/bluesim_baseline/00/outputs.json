@@ -1,0 +1,22 @@
+{
+  "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/decode_chiplet_b16_s2048_d128/bluesim_run/19.hex": {
+    "lines": 128,
+    "sha256": "254f44e3b172cc52008da32acca17ef879fa6a5ca1c56231c80cf2e4eaab4d44"
+  },
+  "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/decode_chiplet_b16_s2048_d128/bluesim_run/72.hex": {
+    "lines": 64,
+    "sha256": "0dee72274ad7019962c119be5ce3199a5f75d250d9b8ef242573dc8a7847e2e1"
+  },
+  "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/decode_chiplet_b16_s2048_d128/bluesim_run/90.hex": {
+    "lines": 64,
+    "sha256": "40803b67dec913d78917c0abdf2e08fe9c160d9043ba7ad524283b87ae6ccdbe"
+  },
+  "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/decode_chiplet_b16_s2048_d128/bluesim_run/108.hex": {
+    "lines": 64,
+    "sha256": "ee681588639a476cdc08f50b0b52eb650fa09d0407caee099fcece37587c7532"
+  },
+  "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/decode_chiplet_b16_s2048_d128/bluesim_run/126.hex": {
+    "lines": 64,
+    "sha256": "7a1219568d80aa6ed3698ae0b433caa6cc75fa742e6248c49494d3dda948c7e1"
+  }
+}
