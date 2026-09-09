@@ -2344,6 +2344,7 @@ pub fn place_packed_phases(
 
     let mut fabric = placer::default_fabric();
     let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut placement_files = Vec::new();
 
     for (phase_idx, ph) in phases.iter().enumerate() {
         let phase_name = ph.name.as_str();
@@ -2479,6 +2480,20 @@ pub fn place_packed_phases(
         let result = placer::anneal_with_config(&problem, &config);
 
         result.write_dot_files(&format!("{output_name_phase}_placement"), &problem);
+        // Per-phase annealing IDs are dense local IDs; codegen uses global IDs.
+        let identity_file = format!("{output_name_phase}_placement.json");
+        let mut placement_json: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&identity_file).expect("read placement JSON")).unwrap();
+        for state in ["initial", "final"] {
+            for g in placement_json[state]["groups"].as_array_mut().unwrap() {
+                let local = g["id"].as_u64().unwrap() as usize;
+                let global = old_to_new.iter().find(|(_, &new)| new == local).unwrap().0;
+                g["global_id"] = serde_json::json!(global);
+            }
+        }
+        std::fs::write(&identity_file, serde_json::to_string_pretty(&placement_json).unwrap())
+            .expect("write placement group identities");
+        placement_files.push(format!("graph_phase_{phase_name}_placement.json"));
         result.print_ascii(&phase_fabric, &phase_groups);
 
         for &old_id in &annealer_indices {
@@ -2496,6 +2511,10 @@ pub fn place_packed_phases(
         println!("Phase '{phase_name}' final cost: {:.2}", result.cost);
     }
 
+    // Preserve execution order and exclude stale phase files from earlier runs.
+    std::fs::write(format!("{out_dir}/placement_phases.json"),
+        serde_json::to_string_pretty(&placement_files).unwrap())
+        .expect("write placement phase manifest");
     println!("\n--- Bluespec codegen (full graph, combined placement) ---");
     let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_bluespec_codegen(

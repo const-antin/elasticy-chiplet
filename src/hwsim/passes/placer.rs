@@ -2449,6 +2449,36 @@ impl PlacementResult {
     /// Write DOT files for initial and final placement.
     /// Produces two files: `{prefix}_initial.dot` and `{prefix}_final.dot`.
     pub fn write_dot_files(&self, prefix: &str, problem: &PlacementProblem) {
+        // Machine-readable placement for the standalone, phase-selectable SVG.
+        let tiles: Vec<_> = (0..problem.fabric.rows()).flat_map(|r|
+            (0..problem.fabric.cols()).map(move |c| serde_json::json!({
+                "row": r, "col": c, "type": problem.fabric.tile_type_at(r, c).short_name()
+            }))).collect();
+        let positions = |state: &PlacementState| {
+            let mut groups: Vec<_> = problem.groups.iter().map(|g| {
+                let p = state.pos.get(&g.id);
+                serde_json::json!({"id": g.id, "row": p.map(|p| p.0),
+                    "col": p.map(|p| p.1), "owner": g.chiplet_placement.map(|o|
+                        serde_json::json!({"domain": o.domain, "shard": o.shard}))})
+            }).collect();
+            groups.sort_by_key(|g| g["id"].as_u64());
+            groups
+        };
+        let data = serde_json::json!({
+            "rows": problem.fabric.rows(), "cols": problem.fabric.cols(), "tiles": tiles,
+            "chiplets": problem.fabric.chiplets.as_ref().map(|t| serde_json::json!({
+                "grid_x": t.grid_x, "grid_y": t.grid_y,
+                "local_height": t.local_height, "local_width": t.local_width})),
+            "initial": {"cost": self.initial_cost, "groups": positions(&self.initial_state)},
+            "final": {"cost": self.cost, "groups": positions(&self.state)},
+            "connections": problem.connections.iter().map(|e|
+                serde_json::json!({"src": e.src, "dst": e.dst, "weight": e.weight,
+                    "traffic_volume": e.traffic_volume})).collect::<Vec<_>>()
+        });
+        let json_path = format!("{prefix}.json");
+        if let Err(e) = std::fs::write(&json_path, serde_json::to_string_pretty(&data).unwrap()) {
+            eprintln!("Failed to write {json_path}: {e}");
+        }
         let initial_dot = Self::generate_dot(&self.initial_state, problem, self.initial_cost);
         let final_dot = Self::generate_dot(&self.state, problem, self.cost);
 
