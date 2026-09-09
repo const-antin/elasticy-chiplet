@@ -76,7 +76,7 @@ def load_step_perf_trace(path: Path) -> list[dict]:
 
 
 _AW_TRACE_RE = re.compile(
-    r"\[AW_TRACE CC:(\d+) file_path_id:(-?\d+) "
+    r"\[(?:AW_TRACE|AW_END) CC:(\d+) file_path_id:(-?\d+) "
     r"tensor_shape:(\d+(?:,\d+)*) st:(\d+) end:(\d+)\]"
 )
 

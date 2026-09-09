@@ -72,6 +72,38 @@ runtime bandwidth file alongside the program's hex inputs. The documented
 decode SelectGen/Partition defects still apply: this option does not install
 the experimental generated-code workaround.
 
+Use `--elasticy-backend dam` with chiplet mode to compose cached Bluesim nodes
+instead of compiling a monolithic model for each mesh:
+
+```bash
+python3.11 scripts/run_flow.py tiny_linear_chiplet_row -e \
+  --chiplets --chiplet-grid-x 4 --chiplet-grid-y 4 --chiplet-grid-n 1 \
+  --elasticy-backend dam --chiplet-credits 1 --chiplet-period 4 \
+  --out-dir example/out/my_chiplet_program
+```
+
+Run the earlier compilation/placement/input stages for that output directory
+first. The small instruction encoder still runs in `-e`. A hardware or local
+`GRID_N` change builds a new cached node; mesh dimensions, locations, program data
+and bandwidth settings reuse it. Cache artifacts live under
+`elasticy/sim/dam/artifacts/node-cache/`; integrity hashes are checked on reuse.
+The existing Bluesim backend remains the default.
+The standalone backend, build/cache tooling and tests live in
+[`elasticy/sim/dam`](elasticy/sim/dam/README.md). The parent flow only prepares
+workload assets, invokes it, and analyzes its outputs.
+
+DAM data and credit channels have depth 20. Data transfers use the same held
+grants and round-robin bandwidth rules as the production chiplet arbiter;
+credits are unthrottled. The queue depth differs from the production pipeline
+FIFO, so end-to-end cycle counts need not match that backend. Logs remain at
+`hwsim/elasticy_bluesim.log` for analysis, with per-node logs and reports under
+`hwsim/dam/`. `--dam-max-cycles` (default 1000000) and `--dam-timeout-secs`
+(default 600) fail incomplete runs; timeout cleanup terminates all workers.
+Full compute-model validation currently covers `GRID_N=1` from 2×2 through 16×16;
+larger local sizes use the generic builder and need workload validation. The full
+mesh must fit 64×64 hardware coordinates. See the [standalone usage guide](elasticy/sim/dam/README.md)
+and [relocation validation](elasticy/sim/dam/docs/relocation-validation.md).
+
 After `-p`, open `hwsim/placement.html` in the run's output directory
 in a browser. Dashed outlines identify chiplets; tiles show group IDs, actual
 emitted hardware SIDs, active operator slots, and `dDOMAIN/sSHARD` ownership.

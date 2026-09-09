@@ -23,7 +23,10 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  0 for no deadline; or pass --dfsim-timeout-secs from this script.
   -x  hex        Refresh dfsim reader {id}.hex sidecars from real .npy tensors
                  (step/, from dfsim_reader_hex_plan.json; needs prior -d)
-  -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
+  -e  elasticy   Run hardware simulation (Phase A: instructions.hex, Phase B: selected backend)
+  --elasticy-backend dam  Compose cached Bluesim chiplets in DAM; requires --chiplets.
+                  Mesh dimensions and bandwidth are runtime inputs. A new local
+                  GRID_N or changed hardware sources builds and caches a model once.
   -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json)
                  plus roofline HTML (analysis/roofline.html);
                  included in the default no-flag flow (use explicit flags to skip it)
@@ -657,7 +660,9 @@ def ensure_elasticy_branch(branch: str) -> bool:
 
 
 def stage_elasticy(out_dir: Path, fpga: bool = False,
-                   chiplets: ChipletConfig | None = None) -> tuple[bool, Path | None]:
+                   chiplets: ChipletConfig | None = None, backend: str = 'bluesim',
+                   dam_max_cycles: int = 1_000_000,
+                   dam_timeout_secs: float = 600) -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
     Returns (success, bluesim_log_path).  The log is written to
@@ -677,6 +682,9 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     lives in its own tree and has to be compiled rather than reused.
     """
     print("\n[stage: elasticy]" + ("  (FPGA mode)" if fpga else ""))
+    if backend not in ('bluesim', 'dam') or (backend == 'dam' and (fpga or chiplets is None)):
+        print('  error: DAM backend requires chiplet mode and cannot run FPGA', file=sys.stderr)
+        return False, None
     hwsim_out = hwsim_dir(out_dir)
     packed_bsv = hwsim_out / "graph" / "PackedConfigs.bsv"
     if not packed_bsv.exists():
@@ -701,6 +709,16 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     )
     if rc != 0:
         return False, None
+
+    if backend == 'dam':
+        import dam_backend
+        try:
+            return dam_backend.run(out_dir, chiplets, repo_root=REPO_ROOT,
+                                   max_cycles=dam_max_cycles, timeout_secs=dam_timeout_secs)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f'  [dam] failed: {exc}', file=sys.stderr)
+            bluesim_log.write_text(f'ERROR: DAM backend: {exc}\n')
+            return False, bluesim_log
 
     if chiplets:
         # Run from the program directory: both instructions and metadata are local.
@@ -1058,8 +1076,18 @@ def main() -> None:
         help="Analysis: do not fail on cross-simulator cycle-span drift",
     )
     add_chiplet_arguments(parser)
+    parser.add_argument('--elasticy-backend', choices=('bluesim', 'dam'), default='bluesim',
+                        help='Hardware simulation backend (default: bluesim; dam requires chiplets)')
+    parser.add_argument('--dam-max-cycles', type=int, default=1_000_000,
+                        help='DAM logical cycle limit; incomplete runs fail (default: 1000000)')
+    parser.add_argument('--dam-timeout-secs', type=float, default=600,
+                        help='DAM wall timeout, including worker startup (default: 600)')
     args = parser.parse_args()
     chiplets = resolve_chiplets(args, parser)
+    if args.elasticy_backend == 'dam' and (chiplets is None or args.fpga):
+        parser.error('--elasticy-backend dam requires --chiplets and cannot be combined with --fpga')
+    if args.dam_max_cycles <= 0 or not math.isfinite(args.dam_timeout_secs) or args.dam_timeout_secs <= 0:
+        parser.error('DAM cycle and wall-clock limits must be positive and finite')
 
     global _log_file
     out_dir = (args.out_dir or (REPO_ROOT / "example" / "out" / args.program)).resolve()
@@ -1177,7 +1205,9 @@ def main() -> None:
         ok = stage_hex(out_dir) and ok
 
     if run_all or args.e:
-        e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga, chiplets=chiplets)
+        e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga, chiplets=chiplets,
+            backend=args.elasticy_backend, dam_max_cycles=args.dam_max_cycles,
+            dam_timeout_secs=args.dam_timeout_secs)
         ok = e_ok and ok
         elasticy_ok = e_ok
 

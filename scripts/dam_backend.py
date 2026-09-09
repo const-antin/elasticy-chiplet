@@ -1,0 +1,39 @@
+"""Prepare run_flow assets and call Elasticy's standalone DAM simulator."""
+from functools import lru_cache
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import tempfile
+
+
+@lru_cache(maxsize=None)
+def load_backend(elasticy_root: Path):
+    path = elasticy_root / 'sim/dam/backend.py'
+    spec = importlib.util.spec_from_file_location('elasticy_dam_backend', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run(out_dir: Path, chiplets, *, repo_root: Path,
+        max_cycles: int = 1_000_000, timeout_secs: float = 600):
+    elasticy = (repo_root / 'elasticy').resolve()
+    backend = load_backend(elasticy)
+    data_dir = (out_dir / 'step').resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(elasticy / 'instructions.hex', data_dir / 'instructions.hex')
+    (data_dir / 'chiplet_bandwidth.hex').write_text(chiplets.bandwidth_hex())
+    output = (out_dir / 'hwsim/elasticy_bluesim.log').resolve()
+    runs = output.parent / 'dam'
+    runs.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=runs))
+    config = {'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
+              'instructions': str(data_dir / 'instructions.hex'), 'data_dir': str(data_dir),
+              'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,
+              'bypass': chiplets.bypass, 'max_cycles': max_cycles, 'epoch_cycles': 256,
+              'quiet_cycles': 20}
+    path = run_dir / 'config.json'
+    path.write_text(json.dumps(config, indent=2) + '\n')
+    return backend.run_config(path, timeout_secs=timeout_secs, log_path=output,
+                              elasticy_root=elasticy)

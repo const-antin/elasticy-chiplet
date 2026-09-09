@@ -192,7 +192,7 @@ def load_step_perf_trace(path: Path, sinks: dict[int, SinkInfo]) -> None:
 
 
 _AW_TRACE_RE = re.compile(
-    r"\[AW_TRACE CC:(\d+) file_path_id:(-?\d+) "
+    r"\[(?:AW_TRACE|AW_END) CC:(\d+) file_path_id:(-?\d+) "
     r"tensor_shape:(\d+(?:,\d+)*) st:(\d+) end:(\d+)\]"
 )
 _BLUESIM_ERROR_RE = re.compile(r"^(ERROR:\s*.+)", re.MULTILINE)
@@ -230,7 +230,7 @@ def load_elasticy_log(path: Path, sinks: dict[int, SinkInfo]) -> ElasticyStatus:
         if fpid not in sinks:
             sinks[fpid] = SinkInfo(file_path_id=fpid)
         sinks[fpid].elasticy_events.append(TokenEvent(
-            cycle=cc, st=st, end=bool(end), kind="Tile",
+            cycle=cc, st=st, end=bool(end), kind="End" if '[AW_END ' in line else "Tile",
         ))
         if sinks[fpid].tensor_shape_tiled is None:
             sinks[fpid].tensor_shape_tiled = [
@@ -318,7 +318,7 @@ def check_tile_counts(sink: SinkInfo) -> CheckResult:
         if tile_events:
             counts["dfsim"] = len(tile_events)
     if sink.elasticy_events:
-        counts["elasticy"] = len(sink.elasticy_events)
+        counts["elasticy"] = sum(e.kind == "Tile" for e in sink.elasticy_events)
 
     if len(counts) <= 1:
         present = list(counts.keys())[0] if counts else "none"
@@ -406,11 +406,11 @@ def check_elasticy_stop_sequence(sink: SinkInfo) -> CheckResult:
 
     Both simulators run on the SAME downtiled graph, so tile order, count,
     and stop-token levels must match exactly — no rank offset. dfsim encodes
-    end-of-stream as a separate Message::End event while elasticy flags the
-    last tile, so only Tile-kind dfsim events participate.
+    end-of-stream as a separate Message::End event. New elasticy logs use AW_END;
+    older logs flag the last tile. Only Tile-kind events participate here.
     """
     df = [e.st for e in sink.dfsim_events if e.kind == "Tile"]
-    el = [e.st for e in sink.elasticy_events]
+    el = [e.st for e in sink.elasticy_events if e.kind == "Tile"]
 
     if not df or not el:
         missing = "dfsim" if not df else "elasticy"
