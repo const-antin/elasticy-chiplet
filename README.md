@@ -30,6 +30,33 @@ cd elasticy-integrated
 | hwsim | `cargo build -p hwsim` (needs Rust + SSH to Hop) |
 | elasticy | `bsc` on PATH + Ramulator2 built |
 
+## Chiplet configuration
+
+Select the chiplet fabric directly in `run_flow.py`; no shell environment
+variables are needed. For example, compile and simulate the decode graph on
+a 2x2 chiplet fabric with local GRID_N=3:
+
+```bash
+python3.11 scripts/run_flow.py decode_chiplet_b16_s2048_d128 -cd \
+  --chiplets --chiplet-grid-x 2 --chiplet-grid-y 2 --chiplet-grid-n 3 \
+  --dfsim-real-hex --dfsim-timeout-secs 240
+```
+
+The same options apply to `-p` and `-e`. `--chiplets` defaults to 2x2 chiplets
+with local GRID_N=1; specifying any chiplet option also enables chiplet mode.
+`--chiplet-traffic-cost` sets the annealing traffic penalty (default 5).
+`--chiplet-credits C --chiplet-period P` supplies C data grants every P cycles
+to each chiplet side/direction (default 1/1); `--chiplet-bypass` disables
+throttling. These runtime bandwidth settings do not alter the hardware build
+configuration. The topology selects both the compiler fabric and Bluesim
+parameters, with separate build directories for each topology.
+
+Chiplet mode cannot be combined with `--fpga` or `--fabric`. The `-e` stage
+builds the production ChipletSystem and installs fresh instructions and the
+runtime bandwidth file alongside the program's hex inputs. The documented
+decode SelectGen/Partition defects still apply: this option does not install
+the experimental generated-code workaround.
+
 ## Running the flow
 
 ```bash

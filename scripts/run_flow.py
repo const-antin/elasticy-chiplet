@@ -42,6 +42,11 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  output (PackedConfigs.bsv). Absorbs the former
                  design/scripts/rtl_collection.mk and software/Makefile recipes.
   --fabric PATH   fabric JSON file for the hwsim stages, e.g. hwsim/fabrics/mini_fabric.json. (default: hwsim/fabrics/default.json)
+  --chiplets      Use a chiplet fabric. --chiplet-grid-x/y/n set chiplet columns,
+                  rows and local GRID_N (defaults 2/2/1), for both PnR and Bluesim.
+                  --chiplet-traffic-cost sets placement cost (default 5).
+                  --chiplet-credits/period set runtime bandwidth (default 1/1);
+                  --chiplet-bypass disables throttling. Incompatible with --fpga/--fabric.
   --fpga          FPGA cycle-count shell: implies --fabric mini_fabric.json and builds
                   elasticy with BSC_DEFS="-D FPGA" (GRID_N=2 → 5x6, TILE_SIZE=1, SCALAR_W=8),
                   Phase B running mkTopFPGAFSMTest. Mirrors elasticy's `make test_topfpgafsm_fpga`.
@@ -77,6 +82,8 @@ import re
 import shutil
 import subprocess
 import sys
+import math
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -87,6 +94,69 @@ if str(_SCRIPTS) not in sys.path:
 from example_out_layout import analysis_dir, fpga_dir, hwsim_dir, step_dir
 
 _log_file = None
+
+
+@dataclass(frozen=True)
+class ChipletConfig:
+    grid_x: int = 2
+    grid_y: int = 2
+    grid_n: int = 1
+    traffic_cost: float = 5.0
+    credits: int = 1
+    period: int = 1
+    bypass: bool = False
+
+    def __post_init__(self):
+        if any(type(n) is not int or n <= 0 for n in (self.grid_x, self.grid_y, self.grid_n)):
+            raise ValueError('chiplet grid dimensions must be positive integers')
+        if not math.isfinite(self.traffic_cost) or self.traffic_cost < 0:
+            raise ValueError('chiplet traffic cost must be finite and nonnegative')
+        self.bandwidth_hex()  # Validate hardware table size and C/P bounds early.
+
+    def environment(self):
+        return {'HWSIM_CHIPLET_MODE': '1',
+                'HWSIM_CHIPLET_GRID_X': str(self.grid_x),
+                'HWSIM_CHIPLET_GRID_Y': str(self.grid_y),
+                'HWSIM_CHIPLET_GRID_N': str(self.grid_n),
+                'HWSIM_INTERCHIP_TRAFFIC_COST': str(self.traffic_cost)}
+
+    def build_args(self):
+        return [f'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_X={self.grid_x} '
+                f'-D CHIPLET_GRID_Y={self.grid_y} -D CHIPLET_GRID_N={self.grid_n}']
+
+    def bandwidth_hex(self):
+        from chiplet_bandwidth import encode_bandwidth
+        return encode_bandwidth(self.grid_x, self.grid_y, credits=self.credits,
+                                period=self.period, bypass=self.bypass)
+
+
+def add_chiplet_arguments(parser):
+    group = parser.add_argument_group('chiplet fabric')
+    group.add_argument('--chiplets', action='store_true', help='Use a chiplet fabric (default 2x2, local GRID_N=1)')
+    for name, help_text in (
+        ('grid-x', 'Number of chiplet columns'), ('grid-y', 'Number of chiplet rows'),
+        ('grid-n', 'Local ModernHeteroSystem GRID_N in each chiplet'),
+        ('credits', 'Runtime data grants per period, per side/direction (default 1)'),
+        ('period', 'Runtime grant period in cycles (default 1)'),
+    ):
+        group.add_argument('--chiplet-' + name, type=int, default=None, help=help_text)
+    group.add_argument('--chiplet-traffic-cost', type=float, default=None,
+                       help='Annealing cost per inter-chiplet hop and traffic unit (default 5)')
+    group.add_argument('--chiplet-bypass', action='store_true', help='Bypass runtime inter-chiplet bandwidth throttling')
+
+
+def resolve_chiplets(args, parser):
+    fields = ('grid_x', 'grid_y', 'grid_n', 'traffic_cost', 'credits', 'period')
+    values = {key: getattr(args, 'chiplet_' + key) for key in fields
+              if getattr(args, 'chiplet_' + key) is not None}
+    if not (args.chiplets or values or args.chiplet_bypass):
+        return None
+    if args.fpga or args.fabric is not None or os.environ.get('HWSIM_FABRIC'):
+        parser.error('chiplet options cannot be combined with --fpga, --fabric or HWSIM_FABRIC')
+    try:
+        return ChipletConfig(**values, bypass=args.chiplet_bypass)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 class _TeeStream:
@@ -352,6 +422,7 @@ def stage_dfsim(
     fabric: Path | None = None,
     real_hex: bool = False,
     skip_fabric_capacity_check: bool = False,
+    chiplets: ChipletConfig | None = None,
 ) -> bool:
     """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR).
 
@@ -389,6 +460,8 @@ def stage_dfsim(
     }
     if timeout_secs is not None:
         dfsim_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = str(timeout_secs)
+    if chiplets:
+        dfsim_env.update(chiplets.environment())
     if real_hex:
         dfsim_env["HWSIM_DFSIM_REAL_HEX"] = "1"
         print("  [dfsim] real hex: loading .npy sidecars (SelectGen + tensors)")
@@ -418,7 +491,8 @@ def stage_dfsim(
 
 
 def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
-             skip_fabric_capacity_check: bool = False) -> bool:
+             skip_fabric_capacity_check: bool = False,
+             chiplets: ChipletConfig | None = None) -> bool:
     """Stage -p: hwsim place-and-route.
 
     *fabric* pins the CGRA fabric JSON that groups are placed onto. When None,
@@ -444,7 +518,8 @@ def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
     if skip_fabric_capacity_check:
         cmd.append("--skip-fabric-capacity-check")
 
-    rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=pnr_python_env())
+    rc = run(cmd, cwd=REPO_ROOT / "hwsim",
+             env={**pnr_python_env(), **(chiplets.environment() if chiplets else {})})
     return rc == 0
 
 
@@ -575,7 +650,8 @@ def ensure_elasticy_branch(branch: str) -> bool:
     return run(["git", "checkout", branch], cwd=REPO_ROOT / "elasticy") == 0
 
 
-def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None]:
+def stage_elasticy(out_dir: Path, fpga: bool = False,
+                   chiplets: ChipletConfig | None = None) -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
     Returns (success, bluesim_log_path).  The log is written to
@@ -604,6 +680,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None
     elasticy_dir = REPO_ROOT / "elasticy"
     bluesim_log = hwsim_out / "elasticy_bluesim.log"
     defs = ['BSC_DEFS=-D FPGA'] if fpga else []
+    if chiplets:
+        defs = chiplets.build_args()
 
     # Phase A: generate instructions.hex
     print("  Phase A: generating instructions.hex")
@@ -617,6 +695,31 @@ def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None
     )
     if rc != 0:
         return False, None
+
+    if chiplets:
+        # Run from the program directory: both instructions and metadata are local.
+        # Compile the production model; experimental generated patches are never used.
+        tag = f'chiplets_{chiplets.grid_x}x{chiplets.grid_y}_n{chiplets.grid_n}'
+        binary_dir = elasticy_dir / 'build' / 'bin' / tag
+        build = [*native_make(), 'b_compile', 'b_link',
+                 'TOPFILE=src/System/ChipletSystem.bsv', 'TOPMODULE=mkChipletSystemTest',
+                 *defs, f'B_SIM_BUILD_DIR=build/bluesim/{tag}', f'BIN_DIR={binary_dir}']
+        if run(build, cwd=elasticy_dir, env={'LC_ALL': 'C', 'LANG': 'C'}) != 0:
+            return False, None
+        run_dir = step_dir(out_dir)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(elasticy_dir / 'instructions.hex', run_dir / 'instructions.hex')
+        (run_dir / 'chiplet_bandwidth.hex').write_text(chiplets.bandwidth_hex())
+        rc = run([str(binary_dir / 'mkChipletSystemTest_b_sim')], cwd=run_dir,
+                 capture_file=bluesim_log)
+        from sweep_chiplet_bandwidth import completed_cycles
+        try:
+            cycles = completed_cycles(bluesim_log.read_text(), rc)
+        except (ValueError, OSError) as exc:
+            print(f'  [elasticy] chiplet run failed: {exc}', file=sys.stderr)
+            return False, bluesim_log
+        print(f'  [elasticy] chiplet execution cycles: {cycles}')
+        return True, bluesim_log
 
     # Phase B: full system simulation — capture output for [AW_TRACE …] parsing.
     # `make b_sim` only RUNS the binary, so the default arm builds first
@@ -948,7 +1051,9 @@ def main() -> None:
         action="store_true",
         help="Analysis: do not fail on cross-simulator cycle-span drift",
     )
+    add_chiplet_arguments(parser)
     args = parser.parse_args()
+    chiplets = resolve_chiplets(args, parser)
 
     global _log_file
     out_dir = (args.out_dir or (REPO_ROOT / "example" / "out" / args.program)).resolve()
@@ -971,6 +1076,10 @@ def main() -> None:
     if args.skip_fabric_capacity_check:
         print("[run_flow] skipping fabric capacity check")
     print(f"[run_flow] log → {log_path}")
+    if chiplets:
+        print(f'[run_flow] chiplets: {chiplets.grid_x}x{chiplets.grid_y}, '
+              f'local GRID_N={chiplets.grid_n}, traffic cost={chiplets.traffic_cost}, '
+              f'bandwidth={chiplets.credits}/{chiplets.period}, bypass={chiplets.bypass}')
 
     # -g builds fpga-branch artifacts (mini fabric, -D FPGA); outside --fpga the
     # placement and branch it needs are not set up, so refuse rather than imply.
@@ -1044,6 +1153,7 @@ def main() -> None:
             fabric=fabric,
             real_hex=args.dfsim_real_hex,
             skip_fabric_capacity_check=args.skip_fabric_capacity_check,
+            chiplets=chiplets,
         ) and ok
         if ok:
             stage_gantt(out_dir)
@@ -1054,13 +1164,14 @@ def main() -> None:
             dfsim=False,
             fabric=fabric,
             skip_fabric_capacity_check=args.skip_fabric_capacity_check,
+            chiplets=chiplets,
         ) and ok
 
     if run_all or args.x:
         ok = stage_hex(out_dir) and ok
 
     if run_all or args.e:
-        e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga)
+        e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga, chiplets=chiplets)
         ok = e_ok and ok
         elasticy_ok = e_ok
 
