@@ -65,7 +65,9 @@ module mkAccum#(
 
             // If the stage counter >= rank, produce output and clear accumulator
             if (tpl_2(inner_tuple) >= rank || (retile_mode && col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)))) begin
-                let out_rank = tpl_2(inner_tuple) - rank;
+                // Physical capacity can close a retile group before a logical
+                // rank boundary; it must not wrap subtraction into a high stop.
+                let out_rank = tpl_2(inner_tuple) >= rank ? tpl_2(inner_tuple) - rank : 0;
                 // t_st passes through from the drain-triggering flit; any
                 // logical-level decrement happens in the PMU bufferize
                 // (accum_reduces_t_st_level), mirroring dfsim accum.rs.

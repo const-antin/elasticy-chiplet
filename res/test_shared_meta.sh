@@ -41,4 +41,41 @@ test/SCU/elements/ScalarUnitRetileTest.bsv mkScalarUnitRetileTest
 test/SCU/elements/ScalarUnitRetileTest.bsv mkScalarUnitRetileThroughputTest
 test/SCU/elements/ScalarUnitAppendThroughputTest.bsv mkScalarUnitRowAppendThroughputTest
 test/SCU/elements/ScalarUnitAppendThroughputTest.bsv mkScalarUnitColAppendThroughputTest
+test/SCU/Operators/UnifiedMetaBoundaryTest.bsv mkUnifiedMetaBoundaryTest
+test/SCU/Operators/UnifiedMetaPartitionBoundaryTest.bsv mkUnifiedMetaPartitionBoundaryTest
+test/SCU/Operators/UnifiedMetaExtendedRoutingTest.bsv mkUnifiedMetaExtendedRoutingTest
+test/SCU/Operators/UnifiedMetaSkewTest.bsv mkUnifiedMetaSkewTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaHigherReshapeTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaGridEndCoverageTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaGridNoPadCoverageTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaGatherCoverageTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaMergeCoverageTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaContextsCoverageTest
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv mkUnifiedMetaZeroContextsTest
+test/SCU/elements/ScalarUnitCoverageTest.bsv mkScalarUnitExtractionCoverageTest
+test/SCU/elements/ScalarUnitCoverageTest.bsv mkScalarUnitRetileBoundaryTest
+test/SCU/elements/ScalarUnitAppendGridCoverageTest.bsv mkScalarUnitRowAppendGridCoverageTest
+test/SCU/elements/ScalarUnitAppendGridCoverageTest.bsv mkScalarUnitColAppendGridCoverageTest
 TESTS
+
+# Negative runtime tests must reach simulation and reject the precise invalid
+# contract. Do not accept a timeout, compiler failure or arbitrary $finish(1).
+while IFS='|' read -r file top diagnostic; do
+    log="build/shared-meta-checks/$top.log"
+    echo "Checking rejection $top"
+    make "TOPFILE=$file" "TOPMODULE=$top" b_compile_mono b_link b_sim >"$log" 2>&1 || true
+    if ! rg -q 'Bluesim simulation' "$log" || ! rg -q -F "$diagnostic" "$log" || rg -qi '\bFAIL(ED|URE)?\b|Error:' "$log"; then
+        tail -60 "$log"
+        exit 1
+    fi
+    echo "PASS expected rejection: $diagnostic"
+done <<'REJECTIONS'
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv|mkUnifiedMetaSelectZeroTripTest|ERROR Select requires a positive trip count
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv|mkUnifiedMetaSelectUnequalTripTest|ERROR Select contexts require equal trip counts
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv|mkUnifiedMetaChunkMissingPadTest|ERROR incomplete reshape requires a padding value
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv|mkUnifiedMetaGridEndMissingPadTest|ERROR incomplete reshape requires a padding value
+test/SCU/Operators/UnifiedMetaComplexCoverageTest.bsv|mkUnifiedMetaGridDataMissingPadTest|ERROR incomplete reshape requires a padding value
+test/SCU/elements/ScalarUnitCoverageTest.bsv|mkScalarUnitExtractionMaskRejectTest|ERROR TiledRetileStreamify filter_mask is unsupported
+test/SCU/elements/ScalarUnitCoverageTest.bsv|mkScalarUnitRowAppendBoundsRejectTest|ERROR RowWiseAppend index out of range at matrix boundary
+test/SCU/elements/ScalarUnitCoverageTest.bsv|mkScalarUnitColAppendBoundsRejectTest|ERROR ColWiseAppend index out of range at row boundary
+REJECTIONS

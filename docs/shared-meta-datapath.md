@@ -146,8 +146,9 @@ configured operator or complete it prematurely.
 
 ## Validation and limits
 
-The suite does **not** runtime-test every node or variant. See the
-[per-node coverage audit and explicit gaps](shared-meta-test-coverage.md).
+Every remaining MU node now has shared-core runtime coverage, and all migrated
+CU configurations have runtime tests. See the [per-node audit, negative tests
+and remaining contract limits](shared-meta-test-coverage.md).
 
 The shared Partition regression measures 64 data tokens plus End in 65 cycles
 for both rank-zero selector changes every token and rank-one selectors held
@@ -161,16 +162,18 @@ late feedback End, triggered/dynamic counters including zero counts, references
 and repeat deallocation, routing, CU packing and foreign-stream passthrough.
 Both CU append operators also emit 64 singleton matrices in 64 cycles with
 a fresh index per cycle, and 64 tiles from multi-tile matrices in 64 cycles.
-All 23 focused Bluesim tops pass. Run `res/test_shared_meta.sh` for the suite and its structural
-no-payload-storage audit.
+The expanded suite contains 38 positive and 8 expected-error Bluesim tops.
+Run `res/test_shared_meta.sh` for these and the structural no-payload-storage
+audit, and `res/test_generated_meta_cu.sh` for Rust-generated config integration.
 
 The architectural target is approximately 1 GHz ASIC operation. There is no
 process library or synthesis/place-and-route flow in this task. Bluesim II=1
 and BSC schedules prove cycle behavior, not clock timing closure or measured
 area savings.
 
-Focused Rust placement, configuration, emitter and scalar-simulation checks
-pass (28 tests). From the paired `hwsim` worktree, reproduce them with:
+The 33 focused Rust tests cover placement, configuration, emission and scalar
+behavior, including generic width-four retile/extraction layout checks. From
+the paired `hwsim` worktree, reproduce them with:
 
 ```sh
 cargo test --offline --lib hwsim::passes::nodetype::

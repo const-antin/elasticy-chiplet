@@ -55,3 +55,6 @@ build/bin/mkMetaUnitBenchmark_b_sim
 compact machine-readable results. The measurement did not change production sources.
 
 See [the coverage audit](shared-meta-test-coverage.md) for operator-level limits.
+
+These measurements predate the subsequent coverage fixes and rejection guards;
+the benchmark was not rerun after them.

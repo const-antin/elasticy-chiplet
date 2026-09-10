@@ -136,7 +136,7 @@ flowchart TB
   L0 --> COLAPP["mkColWiseAppend: tensor / vector / index"]
   L1 --> COLAPP
   L2 --> COLAPP
-  L0 --> EX["mkTiledRetileStreamify: column extraction"]
+  L0 --> EX["mkTiledRetileStreamify: full row/column extraction into row zero"]
   L0 --> BIG["mkAccumBigTile: external + PMU input"]
   L1 --> BIG
   BA["Dedicated big-accumulator ALU"] --> BIG

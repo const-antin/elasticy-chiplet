@@ -75,6 +75,46 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
     rule evaluate(!reconfiguring && configured);
         let headers = map(metaHeader, readVReg(input_bits));
         MetaDecision d = metaControl(instruction, state, headers);
+        // Select requires a positive trip count shared by the contexts of
+        // an interleaved round. Reject malformed input before any recipient
+        // can observe an initial value or acknowledge the trigger.
+        if (!completed && instruction.flow == MetaContexts && d.valid &&
+            !d.terminal && state.r[0] == 0) begin
+            UInt#(16) trip_count = truncate(headers[2].low);
+            if (trip_count == 0) begin
+                $display("ERROR Select requires a positive trip count");
+                $finish(1);
+                d = emptyMetaDecision(state);
+            end else if (state.r[2] != 0 && zeroExtend(trip_count) != state.r[1]) begin
+                $display("ERROR Select contexts require equal trip counts");
+                $finish(1);
+                d = emptyMetaDecision(state);
+            end
+        end
+        // A stream that needs padding cannot progress without a pad value.
+        // Diagnose the malformed shape instead of retaining its closing head
+        // forever. The upstream contract must supply complete chunks/grids
+        // when padding is disabled.
+        if (!completed && !instruction.pad_enabled && headers[0].valid) begin
+            Bool missing_pad = False;
+            if (instruction.flow == MetaChunk && instruction.parameters[1] == 0 && headers[0].data_token)
+                missing_pad = state.phase == 1 ||
+                    (headers[0].st != 0 && state.r[0] + 1 != instruction.parameters[0]);
+            if (instruction.flow == MetaGridChunk) begin
+                Bool origin = state.r[0] == 0 && state.r[1] == 0 && state.r[2] == 0;
+                Bool last = state.r[0] + 1 == instruction.parameters[0] &&
+                    state.r[1] + 1 == instruction.parameters[2] && state.r[2] + 1 == instruction.parameters[1];
+                // The origin/high-stop shortcut closes immediately without
+                // padding, just as the controller's origin-or-last branch does.
+                missing_pad = state.phase != 0 || (!origin && !last &&
+                    (headers[0].end_token || (headers[0].data_token && headers[0].st > 2)));
+            end
+            if (missing_pad) begin
+                $display("ERROR incomplete reshape requires a padding value");
+                $finish(1);
+                d = emptyMetaDecision(state);
+            end
+        end
         if (completed) begin
             // Scan feedback End may follow the output End around a loop.
             if (instruction.flow != MetaContexts) d = emptyMetaDecision(state);

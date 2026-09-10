@@ -60,10 +60,15 @@ module mkTiledRetileStreamify#(
                     next_col_idx <= tagged Valid col_idx[1];
                 end
 
-                let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
-                UInt#(32) bits_hi = (extend(col_idx[1]) + 1) * scalar_sz - 1;
-                UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
-                Tile row = in_tile[bits_hi : bits_lo];
+                // Packed tiles use row-major scalar order. Return the selected
+                // row or column as a vector packed into output row zero.
+                Tile row = 0;
+                for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
+                    UInt#(32) source = split_row ? zeroExtend(col_idx[1]) * fromInteger(valueOf(TILE_SIZE)) + fromInteger(i) :
+                        fromInteger(i * valueOf(TILE_SIZE)) + zeroExtend(col_idx[1]);
+                    Bit#(SizeOf#(Scalar)) scalar = truncate(in_tile >> (source * fromInteger(valueOf(SizeOf#(Scalar)))));
+                    row = row | (zeroExtend(scalar) << (i * valueOf(SizeOf#(Scalar))));
+                end
 
                 compute_output <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile row, out_st, t_st),
@@ -88,6 +93,10 @@ module mkTiledRetileStreamify#(
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
+            if (x.filter_mask) begin
+                $display("ERROR TiledRetileStreamify filter_mask is unsupported");
+                $finish(1);
+            end
             filter_mask <= x.filter_mask; split_row <= x.split_row;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;

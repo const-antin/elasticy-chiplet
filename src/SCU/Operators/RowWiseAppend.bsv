@@ -110,6 +110,10 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
                     following = st >= 2 ? RWA_WAIT_INDEX :
                         (st >= row_rank ? RWA_DRAIN_MATRIX : RWA_PATCH_ROW);
                 end else if (effective == RWA_SEEK_ROW) begin
+                    if (st >= 2) begin
+                        $display("ERROR RowWiseAppend index out of range at matrix boundary");
+                        $finish(1);
+                    end
                     if (st >= row_rank) remaining = remaining - fromInteger(valueOf(TILE_SIZE));
                 end else if (st >= 2) following = RWA_WAIT_INDEX;
                 if (ready) begin

@@ -112,6 +112,10 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
                     following = CWA_DRAIN_ROW;
                 end
                 if (effective == CWA_SEEK_COLUMN) begin
+                    if (st >= 1) begin
+                        $display("ERROR ColWiseAppend index out of range at row boundary");
+                        $finish(1);
+                    end
                     remaining = remaining - fromInteger(valueOf(TILE_SIZE));
                 end else if (st >= 2) following = CWA_WAIT_INDEX;
                 else if (st >= 1) begin
