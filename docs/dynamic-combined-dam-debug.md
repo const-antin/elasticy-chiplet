@@ -291,3 +291,44 @@ Raw comparison evidence is retained in
 `/tmp/pmu-scheduling-validation/full-stream-comparison.json` and
 `/tmp/pmu-scheduling-validation/differing-stream-bodies.json`.
 The updated interconnect visual was regenerated and opened for the final run.
+
+## Cache invalidation and explicit rebuilding
+
+The DAM chiplet cache hashes hardware source contents (including uncommitted
+edits), native adapters, build scripts, compiler identities and build settings.
+It checks artifact hashes on reuse and verifies that sources/toolchains did not
+change during compilation. Mesh dimensions and bandwidth do not require a new
+chiplet model when local GRID_N and hardware/build settings stay the same.
+The instruction encoder normally uses Make dependency timestamps.
+
+Add `--dam-force-rebuild` to a `run_flow --elasticy-backend dam -e ...` invocation
+to rebuild both the instruction encoder in a fresh directory and the chiplet
+model even if its cache is valid. A failed model build preserves the previous
+cached model. This is useful after external tool/library changes or restoring
+files with old timestamps. Ordinary Bluespec source edits already invalidate
+the content-addressed chiplet cache automatically.
+
+## One-bit rerun in the main checkout (2026-09-10)
+
+Both runs use a 2x2 mesh, GRID_N=2, depth-20 channels, bandwidth 1/1,
+scalar_bits=1 and optimization level 2. Both terminate automatically with all
+four workers initialized, finished and idle. Build time is excluded below;
+throughput is execution_cycles / DAM wall_seconds (global fabric cycles).
+
+| Placement | Run | Execution cycles | DAM wall seconds | Global cycles/s |
+| --- | --- | ---: | ---: | ---: |
+| Fresh full run_flow placement | run-01bkufcp | 59,465 | 97.6587375 | 608.906 |
+| Saved four-bit validation placement | run-u6bplckx | 59,879 | 99.477830208 | 601.933 |
+
+Outputs are under `example/out/dynamic_combined_dam_scalar1` and
+`example/out/dynamic_combined_dam_scalar1_same_placement`, respectively. Each
+contains the DAM `hwsim/dam/run-*/report.json` with timing and completion evidence.
+The second run explicitly reuses cached model `5820edd5000c`; its 59,879 execution
+cycles, 427,344 boundary transfers, and 166-cycle final quiet suffix match the
+previous four-bit run. The newly generated placement differs despite seed 42,
+so the saved-placement result is the appropriate cycle-count comparison.
+
+At 601.933 global cycles/s, 10 ms of target execution at a 1 GHz clock (10 million
+cycles) extrapolates to 16,613 seconds, approximately 4 hours 37 minutes. This
+assumes throughput stays similar for the longer workload; it is not a 10-million-
+cycle measurement. At 2 GHz the estimated wall time doubles.

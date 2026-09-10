@@ -79,6 +79,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import uuid
 import datetime
 import hashlib
 import json
@@ -664,7 +665,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
                    chiplets: ChipletConfig | None = None, backend: str = 'bluesim',
                    dam_max_cycles: int = 1_000_000,
                    dam_timeout_secs: float = 600, dam_scalar_bits: int = 1,
-                   dam_opt_level: int = 2, dam_link_mode: str = 'ordinary') -> tuple[bool, Path | None]:
+                   dam_opt_level: int = 2, dam_link_mode: str = 'ordinary',
+                   dam_force_rebuild: bool = False) -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
     Returns (success, bluesim_log_path).  The log is written to
@@ -703,6 +705,9 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         defs = [arg + f' -D SIM_SCALAR_BITS={dam_scalar_bits}' if arg.startswith('BSC_DEFS=') else arg for arg in defs]
         # BSC's .bo freshness does not encode command-line macro changes.
         encoder_key = hashlib.sha256((str(packed_bsv.resolve()) + repr(defs)).encode()).hexdigest()[:16]
+        if dam_force_rebuild:
+            # A fresh directory bypasses all timestamp-based encoder objects.
+            encoder_key += '-forced-' + uuid.uuid4().hex
         defs += [f'B_SIM_BUILD_DIR=build/dam-encoder/{encoder_key}',
                  f'BIN_DIR=build/dam-encoder/{encoder_key}/bin']
 
@@ -724,7 +729,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         try:
             return dam_backend.run(out_dir, chiplets, repo_root=REPO_ROOT,
                                    max_cycles=dam_max_cycles, timeout_secs=dam_timeout_secs,
-                                   scalar_bits=dam_scalar_bits, opt_level=dam_opt_level, link_mode=dam_link_mode)
+                                   scalar_bits=dam_scalar_bits, opt_level=dam_opt_level, link_mode=dam_link_mode,
+                                   force_rebuild=dam_force_rebuild)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f'  [dam] failed: {exc}', file=sys.stderr)
             bluesim_log.write_text(f'ERROR: DAM backend: {exc}\n')
@@ -1088,6 +1094,8 @@ def main() -> None:
     add_chiplet_arguments(parser)
     parser.add_argument('--elasticy-backend', choices=('bluesim', 'dam'), default='bluesim',
                         help='Hardware simulation backend (default: bluesim; dam requires chiplets)')
+    parser.add_argument('--dam-force-rebuild', action='store_true',
+                        help='Rebuild the DAM chiplet model and instruction encoder even when cached')
     parser.add_argument('--dam-scalar-bits', type=int, choices=(1, 4), default=1,
                         help='DAM scalar width; 1 is a speed configuration, 4 preserves the original width')
     parser.add_argument('--dam-opt-level', type=int, choices=range(4), default=2)
@@ -1100,6 +1108,8 @@ def main() -> None:
     chiplets = resolve_chiplets(args, parser)
     if args.elasticy_backend == 'dam' and (chiplets is None or args.fpga):
         parser.error('--elasticy-backend dam requires --chiplets and cannot be combined with --fpga')
+    if args.dam_force_rebuild and args.elasticy_backend != 'dam':
+        parser.error('--dam-force-rebuild requires --elasticy-backend dam')
     if args.dam_max_cycles <= 0 or not math.isfinite(args.dam_timeout_secs) or args.dam_timeout_secs <= 0:
         parser.error('DAM cycle and wall-clock limits must be positive and finite')
 
@@ -1222,7 +1232,8 @@ def main() -> None:
         e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga, chiplets=chiplets,
             backend=args.elasticy_backend, dam_max_cycles=args.dam_max_cycles,
             dam_timeout_secs=args.dam_timeout_secs, dam_scalar_bits=args.dam_scalar_bits,
-            dam_opt_level=args.dam_opt_level, dam_link_mode=args.dam_link_mode)
+            dam_opt_level=args.dam_opt_level, dam_link_mode=args.dam_link_mode,
+            dam_force_rebuild=args.dam_force_rebuild)
         ok = e_ok and ok
         elasticy_ok = e_ok
 
