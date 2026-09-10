@@ -95,7 +95,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
                 'sources': {str(p.relative_to(repo)): digest(p) for p in source_files(repo)}}
 
 
-def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary') -> Path:
+def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False) -> Path:
     if type(grid_n) is not int or not 1 <= grid_n <= 31:
         raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 64x64 coordinates')
     if type(scalar_bits) is not int or scalar_bits not in (1, 4) or type(opt_level) is not int or opt_level not in range(4) or link_mode not in ('ordinary', 'symbolic'):
@@ -105,7 +105,7 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
     cache = repo / 'sim/dam/artifacts/node-cache'
     destination = cache / key
     with locked(cache / f'{key}.lock'):
-        if valid_cache(destination, key):
+        if not force_rebuild and valid_cache(destination, key):
             print(f'  [dam] reusing GRID_N={grid_n} model {key[:12]}', flush=True)
             return destination
         print(f'  [dam] building GRID_N={grid_n} model {key[:12]}', flush=True)
@@ -124,7 +124,7 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
                       'artifacts': {name: digest(staging / name) for name in artifact_names()}}
             (staging / 'cache.json').write_text(json.dumps(record, indent=2) + '\n')
             if destination.exists():
-                shutil.rmtree(destination)  # Only this invalid, locked cache key.
+                shutil.rmtree(destination)  # Replace only this locked key after a successful validated build.
             staging.rename(destination)
     return destination
 
@@ -214,7 +214,8 @@ def merge_logs(run_dir: Path, output: Path, count: int):
 
 
 def run_config(config_path: Path, *, timeout_secs: float = 600,
-               log_path: Path | None = None, elasticy_root: Path | None = None):
+               log_path: Path | None = None, elasticy_root: Path | None = None,
+               force_rebuild: bool = False):
     """Run a standalone config; relative paths are based on its containing folder.
 
     Omit model to build/cache GRID_N automatically. Returns (success, merged_log).
@@ -236,8 +237,10 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         if key in config:
             path = Path(config[key]).expanduser()
             config[key] = str((config_path.parent / path).resolve())
+    if force_rebuild and 'model' in config:
+        raise ValueError('force_rebuild requires an automatically built model')
     if 'model' not in config:
-        config['model'] = str(ensure_model(root, n, config.get('opt_level', 2), config.get('scalar_bits', 1), config.get('link_mode', 'ordinary')) / 'node')
+        config['model'] = str(ensure_model(root, n, config.get('opt_level', 2), config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'), force_rebuild=force_rebuild) / 'node')
     model_dir = Path(config['model']).parent
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])

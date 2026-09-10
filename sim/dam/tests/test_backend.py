@@ -182,3 +182,21 @@ def test_wrong_scalar_build_is_not_published(cache, monkeypatch):
     with pytest.raises(ValueError, match='metadata does not match'):
         dam.ensure_model(repo, 1)
     assert not list((repo / 'sim/dam/artifacts/node-cache').glob('*/cache.json'))
+
+
+def test_force_rebuild_refreshes_valid_cache_and_preserves_it_on_failure(cache, monkeypatch):
+    repo, _, builds = cache
+    directory = dam.ensure_model(repo, 1)
+    assert dam.ensure_model(repo, 1, force_rebuild=True) == directory
+    assert len(builds) == 2
+    assert dam.valid_cache(directory, directory.name)
+    assert dam.ensure_model(repo, 1) == directory
+    assert len(builds) == 2
+
+    def fail(*args):
+        raise RuntimeError('compiler failed')
+
+    monkeypatch.setattr(dam, 'build_model', fail)
+    with pytest.raises(RuntimeError, match='compiler failed'):
+        dam.ensure_model(repo, 1, force_rebuild=True)
+    assert dam.valid_cache(directory, directory.name)
