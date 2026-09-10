@@ -34,7 +34,7 @@ endfunction
 // index remains at the input head until the logical matrix boundary, matching
 // the reference model's peek-then-dequeue convention.
 interface ColWiseAppend_IFC;
-    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     interface RecvCommit#(ChannelMessageBits) recv_tensor;
     interface RecvCommit#(ChannelMessageBits) recv_vector;
     interface RecvCommit#(ChannelMessageBits) recv_index;
@@ -75,76 +75,59 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
-    // Latch but do not dequeue the index. Its producer continues presenting
-    // the same head element until the matrix's st >= 2 tile is acknowledged.
-    rule latch_index if (configured == CONFIGURED &&& !reconfiguring &&&
-                         state == CWA_WAIT_INDEX &&&
-                         index_message.body matches tagged Tag_Data .i_tuple &&&
-                         tpl_1(i_tuple) matches tagged Tag_Tile .i_tile);
-        let idx = unpack(truncate(i_tile));
-        column_index <= idx;
-        remaining_column <= idx;
-        state <= CWA_SEEK_COLUMN;
-    endrule
+    Wire#(UInt#(32)) next_column_index <- mkDWire(column_index);
 
-    rule select_target_column if (configured == CONFIGURED &&& !reconfiguring &&&
-                                  state == CWA_SEEK_COLUMN &&&
-                                  remaining_column < fromInteger(valueOf(TILE_SIZE)));
-        state <= CWA_PATCH_COLUMN;
-    endrule
-
-    rule forward_before_target if (configured == CONFIGURED &&& !reconfiguring &&&
-                                   state == CWA_SEEK_COLUMN &&&
-                                   remaining_column >= fromInteger(valueOf(TILE_SIZE)) &&&
-                                   tensor_message.body matches tagged Tag_Data .t_tuple &&&
-                                   tpl_1(t_tuple) matches tagged Tag_Tile .*);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Data t_tuple,
-            id: tensor_message.id
-        };
-        next_remaining_column <= remaining_column - fromInteger(valueOf(TILE_SIZE));
-    endrule
-
-    rule patch_target_column if (configured == CONFIGURED &&& !reconfiguring &&&
-                                 state == CWA_PATCH_COLUMN &&&
-                                 tensor_message.body matches tagged Tag_Data .t_tuple &&&
-                                 tpl_1(t_tuple) matches tagged Tag_Tile .t_tile &&&
-                                 vector_message.body matches tagged Tag_Data .v_tuple &&&
-                                 tpl_1(v_tuple) matches tagged Tag_Tile .v_tile);
-        let st = tpl_2(t_tuple);
-        let patched = replaceTileColumn(t_tile, v_tile, remaining_column);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile patched, st, tpl_3(t_tuple)),
-            id: tensor_message.id
-        };
-        patch_consumes_vector <= True;
-        if (st >= 2) begin
-            next_state <= CWA_WAIT_INDEX;
-            matrix_consumes_index <= True;
-        end else if (st >= 1) begin
-            next_state <= CWA_SEEK_COLUMN;
-            next_remaining_column <= column_index;
-        end else begin
-            next_state <= CWA_DRAIN_ROW;
-        end
-    endrule
-
-    rule forward_row_tail if (configured == CONFIGURED &&& !reconfiguring &&&
-                              state == CWA_DRAIN_ROW &&&
-                              tensor_message.body matches tagged Tag_Data .t_tuple &&&
-                              tpl_1(t_tuple) matches tagged Tag_Tile .*);
-        let st = tpl_2(t_tuple);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Data t_tuple,
-            id: tensor_message.id
-        };
-        if (st >= 2) begin
-            next_state <= CWA_WAIT_INDEX;
-            matrix_consumes_index <= True;
-        end else if (st >= 1) begin
-            next_state <= CWA_SEEK_COLUMN;
-            next_remaining_column <= column_index;
-        end
+    // Index selection and row restart are combinational, so even consecutive
+    // singleton matrices can patch on every cycle without internal tile state.
+    rule compute_data (configured == CONFIGURED &&& !reconfiguring &&&
+        tensor_message.body matches tagged Tag_Data .t_tuple &&&
+        tpl_1(t_tuple) matches tagged Tag_Tile .t_tile);
+            Bool have_index = state != CWA_WAIT_INDEX;
+            UInt#(32) original = column_index;
+            UInt#(32) remaining = remaining_column;
+            ColWiseAppendState effective = state;
+            if (state == CWA_WAIT_INDEX) begin
+                if (index_message.body matches tagged Tag_Data .i_tuple &&&
+                    tpl_1(i_tuple) matches tagged Tag_Tile .i_tile) begin
+                    original = unpack(truncate(i_tile));
+                    remaining = original;
+                    effective = CWA_SEEK_COLUMN;
+                    have_index = True;
+                end
+            end
+            if (effective == CWA_SEEK_COLUMN && remaining < fromInteger(valueOf(TILE_SIZE)))
+                effective = CWA_PATCH_COLUMN;
+            if (have_index) begin
+                let st = tpl_2(t_tuple);
+                Tile result = t_tile;
+                Bool ready = True;
+                ColWiseAppendState following = effective;
+                if (effective == CWA_PATCH_COLUMN) begin
+                    ready = False;
+                    if (vector_message.body matches tagged Tag_Data .v_tuple &&&
+                        tpl_1(v_tuple) matches tagged Tag_Tile .v_tile) begin
+                        result = replaceTileColumn(t_tile, v_tile, remaining);
+                        ready = True;
+                    end
+                    following = CWA_DRAIN_ROW;
+                end
+                if (effective == CWA_SEEK_COLUMN) begin
+                    remaining = remaining - fromInteger(valueOf(TILE_SIZE));
+                end else if (st >= 2) following = CWA_WAIT_INDEX;
+                else if (st >= 1) begin
+                    following = CWA_SEEK_COLUMN;
+                    remaining = original;
+                end
+                if (ready) begin
+                    output_message <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Data tuple3(tagged Tag_Tile result, st, tpl_3(t_tuple)), id: tensor_message.id};
+                    next_state <= following;
+                    next_remaining_column <= remaining;
+                    next_column_index <= original;
+                    patch_consumes_vector <= effective == CWA_PATCH_COLUMN;
+                    matrix_consumes_index <= following == CWA_WAIT_INDEX;
+                end
+            end
     endrule
 
     rule handle_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
@@ -196,6 +179,7 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
                 if (matrix_consumes_index) consume_index.send();
                 state <= next_state;
                 remaining_column <= next_remaining_column;
+                column_index <= next_column_index;
             end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -203,7 +187,7 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
         endmethod
     endinterface
 
-    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_ColWiseAppend .x) begin
             column_index <= 0;

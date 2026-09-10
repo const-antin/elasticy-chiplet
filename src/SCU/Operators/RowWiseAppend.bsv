@@ -32,9 +32,10 @@ endfunction
 // scalar in the low bits of index's Tag_Tile. Rows before the physical tile
 // row containing the index pass through unchanged; the selected packed row is
 // replaced across that whole tile-grid row; the matrix tail then passes
-// through unchanged. One index is consumed at the start of each matrix.
+// through unchanged. One index is consumed with the first tensor transaction
+// of each matrix.
 interface RowWiseAppend_IFC;
-    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     interface RecvCommit#(ChannelMessageBits) recv_tensor;
     interface RecvCommit#(ChannelMessageBits) recv_vector;
     interface RecvCommit#(ChannelMessageBits) recv_index;
@@ -74,67 +75,52 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
-    // The row index is consumed before this matrix's first tensor tile.
-    rule load_index if (configured == CONFIGURED &&& !reconfiguring &&&
-                        state == RWA_WAIT_INDEX &&&
-                        index_message.body matches tagged Tag_Data .i_tuple &&&
-                        tpl_1(i_tuple) matches tagged Tag_Tile .i_tile);
-        remaining_row <= unpack(truncate(i_tile));
-        consume_index.send();
-        state <= RWA_SEEK_ROW;
-    endrule
+    Wire#(Bool) starts_matrix <- mkDWire(False);
 
-    // Turn the absolute row into a physical-tile-local row. Each tensor row
-    // boundary skips TILE_SIZE logical rows.
-    rule select_target_row if (configured == CONFIGURED &&& !reconfiguring &&&
-                               state == RWA_SEEK_ROW &&&
-                               remaining_row < fromInteger(valueOf(TILE_SIZE)));
-        state <= RWA_PATCH_ROW;
-    endrule
-
-    rule forward_before_target if (configured == CONFIGURED &&& !reconfiguring &&&
-                                   state == RWA_SEEK_ROW &&&
-                                   remaining_row >= fromInteger(valueOf(TILE_SIZE)) &&&
-                                   tensor_message.body matches tagged Tag_Data .t_tuple &&&
-                                   tpl_1(t_tuple) matches tagged Tag_Tile .*);
-        let st = tpl_2(t_tuple);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Data t_tuple,
-            id: tensor_message.id
-        };
-        if (st >= row_rank)
-            next_remaining_row <= remaining_row - fromInteger(valueOf(TILE_SIZE));
-    endrule
-
-    rule patch_target_row if (configured == CONFIGURED &&& !reconfiguring &&&
-                              state == RWA_PATCH_ROW &&&
-                              tensor_message.body matches tagged Tag_Data .t_tuple &&&
-                              tpl_1(t_tuple) matches tagged Tag_Tile .t_tile &&&
-                              vector_message.body matches tagged Tag_Data .v_tuple &&&
-                              tpl_1(v_tuple) matches tagged Tag_Tile .v_tile);
-        let st = tpl_2(t_tuple);
-        let patched = replaceTileRow(t_tile, v_tile, remaining_row);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile patched, st, tpl_3(t_tuple)),
-            id: tensor_message.id
-        };
-        patch_consumes_vector <= True;
-        if (st >= 2)
-            next_state <= RWA_WAIT_INDEX;
-        else if (st >= row_rank)
-            next_state <= RWA_DRAIN_MATRIX;
-    endrule
-
-    rule forward_after_target if (configured == CONFIGURED &&& !reconfiguring &&&
-                                  state == RWA_DRAIN_MATRIX &&&
-                                  tensor_message.body matches tagged Tag_Data .t_tuple &&&
-                                  tpl_1(t_tuple) matches tagged Tag_Tile .*);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Data t_tuple,
-            id: tensor_message.id
-        };
-        if (tpl_2(t_tuple) >= 2)
-            next_state <= RWA_WAIT_INDEX;
+    // Resolve index loading and tile selection in the transaction itself.
+    // Only narrow state commits on ack; stalled payload remains upstream.
+    rule compute_data (configured == CONFIGURED &&& !reconfiguring &&&
+        tensor_message.body matches tagged Tag_Data .t_tuple &&&
+        tpl_1(t_tuple) matches tagged Tag_Tile .t_tile);
+            Bool have_index = state != RWA_WAIT_INDEX;
+            UInt#(32) remaining = remaining_row;
+            RowWiseAppendState effective = state;
+            if (state == RWA_WAIT_INDEX) begin
+                if (index_message.body matches tagged Tag_Data .i_tuple &&&
+                    tpl_1(i_tuple) matches tagged Tag_Tile .i_tile) begin
+                    remaining = unpack(truncate(i_tile));
+                    effective = RWA_SEEK_ROW;
+                    have_index = True;
+                end
+            end
+            if (effective == RWA_SEEK_ROW && remaining < fromInteger(valueOf(TILE_SIZE)))
+                effective = RWA_PATCH_ROW;
+            if (have_index) begin
+                let st = tpl_2(t_tuple);
+                Tile result = t_tile;
+                Bool ready = True;
+                RowWiseAppendState following = effective;
+                if (effective == RWA_PATCH_ROW) begin
+                    ready = False;
+                    if (vector_message.body matches tagged Tag_Data .v_tuple &&&
+                        tpl_1(v_tuple) matches tagged Tag_Tile .v_tile) begin
+                        result = replaceTileRow(t_tile, v_tile, remaining);
+                        ready = True;
+                    end
+                    following = st >= 2 ? RWA_WAIT_INDEX :
+                        (st >= row_rank ? RWA_DRAIN_MATRIX : RWA_PATCH_ROW);
+                end else if (effective == RWA_SEEK_ROW) begin
+                    if (st >= row_rank) remaining = remaining - fromInteger(valueOf(TILE_SIZE));
+                end else if (st >= 2) following = RWA_WAIT_INDEX;
+                if (ready) begin
+                    output_message <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Data tuple3(tagged Tag_Tile result, st, tpl_3(t_tuple)), id: tensor_message.id};
+                    next_state <= following;
+                    next_remaining_row <= remaining;
+                    patch_consumes_vector <= effective == RWA_PATCH_ROW;
+                    starts_matrix <= state == RWA_WAIT_INDEX;
+                end
+            end
     endrule
 
     rule handle_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
@@ -183,6 +169,7 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
             end else begin
                 consume_tensor.send();
                 if (patch_consumes_vector) consume_vector.send();
+                if (starts_matrix) consume_index.send();
                 state <= next_state;
                 remaining_row <= next_remaining_row;
             end
@@ -192,7 +179,7 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
         endmethod
     endinterface
 
-    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RowWiseAppend .x) begin
             row_rank <= x.row_rank;

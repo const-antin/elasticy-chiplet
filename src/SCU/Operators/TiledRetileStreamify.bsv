@@ -18,7 +18,7 @@ typedef 4 TILED_RETILE_STREAMIFY_NUM_OUTPUTS;
 
 // TiledRetileStreamify
 interface TiledRetileStreamify_IFC;
-    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
@@ -85,7 +85,7 @@ module mkTiledRetileStreamify#(
         end
     endrule
 
-    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
             filter_mask <= x.filter_mask; split_row <= x.split_row;

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This directory contains the 27 individual compute and stream-manipulation operators that form the datapath primitives of the Elasticy reconfigurable architecture. Each operator is a self-contained BSV module that processes `ChannelMessage` streams using the `CommitIfc` handshake protocol. Operators are not instantiated directly by the top-level system; instead, the reconfigurable element wrappers in `src/SCU/elements/` select and wire them based on runtime configuration.
+This directory contains compute operators and standalone stream-operator reference implementations. The production MU instantiates only `UnifiedMeta.bsv`, whose shared control lives in `MetaInstructions`, `MetaDecode`, `MetaControlTypes`, `MetaControl` and `MetaComplexControl`. It forwards payloads without internal tile storage. See the [datapath and instruction design](../../../docs/shared-meta-datapath.md). AccumRetile is a compatibility wrapper around the CU accumulator; row/column append and retile extraction are CU operators.
 
 ## Key Concepts
 

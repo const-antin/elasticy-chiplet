@@ -1,4 +1,5 @@
 import Parameters::*;
+import MetaInstructions::*;
 import Vector::*;
 import PMUTypes::*;
 
@@ -326,7 +327,6 @@ typedef struct {
 } TakeLastConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
-    AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
     ExpandRefConfig Tag_ExpandRef;
     FlattenConfig Tag_Flatten;
@@ -339,7 +339,6 @@ typedef union tagged {
     ReshapeConfig Tag_Reshape;
     RotateConfig Tag_Rotate;
     TiledReshapeConfig Tag_TiledReshape;
-    TiledRetileStreamifyConfig Tag_RetileStreamify;
     CounterConfig Tag_Counter;
     FlatMapCounterConfig Tag_FlatMapCounter;
     PrinterConfig Tag_Printer;
@@ -351,11 +350,10 @@ typedef union tagged {
     FilterLastTileConfig Tag_FilterLastTile;
     StepParallelizeConfig Tag_StepParallelize;
     StepDeparallelizeConfig Tag_StepDeparallelize;
-    RowWiseAppendConfig Tag_RowWiseAppend;
-    ColWiseAppendConfig Tag_ColWiseAppend;
     SelectConfig Tag_Select;
     FilterConfig Tag_Filter;
     TakeLastConfig Tag_TakeLast;
+    MetaInstruction Tag_MetaInstruction;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -367,9 +365,8 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
 
     case (cfg) matches
-        tagged Tag_AccumRetile .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
+        tagged Tag_MetaInstruction .x: begin
+            input_indices = x.inputs; output_indices = x.outputs;
         end
         tagged Tag_Broadcast .x: begin
             input_indices[0] = tagged Valid x.input_idx;
@@ -429,12 +426,8 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
-        tagged Tag_RetileStreamify .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
         tagged Tag_Counter .x: begin
-            // Counter has no input, only output
+            input_indices[0] = x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_FlatMapCounter .x: begin
@@ -490,18 +483,6 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         end
         tagged Tag_StepDeparallelize .x: begin
             input_indices = x.input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_RowWiseAppend .x: begin
-            input_indices[0] = tagged Valid x.tensor_idx;
-            input_indices[1] = tagged Valid x.vector_idx;
-            input_indices[2] = tagged Valid x.index_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_ColWiseAppend .x: begin
-            input_indices[0] = tagged Valid x.tensor_idx;
-            input_indices[1] = tagged Valid x.vector_idx;
-            input_indices[2] = tagged Valid x.index_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Select .x: begin
@@ -596,6 +577,26 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
 
     case (cfg) matches
+        tagged Tag_AccumRetile .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_RowWiseAppend .x: begin
+            input_indices[0] = tagged Valid x.tensor_idx;
+            input_indices[1] = tagged Valid x.vector_idx;
+            input_indices[2] = tagged Valid x.index_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_ColWiseAppend .x: begin
+            input_indices[0] = tagged Valid x.tensor_idx;
+            input_indices[1] = tagged Valid x.vector_idx;
+            input_indices[2] = tagged Valid x.index_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_RetileStreamify .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
         tagged Tag_UnaryMap .x: begin
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
@@ -701,6 +702,10 @@ typedef struct {
 } AccumulateConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
+    AccumRetileConfig Tag_AccumRetile;
+    RowWiseAppendConfig Tag_RowWiseAppend;
+    ColWiseAppendConfig Tag_ColWiseAppend;
+    TiledRetileStreamifyConfig Tag_RetileStreamify;
     AccumulateBigTileConfig Tag_AccumBigTile;
     AccumulateConfig Tag_Accum;
     UnaryMapConfig Tag_UnaryMap;

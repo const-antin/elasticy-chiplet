@@ -30,6 +30,9 @@ module mkAccum#(
     PulseWire reconfiguring <- mkPulseWire;
 
     Reg#(StopToken) rank <- mkReg(0);
+    Reg#(Bool) retile_mode <- mkReg(False);
+    Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_ptr <- mkReg(0);
+    Wire#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) next_col_ptr <- mkDWire(0);
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     
@@ -40,25 +43,28 @@ module mkAccum#(
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
-    Reg#(Bool) rg_input_end_token_recv <- mkReg(False);
+    Wire#(Bool) flushing_before_end <- mkDWire(False);
     Reg#(Bool) rg_pending_end_token <- mkReg(False);
     Reg#(GlobalPortID) rg_pending_end_id <- mkRegU;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    rule run_accum if (!reconfiguring &&& configured == CONFIGURED);
+    rule run_accum if (!reconfiguring &&& configured == CONFIGURED &&& !rg_pending_end_token);
         // Only operate on our selected input port)
         if (input_message.body matches tagged Tag_Data .inner_tuple) begin
             // If accumulator is invalid, start new accumulation
             let in_tile = tpl_1(inner_tuple).Tag_Tile;
             Tile new_acc = ?;
-            if (isValid(acc)) begin
+            if (retile_mode) begin
+                UInt#(32) shift_bits = fromInteger(valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE)) * zeroExtend(col_ptr);
+                new_acc = fromMaybe(0, acc) | (in_tile << shift_bits);
+            end else if (isValid(acc)) begin
                 new_acc = compute_binary(acc.Valid, in_tile, opc);
             end else begin
                 new_acc = in_tile;
             end
 
             // If the stage counter >= rank, produce output and clear accumulator
-            if (tpl_2(inner_tuple) >= rank) begin
+            if (tpl_2(inner_tuple) >= rank || (retile_mode && col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)))) begin
                 let out_rank = tpl_2(inner_tuple) - rank;
                 // t_st passes through from the drain-triggering flit; any
                 // logical-level decrement happens in the PMU bufferize
@@ -68,27 +74,29 @@ module mkAccum#(
                     id: input_message.id
                 };
                 next_acc <= tagged Invalid;
+                next_col_ptr <= 0;
             end else begin
                 next_acc <= tagged Valid new_acc;
+                if (retile_mode) next_col_ptr <= col_ptr + 1;
                 input_used.send();
             end
         end else if (input_message.body matches tagged Tag_EndToken) begin
-            if (isValid(acc)) begin
+            if (isValid(acc) && !retile_mode) begin
                 // Emit remaining accumulated state before end token
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile acc.Valid, rank, 0),
                     id: input_message.id
                 };
                 next_acc <= tagged Invalid;
-                rg_pending_end_token <= True;
-                rg_pending_end_id <= input_message.id;
+                flushing_before_end <= True;
             end else begin
-                // No pending state, just forward end token
+                next_acc <= tagged Invalid;
+                next_col_ptr <= 0;
+                // No pending arithmetic state, just forward end token
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_EndToken,
                     id: input_message.id
                 };
-                rg_input_end_token_recv <= True;
             end
         end
     endrule
@@ -108,23 +116,30 @@ module mkAccum#(
     
     rule update_acc if (input_used);
         acc <= next_acc;
+        col_ptr <= next_col_ptr;
     endrule
 
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
+        col_ptr <= 0;
+        acc <= tagged Invalid;
         
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin
             rank <= x.rank; opc <= x.opc;
-            acc <= tagged Invalid;
+            retile_mode <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
             rg_pending_end_token <= False;
-            rg_input_end_token_recv <= False;
+        end else if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin
+            rank <= x.rank;
+            retile_mode <= True;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+            rg_pending_end_token <= False;
         end else begin
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
             rg_pending_end_token <= False;
-            rg_input_end_token_recv <= False;
         end 
     endmethod 
 
@@ -134,9 +149,11 @@ module mkAccum#(
             if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
                 rg_pending_end_token <= False;
-                rg_input_end_token_recv <= True;
+            end else if (flushing_before_end) begin
+                rg_pending_end_token <= True;
+                rg_pending_end_id <= input_message.id;
             end
-            input_used.send();
+            if (!rg_pending_end_token) input_used.send();
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();

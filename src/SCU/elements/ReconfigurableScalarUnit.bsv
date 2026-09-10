@@ -13,6 +13,9 @@ import ALU::*;
 import AccumBigTile::*;
 
 import Accum::*;
+import RowWiseAppend::*;
+import ColWiseAppend::*;
+import TiledRetileStreamify::*;
 import UnaryMap::*;
 import BinaryMap::*;
 
@@ -26,6 +29,9 @@ typedef enum {
     UnaryMap_Selected,
     BinaryMap_Selected,
     AccumBigTile_Selected,
+    RowWiseAppend_Selected,
+    ColWiseAppend_Selected,
+    RetileStreamify_Selected,
     None_Selected
 } SelectedCU deriving (Bits, Eq, FShow);
 
@@ -39,6 +45,10 @@ endinterface
 function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     if (new_config matches tagged Valid .v) begin
         case (v) matches
+            tagged Tag_AccumRetile .x: return Accum_Selected;
+            tagged Tag_RowWiseAppend .x: return RowWiseAppend_Selected;
+            tagged Tag_ColWiseAppend .x: return ColWiseAppend_Selected;
+            tagged Tag_RetileStreamify .x: return RetileStreamify_Selected;
             tagged Tag_Accum .x: return Accum_Selected;
             tagged Tag_UnaryMap .x: return UnaryMap_Selected;
             tagged Tag_BinaryMap .x: return BinaryMap_Selected;
@@ -49,37 +59,7 @@ function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_
     end
 endfunction
 
-function Tuple2#(
-    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))),
-    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))
-) decodeComputeUnitIndices(ReconfigurableComputeUnitConfig cfg);
-    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
-    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
 
-    case (cfg) matches
-        tagged Tag_Accum .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_UnaryMap .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_BinaryMap .x: begin
-            input_indices[0] = tagged Valid x.input_idx[0];
-            input_indices[1] = tagged Valid x.input_idx[1];
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_AccumBigTile .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            input_indices[1] = tagged Valid x.partial_input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-            output_indices[1] = tagged Valid x.partial_output_idx;
-        end
-    endcase
-
-    return tuple2(input_indices, output_indices);
-endfunction
 
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
@@ -98,6 +78,9 @@ module mkReconfigurableComputeUnit#(
     PulseWire reconfiguring <- mkPulseWire;
 
     // Operators (always instantiated; config selects which one is active)
+    let row_wise_append <- mkRowWiseAppend(id);
+    let col_wise_append <- mkColWiseAppend(id);
+    let tiledretilestreamify <- mkTiledRetileStreamify(id);
     let accum <- mkAccum(alu_accum.compute_binary, id);
     let accumbigtile <- mkAccumBigTile(alu_accumbigtile.compute_binary, id);
     let unarymap <- mkUnaryMap(alu_unary.compute_unary, id);
@@ -121,6 +104,9 @@ module mkReconfigurableComputeUnit#(
         // Logical input 0: primary stream
         if (demuxed_inputs[0] matches tagged Valid .m) begin
             accum.recv.datain(m);
+            row_wise_append.recv_tensor.datain(m);
+            col_wise_append.recv_tensor.datain(m);
+            tiledretilestreamify.recv.datain(m);
             accumbigtile.recv_from_ext.datain(m);
             unarymap.recv.datain(m);
             binarymap.recv[0].datain(m);
@@ -129,7 +115,13 @@ module mkReconfigurableComputeUnit#(
         // Logical input 1: secondary stream (BinaryMap second operand)
         if (demuxed_inputs[1] matches tagged Valid .m) begin
             binarymap.recv[1].datain(m);
+            row_wise_append.recv_vector.datain(m);
+            col_wise_append.recv_vector.datain(m);
             accumbigtile.recv_from_pmu.datain(m);
+        end
+        if (demuxed_inputs[2] matches tagged Valid .m) begin
+            row_wise_append.recv_index.datain(m);
+            col_wise_append.recv_index.datain(m);
         end
     endrule
 
@@ -138,6 +130,12 @@ module mkReconfigurableComputeUnit#(
         if (i == 0) begin
             if (accum.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), accum.send.ack);
+            end else if (row_wise_append.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, row_wise_append.send.ack);
+            end else if (col_wise_append.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, col_wise_append.send.ack);
+            end else if (tiledretilestreamify.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
             end else if (accumbigtile.send_to_ext.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), accumbigtile.send_to_ext.ack);
             end else if (unarymap.send.dataout() matches tagged Valid .v) begin
@@ -230,6 +228,7 @@ module mkReconfigurableComputeUnit#(
 
         // Logical input 0 can be consumed by Accum/AccumBigTile/UnaryMap/BinaryMap(op0)
         deq_from[0] =
+            row_wise_append.recv_tensor.accept || col_wise_append.recv_tensor.accept || tiledretilestreamify.recv.accept ||
             accum.recv.accept
             || accumbigtile.recv_from_ext.accept
             || unarymap.recv.accept
@@ -237,8 +236,11 @@ module mkReconfigurableComputeUnit#(
 
         // Logical input 1 is consumed by BinaryMap(op1)
         deq_from[1] =
+            row_wise_append.recv_vector.accept || col_wise_append.recv_vector.accept ||
             accumbigtile.recv_from_pmu.accept || 
             binarymap.recv[1].accept;
+
+        deq_from[2] = row_wise_append.recv_index.accept || col_wise_append.recv_index.accept;
 
         Vector#(NUM_PORTS, Bool) to_deq = replicate(False);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
@@ -267,6 +269,9 @@ module mkReconfigurableComputeUnit#(
             output_selector <= replicate(tagged Invalid);
         end
 
+        row_wise_append.set_new_config(new_config);
+        col_wise_append.set_new_config(new_config);
+        tiledretilestreamify.set_new_config(new_config);
         accum.set_new_config(new_config);
         accumbigtile.set_new_config(new_config);
         unarymap.set_new_config(new_config);
@@ -274,7 +279,10 @@ module mkReconfigurableComputeUnit#(
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
-        return accum.all_outputs_end_token_dequeued()
+        return row_wise_append.all_outputs_end_token_dequeued()
+            && col_wise_append.all_outputs_end_token_dequeued()
+            && tiledretilestreamify.all_outputs_end_token_dequeued()
+            && accum.all_outputs_end_token_dequeued()
             && accumbigtile.all_outputs_end_token_dequeued()
             && unarymap.all_outputs_end_token_dequeued()
             && binarymap.all_outputs_end_token_dequeued();

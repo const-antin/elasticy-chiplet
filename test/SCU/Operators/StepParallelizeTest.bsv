@@ -85,26 +85,10 @@ module mkStepParallelizeTest (Test);
         // arrives as a standalone Tag_EndToken (no inline flag on data
         // anymore), mirroring dfsim's out-of-band Message::End.
         //
-        // Each lane double-buffers: the flit currently occupying a lane is
-        // only emitted when the *next* flit routed to that same lane arrives
-        // (or, for the input stream's last flit, on flush). Traced step by
-        // step:
-        //   msg1 (d=1,st=1) -> routed to lane0 (1st hit); lane0 was empty so
-        //                      msg1 is only absorbed, nothing emitted yet.
-        //   msg2 (d=2,st=1) -> routed to lane0 (2nd hit, meets
-        //                      switch_cycles[0]=2, so lane advances to 1 for
-        //                      the *next* message); lane0 already held msg1,
-        //                      so msg1 is emitted on send[0], and msg2
-        //                      replaces it as lane0's held flit.
-        //   msg3 (d=3,st=1) -> routed to lane1 (1st hit, meets
-        //                      switch_cycles[1]=1); lane1 was empty so msg3
-        //                      is only absorbed.
-        //   End token        -> triggers flush of the whole stream: phase A
-        //                      drains lane0's held msg2 and lane1's held
-        //                      msg3 as plain data; phase B then broadcasts a
-        //                      standalone Tag_EndToken to every active lane
-        //                      (0 and 1), matching dfsim's unconditional
-        //                      per-output Message::End.
+        // Each message is forwarded immediately to its selected lane;
+        // the standalone End is broadcast once to each configured output.
+        // Lane 0 receives the first two qualifying messages and lane 1
+        // receives the third.
         //
         // Expected: send[0] receives (d=1,st=1), (d=2,st=1), then EndToken.
         //           send[1] receives (d=3,st=1), then EndToken.
@@ -125,35 +109,35 @@ module mkStepParallelizeTest (Test);
                 end
                 out_fifos[0].deq();
             end else begin
-                $display("ERROR: expected lane 0 to have a first (held-then-emitted) message");
+                $display("ERROR: expected lane 0 to have a first message");
                 test_failure();
             end
         endaction
         action
             if (out_fifos[0].notEmpty) begin
                 let {d, st} = extractDS(out_fifos[0].first);
-                $display("StepParallelize lane0 msg2 (flushed): d=%s st=%d", fshow(d), st);
+                $display("StepParallelize lane0 msg2: d=%s st=%d", fshow(d), st);
                 if (d != tagged Tag_Tile 2 || st != 1) begin
-                    $display("ERROR: expected lane0 msg2 (flushed) d=2 st=1");
+                    $display("ERROR: expected lane0 msg2 d=2 st=1");
                     test_failure();
                 end
                 out_fifos[0].deq();
             end else begin
-                $display("ERROR: expected lane 0 to have a second (flushed) message");
+                $display("ERROR: expected lane 0 to have a second message");
                 test_failure();
             end
         endaction
         action
             if (out_fifos[1].notEmpty) begin
                 let {d, st} = extractDS(out_fifos[1].first);
-                $display("StepParallelize lane1 msg (flushed): d=%s st=%d", fshow(d), st);
+                $display("StepParallelize lane1 msg: d=%s st=%d", fshow(d), st);
                 if (d != tagged Tag_Tile 3 || st != 1) begin
-                    $display("ERROR: expected lane1 msg (flushed) d=3 st=1");
+                    $display("ERROR: expected lane1 msg d=3 st=1");
                     test_failure();
                 end
                 out_fifos[1].deq();
             end else begin
-                $display("ERROR: expected lane 1 to have received the flushed message");
+                $display("ERROR: expected lane 1 to have received the message");
                 test_failure();
             end
         endaction
@@ -265,7 +249,7 @@ module mkStepParallelizeEmptyLaneEndTest (Test);
                 end
                 out_fifos[0].deq();
             end else begin
-                $display("ERROR: expected lane 0 to have its first (held-then-emitted) message");
+                $display("ERROR: expected lane 0 to have its first message");
                 test_failure();
             end
         endaction
