@@ -10,12 +10,31 @@
 //! services that thread's head-most message using that thread's register bank.
 
 use super::super::configs::{compute_binary, compute_unary, ReconfigurableComputeUnitConfig};
-use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE};
+use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE, TILE_SIZE_SQUARE};
 use super::super::threading::head_per_thread;
 use super::super::types::{ChannelMessage, ChannelMessageBody, Data, GlobalPortID, Tile};
 use bsv_runtime::{Availability, Fifo, Module, Reg, RoundRobin, SchedulerPolicy, ThreadId};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+// Emit the selected row/column as a row vector, zero-padding the rest of
+// the physical tile. Generic dimensions also test nontrivial physical widths
+// when the high-level simulator is configured with TILE_SIZE=1.
+fn extract_retiled_vector<const W: usize, const N: usize>(input: &[i64; N], index: usize, split_row: bool) -> [i64; N] {
+    assert_eq!(N, W * W);
+    assert!(index < W);
+    let mut output = [0; N];
+    for element in 0..W {
+        output[element] = input[if split_row { index * W + element } else { element * W + index }];
+    }
+    output
+}
+
+fn pack_retiled_vector<const W: usize, const N: usize>(acc: &mut [i64; N], input: &[i64; N], index: usize) {
+    assert_eq!(N, W * W);
+    assert!(index < W);
+    acc[index * W..(index + 1) * W].copy_from_slice(&input[..W]);
+}
 
 /// Physical ports the currently-selected operator actually claims, as either
 /// an input or an output -- see `super::super::elements::meta::claimed_ports`'s doc
@@ -100,6 +119,9 @@ impl ScalarUnit {
     }
 
     pub fn reconfigure(&self, cfg: Option<ReconfigurableComputeUnitConfig>) {
+        if let Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(c)) = &cfg {
+            assert!(!c.filter_mask, "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
+        }
         let selected = cfg.is_some();
         *self.cfg.borrow_mut() = cfg;
         for t in 0..NUM_THREADS {
@@ -132,6 +154,57 @@ impl ScalarUnit {
     /// Whether a configured output lane can accept a value.
     ///
     /// An out-of-range index means the port is **unconnected**:
+    #[test]
+    fn retile_and_extraction_agree_on_physical_vector_layout() {
+        let mut packed = [0; 16];
+        let first = [1,2,3,4,0,0,0,0,0,0,0,0,0,0,0,0];
+        let second = [9,10,11,12,0,0,0,0,0,0,0,0,0,0,0,0];
+        pack_retiled_vector::<4,16>(&mut packed, &first, 0);
+        pack_retiled_vector::<4,16>(&mut packed, &second, 1);
+        assert_eq!(packed, [1,2,3,4,9,10,11,12,0,0,0,0,0,0,0,0]);
+        assert_eq!(extract_retiled_vector::<4,16>(&packed, 0, true), first);
+        assert_eq!(extract_retiled_vector::<4,16>(&packed, 1, true), second);
+        assert_eq!(extract_retiled_vector::<4,16>(&packed, 2, false), [3,11,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    }
+
+    #[test]
+    fn extraction_keeps_the_entire_selected_vector() {
+        let tile = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
+        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, true), [5,6,7,8,0,0,0,0,0,0,0,0,0,0,0,0]);
+        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, false), [2,6,10,14,0,0,0,0,0,0,0,0,0,0,0,0]);
+        assert_eq!(extract_retiled_vector::<4,16>(&tile, 3, true), [13,14,15,16,0,0,0,0,0,0,0,0,0,0,0,0]);
+    }
+
+    #[test]
+    fn retile_capacity_closure_saturates_stop_rank() {
+        use crate::hwsim::elasticy::configs::AccumRetileConfig;
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = Rc::new(ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs.clone(), outputs.clone(), gid()));
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {input_idx: 0, output_idx: 1, rank: 3})));
+        sim.add_module(unit);
+        for _ in 0..TILE_SIZE {
+            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(3)), 0, 0, 2, gid()));
+            inputs[0].commit(); sim.run(3);
+        }
+        match &outputs[1].first().body {
+            ChannelMessageBody::Inner((_, st, _, _)) => assert_eq!(*st, 0, "physical closure must not wrap the logical stop rank"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "masked retile extraction is not supported")]
+    fn masked_extraction_configuration_is_rejected() {
+        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs, outputs, gid());
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {input_idx:0,output_idx:1,filter_mask:true,split_row:false})));
+    }
+
     /// `codegen_config` emits `reserved_neighbor_port` (== `NUM_PORTS`) for a
     /// channel nothing consumes, which is what the graph's final sink looks
     /// like. Such a port never backpressures -- the value is simply dropped
@@ -218,7 +291,7 @@ impl Module for ScalarUnit {
                 let msg = &buf[idx];
                 if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
                     let col = self.column[t].read();
-                    let extracted = Tile::from_scalar(tile.vals[col as usize]);
+                    let extracted = Tile { vals: extract_retiled_vector::<TILE_SIZE, TILE_SIZE_SQUARE>(&tile.vals, col as usize, c.split_row) };
                     let (out_st, next_col) = if *end == 1 || *st >= 2 {
                         (*st, 0u8)
                     } else if *st == 1 {
@@ -255,16 +328,14 @@ impl Module for ScalarUnit {
                 if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
                     let col = self.column[t].read();
                     let mut acc = self.acc[t].read().unwrap_or_else(Tile::zero);
-                    for row in 0..TILE_SIZE {
-                        acc.vals[row * TILE_SIZE + col as usize] = tile.vals[row * TILE_SIZE];
-                    }
+                    pack_retiled_vector::<TILE_SIZE, TILE_SIZE_SQUARE>(&mut acc.vals, &tile.vals, col as usize);
                     let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
                     self.mark_started(t);
                     if is_last {
                         self.emit(t, c.output_idx,
                             ChannelMessage::inner(
                                 Data::Tile(acc),
-                                st.wrapping_sub(c.rank),
+                                st.saturating_sub(c.rank),
                                 *end,
                                 *t_st,
                                 msg.id,
@@ -480,7 +551,7 @@ mod tests {
         );
     }
     #[test]
-    fn accum_retile_compute_gathers_columns_and_resets() {
+    fn accum_retile_compute_packs_vectors_and_resets() {
         use crate::hwsim::elasticy::configs::AccumRetileConfig;
         let mut sim = Simulation::new();
         let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
@@ -508,7 +579,7 @@ mod tests {
             ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) => {
                 for row in 0..TILE_SIZE {
                     for col in 0..TILE_SIZE {
-                        assert_eq!(tile.vals[row * TILE_SIZE + col], (7 + col) as i64);
+                        assert_eq!(tile.vals[row * TILE_SIZE + col], (7 + row) as i64);
                     }
                 }
                 assert_eq!((*st, *end, *t_st), (0, 1, 2));
@@ -525,8 +596,8 @@ mod tests {
         inputs[0].commit(); sim.run(3);
         match &outputs[1].first().body {
             ChannelMessageBody::Inner((Data::Tile(tile), _, _, _)) => {
-                assert_eq!(tile.vals[0], 3);
-                assert!(tile.vals.iter().skip(1).take(TILE_SIZE - 1).all(|v| *v == 0));
+                assert!(tile.vals[..TILE_SIZE].iter().all(|v| *v == 3));
+                assert!(tile.vals[TILE_SIZE..].iter().all(|v| *v == 0));
             }
             other => panic!("unexpected output: {other:?}"),
         }

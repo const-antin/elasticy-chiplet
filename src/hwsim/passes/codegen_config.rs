@@ -922,12 +922,14 @@ pub fn collect_compute_cfg_for_group(
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
+            assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
             let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, ComputeCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
+            assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
             let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, ComputeCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
@@ -1385,15 +1387,16 @@ pub fn collect_mmu_cfg_for_group(
 mod tests {
     use super::*;
 
-    /// A release-on-end-token barrier (rank == the `StopToken` sentinel) must
-    /// not be storage-limited. The RMU gates tile input on
-    /// `rank_count_r <= storage_limit` and only credits `rank_count_r` on a tile
-    /// with `st >= rank`; nothing ever closes at `maxBound`, so the credit moves
-    /// one way only and the default 5 would stall a node whose whole job is to
-    /// buffer its entire input.
-    ///
-    /// Observed as a full-model deadlock: the barrier accepted 25 tiles across
-    /// exactly 5 sets with 123 of 128 free, and nothing downstream ever ran.
+    #[test]
+    #[should_panic(expected = "masked retile extraction is not supported")]
+    fn masked_retile_extraction_is_rejected_before_emission() {
+        let input = ChannelID::new();
+        let output = ChannelID::new();
+        let mask = ChannelID::new();
+        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::TiledRetileStreamify::new(input, output, false, 16, Some(mask)))];
+        collect_compute_cfg_for_group(&nodes, &[0], &HashMap::from([(output, 3)]), &HashMap::from([(input, 0), (mask, 1)]));
+    }
+
     #[test]
     #[should_panic(expected = "requires a PMU-backed compute implementation")]
     fn big_accum_retile_cannot_silently_use_simple_gather() {
@@ -1406,6 +1409,15 @@ mod tests {
         collect_compute_cfg_for_group(&nodes, &[0], &lanes, &lanes);
     }
 
+    /// A release-on-end-token barrier (rank == the `StopToken` sentinel) must
+    /// not be storage-limited. The RMU gates tile input on
+    /// `rank_count_r <= storage_limit` and only credits `rank_count_r` on a tile
+    /// with `st >= rank`; nothing ever closes at `maxBound`, so the credit moves
+    /// one way only and the default 5 would stall a node whose whole job is to
+    /// buffer its entire input.
+    ///
+    /// Observed as a full-model deadlock: the barrier accepted 25 tiles across
+    /// exactly 5 sets with 123 of 128 free, and nothing downstream ever ran.
     #[test]
     fn release_on_end_token_bufferize_is_exempt_from_storage_limit() {
         // Sanity: the sentinel is what the BSV side tests for.

@@ -1051,6 +1051,42 @@ endpackage
 mod tests {
     use super::*;
 
+    /// Run via elasticy/res/test_generated_meta_cu.sh. Emits the complete package,
+    /// including placement, routes and serializer, from graph nodes rather than
+    /// constructing config strings in the BSV regression.
+    #[test]
+    #[ignore = "cross-repository BSV integration fixture; use test_generated_meta_cu.sh"]
+    fn emit_shared_meta_cu_integration_graph() {
+        let dir = std::env::var("HWSIM_GENERATED_META_CU_DIR")
+            .expect("set HWSIM_GENERATED_META_CU_DIR to the integration build directory");
+        let channels: Vec<_> = (0..10).map(|_| ChannelID::new()).collect();
+        let mut row = nodes::RowWiseAppend::new(channels[2], channels[5], channels[6], channels[3]);
+        row.row_rank = 1;
+        let mut col = nodes::ColWiseAppend::new(channels[3], channels[7], channels[8], channels[4]);
+        col.logical_tile_size = Some([SymTileDim::Static(16), SymTileDim::Static(16)]);
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::Counter::new(None, channels[0], 16)),
+            Box::new(nodes::AccumRetile::new(channels[0], channels[1], 1, 16, nodes::AccumRetileAxis::Col)),
+            Box::new(nodes::RetileStreamify::new(channels[1], channels[2], true, None)),
+            Box::new(row), Box::new(col),
+            Box::new(nodes::Counter::new(None, channels[5], 1)),
+            Box::new(nodes::Counter::new(None, channels[6], 1)),
+            Box::new(nodes::Counter::new(None, channels[7], 1)),
+            Box::new(nodes::Counter::new(None, channels[8], 1)),
+            Box::new(nodes::TiledRetileStreamify::new(channels[4], channels[9], false, 16, None)),
+            Box::new(nodes::Printer::new(channels[9])),
+        ];
+        let groups = (0..nodes.len()).map(|i| ("COMPUTE_DIRECT".to_owned(), vec![i],
+            vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta])).collect();
+        let placement = (0..nodes.len()).map(|i| (i, (0, 0))).collect();
+        let mut pass = ConvertPackedToDynamicBluespecPass::new(16, dir.clone());
+        pass.convert_to_bluespec(&nodes, &groups, &placement);
+        let emitted = std::fs::read_to_string(format!("{dir}/PackedConfigs.bsv")).unwrap();
+        for tag in ["Tag_Counter", "Tag_AccumRetile", "Tag_RetileStreamify", "Tag_RowWiseAppend", "Tag_ColWiseAppend"] {
+            assert!(emitted.contains(tag), "missing {tag}");
+        }
+    }
+
     #[test]
     fn migrated_payload_operators_only_emit_compute_configs() {
         use super::super::packed_packing::node_to_nodetype;
