@@ -1,0 +1,2498 @@
+{
+  "validation": "PASS",
+  "artifact_sha256": {
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/dam-bluesim-prototype/target/release/dam-bluesim-demo": "babca242fad6fe2dd3fbbb63dd9bf2dd3f7313ebb3a6833f67c2ff384c99f350",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/node": "2ddd3de462acf326ccf6355774cad626b4b70e6a177e2fa386e23149c346f4a3",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/node.so": "04db086a6aa7416b64d1d41ce9c66221385cfc91a04eb464a1b6c37b5b787382",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/model.json": "92626a5a98329eb714f2a1bb40b48e814e11b97b1552a40c13e6f63cf8097ac8",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/stackfix.so": "0c7b3f4eafc8f52d0e694d8cbd8c547729296cda7542eddb85ae236ee7f2967c"
+  },
+  "runs": [
+    {
+      "repetition": 1,
+      "interval_us": 0,
+      "mode": "baseline",
+      "wall_seconds": 10.492771769,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/worker-cpu-6sscirfb/1-0us",
+      "nodes": [
+        {
+          "index": 0,
+          "pid": 1402348,
+          "cpu_seconds": 7.294045551
+        },
+        {
+          "index": 1,
+          "pid": 1402600,
+          "cpu_seconds": 7.740644451
+        },
+        {
+          "index": 2,
+          "pid": 1402418,
+          "cpu_seconds": 7.547073925
+        },
+        {
+          "index": 3,
+          "pid": 1402412,
+          "cpu_seconds": 8.533722228
+        },
+        {
+          "index": 4,
+          "pid": 1402601,
+          "cpu_seconds": 8.627161301
+        },
+        {
+          "index": 5,
+          "pid": 1402416,
+          "cpu_seconds": 8.705702485
+        },
+        {
+          "index": 6,
+          "pid": 1402602,
+          "cpu_seconds": 8.582020009
+        },
+        {
+          "index": 7,
+          "pid": 1402415,
+          "cpu_seconds": 8.330599597
+        },
+        {
+          "index": 8,
+          "pid": 1402599,
+          "cpu_seconds": 7.296641911
+        },
+        {
+          "index": 9,
+          "pid": 1402603,
+          "cpu_seconds": 7.871337635
+        },
+        {
+          "index": 10,
+          "pid": 1402414,
+          "cpu_seconds": 7.219300125
+        },
+        {
+          "index": 11,
+          "pid": 1402410,
+          "cpu_seconds": 7.267813714
+        },
+        {
+          "index": 12,
+          "pid": 1402411,
+          "cpu_seconds": 8.4909942
+        },
+        {
+          "index": 13,
+          "pid": 1402604,
+          "cpu_seconds": 8.456148162
+        },
+        {
+          "index": 14,
+          "pid": 1402358,
+          "cpu_seconds": 7.84334846
+        },
+        {
+          "index": 15,
+          "pid": 1402605,
+          "cpu_seconds": 8.498839851
+        },
+        {
+          "index": 16,
+          "pid": 1402409,
+          "cpu_seconds": 7.217839034
+        },
+        {
+          "index": 17,
+          "pid": 1402417,
+          "cpu_seconds": 7.992218075
+        },
+        {
+          "index": 18,
+          "pid": 1402407,
+          "cpu_seconds": 8.149535462
+        },
+        {
+          "index": 19,
+          "pid": 1402413,
+          "cpu_seconds": 7.928285393
+        },
+        {
+          "index": 20,
+          "pid": 1402419,
+          "cpu_seconds": 8.489812091
+        },
+        {
+          "index": 21,
+          "pid": 1402408,
+          "cpu_seconds": 8.204103208
+        },
+        {
+          "index": 22,
+          "pid": 1402405,
+          "cpu_seconds": 7.927751773
+        },
+        {
+          "index": 23,
+          "pid": 1402402,
+          "cpu_seconds": 8.070187071
+        },
+        {
+          "index": 24,
+          "pid": 1402403,
+          "cpu_seconds": 7.785742756
+        },
+        {
+          "index": 25,
+          "pid": 1402401,
+          "cpu_seconds": 8.10977198
+        },
+        {
+          "index": 26,
+          "pid": 1402406,
+          "cpu_seconds": 8.295193541
+        },
+        {
+          "index": 27,
+          "pid": 1402420,
+          "cpu_seconds": 8.438039546
+        },
+        {
+          "index": 28,
+          "pid": 1402404,
+          "cpu_seconds": 8.508962482
+        },
+        {
+          "index": 29,
+          "pid": 1402712,
+          "cpu_seconds": 8.128282586
+        },
+        {
+          "index": 30,
+          "pid": 1402422,
+          "cpu_seconds": 8.02581091
+        },
+        {
+          "index": 31,
+          "pid": 1402855,
+          "cpu_seconds": 8.135042109
+        },
+        {
+          "index": 32,
+          "pid": 1402782,
+          "cpu_seconds": 7.762302958
+        },
+        {
+          "index": 33,
+          "pid": 1402759,
+          "cpu_seconds": 7.750080826
+        },
+        {
+          "index": 34,
+          "pid": 1402799,
+          "cpu_seconds": 7.876635286
+        },
+        {
+          "index": 35,
+          "pid": 1402707,
+          "cpu_seconds": 7.43448183
+        },
+        {
+          "index": 36,
+          "pid": 1402693,
+          "cpu_seconds": 8.060065233
+        },
+        {
+          "index": 37,
+          "pid": 1402892,
+          "cpu_seconds": 8.166374492
+        },
+        {
+          "index": 38,
+          "pid": 1402663,
+          "cpu_seconds": 8.209101821
+        },
+        {
+          "index": 39,
+          "pid": 1402659,
+          "cpu_seconds": 7.241330287
+        },
+        {
+          "index": 40,
+          "pid": 1402739,
+          "cpu_seconds": 8.251081527
+        },
+        {
+          "index": 41,
+          "pid": 1402488,
+          "cpu_seconds": 8.401779697
+        },
+        {
+          "index": 42,
+          "pid": 1402647,
+          "cpu_seconds": 8.413511679
+        },
+        {
+          "index": 43,
+          "pid": 1402716,
+          "cpu_seconds": 8.223869428
+        },
+        {
+          "index": 44,
+          "pid": 1402687,
+          "cpu_seconds": 8.25857359
+        },
+        {
+          "index": 45,
+          "pid": 1402606,
+          "cpu_seconds": 8.49162281
+        },
+        {
+          "index": 46,
+          "pid": 1402609,
+          "cpu_seconds": 8.030763358
+        },
+        {
+          "index": 47,
+          "pid": 1402676,
+          "cpu_seconds": 7.297615639
+        },
+        {
+          "index": 48,
+          "pid": 1402491,
+          "cpu_seconds": 7.321619791
+        },
+        {
+          "index": 49,
+          "pid": 1402623,
+          "cpu_seconds": 7.152861218
+        },
+        {
+          "index": 50,
+          "pid": 1402846,
+          "cpu_seconds": 7.869516726
+        },
+        {
+          "index": 51,
+          "pid": 1402834,
+          "cpu_seconds": 7.1942332
+        },
+        {
+          "index": 52,
+          "pid": 1402634,
+          "cpu_seconds": 8.471792877
+        },
+        {
+          "index": 53,
+          "pid": 1402815,
+          "cpu_seconds": 7.871837551
+        },
+        {
+          "index": 54,
+          "pid": 1402873,
+          "cpu_seconds": 7.386970593
+        },
+        {
+          "index": 55,
+          "pid": 1402730,
+          "cpu_seconds": 7.302739979
+        },
+        {
+          "index": 56,
+          "pid": 1402500,
+          "cpu_seconds": 7.345531739
+        },
+        {
+          "index": 57,
+          "pid": 1402673,
+          "cpu_seconds": 7.144561006
+        },
+        {
+          "index": 58,
+          "pid": 1402496,
+          "cpu_seconds": 8.212122596
+        },
+        {
+          "index": 59,
+          "pid": 1402826,
+          "cpu_seconds": 7.433992552
+        },
+        {
+          "index": 60,
+          "pid": 1402433,
+          "cpu_seconds": 7.216192544
+        },
+        {
+          "index": 61,
+          "pid": 1402900,
+          "cpu_seconds": 7.308173925
+        },
+        {
+          "index": 62,
+          "pid": 1402722,
+          "cpu_seconds": 7.225712032
+        },
+        {
+          "index": 63,
+          "pid": 1402469,
+          "cpu_seconds": 7.243369642
+        }
+      ]
+    },
+    {
+      "repetition": 1,
+      "interval_us": 1000,
+      "mode": "cpu_sampled",
+      "wall_seconds": 11.061614936,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/worker-cpu-6sscirfb/1-1000us",
+      "nodes": [
+        {
+          "index": 0,
+          "pid": 1403419,
+          "cpu_seconds": 7.712423012,
+          "samples": 1930,
+          "timers": 3
+        },
+        {
+          "index": 1,
+          "pid": 1403185,
+          "cpu_seconds": 8.374506646,
+          "samples": 2111,
+          "timers": 3
+        },
+        {
+          "index": 2,
+          "pid": 1403415,
+          "cpu_seconds": 8.51183173,
+          "samples": 2137,
+          "timers": 3
+        },
+        {
+          "index": 3,
+          "pid": 1403420,
+          "cpu_seconds": 7.497430994,
+          "samples": 1876,
+          "timers": 3
+        },
+        {
+          "index": 4,
+          "pid": 1403248,
+          "cpu_seconds": 8.561066117,
+          "samples": 2166,
+          "timers": 3
+        },
+        {
+          "index": 5,
+          "pid": 1403252,
+          "cpu_seconds": 8.83552352,
+          "samples": 2226,
+          "timers": 3
+        },
+        {
+          "index": 6,
+          "pid": 1403413,
+          "cpu_seconds": 8.827367095,
+          "samples": 2219,
+          "timers": 3
+        },
+        {
+          "index": 7,
+          "pid": 1403417,
+          "cpu_seconds": 8.479144817,
+          "samples": 2123,
+          "timers": 3
+        },
+        {
+          "index": 8,
+          "pid": 1403241,
+          "cpu_seconds": 7.789485891,
+          "samples": 1961,
+          "timers": 3
+        },
+        {
+          "index": 9,
+          "pid": 1403247,
+          "cpu_seconds": 7.617959368,
+          "samples": 1904,
+          "timers": 3
+        },
+        {
+          "index": 10,
+          "pid": 1403418,
+          "cpu_seconds": 8.595150522,
+          "samples": 2169,
+          "timers": 3
+        },
+        {
+          "index": 11,
+          "pid": 1403238,
+          "cpu_seconds": 8.301511749,
+          "samples": 2105,
+          "timers": 3
+        },
+        {
+          "index": 12,
+          "pid": 1403240,
+          "cpu_seconds": 8.817577533,
+          "samples": 2220,
+          "timers": 3
+        },
+        {
+          "index": 13,
+          "pid": 1403414,
+          "cpu_seconds": 8.580502966,
+          "samples": 2163,
+          "timers": 3
+        },
+        {
+          "index": 14,
+          "pid": 1403243,
+          "cpu_seconds": 7.747751234,
+          "samples": 1965,
+          "timers": 3
+        },
+        {
+          "index": 15,
+          "pid": 1403235,
+          "cpu_seconds": 8.49356055,
+          "samples": 2167,
+          "timers": 3
+        },
+        {
+          "index": 16,
+          "pid": 1403250,
+          "cpu_seconds": 7.746757939,
+          "samples": 1964,
+          "timers": 3
+        },
+        {
+          "index": 17,
+          "pid": 1403416,
+          "cpu_seconds": 7.842751759,
+          "samples": 1980,
+          "timers": 3
+        },
+        {
+          "index": 18,
+          "pid": 1403412,
+          "cpu_seconds": 7.8463077,
+          "samples": 1986,
+          "timers": 3
+        },
+        {
+          "index": 19,
+          "pid": 1403237,
+          "cpu_seconds": 7.692597095,
+          "samples": 1913,
+          "timers": 3
+        },
+        {
+          "index": 20,
+          "pid": 1403246,
+          "cpu_seconds": 8.502575414,
+          "samples": 2148,
+          "timers": 3
+        },
+        {
+          "index": 21,
+          "pid": 1403251,
+          "cpu_seconds": 7.472927734,
+          "samples": 1883,
+          "timers": 3
+        },
+        {
+          "index": 22,
+          "pid": 1403249,
+          "cpu_seconds": 8.42431918,
+          "samples": 2121,
+          "timers": 3
+        },
+        {
+          "index": 23,
+          "pid": 1403244,
+          "cpu_seconds": 8.609696152,
+          "samples": 2159,
+          "timers": 3
+        },
+        {
+          "index": 24,
+          "pid": 1403245,
+          "cpu_seconds": 7.612691991,
+          "samples": 1917,
+          "timers": 3
+        },
+        {
+          "index": 25,
+          "pid": 1403236,
+          "cpu_seconds": 7.763190345,
+          "samples": 1964,
+          "timers": 3
+        },
+        {
+          "index": 26,
+          "pid": 1403233,
+          "cpu_seconds": 7.77814708,
+          "samples": 1953,
+          "timers": 3
+        },
+        {
+          "index": 27,
+          "pid": 1403234,
+          "cpu_seconds": 7.882411651,
+          "samples": 1981,
+          "timers": 3
+        },
+        {
+          "index": 28,
+          "pid": 1403242,
+          "cpu_seconds": 7.727719391,
+          "samples": 1939,
+          "timers": 3
+        },
+        {
+          "index": 29,
+          "pid": 1403239,
+          "cpu_seconds": 7.634429825,
+          "samples": 1924,
+          "timers": 3
+        },
+        {
+          "index": 30,
+          "pid": 1403253,
+          "cpu_seconds": 8.545018815,
+          "samples": 2148,
+          "timers": 3
+        },
+        {
+          "index": 31,
+          "pid": 1403602,
+          "cpu_seconds": 8.62480753,
+          "samples": 2160,
+          "timers": 3
+        },
+        {
+          "index": 32,
+          "pid": 1403529,
+          "cpu_seconds": 7.980208667,
+          "samples": 2013,
+          "timers": 3
+        },
+        {
+          "index": 33,
+          "pid": 1403438,
+          "cpu_seconds": 7.881247495,
+          "samples": 1983,
+          "timers": 3
+        },
+        {
+          "index": 34,
+          "pid": 1403577,
+          "cpu_seconds": 7.760341392,
+          "samples": 1955,
+          "timers": 3
+        },
+        {
+          "index": 35,
+          "pid": 1403475,
+          "cpu_seconds": 7.67830947,
+          "samples": 1922,
+          "timers": 3
+        },
+        {
+          "index": 36,
+          "pid": 1403421,
+          "cpu_seconds": 7.517463899,
+          "samples": 1883,
+          "timers": 3
+        },
+        {
+          "index": 37,
+          "pid": 1403271,
+          "cpu_seconds": 7.55910925,
+          "samples": 1903,
+          "timers": 3
+        },
+        {
+          "index": 38,
+          "pid": 1403323,
+          "cpu_seconds": 8.648888261,
+          "samples": 2182,
+          "timers": 3
+        },
+        {
+          "index": 39,
+          "pid": 1403300,
+          "cpu_seconds": 8.172584684,
+          "samples": 2066,
+          "timers": 3
+        },
+        {
+          "index": 40,
+          "pid": 1403453,
+          "cpu_seconds": 8.137519686,
+          "samples": 2040,
+          "timers": 3
+        },
+        {
+          "index": 41,
+          "pid": 1403455,
+          "cpu_seconds": 8.145710422,
+          "samples": 2048,
+          "timers": 3
+        },
+        {
+          "index": 42,
+          "pid": 1403501,
+          "cpu_seconds": 7.795636739,
+          "samples": 1956,
+          "timers": 3
+        },
+        {
+          "index": 43,
+          "pid": 1403540,
+          "cpu_seconds": 8.044450027,
+          "samples": 2030,
+          "timers": 3
+        },
+        {
+          "index": 44,
+          "pid": 1403465,
+          "cpu_seconds": 7.368581946,
+          "samples": 1837,
+          "timers": 3
+        },
+        {
+          "index": 45,
+          "pid": 1403610,
+          "cpu_seconds": 7.167316215,
+          "samples": 1796,
+          "timers": 3
+        },
+        {
+          "index": 46,
+          "pid": 1403534,
+          "cpu_seconds": 7.517865716,
+          "samples": 1882,
+          "timers": 3
+        },
+        {
+          "index": 47,
+          "pid": 1403485,
+          "cpu_seconds": 7.311516235,
+          "samples": 1839,
+          "timers": 3
+        },
+        {
+          "index": 48,
+          "pid": 1403569,
+          "cpu_seconds": 8.124294484,
+          "samples": 2057,
+          "timers": 3
+        },
+        {
+          "index": 49,
+          "pid": 1403627,
+          "cpu_seconds": 8.097694726,
+          "samples": 2023,
+          "timers": 3
+        },
+        {
+          "index": 50,
+          "pid": 1403597,
+          "cpu_seconds": 7.278384428,
+          "samples": 1834,
+          "timers": 3
+        },
+        {
+          "index": 51,
+          "pid": 1403617,
+          "cpu_seconds": 7.893358,
+          "samples": 1979,
+          "timers": 3
+        },
+        {
+          "index": 52,
+          "pid": 1403563,
+          "cpu_seconds": 7.488537925,
+          "samples": 1878,
+          "timers": 3
+        },
+        {
+          "index": 53,
+          "pid": 1403519,
+          "cpu_seconds": 7.408309965,
+          "samples": 1866,
+          "timers": 3
+        },
+        {
+          "index": 54,
+          "pid": 1403591,
+          "cpu_seconds": 7.84006925,
+          "samples": 1973,
+          "timers": 3
+        },
+        {
+          "index": 55,
+          "pid": 1403558,
+          "cpu_seconds": 7.153418839,
+          "samples": 1769,
+          "timers": 3
+        },
+        {
+          "index": 56,
+          "pid": 1403550,
+          "cpu_seconds": 8.030454531,
+          "samples": 2022,
+          "timers": 3
+        },
+        {
+          "index": 57,
+          "pid": 1403460,
+          "cpu_seconds": 7.978871262,
+          "samples": 2011,
+          "timers": 3
+        },
+        {
+          "index": 58,
+          "pid": 1403508,
+          "cpu_seconds": 7.304950082,
+          "samples": 1842,
+          "timers": 3
+        },
+        {
+          "index": 59,
+          "pid": 1403511,
+          "cpu_seconds": 7.304631765,
+          "samples": 1831,
+          "timers": 3
+        },
+        {
+          "index": 60,
+          "pid": 1403516,
+          "cpu_seconds": 7.510508073,
+          "samples": 1878,
+          "timers": 3
+        },
+        {
+          "index": 61,
+          "pid": 1403469,
+          "cpu_seconds": 7.167515441,
+          "samples": 1810,
+          "timers": 3
+        },
+        {
+          "index": 62,
+          "pid": 1403583,
+          "cpu_seconds": 7.148446968,
+          "samples": 1792,
+          "timers": 3
+        },
+        {
+          "index": 63,
+          "pid": 1403254,
+          "cpu_seconds": 7.52744568,
+          "samples": 1891,
+          "timers": 3
+        }
+      ]
+    },
+    {
+      "repetition": 1,
+      "interval_us": 7000,
+      "mode": "cpu_sampled",
+      "wall_seconds": 10.652321176,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/worker-cpu-6sscirfb/1-7000us",
+      "nodes": [
+        {
+          "index": 0,
+          "pid": 1404045,
+          "cpu_seconds": 7.746698373,
+          "samples": 1117,
+          "timers": 3
+        },
+        {
+          "index": 1,
+          "pid": 1404276,
+          "cpu_seconds": 8.078737741,
+          "samples": 1163,
+          "timers": 3
+        },
+        {
+          "index": 2,
+          "pid": 1404271,
+          "cpu_seconds": 8.046088439,
+          "samples": 1157,
+          "timers": 3
+        },
+        {
+          "index": 3,
+          "pid": 1404275,
+          "cpu_seconds": 7.675489204,
+          "samples": 1106,
+          "timers": 3
+        },
+        {
+          "index": 4,
+          "pid": 1404272,
+          "cpu_seconds": 7.71844455,
+          "samples": 1112,
+          "timers": 3
+        },
+        {
+          "index": 5,
+          "pid": 1404273,
+          "cpu_seconds": 7.981466681,
+          "samples": 1146,
+          "timers": 3
+        },
+        {
+          "index": 6,
+          "pid": 1404270,
+          "cpu_seconds": 7.696937382,
+          "samples": 1109,
+          "timers": 3
+        },
+        {
+          "index": 7,
+          "pid": 1404107,
+          "cpu_seconds": 7.778492822,
+          "samples": 1122,
+          "timers": 3
+        },
+        {
+          "index": 8,
+          "pid": 1404274,
+          "cpu_seconds": 7.741389249,
+          "samples": 1117,
+          "timers": 3
+        },
+        {
+          "index": 9,
+          "pid": 1404104,
+          "cpu_seconds": 8.134264627,
+          "samples": 1171,
+          "timers": 3
+        },
+        {
+          "index": 10,
+          "pid": 1404110,
+          "cpu_seconds": 8.138283189,
+          "samples": 1171,
+          "timers": 3
+        },
+        {
+          "index": 11,
+          "pid": 1404102,
+          "cpu_seconds": 7.995088448,
+          "samples": 1151,
+          "timers": 3
+        },
+        {
+          "index": 12,
+          "pid": 1404100,
+          "cpu_seconds": 7.462782328,
+          "samples": 1074,
+          "timers": 3
+        },
+        {
+          "index": 13,
+          "pid": 1404109,
+          "cpu_seconds": 7.556189425,
+          "samples": 1087,
+          "timers": 3
+        },
+        {
+          "index": 14,
+          "pid": 1404099,
+          "cpu_seconds": 7.541637724,
+          "samples": 1086,
+          "timers": 3
+        },
+        {
+          "index": 15,
+          "pid": 1404098,
+          "cpu_seconds": 7.818806256,
+          "samples": 1123,
+          "timers": 3
+        },
+        {
+          "index": 16,
+          "pid": 1404103,
+          "cpu_seconds": 7.765323583,
+          "samples": 1118,
+          "timers": 3
+        },
+        {
+          "index": 17,
+          "pid": 1404097,
+          "cpu_seconds": 7.474979653,
+          "samples": 1075,
+          "timers": 3
+        },
+        {
+          "index": 18,
+          "pid": 1404108,
+          "cpu_seconds": 7.481028878,
+          "samples": 1076,
+          "timers": 3
+        },
+        {
+          "index": 19,
+          "pid": 1404092,
+          "cpu_seconds": 7.901384618,
+          "samples": 1139,
+          "timers": 3
+        },
+        {
+          "index": 20,
+          "pid": 1404101,
+          "cpu_seconds": 7.322079462,
+          "samples": 1055,
+          "timers": 3
+        },
+        {
+          "index": 21,
+          "pid": 1404096,
+          "cpu_seconds": 7.626937205,
+          "samples": 1099,
+          "timers": 3
+        },
+        {
+          "index": 22,
+          "pid": 1404094,
+          "cpu_seconds": 7.453963553,
+          "samples": 1073,
+          "timers": 3
+        },
+        {
+          "index": 23,
+          "pid": 1404095,
+          "cpu_seconds": 8.063670711,
+          "samples": 1160,
+          "timers": 3
+        },
+        {
+          "index": 24,
+          "pid": 1404106,
+          "cpu_seconds": 7.72134376,
+          "samples": 1111,
+          "timers": 3
+        },
+        {
+          "index": 25,
+          "pid": 1404105,
+          "cpu_seconds": 7.562200888,
+          "samples": 1085,
+          "timers": 3
+        },
+        {
+          "index": 26,
+          "pid": 1404091,
+          "cpu_seconds": 7.424451024,
+          "samples": 1071,
+          "timers": 3
+        },
+        {
+          "index": 27,
+          "pid": 1404093,
+          "cpu_seconds": 7.489131935,
+          "samples": 1075,
+          "timers": 3
+        },
+        {
+          "index": 28,
+          "pid": 1404449,
+          "cpu_seconds": 8.276214075,
+          "samples": 1191,
+          "timers": 3
+        },
+        {
+          "index": 29,
+          "pid": 1404277,
+          "cpu_seconds": 7.311285068,
+          "samples": 1056,
+          "timers": 3
+        },
+        {
+          "index": 30,
+          "pid": 1404111,
+          "cpu_seconds": 8.150941654,
+          "samples": 1171,
+          "timers": 3
+        },
+        {
+          "index": 31,
+          "pid": 1404118,
+          "cpu_seconds": 7.328516512,
+          "samples": 1057,
+          "timers": 3
+        },
+        {
+          "index": 32,
+          "pid": 1404390,
+          "cpu_seconds": 7.935900264,
+          "samples": 1142,
+          "timers": 3
+        },
+        {
+          "index": 33,
+          "pid": 1404463,
+          "cpu_seconds": 7.914561953,
+          "samples": 1139,
+          "timers": 3
+        },
+        {
+          "index": 34,
+          "pid": 1404429,
+          "cpu_seconds": 7.361137164,
+          "samples": 1063,
+          "timers": 3
+        },
+        {
+          "index": 35,
+          "pid": 1404144,
+          "cpu_seconds": 8.368600046,
+          "samples": 1205,
+          "timers": 3
+        },
+        {
+          "index": 36,
+          "pid": 1404310,
+          "cpu_seconds": 8.166952335,
+          "samples": 1174,
+          "timers": 3
+        },
+        {
+          "index": 37,
+          "pid": 1404343,
+          "cpu_seconds": 8.269612463,
+          "samples": 1189,
+          "timers": 3
+        },
+        {
+          "index": 38,
+          "pid": 1404329,
+          "cpu_seconds": 8.232387751,
+          "samples": 1184,
+          "timers": 3
+        },
+        {
+          "index": 39,
+          "pid": 1404380,
+          "cpu_seconds": 8.136998333,
+          "samples": 1170,
+          "timers": 3
+        },
+        {
+          "index": 40,
+          "pid": 1404300,
+          "cpu_seconds": 7.860602974,
+          "samples": 1133,
+          "timers": 3
+        },
+        {
+          "index": 41,
+          "pid": 1404323,
+          "cpu_seconds": 7.960204878,
+          "samples": 1144,
+          "timers": 3
+        },
+        {
+          "index": 42,
+          "pid": 1404368,
+          "cpu_seconds": 8.062527504,
+          "samples": 1160,
+          "timers": 3
+        },
+        {
+          "index": 43,
+          "pid": 1404350,
+          "cpu_seconds": 7.463807952,
+          "samples": 1074,
+          "timers": 3
+        },
+        {
+          "index": 44,
+          "pid": 1404360,
+          "cpu_seconds": 7.356357535,
+          "samples": 1062,
+          "timers": 3
+        },
+        {
+          "index": 45,
+          "pid": 1404112,
+          "cpu_seconds": 7.723531323,
+          "samples": 1112,
+          "timers": 3
+        },
+        {
+          "index": 46,
+          "pid": 1404278,
+          "cpu_seconds": 8.127278827,
+          "samples": 1172,
+          "timers": 3
+        },
+        {
+          "index": 47,
+          "pid": 1404281,
+          "cpu_seconds": 7.701020137,
+          "samples": 1110,
+          "timers": 3
+        },
+        {
+          "index": 48,
+          "pid": 1404314,
+          "cpu_seconds": 8.018553429,
+          "samples": 1154,
+          "timers": 3
+        },
+        {
+          "index": 49,
+          "pid": 1404316,
+          "cpu_seconds": 8.132835757,
+          "samples": 1172,
+          "timers": 3
+        },
+        {
+          "index": 50,
+          "pid": 1404413,
+          "cpu_seconds": 8.186480263,
+          "samples": 1179,
+          "timers": 3
+        },
+        {
+          "index": 51,
+          "pid": 1404334,
+          "cpu_seconds": 8.017158601,
+          "samples": 1155,
+          "timers": 3
+        },
+        {
+          "index": 52,
+          "pid": 1404494,
+          "cpu_seconds": 8.012366475,
+          "samples": 1148,
+          "timers": 3
+        },
+        {
+          "index": 53,
+          "pid": 1404478,
+          "cpu_seconds": 7.946371882,
+          "samples": 1144,
+          "timers": 3
+        },
+        {
+          "index": 54,
+          "pid": 1404486,
+          "cpu_seconds": 8.072427869,
+          "samples": 1165,
+          "timers": 3
+        },
+        {
+          "index": 55,
+          "pid": 1404468,
+          "cpu_seconds": 8.079480264,
+          "samples": 1163,
+          "timers": 3
+        },
+        {
+          "index": 56,
+          "pid": 1404444,
+          "cpu_seconds": 7.643482931,
+          "samples": 1102,
+          "timers": 3
+        },
+        {
+          "index": 57,
+          "pid": 1404437,
+          "cpu_seconds": 7.67563688,
+          "samples": 1105,
+          "timers": 3
+        },
+        {
+          "index": 58,
+          "pid": 1404171,
+          "cpu_seconds": 8.244880145,
+          "samples": 1185,
+          "timers": 3
+        },
+        {
+          "index": 59,
+          "pid": 1404400,
+          "cpu_seconds": 8.055887734,
+          "samples": 1161,
+          "timers": 3
+        },
+        {
+          "index": 60,
+          "pid": 1404385,
+          "cpu_seconds": 7.543129026,
+          "samples": 1085,
+          "timers": 3
+        },
+        {
+          "index": 61,
+          "pid": 1404455,
+          "cpu_seconds": 8.195399583,
+          "samples": 1180,
+          "timers": 3
+        },
+        {
+          "index": 62,
+          "pid": 1404374,
+          "cpu_seconds": 8.131739106,
+          "samples": 1171,
+          "timers": 3
+        },
+        {
+          "index": 63,
+          "pid": 1404422,
+          "cpu_seconds": 7.41557116,
+          "samples": 1066,
+          "timers": 3
+        }
+      ]
+    },
+    {
+      "repetition": 2,
+      "interval_us": 7000,
+      "mode": "cpu_sampled",
+      "wall_seconds": 10.646757724,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/worker-cpu-6sscirfb/2-7000us",
+      "nodes": [
+        {
+          "index": 0,
+          "pid": 1404883,
+          "cpu_seconds": 7.402378674,
+          "samples": 1068,
+          "timers": 3
+        },
+        {
+          "index": 1,
+          "pid": 1404873,
+          "cpu_seconds": 7.766595707,
+          "samples": 1119,
+          "timers": 3
+        },
+        {
+          "index": 2,
+          "pid": 1404947,
+          "cpu_seconds": 7.818051654,
+          "samples": 1123,
+          "timers": 3
+        },
+        {
+          "index": 3,
+          "pid": 1404950,
+          "cpu_seconds": 7.815870841,
+          "samples": 1124,
+          "timers": 3
+        },
+        {
+          "index": 4,
+          "pid": 1404943,
+          "cpu_seconds": 7.970381043,
+          "samples": 1147,
+          "timers": 3
+        },
+        {
+          "index": 5,
+          "pid": 1404939,
+          "cpu_seconds": 7.437429982,
+          "samples": 1070,
+          "timers": 3
+        },
+        {
+          "index": 6,
+          "pid": 1404941,
+          "cpu_seconds": 7.38732109,
+          "samples": 1064,
+          "timers": 3
+        },
+        {
+          "index": 7,
+          "pid": 1404942,
+          "cpu_seconds": 7.381284987,
+          "samples": 1062,
+          "timers": 3
+        },
+        {
+          "index": 8,
+          "pid": 1404938,
+          "cpu_seconds": 7.912205074,
+          "samples": 1142,
+          "timers": 3
+        },
+        {
+          "index": 9,
+          "pid": 1404945,
+          "cpu_seconds": 7.918847178,
+          "samples": 1141,
+          "timers": 3
+        },
+        {
+          "index": 10,
+          "pid": 1404946,
+          "cpu_seconds": 8.001994257,
+          "samples": 1153,
+          "timers": 3
+        },
+        {
+          "index": 11,
+          "pid": 1405141,
+          "cpu_seconds": 7.969279573,
+          "samples": 1149,
+          "timers": 3
+        },
+        {
+          "index": 12,
+          "pid": 1404935,
+          "cpu_seconds": 7.92794343,
+          "samples": 1142,
+          "timers": 3
+        },
+        {
+          "index": 13,
+          "pid": 1404936,
+          "cpu_seconds": 7.79984469,
+          "samples": 1121,
+          "timers": 3
+        },
+        {
+          "index": 14,
+          "pid": 1404937,
+          "cpu_seconds": 8.220312746,
+          "samples": 1183,
+          "timers": 3
+        },
+        {
+          "index": 15,
+          "pid": 1405140,
+          "cpu_seconds": 7.184644277,
+          "samples": 1035,
+          "timers": 3
+        },
+        {
+          "index": 16,
+          "pid": 1404948,
+          "cpu_seconds": 7.710037628,
+          "samples": 1111,
+          "timers": 3
+        },
+        {
+          "index": 17,
+          "pid": 1404940,
+          "cpu_seconds": 7.890603851,
+          "samples": 1135,
+          "timers": 3
+        },
+        {
+          "index": 18,
+          "pid": 1404949,
+          "cpu_seconds": 7.62370129,
+          "samples": 1098,
+          "timers": 3
+        },
+        {
+          "index": 19,
+          "pid": 1404934,
+          "cpu_seconds": 7.580362874,
+          "samples": 1093,
+          "timers": 3
+        },
+        {
+          "index": 20,
+          "pid": 1405143,
+          "cpu_seconds": 7.534757794,
+          "samples": 1087,
+          "timers": 3
+        },
+        {
+          "index": 21,
+          "pid": 1405144,
+          "cpu_seconds": 7.309232781,
+          "samples": 1053,
+          "timers": 3
+        },
+        {
+          "index": 22,
+          "pid": 1405146,
+          "cpu_seconds": 8.127221258,
+          "samples": 1171,
+          "timers": 3
+        },
+        {
+          "index": 23,
+          "pid": 1404944,
+          "cpu_seconds": 8.591219254,
+          "samples": 1231,
+          "timers": 3
+        },
+        {
+          "index": 24,
+          "pid": 1404933,
+          "cpu_seconds": 7.400761372,
+          "samples": 1064,
+          "timers": 3
+        },
+        {
+          "index": 25,
+          "pid": 1404951,
+          "cpu_seconds": 7.670919264,
+          "samples": 1104,
+          "timers": 3
+        },
+        {
+          "index": 26,
+          "pid": 1405015,
+          "cpu_seconds": 7.981752431,
+          "samples": 1148,
+          "timers": 3
+        },
+        {
+          "index": 27,
+          "pid": 1404963,
+          "cpu_seconds": 8.184428117,
+          "samples": 1178,
+          "timers": 3
+        },
+        {
+          "index": 28,
+          "pid": 1404992,
+          "cpu_seconds": 8.322936542,
+          "samples": 1197,
+          "timers": 3
+        },
+        {
+          "index": 29,
+          "pid": 1405179,
+          "cpu_seconds": 7.561423439,
+          "samples": 1088,
+          "timers": 3
+        },
+        {
+          "index": 30,
+          "pid": 1405199,
+          "cpu_seconds": 7.302115726,
+          "samples": 1051,
+          "timers": 3
+        },
+        {
+          "index": 31,
+          "pid": 1405011,
+          "cpu_seconds": 8.614041578,
+          "samples": 1240,
+          "timers": 3
+        },
+        {
+          "index": 32,
+          "pid": 1405137,
+          "cpu_seconds": 7.701785798,
+          "samples": 1109,
+          "timers": 3
+        },
+        {
+          "index": 33,
+          "pid": 1405245,
+          "cpu_seconds": 8.288410152,
+          "samples": 1193,
+          "timers": 3
+        },
+        {
+          "index": 34,
+          "pid": 1405195,
+          "cpu_seconds": 8.204447555,
+          "samples": 1183,
+          "timers": 3
+        },
+        {
+          "index": 35,
+          "pid": 1405190,
+          "cpu_seconds": 7.528531482,
+          "samples": 1083,
+          "timers": 3
+        },
+        {
+          "index": 36,
+          "pid": 1405142,
+          "cpu_seconds": 8.399465075,
+          "samples": 1209,
+          "timers": 3
+        },
+        {
+          "index": 37,
+          "pid": 1405251,
+          "cpu_seconds": 7.578144148,
+          "samples": 1091,
+          "timers": 3
+        },
+        {
+          "index": 38,
+          "pid": 1405216,
+          "cpu_seconds": 7.562965487,
+          "samples": 1086,
+          "timers": 3
+        },
+        {
+          "index": 39,
+          "pid": 1405035,
+          "cpu_seconds": 8.283579602,
+          "samples": 1192,
+          "timers": 3
+        },
+        {
+          "index": 40,
+          "pid": 1405148,
+          "cpu_seconds": 8.341449279,
+          "samples": 1202,
+          "timers": 3
+        },
+        {
+          "index": 41,
+          "pid": 1405350,
+          "cpu_seconds": 8.517034334,
+          "samples": 1223,
+          "timers": 3
+        },
+        {
+          "index": 42,
+          "pid": 1405203,
+          "cpu_seconds": 7.249388771,
+          "samples": 1046,
+          "timers": 3
+        },
+        {
+          "index": 43,
+          "pid": 1405273,
+          "cpu_seconds": 7.31745234,
+          "samples": 1054,
+          "timers": 3
+        },
+        {
+          "index": 44,
+          "pid": 1405027,
+          "cpu_seconds": 7.487998088,
+          "samples": 1078,
+          "timers": 3
+        },
+        {
+          "index": 45,
+          "pid": 1405138,
+          "cpu_seconds": 7.589530016,
+          "samples": 1094,
+          "timers": 3
+        },
+        {
+          "index": 46,
+          "pid": 1405145,
+          "cpu_seconds": 7.296993155,
+          "samples": 1052,
+          "timers": 3
+        },
+        {
+          "index": 47,
+          "pid": 1405229,
+          "cpu_seconds": 8.206854181,
+          "samples": 1179,
+          "timers": 3
+        },
+        {
+          "index": 48,
+          "pid": 1405147,
+          "cpu_seconds": 8.426404847,
+          "samples": 1212,
+          "timers": 3
+        },
+        {
+          "index": 49,
+          "pid": 1405267,
+          "cpu_seconds": 8.322808559,
+          "samples": 1197,
+          "timers": 3
+        },
+        {
+          "index": 50,
+          "pid": 1405348,
+          "cpu_seconds": 7.038013756,
+          "samples": 1014,
+          "timers": 3
+        },
+        {
+          "index": 51,
+          "pid": 1405303,
+          "cpu_seconds": 7.434856258,
+          "samples": 1071,
+          "timers": 3
+        },
+        {
+          "index": 52,
+          "pid": 1405019,
+          "cpu_seconds": 7.46640207,
+          "samples": 1078,
+          "timers": 3
+        },
+        {
+          "index": 53,
+          "pid": 1405139,
+          "cpu_seconds": 8.115508571,
+          "samples": 1170,
+          "timers": 3
+        },
+        {
+          "index": 54,
+          "pid": 1405354,
+          "cpu_seconds": 8.242876538,
+          "samples": 1188,
+          "timers": 3
+        },
+        {
+          "index": 55,
+          "pid": 1405277,
+          "cpu_seconds": 8.110940701,
+          "samples": 1167,
+          "timers": 3
+        },
+        {
+          "index": 56,
+          "pid": 1405290,
+          "cpu_seconds": 7.341403884,
+          "samples": 1056,
+          "timers": 3
+        },
+        {
+          "index": 57,
+          "pid": 1405049,
+          "cpu_seconds": 8.295052339,
+          "samples": 1194,
+          "timers": 3
+        },
+        {
+          "index": 58,
+          "pid": 1405157,
+          "cpu_seconds": 8.202810153,
+          "samples": 1180,
+          "timers": 3
+        },
+        {
+          "index": 59,
+          "pid": 1405024,
+          "cpu_seconds": 7.757888384,
+          "samples": 1113,
+          "timers": 3
+        },
+        {
+          "index": 60,
+          "pid": 1405347,
+          "cpu_seconds": 7.920421555,
+          "samples": 1140,
+          "timers": 3
+        },
+        {
+          "index": 61,
+          "pid": 1405237,
+          "cpu_seconds": 8.159394486,
+          "samples": 1173,
+          "timers": 3
+        },
+        {
+          "index": 62,
+          "pid": 1405193,
+          "cpu_seconds": 7.422183042,
+          "samples": 1068,
+          "timers": 3
+        },
+        {
+          "index": 63,
+          "pid": 1405258,
+          "cpu_seconds": 8.09217157,
+          "samples": 1163,
+          "timers": 3
+        }
+      ]
+    },
+    {
+      "repetition": 2,
+      "interval_us": 1000,
+      "mode": "cpu_sampled",
+      "wall_seconds": 11.038900925,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/worker-cpu-6sscirfb/2-1000us",
+      "nodes": [
+        {
+          "index": 0,
+          "pid": 1405719,
+          "cpu_seconds": 8.186612081,
+          "samples": 2059,
+          "timers": 3
+        },
+        {
+          "index": 1,
+          "pid": 1405800,
+          "cpu_seconds": 8.186248005,
+          "samples": 2060,
+          "timers": 3
+        },
+        {
+          "index": 2,
+          "pid": 1405802,
+          "cpu_seconds": 8.167872831,
+          "samples": 2041,
+          "timers": 3
+        },
+        {
+          "index": 3,
+          "pid": 1405797,
+          "cpu_seconds": 7.68327585,
+          "samples": 1947,
+          "timers": 3
+        },
+        {
+          "index": 4,
+          "pid": 1405787,
+          "cpu_seconds": 8.19175583,
+          "samples": 2047,
+          "timers": 3
+        },
+        {
+          "index": 5,
+          "pid": 1405974,
+          "cpu_seconds": 7.404679352,
+          "samples": 1864,
+          "timers": 3
+        },
+        {
+          "index": 6,
+          "pid": 1405972,
+          "cpu_seconds": 8.595356666,
+          "samples": 2154,
+          "timers": 3
+        },
+        {
+          "index": 7,
+          "pid": 1405799,
+          "cpu_seconds": 8.983967551,
+          "samples": 2264,
+          "timers": 3
+        },
+        {
+          "index": 8,
+          "pid": 1405973,
+          "cpu_seconds": 7.396538201,
+          "samples": 1847,
+          "timers": 3
+        },
+        {
+          "index": 9,
+          "pid": 1405798,
+          "cpu_seconds": 7.915437836,
+          "samples": 1976,
+          "timers": 3
+        },
+        {
+          "index": 10,
+          "pid": 1405791,
+          "cpu_seconds": 7.789150412,
+          "samples": 1964,
+          "timers": 3
+        },
+        {
+          "index": 11,
+          "pid": 1405792,
+          "cpu_seconds": 7.306874237,
+          "samples": 1838,
+          "timers": 3
+        },
+        {
+          "index": 12,
+          "pid": 1405793,
+          "cpu_seconds": 7.430568569,
+          "samples": 1886,
+          "timers": 3
+        },
+        {
+          "index": 13,
+          "pid": 1405971,
+          "cpu_seconds": 8.088065561,
+          "samples": 2036,
+          "timers": 3
+        },
+        {
+          "index": 14,
+          "pid": 1405801,
+          "cpu_seconds": 8.887185033,
+          "samples": 2245,
+          "timers": 3
+        },
+        {
+          "index": 15,
+          "pid": 1405789,
+          "cpu_seconds": 8.939479868,
+          "samples": 2257,
+          "timers": 3
+        },
+        {
+          "index": 16,
+          "pid": 1405794,
+          "cpu_seconds": 7.86710777,
+          "samples": 2000,
+          "timers": 3
+        },
+        {
+          "index": 17,
+          "pid": 1405731,
+          "cpu_seconds": 8.468134743,
+          "samples": 2135,
+          "timers": 3
+        },
+        {
+          "index": 18,
+          "pid": 1405784,
+          "cpu_seconds": 8.578968904,
+          "samples": 2165,
+          "timers": 3
+        },
+        {
+          "index": 19,
+          "pid": 1405790,
+          "cpu_seconds": 7.261981176,
+          "samples": 1829,
+          "timers": 3
+        },
+        {
+          "index": 20,
+          "pid": 1405795,
+          "cpu_seconds": 7.8069403,
+          "samples": 1957,
+          "timers": 3
+        },
+        {
+          "index": 21,
+          "pid": 1405780,
+          "cpu_seconds": 7.501540093,
+          "samples": 1890,
+          "timers": 3
+        },
+        {
+          "index": 22,
+          "pid": 1405783,
+          "cpu_seconds": 7.529310491,
+          "samples": 1900,
+          "timers": 3
+        },
+        {
+          "index": 23,
+          "pid": 1405788,
+          "cpu_seconds": 8.687458249,
+          "samples": 2198,
+          "timers": 3
+        },
+        {
+          "index": 24,
+          "pid": 1405782,
+          "cpu_seconds": 7.853027219,
+          "samples": 1975,
+          "timers": 3
+        },
+        {
+          "index": 25,
+          "pid": 1405786,
+          "cpu_seconds": 7.616086022,
+          "samples": 1901,
+          "timers": 3
+        },
+        {
+          "index": 26,
+          "pid": 1405781,
+          "cpu_seconds": 7.64909461,
+          "samples": 1931,
+          "timers": 3
+        },
+        {
+          "index": 27,
+          "pid": 1405785,
+          "cpu_seconds": 8.274883714,
+          "samples": 2084,
+          "timers": 3
+        },
+        {
+          "index": 28,
+          "pid": 1405796,
+          "cpu_seconds": 8.832413831,
+          "samples": 2232,
+          "timers": 3
+        },
+        {
+          "index": 29,
+          "pid": 1406124,
+          "cpu_seconds": 9.093824823,
+          "samples": 2287,
+          "timers": 3
+        },
+        {
+          "index": 30,
+          "pid": 1405804,
+          "cpu_seconds": 7.63737323,
+          "samples": 1909,
+          "timers": 3
+        },
+        {
+          "index": 31,
+          "pid": 1406067,
+          "cpu_seconds": 8.834158952,
+          "samples": 2229,
+          "timers": 3
+        },
+        {
+          "index": 32,
+          "pid": 1405872,
+          "cpu_seconds": 7.499132847,
+          "samples": 1900,
+          "timers": 3
+        },
+        {
+          "index": 33,
+          "pid": 1406114,
+          "cpu_seconds": 7.230139615,
+          "samples": 1835,
+          "timers": 3
+        },
+        {
+          "index": 34,
+          "pid": 1406062,
+          "cpu_seconds": 8.454340261,
+          "samples": 2134,
+          "timers": 3
+        },
+        {
+          "index": 35,
+          "pid": 1406047,
+          "cpu_seconds": 8.649032511,
+          "samples": 2179,
+          "timers": 3
+        },
+        {
+          "index": 36,
+          "pid": 1406119,
+          "cpu_seconds": 8.234069747,
+          "samples": 2062,
+          "timers": 3
+        },
+        {
+          "index": 37,
+          "pid": 1406009,
+          "cpu_seconds": 7.474190649,
+          "samples": 1892,
+          "timers": 3
+        },
+        {
+          "index": 38,
+          "pid": 1405997,
+          "cpu_seconds": 7.441526973,
+          "samples": 1874,
+          "timers": 3
+        },
+        {
+          "index": 39,
+          "pid": 1405839,
+          "cpu_seconds": 8.577449046,
+          "samples": 2169,
+          "timers": 3
+        },
+        {
+          "index": 40,
+          "pid": 1406036,
+          "cpu_seconds": 7.472075038,
+          "samples": 1882,
+          "timers": 3
+        },
+        {
+          "index": 41,
+          "pid": 1405994,
+          "cpu_seconds": 7.411859569,
+          "samples": 1858,
+          "timers": 3
+        },
+        {
+          "index": 42,
+          "pid": 1406145,
+          "cpu_seconds": 7.385784765,
+          "samples": 1863,
+          "timers": 3
+        },
+        {
+          "index": 43,
+          "pid": 1405975,
+          "cpu_seconds": 8.143862485,
+          "samples": 2062,
+          "timers": 3
+        },
+        {
+          "index": 44,
+          "pid": 1405808,
+          "cpu_seconds": 8.098301894,
+          "samples": 2036,
+          "timers": 3
+        },
+        {
+          "index": 45,
+          "pid": 1406167,
+          "cpu_seconds": 8.070526486,
+          "samples": 2022,
+          "timers": 3
+        },
+        {
+          "index": 46,
+          "pid": 1405976,
+          "cpu_seconds": 7.365810426,
+          "samples": 1862,
+          "timers": 3
+        },
+        {
+          "index": 47,
+          "pid": 1406002,
+          "cpu_seconds": 7.444378271,
+          "samples": 1853,
+          "timers": 3
+        },
+        {
+          "index": 48,
+          "pid": 1406021,
+          "cpu_seconds": 8.117080451,
+          "samples": 2056,
+          "timers": 3
+        },
+        {
+          "index": 49,
+          "pid": 1406014,
+          "cpu_seconds": 8.538349173,
+          "samples": 2145,
+          "timers": 3
+        },
+        {
+          "index": 50,
+          "pid": 1406129,
+          "cpu_seconds": 7.283539364,
+          "samples": 1827,
+          "timers": 3
+        },
+        {
+          "index": 51,
+          "pid": 1406163,
+          "cpu_seconds": 8.26312736,
+          "samples": 2091,
+          "timers": 3
+        },
+        {
+          "index": 52,
+          "pid": 1406097,
+          "cpu_seconds": 8.352165396,
+          "samples": 2088,
+          "timers": 3
+        },
+        {
+          "index": 53,
+          "pid": 1406052,
+          "cpu_seconds": 8.020082435,
+          "samples": 2021,
+          "timers": 3
+        },
+        {
+          "index": 54,
+          "pid": 1405985,
+          "cpu_seconds": 8.611393867,
+          "samples": 2174,
+          "timers": 3
+        },
+        {
+          "index": 55,
+          "pid": 1406057,
+          "cpu_seconds": 7.271930856,
+          "samples": 1824,
+          "timers": 3
+        },
+        {
+          "index": 56,
+          "pid": 1406154,
+          "cpu_seconds": 8.017941382,
+          "samples": 2015,
+          "timers": 3
+        },
+        {
+          "index": 57,
+          "pid": 1406026,
+          "cpu_seconds": 7.470742683,
+          "samples": 1871,
+          "timers": 3
+        },
+        {
+          "index": 58,
+          "pid": 1406075,
+          "cpu_seconds": 7.421106105,
+          "samples": 1880,
+          "timers": 3
+        },
+        {
+          "index": 59,
+          "pid": 1406108,
+          "cpu_seconds": 8.07227003,
+          "samples": 2014,
+          "timers": 3
+        },
+        {
+          "index": 60,
+          "pid": 1406006,
+          "cpu_seconds": 8.2444558,
+          "samples": 2062,
+          "timers": 3
+        },
+        {
+          "index": 61,
+          "pid": 1406136,
+          "cpu_seconds": 8.309898693,
+          "samples": 2080,
+          "timers": 3
+        },
+        {
+          "index": 62,
+          "pid": 1406089,
+          "cpu_seconds": 8.206307949,
+          "samples": 2061,
+          "timers": 3
+        },
+        {
+          "index": 63,
+          "pid": 1406174,
+          "cpu_seconds": 8.066981903,
+          "samples": 2027,
+          "timers": 3
+        }
+      ]
+    },
+    {
+      "repetition": 2,
+      "interval_us": 0,
+      "mode": "baseline",
+      "wall_seconds": 10.302659777,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/worker-cpu-6sscirfb/2-0us",
+      "nodes": [
+        {
+          "index": 0,
+          "pid": 1406568,
+          "cpu_seconds": 8.254682069
+        },
+        {
+          "index": 1,
+          "pid": 1406630,
+          "cpu_seconds": 7.219203939
+        },
+        {
+          "index": 2,
+          "pid": 1406635,
+          "cpu_seconds": 8.223999703
+        },
+        {
+          "index": 3,
+          "pid": 1406798,
+          "cpu_seconds": 7.297753116
+        },
+        {
+          "index": 4,
+          "pid": 1406634,
+          "cpu_seconds": 8.615466565
+        },
+        {
+          "index": 5,
+          "pid": 1406802,
+          "cpu_seconds": 7.424006061
+        },
+        {
+          "index": 6,
+          "pid": 1406632,
+          "cpu_seconds": 7.508236575
+        },
+        {
+          "index": 7,
+          "pid": 1406799,
+          "cpu_seconds": 7.586480432
+        },
+        {
+          "index": 8,
+          "pid": 1406633,
+          "cpu_seconds": 7.288931877
+        },
+        {
+          "index": 9,
+          "pid": 1406801,
+          "cpu_seconds": 8.152560483
+        },
+        {
+          "index": 10,
+          "pid": 1406621,
+          "cpu_seconds": 7.117990758
+        },
+        {
+          "index": 11,
+          "pid": 1406629,
+          "cpu_seconds": 7.422305616
+        },
+        {
+          "index": 12,
+          "pid": 1406624,
+          "cpu_seconds": 8.666424987
+        },
+        {
+          "index": 13,
+          "pid": 1406803,
+          "cpu_seconds": 8.697744476
+        },
+        {
+          "index": 14,
+          "pid": 1406631,
+          "cpu_seconds": 7.374594737
+        },
+        {
+          "index": 15,
+          "pid": 1406800,
+          "cpu_seconds": 7.641798312
+        },
+        {
+          "index": 16,
+          "pid": 1406796,
+          "cpu_seconds": 7.403604988
+        },
+        {
+          "index": 17,
+          "pid": 1406622,
+          "cpu_seconds": 7.652191627
+        },
+        {
+          "index": 18,
+          "pid": 1406619,
+          "cpu_seconds": 7.169155965
+        },
+        {
+          "index": 19,
+          "pid": 1406620,
+          "cpu_seconds": 7.513215395
+        },
+        {
+          "index": 20,
+          "pid": 1406617,
+          "cpu_seconds": 8.492153531
+        },
+        {
+          "index": 21,
+          "pid": 1406804,
+          "cpu_seconds": 8.710389812
+        },
+        {
+          "index": 22,
+          "pid": 1406797,
+          "cpu_seconds": 7.845129084
+        },
+        {
+          "index": 23,
+          "pid": 1406626,
+          "cpu_seconds": 8.279360104
+        },
+        {
+          "index": 24,
+          "pid": 1406628,
+          "cpu_seconds": 8.101289234
+        },
+        {
+          "index": 25,
+          "pid": 1406625,
+          "cpu_seconds": 7.180791503
+        },
+        {
+          "index": 26,
+          "pid": 1406627,
+          "cpu_seconds": 7.575095066
+        },
+        {
+          "index": 27,
+          "pid": 1406618,
+          "cpu_seconds": 7.525744844
+        },
+        {
+          "index": 28,
+          "pid": 1406623,
+          "cpu_seconds": 8.324247808
+        },
+        {
+          "index": 29,
+          "pid": 1406636,
+          "cpu_seconds": 8.360423308
+        },
+        {
+          "index": 30,
+          "pid": 1406958,
+          "cpu_seconds": 8.506802424
+        },
+        {
+          "index": 31,
+          "pid": 1406913,
+          "cpu_seconds": 8.494520364
+        },
+        {
+          "index": 32,
+          "pid": 1407060,
+          "cpu_seconds": 7.324561697
+        },
+        {
+          "index": 33,
+          "pid": 1406951,
+          "cpu_seconds": 7.239685008
+        },
+        {
+          "index": 34,
+          "pid": 1406857,
+          "cpu_seconds": 7.580794098
+        },
+        {
+          "index": 35,
+          "pid": 1406927,
+          "cpu_seconds": 7.543135522
+        },
+        {
+          "index": 36,
+          "pid": 1406673,
+          "cpu_seconds": 8.202495002
+        },
+        {
+          "index": 37,
+          "pid": 1406875,
+          "cpu_seconds": 8.286330274
+        },
+        {
+          "index": 38,
+          "pid": 1406899,
+          "cpu_seconds": 7.411552057
+        },
+        {
+          "index": 39,
+          "pid": 1407016,
+          "cpu_seconds": 8.434300527
+        },
+        {
+          "index": 40,
+          "pid": 1406892,
+          "cpu_seconds": 7.909831585
+        },
+        {
+          "index": 41,
+          "pid": 1406931,
+          "cpu_seconds": 7.576954697
+        },
+        {
+          "index": 42,
+          "pid": 1406840,
+          "cpu_seconds": 7.375657598
+        },
+        {
+          "index": 43,
+          "pid": 1407104,
+          "cpu_seconds": 7.381315979
+        },
+        {
+          "index": 44,
+          "pid": 1406642,
+          "cpu_seconds": 7.584382279
+        },
+        {
+          "index": 45,
+          "pid": 1406919,
+          "cpu_seconds": 7.489710451
+        },
+        {
+          "index": 46,
+          "pid": 1406845,
+          "cpu_seconds": 7.362987324
+        },
+        {
+          "index": 47,
+          "pid": 1406850,
+          "cpu_seconds": 7.315121723
+        },
+        {
+          "index": 48,
+          "pid": 1406824,
+          "cpu_seconds": 8.062058823
+        },
+        {
+          "index": 49,
+          "pid": 1406806,
+          "cpu_seconds": 7.94594036
+        },
+        {
+          "index": 50,
+          "pid": 1406865,
+          "cpu_seconds": 7.616823714
+        },
+        {
+          "index": 51,
+          "pid": 1406703,
+          "cpu_seconds": 7.669060214
+        },
+        {
+          "index": 52,
+          "pid": 1407068,
+          "cpu_seconds": 7.578952393
+        },
+        {
+          "index": 53,
+          "pid": 1406965,
+          "cpu_seconds": 7.608777292
+        },
+        {
+          "index": 54,
+          "pid": 1406637,
+          "cpu_seconds": 7.792234055
+        },
+        {
+          "index": 55,
+          "pid": 1406942,
+          "cpu_seconds": 7.428659463
+        },
+        {
+          "index": 56,
+          "pid": 1407040,
+          "cpu_seconds": 7.492174793
+        },
+        {
+          "index": 57,
+          "pid": 1406992,
+          "cpu_seconds": 8.134121963
+        },
+        {
+          "index": 58,
+          "pid": 1406707,
+          "cpu_seconds": 7.63602876
+        },
+        {
+          "index": 59,
+          "pid": 1406805,
+          "cpu_seconds": 7.909622277
+        },
+        {
+          "index": 60,
+          "pid": 1407054,
+          "cpu_seconds": 8.020822275
+        },
+        {
+          "index": 61,
+          "pid": 1407030,
+          "cpu_seconds": 7.814049639
+        },
+        {
+          "index": 62,
+          "pid": 1407090,
+          "cpu_seconds": 7.668334826
+        },
+        {
+          "index": 63,
+          "pid": 1407079,
+          "cpu_seconds": 7.771766688
+        }
+      ]
+    }
+  ]
+}

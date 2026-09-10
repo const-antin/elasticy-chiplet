@@ -13,7 +13,7 @@ flowchart LR
 ## Setup
 
 ```bash
-git clone --recurse-submodules git@github.com:<you>/elasticy-integrated.git
+git clone git@github.com:<you>/elasticy-integrated.git
 cd elasticy-integrated
 ./scripts/bootstrap.sh
 ```
@@ -88,6 +88,30 @@ first. The small instruction encoder still runs in `-e`. A hardware or local
 and bandwidth settings reuse it. Cache artifacts live under
 `elasticy/sim/dam/artifacts/node-cache/`; integrity hashes are checked on reuse.
 The existing Bluesim backend remains the default.
+DAM builds default to **one-bit scalars, one physical mesh lane and C++ `-O2`**.
+One-bit scalars are a simulation-speed configuration and can change numerical
+results; use `--dam-scalar-bits 4` for the original scalar width. `run_flow`
+passes the selected width to both the small instruction encoder and the cached
+model. The shared-meta programming envelope is 2048 bits for one-bit scalars
+(4096 for four-bit); this does not widen the data interconnect.
+
+The builder prefers `clang++` when installed; set `CXX` to choose another
+compiler and `DAM_BUILD_JOBS` to limit parallel compilation. For example:
+
+```bash
+CXX=clang++ DAM_BUILD_JOBS=72 python3 scripts/run_flow.py tiny_linear_chiplet_row -e \
+  --chiplets --chiplet-grid-x 8 --chiplet-grid-y 8 --chiplet-grid-n 2 \
+  --elasticy-backend dam --out-dir example/out/my_chiplet_program
+```
+
+`--dam-opt-level 0..3` and `--dam-link-mode ordinary|symbolic` expose the build
+controls used during profiling (defaults: `2`, `ordinary`). Scalar width, compiler,
+link settings and schedule build parallelism are included in the cache identity.
+Mesh dimensions and bandwidth remain runtime settings. Prepared instructions
+must match the placement and hardware configuration; rerun placement when changing
+the fabric used by a workload. Profilers, historical measurements and reports are
+preserved in [`dam-bluesim-prototype`](dam-bluesim-prototype/README.md).
+
 The standalone backend, build/cache tooling and tests live in
 [`elasticy/sim/dam`](elasticy/sim/dam/README.md). The parent flow only prepares
 workload assets, invokes it, and analyzes its outputs.
@@ -209,4 +233,4 @@ make doctor                  # check toolchain availability
 | `hwsim` | `feature/parallel-downtiler-with-placer` |
 | `elasticy` | `feature/throughput_focused` |
 
-Update to latest: `git submodule update --remote hwsim elasticy && ./scripts/bootstrap.sh`
+After changing the parent revision, run `./scripts/bootstrap.sh` to select its pinned, compatible dependencies.

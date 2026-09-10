@@ -1,0 +1,106 @@
+{
+  "validation": "PASS",
+  "date": "2026-09-09",
+  "host_logical_cpus": 10,
+  "workload": "tiny_linear_chiplet_row K=64 N=16",
+  "grid_n": 1,
+  "credits": 1,
+  "period": 1,
+  "channel_depth": 20,
+  "samples": [
+    {
+      "grid": [
+        4,
+        4
+      ],
+      "workers": 16,
+      "run_dir": "example/out/dam_flow_n1_4x4/hwsim/dam/run-zgxrmk9n",
+      "model": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/dam-bluesim-prototype/build/node-cache/d03b368ddf8ccfd1f82b43184c87d712b30d7d2bf2e6b9ec2980b9be0bb4d370/node",
+      "output_sha256": "c74c093f42b43c346ffab1a0ec4666ac96ea390727c56cd5e7f99a550f600e96",
+      "simulated_cycles": 1024,
+      "start_cycle": 129,
+      "execution_cycles": 748,
+      "global_done_cycle": 877,
+      "wall_seconds": 7.558816709,
+      "directed_channels": 672,
+      "observed_quiet_cycles": 147,
+      "boundary_transfers": 42,
+      "worker_cpu_seconds": 48.892076,
+      "worker_active_span_seconds": 6.087113,
+      "worker_occupied_cores": 8.032063147176666,
+      "chiplet_cycles_per_second": 2167.5350297212767,
+      "chiplet_cycles_per_second_per_host_core": 216.75350297212768
+    },
+    {
+      "grid": [
+        8,
+        8
+      ],
+      "workers": 64,
+      "run_dir": "example/out/dam_flow_n1_8x8/hwsim/dam/run-9l1vkqf6",
+      "model": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/dam-bluesim-prototype/build/node-cache/d03b368ddf8ccfd1f82b43184c87d712b30d7d2bf2e6b9ec2980b9be0bb4d370/node",
+      "output_sha256": "c74c093f42b43c346ffab1a0ec4666ac96ea390727c56cd5e7f99a550f600e96",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "execution_cycles": 364,
+      "global_done_cycle": 877,
+      "wall_seconds": 29.05337175,
+      "directed_channels": 3136,
+      "observed_quiet_cycles": 147,
+      "boundary_transfers": 42,
+      "worker_cpu_seconds": 184.37024,
+      "worker_active_span_seconds": 22.477576,
+      "worker_occupied_cores": 8.202407590569374,
+      "chiplet_cycles_per_second": 2255.710647422532,
+      "chiplet_cycles_per_second_per_host_core": 225.5710647422532
+    },
+    {
+      "grid": [
+        12,
+        12
+      ],
+      "workers": 144,
+      "run_dir": "example/out/dam_flow_n1_12x12/hwsim/dam/run-bpt0pioh",
+      "model": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/dam-bluesim-prototype/build/node-cache/d03b368ddf8ccfd1f82b43184c87d712b30d7d2bf2e6b9ec2980b9be0bb4d370/node",
+      "output_sha256": "c74c093f42b43c346ffab1a0ec4666ac96ea390727c56cd5e7f99a550f600e96",
+      "simulated_cycles": 1536,
+      "start_cycle": 1153,
+      "execution_cycles": 286,
+      "global_done_cycle": 1439,
+      "wall_seconds": 99.866641834,
+      "directed_channels": 7392,
+      "observed_quiet_cycles": 97,
+      "boundary_transfers": 42,
+      "worker_cpu_seconds": 627.131632,
+      "worker_active_span_seconds": 79.960325,
+      "worker_occupied_cores": 7.843035055197687,
+      "chiplet_cycles_per_second": 2214.793608136496,
+      "chiplet_cycles_per_second_per_host_core": 221.4793608136496
+    },
+    {
+      "grid": [
+        16,
+        16
+      ],
+      "workers": 256,
+      "run_dir": "example/out/dam_flow_n1_16x16/hwsim/dam/run-iwq365z4",
+      "model": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/dam-bluesim-prototype/build/node-cache/d03b368ddf8ccfd1f82b43184c87d712b30d7d2bf2e6b9ec2980b9be0bb4d370/node",
+      "output_sha256": "c74c093f42b43c346ffab1a0ec4666ac96ea390727c56cd5e7f99a550f600e96",
+      "simulated_cycles": 2560,
+      "start_cycle": 2049,
+      "execution_cycles": 286,
+      "global_done_cycle": 2335,
+      "wall_seconds": 267.249449833,
+      "directed_channels": 13440,
+      "observed_quiet_cycles": 225,
+      "boundary_transfers": 42,
+      "worker_cpu_seconds": 1847.670484,
+      "worker_active_span_seconds": 234.532503,
+      "worker_occupied_cores": 7.878099881106885,
+      "chiplet_cycles_per_second": 2452.2407825704568,
+      "chiplet_cycles_per_second_per_host_core": 245.22407825704568
+    }
+  ],
+  "timing_scope": "DAM report wall_seconds; initialization through worker completion, compilation/placement/analysis excluded",
+  "limitations": "Single samples; fixed small workload leaves most chiplets idle. 4x4 measured in earlier session. No monolithic comparison."
+}

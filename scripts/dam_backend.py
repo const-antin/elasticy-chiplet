@@ -17,7 +17,8 @@ def load_backend(elasticy_root: Path):
 
 
 def run(out_dir: Path, chiplets, *, repo_root: Path,
-        max_cycles: int = 1_000_000, timeout_secs: float = 600):
+        max_cycles: int = 1_000_000, timeout_secs: float = 600,
+        scalar_bits: int = 1, opt_level: int = 2, link_mode: str = 'ordinary'):
     elasticy = (repo_root / 'elasticy').resolve()
     backend = load_backend(elasticy)
     data_dir = (out_dir / 'step').resolve()
@@ -28,7 +29,7 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
     runs = output.parent / 'dam'
     runs.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=runs))
-    config = {'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
+    config = {'scalar_bits': scalar_bits, 'opt_level': opt_level, 'link_mode': link_mode, 'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
               'instructions': str(data_dir / 'instructions.hex'), 'data_dir': str(data_dir),
               'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,
               'bypass': chiplets.bypass, 'max_cycles': max_cycles, 'epoch_cycles': 256,

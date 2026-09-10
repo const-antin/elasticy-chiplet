@@ -1,0 +1,68 @@
+{
+  "method": "Sample shares times median uninstrumented aggregate CPU; estimates, not per-call timers",
+  "groups": [
+    {
+      "group": "Meta units",
+      "old_percent": 48.047765397300154,
+      "new_percent": 8.495283209846553,
+      "estimated_old_cpu_s": 241.65744531170054,
+      "estimated_new_cpu_s": 21.268768762743033
+    },
+    {
+      "group": "Other/unattributed",
+      "old_percent": 19.747042125525226,
+      "new_percent": 34.07982104538645,
+      "estimated_old_cpu_s": 99.31824535559156,
+      "estimated_new_cpu_s": 85.32215058467492
+    },
+    {
+      "group": "VC interconnect",
+      "old_percent": 16.919865881395413,
+      "new_percent": 28.390825539495527,
+      "estimated_old_cpu_s": 85.09889128255638,
+      "estimated_new_cpu_s": 71.0791963572238
+    },
+    {
+      "group": "PMU memory engine",
+      "old_percent": 4.506654749451367,
+      "new_percent": 7.443115105874732,
+      "estimated_old_cpu_s": 22.666333483959583,
+      "estimated_new_cpu_s": 18.634563457265685
+    },
+    {
+      "group": "Unit group FIFOs",
+      "old_percent": 3.7626610009961525,
+      "new_percent": 6.130815012753553,
+      "estimated_old_cpu_s": 18.9243982015819,
+      "estimated_new_cpu_s": 15.349092386028182
+    },
+    {
+      "group": "Compute engines",
+      "old_percent": 3.3532147770140885,
+      "new_percent": 9.514049151787521,
+      "estimated_old_cpu_s": 16.86507811329351,
+      "estimated_new_cpu_s": 23.819348502967127
+    },
+    {
+      "group": "Endpoint bridges",
+      "old_percent": 1.8787090460152644,
+      "new_percent": 2.7501113405401028,
+      "estimated_old_cpu_s": 9.449014429493984,
+      "estimated_new_cpu_s": 6.885171539184179
+    },
+    {
+      "group": "Schedulers",
+      "old_percent": 1.320214410010461,
+      "new_percent": 2.44291266852909,
+      "estimated_old_cpu_s": 6.640051601749393,
+      "estimated_new_cpu_s": 6.116069749658084
+    },
+    {
+      "group": "Neighbor interconnect",
+      "old_percent": 0.46387261229187526,
+      "new_percent": 0.753066925786469,
+      "estimated_old_cpu_s": 2.3330589780730655,
+      "estimated_new_cpu_s": 1.8853763802550714
+    }
+  ]
+}

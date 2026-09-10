@@ -1,0 +1,124 @@
+{
+  "validation": "PASS: completion, unchanged numerical output, initialized workers, channel count, stable artifacts",
+  "runs": [
+    {
+      "mode": "legacy",
+      "repetition": 1,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/benchmark/8x8-legacy-1",
+      "wall_seconds": 10.474516427,
+      "cycles_per_second": 97.76107633574864,
+      "worker_cpu_seconds": 502.9525167579999,
+      "max_worker_cpu_seconds": 8.760534719,
+      "output_sha256": "4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "global_done_cycle": 872,
+      "boundary_transfers": 42,
+      "directed_channels": 2464
+    },
+    {
+      "mode": "shared",
+      "repetition": 1,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/benchmark/8x8-shared-1",
+      "wall_seconds": 5.234197905,
+      "cycles_per_second": 195.63646972954874,
+      "worker_cpu_seconds": 253.57717946300002,
+      "max_worker_cpu_seconds": 4.375035041,
+      "output_sha256": "4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "global_done_cycle": 872,
+      "boundary_transfers": 42,
+      "directed_channels": 2464
+    },
+    {
+      "mode": "shared",
+      "repetition": 2,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/benchmark/8x8-shared-2",
+      "wall_seconds": 5.093610668,
+      "cycles_per_second": 201.03617389392508,
+      "worker_cpu_seconds": 250.35973772000006,
+      "max_worker_cpu_seconds": 4.113651677,
+      "output_sha256": "4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "global_done_cycle": 872,
+      "boundary_transfers": 42,
+      "directed_channels": 2464
+    },
+    {
+      "mode": "legacy",
+      "repetition": 2,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/benchmark/8x8-legacy-2",
+      "wall_seconds": 10.77088376,
+      "cycles_per_second": 95.0711216291132,
+      "worker_cpu_seconds": 510.48658945799974,
+      "max_worker_cpu_seconds": 8.712649776,
+      "output_sha256": "4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "global_done_cycle": 872,
+      "boundary_transfers": 42,
+      "directed_channels": 2464
+    },
+    {
+      "mode": "legacy",
+      "repetition": 3,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/benchmark/8x8-legacy-3",
+      "wall_seconds": 10.398232495,
+      "cycles_per_second": 98.47827508111511,
+      "worker_cpu_seconds": 498.53756646299996,
+      "max_worker_cpu_seconds": 8.652602866,
+      "output_sha256": "4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "global_done_cycle": 872,
+      "boundary_transfers": 42,
+      "directed_channels": 2464
+    },
+    {
+      "mode": "shared",
+      "repetition": 3,
+      "run_dir": "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/benchmark/8x8-shared-3",
+      "wall_seconds": 5.080563791,
+      "cycles_per_second": 201.55243436052743,
+      "worker_cpu_seconds": 249.9827619950001,
+      "max_worker_cpu_seconds": 4.146744183,
+      "output_sha256": "4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0",
+      "simulated_cycles": 1024,
+      "start_cycle": 513,
+      "global_done_cycle": 872,
+      "boundary_transfers": 42,
+      "directed_channels": 2464
+    }
+  ],
+  "medians": {
+    "legacy": {
+      "cycles_per_second": 97.76107633574864,
+      "wall_seconds": 10.474516427,
+      "worker_cpu_seconds": 502.9525167579999,
+      "max_worker_cpu_seconds": 8.712649776
+    },
+    "shared": {
+      "cycles_per_second": 201.03617389392508,
+      "wall_seconds": 5.093610668,
+      "worker_cpu_seconds": 250.35973772000006,
+      "max_worker_cpu_seconds": 4.146744183
+    }
+  },
+  "throughput_speedup": 2.0564030330792447,
+  "wall_speedup": 2.056403033079245,
+  "artifact_sha256": {
+    "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/dam-bluesim-prototype/target/release/dam-bluesim-demo": "1c2e60d27de1af3c90359b1c15fbbcf8424d13ec73bd60c09eb1c77a30e8e69c",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/node": "2ddd3de462acf326ccf6355774cad626b4b70e6a177e2fa386e23149c346f4a3",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/node.so": "04db086a6aa7416b64d1d41ce9c66221385cfc91a04eb464a1b6c37b5b787382",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/model.json": "92626a5a98329eb714f2a1bb40b48e814e11b97b1552a40c13e6f63cf8097ac8",
+    "/home/hossfeld/dam-bench-20260909/results/single-lane-n2-1l3xfyrm/model/stackfix.so": "0c7b3f4eafc8f52d0e694d8cbd8c547729296cda7542eddb85ae236ee7f2967c",
+    "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/model/node": "d0dccb1f0d4d3aa4f8d3b338a0dbd72c7f7798ee5c02ea9327ce33aab2750346",
+    "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/model/node.so": "4f2d1d43aec55d133927690feaede22cf0290208e40d33d228aa3f3ea74bbb78",
+    "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/model/model.json": "b53a0026c45f84bd2b3f86bda3f6709ac52c8ce2ede4a16d1ccd9de632c9afd8",
+    "/home/hossfeld/dam-bench-20260909/results/shared-meta-n2-6eimcomr/model/stackfix.so": "0c7b3f4eafc8f52d0e694d8cbd8c547729296cda7542eddb85ae236ee7f2967c"
+  },
+  "affinity": "0-71: 72 physical cores, no SMT",
+  "scalar_bits": 1
+}

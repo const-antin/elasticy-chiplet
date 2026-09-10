@@ -1,0 +1,4 @@
+# Historical machine-generated profiling records stay available without overwhelming PR review.
+dam-bluesim-prototype/docs/*.json linguist-generated=true
+# Preserve archived unified diffs byte-for-byte, including blank context lines.
+dam-bluesim-prototype/docs/*.patch -whitespace linguist-generated=true

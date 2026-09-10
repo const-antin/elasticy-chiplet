@@ -1,0 +1,51 @@
+{
+  "total_samples": 400541,
+  "attribution": "Direct methods plus schedule and sampled assignment/extraction/constructor callers; unsupported helpers and unresolved samples stay unassigned",
+  "groups": [
+    {
+      "group": "Meta units",
+      "samples": 192451,
+      "percent_cpu": 48.047765397300154
+    },
+    {
+      "group": "Other/unattributed",
+      "samples": 79095,
+      "percent_cpu": 19.747042125525226
+    },
+    {
+      "group": "VC interconnect",
+      "samples": 67771,
+      "percent_cpu": 16.919865881395413
+    },
+    {
+      "group": "PMU memory engine",
+      "samples": 18051,
+      "percent_cpu": 4.506654749451367
+    },
+    {
+      "group": "Unit group FIFOs",
+      "samples": 15071,
+      "percent_cpu": 3.7626610009961525
+    },
+    {
+      "group": "Compute engines",
+      "samples": 13431,
+      "percent_cpu": 3.3532147770140885
+    },
+    {
+      "group": "Endpoint bridges",
+      "samples": 7525,
+      "percent_cpu": 1.8787090460152644
+    },
+    {
+      "group": "Schedulers",
+      "samples": 5288,
+      "percent_cpu": 1.320214410010461
+    },
+    {
+      "group": "Neighbor interconnect",
+      "samples": 1858,
+      "percent_cpu": 0.46387261229187526
+    }
+  ]
+}

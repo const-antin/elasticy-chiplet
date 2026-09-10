@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -662,7 +663,8 @@ def ensure_elasticy_branch(branch: str) -> bool:
 def stage_elasticy(out_dir: Path, fpga: bool = False,
                    chiplets: ChipletConfig | None = None, backend: str = 'bluesim',
                    dam_max_cycles: int = 1_000_000,
-                   dam_timeout_secs: float = 600) -> tuple[bool, Path | None]:
+                   dam_timeout_secs: float = 600, dam_scalar_bits: int = 1,
+                   dam_opt_level: int = 2, dam_link_mode: str = 'ordinary') -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
     Returns (success, bluesim_log_path).  The log is written to
@@ -697,6 +699,13 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     if chiplets:
         defs = chiplets.build_args()
 
+    if backend == 'dam':
+        defs = [arg + f' -D SIM_SCALAR_BITS={dam_scalar_bits}' if arg.startswith('BSC_DEFS=') else arg for arg in defs]
+        # BSC's .bo freshness does not encode command-line macro changes.
+        encoder_key = hashlib.sha256((str(packed_bsv.resolve()) + repr(defs)).encode()).hexdigest()[:16]
+        defs += [f'B_SIM_BUILD_DIR=build/dam-encoder/{encoder_key}',
+                 f'BIN_DIR=build/dam-encoder/{encoder_key}/bin']
+
     # Phase A: generate instructions.hex
     print("  Phase A: generating instructions.hex")
     rc = run(
@@ -714,7 +723,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         import dam_backend
         try:
             return dam_backend.run(out_dir, chiplets, repo_root=REPO_ROOT,
-                                   max_cycles=dam_max_cycles, timeout_secs=dam_timeout_secs)
+                                   max_cycles=dam_max_cycles, timeout_secs=dam_timeout_secs,
+                                   scalar_bits=dam_scalar_bits, opt_level=dam_opt_level, link_mode=dam_link_mode)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f'  [dam] failed: {exc}', file=sys.stderr)
             bluesim_log.write_text(f'ERROR: DAM backend: {exc}\n')
@@ -1078,6 +1088,10 @@ def main() -> None:
     add_chiplet_arguments(parser)
     parser.add_argument('--elasticy-backend', choices=('bluesim', 'dam'), default='bluesim',
                         help='Hardware simulation backend (default: bluesim; dam requires chiplets)')
+    parser.add_argument('--dam-scalar-bits', type=int, choices=(1, 4), default=1,
+                        help='DAM scalar width; 1 is a speed configuration, 4 preserves the original width')
+    parser.add_argument('--dam-opt-level', type=int, choices=range(4), default=2)
+    parser.add_argument('--dam-link-mode', choices=('ordinary', 'symbolic'), default='ordinary')
     parser.add_argument('--dam-max-cycles', type=int, default=1_000_000,
                         help='DAM logical cycle limit; incomplete runs fail (default: 1000000)')
     parser.add_argument('--dam-timeout-secs', type=float, default=600,
@@ -1207,7 +1221,8 @@ def main() -> None:
     if run_all or args.e:
         e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga, chiplets=chiplets,
             backend=args.elasticy_backend, dam_max_cycles=args.dam_max_cycles,
-            dam_timeout_secs=args.dam_timeout_secs)
+            dam_timeout_secs=args.dam_timeout_secs, dam_scalar_bits=args.dam_scalar_bits,
+            dam_opt_level=args.dam_opt_level, dam_link_mode=args.dam_link_mode)
         ok = e_ok and ok
         elasticy_ok = e_ok
 
