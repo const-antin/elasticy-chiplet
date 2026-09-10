@@ -48,12 +48,3 @@ typedef struct {
 
 typedef VCFlit#(ChannelMessageBits) VCDataFlit;
 typedef VCFlit#(Credit) VCCreditFlit;
-
-// Wide flit: carries up to 2 flits per cycle on a single physical link.
-typedef struct {
-    VCFlit#(data_t) flit0;
-    Maybe#(VCFlit#(data_t)) flit1;
-} WideVCFlit#(type data_t) deriving (Bits, FShow);
-
-typedef WideVCFlit#(ChannelMessageBits) WideVCDataFlit;
-typedef WideVCFlit#(Credit) WideVCCreditFlit;

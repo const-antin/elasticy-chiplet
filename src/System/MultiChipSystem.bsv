@@ -39,26 +39,20 @@ interface MultiChipSystem;
 endinterface
 
 // Bidirectional cross-chip link between two router edges (one per chip), buffered by
-// FIFOs. Mirrors the intra-chip connect rules: lane 0 -> neighbor sublane a, lane 1 -> b.
+// FIFOs. Each direction has one physical lane (out_0 -> put_a).
 module mkVCEdgeFifoLink#(VCRouterEdge#(data_t) ea, VCRouterEdge#(data_t) eb) (Empty)
     provisos (Bits#(data_t, sz));
 
     FIFOF#(VCFlit#(data_t)) ab0 <- mkPipelineFIFOF;
-    FIFOF#(VCFlit#(data_t)) ab1 <- mkPipelineFIFOF;
     FIFOF#(VCFlit#(data_t)) ba0 <- mkPipelineFIFOF;
-    FIFOF#(VCFlit#(data_t)) ba1 <- mkPipelineFIFOF;
 
     // ea -> eb
     rule push_ab0; ab0.enq(ea.out_0.dataout()); ea.out_0.ack(); endrule
     rule pop_ab0;  eb.put_a(ab0.first); ab0.deq; endrule
-    rule push_ab1; ab1.enq(ea.out_1.dataout()); ea.out_1.ack(); endrule
-    rule pop_ab1;  eb.put_b(ab1.first); ab1.deq; endrule
 
     // eb -> ea
     rule push_ba0; ba0.enq(eb.out_0.dataout()); eb.out_0.ack(); endrule
     rule pop_ba0;  ea.put_a(ba0.first); ba0.deq; endrule
-    rule push_ba1; ba1.enq(eb.out_1.dataout()); eb.out_1.ack(); endrule
-    rule pop_ba1;  ea.put_b(ba1.first); ba1.deq; endrule
 endmodule
 
 module mkMultiChipSystem (MultiChipSystem);

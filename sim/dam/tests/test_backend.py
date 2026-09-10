@@ -15,11 +15,11 @@ def cache(tmp_path, monkeypatch):
     monkeypatch.setattr(dam, 'tool_identity', lambda: {'compiler': 'test'})
     builds = []
 
-    def build(repo, directory, grid_n, opt):
+    def build(repo, directory, grid_n, opt, scalar_bits=1, link_mode="ordinary"):
         builds.append((grid_n, opt))
         for name in dam.artifact_names():
             (directory / name).write_text('compiled artifact')
-        (directory / 'model.json').write_text(json.dumps({'grid_n': grid_n, 'protocol_version': 2}))
+        (directory / 'model.json').write_text(json.dumps({'grid_n': grid_n, 'protocol_version': 3, 'scalar_bits': scalar_bits, 'opt_level': opt, 'link_mode': link_mode}))
 
     monkeypatch.setattr(dam, 'build_model', build)
     return tmp_path, source, builds
@@ -32,7 +32,7 @@ def test_cache_reuses_model_and_keeps_grid_n_variants_separate(cache):
     assert second != first
     assert dam.valid_cache(first, first.name)
     assert dam.valid_cache(second, second.name)
-    assert builds == [(1, 0), (2, 0)]
+    assert builds == [(1, 2), (2, 2)]
 
 def test_changed_hardware_and_corrupt_artifact_trigger_rebuild(cache):
     repo, source, builds = cache
@@ -161,3 +161,24 @@ def test_standalone_rejects_oversized_mesh_before_build(tmp_path, monkeypatch):
     monkeypatch.setattr(dam, 'ensure_model', lambda *a: pytest.fail('must validate before building'))
     with pytest.raises(ValueError, match='coordinates'):
         dam.run_config(path)
+
+def test_scalar_and_link_settings_have_separate_cache_entries(cache):
+    repo, _, _ = cache
+    identities = [dam.model_identity(repo, 1, 2, bits, link)
+                  for bits, link in [(1, 'ordinary'), (4, 'ordinary'), (1, 'symbolic')]]
+    assert len({json.dumps(x, sort_keys=True) for x in identities}) == 3
+
+
+def test_wrong_scalar_build_is_not_published(cache, monkeypatch):
+    repo, _, _ = cache
+    original = dam.build_model
+    def wrong(*args):
+        original(*args)
+        manifest = args[1] / 'model.json'
+        metadata = json.loads(manifest.read_text())
+        metadata['scalar_bits'] = 4
+        manifest.write_text(json.dumps(metadata))
+    monkeypatch.setattr(dam, 'build_model', wrong)
+    with pytest.raises(ValueError, match='metadata does not match'):
+        dam.ensure_model(repo, 1)
+    assert not list((repo / 'sim/dam/artifacts/node-cache').glob('*/cache.json'))

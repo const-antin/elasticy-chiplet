@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify production GRID_N=2 types and real 88-lane Bluesim BDPI masks."""
+"""Verify production GRID_N=4 types and real 76-lane Bluesim BDPI masks."""
 import os
 from pathlib import Path
 import shutil
@@ -16,14 +16,14 @@ ELASTICY=ROOT.parents[1]
 
 
 class NodeBluesimTest(unittest.TestCase):
-    def test_grid2_real_bdpi_above_64_lanes(self):
+    def test_grid4_real_bdpi_above_64_lanes(self):
         bsc=os.environ.get('BSC') or shutil.which('bsc')
         self.assertIsNotNone(bsc)
         with tempfile.TemporaryDirectory(prefix='node-bsv-') as directory:
             out=Path(directory)
             paths=sorted({str(p.parent) for p in (ELASTICY/'src').rglob('*.bsv')})
             common=['+RTS','-K256M','-RTS','-sim','-cpp','-aggressive-conditions','-Xcpp','-Wno-invalid-pp-token',
-                    '-D','CHIPLET_SYSTEM','-D','CHIPLET_GRID_N=2','-D','CHIPLET_GRID_X=2','-D','CHIPLET_GRID_Y=2',
+                    '-D','SIM_SCALAR_BITS=1','-D','CHIPLET_SYSTEM','-D','CHIPLET_GRID_N=4','-D','CHIPLET_GRID_X=2','-D','CHIPLET_GRID_Y=2',
                     '-bdir',str(out),'-simdir',str(out),'-info-dir',str(out),'-p',':'.join(['+',str(HERE),*paths])]
             env=dict(os.environ,LC_ALL='C')
             with (out/'build.log').open('w') as log:
@@ -40,11 +40,11 @@ class NodeBluesimTest(unittest.TestCase):
                         conn,_=listener.accept()
                         with conn:
                             conn.settimeout(10)
-                            self.assertEqual(words(conn,7),(MAGIC,2,88,34,45,5,6))
-                            conn.sendall(struct.pack('<9I',4,2,0,3,0,0,0,5,6))
+                            self.assertEqual(words(conn,7),(MAGIC,3,76,34,64,9,10))
+                            conn.sendall(struct.pack('<9I',4,2,0,3,0,0,0,9,10))
                             self.assertEqual(words(conn,9),(MAGIC,0,0,32,3,0,0,0,0))
-                            lanes=[0,31,32,63,64,87]
-                            masks=[0x80000001,0x80000001,0x00800001]
+                            lanes=[0,31,32,63,64,75]
+                            masks=[0x80000001,0x80000001,0x00000801]
                             data=[0xf1230000+i for i in range(33)]+[0x31230021]
                             frame=[0,0,len(lanes),3,*masks]
                             for lane in lanes:frame += [lane,*data]
@@ -56,7 +56,7 @@ class NodeBluesimTest(unittest.TestCase):
                     finally:
                         if child.poll() is None:child.kill();child.wait()
                 self.assertNotIn('FAIL',(out/'run.log').read_text())
-        print('PASS actual GRID_N=2 type widths and Bluesim BDPI lanes0/31/32/63/64/87')
+        print('PASS actual GRID_N=4 type widths and Bluesim BDPI lanes0/31/32/63/64/75')
 
 
 if __name__=='__main__':unittest.main()

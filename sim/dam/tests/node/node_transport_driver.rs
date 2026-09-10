@@ -23,20 +23,20 @@ fn main() -> anyhow::Result<()> {
     let mut worker = NodeWorker::spawn(&root.join("node-fake"), root, &log)?;
     assert_eq!(
         (worker.hello.width, worker.hello.height, worker.hello.lanes),
-        (5, 6, 88)
+        (9, 10, 76)
     );
-    let mut ready = vec![false; 88];
+    let mut ready = vec![false; 76];
     assert!(worker.step(0, &[], &[], &ready).is_err());
     assert!(worker.set_location(60, 0).is_err());
-    assert_eq!(worker.set_location(5, 6)?.cycle, 0);
-    assert!(worker.set_location(5, 6).is_err());
+    assert_eq!(worker.set_location(9, 10)?.cycle, 0);
+    assert!(worker.set_location(9, 10).is_err());
     assert!(worker.step(1, &[], &[], &ready).is_err());
-    assert_eq!(worker.step(1, &vec![0; 45], &[], &ready)?.status, 9);
+    assert_eq!(worker.step(1, &vec![u32::MAX; 64], &[], &ready)?.status, 9);
     assert_eq!(worker.step(2, &[], &[], &ready)?.status, 17);
     assert!(worker.step(2, &[], &[], &ready).is_err());
     let mut data: Vec<u32> = (0..34).map(|i| 0xf1230000 + i).collect();
     data[33] &= 0x3fffffff;
-    let lanes: Vec<_> = [0, 31, 32, 63, 64, 87]
+    let lanes: Vec<_> = [0, 31, 32, 63, 64, 75]
         .into_iter()
         .map(|lane| {
             ready[lane] = true;
@@ -47,15 +47,15 @@ fn main() -> anyhow::Result<()> {
     assert_eq!(reply.cycle, 3);
     assert_eq!(reply.received, ready);
     assert_eq!(reply.outputs, lanes);
-    assert!(worker.step(0, &[], &[(88, data.clone())], &ready).is_err());
+    assert!(worker.step(0, &[], &[(76, data.clone())], &ready).is_err());
     assert!(worker
         .step(0, &[], &[(64, data.clone()), (64, data.clone())], &ready)
         .is_err());
     assert!(worker.step(0, &[], &[], &ready[..64]).is_err());
-    ready[87] = false;
+    ready[75] = false;
     let reply = worker.step(0, &[], &lanes, &ready)?;
     assert_eq!(reply.outputs.len(), 5);
-    assert!(!reply.received[87]);
+    assert!(!reply.received[75]);
     worker.finish()?;
     worker.finish()?;
     assert_eq!(sockets(), 0);
@@ -92,6 +92,6 @@ fn main() -> anyhow::Result<()> {
         drop(worker);
         assert_eq!(sockets(), 0);
     }
-    println!("PASS v2 lanes0/31/32/63/64/87, geometry, location/config/start, malformed replies, shutdown and cleanup");
+    println!("PASS v2 lanes0/31/32/63/64/75, geometry, location/config/start, malformed replies, shutdown and cleanup");
     Ok(())
 }

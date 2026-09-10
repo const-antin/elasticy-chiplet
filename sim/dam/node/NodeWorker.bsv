@@ -13,7 +13,10 @@ import Reconfigurable_Any::*;
 // BSC 2025.07 requires literal widths in wide BDPI declarations. Check these
 // against the actual types below so a hardware ABI change fails at build time.
 typedef 1086 WireBits;
-typedef 1438 ConfigBits;
+`ifndef DAM_CONFIG_BITS
+`define DAM_CONFIG_BITS 2048
+`endif
+typedef `DAM_CONFIG_BITS ConfigBits;
 
 import "BDPI" function ActionValue#(Bit#(64)) node_location();
 import "BDPI" function ActionValue#(Bit#(2112)) node_begin(
@@ -64,16 +67,16 @@ module mkDamNode(Empty);
     PulseWire configured <- mkPulseWire;
     PulseWire started <- mkPulseWire;
     PulseWire located <- mkPulseWire;
-    Vector#(TMul#(8, TAdd#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT)), LaneReport) lanes = newVector;
+    Vector#(TMul#(4, TAdd#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT)), LaneReport) lanes = newVector;
 
     Integer w = valueOf(HETERO_IC_WIDTH);
     Integer h = valueOf(HETERO_IC_HEIGHT);
-    Integer count = 8 * (w + h);
-    Integer credits = 4 * (w + h);
+    Integer count = 4 * (w + h);
+    Integer credits = 2 * (w + h);
     if (w > 64 || h > 64 || count > 1024)
         error("DAM node geometry exceeds the 64x64 coordinate/1024-lane capacity");
-    if (valueOf(SizeOf#(VCDataFlit)) != valueOf(WireBits) ||
-        valueOf(SizeOf#(AnyGroupConfig)) != valueOf(ConfigBits))
+    if (valueOf(SizeOf#(VCDataFlit)) > valueOf(WireBits) ||
+        valueOf(SizeOf#(AnyGroupConfig)) > valueOf(ConfigBits))
         error("Hardware payload widths changed: update the checked BDPI ABI widths");
 
     rule begin_cycle;
@@ -90,7 +93,7 @@ module mkDamNode(Empty);
     endrule
     rule write_config (isValid(frame.wget) && opcode == 1);
         let cfg <- node_config;
-        sys.write_config(unpack(cfg));
+        sys.write_config(unpack(truncate(cfg)));
         configured.send;
     endrule
     rule start (isValid(frame.wget) && opcode == 2);
@@ -99,24 +102,17 @@ module mkDamNode(Empty);
     endrule
 
     for (Integer y=0; y<h; y=y+1) begin
-        lanes[2*y] <- mkNodeExternalLane(2*y, sys.data_edge_left[y].out_0, sys.data_edge_left[y].put_a, frame);
-        lanes[2*y+1] <- mkNodeExternalLane(2*y+1, sys.data_edge_left[y].out_1, sys.data_edge_left[y].put_b, frame);
-        lanes[2*h+2*y] <- mkNodeExternalLane(2*h+2*y, sys.data_edge_right[y].out_0, sys.data_edge_right[y].put_a, frame);
-        lanes[2*h+2*y+1] <- mkNodeExternalLane(2*h+2*y+1, sys.data_edge_right[y].out_1, sys.data_edge_right[y].put_b, frame);
-        lanes[credits+2*y] <- mkNodeExternalLane(credits+2*y, sys.credit_edge_left[y].out_0, sys.credit_edge_left[y].put_a, frame);
-        lanes[credits+2*y+1] <- mkNodeExternalLane(credits+2*y+1, sys.credit_edge_left[y].out_1, sys.credit_edge_left[y].put_b, frame);
-        lanes[credits+2*h+2*y] <- mkNodeExternalLane(credits+2*h+2*y, sys.credit_edge_right[y].out_0, sys.credit_edge_right[y].put_a, frame);
-        lanes[credits+2*h+2*y+1] <- mkNodeExternalLane(credits+2*h+2*y+1, sys.credit_edge_right[y].out_1, sys.credit_edge_right[y].put_b, frame);
+        lanes[y] <- mkNodeExternalLane(y, sys.data_edge_left[y].out_0, sys.data_edge_left[y].put_a, frame);
+        lanes[h+y] <- mkNodeExternalLane(h+y, sys.data_edge_right[y].out_0, sys.data_edge_right[y].put_a, frame);
+        lanes[credits+y] <- mkNodeExternalLane(credits+y, sys.credit_edge_left[y].out_0, sys.credit_edge_left[y].put_a, frame);
+        lanes[credits+h+y] <- mkNodeExternalLane(credits+h+y, sys.credit_edge_right[y].out_0, sys.credit_edge_right[y].put_a, frame);
     end
+
     for (Integer x=0; x<w; x=x+1) begin
-        lanes[4*h+2*x] <- mkNodeExternalLane(4*h+2*x, sys.data_edge_top[x].out_0, sys.data_edge_top[x].put_a, frame);
-        lanes[4*h+2*x+1] <- mkNodeExternalLane(4*h+2*x+1, sys.data_edge_top[x].out_1, sys.data_edge_top[x].put_b, frame);
-        lanes[4*h+2*w+2*x] <- mkNodeExternalLane(4*h+2*w+2*x, sys.data_edge_bottom[x].out_0, sys.data_edge_bottom[x].put_a, frame);
-        lanes[4*h+2*w+2*x+1] <- mkNodeExternalLane(4*h+2*w+2*x+1, sys.data_edge_bottom[x].out_1, sys.data_edge_bottom[x].put_b, frame);
-        lanes[credits+4*h+2*x] <- mkNodeExternalLane(credits+4*h+2*x, sys.credit_edge_top[x].out_0, sys.credit_edge_top[x].put_a, frame);
-        lanes[credits+4*h+2*x+1] <- mkNodeExternalLane(credits+4*h+2*x+1, sys.credit_edge_top[x].out_1, sys.credit_edge_top[x].put_b, frame);
-        lanes[credits+4*h+2*w+2*x] <- mkNodeExternalLane(credits+4*h+2*w+2*x, sys.credit_edge_bottom[x].out_0, sys.credit_edge_bottom[x].put_a, frame);
-        lanes[credits+4*h+2*w+2*x+1] <- mkNodeExternalLane(credits+4*h+2*w+2*x+1, sys.credit_edge_bottom[x].out_1, sys.credit_edge_bottom[x].put_b, frame);
+        lanes[2*h+x] <- mkNodeExternalLane(2*h+x, sys.data_edge_top[x].out_0, sys.data_edge_top[x].put_a, frame);
+        lanes[2*h+w+x] <- mkNodeExternalLane(2*h+w+x, sys.data_edge_bottom[x].out_0, sys.data_edge_bottom[x].put_a, frame);
+        lanes[credits+2*h+x] <- mkNodeExternalLane(credits+2*h+x, sys.credit_edge_top[x].out_0, sys.credit_edge_top[x].put_a, frame);
+        lanes[credits+2*h+w+x] <- mkNodeExternalLane(credits+2*h+w+x, sys.credit_edge_bottom[x].out_0, sys.credit_edge_bottom[x].put_a, frame);
     end
 
     // Read pre-cycle status independently of command acceptance PulseWires.

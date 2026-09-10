@@ -58,7 +58,7 @@ architecture. Compile once on each target platform; Mac binaries do not run on L
 
 | Path | Responsibility |
 | --- | --- |
-| `node/` | Bluespec node wrapper and native protocol-v2 bridge |
+| `node/` | Bluespec node wrapper and native protocol-v3 bridge |
 | `runtime/` | Rust worker lifecycle, mesh, bandwidth and collective completion |
 | `build/`, `backend.py`, `cli.py` | Build/cache management and standalone execution |
 | `tests/` | Cache, transport, hardware location, bandwidth and runtime checks |
@@ -102,8 +102,44 @@ chiplets idle; the results measure simulator throughput rather than useful
 application scaling under full load.
 
 Full compute workloads have been exercised at `GRID_N=1` on 2×2 through 16×16
-meshes. `GRID_N=2` has a real 88-lane Bluespec ABI test but still needs a full
-compute workload. The full mesh must fit the 64×64 hardware coordinate space.
+meshes. `GRID_N=4` has a real 76-lane Bluespec ABI test crossing the 64-bit mask
+boundary. Historical GRID_N=2 performance measurements are archived in the
+parent repository; see the integration validation report for fresh coverage. The full mesh must fit the 64×64 hardware coordinate space.
 Completion requires all hardware finished/idle plus a final quiet suffix with
 no outstanding boundary flits; this does not prove arbitrary hidden internal
 buffers are empty. Queue depth is buffering, not 20 cycles of lookahead.
+
+## Optimized model configuration
+
+The default cached model uses one-bit scalars, one physical lane in each mesh
+direction, and C++ `-O2`. This scalar width is for simulation speed: numerical
+results can differ from the original four-bit configuration. The hardware's
+non-DAM default remains four bits; `SIM_SCALAR_BITS` controls the BSV type.
+
+`cli.py build` accepts `--scalar-bits 1|4`, `--opt-level 0..3`, and
+`--link-mode ordinary|symbolic`. Run JSON accepts the corresponding `scalar_bits`,
+`opt_level`, and `link_mode` keys. These settings and the actual C++ compiler are
+part of the model cache key. `CXX` selects the compiler (otherwise prefer
+`clang++`, then `c++`); `DAM_BUILD_JOBS` bounds parallel schedule compilation.
+The ordinary link mode removes BSC's Linux `-Bsymbolic` binding flag; symbolic
+mode retains BSC's platform defaults. macOS has no Linux `-Bsymbolic` binding.
+
+Protocol version 3 advertises one-lane geometry. The data BDPI envelope remains
+1086 bits; the internal one-bit VC flit is narrower. Programming uses a separate
+2048-bit envelope with one-bit scalars, or 4096 bits with four-bit scalars. Compile
+time checks ensure the hardware payloads fit. Programming padding is truncated
+before `write_config`; it does not become part of the mesh data flit. The DAM
+library itself is unchanged and remains pinned by `setup_dam.py`.
+
+The shipped tiny-linear instructions are encoded for the latest shared-meta
+hardware with **one-bit** scalars. Regenerate them with:
+
+```bash
+python3 sim/dam/examples/tiny-linear/encode.py --scalar-bits 1
+python3 sim/dam/cli.py run sim/dam/examples/tiny-linear/config.json
+```
+
+Changing only the mesh size or bandwidth in the JSON reuses the model. Changing
+scalar width also requires re-encoding and setting `scalar_bits` in the JSON.
+`run_flow` performs both steps consistently. All workers acknowledge their runtime
+locations before global instruction loading and start.

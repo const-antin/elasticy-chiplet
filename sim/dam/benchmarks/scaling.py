@@ -35,7 +35,7 @@ def main():
     results.mkdir(exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix='scaling-', dir=results))
     print(f'Results: {session}', flush=True)
-    expected = 'c74c093f42b43c346ffab1a0ec4666ac96ea390727c56cd5e7f99a550f600e96'
+    expected = '4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0'
     samples = []
     baseline = {}
     modes = [(n, 'all') for n in args.grids]

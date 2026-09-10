@@ -3,7 +3,7 @@ import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
 import PMUTypes::*;
-typedef 4 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
+typedef SizeOf#(Scalar) SCALAR_W;       // bits per Scalar (e.g., Int#(32))
 
 typedef Bit#(2) Dir;
 

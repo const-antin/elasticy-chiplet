@@ -1,4 +1,4 @@
-//! Protocol-v2 process-local Bluesim runtime, controlled through a Unix socket.
+//! Protocol-v3 process-local Bluesim runtime, controlled through a Unix socket.
 //! Frames use little-endian u32 words. Hello: magic/version/lanes/data_words/
 //! config_words/width/height. Request: opcode/config_count/input_count/mask_words,
 //! packed ready mask, config, then (lane,payload) records. Reply: magic/cycle_lo/
@@ -134,7 +134,7 @@ impl NodeWorker {
             stream.set_write_timeout(Some(timeout))?;
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             ensure!(
-                read_word(&mut stream)? == 2,
+                read_word(&mut stream)? == 3,
                 "unsupported node protocol version"
             );
             let hello = NodeHello {
@@ -152,12 +152,12 @@ impl NodeWorker {
                 "invalid node geometry"
             );
             ensure!(
-                hello.lanes == 8 * (hello.width + hello.height) && hello.lanes <= MAX_LANES,
+                hello.lanes == 4 * (hello.width + hello.height) && hello.lanes <= MAX_LANES,
                 "invalid node lane count {}",
                 hello.lanes
             );
             ensure!(
-                hello.data_words == 34 && hello.config_words == 45,
+                hello.data_words == 34 && (1..=4096).contains(&hello.config_words),
                 "unsupported node packed vector widths"
             );
             Ok((stream, hello))
@@ -239,9 +239,6 @@ impl NodeWorker {
                 config[0] <= 64 - self.hello.width && config[1] <= 64 - self.hello.height,
                 "location exceeds coordinate capacity"
             );
-        }
-        if opcode == 1 {
-            ensure!(config.last().unwrap() >> 30 == 0, "nonzero config padding");
         }
         let mask_words = (self.hello.lanes as usize + 31) / 32;
         let mut input_mask = vec![false; ready.len()];

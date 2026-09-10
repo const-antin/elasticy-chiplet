@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise protocol v2 at 88 lanes without compiling a chiplet model."""
+"""Exercise protocol v3 at 76 lanes without compiling a chiplet model."""
 import os
 from pathlib import Path
 import socket
@@ -53,13 +53,13 @@ def read(n):
  b=b''
  while len(b)<4*n:b+=s.recv(4*n-len(b))
  return struct.unpack('<%dI'%n,b)
-send([0x43484c54,2,88,34,45,5,6]);read(9)
+send([0x43484c54,3,76,34,64,9,10]);read(9)
 send([0x43484c54,0,0,32,3,0,0,0,0]);read(7)
 name=os.path.basename(__file__)
 r=[0x43484c54,1,0,1,3,0,0,0,0]
 if name=='bad_magic':r[0]=0
 if name=='bad_mask':r[4]=2
-if name=='bad_lane':r[5]=1;r += [88]
+if name=='bad_lane':r[5]=1;r += [76]
 if name=='bad_cycle':r[1]=3
 if name=='bad_padding':r[8]=1<<31
 if name=='bad_ack':r[3]=9
@@ -76,9 +76,9 @@ time.sleep(60)
 
     def test_native_rejects_bad_frames_after_location(self):
         frames = [
-            [0, 0, 1, 3, 0, 0, 0, 88],
+            [0, 0, 1, 3, 0, 0, 0, 76],
             [0, 0, 2, 3, 0, 0, 0, 64] + [0]*34 + [64],
-            [0, 0, 89, 3],
+            [0, 0, 77, 3],
             [0, 0, 0, 2],
             [0, 0, 0, 3, 0, 0, 1 << 31],
             [1, 44, 0, 3],
@@ -96,7 +96,7 @@ time.sleep(60)
                         conn, _ = listener.accept()
                         with conn:
                             conn.settimeout(3)
-                            self.assertEqual(words(conn,7),(MAGIC,2,88,34,45,5,6))
+                            self.assertEqual(words(conn,7),(MAGIC,3,76,34,64,9,10))
                             conn.sendall(struct.pack('<9I',4,2,0,3,0,0,0,0,0))
                             self.assertEqual(words(conn,9),(MAGIC,0,0,32,3,0,0,0,0))
                             conn.sendall(struct.pack(f'<{len(frame)}I',*frame))

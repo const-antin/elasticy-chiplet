@@ -18,7 +18,7 @@ import Reconfigurable_Any::*;
 import ChipletBandwidth::*;
 import SynthChipletBandwidth::*;
 
-typedef TMul#(2, TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT)) CHIPLET_SIDE_PORTS;
+typedef TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT) CHIPLET_SIDE_PORTS;
 
 interface ChipletSystem;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
@@ -117,13 +117,9 @@ module mkChipletSystem(ChipletSystem);
             Integer b = a + 1;
             for (Integer y = 0; y < h; y = y + 1) begin
                 mkChipletDataLane(chips[a].data_edge_right[y].out_0, chips[b].data_edge_left[y].put_a,
-                    budgets[a][3].ports[2*y], budgets[b][6].ports[2*y]);
-                mkChipletDataLane(chips[a].data_edge_right[y].out_1, chips[b].data_edge_left[y].put_b,
-                    budgets[a][3].ports[2*y+1], budgets[b][6].ports[2*y+1]);
+                    budgets[a][3].ports[y], budgets[b][6].ports[y]);
                 mkChipletDataLane(chips[b].data_edge_left[y].out_0, chips[a].data_edge_right[y].put_a,
-                    budgets[b][7].ports[2*y], budgets[a][2].ports[2*y]);
-                mkChipletDataLane(chips[b].data_edge_left[y].out_1, chips[a].data_edge_right[y].put_b,
-                    budgets[b][7].ports[2*y+1], budgets[a][2].ports[2*y+1]);
+                    budgets[b][7].ports[y], budgets[a][2].ports[y]);
                 mkVCEdgeFifoLink(chips[a].credit_edge_right[y], chips[b].credit_edge_left[y]);
             end
         end
@@ -135,13 +131,9 @@ module mkChipletSystem(ChipletSystem);
             Integer b = a + nx;
             for (Integer x = 0; x < w; x = x + 1) begin
                 mkChipletDataLane(chips[a].data_edge_bottom[x].out_0, chips[b].data_edge_top[x].put_a,
-                    budgets[a][5].ports[2*x], budgets[b][0].ports[2*x]);
-                mkChipletDataLane(chips[a].data_edge_bottom[x].out_1, chips[b].data_edge_top[x].put_b,
-                    budgets[a][5].ports[2*x+1], budgets[b][0].ports[2*x+1]);
+                    budgets[a][5].ports[x], budgets[b][0].ports[x]);
                 mkChipletDataLane(chips[b].data_edge_top[x].out_0, chips[a].data_edge_bottom[x].put_a,
-                    budgets[b][1].ports[2*x], budgets[a][4].ports[2*x]);
-                mkChipletDataLane(chips[b].data_edge_top[x].out_1, chips[a].data_edge_bottom[x].put_b,
-                    budgets[b][1].ports[2*x+1], budgets[a][4].ports[2*x+1]);
+                    budgets[b][1].ports[x], budgets[a][4].ports[x]);
                 mkVCEdgeFifoLink(chips[a].credit_edge_bottom[x], chips[b].credit_edge_top[x]);
             end
         end

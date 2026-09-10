@@ -318,7 +318,7 @@ def main():
     print(f"  {total_lines} lines read")
 
     # Skip splitting for small files (< 500K lines ~ < 50MB object)
-    MIN_LINES_TO_SPLIT = 500000
+    MIN_LINES_TO_SPLIT = int(os.environ.get('BSC_SPLIT_MIN_LINES', '500000'))
     if total_lines < MIN_LINES_TO_SPLIT:
         # Check backup too (we might be re-running on already-split file)
         backup_path = model_path + '.orig'

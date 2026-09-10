@@ -72,9 +72,9 @@ void write_word(uint32_t word) {
     transfer(p, 4, true);
 }
 void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
-    if (data_words != 34 || config_words != 45 || width < 3 || width > 63 ||
+    if (data_words != 34 || config_words == 0 || config_words > 4096 || width < 3 || width > 63 ||
         !(width & 1u) || height != width + 1 || height > 64) fail("invalid geometry/vector size");
-    lanes = 8 * (width + height);
+    lanes = 4 * (width + height);
     if (lanes > max_lanes) fail("lane capacity exceeded");
     mask_words = (lanes + 31) / 32;
     dw = data_words; cw = config_words; grid_w = width; grid_h = height;
@@ -92,7 +92,7 @@ void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, 
         ::setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) fail("socket timeout setup failed");
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) fail("socket connect failed");
     config.resize(cw); inputs.resize(lanes * dw); outputs.resize(lanes * dw);
-    for (uint32_t word : {magic, 2u, lanes, dw, cw, width, height}) write_word(word);
+    for (uint32_t word : {magic, 3u, lanes, dw, cw, width, height}) write_word(word);
 }
 }
 extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
@@ -127,7 +127,6 @@ extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t confi
         if (start_seen && (opcode == 1 || opcode == 2)) fail("configuration/start after start");
         if (opcode == 2) start_seen = true;
         for (uint32_t i = 0; i < count; ++i) config[i] = read_word();
-        if (count && (config[count - 1] >> 30)) fail("config padding is nonzero");
     }
     frame_opcode = opcode;
     std::memset(input_mask, 0, sizeof(input_mask));

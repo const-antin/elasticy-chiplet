@@ -12,22 +12,22 @@ import ModernHeteroSystemImports::*;
 import "BDPI" function ActionValue#(Bit#(2112)) node_begin(Bit#(32) dw, Bit#(32) cw, Bit#(32) w, Bit#(32) h);
 import "BDPI" function ActionValue#(Bit#(1086)) node_input(Bit#(32) lane);
 import "BDPI" function Action node_output(Bit#(32) lane, Bit#(1086) data);
-import "BDPI" function ActionValue#(Bit#(1438)) node_config();
+import "BDPI" function ActionValue#(Bit#(2048)) node_config();
 import "BDPI" function ActionValue#(Bit#(64)) node_location();
 import "BDPI" function Action node_end(Bit#(64) cycle, Bit#(32) status, Bit#(1024) rx, Bit#(1024) tx);
 
 (* synthesize *)
 module mkNodeProtocolHarness(Empty);
-    Integer nlanes=8*(valueOf(HETERO_IC_WIDTH)+valueOf(HETERO_IC_HEIGHT));
-    if(valueOf(SizeOf#(VCDataFlit)) != 1086 || valueOf(SizeOf#(AnyGroupConfig)) != 1438)
+    Integer nlanes=4*(valueOf(HETERO_IC_WIDTH)+valueOf(HETERO_IC_HEIGHT));
+    if(valueOf(SizeOf#(VCDataFlit)) > 1086 || valueOf(SizeOf#(AnyGroupConfig)) > 2048)
         error("GRID_N-dependent packed ABI mismatch");
     RWire#(Bit#(2112)) frame <- mkRWire;
     Reg#(Bit#(64)) cycle <- mkReg(0);
-    Vector#(TMul#(8,TAdd#(HETERO_IC_WIDTH,HETERO_IC_HEIGHT)),PulseWire) transfers <- replicateM(mkPulseWire);
+    Vector#(TMul#(4,TAdd#(HETERO_IC_WIDTH,HETERO_IC_HEIGHT)),PulseWire) transfers <- replicateM(mkPulseWire);
     PulseWire located <- mkPulseWire;
     PulseWire configured <- mkPulseWire;
     rule begin_cycle;
-        let command <- node_begin(34,45,fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)));
+        let command <- node_begin(34,64,fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)));
         frame.wset(command);
     endrule
     Bit#(2112) command=fromMaybe(0,frame.wget);

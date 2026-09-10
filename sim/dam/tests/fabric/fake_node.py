@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol-v2 peer for testing DAM epoch completion and failure propagation."""
+"""Protocol-v3 peer for testing DAM epoch completion and failure propagation."""
 import json
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ def write(values):
     stream.sendall(struct.pack('<' + 'I' * len(values), *values))
 
 print(f'FAKE_NODE_PID={os.getpid()}', flush=True)
-write([MAGIC, 2, lanes, 34, 45, model['width'], model['height']])
+write([MAGIC, 3, lanes, 34, 64, model['width'], model['height']])
 cycle = 0
 started = False
 location = None
@@ -63,7 +63,7 @@ while True:
         print('FAKE_NODE_FAILURE', flush=True)
         raise SystemExit(2)
     outgoing = []
-    lane = 2 * model['height']
+    lane = model['height']
     if mode == 'traffic' and location == (0, 0) and opcode == 0 and started and sent_count < 40:
         if ready[lane // 32] & (1 << (lane % 32)):
             outgoing = [lane, sent_count] + [0] * 33

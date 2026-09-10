@@ -379,7 +379,7 @@ pub fn run(path: &Path) -> Result<()> {
         config.model.parent().unwrap().join("model.json"),
     )?)?;
     ensure!(
-        model.protocol_version == 2
+        model.protocol_version == 3
             && model.grid_n == config.grid_n
             && (model.width, model.height, model.lanes)
                 == (geometry.width, geometry.height, geometry.lanes),

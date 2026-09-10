@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an isolated, runtime-positioned GRID_N model using node protocol v2."""
+"""Build an isolated, runtime-positioned GRID_N model using node protocol v3."""
 import argparse
 import hashlib
 import json
@@ -13,7 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
-PROTOCOL = 2
+PROTOCOL = 3
 
 
 def sha256(path):
@@ -24,7 +24,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--grid-n', type=int, required=True)
     parser.add_argument('--build-dir', type=Path, required=True)
-    parser.add_argument('--opt-level', type=int, choices=range(4), default=0)
+    parser.add_argument('--opt-level', type=int, choices=range(4), default=2)
+    parser.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
+    parser.add_argument('--link-mode', choices=('ordinary', 'symbolic'), default='ordinary')
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     args = parser.parse_args()
     if not 1 <= args.grid_n <= 31:
@@ -37,7 +39,9 @@ def main():
     os.environ['LC_ALL'] = 'C'
     build = args.build_dir.resolve()
     build.mkdir(parents=True, exist_ok=True)
-    inputs = {'grid_n': args.grid_n, 'opt_level': args.opt_level,
+    compiler = os.environ.get('CXX') or shutil.which('clang++') or 'c++'
+    config_bits = 2048 if args.scalar_bits == 1 else 4096
+    inputs = {'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'bsc': str(Path(bsc).resolve()),
               'architecture': platform.machine()}
     stamp = build / 'build_inputs.json'
@@ -64,6 +68,7 @@ def main():
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})
     common = ['+RTS', '-K3G', '-RTS', '-sim', '-bdir', str(bsv), '-simdir', str(cxx),
               '-info-dir', str(bsv), '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
+              '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
               '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n}',
               '-D', 'CHIPLET_GRID_X=2', '-D', 'CHIPLET_GRID_Y=2',
               '-p', ':'.join(['+', str(ROOT), *paths])]
@@ -81,9 +86,10 @@ def main():
     subprocess.run([bsc, *common, '-u', '-aggressive-conditions', '-g', top, str(source)],
                    cwd=build, check=True)
     obj = build / 'node_bridge.o'
-    subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O2', '-fPIC', '-c',
+    subprocess.run([compiler, '-std=c++17', '-O2', '-fPIC', '-c',
                     str(ROOT / 'native/node_bridge.cpp'), '-o', str(obj)], check=True)
-    env = dict(os.environ, CXX=str(ELASTICY / 'res/bsc_cxx_wrapper.sh'))
+    env = dict(os.environ, CXX=str(ELASTICY / 'sim/dam/build/cxx_wrapper.py'),
+               DAM_CXX=compiler, DAM_BUILD_JOBS=str(args.jobs), DAM_LINK_MODE=args.link_mode)
     subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', str(obj)],
                    cwd=build, env=env, check=True)
@@ -92,8 +98,8 @@ def main():
     for artifact in artifacts:
         if not artifact.is_file():
             raise SystemExit(f'build did not produce {artifact}')
-    model = {**inputs, 'width': width, 'height': height, 'lanes': 8*(width+height),
-             'data_words': 34, 'config_words': 45, 'data_bits': 1086, 'config_bits': 1438,
+    model = {**inputs, 'width': width, 'height': height, 'lanes': 4*(width+height),
+             'data_words': 34, 'config_words': config_bits//32, 'data_bits': 1086, 'config_bits': config_bits,
              'artifact_sha256': {p.name: sha256(p) for p in artifacts}}
     (build / 'model.json').write_text(json.dumps(model, indent=2) + '\n')
     print(json.dumps(model, indent=2))

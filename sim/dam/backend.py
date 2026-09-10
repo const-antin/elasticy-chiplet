@@ -31,7 +31,7 @@ def source_files(repo: Path):
     node = repo / 'sim/dam/node'
     files.extend(node / name for name in ('NodeWorker.bsv', 'native/node_bridge.cpp',
                                          'native/stackfix.c'))
-    files.append(repo / 'sim/dam/build/build_node.py')
+    files.extend((repo / 'sim/dam/build').glob('*.py'))
     return sorted(set(files))
 
 
@@ -41,7 +41,7 @@ def tool_identity():
         raise RuntimeError('DAM model build/cache requires bsc on PATH or BSC=/path/to/bsc')
     compiler = Path(bsc).resolve()
     version = subprocess.run([str(compiler), '-v'], text=True, capture_output=True, check=True)
-    cxx = os.environ.get('CXX', 'c++')
+    cxx = os.environ.get('CXX') or shutil.which('clang++') or 'c++'
     cxx_version = subprocess.run([cxx, '--version'], text=True, capture_output=True, check=True)
     cc = os.environ.get('CC', 'cc')
     cc_version = subprocess.run([cc, '--version'], text=True, capture_output=True, check=True)
@@ -82,22 +82,25 @@ def valid_cache(directory: Path, key: str):
         return False
 
 
-def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int):
+def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary'):
     subprocess.run([sys.executable, str(repo / 'sim/dam/build/build_node.py'),
                     '--grid-n', str(grid_n), '--build-dir', str(directory),
-                    '--opt-level', str(opt_level), '--jobs', str(os.cpu_count() or 1)], check=True)
+                    '--opt-level', str(opt_level), '--scalar-bits', str(scalar_bits),
+                    '--link-mode', link_mode, '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
 
 
-def model_identity(repo: Path, grid_n: int, opt_level: int):
-    return {'schema': 1, 'protocol': 2, 'grid_n': grid_n, 'opt_level': opt_level,
+def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary'):
+    return {'schema': 2, 'protocol': 3, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'tools': tool_identity(),
                 'sources': {str(p.relative_to(repo)): digest(p) for p in source_files(repo)}}
 
 
-def ensure_model(repo: Path, grid_n: int, opt_level: int = 0) -> Path:
+def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary') -> Path:
     if type(grid_n) is not int or not 1 <= grid_n <= 31:
         raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 64x64 coordinates')
-    identity = model_identity(repo, grid_n, opt_level)
+    if type(scalar_bits) is not int or scalar_bits not in (1, 4) or type(opt_level) is not int or opt_level not in range(4) or link_mode not in ('ordinary', 'symbolic'):
+        raise ValueError('invalid DAM scalar width, optimization level or link mode')
+    identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = repo / 'sim/dam/artifacts/node-cache'
     destination = cache / key
@@ -109,11 +112,13 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 0) -> Path:
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=f'.{key[:12]}-', dir=cache) as temporary:
             staging = Path(temporary)
-            build_model(repo, staging, grid_n, opt_level)
-            if model_identity(repo, grid_n, opt_level) != identity:
+            build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode)
+            if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
-            if metadata['grid_n'] != grid_n or metadata['protocol_version'] != 2:
+            expected = {'grid_n': grid_n, 'protocol_version': 3, 'scalar_bits': scalar_bits,
+                        'opt_level': opt_level, 'link_mode': link_mode}
+            if any(metadata.get(name) != value for name, value in expected.items()):
                 raise ValueError('built model metadata does not match requested hardware')
             record = {'key': key, 'identity': identity,
                       'artifacts': {name: digest(staging / name) for name in artifact_names()}}
@@ -232,7 +237,7 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             path = Path(config[key]).expanduser()
             config[key] = str((config_path.parent / path).resolve())
     if 'model' not in config:
-        config['model'] = str(ensure_model(root, n) / 'node')
+        config['model'] = str(ensure_model(root, n, config.get('opt_level', 2), config.get('scalar_bits', 1), config.get('link_mode', 'ordinary')) / 'node')
     model_dir = Path(config['model']).parent
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])

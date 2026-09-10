@@ -1,4 +1,4 @@
-"""End-to-end DAM epoch tests with process-isolated protocol-v2 peers."""
+"""End-to-end DAM epoch tests with process-isolated protocol-v3 peers."""
 import json
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ class RuntimeTest(unittest.TestCase):
             model.chmod(0o755)
             width, height = 2 * grid_n + 1, 2 * grid_n + 2
             (directory / 'model.json').write_text(json.dumps(dict(grid_n=grid_n, width=width,
-                height=height, lanes=8*(width+height), data_words=34, config_words=45, protocol_version=2)))
+                height=height, lanes=4*(width+height), data_words=34, config_words=64, protocol_version=3)))
             instructions = directory / 'instructions.hex'
             instructions.write_text('00000000\n')
             run_dir = directory / 'run'
@@ -76,7 +76,7 @@ class RuntimeTest(unittest.TestCase):
         self.run_case('success')
 
     def test_more_than_64_lanes_in_actual_dam_contexts(self):
-        self.run_case('success', grid_n=2, nx=2, ny=1)
+        self.run_case('success', grid_n=4, nx=2, ny=1)
 
     def test_bandwidth_drains_actual_depth20_channels_in_order(self):
         self.run_case('traffic', nx=2, ny=1, period=4, max_cycles=400)
