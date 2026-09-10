@@ -353,10 +353,6 @@ pub fn detect_consumer_side_backward_blocking(
         }
     }
 
-    let group_has_pmu_node = |g: usize| -> bool {
-        packed_groups[g].1.iter().any(|&nid| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU))
-    };
-
     let mut backward: HashMap<usize, HashSet<usize>> = HashMap::new();
     for (nidx, node) in nodes.iter().enumerate() {
         let Some(&src_group) = node_to_group.get(&nidx) else { continue };
@@ -377,7 +373,9 @@ pub fn detect_consumer_side_backward_blocking(
             if prod_is_pmu {
                 continue;
             }
-            if group_has_pmu_node(dst_group) {
+            // Match phase_concat's per-edge test: entering a metadata bypass
+            // beside a PMU does not mean this value reaches PMU storage.
+            if matches!(node_to_nodetype(&nodes[cons_node]), NodeType::PMU) {
                 backward.entry(dst_group).or_default().insert(src_ctx);
             }
         }

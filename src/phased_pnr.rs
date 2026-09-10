@@ -311,8 +311,9 @@ enum CrossingKind {
     /// crosses a real phase boundary, the PRODUCER's own tile must stay
     /// reserved from its phase through the consumer's.
     ForwardBuffered,
-    /// The consumer's group already owns buffering hardware and is the one
-    /// holding the value. If this crosses a real phase boundary, the
+    /// The actual consumer is a PMU, so the crossing enters its storage.
+    /// A neighboring metadata slot in a PMU group is not sufficient.
+    /// If this crosses a real phase boundary, the
     /// CONSUMER's own tile must be reserved starting at the producer's
     /// phase -- before the consumer's own phase even runs.
     BackwardBuffered,
@@ -350,10 +351,6 @@ fn classify_context_crossings(
         }
     }
 
-    let group_has_pmu_node = |g: usize| -> bool {
-        safe_packed[g].1.iter().any(|&nid| matches!(node_to_nodetype(&all_nodes[nid]), NodeType::PMU))
-    };
-
     let mut crossings = Vec::new();
     for (cons_idx, node) in all_nodes.iter().enumerate() {
         let Some(&cons_group) = node_to_group.get(&cons_idx) else { continue };
@@ -369,9 +366,13 @@ fn classify_context_crossings(
                 placer::group_is_forward_holding_buffer(all_nodes, &safe_packed[prod_group].1);
             let kind = if prod_is_forward_holding {
                 CrossingKind::ForwardBuffered
-            } else if group_has_pmu_node(cons_group) {
+            } else if matches!(node_to_nodetype(node), NodeType::PMU) {
                 CrossingKind::BackwardBuffered
             } else {
+                // A fused group's Flatten/Promote/etc. may bypass its PMU.
+                // Reserving that group early does not buffer this stream:
+                // its bypass can block on a later configuration of the very
+                // resource that is still producing it. Insert real storage.
                 CrossingKind::NeedsPmu
             };
 
