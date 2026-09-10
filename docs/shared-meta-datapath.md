@@ -41,6 +41,9 @@ cannot accept a `Tile`, `Data` or `ChannelMessage`. `MetaHeader` exposes only
 validity/type bits, stop tokens, a 32-bit value, a 128-bit selector and an ID.
 Only `UnifiedMeta.bsv` reads the full input payload and renders an output.
 
+For full port wiring, CU resources and acknowledgement paths, see
+[the detailed hardware graph](shared-meta-wiring.md).
+
 ## Instruction representation
 
 `MetaInstructions.bsv` defines a fixed typed control bundle. This is not a
@@ -142,6 +145,9 @@ presenting a selected input to the core. Foreign data/End cannot modify the
 configured operator or complete it prematurely.
 
 ## Validation and limits
+
+The suite does **not** runtime-test every node or variant. See the
+[per-node coverage audit and explicit gaps](shared-meta-test-coverage.md).
 
 The shared Partition regression measures 64 data tokens plus End in 65 cycles
 for both rank-zero selector changes every token and rank-one selectors held
