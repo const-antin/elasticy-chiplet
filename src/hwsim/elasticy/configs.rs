@@ -592,16 +592,20 @@ frag_struct!(BinaryMapConfig {
 /// `ReconfigurableComputeUnitConfig`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum ReconfigurableComputeUnitConfig {
+    AccumRetile(AccumRetileConfig),
+    TiledRetileStreamify(TiledRetileStreamifyConfig),
     AccumBigTile(AccumulateBigTileConfig),
     Accum(AccumulateConfig),
     UnaryMap(UnaryMapConfig),
     BinaryMap(BinaryMapConfig),
 }
 frag_enum_variants!(ReconfigurableComputeUnitConfig {
-    AccumBigTile(AccumulateBigTileConfig) = 0,
-    Accum(AccumulateConfig) = 1,
-    UnaryMap(UnaryMapConfig) = 2,
-    BinaryMap(BinaryMapConfig) = 3,
+    AccumRetile(AccumRetileConfig) = 0,
+    TiledRetileStreamify(TiledRetileStreamifyConfig) = 3,
+    AccumBigTile(AccumulateBigTileConfig) = 4,
+    Accum(AccumulateConfig) = 5,
+    UnaryMap(UnaryMapConfig) = 6,
+    BinaryMap(BinaryMapConfig) = 7,
 });
 
 /// `BroadcastConfig`. `output_idx[i] = Some(phys)` enables output lane `i`.
@@ -1002,8 +1006,6 @@ pub enum ReconfigurableMetaUnitConfig {
     PromoteOuter(PromoteOuterConfig),
     Reassemble(ReassembleConfig),
     ParallelSync(ParallelSyncConfig),
-    TiledRetileStreamify(TiledRetileStreamifyConfig),
-    AccumRetile(AccumRetileConfig),
     Threshold(ThresholdConfig),
     Reshape(ReshapeConfig),
     TiledReshape(TiledReshapeConfig),
@@ -1028,8 +1030,6 @@ frag_enum_variants!(ReconfigurableMetaUnitConfig {
     PromoteOuter(PromoteOuterConfig) = 12,
     Reassemble(ReassembleConfig) = 13,
     ParallelSync(ParallelSyncConfig) = 18,
-    TiledRetileStreamify(TiledRetileStreamifyConfig) = 17,
-    AccumRetile(AccumRetileConfig) = 9,
     Threshold(ThresholdConfig) = 20,
     Reshape(ReshapeConfig) = 15,
     TiledReshape(TiledReshapeConfig) = 16,

@@ -115,6 +115,7 @@ impl ComputeDirect {
         };
         let cu1 = Rc::new(ScalarUnit::new(
             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(true),
             layers[0].clone(),
             layers[1].clone(),
@@ -122,6 +123,7 @@ impl ComputeDirect {
         ));
         let cu2 = Rc::new(ScalarUnit::new(
             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(true),
             layers[1].clone(),
             layers[2].clone(),

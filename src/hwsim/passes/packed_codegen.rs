@@ -97,8 +97,7 @@ fn bsv_ragged(flags: &[bool]) -> String {
 
 fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
     let cfg = match meta {
-        MetaCfg::AccumRetile{rank,input_idx,output_idx} =>
-            format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
+
         MetaCfg::Broadcast{input_idx,output_idx} => {
             let lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
             format!("tagged Valid (tagged Tag_Broadcast BroadcastConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid) }})", bsv_i32(*input_idx), lst)
@@ -153,8 +152,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_TiledReshape TiledReshapeConfig {{ chunk_size: {}, num_cols: {}, num_rows: {}, pad_value: {}, input_idx: {}, output_idx: {} }})",
                 bsv_i32(*chunk_size), bsv_i32(*num_cols), bsv_i32(*num_rows), pad, bsv_i32(*input_idx), bsv_i32(*output_idx))
         }
-        MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
-            format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", bsv_bool(*filter_mask), bsv_bool(*split_row), bsv_i32(*input_idx), bsv_i32(*output_idx)),
+
         MetaCfg::FlatMapCounter{input_idx, output_idx} => {
             format!("tagged Valid (tagged Tag_FlatMapCounter FlatMapCounterConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx))
@@ -270,12 +268,8 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::FilterLastTile{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_FilterLastTile FilterLastTileConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
-        MetaCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
-            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
-                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*row_rank)),
-        MetaCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
-            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
-                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
+
+
         MetaCfg::StepParallelize{input_idx, output_idx, par_factor, rank, switch_cycles} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
             let sc_lst = bsv_list(&switch_cycles.iter().map(|&v| format!("fromInteger({})", v)).collect::<Vec<_>>());
@@ -296,6 +290,17 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
 
 fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
+        ComputeCfg::AccumRetile{rank,input_idx,output_idx} =>
+            format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        ComputeCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", bsv_bool(*filter_mask), bsv_bool(*split_row), bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        ComputeCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
+            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
+                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*row_rank)),
+        ComputeCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
+            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
+                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
+
         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
             format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1,skip_stop_token_check} => {
@@ -483,8 +488,6 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
         || n.as_any().downcast_ref::<nodes::EagerMerge>().is_some()
         || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some()
-        || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
-        || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
         || n.as_any().downcast_ref::<nodes::FlatmapCounter>().is_some()
         || n.as_any().downcast_ref::<nodes::Counter>().is_some()
         || n.as_any().downcast_ref::<nodes::Printer>().is_some()
@@ -507,13 +510,9 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Reshape>().is_some()
         || n.as_any().downcast_ref::<nodes::Repeat>().is_some()
         || n.as_any().downcast_ref::<nodes::RepeatRef>().is_some()
-        || n.as_any().downcast_ref::<nodes::AccumRetile>().is_some()
-        || n.as_any().downcast_ref::<nodes::BigAccumRetile>().is_some()
         || n.as_any().downcast_ref::<nodes::FilterLastTile>().is_some()
         || n.as_any().downcast_ref::<nodes::StepParallelize>().is_some()
         || n.as_any().downcast_ref::<nodes::StepDeparallelize>().is_some()
-        || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
-        || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
         || n.as_any().downcast_ref::<nodes::TakeLast>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
@@ -522,6 +521,13 @@ impl ConvertPackedToDynamicBluespecPass {
         }
         n.as_any().downcast_ref::<nodes::Accum>().is_some()
             || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
+            || n.as_any().is::<nodes::AccumRetile>()
+            || n.as_any().is::<nodes::RetileStreamify>()
+            || n.as_any().is::<nodes::TiledRetileStreamify>()
+            || n.as_any().is::<nodes::RowWiseAppend>()
+            || n.as_any().is::<nodes::ColWiseAppend>()
+            || n.as_any().is::<nodes::BigAccumRetile>()
+
     }
     fn is_io(n:&Box<dyn Node>)->bool{
         n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
@@ -1045,6 +1051,39 @@ endpackage
 mod tests {
     use super::*;
 
+    #[test]
+    fn migrated_payload_operators_only_emit_compute_configs() {
+        use super::super::packed_packing::node_to_nodetype;
+        let input = ChannelID::new();
+        let vector = ChannelID::new();
+        let index = ChannelID::new();
+        let output = ChannelID::new();
+        let mut col = nodes::ColWiseAppend::new(input, vector, index, output);
+        col.logical_tile_size = Some([SymTileDim::Static(2), SymTileDim::Static(3)]);
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::AccumRetile::new(input, output, 2, 16, nodes::AccumRetileAxis::Col)),
+            Box::new(nodes::RetileStreamify::new(input, output, true, None)),
+            Box::new(nodes::TiledRetileStreamify::new(input, output, false, 16, None)),
+            Box::new(nodes::RowWiseAppend::new(input, vector, index, output)),
+            Box::new(col),
+        ];
+        let ch_k = HashMap::from([(output, 3)]);
+        let in_lane = HashMap::from([(input, 0), (vector, 1), (index, 2)]);
+        let indices: Vec<_> = (0..nodes.len()).collect();
+        assert!(collect_meta_cfg_for_group(&nodes, &indices, &ch_k, &in_lane).is_empty());
+        let cfgs = collect_compute_cfg_for_group(&nodes, &indices, &ch_k, &in_lane);
+        assert_eq!(cfgs.len(), nodes.len());
+        let tags = ["Tag_AccumRetile", "Tag_RetileStreamify", "Tag_RetileStreamify", "Tag_RowWiseAppend", "Tag_ColWiseAppend"];
+        for (node, tag) in nodes.iter().zip(tags) {
+            assert_eq!(node_to_nodetype(node), NodeType::ElementWise);
+            assert!(ConvertPackedToDynamicBluespecPass::is_compute(node));
+            assert!(!ConvertPackedToDynamicBluespecPass::is_meta(node));
+            let emitted = emit_compute_union(&cfgs[&node.get_id()]);
+            assert!(emitted.contains(tag), "{emitted}");
+            assert!(emitted.contains("output_idx: 3"), "{emitted}");
+        }
+    }
+
     /// GH#3: the optional index port must emit `tagged Invalid` when absent,
     /// so every existing Scan's generated config is unchanged in meaning and
     /// the meta unit routes no second output.
@@ -1157,27 +1196,27 @@ mod tests {
     }
 
     #[test]
-    fn emit_row_wise_append_meta() {
-        let (cfg, out_bool) = emit_meta_union(&MetaCfg::RowWiseAppend {
+    fn emit_row_wise_append_compute() {
+        let cfg = emit_compute_union(&ComputeCfg::RowWiseAppend {
             tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1,
         });
         assert_eq!(
             cfg,
             "tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1 })"
         );
-        assert!(!out_bool);
+
     }
 
     #[test]
-    fn emit_col_wise_append_meta() {
-        let (cfg, out_bool) = emit_meta_union(&MetaCfg::ColWiseAppend {
+    fn emit_col_wise_append_compute() {
+        let cfg = emit_compute_union(&ComputeCfg::ColWiseAppend {
             tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3,
         });
         assert_eq!(
             cfg,
             "tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3 })"
         );
-        assert!(!out_bool);
+
     }
 
     #[test]

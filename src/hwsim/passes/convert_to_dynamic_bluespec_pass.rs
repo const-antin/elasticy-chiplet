@@ -8,7 +8,6 @@ use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visito
 
 #[derive(Clone, Debug)]
 pub enum MetaCfg {
-    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
     Broadcast { input_idx: i32, output_idx: Vec<Option<u32>> },
     Flatten { input_idx: i32, output_idx: i32, rank: u32 },
     Partition { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, min_sel_idx: i32 },
@@ -17,11 +16,15 @@ pub enum MetaCfg {
     sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32> },
     RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
-    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
 }
 
 #[derive(Clone, Debug)]
 pub enum ComputeCfg {
+    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
+    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
+    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
+    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
+
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32 },
     BinaryMap { opc_tok: String, input_idx: [i32; 2], output_idx: i32 },
     Accum    { opc_tok: String, rank: u32, init_scalar_zero: bool, input_idx: i32, output_idx: i32 },
@@ -164,52 +167,6 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
 
-        // RetileStreamify
-        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
-            let ii = *group_local_in.get(&rs.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&rs.get_outputs()[0]).unwrap_or(&0);
-            m.insert(id, MetaCfg::RetileStreamify{
-                filter_mask: rs.filter_mask.is_some(),
-                split_row: rs.split_row,
-                input_idx: ii as i32,
-                output_idx: oo as i32
-            });
-            continue;
-        }
-
-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
-            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
-            m.insert(id, MetaCfg::AccumRetile {
-                rank: ar.rank as u32,
-                input_idx: ii as i32,
-                output_idx: oo as i32,
-            });
-            continue;
-        }
-
-        // AccumBigTile uses the same meta tag as hardware AccumRetile gather.
-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
-            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
-            m.insert(id, MetaCfg::AccumRetile{
-                rank: ar.rank as u32,
-                input_idx: ii as i32,
-                output_idx: oo as i32
-            });
-            continue;
-        }
-
-        if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
-            let ii = *group_local_in.get(&bar.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&bar.get_outputs()[1]).unwrap_or(&0);
-            m.insert(id, MetaCfg::AccumRetile{
-                rank: bar.rank as u32,
-                input_idx: ii as i32,
-                output_idx: oo as i32
-            });
-            continue;
-        }
     }
     m
 }
@@ -222,6 +179,22 @@ pub fn collect_compute_cfg_for_group(
 ) -> HashMap<usize, ComputeCfg> {
     let want: std::collections::HashSet<_> = node_ids.iter().cloned().collect();
     let mut m = HashMap::new();
+    // Reuse the packed collector's port checks and tile-grid/rank validation.
+    let migrated: Vec<usize> = nodes.iter().enumerate().filter_map(|(idx, n)| {
+        (want.contains(&n.get_id()) && (n.as_any().is::<nodes::AccumRetile>() || n.as_any().is::<nodes::RetileStreamify>() || n.as_any().is::<nodes::TiledRetileStreamify>() || n.as_any().is::<nodes::RowWiseAppend>() || n.as_any().is::<nodes::ColWiseAppend>() || n.as_any().is::<nodes::BigAccumRetile>())).then_some(idx)
+    }).collect();
+    for (id, cfg) in super::codegen_config::collect_compute_cfg_for_group(nodes, &migrated, out_idx, in_idx) {
+        use super::codegen_config::ComputeCfg as Shared;
+        let cfg = match cfg {
+            Shared::AccumRetile { rank, input_idx, output_idx } => ComputeCfg::AccumRetile { rank, input_idx, output_idx },
+            Shared::RetileStreamify { filter_mask, split_row, input_idx, output_idx } => ComputeCfg::RetileStreamify { filter_mask, split_row, input_idx, output_idx },
+            Shared::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank } => ComputeCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank },
+            Shared::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols } => ComputeCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols },
+            _ => unreachable!("migration collector only receives migrated nodes"),
+        };
+        m.insert(id, cfg);
+    }
+
 
     for n in nodes {
         let id = n.get_id();
@@ -342,28 +315,6 @@ impl ConvertPackedToDynamicBluespecPass {
         );
     }
 
-    // fn is_meta(n: &Box<dyn Node>) -> bool {
-    //     n.as_any().downcast_ref::<nodes::RepeatStatic>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::Broadcast>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::Flatten>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::Partition>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::Promote>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
-    // }
-    // fn is_compute(n: &Box<dyn Node>) -> bool {
-    //     n.as_any().downcast_ref::<nodes::Map>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::Accum>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
-    // }
-    // fn is_io(n: &Box<dyn Node>) -> bool {
-    //     n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
-    //     || n.as_any().downcast_ref::<nodes::DynOffChipLoad>().is_some()
-    // }
-
     pub fn emit_typedef_for_template(&self, template_name: &str, node_types: &[NodeType]) -> String {
         let mut config_fields = Vec::new();
         let mut state_fields = Vec::new();
@@ -470,11 +421,6 @@ impl ConvertPackedToDynamicBluespecPass {
     fn emit_meta_union(&self, meta: &MetaCfg, stream_id: usize) -> String {
         let sid = Self::bsv_u32(stream_id as u32);
         match meta {
-            MetaCfg::AccumRetile{rank,input_idx,output_idx} =>
-                format!(
-                "tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ id: {}, rank: {}, input_idx: {}, output_idx: {} }})",
-                sid, Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)
-                ),
             MetaCfg::Broadcast{input_idx,output_idx} => {
                 let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>());
                 format!(
@@ -522,17 +468,24 @@ impl ConvertPackedToDynamicBluespecPass {
                 Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)
                 )
                 }
-            MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
-                format!(
-                "tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ id: {}, filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})",
-                sid, Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)
-                ),
         }
     }
 
     fn emit_compute_union(&self, c: &ComputeCfg, stream_id: usize) -> String {
         let sid = Self::bsv_u32(stream_id as u32);
         match c {
+        ComputeCfg::AccumRetile{rank,input_idx,output_idx} =>
+            format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+        ComputeCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+        ComputeCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
+            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
+                Self::bsv_i32(*tensor_idx), Self::bsv_i32(*vector_idx), Self::bsv_i32(*index_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*row_rank)),
+        ComputeCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
+            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
+                Self::bsv_i32(*tensor_idx), Self::bsv_i32(*vector_idx), Self::bsv_i32(*index_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*num_cols)),
+
+
             ComputeCfg::UnaryMap { opc_tok, input_idx, output_idx } => format!(
                 "tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ \
                 opc: {tok}, id: {sid}, input_idx: {ii}, output_idx: {oo} }})",

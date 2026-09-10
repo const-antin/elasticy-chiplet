@@ -157,13 +157,7 @@ pub fn string_to_opcode(tok: &str) -> Opcode {
 /// Converts a MetaCfg enum to rustsim ReconfigurableMetaUnitConfig (Mu).
 pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
     match cfg {
-        MetaCfg::AccumRetile { rank, input_idx, output_idx } => {
-            ReconfigurableMetaUnitConfig::AccumRetile(AccumRetileConfig {
-                input_idx: *input_idx as usize,
-                output_idx: *output_idx as usize,
-                rank: (*rank as u8).min(255),
-            })
-        }
+
         MetaCfg::Broadcast { input_idx, output_idx } => {
             let mut out_array: [Option<usize>; NUM_PORTS] = [None; NUM_PORTS];
             for (i, opt_idx) in output_idx.iter().enumerate() {
@@ -265,14 +259,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 pad_value: *pad_value,
             })
         }
-        MetaCfg::RetileStreamify { filter_mask, split_row, input_idx, output_idx } => {
-            ReconfigurableMetaUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {
-                input_idx: *input_idx as usize,
-                output_idx: *output_idx as usize,
-                filter_mask: *filter_mask,
-                split_row: *split_row,
-            })
-        }
+
         MetaCfg::FlatMapCounter { input_idx, output_idx } => {
             // FlatMapCounter doesn't have a corresponding variant in ReconfigurableMetaUnitConfig
             // Skip by using Counter as fallback
@@ -463,8 +450,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 input_idx: *input_idx as usize,
             })
         }
-        // FilterLastTile/StepParallelize/StepDeparallelize/RowWiseAppend/
-        // ColWiseAppend are BSV-only meta-units (see codegen_config::MetaCfg
+        // FilterLastTile/StepParallelize/StepDeparallelize are BSV-only meta-units (see codegen_config::MetaCfg
         // docs / packed_codegen.rs emit_meta_union); rustsim's
         // ReconfigurableMetaUnitConfig has no corresponding variant yet, so
         // fall back to a no-op Counter like the other BSV-only meta types
@@ -472,8 +458,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
         MetaCfg::FilterLastTile { input_idx: _, output_idx: _ }
         | MetaCfg::StepParallelize { .. }
         | MetaCfg::StepDeparallelize { .. }
-        | MetaCfg::RowWiseAppend { .. }
-        | MetaCfg::ColWiseAppend { .. } => {
+        => {
             panic!("Units are BSV-only and have no corresponding rustsim variant yet")
         }
     }
@@ -482,6 +467,25 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
 /// Converts a ComputeCfg enum to rustsim ReconfigurableComputeUnitConfig (Cu).
 pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitConfig {
     match cfg {
+        ComputeCfg::AccumRetile { rank, input_idx, output_idx } => {
+            ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
+                input_idx: *input_idx as usize,
+                output_idx: *output_idx as usize,
+                rank: (*rank as u8).min(255),
+            })
+        }
+        ComputeCfg::RetileStreamify { filter_mask, split_row, input_idx, output_idx } => {
+            ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {
+                input_idx: *input_idx as usize,
+                output_idx: *output_idx as usize,
+                filter_mask: *filter_mask,
+                split_row: *split_row,
+            })
+        }
+        ComputeCfg::RowWiseAppend { .. } | ComputeCfg::ColWiseAppend { .. } => {
+            panic!("Rust fabric simulation does not implement append compute units: {cfg:?}");
+        }
+
         ComputeCfg::UnaryMap { opc_tok, input_idx, output_idx, constant: _ } => {
             ReconfigurableComputeUnitConfig::UnaryMap(UnaryMapConfig {
                 opc: string_to_opcode(opc_tok),

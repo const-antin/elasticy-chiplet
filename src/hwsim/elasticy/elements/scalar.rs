@@ -1,6 +1,6 @@
 //! `ReconfigurableScalarUnit` (`src/SCU/elements/ReconfigurableScalarUnit.bsv`).
 //!
-//! Element-wise compute element: selects one of UnaryMap / BinaryMap / Accum and
+//! Element-wise compute element: selects map, accumulator, or retile operations and
 //! routes its logical ports to the physical input/output FIFO vectors. End-token
 //! completion is tracked so the group can detect "done".
 //!
@@ -10,7 +10,7 @@
 //! services that thread's head-most message using that thread's register bank.
 
 use super::super::configs::{compute_binary, compute_unary, ReconfigurableComputeUnitConfig};
-use super::super::params::{NUM_PORTS, NUM_THREADS};
+use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE};
 use super::super::threading::head_per_thread;
 use super::super::types::{ChannelMessage, ChannelMessageBody, Data, GlobalPortID, Tile};
 use bsv_runtime::{Availability, Fifo, Module, Reg, RoundRobin, SchedulerPolicy, ThreadId};
@@ -29,6 +29,9 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
         }
     };
     match cfg {
+        ReconfigurableComputeUnitConfig::AccumRetile(c) => { mark(c.input_idx); mark(c.output_idx); }
+        ReconfigurableComputeUnitConfig::TiledRetileStreamify(c) => { mark(c.input_idx); mark(c.output_idx); }
+
         ReconfigurableComputeUnitConfig::UnaryMap(c) => {
             mark(c.input_idx);
             mark(c.output_idx);
@@ -54,6 +57,8 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
 pub struct ScalarUnit {
     cfg: RefCell<Option<ReconfigurableComputeUnitConfig>>,
     acc: [Rc<Reg<Option<Tile>>>; NUM_THREADS],
+    /// Retile position; gather payload shares `acc` with arithmetic accumulation.
+    column: [Rc<Reg<u8>>; NUM_THREADS],
     /// True once the configured operator's end token has been emitted, per thread.
     end_seen: [Rc<Reg<bool>>; NUM_THREADS],
     /// True once a thread has been serviced at least once. A thread that never
@@ -68,6 +73,7 @@ pub struct ScalarUnit {
 impl ScalarUnit {
     pub fn new(
         acc: [Rc<Reg<Option<Tile>>>; NUM_THREADS],
+        column: [Rc<Reg<u8>>; NUM_THREADS],
         end_seen: [Rc<Reg<bool>>; NUM_THREADS],
         inputs: Vec<Rc<Fifo<ChannelMessage>>>,
         outputs: Vec<Rc<Fifo<ChannelMessage>>>,
@@ -76,6 +82,7 @@ impl ScalarUnit {
         ScalarUnit {
             cfg: RefCell::new(None),
             acc,
+            column,
             end_seen,
             started: RefCell::new([false; NUM_THREADS]),
             inputs,
@@ -97,6 +104,7 @@ impl ScalarUnit {
         *self.cfg.borrow_mut() = cfg;
         for t in 0..NUM_THREADS {
             self.acc[t].force(None);
+            self.column[t].force(0);
             // NOT_SELECTED elements are "done" by definition (nothing to drain).
             self.end_seen[t].force(!selected);
         }
@@ -130,6 +138,26 @@ impl ScalarUnit {
     /// (see `emit`), matching `Egress`'s drain-on-unmapped-target.
     fn out_ready(&self, idx: usize) -> bool {
         self.outputs.get(idx).map(|o| o.not_full()).unwrap_or(true)
+    }
+
+    fn pick_single(
+        &self,
+        in_idx: usize,
+        runnable: impl Fn(ThreadId, &ChannelMessage) -> bool,
+    ) -> Option<(ThreadId, usize, Vec<ChannelMessage>)> {
+        let buf = self.inputs[in_idx].buffered();
+        let head = head_per_thread(&buf);
+        let mut avail = Availability::none();
+        for t in 0..NUM_THREADS {
+            if let Some(i) = head[t] {
+                if runnable(t, &buf[i]) {
+                    avail.set(t);
+                }
+            }
+        }
+        let t = self.policy.select(&avail)?;
+        let idx = head[t].expect("selected thread has a head message");
+        Some((t, idx, buf))
     }
 
     fn emit(&self, t: ThreadId, out_idx: usize, msg: ChannelMessage) {
@@ -178,6 +206,81 @@ impl Module for ScalarUnit {
             None => return,
         };
         match cfg {
+            ReconfigurableComputeUnitConfig::TiledRetileStreamify(c) => {
+                let out_ok = self.out_ready(c.output_idx);
+                let pick = self.pick_single(c.input_idx, |_t, m| {
+                    out_ok && matches!(&m.body, ChannelMessageBody::Inner((Data::Tile(_), _, _, _)))
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
+                    let col = self.column[t].read();
+                    let extracted = Tile::from_scalar(tile.vals[col as usize]);
+                    let (out_st, next_col) = if *end == 1 || *st >= 2 {
+                        (*st, 0u8)
+                    } else if *st == 1 {
+                        (st.wrapping_add(1), (col + 1) % (TILE_SIZE as u8))
+                    } else {
+                        (*st, col)
+                    };
+
+                    self.emit(t, c.output_idx,
+                        ChannelMessage::inner(Data::Tile(extracted), out_st, *end, *t_st, msg.id)
+                            .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    self.column[t].write(next_col);
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
+            ReconfigurableComputeUnitConfig::AccumRetile(c) => {
+                let out_ok = self.out_ready(c.output_idx);
+                let pick = self.pick_single(c.input_idx, |t, m| {
+                    if let ChannelMessageBody::Inner((Data::Tile(_), st, _, _)) = &m.body {
+                        let col = self.column[t].read();
+                        let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
+                        !is_last || out_ok
+                    } else {
+                        false
+                    }
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
+                    let col = self.column[t].read();
+                    let mut acc = self.acc[t].read().unwrap_or_else(Tile::zero);
+                    for row in 0..TILE_SIZE {
+                        acc.vals[row * TILE_SIZE + col as usize] = tile.vals[row * TILE_SIZE];
+                    }
+                    let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
+                    self.mark_started(t);
+                    if is_last {
+                        self.emit(t, c.output_idx,
+                            ChannelMessage::inner(
+                                Data::Tile(acc),
+                                st.wrapping_sub(c.rank),
+                                *end,
+                                *t_st,
+                                msg.id,
+                            )
+                            .with_thread(t),
+                        );
+                        self.acc[t].write(None);
+                        self.column[t].write(0);
+                    } else {
+                        self.acc[t].write(Some(acc));
+                        self.column[t].write(col + 1);
+                    }
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
+
             ReconfigurableComputeUnitConfig::UnaryMap(c) => {
                 let inp = &self.inputs[c.input_idx];
                 let out_ready = self.out_ready(c.output_idx);
@@ -344,6 +447,7 @@ mod tests {
         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
         let unit = Rc::new(ScalarUnit::new(
             std::array::from_fn(|_| sim.reg::<Option<Tile>>(None)),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
             std::array::from_fn(|_| sim.reg(false)),
             inputs.clone(),
             outputs.clone(),
@@ -375,4 +479,90 @@ mod tests {
             "no physical port should carry the discarded result"
         );
     }
+    #[test]
+    fn accum_retile_compute_gathers_columns_and_resets() {
+        use crate::hwsim::elasticy::configs::AccumRetileConfig;
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = Rc::new(ScalarUnit::new(
+            sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
+            sim.reg_bank::<bool, NUM_THREADS>(false),
+            inputs.clone(), outputs.clone(), gid(),
+        ));
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
+            input_idx: 0, output_idx: 1, rank: 1,
+        })));
+        sim.add_module(unit.clone());
+        for col in 0..TILE_SIZE {
+            let end = u8::from(col + 1 == TILE_SIZE);
+            let st = end;
+            let value = (7 + col) as i64;
+            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(value)), st, end, 2, gid()));
+            inputs[0].commit();
+            sim.run(3);
+            if end == 0 { assert!(!outputs[1].not_empty()); }
+        }
+        match &outputs[1].first().body {
+            ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) => {
+                for row in 0..TILE_SIZE {
+                    for col in 0..TILE_SIZE {
+                        assert_eq!(tile.vals[row * TILE_SIZE + col], (7 + col) as i64);
+                    }
+                }
+                assert_eq!((*st, *end, *t_st), (0, 1, 2));
+            }
+            other => panic!("unexpected output: {other:?}"),
+        }
+        assert!(unit.all_outputs_end_token_dequeued());
+        // Reconfiguration clears the shared accumulator and column index.
+        outputs[1].deq(); outputs[1].commit();
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
+            input_idx: 0, output_idx: 1, rank: 1,
+        })));
+        inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(3)), 1, 1, 0, gid()));
+        inputs[0].commit(); sim.run(3);
+        match &outputs[1].first().body {
+            ChannelMessageBody::Inner((Data::Tile(tile), _, _, _)) => {
+                assert_eq!(tile.vals[0], 3);
+                assert!(tile.vals.iter().skip(1).take(TILE_SIZE - 1).all(|v| *v == 0));
+            }
+            other => panic!("unexpected output: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retile_streamify_compute_extracts_and_advances_column() {
+        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = Rc::new(ScalarUnit::new(
+            sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
+            sim.reg_bank::<bool, NUM_THREADS>(false),
+            inputs.clone(), outputs.clone(), gid(),
+        ));
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {
+            input_idx: 0, output_idx: 1, filter_mask: false, split_row: true,
+        })));
+        sim.add_module(unit.clone());
+        let mut tile = Tile::zero();
+        for (i, value) in tile.vals.iter_mut().enumerate() { *value = (7 + i) as i64; }
+        for (end, expected, expected_st) in [(0, 7, 2), (1, if TILE_SIZE > 1 { 8 } else { 7 }, 1)] {
+            inputs[0].enq(ChannelMessage::inner(Data::Tile(tile.clone()), 1, end, 3, gid()));
+            inputs[0].commit(); sim.run(3);
+            match &outputs[1].first().body {
+                ChannelMessageBody::Inner((Data::Tile(out), st, out_end, t_st)) => {
+                    assert!(out.vals.iter().all(|v| *v == expected));
+                    assert_eq!((*st, *out_end, *t_st), (expected_st, end, 3));
+                }
+                other => panic!("unexpected output: {other:?}"),
+            }
+            outputs[1].deq(); outputs[1].commit();
+        }
+        assert!(unit.all_outputs_end_token_dequeued());
+    }
+
 }

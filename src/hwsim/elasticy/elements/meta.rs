@@ -128,14 +128,8 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
             c.input_idx.iter().for_each(|&i| mark(i));
             c.output_idx.iter().for_each(|&i| mark(i));
         }
-        Cfg::TiledRetileStreamify(c) => {
-            mark(c.input_idx);
-            mark(c.output_idx);
-        }
-        Cfg::AccumRetile(c) => {
-            mark(c.input_idx);
-            mark(c.output_idx);
-        }
+
+
         Cfg::Threshold(c) => {
             mark(c.input_idx);
             mark(c.data_output_idx);
@@ -187,8 +181,6 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
 /// struct so `MetaUnit::new()` takes one extra parameter instead of ~15 —
 /// see `docs/superpowers/specs/2026-06-30-missing-meta-units-design.md`.
 pub struct MetaUnitExtra {
-    pub accum_retile_acc: [Rc<Reg<Tile>>; NUM_THREADS],
-    pub accum_retile_col: [Rc<Reg<u8>>; NUM_THREADS],
     pub partition_held_sel: [Rc<Reg<Option<u128>>>; NUM_THREADS],
     pub reshape_counter: [Rc<Reg<u16>>; NUM_THREADS],
     pub reshape_is_padding: [Rc<Reg<bool>>; NUM_THREADS],
@@ -199,7 +191,6 @@ pub struct MetaUnitExtra {
     pub tr_row: [Rc<Reg<u8>>; NUM_THREADS],
     pub tr_col: [Rc<Reg<u8>>; NUM_THREADS],
     pub tr_started_padding: [Rc<Reg<bool>>; NUM_THREADS],
-    pub trs_col_idx: [Rc<Reg<u8>>; NUM_THREADS],
     /// `(tile, st, t_st)` of the most recently routed flit per lane.
     #[allow(clippy::type_complexity)]
     pub par_held: [[Rc<Reg<Option<(Tile, u8, u8)>>>; NUM_PORTS]; NUM_THREADS],
@@ -258,8 +249,6 @@ pub struct MetaUnitExtra {
 impl MetaUnitExtra {
     pub fn new(sim: &mut Simulation) -> Self {
         MetaUnitExtra {
-            accum_retile_acc: sim.reg_bank::<Tile, NUM_THREADS>(Tile::zero()),
-            accum_retile_col: sim.reg_bank::<u8, NUM_THREADS>(0),
             partition_held_sel: sim.reg_bank::<Option<u128>, NUM_THREADS>(None),
             reshape_counter: sim.reg_bank::<u16, NUM_THREADS>(0),
             reshape_is_padding: sim.reg_bank::<bool, NUM_THREADS>(false),
@@ -270,7 +259,6 @@ impl MetaUnitExtra {
             tr_row: sim.reg_bank::<u8, NUM_THREADS>(0),
             tr_col: sim.reg_bank::<u8, NUM_THREADS>(0),
             tr_started_padding: sim.reg_bank::<bool, NUM_THREADS>(false),
-            trs_col_idx: sim.reg_bank::<u8, NUM_THREADS>(0),
             par_held: std::array::from_fn(|_| {
                 sim.reg_bank::<Option<(Tile, u8, u8)>, NUM_PORTS>(None)
             }),
@@ -294,8 +282,6 @@ impl MetaUnitExtra {
 
     fn reset(&self) {
         for t in 0..NUM_THREADS {
-            self.accum_retile_acc[t].force(Tile::zero());
-            self.accum_retile_col[t].force(0);
             self.partition_held_sel[t].force(None);
             self.reshape_counter[t].force(0);
             self.reshape_is_padding[t].force(false);
@@ -306,7 +292,6 @@ impl MetaUnitExtra {
             self.tr_row[t].force(0);
             self.tr_col[t].force(0);
             self.tr_started_padding[t].force(false);
-            self.trs_col_idx[t].force(0);
             for p in 0..NUM_PORTS {
                 self.par_held[t][p].force(None);
             }
@@ -903,81 +888,8 @@ impl Module for MetaUnit {
                     self.inputs[c.input_idx[1]].deq_index(ib);
                 }
             }
-            Cfg::TiledRetileStreamify(c) => {
-                let out_ok = self.outputs[c.output_idx].not_full();
-                let pick = self.pick_single(c.input_idx, |_t, m| {
-                    out_ok && matches!(&m.body, ChannelMessageBody::Inner((Data::Tile(_), _, _, _)))
-                });
-                let (t, idx, buf) = match pick {
-                    Some(v) => v,
-                    None => return,
-                };
-                let msg = &buf[idx];
-                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
-                    let col = self.extra.trs_col_idx[t].read();
-                    let extracted = Tile::from_scalar(tile.vals[col as usize]);
-                    let (out_st, next_col) = if *end == 1 || *st >= 2 {
-                        (*st, 0u8)
-                    } else if *st == 1 {
-                        (st.wrapping_add(1), (col + 1) % (TILE_SIZE as u8))
-                    } else {
-                        (*st, col)
-                    };
-                    self.note_end(t, *end);
-                    self.outputs[c.output_idx].enq(
-                        ChannelMessage::inner(Data::Tile(extracted), out_st, *end, *t_st, msg.id)
-                            .with_thread(t),
-                    );
-                    self.mark_started(t);
-                    self.extra.trs_col_idx[t].write(next_col);
-                    self.inputs[c.input_idx].deq_index(idx);
-                }
-            }
-            Cfg::AccumRetile(c) => {
-                let out_ok = self.outputs[c.output_idx].not_full();
-                let pick = self.pick_single(c.input_idx, |t, m| {
-                    if let ChannelMessageBody::Inner((Data::Tile(_), st, _, _)) = &m.body {
-                        let col = self.extra.accum_retile_col[t].read();
-                        let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
-                        !is_last || out_ok
-                    } else {
-                        false
-                    }
-                });
-                let (t, idx, buf) = match pick {
-                    Some(v) => v,
-                    None => return,
-                };
-                let msg = &buf[idx];
-                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
-                    let col = self.extra.accum_retile_col[t].read();
-                    let mut acc = self.extra.accum_retile_acc[t].read();
-                    for row in 0..TILE_SIZE {
-                        acc.vals[row * TILE_SIZE + col as usize] = tile.vals[row * TILE_SIZE];
-                    }
-                    let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
-                    self.mark_started(t);
-                    if is_last {
-                        self.note_end(t, *end);
-                        self.outputs[c.output_idx].enq(
-                            ChannelMessage::inner(
-                                Data::Tile(acc),
-                                st.wrapping_sub(c.rank),
-                                *end,
-                                *t_st,
-                                msg.id,
-                            )
-                            .with_thread(t),
-                        );
-                        self.extra.accum_retile_acc[t].write(Tile::zero());
-                        self.extra.accum_retile_col[t].write(0);
-                    } else {
-                        self.extra.accum_retile_acc[t].write(acc);
-                        self.extra.accum_retile_col[t].write(col + 1);
-                    }
-                    self.inputs[c.input_idx].deq_index(idx);
-                }
-            }
+
+
             Cfg::Threshold(c) => {
                 let data_out = &self.outputs[c.data_output_idx];
                 let pred_out = &self.outputs[c.pred_output_idx];

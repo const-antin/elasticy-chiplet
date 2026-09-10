@@ -145,6 +145,7 @@ impl Pmu3MetaCompute {
         let mu3 = mk_meta(layers[3].clone(), layers[4].clone());
         let cu1 = Rc::new(ScalarUnit::new(
             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(true),
             layers[4].clone(),
             layers[5].clone(),

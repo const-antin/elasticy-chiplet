@@ -108,6 +108,7 @@ impl Matmul0Pre0Post {
         ));
         let cu1 = Rc::new(ScalarUnit::new(
             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+            sim.reg_bank::<u8, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(true),
             layers[1].clone(),
             layers[2].clone(),

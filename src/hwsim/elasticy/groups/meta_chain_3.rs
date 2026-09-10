@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn accum_retile_then_reshape_chain_through_a_real_group() {
+    fn flatten_then_reshape_chain_through_a_real_group() {
         let mut sim = Simulation::new();
         let group = MetaChain3::build(&mut sim);
         let sid = StreamID {
@@ -245,7 +245,7 @@ mod tests {
         group.set_config(MetaChain3Config {
             id: sid,
             targets: [None; NUM_PORTS],
-            mu1: Some(Mu::AccumRetile(crate::hwsim::elasticy::configs::AccumRetileConfig {
+            mu1: Some(Mu::Flatten(crate::hwsim::elasticy::configs::FlattenConfig {
                 input_idx: 0,
                 output_idx: 0,
                 rank: 1,
@@ -276,7 +276,7 @@ mod tests {
         let ok = sim.run_until(50, || g.is_done());
         assert!(
             ok,
-            "AccumRetile -> Reshape chain should complete through a real 3-stage group"
+            "Flatten -> Reshape chain should complete through a real 3-stage group"
         );
         let log = group.printer_log.borrow();
         assert_eq!(log.len(), 1, "the single element should reach the printer");

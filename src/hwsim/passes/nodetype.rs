@@ -117,7 +117,7 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_accum_retile(&mut self, _node: &nodes::AccumRetile) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
+        Box::new(NodeType::ElementWise)
     }
 
     fn visit_big_accum_retile(&mut self, _node: &nodes::BigAccumRetile) -> Box<dyn Any> {
@@ -241,14 +241,14 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_retile_streamify(&mut self, _node: &nodes::RetileStreamify) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
+        Box::new(NodeType::ElementWise)
     }
 
     fn visit_tiled_retile_streamify(
         &mut self,
         _node: &nodes::TiledRetileStreamify,
     ) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
+        Box::new(NodeType::ElementWise)
     }
 
     fn visit_reshape(&mut self, _node: &nodes::Reshape) -> Box<dyn Any> {
@@ -331,11 +331,11 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_row_wise_append(&mut self, _node: &nodes::RowWiseAppend) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
+        Box::new(NodeType::ElementWise)
     }
 
     fn visit_col_wise_append(&mut self, _node: &nodes::ColWiseAppend) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
+        Box::new(NodeType::ElementWise)
     }
 
     fn visit_filter_last_tile(&mut self, _node: &nodes::FilterLastTile) -> Box<dyn Any> {
@@ -430,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn row_wise_append_is_meta() {
+    fn row_wise_append_is_compute() {
         let node = nodes::RowWiseAppend::new(
             ChannelID::new(),
             ChannelID::new(),
@@ -438,11 +438,11 @@ mod tests {
             ChannelID::new(),
         );
         let result = NodeTypeVisitor {}.visit_row_wise_append(&node);
-        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::ElementWise);
     }
 
     #[test]
-    fn col_wise_append_is_meta() {
+    fn col_wise_append_is_compute() {
         let node = nodes::ColWiseAppend::new(
             ChannelID::new(),
             ChannelID::new(),
@@ -450,6 +450,6 @@ mod tests {
             ChannelID::new(),
         );
         let result = NodeTypeVisitor {}.visit_col_wise_append(&node);
-        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::ElementWise);
     }
 }

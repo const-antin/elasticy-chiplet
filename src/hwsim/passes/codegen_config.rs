@@ -41,7 +41,6 @@ pub fn scalar_to_bf16_bits(s: &Scalar) -> u16 {
 // -------------------- Meta CFG --------------------
 #[derive(Clone, Debug)]
 pub enum MetaCfg {
-    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
     Broadcast   { input_idx: i32, output_idx: Vec<Option<u32>> },
     Flatten     { input_idx: i32, output_idx: i32, rank: u32 },
     Partition   { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, hold_rank: u32, min_sel_idx: i32 },
@@ -61,7 +60,6 @@ pub enum MetaCfg {
     },
     RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
-    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
     FlatMapCounter{ input_idx: i32, output_idx: i32 },
     Concatenate { input_idx: Vec<Option<u32>>, output_idx: i32, rank: u32 },
     Enumerate   { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
@@ -104,8 +102,6 @@ pub enum MetaCfg {
     // These are for debugging in hardware, don't exist in STEP
     Counter{ input_idx: Option<i32>, output_idx: i32, max: u32 },
     Printer{ input_idx: i32 },
-    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
-    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
 }
 
 /// True if `rs` is the RepeatStatic that closes some Bufferize's PMU token loop
@@ -347,43 +343,7 @@ pub fn collect_meta_cfg_for_group(
             });
             continue;
         }
-        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
-            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
-            continue;
-        }
-        if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
-            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
-            continue;
-        }
-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
-            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
-            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
-            m.insert(
-                id,
-                MetaCfg::AccumRetile {
-                    rank: ar.rank as u32,
-                    input_idx: ii as i32,
-                    output_idx: oo as i32,
-                },
-            );
-            continue;
-        }
-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
-            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
-            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
-            m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
-            continue;
-        }
-        if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
-            let ii = *in_lane.get(&bar.get_inputs()[0]).expect("port missing") as u32;
-            let oo = *ch_k.get(&bar.get_outputs()[1]).expect("port missing") as u32;
-            m.insert(id, MetaCfg::AccumRetile{ rank: bar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
-            continue;
-        }
+
         if let Some(cc) = n.as_any().downcast_ref::<nodes::Concatenate>() {
             let ins = cc.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let oo = *ch_k.get(&cc.get_outputs()[0]).expect("port missing") as i32;
@@ -550,42 +510,8 @@ pub fn collect_meta_cfg_for_group(
             m.insert(id, MetaCfg::FilterLastTile{ input_idx: ii, output_idx: oo });
             continue;
         }
-        if let Some(rw) = n.as_any().downcast_ref::<nodes::RowWiseAppend>() {
-            let ti = *in_lane.get(&rw.tensor).expect("port missing") as i32;
-            let vi = *in_lane.get(&rw.vector).expect("port missing") as i32;
-            let xi = *in_lane.get(&rw.index).expect("port missing") as i32;
-            let oo = *ch_k.get(&rw.output).expect("port missing") as i32;
-            // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
-            // row boundaries), NOT a tile extent -- the downtiler derives it from the
-            // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
-            // emit the hardware tile size (16) into a `UInt#(4)` field.
-            let row_rank = rw.row_rank as u32;
-            assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
-            m.insert(id, MetaCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
-            continue;
-        }
-        if let Some(cw) = n.as_any().downcast_ref::<nodes::ColWiseAppend>() {
-            let ti = *in_lane.get(&cw.tensor).expect("port missing") as i32;
-            let vi = *in_lane.get(&cw.vector).expect("port missing") as i32;
-            let xi = *in_lane.get(&cw.index).expect("port missing") as i32;
-            let oo = *ch_k.get(&cw.output).expect("port missing") as i32;
-            // `num_cols` is the tile-GRID column count ("a column recurs every num_cols
-            // elements of the row-major tensor stream"), not the physical per-tile width
-            // that post-downtile `tile_size` carries. The downtiler records the grid in
-            // `logical_tile_size = [grid_rows, grid_cols]`.
-            let grid = cw.logical_tile_size.as_ref().unwrap_or_else(|| panic!(
-                "ColWiseAppend node {} has no logical_tile_size; packed codegen needs the \
-                 static tile-grid [rows, cols] to emit num_cols (set by \
-                 Downtiler::visit_col_wise_append)", cw.id));
-            let num_cols = match &grid[1] {
-                SymTileDim::Static(v) => *v as u32,
-                other => panic!(
-                    "ColWiseAppend node {} tile-grid column count is dynamic ({}); packed \
-                     codegen needs a static num_cols", cw.id, other),
-            };
-            m.insert(id, MetaCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
-            continue;
-        }
+
+
         if let Some(sp) = n.as_any().downcast_ref::<nodes::StepParallelize>() {
             let ii = *in_lane.get(&sp.input).expect("port missing") as i32;
             let outs = sp.outputs.iter().map(|ch| ch_k.get(ch).cloned()).collect();
@@ -871,6 +797,11 @@ pub fn collect_io_cfg_for_group(
 // -------------------- Compute CFG --------------------
 #[derive(Clone, Debug)]
 pub enum ComputeCfg {
+    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
+    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
+    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
+    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
+
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
@@ -977,6 +908,70 @@ pub fn collect_compute_cfg_for_group(
         let n  = &nodes[idx];
         let id = n.get_id();
 
+        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
+            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
+            m.insert(
+                id,
+                ComputeCfg::AccumRetile {
+                    rank: ar.rank as u32,
+                    input_idx: ii as i32,
+                    output_idx: oo as i32,
+                },
+            );
+            continue;
+        }
+        if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
+            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, ComputeCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
+            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, ComputeCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+        if let Some(rw) = n.as_any().downcast_ref::<nodes::RowWiseAppend>() {
+            let ti = *in_lane.get(&rw.tensor).expect("port missing") as i32;
+            let vi = *in_lane.get(&rw.vector).expect("port missing") as i32;
+            let xi = *in_lane.get(&rw.index).expect("port missing") as i32;
+            let oo = *ch_k.get(&rw.output).expect("port missing") as i32;
+            // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
+            // row boundaries), NOT a tile extent -- the downtiler derives it from the
+            // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
+            // emit the hardware tile size (16) into a `UInt#(4)` field.
+            let row_rank = rw.row_rank as u32;
+            assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
+            m.insert(id, ComputeCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
+            continue;
+        }
+        if let Some(cw) = n.as_any().downcast_ref::<nodes::ColWiseAppend>() {
+            let ti = *in_lane.get(&cw.tensor).expect("port missing") as i32;
+            let vi = *in_lane.get(&cw.vector).expect("port missing") as i32;
+            let xi = *in_lane.get(&cw.index).expect("port missing") as i32;
+            let oo = *ch_k.get(&cw.output).expect("port missing") as i32;
+            // `num_cols` is the tile-GRID column count ("a column recurs every num_cols
+            // elements of the row-major tensor stream"), not the physical per-tile width
+            // that post-downtile `tile_size` carries. The downtiler records the grid in
+            // `logical_tile_size = [grid_rows, grid_cols]`.
+            let grid = cw.logical_tile_size.as_ref().unwrap_or_else(|| panic!(
+                "ColWiseAppend node {} has no logical_tile_size; packed codegen needs the \
+                 static tile-grid [rows, cols] to emit num_cols (set by \
+                 Downtiler::visit_col_wise_append)", cw.id));
+            let num_cols = match &grid[1] {
+                SymTileDim::Static(v) => *v as u32,
+                other => panic!(
+                    "ColWiseAppend node {} tile-grid column count is dynamic ({}); packed \
+                     codegen needs a static num_cols", cw.id, other),
+            };
+            m.insert(id, ComputeCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
+            continue;
+        }
+        if n.as_any().is::<nodes::BigAccumRetile>() {
+            panic!("BigAccumRetile requires a PMU-backed compute implementation; cannot emit AccumRetile");
+        }
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
             if map_is_matmul(u) { continue; }
             let opc = opcode_tok(&u.func.operations[0].0).to_string();
@@ -1400,6 +1395,18 @@ mod tests {
     /// Observed as a full-model deadlock: the barrier accepted 25 tiles across
     /// exactly 5 sets with 123 of 128 free, and nothing downstream ever ran.
     #[test]
+    #[should_panic(expected = "requires a PMU-backed compute implementation")]
+    fn big_accum_retile_cannot_silently_use_simple_gather() {
+        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::BigAccumRetile::new(
+            ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new(),
+            2, 16, nodes::AccumRetileAxis::Col,
+        ))];
+        let lanes = HashMap::new();
+        assert!(collect_meta_cfg_for_group(&nodes, &[0], &lanes, &lanes).is_empty());
+        collect_compute_cfg_for_group(&nodes, &[0], &lanes, &lanes);
+    }
+
+    #[test]
     fn release_on_end_token_bufferize_is_exempt_from_storage_limit() {
         // Sanity: the sentinel is what the BSV side tests for.
         assert_eq!(STOP_TOKEN_MAX, 15, "StopToken is UInt#(4) (Parameters.bsv STOP_TOKEN_C)");
@@ -1448,7 +1455,7 @@ mod tests {
     }
 
     /// `[tensor, vector, index]` on input lanes 0/1/2 and the output on lane 0, the
-    /// wiring both append operators get from `ReconfigurableMetaUnit.bsv`.
+    /// wiring both append operators get from `ReconfigurableScalarUnit.bsv`.
     fn append_lane_maps(
         tensor: ChannelID,
         vector: ChannelID,
@@ -1486,14 +1493,14 @@ mod tests {
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(rw)];
-        let m = collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+        let m = collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
 
         match m.get(&id) {
-            Some(MetaCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank }) => {
+            Some(ComputeCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank }) => {
                 assert_eq!((*tensor_idx, *vector_idx, *index_idx, *output_idx), (0, 1, 2, 0));
                 assert_eq!(*row_rank, 1);
             }
-            other => panic!("expected a RowWiseAppend MetaCfg, got {other:?}"),
+            other => panic!("expected a RowWiseAppend ComputeCfg, got {other:?}"),
         }
     }
 
@@ -1510,7 +1517,7 @@ mod tests {
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(rw)];
-        collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+        collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
     }
 
     #[test]
@@ -1527,14 +1534,14 @@ mod tests {
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
-        let m = collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+        let m = collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
 
         match m.get(&id) {
-            Some(MetaCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols }) => {
+            Some(ComputeCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols }) => {
                 assert_eq!((*tensor_idx, *vector_idx, *index_idx, *output_idx), (0, 1, 2, 0));
                 assert_eq!(*num_cols, 4);
             }
-            other => panic!("expected a ColWiseAppend MetaCfg, got {other:?}"),
+            other => panic!("expected a ColWiseAppend ComputeCfg, got {other:?}"),
         }
     }
 
@@ -1550,6 +1557,6 @@ mod tests {
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
-        collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+        collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
     }
 }
