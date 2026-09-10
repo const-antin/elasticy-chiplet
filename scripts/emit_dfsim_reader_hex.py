@@ -6,9 +6,10 @@ With `--plan` (written by `pnr --dfsim-only` from the post-downtile graph), each
 entry has `file_path_id`, `total_tiles`, and optional `reader_kind`:
   - `address_reader` (default): f32 big-endian hex from `LinearOffChipLoad_{id}.npy`
   - `select_gen`: u128 multihot hex from `SelectGen_{id}.npy`
-  - `metadata_gen`: raw u32 big-endian hex from `MetadataGen_{id}.npy` (uint64 tensor,
-    one line per element, integer bits unchanged — idx/seq_len/offset streams read
-    as Int#(32)/`as u64` by consumers, not float-decoded)
+  - `metadata_gen`: raw u32 values zero-padded to 128-bit hex from
+    `MetadataGen_{id}.npy` (uint64 tensor, one line per element). The compiler
+    lowers metadata sources to SelectGen, whose hardware reader consumes exactly
+    32 hex digits per line. Values remain integers, not float-encoded.
 
 `select_gen` and `metadata_gen` carry control-flow data (selectors, indices, seq
 lens) with no safe placeholder value, so they ALWAYS load the real compile-time
@@ -66,11 +67,13 @@ def _f32_hex_line(value: float) -> str:
     return struct.pack(">f", float(value)).hex()
 
 
-def _u32_hex_line(value: int) -> str:
-    """Raw 32-bit integer bit pattern (no float reinterpretation) — MetaDataGenHelper.bsv
-    reads this straight into an Int#(32), and hwsim-df consumers (FilterLastTile, KvCacheRead)
-    cast Tile.data directly to an int, so the value itself must be the integer, not its f32 bits."""
-    return f"{int(value) & 0xFFFFFFFF:08x}"
+def _metadata_hex_line(value: int) -> str:
+    """Preserve the u32 bit pattern in SelectGen's fixed 128-bit file transport.
+
+    Shorter lines make scanHex128 consume characters from subsequent records.
+    Leading zeros also preserve the integer value for hwsim-df consumers.
+    """
+    return f"{int(value) & 0xFFFFFFFF:0{SELECT_GEN_HEX_WIDTH}x}"
 
 
 def _values_for_n_tiles(
@@ -165,7 +168,7 @@ def _emit_spec(
         elif reader_kind == "metadata_gen":
             flat = arr.astype(np.uint64).ravel()
             vals_i = _values_for_n_tiles(flat, n_tiles, oid, dtype=np.uint64)
-            lines = [_u32_hex_line(int(v)) for v in vals_i]
+            lines = [_metadata_hex_line(int(v)) for v in vals_i]
             src = npy_path.name
         else:
             flat = arr.astype(np.float32).ravel()
