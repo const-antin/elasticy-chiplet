@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 use crate::hwsim::{
-    graph::tile::SymTileDim,
     graph::{nodes, nodes::Node},
     passes::nodetype::NodeType,
     passes::port_assignment,
@@ -70,27 +69,6 @@ fn emit_vec_from_list_pad_helper(pkg: &mut String) {
         \x20 return fill(0, xs, replicate(pad));\n\
         endfunction\n\n",
     );
-}
-fn bsv_vec_i32(items: &[usize]) -> String {
-    let list = bsv_list(&items.iter().map(|v| bsv_i32(*v as i32)).collect::<Vec<_>>());
-    format!("vecFromListPad({}, {})", list, bsv_i32(0))
-}
-
-fn bsv_sym_dim(dim: &SymTileDim) -> String {
-    match dim {
-        SymTileDim::Static(v) => bsv_i32(*v as i32),
-        SymTileDim::Dynamic(_) => bsv_i32(1),
-    }
-}
-
-fn bsv_vec_sym(items: &[SymTileDim]) -> String {
-    let list = bsv_list(&items.iter().map(bsv_sym_dim).collect::<Vec<_>>());
-    format!("vecFromListPad({}, {})", list, bsv_i32(0))
-}
-
-fn bsv_ragged(flags: &[bool]) -> String {
-    let list = bsv_list(&flags.iter().map(|&r| bsv_bool(r)).collect::<Vec<_>>());
-    format!("vecFromListPad({}, {})", list, bsv_bool(false))
 }
 
 // -------------------- EMITTERS FOR UNIONS (CODEGEN) --------------------
@@ -312,75 +290,36 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
     }
 }
 
-fn cut_leading_one(shape: &[SymTileDim]) -> Vec<SymTileDim> {
-    let s = if shape.len() > 0 && shape[0] == SymTileDim::Static(1) {
-        shape[1..shape.len()].to_vec()
-    } else {
-        shape.to_vec()
-    };
-    s
-}
 
-/// `cut_leading_one` restricted to the case it was written for: undoing the
-/// singleton that `normalize_ar_linear_shapes` prepended. See
-/// `ar_linear_prepended_leading_dim`.
-fn cut_ar_linear_leading_one(shape: &[SymTileDim]) -> Vec<SymTileDim> {
-    if ar_linear_prepended_leading_dim(shape) {
-        cut_leading_one(shape)
-    } else {
-        shape.to_vec()
+fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
+    use super::bsv_address_stream::BsvIo;
+    match c {
+        BsvIo::Literal { output, value, count } => (
+            format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: fromInteger({}), count: {} }})",
+                output, value, count.max(&1)), true),
+        BsvIo::Stream(c) => {
+            // Pad all dimensions together: inactive axes precede graph axes.
+            // Hardware dimension 7 is fastest, and the last two active axes
+            // describe physical subtiles. Never remove graph singleton axes.
+            let pad = |items: Vec<String>, zero: &str| {
+                let mut full = vec![zero.to_string(); 8 - items.len()];
+                full.extend(items);
+                format!("vecFromListPad({}, {})", bsv_list(&full), zero)
+            };
+            assert!(c.ragged_file < 0 || c.ragged_extents.is_some(),
+                "AddressStream ragged file {} needs an extent-table binding", c.ragged_file);
+            let extents = c.ragged_extents.as_ref().map(|values|
+                format!("vecFromListPad({}, 0)", bsv_list(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>())))
+                .unwrap_or_else(|| "genWith(addressStreamDefaultExtent)".into());
+            let rank = c.write_advance_rank.map(|r| format!("tagged Valid {r}"))
+                .unwrap_or_else(|| "tagged Invalid".into());
+            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, ragged: {}, ragged_extents: {}, write_advance_rank: {} }})",
+                c.direction, c.start, pad(c.shape.iter().map(|d| d.to_string()).collect(), "0"),
+                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file,
+                pad(c.ragged.iter().map(|&r| bsv_bool(r)).collect(), "False"), extents, rank),
+             c.start == "tagged Self" && c.direction.starts_with("tagged Read"))
+        }
     }
-}
-
-fn emit_io_union(c: &IOCfg) -> (String, bool) {
-    let result = match c {
-        IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id, ragged, ragged_file_path_id} =>
-            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, ragged: {}, ragged_file_path_id: {}}})",
-                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&cut_ar_linear_leading_one(&out_shape)), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
-        IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id, trigger_rank} =>
-            format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}}})",
-                bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_i32(*trigger_rank)),
-        IOCfg::ARRandom{output_idx, addr_in_idx, transposed, base_addr, file_path_id, scale_row, scale_col} =>
-            format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: False, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
-                bsv_i32(*output_idx), bsv_i32(*addr_in_idx), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
-        IOCfg::AWLinear{input_idx, tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}}})",
-                bsv_i32(*input_idx), bsv_vec_sym(&tensor_shape), bsv_i32(*file_path_id)),
-        IOCfg::AWRandom{input_data_idx, input_addr_idx, tensor_shape, base_addr, file_path_id, scale_row, scale_col} =>
-            format!("tagged Valid (tagged Tag_AW_Random AW_RandomCfg{{input_data_idx: {}, input_addr_idx: {}, tensor_shape: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
-                bsv_i32(*input_data_idx), bsv_i32(*input_addr_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
-        IOCfg::SG{output_idx,tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
-                bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
-        IOCfg::KVRead{output_idx, idx_in_idx, seq_len_in_idx, tensor_shape, out_shape, stride, transposed: _, file_path_id, trigger_rank, row_offset} =>
-            format!("tagged Valid (tagged Tag_KVRead KVReadCfg{{ output_idx: {}, idx_in_idx: {}, seq_len_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}, row_offset: {} }})",
-                bsv_i32(*output_idx), bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx),
-                bsv_vec_sym(&tensor_shape), bsv_vec_sym(&cut_leading_one(&out_shape)), bsv_vec_sym(&stride),
-                bsv_i32(*file_path_id), bsv_i32(*trigger_rank), row_offset),
-        IOCfg::KVWrite{idx_in_idx, seq_len_in_idx, wdata_in_idx, row_offset, repeat_count, file_path_id, base_addr_byte, per_head_stride_byte} =>
-            format!("tagged Valid (tagged Tag_KVWrite KVWriteCfg{{ idx_in_idx: {}, seq_len_in_idx: {}, wdata_in_idx: {}, row_offset: {}, repeat_count: {}, file_path_id: {}, base_addr_byte: {}, per_head_stride_byte: {} }})",
-                bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx), bsv_i32(*wdata_in_idx),
-                row_offset, bsv_u32(*repeat_count), bsv_i32(*file_path_id), bsv_u32(*base_addr_byte), bsv_u32(*per_head_stride_byte)),
-        // `count` (how many times the value is answered) IS emitted: `Select`
-        // dequeues one `ctr_max` message per invocation per control context,
-        // so `mkAR_Const` must burst exactly that many copies -- a single
-        // emission starves every context after the first (found the hard way
-        // on the first S=4 multi-subtile-state fixture).
-        IOCfg::ARConst{output_idx, value, count} =>
-            // Raw value in the LOW 16 bits (60 zero hex digits + the 4-digit
-            // value) -- matches Select.bsv's `unpack(truncate(ctr_max_tile))`
-            // reading the low bits, not a per-lane broadcast.
-            format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: 256'h{}{:04x}, count: {} }})",
-                bsv_i32(*output_idx), "0".repeat(60), value, count.max(&1)),
-    };
-    let out_bool = match c {
-        IOCfg::ARLinear{..} => true,
-        IOCfg::SG{..} => true,
-        IOCfg::KVRead{..} => true,
-        IOCfg::ARConst{..} => true,
-        _ => false,
-    };
-    (result, out_bool)
 }
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
@@ -450,13 +389,18 @@ pub struct ConvertPackedToDynamicBluespecPass {
     pub tile_size: usize,
     pub name: String,
     pub channel_map: HashMap<ChannelID, i32>,
+    /// Host paths used only while embedding ragged extent tables into configs.
+    pub ragged_files: HashMap<i32, std::path::PathBuf>,
 }
 
 impl ConvertPackedToDynamicBluespecPass {
     pub fn new(tile_size: usize, name: String) -> Self {
         let gen_bsv_path = Path::new(&name);
         if !gen_bsv_path.exists() { std::fs::create_dir(gen_bsv_path).unwrap(); }
-        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
+        let ragged_files = std::env::var("HWSIM_RAGGED_FILES").ok().map(|json|
+            serde_json::from_str(&json).expect("HWSIM_RAGGED_FILES must be a JSON ID-to-path object"))
+            .unwrap_or_default();
+        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new(), ragged_files }
     }
 
     fn ensure_templates_exist(&self, templates: &[String]) {
@@ -724,7 +668,8 @@ impl ConvertPackedToDynamicBluespecPass {
             let mut ready_signal = false;
             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
             let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
-            let io_by   = collect_io_cfg_for_group(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid);
+            let mut io_by = super::bsv_address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
+            super::bsv_address_stream::embed_ragged_extents(&mut io_by, &self.ragged_files);
             let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, &in_lane, sid);
             let mmu_by  = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
 
@@ -1181,28 +1126,299 @@ mod tests {
     }
 
     #[test]
-    fn emit_kv_read_io() {
-        let (cfg, out_bool) = emit_io_union(&IOCfg::KVRead {
-            output_idx: 0, idx_in_idx: 1, seq_len_in_idx: 2,
-            tensor_shape: vec![SymTileDim::Static(4)],
-            out_shape: vec![SymTileDim::Static(4)],
-            stride: vec![SymTileDim::Static(1)],
-            transposed: false, file_path_id: 0, trigger_rank: 1, row_offset: 8,
-        });
-        assert!(cfg.starts_with("tagged Valid (tagged Tag_KVRead KVReadCfg{"));
-        assert!(cfg.contains("row_offset: 8"));
-        assert!(out_bool);
-    }
+    fn unified_address_stream_bsv_fixture() {
+        use super::super::bsv_address_stream::{tests::fixtures, BsvIo};
+        let mut cases = fixtures();
+        cases.push(BsvIo::Literal { output: 3, value: 7, count: 2 });
+        let mut pkg = String::from("package UnifiedAddressFixture;\nimport Configs::*;\nimport Parameters::*;\nimport Vector::*;\nimport List::*;\nimport AddressStream::*;\nimport Types::*;\nimport GetPut::*;\nimport CommitIfc::*;\nimport FIFOF::*;\nimport StmtFSM::*;\n");
+        emit_vec_from_list_pad_helper(&mut pkg);
+        for (i, c) in cases.iter().enumerate() {
+            let (text, auto) = emit_io_union(c);
+            if i < cases.len()-1 {
+                assert!(text.contains("tagged Tag_AddressStream AddressStreamCfg"));
+                assert!(!text.contains("Tag_SelectGen"));
+                assert_eq!(auto, matches!(i, 0 | 1 | 6 | 7 | 8));
+            } else {
+                assert!(text.contains("Tag_AR_Const")); assert!(auto);
+                assert!(text.contains("count: 2"));
+            }
+            pkg.push_str(&format!("function Maybe#(ReconfigurableIOUnitConfig) fixture{i}();\nreturn {text};\nendfunction\n"));
+        }
+        if let Ok(path) = std::env::var("HWSIM_REAL_GRAPH") {
+            let hardware = std::env::var("HWSIM_REAL_GRAPH_TILE").ok()
+                .map(|v| v.parse::<usize>().unwrap()).unwrap_or(16);
+            let nodes = crate::simple_step_perf_parser::load_graph_before_downtile(&path);
+            let nodes = super::super::downtiler::Downtiler::downtile_heterogeneous(nodes, hardware);
+            let outputs = nodes.iter().flat_map(|n| n.get_outputs().into_iter().map(|ch| (ch, 0))).collect();
+            let inputs = nodes.iter().flat_map(|n| n.get_inputs().into_iter().enumerate().map(|(i,ch)| (ch, i as u32))).collect();
+            let configs = super::super::bsv_address_stream::collect(&nodes,
+                &(0..nodes.len()).collect::<Vec<_>>(), &outputs, &inputs, &HashMap::new(), 0, hardware);
+            assert!(configs.len() >= 2, "real program must exercise multiple IO nodes");
+            let mut configs: Vec<_> = configs.into_iter().collect();
+            configs.sort_by_key(|(id,_)| *id);
+            for (i, (_, cfg)) in configs.iter().enumerate() {
+                let (text, _) = emit_io_union(cfg);
+                pkg.push_str(&format!("function Maybe#(ReconfigurableIOUnitConfig) realProgram{i}();\nreturn {text};\nendfunction\n"));
+            }
+            println!("Real program {path}: generated {} IO configs at hardware tile {hardware}", configs.len());
+        }
+        pkg.push_str(r#"
+function AddressStreamCfg stream(Maybe#(ReconfigurableIOUnitConfig) c);
+    return case (fromMaybe(?, c)) matches
+        tagged Tag_AddressStream .s: s;
+        default: ?;
+    endcase;
+endfunction
 
-    #[test]
-    fn emit_kv_write_io() {
-        let (cfg, out_bool) = emit_io_union(&IOCfg::KVWrite {
-            idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2,
-            row_offset: 8, repeat_count: 4, file_path_id: 0,
-            base_addr_byte: 0, per_head_stride_byte: 128,
-        });
-        assert!(cfg.starts_with("tagged Valid (tagged Tag_KVWrite KVWriteCfg{"));
-        assert!(cfg.contains("per_head_stride_byte: 128"));
-        assert!(!out_bool);
+function ChannelMessageBits fixtureData(UInt#(64) value, StopToken st, TileSt lt);
+    return pack(ChannelMessage {id: GlobalPortID {sid: StreamID {id: 7, compute_type: ComputeType_IO}, pid: 0},
+        body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(value)), st, lt)});
+endfunction
+
+(* synthesize *)
+module mkUnifiedAddressFixture(Empty);
+    // Keep this constant local: this Bluesim version emits an invalid dotted
+    // C++ identifier for a package-level zero-argument wide-value helper.
+    function ChannelMessageBits fixtureEOF();
+        return pack(ChannelMessage {id: GlobalPortID {sid: StreamID {id: 7, compute_type: ComputeType_IO}, pid: 0}, body: tagged Tag_EndToken});
+    endfunction
+    AddressStream selectorCore <- mkAddressStream;
+    AddressStream writerCore <- mkAddressStream;
+    FIFOF#(ChannelMessageBits) idxInput <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) lenInput <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) dataInput <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) readControl <- mkFIFOF;
+    Reg#(UInt#(32)) randomBeat <- mkReg(0);
+    Reg#(Bool) checked <- mkReg(False);
+    Reg#(UInt#(32)) cycles <- mkReg(0);
+    Reg#(UInt#(32)) readBeat <- mkReg(0);
+    Reg#(UInt#(32)) writeBeat <- mkReg(0);
+    Reg#(UInt#(32)) idxAccepted <- mkReg(0);
+    Reg#(UInt#(32)) lenAccepted <- mkReg(0);
+    Reg#(UInt#(32)) dataAccepted <- mkReg(0);
+    rule watchdog;
+        cycles <= cycles+1;
+        if(cycles == 2000) $fatal(1, "generated core fixture timeout");
+    endrule
+    rule driveIdx; writerCore.recv_control0.datain(idxInput.first); endrule
+    rule driveReadControl; selectorCore.recv_control0.datain(readControl.first); endrule
+    rule popReadControl(selectorCore.recv_control0.accept); readControl.deq; endrule
+    rule driveLen; writerCore.recv_control1.datain(lenInput.first); endrule
+    rule driveData; writerCore.recv_data.datain(dataInput.first); endrule
+    rule popIdx(writerCore.recv_control0.accept); idxInput.deq; idxAccepted <= idxAccepted+1; endrule
+    rule popLen(writerCore.recv_control1.accept); lenInput.deq; lenAccepted <= lenAccepted+1; endrule
+    rule popData(writerCore.recv_data.accept); dataInput.deq; dataAccepted <= dataAccepted+1; endrule
+    rule check(!checked);
+        UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
+        let linear = stream(fixture0());
+        if (linear.base != bytes || linear.stride[5] != 3*bytes || linear.shape[5] != 2)
+            $fatal(1, "linear byte/shape lowering");
+        let ragged = stream(fixture1());
+        if (!ragged.ragged[5] || ragged.ragged_extents[0] != 0 || ragged.ragged_extents[2] != maxBound)
+            $fatal(1, "unsigned embedded ragged table");
+        let randomWrite = stream(fixture5());
+        if (randomWrite.base != 1099511627776) $fatal(1, "byte base narrowed");
+        let selector = stream(fixture6());
+        if (selector.shape[6] != 2 || selector.shape[7] != 3 || selector.bits_per_beat != 128)
+            $fatal(1, "selector physical shape");
+        // Two file words, six physical beats apiece: 0,0,0,0,0,0,
+        // 16,16,16,16,16,16. This must never address a third file word.
+        Vector#(8, UInt#(32)) pos = replicate(0);
+        for (Integer i=0; i<12; i=i+1) begin
+            UInt#(64) address = selector.base;
+            for (Integer d=0; d<8; d=d+1) address = address + zeroExtend(pos[d])*selector.stride[d];
+            if (address != fromInteger((i/6)*16)) $fatal(1, "selector repeat address at beat %0d: %0d", i, address);
+            Bool carry = True;
+            for (Integer d=7; d>=0; d=d-1) if (selector.shape[d] != 0 && carry) begin
+                if (pos[d]+1 == selector.shape[d]) pos[d] = 0;
+                else begin pos[d] = pos[d]+1; carry = False; end
+            end
+        end
+        let metadata = stream(fixture7());
+        if (metadata.shape[5] != 0 || metadata.shape[6] != 1 || metadata.shape[7] != 3 || metadata.bits_per_beat != 32)
+            $fatal(1, "metadata scalar shape/width");
+        let kvRead = stream(fixture9());
+        if (kvRead.start matches tagged KV .k) begin
+            if (k.row_stride != 32*6*bytes || k.position_stride != 6*bytes)
+                $fatal(1, "KV read logical tile units");
+        end else $fatal(1, "KV read start");
+        let kvWrite = stream(fixture10());
+        if (kvWrite.shape[5]*kvWrite.shape[6]*kvWrite.shape[7] != 24)
+            $fatal(1, "KV write physical beat count");
+        if (kvWrite.start matches tagged KV .k) begin
+            if (k.row_stride != 65536*6*bytes || k.position_stride != 6*bytes || !k.last_only)
+                $fatal(1, "KV write logical tile units");
+            // Request idx=2, len=4: six consecutive physical beats in each
+            // of four heads, separated by the compiler's 2048-byte head stride.
+            UInt#(64) runBase = kvWrite.base + 2*k.row_stride + 3*k.position_stride;
+            pos = replicate(0);
+            for (Integer i=0; i<24; i=i+1) begin
+                UInt#(64) address = runBase;
+                for (Integer d=0; d<8; d=d+1) address = address + zeroExtend(pos[d])*kvWrite.stride[d];
+                UInt#(64) expectedAddress = 16384 + 786450*bytes + fromInteger(i/6)*2048 + fromInteger(i%6)*bytes;
+                if (address != expectedAddress) $fatal(1, "KV write address at beat %0d: %0d expected %0d", i, address, expectedAddress);
+                Bool carry = True;
+                for (Integer d=7; d>=0; d=d-1) if (kvWrite.shape[d] != 0 && carry) begin
+                    if (pos[d]+1 == kvWrite.shape[d]) pos[d] = 0;
+                    else begin pos[d] = pos[d]+1; carry = False; end
+                end
+            end
+        end else $fatal(1, "KV write start");
+        checked <= True;
+    endrule
+    mkAutoFSM(seq
+        await(checked);
+        selectorCore.set_config(tagged Valid stream(fixture6()), StreamID {id: 7, compute_type: ComputeType_IO});
+        writerCore.set_config(tagged Valid stream(fixture10()), StreamID {id: 8, compute_type: ComputeType_IO});
+        while(readBeat < 12) seq
+            action
+                let req <- selectorCore.request.get;
+                UInt#(64) expectedAddress = readBeat < 6 ? 0 : 16;
+                if(req.address != expectedAddress || req.write || req.bits != 128)
+                    $fatal(1, "selector core request %0d: ", readBeat, fshow(req));
+            endaction
+            delay(2);
+            selectorCore.response.put(zeroExtend(pack(readBeat + 100)));
+            await(isValid(selectorCore.send_data.dataout));
+            action
+                ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
+                StopToken expectedSt = readBeat == 11 ? 4 : (readBeat == 5 ? 3 : (readBeat % 3 == 2 ? 1 : 0));
+                TileSt expectedLt = readBeat < 6 ? 1 : 2;
+                case(m.body) matches
+                    tagged Tag_Data {.d, .st, .lt}: begin
+                        if(d != tagged Tag_Tile zeroExtend(pack(readBeat+100)) || st != expectedSt || lt != expectedLt)
+                            $fatal(1, "selector core payload/st/t_st at %0d: ", readBeat, fshow(m));
+                    end
+                    default: $fatal(1, "selector core premature EOF");
+                endcase
+                if(selectorCore.done) $fatal(1, "selector completed before EOF ack");
+                selectorCore.send_data.ack;
+                readBeat <= readBeat+1;
+            endaction
+        endseq
+        await(isValid(selectorCore.send_data.dataout));
+        action
+            ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
+            if(m.body != tagged Tag_EndToken || selectorCore.done) $fatal(1, "selector core missing EOF/ack wait");
+            selectorCore.send_data.ack;
+        endaction
+        await(selectorCore.done);
+        idxInput.enq(fixtureData(2, 1, 1));
+        delay(3);
+        lenInput.enq(fixtureData(4, 1, 1));
+        // Controls and data terminate independently. The first control EOF is
+        // already offered while all 24 payload beats are still outstanding.
+        idxInput.enq(fixtureEOF());
+        while(writeBeat < 24) seq
+            dataInput.enq(fixtureData(zeroExtend(writeBeat)+1000, writeBeat % 6 == 5 ? 2 : 0, 1));
+            action
+                let req <- writerCore.request.get;
+                UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
+                UInt#(64) expectedAddress = 16384 + 786450*bytes + zeroExtend(writeBeat/6)*2048 + zeroExtend(writeBeat%6)*bytes;
+                if(!req.write || req.address != expectedAddress || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))) || req.data != zeroExtend(pack(writeBeat+1000)))
+                    $fatal(1, "KV writer core beat %0d expected address %0d: ", writeBeat, expectedAddress, fshow(req));
+                writeBeat <= writeBeat+1;
+            endaction
+        endseq
+        dataInput.enq(fixtureEOF());
+        delay(4);
+        action if(writerCore.done) $fatal(1, "writer completed before independent len EOF"); endaction
+        lenInput.enq(fixtureEOF());
+        await(writerCore.done);
+        action
+            if(!selectorCore.done || readBeat != 12 || writeBeat != 24 || idxAccepted != 2 || lenAccepted != 2 || dataAccepted != 25)
+                $fatal(1, "generated core request/input/EOF counts");
+        endaction
+        // Original logical tile is 2x3. Transposed read emits a 3x2 walk;
+        // transposed write consumes 2x3 and stores in a 3x2 layout.
+        selectorCore.set_config(tagged Valid stream(fixture3()), StreamID {id: 7, compute_type: ComputeType_IO});
+        readControl.enq(fixtureData(2, 2, 0));
+        while(randomBeat < 6) seq
+            action
+                let req <- selectorCore.request.get;
+                Vector#(6, UInt#(64)) offsets = replicate(0);
+                offsets[0]=0; offsets[1]=3; offsets[2]=1; offsets[3]=4; offsets[4]=2; offsets[5]=5;
+                UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
+                if(req.write || req.address != 4096+(12+offsets[randomBeat])*bytes)
+                    $fatal(1, "random transpose read address beat %0d: ", randomBeat, fshow(req));
+            endaction
+            selectorCore.response.put(1 << valueOf(SizeOf#(Scalar)));
+            await(isValid(selectorCore.send_data.dataout));
+            action
+                ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
+                StopToken expectedSt = randomBeat == 5 ? 2 : (randomBeat % 2 == 1 ? 1 : 0);
+                case(m.body) matches
+                    tagged Tag_Data {.d, .st, .lt}: begin
+                        if(d != tagged Tag_Tile (1 << (16*valueOf(SizeOf#(Scalar)))) || st != expectedSt || lt != 0)
+                            $fatal(1, "random read transpose payload/tokens: ", fshow(m));
+                    end
+                    default: $fatal(1, "random read premature EOF");
+                endcase
+                selectorCore.send_data.ack;
+                randomBeat <= randomBeat+1;
+            endaction
+        endseq
+        readControl.enq(fixtureEOF());
+        await(isValid(selectorCore.send_data.dataout));
+        action
+            ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
+            if(m.body != tagged Tag_EndToken) $fatal(1, "random read missing EOF");
+            selectorCore.send_data.ack;
+        endaction
+        await(selectorCore.done);
+        writerCore.set_config(tagged Valid stream(fixture5()), StreamID {id: 8, compute_type: ComputeType_IO});
+        randomBeat <= 0;
+        idxInput.enq(fixtureData(2, 2, 0));
+        while(randomBeat < 6) seq
+            dataInput.enq(fixtureData(1 << valueOf(SizeOf#(Scalar)), randomBeat == 5 ? 2 : (randomBeat % 3 == 2 ? 1 : 0), 0));
+            action
+                let req <- writerCore.request.get;
+                Vector#(6, UInt#(64)) offsets = replicate(0);
+                offsets[0]=0; offsets[1]=2; offsets[2]=4; offsets[3]=1; offsets[4]=3; offsets[5]=5;
+                UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
+                if(!req.write || req.address != 1099511627776+(12+offsets[randomBeat])*bytes || req.data != (1 << (16*valueOf(SizeOf#(Scalar)))))
+                    $fatal(1, "random transpose write beat %0d: ", randomBeat, fshow(req));
+                randomBeat <= randomBeat+1;
+            endaction
+        endseq
+        idxInput.enq(fixtureEOF());
+        dataInput.enq(fixtureEOF());
+        await(writerCore.done);
+        action
+            if(!selectorCore.done || randomBeat != 6 || idxAccepted != 4 || lenAccepted != 2 || dataAccepted != 32)
+                $fatal(1, "random core completion/counts");
+            $display("PASS unified generated address configs: actual cores, selector 12 beats, KVWrite 24 beats, nonsquare random transpose read/write 6 beats each");
+        endaction
+    endseq);
+endmodule
+endpackage
+"#);
+        if std::env::var_os("HWSIM_PRINT_ADDRESS_FIXTURE").is_some() {
+            println!("BEGIN_ADDRESS_FIXTURE\n{pkg}END_ADDRESS_FIXTURE");
+        }
+        if std::env::var_os("HWSIM_BSV_VERIFY").is_some() {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let out = root.join("target/unified-address-cargo-bsv");
+            std::fs::create_dir_all(&out).unwrap();
+            let fixture = out.join("UnifiedAddressFixture.bsv");
+            std::fs::write(&fixture, &pkg).unwrap();
+            let search = format!("+:{}:../elasticy/src:../elasticy/src/SCU:../elasticy/src/SMU:../elasticy/src/SCU/elements:../elasticy/src/SCU/Groups:../elasticy/src/Misc", out.display());
+            let run = |args: &[&str]| {
+                let output = std::process::Command::new("bsc").args(args).env("LC_ALL", "C")
+                    .current_dir(root).output().expect("HWSIM_BSV_VERIFY requires bsc");
+                assert!(output.status.success(), "bsc failed: {}\n{}",
+                    String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            };
+            let dir = out.to_str().unwrap();
+            run(&["-u", "-sim", "-cpp", "-g", "mkUnifiedAddressFixture", "-bdir", dir,
+                "-simdir", dir, "-info-dir", dir, "-p", &search, fixture.to_str().unwrap()]);
+            let executable = out.join("fixture");
+            run(&["-sim", "-e", "mkUnifiedAddressFixture", "-bdir", dir, "-simdir", dir,
+                "-o", executable.to_str().unwrap()]);
+            let result = std::process::Command::new(executable).env("LC_ALL", "C").output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(String::from_utf8_lossy(&result.stdout).contains("PASS unified generated address configs"),
+                "{}", String::from_utf8_lossy(&result.stdout));
+        }
     }
 }

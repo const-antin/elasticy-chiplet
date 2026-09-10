@@ -86,6 +86,7 @@ impl ContractKvReads {
                 load.trigger_rank,
                 load.par_offset,
             );
+            fused.bsv_base_byte = load.bsv_random_base_byte.unwrap_or(0);
             // `KvCacheRead::new` defaults `meta` (including `context`), so without this the
             // fused node loses whatever phase/color `apply_protobuf_colors` assigned to
             // `cache_read`/`load` and instead gets a fresh one from `propagate_contexts`'s BFS
