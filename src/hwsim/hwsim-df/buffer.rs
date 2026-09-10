@@ -395,8 +395,9 @@ impl BufferNode {
         self.accum_pos = 0;
     }
 
-    /// Greedily accept every available message on `data_input` and
-    /// `token_request` without touching any sender (so this never blocks).
+    /// Accept inputs until local work is ready to publish. DAM's `peek` may
+    /// wait for the sender's clock, so publish references before polling the
+    /// feedback channel that depends on those references.
     ///
     /// `Message::End` on `data_input` flips [`Self::data_input_ended`] and is
     /// otherwise dropped (it is the operator's responsibility to emit the
@@ -422,6 +423,11 @@ impl BufferNode {
         // rounds guarantees the caller's outer loop always gets a turn.
         const MAX_GREEDY_ROUNDS: usize = 4096;
         for _ in 0..MAX_GREEDY_ROUNDS {
+            if !self.pending_refs.is_empty() || self.ref_repeat.is_some()
+                || !self.pending_drains.is_empty() || !self.output_queue.is_empty()
+            {
+                break;
+            }
             let mut progressed = false;
 
             if !self.data_input_ended {
@@ -474,7 +480,12 @@ impl BufferNode {
                 }
             }
 
-            if !self.token_request_ended {
+            if !self.pending_refs.is_empty() {
+                return true;
+            }
+            if !self.token_request_ended
+                && (!self.buffers.is_empty() || self.token_response_end_emitted)
+            {
                 if let PeekResult::Something(el) = self.token_request.peek() {
                     wait_until(&self.time, el.time);
                     let m = self.token_request.dequeue(&self.time).unwrap().data;
@@ -590,19 +601,17 @@ impl BufferNode {
         any
     }
 
-    fn ref_message_for_repeat(base: &Ref, repeat_idx: u8, num_repeats: u8) -> Message {
+    fn ref_message_for_repeat(
+        base: &Ref, repeat_idx: u8, num_repeats: u8, logical_repeat: bool,
+    ) -> Message {
         let last = repeat_idx.saturating_add(1) >= num_repeats;
         let mut rr = base.clone();
         if last {
             rr.stop = true;
-            // Only a genuine multi-way repeat (num_repeats > 1) introduces a
-            // new outer "repeat" dimension that needs its own closing level
-            // on the final copy. `num_repeats == 1` is the documented
-            // identity case (one Ref per token request) and must pass
-            // `base.st` through unchanged — bumping it here would silently
-            // re-add a level an accumulator upstream had just reduced away,
-            // leaving a phantom singleton dimension in the inferred shape.
-            rr.st = if num_repeats > 1 {
+            // Frontend RepeatStatic adds a logical dimension even for one
+            // copy. Internal one-copy PMU replay remains an identity, e.g.
+            // after an accumulator has removed a dimension.
+            rr.st = if num_repeats > 1 || logical_repeat {
                 base.st.saturating_add(1)
             } else {
                 base.st
@@ -965,7 +974,7 @@ impl BufferNode {
     /// compute (rather than queuing until the input stream ends).
     fn run_pmu(&mut self) {
         loop {
-            // ---- Phase 1: greedily accept all available inputs (never blocks) ----
+            // ---- Phase 1: accept inputs until local work needs publishing ----
             self.accept_all_inputs();
 
             // ---- Phase 2: turn pending drains into output tiles (local only) ----
@@ -1029,7 +1038,9 @@ impl BufferNode {
             // is fully idle, terminate even when `token_request` hasn't
             // observed its End yet (the self-loop is closed at this point
             // because token_response has already emitted End).
-            if self.data_input_ended && internal_idle && self.token_response_end_emitted {
+            if self.data_input_ended && internal_idle && self.token_response_end_emitted
+                && self.token_request.id() == self.token_response.id()
+            {
                 if !self.data_output_end_emitted {
                     enqueue_now(&self.time, &self.data_output, Message::End);
                     self.data_output_end_emitted = true;
@@ -1080,7 +1091,9 @@ impl BufferNode {
     fn try_send_one_ref_or_repeat(&mut self) -> bool {
         if let Some(st) = self.ref_repeat.as_ref() {
             let n = self.token_ref_repeats;
-            let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
+            let msg = Self::ref_message_for_repeat(
+                &st.base, st.repeat_idx, n,
+                self.token_promotes_t_st_level && self.accum_rank.is_none());
             enqueue_now(&self.time, &self.token_response, msg);
         }
         if let Some(st) = self.ref_repeat.as_mut() {
@@ -1428,6 +1441,79 @@ use super::*;
     use graphviz_rust::print;
     use crate::hwsim::hwsim_df::data::Tile;
 use crate::hwsim::hwsim_df::test_utils::test_utils::*;
+
+    #[context_macro]
+    struct DelayedEndFeedback {
+        input: Receiver<Message>,
+        output: Sender<Message>,
+    }
+
+    impl DelayedEndFeedback {
+        fn new(input: Receiver<Message>, output: Sender<Message>) -> Self {
+            let s = Self { input, output, context_info: ContextInfo::default() };
+            s.input.attach_receiver(&s);
+            s.output.attach_sender(&s);
+            s
+        }
+    }
+
+    impl Context for DelayedEndFeedback {
+        fn init(&mut self) {}
+        fn run(&mut self) {
+            self.time.incr_cycles(1000);
+            let msg = self.input.dequeue(&self.time).unwrap().data;
+            assert!(matches!(msg, Message::End));
+            // Expose early receiver shutdown independently of thread ordering.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            enqueue_now(&self.time, &self.output, msg);
+        }
+    }
+
+    #[test]
+    fn empty_buffer_waits_for_external_feedback_end() {
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_refs, r_refs) = pb.unbounded::<Message>();
+        let (s_feedback, r_feedback) = pb.unbounded::<Message>();
+        pb.add_child(GeneratorContext::new(|| vec![Message::End].into_iter(), s_data));
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+        pb.add_child(DelayedEndFeedback::new(r_refs, s_feedback));
+        pb.add_child(BufferNode::new(
+            2, r_data, s_out, r_feedback, s_refs, 0, None, None, false, false));
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+        assert!(matches!(results.lock().unwrap().as_slice(), [Message::End]));
+    }
+
+    #[test]
+    fn singleton_logical_repeat_keeps_its_dimension() {
+        for logical_repeat in [false, true] {
+            let mut pb = ProgramBuilder::default();
+            let (s_data, r_data) = pb.unbounded::<Message>();
+            let (s_out, r_out) = pb.unbounded::<Message>();
+            let (s_tok, r_tok) = pb.unbounded::<Message>();
+            pb.add_child(GeneratorContext::new(
+                || data_then_end(gen_stream(&[1, 8])).into_iter(), s_data));
+            let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            pb.add_child(Collector::new(r_out, results.clone()));
+            pb.add_child(BufferNode::new(
+                2, r_data, s_out, r_tok, s_tok, 1, None, None, false,
+                logical_repeat));
+            let executed = pb.initialize(Default::default()).unwrap()
+                .run(RunOptions::default());
+            executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+            let results = results.lock().unwrap();
+            let got = extract_tiles_with_st(&results);
+            let expected: Vec<_> = (0..8).map(|i| (
+                i as u128,
+                if i == 7 { if logical_repeat { 3 } else { 2 } } else { 0 },
+            )).collect();
+            assert_eq!(got, expected, "logical_repeat={logical_repeat}");
+            assert!(matches!(results.last(), Some(Message::End)));
+        }
+    }
 
 
     /// Accumulate along the rank-3 dimension (size 5) of a `[4, 5, 4, 4]`

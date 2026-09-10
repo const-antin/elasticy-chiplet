@@ -958,12 +958,22 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                     }
                 }
             }
-        } else if consumer.as_any().downcast_ref::<nodes::Partition>().is_some() {
-            // Partition consumes select at `sel` — stop propagation.
-            continue;
-        } else if consumer.as_any().downcast_ref::<nodes::Reassemble>().is_some() {
-            // Reassemble consumes select at `sel` — stop propagation.
-            continue;
+        } else if let Some(partition) = consumer.as_any().downcast_ref::<nodes::Partition>() {
+            // Routing metadata as DATA preserves its scalar ranks. A scalar
+            // selector alone must not mark the tensor data outputs scalar.
+            if ch == partition.input {
+                for output in &partition.outputs {
+                    if sel_chs.insert(*output) {
+                        queue.push(*output);
+                    }
+                }
+            }
+        } else if let Some(reassemble) = consumer.as_any().downcast_ref::<nodes::Reassemble>() {
+            if reassemble.inputs.iter().all(|input| sel_chs.contains(input))
+                && sel_chs.insert(reassemble.output)
+            {
+                queue.push(reassemble.output);
+            }
         } else if consumer.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
             || consumer.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
         {
@@ -1173,8 +1183,6 @@ impl<'a> Downtiler<'a> {
             let must_downtile =
                 n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
                 || n.as_any().downcast_ref::<nodes::InlineOuterEnd>().is_some()
-                || n.as_any().downcast_ref::<nodes::Partition>().is_some()
-                || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
                 || n.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some()
@@ -5469,4 +5477,44 @@ mod par_tests {
              physical tile size"
         );
     }
+}
+
+#[cfg(test)]
+mod scalar_routing_tests {
+    use super::*;
+    #[test]
+    fn scalar_metadata_routing_preserves_logical_stop_ranks() {
+        use crate::hwsim::graph::nodes::{Partition, Reassemble, SelectGen};
+        let data = ChannelID::new();
+        let psel = ChannelID::new();
+        let rsel = ChannelID::new();
+        let branches = vec![ChannelID::new(), ChannelID::new()];
+        let output = ChannelID::new();
+        let scalar = [SymTileDim::Static(1), SymTileDim::Static(1)];
+        let mut partition = Partition::new(data, psel, branches.clone(), 1, 0);
+        partition.tile_size = Some(scalar.clone());
+        let mut reassemble = Reassemble::new(branches, rsel, output, 1, 2, vec![0, 1], 0, 1);
+        reassemble.tile_size = Some(scalar.clone());
+        let mut graph: Vec<Box<dyn Node>> = Vec::new();
+        for (i, (channel, is_meta)) in [(data, true), (psel, false), (rsel, false)].into_iter().enumerate() {
+            graph.push(Box::new(SelectGen::new_with_tile_size(
+                channel, i, scalar.clone(), vec![SymTileDim::Static(1)], is_meta)));
+        }
+        graph.extend([Box::new(partition) as Box<dyn Node>, Box::new(reassemble)]);
+        // Without the metadata data source, scalar selectors alone cannot
+        // turn the routed payload into a scalar stream.
+        let tensor_input_graph: Vec<_> = graph.iter().skip(1).map(|node| node.clone_box()).collect();
+        assert!(!super::compute_select_channels(&tensor_input_graph).contains(&output));
+        assert!(super::compute_select_channels(&graph).contains(&output));
+        let lowered = Downtiler::downtile(graph, 16, 1);
+        for node in &lowered {
+            if let Some(partition) = node.as_any().downcast_ref::<Partition>() {
+                assert_eq!(partition.rank, 1);
+            }
+            if let Some(reassemble) = node.as_any().downcast_ref::<Reassemble>() {
+                assert_eq!(reassemble.in_stream_rank, 1);
+            }
+        }
+    }
+
 }

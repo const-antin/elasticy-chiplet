@@ -75,16 +75,15 @@ impl EagerMergeToTreePass {
             assert_eq!(n, selector_inputs.len());
 
             if n <= max_fanout {
-                let is_leaf = selector_inputs.iter().all(|s| s.is_none());
-                let offsets = if is_leaf {
-                    // Leaves tag tokens with the actual global input index.
-                    let o0 = bases[0] as u8;
-                    let o1 = if n >= 2 { bases[1] as u8 } else { o0 };
-                    [o0, o1]
-                } else {
-                    // Inner nodes just forward — children already resolved the index.
-                    [0, 0]
-                };
+                // Odd fan-ins can leave one raw lane beside a subtree. Assign
+                // offsets per lane; subtree selectors already contain their
+                // global source index, while a raw lane needs its own base.
+                let mut offsets = [0, 0];
+                for lane in 0..n.min(2) {
+                    if selector_inputs[lane].is_none() {
+                        offsets[lane] = bases[lane] as u8;
+                    }
+                }
                 out.push(Box::new(EagerMerge {
                     inputs,
                     output,
@@ -111,6 +110,15 @@ impl EagerMergeToTreePass {
                 let off = ci * max_fanout;
                 let chunk_bases = bases[off..off + chunk.len()].to_vec();
                 let chunk_sel = selector_inputs[off..off + chunk.len()].to_vec();
+
+                if chunk.len() == 1 {
+                    // Carry the lone lane to the next level instead of
+                    // emitting a unary merge, which has no hardware primitive.
+                    next_data.push(chunk[0]);
+                    next_sel.push(chunk_sel[0]);
+                    next_bases.push(chunk_bases[0]);
+                    continue;
+                }
 
                 let inter_data = ChannelID::new();
                 let inter_idx = ChannelID::new();
@@ -142,5 +150,40 @@ impl EagerMergeToTreePass {
             &mut out,
         );
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_fanins_preserve_source_indices_without_unary_merges() {
+        for count in [3, 5, 15, 60] {
+            let inputs: Vec<_> = (0..count).map(|_| ChannelID::new()).collect();
+            let node = EagerMerge::new_with_tile_size(
+                inputs.clone(), ChannelID::new(), ChannelID::new(), 0,
+                [SymTileDim::Static(16), SymTileDim::Static(128)],
+                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                Scalar::FP32(0.0), Scalar::FP32(0.0), vec![None; count],
+            );
+            let tree = EagerMergeToTreePass::run(vec![Box::new(node)], 2);
+            assert_eq!(tree.len(), count - 1);
+            let mut seen = vec![false; count];
+            for node in tree {
+                let merge = node.as_any().downcast_ref::<EagerMerge>().unwrap();
+                assert_eq!(merge.inputs.len(), 2);
+                for (lane, input) in merge.inputs.iter().enumerate() {
+                    if let Some(source) = inputs.iter().position(|original| original == input) {
+                        assert!(merge.selector_inputs[lane].is_none());
+                        assert_eq!(merge.input_offsets.unwrap()[lane] as usize, source);
+                        seen[source] = true;
+                    } else {
+                        assert!(merge.selector_inputs[lane].is_some());
+                    }
+                }
+            }
+            assert!(seen.into_iter().all(|value| value));
+        }
     }
 }

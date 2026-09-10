@@ -107,6 +107,98 @@ mod tests {
             .run(RunOptions::default());
         executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
     }
+
+    #[test]
+    fn tree_branch_ignores_selectors_owned_by_other_branches() {
+        let mut pb = ProgramBuilder::default();
+        let (data_tx, data_rx) = pb.bounded::<Message>(8);
+        let (sel_tx, sel_rx) = pb.bounded::<Message>(8);
+        let (out_tx, out_rx) = pb.bounded::<Message>(8);
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(10, 2), Message::End].into_iter(), data_tx));
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(4, 1), tile(1, 1), tile(4, 2), Message::End].into_iter(), sel_tx));
+        pb.add_child(Reassemble::new(vec![data_rx], sel_rx, out_tx, vec![0], 0, 0, 2, 0));
+        pb.add_child(CheckerContext::new(
+            || vec![tile(10, 2), Message::End].into_iter(), out_rx));
+        let executed = pb.initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap().run(RunOptions::default());
+        executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+    }
+
+    #[test]
+    fn multihot_selector_closes_group_only_after_last_expert() {
+        let mut pb = ProgramBuilder::default();
+        let (a_tx, a_rx) = pb.bounded::<Message>(8);
+        let (b_tx, b_rx) = pb.bounded::<Message>(8);
+        let (sel_tx, sel_rx) = pb.bounded::<Message>(8);
+        let (out_tx, out_rx) = pb.bounded::<Message>(8);
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(10, 3), Message::End].into_iter(), a_tx));
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(20, 3), Message::End].into_iter(), b_tx));
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(3, 3), Message::End].into_iter(), sel_tx));
+        pb.add_child(Reassemble::new(vec![a_rx, b_rx], sel_rx, out_tx,
+                                     vec![0, 1], 0, 1, 2, 0));
+        pb.add_child(CheckerContext::new(
+            || vec![tile(10, 2), tile(20, 4), Message::End].into_iter(), out_rx));
+        let executed = pb.initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap().run(RunOptions::default());
+        executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+    }
+
+    #[test]
+    fn multihot_tree_preserves_experts_and_one_group_boundary() {
+        let mut pb = ProgramBuilder::default();
+        let (a_tx, a_rx) = pb.bounded::<Message>(8);
+        let (b_tx, b_rx) = pb.bounded::<Message>(8);
+        let (c_tx, c_rx) = pb.bounded::<Message>(8);
+        for (tx, value) in [(a_tx, 10), (b_tx, 20), (c_tx, 30)] {
+            pb.add_child(GeneratorContext::new(
+                move || vec![tile(value, 3), Message::End].into_iter(), tx));
+        }
+        let (sel_a_tx, sel_a_rx) = pb.bounded::<Message>(8);
+        let (sel_b_tx, sel_b_rx) = pb.bounded::<Message>(8);
+        let (sel_root_tx, sel_root_rx) = pb.bounded::<Message>(8);
+        for tx in [sel_a_tx, sel_b_tx, sel_root_tx] {
+            pb.add_child(GeneratorContext::new(
+                || vec![tile(7, 3), Message::End].into_iter(), tx));
+        }
+        let (left_tx, left_rx) = pb.bounded::<Message>(8);
+        let (right_tx, right_rx) = pb.bounded::<Message>(8);
+        let (out_tx, out_rx) = pb.bounded::<Message>(8);
+        pb.add_child(Reassemble::new(vec![a_rx, b_rx], sel_a_rx, left_tx,
+                                     vec![0, 1], 0, 1, 2, 0));
+        pb.add_child(Reassemble::new(vec![c_rx], sel_b_rx, right_tx,
+                                     vec![2], 2, 2, 2, 1));
+        // Bits 0 and 1 both select the left subtree and must both be drained.
+        pb.add_child(Reassemble::new(vec![left_rx, right_rx], sel_root_rx, out_tx,
+                                     vec![0, 2], 0, 2, 2, 2));
+        pb.add_child(CheckerContext::new(
+            || vec![tile(10, 2), tile(20, 2), tile(30, 4), Message::End].into_iter(), out_rx));
+        let executed = pb.initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap().run(RunOptions::default());
+        executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+    }
+
+    #[test]
+    fn nested_reassembly_does_not_accumulate_stop_rank_bias() {
+        let mut pb = ProgramBuilder::default();
+        let (data_tx, data_rx) = pb.bounded::<Message>(8);
+        let (sel_tx, sel_rx) = pb.bounded::<Message>(8);
+        let (out_tx, out_rx) = pb.bounded::<Message>(8);
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(10, 3), Message::End].into_iter(), data_tx));
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(1, 2), Message::End].into_iter(), sel_tx));
+        pb.add_child(Reassemble::new(vec![data_rx], sel_rx, out_tx, vec![0], 0, 0, 2, 0));
+        pb.add_child(CheckerContext::new(
+            || vec![tile(10, 3), Message::End].into_iter(), out_rx));
+        let executed = pb.initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap().run(RunOptions::default());
+        executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+    }
 }
 
 #[context_macro]
@@ -335,7 +427,7 @@ impl Context for Reassemble {
                     if ports.is_empty() {
                         // No bits map to local ports — selector consumed,
                         // move on to the next iteration.
-                        panic!("Reassemble: selector {:?} has no bits that map to local ports", el_sel.data);
+                        continue;
                     }
 
                     // Per-port lock-and-drain.
@@ -351,7 +443,7 @@ impl Context for Reassemble {
                     // wait if the locked port has nothing. Each per-port
                     // boundary keeps `st = hold_rank` in the output (no
                     // clamp-to-`hold_rank - 1`, no held-by-one buffer).
-                    for &port in &ports {
+                    for (selected_idx, &port) in ports.iter().enumerate() {
                         if ended[port] {
                             panic!(
                                 "Reassemble n{}: selector mask 0x{:x} selects port {} (global {:?}) but that input has already ended",
@@ -404,12 +496,24 @@ impl Context for Reassemble {
                                     println!("M without st_add: {:?}", m);
                                     println!("My st_add is {} and hold_rank is {}", st_add, self.hold_rank);
                                     if done {
+                                        // A child reassembly may already have
+                                        // added this selector's boundary rank.
+                                        // Normalize before applying our own
+                                        // selector, rather than adding at every
+                                        // level of the wide reassembly tree.
+                                        m = cap_out_st(m, self.hold_rank);
+                                        // Only the final expert closes this selector's
+                                        // group. Earlier boundaries remain at hold_rank
+                                        // so the downstream expert sum does not drain.
+                                        let group_stop = if selected_idx + 1 == ports.len() {
+                                            st_add
+                                        } else { 0 };
                                         match &mut m {
                                             Message::Tile(t) => {
-                                                t.st += st_add;
+                                                t.st += group_stop;
                                             },
                                             Message::Ref(r) => {
-                                                r.st += st_add;
+                                                r.st += group_stop;
                                             },
                                             Message::End => unreachable!(),
                                         };
