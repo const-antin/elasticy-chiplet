@@ -274,8 +274,28 @@ impl NodeWorker {
         // Local validation above leaves a usable worker. Once bytes are sent,
         // a malformed/partial reply poisons the stream and immediately reaps it.
         let reply = self.exchange(&bytes, opcode, &input_mask, ready);
-        if reply.is_err() {
+        if let Err(error) = reply {
+            // EOF can precede process reaping briefly. Preserve the worker's
+            // own exit status before cleanup kills any still-live process.
+            let mut status = self.child.try_wait();
+            for _ in 0..10 {
+                if !matches!(status, Ok(None)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                status = self.child.try_wait();
+            }
+            let exit = match status {
+                Ok(Some(status)) => status.to_string(),
+                Ok(None) => "still running".to_owned(),
+                Err(error) => format!("could not query status: {error}"),
+            };
+            let context = format!(
+                "worker pid {} after cycle {:?}, status before cleanup: {}",
+                self.child.id(), self.previous_cycle, exit
+            );
             self.terminate();
+            return Err(error.context(context));
         }
         if reply.is_ok() && opcode == 2 {
             self.started = true;

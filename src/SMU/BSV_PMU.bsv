@@ -3690,9 +3690,20 @@ module mkBSV_PMU#(
     // by dataout) and no accumulator drain is still in flight that would produce one
     // more ref after the end token. Without this the trailing ref end token could
     // overtake an accum drain token that lands a couple of cycles later.
-    Bool token_stream_quiet = !rg_accum_bram_pending[1]
+    // Sample completion predicates before request/End acceptance updates their
+    // CRegs. token_out reads the token slot after its producer; directly reading
+    // these predicates there imposes the opposite order and can suppress the
+    // wrapper's combined input-retirement/output rule. These are combinational
+    // wires, preserving the original CReg views without adding state or latency.
+    Wire#(Bool) token_stream_quiet <- mkDWire(False);
+    Wire#(Bool) token_et_was_pending <- mkDWire(False);
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule sample_token_completion;
+        token_stream_quiet <= !rg_accum_bram_pending[1]
                               && !rg_accum_dirty
                               && !rg_accum_reducing;
+        token_et_was_pending <= rg_token_et_pending[0];
+    endrule
 
     rule snapshot_oc_credit_wanted (!w_reconfiguring && !w_restoring);
         Bool rd_w = False;
@@ -3805,7 +3816,7 @@ module mkBSV_PMU#(
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 return tagged Valid pack(tok_cm);
-            end else if (rg_token_et_pending[0]
+            end else if (token_et_was_pending
                          && token_stream_quiet
                          // A parallel read is driven by a chain of refs. There are
                          // idle gaps between sub-blocks where both ref slots are

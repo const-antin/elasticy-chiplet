@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Usage: python3 visualize_interconnect.py <logfile> --config <PackedConfigs.bsv> [-o output.html]
+"""Usage: python3 visualize_interconnect.py <logfile-or-DAM-run-dir> --config <PackedConfigs.bsv> [-o output.html]
 
-Parses a PackedConfigs.bsv to build the full DAG, overlays "VC Interconnect -> CU"
-trace data, and generates an HTML page that uses dagre.js (client-side) for layout.
+Parses PackedConfigs.bsv using coordinate-aware node identities, overlays send
+and receive traces (all chip_*.log files for DAM), and generates an interactive
+HTML page using dagre.js for layout. End markers describe observed streams,
+not scheduler completion. --json saves graph and per-port evidence for analysis.
 """
 
 import re, sys, json, math
 from collections import defaultdict
+from pathlib import Path
 
 # ═══════════════════════════════════════════════════════════════════════════
 # BSV Config Parsing
@@ -19,6 +22,8 @@ PLACEMENT_RE = re.compile(
     r"placement:\s*tagged\s+Valid\s+Location\s*\{\s*x:\s*fromInteger\((\d+)\),\s*y:\s*fromInteger\((\d+)\)\s*\}")
 TARGET_RE = re.compile(
     r"GlobalPortID\s*\{\s*sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\},\s*pid:\s*(\d+)\s*\}")
+TARGET_COORD_RE = re.compile(
+    r"location:\s*Location\s*\{\s*x:\s*fromInteger\((\d+)\),\s*y:\s*fromInteger\((\d+)\)")
 OPERATOR_RE = re.compile(r"tagged\s+Valid\s+\(tagged\s+(Tag_\w+)\s")
 READY_RE = re.compile(r"ready:\s*(True|False)")
 ORDER_INDEX_RE = re.compile(r"order_index:\s*(\d+)")
@@ -173,8 +178,10 @@ def parse_bsv_configs(path):
                 seg = targets_text[cp:nc] if nc > 0 else targets_text[cp:]
                 gp = TARGET_RE.search(seg)
                 if gp:
+                    loc = TARGET_COORD_RE.search(seg)
                     targets.append({"out_pid": port_idx, "dst_sid": int(gp.group(1)),
-                                    "dst_ct": gp.group(2), "dst_pid": int(gp.group(3))})
+                                    "dst_ct": gp.group(2), "dst_pid": int(gp.group(3)),
+                                    "dst_coord": [int(loc.group(1)), int(loc.group(2))] if loc else None})
                 port_idx += 1
                 pos = cp + 5
         # Keep repeats. Collapsing them to one label per distinct tag hides
@@ -202,15 +209,21 @@ def parse_bsv_configs(path):
     return configs
 
 
+def node_key(sid, ct, coord=None):
+    return f"{sid}_{ct}" + (f"@{coord[0]},{coord[1]}" if coord is not None else "")
+
+
 def build_dag(configs):
     node_map = {}
     edges = []
     for cfg in configs:
-        key = f'{cfg["sid"]}_{cfg["ct"]}'
+        key = node_key(cfg["sid"], cfg["ct"], cfg["coord"])
+        if key in node_map:
+            raise ValueError(f"Duplicate configuration identity: {key}")
         node_map[key] = cfg
         for t in cfg["targets"]:
             edges.append({"src": key,
-                          "dst": f'{t["dst_sid"]}_{t["dst_ct"]}',
+                          "dst": node_key(t["dst_sid"], t["dst_ct"], t.get("dst_coord")),
                           "out_pid": t["out_pid"], "dst_pid": t["dst_pid"]})
     return node_map, edges
 
@@ -247,21 +260,32 @@ TRACE_ENDTOKEN_RE = re.compile(
 
 
 def parse_trace(path):
+    path = Path(path)
+    paths = sorted(path.glob("chip_*.log")) if path.is_dir() else [path]
+    if not paths:
+        raise ValueError(f"No chip_*.log files in {path}")
     recs = []
-    with open(path) as f:
-        for line in f:
-            m = TRACE_DATA_RE.search(line)
-            if m:
-                recs.append({"cycle": int(m.group(1)), "end_level": int(m.group(9)),
-                             "sid": int(m.group(10)), "ct": m.group(11), "pid": int(m.group(12)),
-                             "kind": "data"})
-                continue
-            m = TRACE_ENDTOKEN_RE.search(line)
-            if m:
-                recs.append({"cycle": int(m.group(1)),
-                             "sid": int(m.group(7)), "ct": m.group(8), "pid": int(m.group(9)),
-                             "kind": "end"})
-    return recs
+    for logfile in paths:
+        with open(logfile) as f:
+            for line in f:
+                direction = "send" if "CU -> VC Interconnect" in line else "receive"
+                line = line.replace("CU -> VC Interconnect", "VC Interconnect -> CU")
+                m = TRACE_DATA_RE.search(line)
+                if m:
+                    recs.append({"cycle": int(m.group(1)), "end_level": int(m.group(9)),
+                                 "sid": int(m.group(10)), "ct": m.group(11), "pid": int(m.group(12)),
+                                 "kind": "data", "direction": direction,
+                                 "src_coord": [int(m.group(3)), int(m.group(4))],
+                                 "dst_coord": [int(m.group(5)), int(m.group(6))]})
+                    continue
+                m = TRACE_ENDTOKEN_RE.search(line)
+                if m:
+                    recs.append({"cycle": int(m.group(1)),
+                                 "sid": int(m.group(7)), "ct": m.group(8), "pid": int(m.group(9)),
+                                 "kind": "end", "direction": direction,
+                                 "src_coord": [int(m.group(3)), int(m.group(4))],
+                                 "dst_coord": [int(m.group(5)), int(m.group(6))]})
+    return sorted(recs, key=lambda r: r["cycle"])
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Shape Reconstruction
@@ -289,16 +313,34 @@ def reconstruct_shape(end_levels):
 # Merge config + trace → JSON-serialisable dicts
 # ═══════════════════════════════════════════════════════════════════════════
 
-def merge(node_map, trace_recs):
+def merge(node_map, trace_recs, dag_edges=None):
     by_node = defaultdict(lambda: defaultdict(list))
+    sent_flows = defaultdict(list)
     for r in trace_recs:
-        by_node[f'{r["sid"]}_{r["ct"]}'][r["pid"]].append(r)
+        if r.get("direction", "receive") == "receive":
+            by_node[node_key(r["sid"], r["ct"], r.get("dst_coord"))][r["pid"]].append(r)
+        else:
+            sent_flows[(node_key(r["sid"], r["ct"], r.get("dst_coord")),
+                        r["pid"], tuple(r.get("src_coord", [])))].append(r)
+    required = defaultdict(set)
+    outgoing = defaultdict(list)
+    for e in dag_edges or []:
+        required[e["dst"]].add(e["dst_pid"])
+        outgoing[e["src"]].append(e)
 
     summary = {}
     for key, cfg in node_map.items():
         pids = {}
         pr = by_node.get(key, {})
-        for pid, recs in sorted(pr.items()):
+        ports = required[key]
+        trace_side = "inputs"
+        if not ports and outgoing[key]:
+            trace_side = "outputs"
+            ports = {e["out_pid"] for e in outgoing[key]}
+            pr = {e["out_pid"]: sent_flows[(e["dst"], e["dst_pid"], tuple(cfg["coord"] or []))]
+                  for e in outgoing[key]}
+        for pid in sorted(set(pr) | ports):
+            recs = sorted(pr.get(pid, []), key=lambda r: r["cycle"])
             data_recs = [r for r in recs if r["kind"] == "data"]
             end_recs = [r for r in recs if r["kind"] == "end"]
             el = [r["end_level"] for r in data_recs]
@@ -309,20 +351,37 @@ def merge(node_map, trace_recs):
             pids[str(pid)] = {"shape": shape, "shape_s": shape_s,
                               "n_complete": nc, "pending": pend,
                               "n_data": nd, "n_end": ne, "total": len(recs),
-                              "first_cycle": recs[0]["cycle"], "last_cycle": recs[-1]["cycle"],
+                              "first_cycle": recs[0]["cycle"] if recs else None,
+                              "last_cycle": recs[-1]["cycle"] if recs else None,
                               "end_tail": el[-8:]}
         total = sum(p["total"] for p in pids.values())
-        has_pending = any(p["pending"] > 0 for p in pids.values())
+        has_pending = any(p["pending"] > 0 and p["n_end"] == 0 for p in pids.values())
         terminated = total > 0 and all(p["n_end"] > 0 for p in pids.values()) and not has_pending
         summary[key] = {"pids": pids, "total": total, "has_pending": has_pending,
-                        "has_trace": total > 0, "terminated": terminated}
+                        "has_trace": total > 0, "terminated": terminated, "trace_side": trace_side}
     return summary
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Emit data + HTML shell with dagre.js layout
 # ═══════════════════════════════════════════════════════════════════════════
 
-def generate_html(node_map, dag_edges, summary):
+def edge_activity(node_map, dag_edges, trace):
+    flows = defaultdict(list)
+    for r in trace:
+        flows[(node_key(r["sid"], r["ct"], r.get("dst_coord")),
+               r["pid"], tuple(r.get("src_coord", [])))].append(r)
+    out = []
+    for e in dag_edges:
+        records = flows[(e["dst"], e["dst_pid"], tuple(node_map[e["src"]]["coord"] or []))]
+        sent = [r for r in records if r.get("direction") == "send"]
+        received = [r for r in records if r.get("direction", "receive") == "receive"]
+        out.append(dict(e, flits=len(received), sent=len(sent),
+                        end_received=sum(r["kind"] == "end" for r in received),
+                        last_cycle=max((r["cycle"] for r in received), default=None)))
+    return out
+
+
+def generate_html(node_map, dag_edges, summary, trace=None):
     # Build JSON-safe node list
     nodes_json = []
     for key, cfg in node_map.items():
@@ -332,7 +391,8 @@ def generate_html(node_map, dag_edges, summary):
         for pid_s in sorted(ns.get("pids", {}).keys(), key=int):
             p = ns["pids"][pid_s]
             icon = "⏳" if p["pending"] > 0 else ("✓" if p["n_end"] > 0 else "…")
-            pid_lines.append(f'p{pid_s}: {p["shape_s"]} {icon}  data:{p["n_data"]} end:{p["n_end"]}')
+            side = "out" if ns.get("trace_side") == "outputs" else "in"
+            pid_lines.append(f'{side} p{pid_s}: {p["shape_s"]} {icon}  data:{p["n_data"]} end:{p["n_end"]} last:{p["last_cycle"]}')
         if ns.get("has_pending"):
             status = "pending"
         elif ns.get("terminated"):
@@ -355,14 +415,7 @@ def generate_html(node_map, dag_edges, summary):
                         for t in cfg["targets"]],
         })
 
-    edges_json = []
-    for e in dag_edges:
-        ns = summary.get(e["dst"], {})
-        pi = ns.get("pids", {}).get(str(e["dst_pid"]))
-        flits = pi["total"] if pi else 0
-        edges_json.append({"src": e["src"], "dst": e["dst"],
-                           "out_pid": e["out_pid"], "dst_pid": e["dst_pid"],
-                           "flits": flits})
+    edges_json = edge_activity(node_map, dag_edges, trace or [])
 
     return HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)) \
                         .replace("/*__EDGES__*/", json.dumps(edges_json, indent=2))
@@ -444,13 +497,18 @@ td { padding:4px 8px; border-bottom:1px solid #1e1e3a; vertical-align:middle; }
   <span><span class="sw" style="background:#4a90d9"></span>MMU</span>
   <span><span class="sw" style="background:#5cb85c"></span>CU</span>
   <span style="margin-left:16px"><span class="sw" style="background:#ffc107;border-color:#ffc107"></span>Pending</span>
-  <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
+  <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Streams ended (inputs, or outputs for sources; not scheduler completion)</span>
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
-<div class="graph-wrap"><svg id="dag-svg"></svg></div>
+<div style="margin:12px 24px;display:flex;gap:8px;align-items:center">
+  <button id="fit-graph">Fit graph</button><button id="actual-size">100%</button>
+  <label for="focus-node">Focus node:</label><select id="focus-node"><option value="">Choose a node</option></select>
+  <button id="focus-output">Focus output</button>
+</div>
+<div class="graph-wrap" style="height:70vh"><svg id="dag-svg"></svg></div>
 <h3>Node Detail</h3>
 <div id="cards" class="cards"></div>
 
@@ -474,19 +532,20 @@ const nodeById = {};
 nodes.forEach(n => nodeById[n.id] = n);
 
 // ====== Dagre layout ======
-const g = new dagre.graphlib.Graph();
+const g = new dagre.graphlib.Graph({multigraph:true});
 g.setGraph({ rankdir:'TB', nodesep:22, ranksep:55, marginx:30, marginy:30 });
 g.setDefaultEdgeLabel(() => ({}));
 
 nodes.forEach(n => {
   const nPids = n.pid_lines.length;
-  const w = Math.max(170, 14 + Math.max(n.ops.length, (n.ct_s + ' s' + n.sid).length) * 7.5);
+  const w = Math.max(170, 14 + Math.max(n.ops.length, (n.ct_s + ' s' + n.sid).length) * 7.5,
+                    ...n.pid_lines.map(line => 14 + line.length * 5.5));
   const h = 52 + Math.max(0, nPids - 1) * 13;
   g.setNode(n.id, { width: w, height: h, ...n });
 });
-edges.forEach(e => {
+edges.forEach((e, i) => {
   if (e.src !== e.dst) {
-    g.setEdge(e.src, e.dst, { ...e });
+    g.setEdge(e.src, e.dst, { ...e }, String(i));
   }
 });
 dagre.layout(g);
@@ -496,6 +555,35 @@ const graph = g.graph();
 svg.setAttribute('width', graph.width + 60);
 svg.setAttribute('height', graph.height + 60);
 svg.setAttribute('viewBox', `0 0 ${graph.width+60} ${graph.height+60}`);
+const graphWrap = document.querySelector('.graph-wrap');
+function setZoom(scale) {
+  svg.setAttribute('width', (graph.width + 60) * scale);
+  svg.setAttribute('height', (graph.height + 60) * scale);
+}
+function fitGraph() {
+  setZoom(Math.min(graphWrap.clientWidth / (graph.width + 60), graphWrap.clientHeight / (graph.height + 60)));
+  graphWrap.scrollTo(0, 0);
+}
+function focusNode(id) {
+  const n = g.node(id);
+  if (!n) return;
+  setZoom(1);
+  graphWrap.scrollTo(Math.max(0, n.x - graphWrap.clientWidth / 2), Math.max(0, n.y - graphWrap.clientHeight / 2));
+  document.getElementById('focus-node').value = id;
+}
+nodes.forEach(n => {
+  const option = document.createElement('option'); option.value = n.id;
+  option.textContent = `${n.ct_s} s${n.sid} ${n.coord} ${n.ops}`;
+  document.getElementById('focus-node').appendChild(option);
+});
+document.getElementById('focus-node').onchange = e => focusNode(e.target.value);
+document.getElementById('fit-graph').onclick = fitGraph;
+document.getElementById('actual-size').onclick = () => setZoom(1);
+document.getElementById('focus-output').onclick = () => {
+  const n = nodes.find(n => n.configs.some(c => c.tag === 'AW_Linear'));
+  if (n) focusNode(n.id);
+};
+fitGraph();
 
 svg.innerHTML = `<defs>
   <marker id="arr" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5"
@@ -526,6 +614,9 @@ g.edges().forEach(e => {
   path.classList.add('dag-edge');
   path.dataset.src = e.v;
   path.dataset.dst = e.w;
+  const edgeTitle = document.createElementNS(NS, 'title');
+  edgeTitle.textContent = `Sent ${ed.sent}; received ${ed.flits}; End received ${ed.end_received}; last receive cycle ${ed.last_cycle ?? 'none'}`;
+  path.appendChild(edgeTitle);
   svg.appendChild(path);
 
   // Label at midpoint
@@ -595,7 +686,7 @@ g.nodes().forEach(id => {
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
   title.setAttribute('fill', color); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "'SF Mono','Menlo','Consolas',monospace");
-  title.textContent = `${n.ct_s} s${n.sid}` + (n.order_index ? ` [o${n.order_index}]` : '');
+  title.textContent = `${n.ct_s} s${n.sid} ${n.coord}` + (n.order_index ? ` [o${n.order_index}]` : '');
   grp.appendChild(title);
 
   // Coord + ops
@@ -772,9 +863,10 @@ nodes.forEach(n => {
 def main():
     import argparse
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("logfile", help="Simulation log file")
+    p.add_argument("logfile", help="Simulation log file or DAM run directory containing chip_*.log")
     p.add_argument("--config", "-c", required=True, help="PackedConfigs.bsv file")
     p.add_argument("-o", "--output", default="interconnect_viz.html")
+    p.add_argument("--json", dest="json_output", help="Also save the decoded graph and trace summary")
     args = p.parse_args()
 
     configs = parse_bsv_configs(args.config)
@@ -785,17 +877,21 @@ def main():
     trace = parse_trace(args.logfile)
     print(f"Parsed {len(trace)} trace flits from {args.logfile}")
 
-    summary = merge(node_map, trace)
+    summary = merge(node_map, trace, dag_edges)
     active = sum(1 for v in summary.values() if v["has_trace"])
     terminated = sum(1 for v in summary.values() if v["terminated"])
     pending = sum(1 for v in summary.values() if v["has_pending"])
     idle = sum(1 for v in summary.values() if not v["has_trace"])
     print(f"  {active} active, {terminated} terminated, {pending} pending, {idle} idle")
 
-    html = generate_html(node_map, dag_edges, summary)
+    html = generate_html(node_map, dag_edges, summary, trace)
     with open(args.output, "w") as f:
         f.write(html)
     print(f"Written to {args.output}")
+    if args.json_output:
+        Path(args.json_output).write_text(json.dumps({
+            "nodes": node_map, "edges": edge_activity(node_map, dag_edges, trace),
+            "summary": summary}, indent=2))
 
 
 if __name__ == "__main__":

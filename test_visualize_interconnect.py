@@ -100,6 +100,76 @@ def test_parse_bsv_configs_captures_per_slot_configs():
     assert arl["fields"]["transposed"] is False, arl
 
 
+def test_dam_locations_keep_reused_stream_ids_separate():
+    configs = [dict(sid=0, ct="ComputeType_IO", coord=[x, 0], targets=[])
+               for x in (0, 6)]
+    nodes, edges = viz.build_dag(configs)
+    assert len(nodes) == 2, nodes
+
+
+def test_dam_directory_sorts_workers_and_keeps_transfer_coordinates():
+    import tempfile
+    from pathlib import Path
+    def line(cycle, direction, x):
+        return (f"[CC: {cycle}] {direction} [Port 0] (0, 0) to ({x}, 0): "
+                "Flit: ChannelMessage { body: tagged Tag_EndToken, "
+                "id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 } }\n")
+    with tempfile.TemporaryDirectory() as directory:
+        p = Path(directory)
+        (p / "chip_0.log").write_text(line(4, "CU -> VC Interconnect", 6))
+        (p / "chip_1.log").write_text(line(7, "VC Interconnect -> CU", 6))
+        records = viz.parse_trace(p)
+    assert [r["cycle"] for r in records] == [4, 7], records
+    assert [r["direction"] for r in records] == ["send", "receive"], records
+    assert records[1]["src_coord"] == [0, 0]
+    assert records[1]["dst_coord"] == [6, 0]
+
+
+def test_target_coordinates_and_unseen_inputs_are_preserved():
+    import tempfile
+    from pathlib import Path
+    text = _BSV_SNIPPET.replace(
+        "targets: vecFromListPad(Cons(tagged Invalid, Nil), tagged Invalid)",
+        "targets: vecFromListPad(Cons(tagged Valid TargetLoc { gpid: GlobalPortID { "
+        "sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 1 }, "
+        "location: Location { x: fromInteger(7), y: fromInteger(0) } }, Nil), tagged Invalid)", 1)
+    with tempfile.TemporaryDirectory() as directory:
+        p = Path(directory) / "PackedConfigs.bsv"
+        p.write_text(text)
+        configs = viz.parse_bsv_configs(p)
+    assert configs[0]["targets"][0]["dst_coord"] == [7, 0]
+    nodes, edges = viz.build_dag(configs)
+    trace = [dict(cycle=9, sid=1, ct="ComputeType_IO", pid=0, kind="end",
+                  direction="receive", src_coord=[3, 4], dst_coord=[7, 0])]
+    summary = viz.merge(nodes, trace, edges)
+    assert not summary[edges[0]["dst"]]["terminated"]  # port 1 never received End
+
+
+def test_edge_counts_distinguish_senders_and_do_not_double_count_transfers():
+    nodes = {"a": {"coord": [0, 0]}, "b": {"coord": [6, 0]}}
+    dst = viz.node_key(0, "ComputeType_IO", [12, 0])
+    edges = [dict(src=src, dst=dst, out_pid=0, dst_pid=1) for src in ("a", "b")]
+    base = dict(sid=0, ct="ComputeType_IO", pid=1, kind="end",
+                src_coord=[0, 0], dst_coord=[12, 0])
+    trace = [dict(base, cycle=2, direction="send"), dict(base, cycle=8, direction="receive")]
+    activity = viz.edge_activity(nodes, edges, trace)
+    assert (activity[0]["sent"], activity[0]["flits"], activity[0]["end_received"]) == (1, 1, 1)
+    assert activity[0]["last_cycle"] == 8
+    assert activity[1]["sent"] == activity[1]["flits"] == 0
+
+
+def test_source_completion_uses_output_end_instead_of_marking_it_idle():
+    source = viz.node_key(0, "ComputeType_IO", [0, 0])
+    sink = viz.node_key(0, "ComputeType_IO", [6, 0])
+    nodes = {source: {"coord": [0, 0]}, sink: {"coord": [6, 0]}}
+    edges = [dict(src=source, dst=sink, out_pid=1, dst_pid=0)]
+    trace = [dict(cycle=3, sid=0, ct="ComputeType_IO", pid=0, kind="end",
+                  direction="send", src_coord=[0, 0], dst_coord=[6, 0])]
+    summary = viz.merge(nodes, trace, edges)
+    assert summary[source]["terminated"]
+    assert not summary[sink]["terminated"]
+
+
 def _run_all():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

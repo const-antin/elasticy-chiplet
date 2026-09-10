@@ -2032,6 +2032,8 @@ module mkSelectGen#(
 
     Wire#(Maybe#(Int#(32))) nextIdxStaged <- mkDWire(tagged Invalid);
     Reg#(Int#(32)) nextIdx <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32))) position <- mkReg(replicate(0));
+    Wire#(Vector#(8, UInt#(32))) positionStaged <- mkDWire(replicate(0));
     Reg#(GlobalPortID) id <- mkRegU;
     Reg#(Bool) rg_pending_end_token <- mkReg(False);
 
@@ -2113,7 +2115,23 @@ module mkSelectGen#(
         let sel128 = tables[nextIdx];
         Tile tile = zeroExtend(pack(sel128));
         Int#(32) lastIdx = numLines - 1;
-        StopToken st = (nextIdx == lastIdx) ? 3 : 2;
+        // Walk active dimensions, innermost first, just like address readers.
+        // Metadata sources also use SelectGen; their shape may be rank one.
+        StopToken st = 0;
+        Bool carry = True;
+        Vector#(8, UInt#(32)) nextPosition = position;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (tensor_shape[d] != 0 && carry) begin
+                if (position[d] + 1 == tensor_shape[d]) begin
+                    st = st + 1;
+                    nextPosition[d] = 0;
+                end else begin
+                    nextPosition[d] = position[d] + 1;
+                    carry = False;
+                end
+            end
+        end
+        positionStaged <= nextPosition;
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
@@ -2149,6 +2167,7 @@ module mkSelectGen#(
             file_path_id <= x.file_path_id;
             numLines <= unpack(pack(prodActive(x.tensor_shape)));
             nextIdx <= 0;
+            position <= replicate(0);
             rg_pending_end_token <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             new_state = CONFIGURED;
@@ -2171,6 +2190,7 @@ module mkSelectGen#(
             end
             if (nextIdxStaged matches tagged Valid .v) begin
                 nextIdx <= v;
+                position <= positionStaged;
             end
         endmethod
     endinterface
