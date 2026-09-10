@@ -3,6 +3,7 @@ import ConfigReg::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*;
 import ReconfigurableIOUnit::*;
+import AddressStream::*;
 import Configs::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -36,6 +37,10 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 // GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
 
 interface ReconfigurableIO_3META;
+    // Memory attachment for hardware; define ADDRESS_STREAM_EXTERNAL_MEMORY
+    // to use the same external connection in Bluesim. SYNTHESIS selects it.
+    interface Get#(AddressRequest) memory_requests;
+    interface Put#(Tile) memory_responses;
     method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
@@ -420,7 +425,9 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     // preempts pragma -- other than the one it annotates -- to already be
     // textually defined at that point.)
     (* descending_urgency = "apply_scheduler_config, dbg_done_status" *)
-    (* preempts = "apply_scheduler_config, (attach_out, accept_deq)" *)
+    // The always-enabled credit snapshot reads the address engine's config.
+    // Configuration must win their conflict or the snapshot starves it forever.
+    (* preempts = "apply_scheduler_config, (snapshot_credit_wants, attach_out, accept_deq)" *)
     rule apply_scheduler_config;
         let cfg <- scheduler.next_config.get();
         targets <= cfg.targets;
@@ -479,6 +486,8 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         return reconfig_applied_pulse;
     endmethod
 
+    interface memory_requests = io1.request;
+    interface memory_responses = io1.response;
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
     interface get_port_responses = genWith(mkGetPortResponse);

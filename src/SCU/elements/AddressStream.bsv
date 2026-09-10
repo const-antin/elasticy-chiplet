@@ -1,0 +1,396 @@
+package AddressStream;
+import Configs::*;
+import Parameters::*;
+import Types::*;
+import Vector::*;
+import GetPut::*;
+import CommitIfc::*;
+import Transpose_tile::*;
+
+typedef struct {
+    UInt#(64) address;
+    UInt#(32) bits;
+    Tile data;
+    Bool write;
+} AddressRequest deriving (Bits, Eq, FShow);
+
+interface AddressStream;
+    method Action set_config(Maybe#(AddressStreamCfg) cfg, StreamID sid);
+    interface RecvCommit#(ChannelMessageBits) recv_control0;
+    interface RecvCommit#(ChannelMessageBits) recv_control1;
+    interface RecvCommit#(ChannelMessageBits) recv_data;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+    method Bool done();
+    method Bool request_ready();
+    interface Get#(AddressRequest) request;
+    interface Put#(Tile) response;
+endinterface
+
+// Return stop rank, logical tile stop, and carry out. The two innermost
+// active dimensions constitute a physical tile; logical stops omit them.
+function Tuple3#(StopToken, TileSt, Bool) addressStreamStops(Vector#(8, UInt#(32)) shape, Vector#(8, UInt#(32)) idx);
+    StopToken st = 0; TileSt lt = 0;
+    StopToken rank = 0; Bool carry = True; Bool logicalCarry = True;
+    for (Integer d=7; d>=0; d=d-1) if (shape[d] != 0) begin
+        rank = rank + 1;
+        Bool last = idx[d] == shape[d]-1;
+        carry = carry && last;
+        if (carry) st = rank;
+        if (rank > 2) begin
+            logicalCarry = logicalCarry && last;
+            if (logicalCarry) lt = rank-2;
+        end
+    end
+    return tuple3(st, lt, carry);
+endfunction
+
+function Maybe#(UInt#(64)) addressStreamControlValue(ChannelMessage m);
+    Maybe#(UInt#(64)) result = tagged Invalid;
+    if (m.body matches tagged Tag_Data {.d, .st, .lt}) begin
+        case (d) matches
+            tagged Tag_Tile .t: result = tagged Valid unpack(truncate(t));
+            tagged Tag_Scalar .s: result = tagged Valid zeroExtend(unpack(pack(s)));
+            default: begin end
+        endcase
+    end
+    return result;
+endfunction
+
+typedef Vector#(64, UInt#(7)) AddressStreamSuffixPrefix;
+typedef Vector#(8, AddressStreamSuffixPrefix) AddressStreamSuffixes;
+
+function Bool addressStreamRagged(AddressStreamCfg c);
+    Bool result = False;
+    for (Integer d=0; d<8; d=d+1) result = result || c.ragged[d];
+    return result;
+endfunction
+
+// prefix[n-1] is one plus the last coordinate below n whose entire suffix
+// has a leaf, or zero if none does. A child can have nonzero extent but no
+// leaves; consulting its prefix recursively removes those empty subtrees.
+function AddressStreamSuffixPrefix addressStreamSuffixPrefix(AddressStreamCfg c, Integer d, AddressStreamSuffixPrefix child);
+    AddressStreamSuffixPrefix result = replicate(0);
+    UInt#(7) last = 0;
+    for (Integer i=0; i<64; i=i+1) begin
+        UInt#(32) limit = c.shape[d+1] == 0 ? 1 : c.shape[d+1];
+        if (c.shape[d+1] != 0 && c.ragged[d]) limit = min(limit,c.ragged_extents[i]);
+        UInt#(6) childIndex = truncate(min(limit,64)-1);
+        if (limit != 0 && child[childIndex] != 0) last = fromInteger(i+1);
+        result[i] = last;
+    end
+    return result;
+endfunction
+
+function Vector#(8, UInt#(32)) addressStreamExtents(AddressStreamCfg c, Vector#(8, UInt#(32)) idx, AddressStreamSuffixes suffixes);
+    Vector#(8, UInt#(32)) ext = c.shape;
+    for (Integer d=1; d<8; d=d+1)
+        if (c.ragged[d-1] && c.shape[d] != 0)
+            ext[d] = min(c.shape[d], c.ragged_extents[UInt#(6)'(truncate(idx[d-1]))]);
+    if (addressStreamRagged(c))
+        for (Integer d=0; d<8; d=d+1) if (ext[d] != 0) begin
+            UInt#(7) last = suffixes[d][UInt#(6)'(truncate(min(ext[d],64)-1))];
+            // A dimension exceeding 64 cannot index the ragged table (this
+            // is validated at configuration), so its children are identical.
+            if (ext[d] <= 64 || last == 0) ext[d] = zeroExtend(last);
+        end
+    return ext;
+endfunction
+
+function Bool addressStreamEmpty(AddressStreamCfg c, Vector#(8, UInt#(32)) idx, AddressStreamSuffixes suffixes);
+    let ext = addressStreamExtents(c,idx,suffixes);
+    Bool empty = False;
+    for (Integer d=0; d<8; d=d+1) empty = empty || (c.shape[d] != 0 && ext[d] == 0);
+    return empty;
+endfunction
+
+module mkAddressStream(AddressStream);
+    Reg#(AddressStreamCfg) cfg <- mkReg(defaultAddressStreamCfg());
+    Reg#(GlobalPortID) id <- mkRegU;
+    Reg#(Bool) enabled <- mkReg(False);
+    Reg#(Bool) active <- mkReg(False);
+    Reg#(Bool) outstanding <- mkReg(False);
+    Reg#(Bool) controlEnded <- mkReg(True);
+    Reg#(Bool) dataEnded <- mkReg(True);
+    Reg#(Bool) finished <- mkReg(True);
+    Reg#(Bool) eofQueued <- mkReg(False);
+    Reg#(AddressStreamSuffixes) suffixes <- mkReg(replicate(replicate(0)));
+    Reg#(UInt#(3)) suffixDim <- mkReg(7);
+    Reg#(Bool) metadataReady <- mkReg(False);
+    Reg#(Vector#(8, UInt#(32))) idx <- mkReg(replicate(0));
+    Reg#(UInt#(64)) runBase <- mkReg(0);
+    Reg#(UInt#(64)) beatOffset <- mkReg(0);
+    Reg#(UInt#(64)) remaining <- mkReg(1);
+    Reg#(StopToken) inputSt <- mkReg(0);
+    Reg#(TileSt) inputLt <- mkReg(0);
+    Reg#(Maybe#(ChannelMessageBits)) outputMsg <- mkReg(tagged Invalid);
+    Wire#(Maybe#(ChannelMessage)) c0 <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(ChannelMessage)) c1 <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(ChannelMessage)) wd <- mkDWire(tagged Invalid);
+    PulseWire ack0 <- mkPulseWire;
+    PulseWire ack1 <- mkPulseWire;
+    PulseWire ackData <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWire;
+
+    function Bool idle();
+        return enabled && metadataReady && !active && !outstanding && !isValid(outputMsg) && !reconfiguring;
+    endfunction
+
+    function Bool requestReady();
+        return enabled && metadataReady && active && !outstanding && !isValid(outputMsg) && !reconfiguring &&
+            !addressStreamEmpty(cfg,idx,suffixes) && (addressStreamReads(cfg) || isValid(wd));
+    endfunction
+
+    // Eight setup cycles for ragged configurations; rectangular walks need
+    // no table. Build bottom-up through registers instead of a recursively
+    // expanded combinational network in every memory-request guard.
+    rule prepare_suffixes (enabled && !metadataReady && !reconfiguring);
+        AddressStreamSuffixes next = suffixes;
+        if (suffixDim == 7)
+            for (Integer i=0; i<64; i=i+1) next[7][i] = fromInteger(i+1);
+        for (Integer d=0; d<7; d=d+1)
+            if (suffixDim == fromInteger(d)) next[d] = addressStreamSuffixPrefix(cfg,d,suffixes[d+1]);
+        suffixes <= next;
+        if (suffixDim == 0) metadataReady <= True;
+        else suffixDim <= suffixDim-1;
+    endrule
+
+    function Action advance();
+        action
+            let ext = addressStreamExtents(cfg,idx,suffixes);
+            match {.st, .lt, .last} = addressStreamStops(ext, idx);
+            Vector#(8, UInt#(32)) next = idx;
+            Bool carry = True;
+            for (Integer d=7; d>=0; d=d-1) if (cfg.shape[d] != 0 && carry) begin
+                if (idx[d] == ext[d]-1) next[d] = 0;
+                else begin next[d] = idx[d]+1; carry = False; end
+            end
+            idx <= next;
+            if (last) begin
+                if (remaining > 1) begin
+                    remaining <= remaining-1;
+                    if (cfg.start matches tagged KV .k) begin
+                        if (runBase > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
+                        runBase <= runBase+k.position_stride;
+                    end
+                end else active <= False;
+            end
+        endaction
+    endfunction
+
+    // Skip empty ragged subtrees without issuing a phantom memory beat.
+    rule skip_empty (enabled && metadataReady && active && !outstanding && !isValid(outputMsg) && !reconfiguring && addressStreamEmpty(cfg,idx,suffixes));
+        let ext = addressStreamExtents(cfg,idx,suffixes);
+        Vector#(8, UInt#(32)) next = idx;
+        Int#(5) emptyDim = 8;
+        for (Integer d=7; d>=0; d=d-1)
+            if (cfg.shape[d] != 0 && ext[d] == 0) emptyDim = fromInteger(d);
+        Bool carry = True;
+        for (Integer d=7; d>=0; d=d-1) begin
+            if (fromInteger(d) >= emptyDim) next[d] = 0;
+            else if (cfg.shape[d] != 0 && carry) begin
+                if (idx[d] == ext[d]-1) next[d] = 0;
+                else begin next[d] = idx[d]+1; carry = False; end
+            end
+        end
+        idx <= next;
+        if (carry) begin
+            if (remaining > 1) begin
+                remaining <= remaining-1;
+                if (cfg.start matches tagged KV .k) begin
+                    if (runBase > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
+                    runBase <= runBase+k.position_stride;
+                end
+            end else active <= False;
+        end
+    endrule
+
+    rule start_control (idle() && !controlEnded &&& c0 matches tagged Valid .m0);
+        Bool needsPair = case (cfg.start) matches tagged KV .*: True; default: False; endcase;
+        Bool pairReady = !needsPair || isValid(c1);
+        ChannelMessage m1 = fromMaybe(?, c1);
+        if (pairReady) begin
+            Bool end0 = m0.body == tagged Tag_EndToken;
+            Bool end1 = m1.body == tagged Tag_EndToken;
+            if (needsPair && end0 != end1) $fatal(1, "AddressStream mismatched control EOF");
+            else if (end0) begin
+                controlEnded <= True; ack0.send;
+                if (needsPair) ack1.send;
+            end else if (m0.body matches tagged Tag_Data {.d, .st, .lt}) begin
+                let value0 = addressStreamControlValue(m0);
+                let value1 = addressStreamControlValue(m1);
+                UInt#(132) base = zeroExtend(cfg.base);
+                UInt#(64) count = 1;
+                Bool launch = True;
+                case (cfg.start) matches
+                    tagged Pulse .p: launch = st >= p.trigger_rank;
+                    tagged Address .a: begin
+                        if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
+                        base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(a.scale);
+                    end
+                    tagged KV .k: begin
+                        if (!isValid(value0) || !isValid(value1)) $fatal(1, "AddressStream invalid KV payload");
+                        UInt#(64) len = fromMaybe(0,value1);
+                        base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(k.row_stride);
+                        if (k.last_only) base = base + zeroExtend(len == 0 ? 0 : len-1)*zeroExtend(k.position_stride);
+                        else count = len;
+                        launch = count != 0;
+                    end
+                    default: launch = False;
+                endcase
+                ack0.send; if (needsPair) ack1.send;
+                if (launch) begin
+                    if (!addressStreamReads(cfg) && dataEnded) $fatal(1, "AddressStream request after write EOF");
+                    if (base > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
+                    runBase <= truncate(base); remaining <= count; idx <= replicate(0); beatOffset <= 0;
+                    inputSt <= st; inputLt <= lt; active <= True;
+                end
+            end else $fatal(1, "AddressStream invalid control message");
+        end
+    endrule
+
+    // EOF is a stream message, never an RDA request. A short write stream or
+    // extra data after the configured walk is a protocol error, not success.
+    rule write_end (enabled && metadataReady && !addressStreamReads(cfg) && !dataEnded && !reconfiguring &&
+        (!active || !addressStreamEmpty(cfg,idx,suffixes)) &&& wd matches tagged Valid .m);
+        if (m.body == tagged Tag_EndToken) begin
+            if (active) $fatal(1, "AddressStream premature write EOF");
+            else begin dataEnded <= True; ackData.send; end
+        end else if (!active && controlEnded) $fatal(1, "AddressStream excess write data");
+    endrule
+
+    rule finish (idle() && controlEnded && dataEnded && !finished && !eofQueued);
+        if (addressStreamReads(cfg)) begin
+            outputMsg <= tagged Valid pack(ChannelMessage {id: id, body: tagged Tag_EndToken});
+            eofQueued <= True;
+        end else finished <= True;
+    endrule
+
+    interface Get request;
+        method ActionValue#(AddressRequest) get if (requestReady());
+            UInt#(128) address = zeroExtend(runBase) + zeroExtend(beatOffset);
+            for (Integer d=0; d<8; d=d+1) address = address + zeroExtend(idx[d])*zeroExtend(cfg.stride[d]);
+            if (address > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
+            Tile data = 0;
+            if (addressStreamReads(cfg)) outstanding <= True;
+            else begin
+                ChannelMessage m = fromMaybe(?, wd);
+                if (m.body matches tagged Tag_Data {.d, .st, .lt} &&& d matches tagged Tag_Tile .t) begin
+                    data = cfg.transposed ? transpose_tile(t) : t;
+                    Tile mask = '1;
+                    if (cfg.bits_per_beat < fromInteger(valueOf(SizeOf#(Tile)))) mask = (1 << cfg.bits_per_beat)-1;
+                    data = data & mask;
+                    ackData.send;
+                    if (cfg.write_advance_rank matches tagged Valid .rank &&& st < rank) begin
+                        UInt#(64) bytes = (zeroExtend(cfg.bits_per_beat)+7)/8;
+                        if (beatOffset > maxBound-bytes) $fatal(1, "AddressStream address overflow");
+                        beatOffset <= beatOffset + bytes;
+                    end
+                    else begin beatOffset <= 0; advance(); end
+                end else $fatal(1, "AddressStream writes require Tag_Tile");
+            end
+            return AddressRequest {address: truncate(address), bits: cfg.bits_per_beat, data: data, write: !addressStreamReads(cfg)};
+        endmethod
+    endinterface
+
+    interface Put response;
+        method Action put(Tile tile) if (addressStreamReads(cfg) && outstanding && !isValid(outputMsg) && !reconfiguring);
+            let ext = addressStreamExtents(cfg,idx,suffixes);
+            match {.st, .lt, .last} = addressStreamStops(ext, idx);
+            StopToken trigger = 0; StopToken addSt = 0; TileSt addLt = 0;
+            Bool merge = False;
+            case (cfg.start) matches
+                tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+                tagged KV .k: if (!k.last_only) begin
+                    trigger = k.trigger_rank; merge = True;
+                    if (remaining == 1) begin
+                        if (inputSt == maxBound || inputLt == maxBound) $fatal(1, "AddressStream KV stop overflow");
+                        addSt = inputSt+1; addLt = inputLt+1;
+                    end
+                end
+                default: begin end
+            endcase
+            // Widen before arithmetic so malformed ranks cannot silently wrap.
+            if (merge) begin
+                UInt#(16) sumSt = zeroExtend(st)+zeroExtend(addSt);
+                UInt#(16) sumLt = zeroExtend(lt)+zeroExtend(addLt);
+                TileSt ltTrigger = trigger > 2 ? trigger-2 : 0;
+                Bool finalLogical = True;
+                StopToken rank = 0;
+                for (Integer d=7; d>=0; d=d-1) if (cfg.shape[d] != 0) begin
+                    rank = rank+1;
+                    if (rank > 2) finalLogical = finalLogical && idx[d] == ext[d]-1;
+                end
+                if (last) begin
+                    if (sumSt < zeroExtend(trigger) || sumSt-zeroExtend(trigger) > zeroExtend(StopToken'(maxBound)))
+                        $fatal(1, "AddressStream stop rank underflow/overflow");
+                    st = truncate(sumSt-zeroExtend(trigger));
+                end
+                if (finalLogical) begin
+                    if (sumLt < zeroExtend(ltTrigger) || sumLt-zeroExtend(ltTrigger) > zeroExtend(TileSt'(maxBound)))
+                        $fatal(1, "AddressStream logical stop rank underflow/overflow");
+                    lt = truncate(sumLt-zeroExtend(ltTrigger));
+                end
+            end
+            Tile t = cfg.transposed ? transpose_tile(tile) : tile;
+            // Bits above the useful width are deterministic zero, including selectors.
+            Tile mask = '1;
+            if (cfg.bits_per_beat < fromInteger(valueOf(SizeOf#(Tile)))) mask = (1 << cfg.bits_per_beat)-1;
+            outputMsg <= tagged Valid pack(ChannelMessage {id: id, body: tagged Tag_Data tuple3(tagged Tag_Tile (t & mask), st, lt)});
+            outstanding <= False;
+            advance();
+        endmethod
+    endinterface
+
+    interface RecvCommit recv_control0;
+        method Action datain(ChannelMessageBits m); c0 <= tagged Valid unpack(m); endmethod
+        method Bool accept = ack0;
+    endinterface
+    interface RecvCommit recv_control1;
+        method Action datain(ChannelMessageBits m); c1 <= tagged Valid unpack(m); endmethod
+        method Bool accept = ack1;
+    endinterface
+    interface RecvCommit recv_data;
+        method Action datain(ChannelMessageBits m); wd <= tagged Valid unpack(m); endmethod
+        method Bool accept = ackData;
+    endinterface
+    interface SendCommit send_data;
+        method Maybe#(ChannelMessageBits) dataout = outputMsg;
+        method Action ack;
+            if (outputMsg matches tagged Valid .bits) begin
+                ChannelMessage m = unpack(bits);
+                outputMsg <= tagged Invalid;
+                if (m.body == tagged Tag_EndToken) finished <= True;
+            end
+        endmethod
+    endinterface
+
+    // Reconfiguration waits for the accepted read response to avoid assigning
+    // an old untagged response to a new stream. Buffered output may be cancelled.
+    method Action set_config(Maybe#(AddressStreamCfg) newCfg, StreamID sid) if (!outstanding);
+        reconfiguring.send;
+        outputMsg <= tagged Invalid; eofQueued <= False;
+        idx <= replicate(0); remaining <= 1; beatOffset <= 0;
+        if (newCfg matches tagged Valid .c) begin
+            if (c.bits_per_beat == 0 || c.bits_per_beat > fromInteger(valueOf(SizeOf#(Tile))))
+                $fatal(1, "AddressStream invalid bits_per_beat");
+            if (c.transposed && c.bits_per_beat != fromInteger(valueOf(SizeOf#(Tile))))
+                $fatal(1, "AddressStream transpose requires full Tile");
+            for (Integer d=0; d<7; d=d+1)
+                if (c.ragged[d] && c.shape[d] > 64) $fatal(1, "AddressStream ragged table index exceeds 63");
+            cfg <= c; enabled <= True; finished <= False;
+            metadataReady <= !addressStreamRagged(c); suffixDim <= 7;
+            Bool selfStart = c.start == tagged Self;
+            active <= selfStart; controlEnded <= selfStart; dataEnded <= addressStreamReads(c);
+            runBase <= c.base; inputSt <= 0; inputLt <= 0;
+            PortID port = 0;
+            if (c.direction matches tagged Read .r) port = r.output_idx;
+            id <= GlobalPortID {sid: sid, pid: port};
+        end else begin
+            enabled <= False; active <= False; finished <= True;
+            controlEnded <= True; dataEnded <= True;
+        end
+    endmethod
+    method Bool done = finished;
+    method Bool request_ready = requestReady();
+endmodule
+endpackage

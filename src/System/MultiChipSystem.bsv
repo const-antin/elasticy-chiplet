@@ -28,8 +28,13 @@ import Reconfigurable_MATMUL_0PRE_0POST::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
 import ModernHeteroSystem::*;
 import ModernHeteroSystemImports::*;
+import AddressStream::*;
 
 interface MultiChipSystem;
+    // Indexed [cy * CHIPS_X + cx][io], preserving each chip's IO port order.
+    // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY for external attachment.
+    interface Vector#(NUM_CHIPS, Vector#(NUM_IO, Get#(AddressRequest))) memory_requests;
+    interface Vector#(NUM_CHIPS, Vector#(NUM_IO, Put#(Tile))) memory_responses;
     interface Vector#(NUM_CHIPS, InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS)) decoders;
     method Action write_config(AnyGroupConfig cfg);
     method Action start();
@@ -109,8 +114,12 @@ module mkMultiChipSystem (MultiChipSystem);
         end
 
     function InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) f_dec(ModernHeteroSystem s) = s.decoder;
+    function Vector#(NUM_IO, Get#(AddressRequest)) f_memory_requests(ModernHeteroSystem s) = s.memory_requests;
+    function Vector#(NUM_IO, Put#(Tile)) f_memory_responses(ModernHeteroSystem s) = s.memory_responses;
 
     interface decoders = map(f_dec, chips);
+    interface memory_requests = map(f_memory_requests, chips);
+    interface memory_responses = map(f_memory_responses, chips);
 
     method Action write_config(AnyGroupConfig cfg);
         for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1)

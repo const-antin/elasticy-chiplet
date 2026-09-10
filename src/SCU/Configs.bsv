@@ -583,6 +583,21 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             // AR_Const: no input, 1 output (a config-literal constant)
             output_indices[0] = tagged Valid x.output_idx;
         end
+        tagged Tag_AddressStream .x: begin
+            case (x.direction) matches
+                tagged Read .r: output_indices[0] = tagged Valid r.output_idx;
+                tagged Write .w: input_indices[2] = tagged Valid w.input_idx;
+            endcase
+            case (x.start) matches
+                tagged Pulse .p: input_indices[0] = tagged Valid p.input_idx;
+                tagged Address .a: input_indices[0] = tagged Valid a.input_idx;
+                tagged KV .k: begin
+                    input_indices[0] = tagged Valid k.idx_in_idx;
+                    input_indices[1] = tagged Valid k.seq_len_in_idx;
+                end
+                default: begin end
+            endcase
+        end
     endcase
 
 
@@ -742,21 +757,9 @@ Int#(32) file_path_id;
 Vector#(8, Bool) ragged;
 Int#(32) ragged_file_path_id;
 } AR_LinearCfg deriving (Bits, FShow, Eq);
-// A source that emits exactly one config-literal tile then an end token --
-// for compile-time-known constant metadata (e.g. a Scan's real per-invocation
-// `ctr_max`, whose trip count is already statically known at parse time --
-// see the Rust parser's `Scan` handling) that needs delivering as a real
-// per-invocation VALUE, not routed through a real off-chip read (which
-// `mkAR_Linear`'s own synthetic tile_counter payload can't actually carry;
-// see its own doc). Deliberately a new tag rather than a new `AR_LinearCfg`
-// field: `AR_LinearCfg` already has ~127 hand-authored/committed literal
-// construction sites across this repo that would all need updating for a
-// struct-shape change; a new tag leaves every one of them untouched.
-// `count`: how many copies of `value` to emit (end token on the last) --
-// one per loop invocation PER CONTROL CONTEXT of the `Select` consuming it
-// (`Select` dequeues one `ctr_max` message per invocation per context; a
-// single emission starves every context after the first). Compile-time
-// known, mirrors rustsim's `ArConstConfig::count`.
+// Emits `count` copies of a config-literal Tile, followed by an end token.
+// Used for compile-time metadata such as a Scan trip count without memory
+// requests. Select needs one copy per invocation per control context.
 typedef struct { PortID output_idx; Tile value; UInt#(16) count; } AR_ConstCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
@@ -791,6 +794,86 @@ typedef struct {
 } KVWriteCfg deriving (Bits, FShow, Eq);
 
 
+// Addresses and strides are bytes. Zero shape entries are inactive, including
+// an all-zero shape (one scalar beat). Dimension 7 advances fastest.
+typedef union tagged {
+    struct { PortID output_idx; } Read;
+    struct { PortID input_idx; } Write;
+} AddressStreamDirection deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    void Self;
+    struct { PortID input_idx; StopToken trigger_rank; } Pulse;
+    struct { PortID input_idx; UInt#(64) scale; } Address;
+    // Read: seq_len walks at position_stride spacing. last_only selects just
+    // max(seq_len-1,0), for cache append writes. Zero seq_len emits no reads.
+    struct { PortID idx_in_idx; PortID seq_len_in_idx;
+             UInt#(64) row_stride; UInt#(64) position_stride;
+             Bool last_only; StopToken trigger_rank; } KV;
+} AddressStreamStart deriving (Bits, FShow, Eq);
+
+typedef struct {
+    AddressStreamDirection direction;
+    AddressStreamStart start;
+    Vector#(8, UInt#(32)) shape;
+    Vector#(8, UInt#(64)) stride;
+    UInt#(64) base;
+    UInt#(32) bits_per_beat;
+    Bool transposed;
+    Int#(32) file_path_id;
+    Vector#(8, Bool) ragged;
+    Vector#(64, UInt#(32)) ragged_extents;
+    Maybe#(StopToken) write_advance_rank;
+} AddressStreamCfg deriving (Bits, FShow, Eq);
+
+function AddressStreamCfg defaultAddressStreamCfg();
+    return AddressStreamCfg {direction: tagged Read {output_idx: 0},
+        start: tagged Self, shape: replicate(0), stride: replicate(0),
+        base: 0, bits_per_beat: fromInteger(valueOf(SizeOf#(Tile))),
+        transposed: False, file_path_id: 0, ragged: replicate(False),
+        ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid};
+endfunction
+
+function UInt#(32) addressStreamDefaultExtent(Integer i);
+    return fromInteger(i+1);
+endfunction
+
+function Bool addressStreamReads(AddressStreamCfg cfg);
+    return case (cfg.direction) matches
+        tagged Read .*: True;
+        default: False;
+    endcase;
+endfunction
+
+function Maybe#(Vector#(8, UInt#(64))) addressStreamDenseStride(Vector#(8, UInt#(32)) shape, UInt#(64) bytes);
+    Vector#(8, UInt#(64)) strides = replicate(0);
+    UInt#(64) s = bytes;
+    Bool overflow = False;
+    Bool valid = True;
+    for (Integer d=7; d>=0; d=d-1) if (shape[d] != 0) begin
+        // Every stored stride must be representable. The final product is
+        // the total span, not another stored stride; request addresses have
+        // their own checked accumulation in the engine.
+        valid = valid && !overflow;
+        strides[d] = s;
+        UInt#(96) next = zeroExtend(s) * zeroExtend(shape[d]);
+        overflow = overflow || next > zeroExtend(UInt#(64)'(maxBound));
+        s = truncate(next);
+    end
+    return valid ? tagged Valid strides : tagged Invalid;
+endfunction
+
+// The two innermost active axes are physical subtiles of one logical tile.
+// Retain the full product until the caller has validated the address width.
+function UInt#(128) addressStreamLogicalTileBytes(Vector#(8, UInt#(32)) shape);
+    UInt#(128) bytes = fromInteger(valueOf(SizeOf#(Tile))/8);
+    UInt#(2) axes = 0;
+    for (Integer d=7; d>=0; d=d-1) if (shape[d] != 0 && axes < 2) begin
+        bytes = bytes * zeroExtend(shape[d]); axes = axes+1;
+    end
+    return bytes;
+endfunction
+
 typedef union tagged {
     AR_LinearCfg    Tag_AR_Linear;
     AR_DynCfg       Tag_AR_Dynamic;
@@ -802,7 +885,102 @@ typedef union tagged {
     KVReadCfg       Tag_KVRead;
     KVWriteCfg      Tag_KVWrite;
     AR_ConstCfg     Tag_AR_Const;
+    AddressStreamCfg Tag_AddressStream;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
+
+// Legacy reader strides count physical beats; random bases and explicit
+// *_byte fields are bytes. KV row/position offsets count logical tiles.
+// Ragged flags retain the default [1..64]
+// table; callers must preload ragged_extents for a legacy ragged_file_path_id.
+// Invalid is reserved for AR_Const and invalid legacy dimensions/counts or
+// unrepresentable byte offsets. Callers must reject failed normalization.
+function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnitConfig oldCfg);
+    AddressStreamCfg c = defaultAddressStreamCfg();
+    Bool supported = True;
+    UInt#(64) bytes = fromInteger(valueOf(SizeOf#(Tile))/8);
+    case (oldCfg) matches
+        tagged Tag_AddressStream .x: c = x;
+        tagged Tag_AR_Linear .x: begin
+            c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.out_shape;
+            for (Integer d=0; d<8; d=d+1) begin
+                c.stride[d] = zeroExtend(x.stride[d])*bytes;
+            end
+            c.ragged = x.ragged;
+            c.transposed = x.transposed; c.file_path_id = x.file_path_id;
+        end
+        tagged Tag_AR_Dynamic .x: begin
+            c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.out_shape;
+            c.start = tagged Pulse {input_idx: x.pulse_in_idx, trigger_rank: x.trigger_rank};
+            for (Integer d=0; d<8; d=d+1) c.stride[d] = zeroExtend(x.stride[d])*bytes;
+            c.transposed = x.transposed; c.file_path_id = x.file_path_id;
+        end
+        tagged Tag_AW_Linear .x: begin
+            c.direction = tagged Write {input_idx: x.input_idx}; c.shape = x.tensor_shape;
+            let strides = addressStreamDenseStride(c.shape, bytes);
+            supported = isValid(strides); c.stride = fromMaybe(replicate(0),strides); c.file_path_id = x.file_path_id;
+        end
+        tagged Tag_SelectGen .x: begin
+            c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.tensor_shape;
+            c.bits_per_beat = 128;
+            let strides = addressStreamDenseStride(c.shape, 16);
+            supported = isValid(strides); c.stride = fromMaybe(replicate(0),strides); c.file_path_id = x.file_path_id;
+        end
+        tagged Tag_MetaDataGen .x: begin
+            c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.tensor_shape;
+            c.bits_per_beat = 32;
+            let strides = addressStreamDenseStride(c.shape, 4);
+            supported = isValid(strides); c.stride = fromMaybe(replicate(0),strides); c.file_path_id = x.file_path_id;
+        end
+        tagged Tag_AR_Random .x: begin
+            c.direction = tagged Read {output_idx: x.output_idx};
+            UInt#(32) rows = unpack(pack(x.scale_row)); UInt#(32) cols = unpack(pack(x.scale_col));
+            c.shape[6] = rows; c.shape[7] = cols;
+            c.stride[6] = zeroExtend(cols)*bytes; c.stride[7] = bytes;
+            UInt#(128) blockBytes = zeroExtend(rows)*zeroExtend(cols)*zeroExtend(bytes);
+            c.start = tagged Address {input_idx: x.addr_in_idx, scale: truncate(blockBytes)};
+            c.base = zeroExtend(unpack(pack(x.base_addr)));
+            if (x.transposed) begin c.stride[6] = bytes; c.stride[7] = zeroExtend(cols)*bytes; end
+            c.file_path_id = x.file_path_id;
+            supported = x.scale_row > 0 && x.scale_col > 0 && blockBytes <= zeroExtend(UInt#(64)'(maxBound));
+        end
+        tagged Tag_AW_Random .x: begin
+            c.direction = tagged Write {input_idx: x.input_data_idx};
+            UInt#(32) rows = unpack(pack(x.scale_row)); UInt#(32) cols = unpack(pack(x.scale_col));
+            c.shape[6] = rows; c.shape[7] = cols;
+            c.stride[6] = zeroExtend(cols)*bytes; c.stride[7] = bytes;
+            UInt#(128) blockBytes = zeroExtend(rows)*zeroExtend(cols)*zeroExtend(bytes);
+            c.start = tagged Address {input_idx: x.input_addr_idx, scale: truncate(blockBytes)};
+            c.base = zeroExtend(unpack(pack(x.base_addr))); c.file_path_id = x.file_path_id;
+            supported = x.scale_row > 0 && x.scale_col > 0 && blockBytes <= zeroExtend(UInt#(64)'(maxBound));
+        end
+        tagged Tag_KVRead .x: begin
+            c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.out_shape;
+            for (Integer d=0; d<8; d=d+1) c.stride[d] = zeroExtend(x.stride[d])*bytes;
+            UInt#(128) logicalBytes = addressStreamLogicalTileBytes(x.out_shape);
+            UInt#(192) rowBytes = zeroExtend(x.row_offset)*zeroExtend(logicalBytes);
+            supported = logicalBytes <= zeroExtend(UInt#(64)'(maxBound)) && rowBytes <= zeroExtend(UInt#(64)'(maxBound));
+            c.start = tagged KV {idx_in_idx: x.idx_in_idx, seq_len_in_idx: x.seq_len_in_idx,
+                row_stride: truncate(rowBytes), position_stride: truncate(logicalBytes), last_only: False, trigger_rank: x.trigger_rank};
+            c.transposed = x.transposed; c.file_path_id = x.file_path_id;
+        end
+        tagged Tag_KVWrite .x: begin
+            // Legacy config omits physical tile shape: row/position spacing
+            // assumes ONE physical beat per logical tile. Multi-beat heads
+            // still advance on st>=2 with contiguous beat offsets. Exact
+            // cache layouts must use Tag_AddressStream from the compiler.
+            c.direction = tagged Write {input_idx: x.wdata_in_idx};
+            c.shape[7] = zeroExtend(x.repeat_count); c.stride[7] = zeroExtend(x.per_head_stride_byte);
+            c.write_advance_rank = tagged Valid 2;
+            c.base = zeroExtend(x.base_addr_byte); c.file_path_id = x.file_path_id;
+            UInt#(128) rowBytes = zeroExtend(x.row_offset)*zeroExtend(bytes);
+            c.start = tagged KV {idx_in_idx: x.idx_in_idx, seq_len_in_idx: x.seq_len_in_idx,
+                row_stride: truncate(rowBytes), position_stride: bytes, last_only: True, trigger_rank: 0};
+            supported = x.repeat_count != 0 && rowBytes <= zeroExtend(UInt#(64)'(maxBound));
+        end
+        default: supported = False;
+    endcase
+    return supported ? tagged Valid c : tagged Invalid;
+endfunction
 
 typedef enum {
     Linear_To_Blocked,
