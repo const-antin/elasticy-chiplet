@@ -17,6 +17,7 @@ Selectors and metadata use the same address and boundary logic as tensors.
 | --- | --- | --- |
 | Self | None | One configured walk from base |
 | Pulse | Input and trigger rank | A walk per qualifying boundary |
+| IndexedPulse | Address input, scale and trigger rank | A walk from base + input * scale per qualifying boundary, with the input stops merged like Pulse |
 | Address | Address input and scale | Walk from base + input * scale |
 | KV | Index/length inputs, row/position strides | Length walks, or just the last position for append |
 

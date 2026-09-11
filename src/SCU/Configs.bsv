@@ -571,6 +571,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             endcase
             case (x.start) matches
                 tagged Pulse .p: input_indices[0] = tagged Valid p.input_idx;
+                tagged IndexedPulse .p: input_indices[0] = tagged Valid p.input_idx;
                 tagged Address .a: input_indices[0] = tagged Valid a.input_idx;
                 tagged KV .k: begin
                     input_indices[0] = tagged Valid k.idx_in_idx;
@@ -809,6 +810,9 @@ typedef union tagged {
 typedef union tagged {
     void Self;
     struct { PortID input_idx; StopToken trigger_rank; } Pulse;
+    // Start a pulse-like walk from an indexed base. The qualifying control's
+    // physical and logical stops are merged with the configured walk.
+    struct { PortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
     struct { PortID input_idx; UInt#(64) scale; } Address;
     // Read: seq_len walks at position_stride spacing. last_only selects just
     // max(seq_len-1,0), for cache append writes. Zero seq_len emits no reads.
