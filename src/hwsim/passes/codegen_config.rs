@@ -709,7 +709,7 @@ pub enum IOCfg {
     AWRandom   { input_data_idx: i32, input_addr_idx: i32, tensor_shape: Vec<usize>, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
     // SelectGen 
-    SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
+    SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32, is_meta: bool },
 
     // KV cache read/write
     KVRead  { output_idx: i32, idx_in_idx: i32, seq_len_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32, row_offset: u64 },
@@ -857,7 +857,8 @@ pub fn collect_io_cfg_for_group(
             m.insert(id, IOCfg::SG{
                 output_idx: oo,
                 tensor_shape: crate::hwsim::graph::tile::to_usize_vec(&sg.tensor_shape_tiled.clone().unwrap()).unwrap(),
-                file_path_id: sg.file_path_id as i32
+                file_path_id: sg.file_path_id as i32,
+                is_meta: sg.is_meta,
             });
             continue;
         }

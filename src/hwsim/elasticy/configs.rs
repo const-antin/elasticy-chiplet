@@ -1276,8 +1276,11 @@ frag_struct!(AwRandomConfig {
 pub struct SelectGenConfig {
     pub output_idx: usize,
     pub table: Vec<Scalar>,
+    /// Numeric metadata and selector masks share the hardware's u128 reader.
+    /// The Rust model keeps their payload types distinct for consumers.
+    pub is_meta: bool,
 }
-frag_struct!(SelectGenConfig { output_idx, table });
+frag_struct!(SelectGenConfig { output_idx, table, is_meta });
 
 
 /// `AR_ConstCfg` — rustsim's real (non-placeholder) model of the real BSV
@@ -1424,6 +1427,7 @@ mod fragment_codec_tests {
             io1: Some(ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
                 output_idx: 0,
                 table: vec![1, 2, 3],
+                is_meta: false,
             })),
             mu1: Some(ReconfigurableMetaUnitConfig::Printer(PrinterConfig {
                 input_idx: 0,

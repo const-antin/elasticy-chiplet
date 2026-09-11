@@ -658,10 +658,11 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
                 scale_col: (*scale_col as u32).max(1),
             })
         }
-        IOCfg::SG { output_idx, tensor_shape, file_path_id } => {
+        IOCfg::SG { output_idx, tensor_shape, file_path_id, is_meta } => {
             ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
                 output_idx: *output_idx as usize,
                 table: reader_table(*file_path_id, tensor_shape),
+                is_meta: *is_meta,
             })
         }
         // KVRead/KVWrite are Phase 4 BSV-only IO units (see

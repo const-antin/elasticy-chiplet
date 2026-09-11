@@ -362,7 +362,7 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
         IOCfg::AWRandom{input_data_idx, input_addr_idx, tensor_shape, base_addr, file_path_id, scale_row, scale_col} =>
             format!("tagged Valid (tagged Tag_AW_Random AW_RandomCfg{{input_data_idx: {}, input_addr_idx: {}, tensor_shape: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*input_data_idx), bsv_i32(*input_addr_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
-        IOCfg::SG{output_idx,tensor_shape, file_path_id} =>
+        IOCfg::SG{output_idx,tensor_shape, file_path_id, ..} =>
             format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::KVRead{output_idx, idx_in_idx, seq_len_in_idx, tensor_shape, out_shape, stride, transposed: _, file_path_id, trigger_rank, row_offset} =>
@@ -1219,5 +1219,26 @@ mod tests {
         assert!(cfg.starts_with("tagged Valid (tagged Tag_KVWrite KVWriteCfg{"));
         assert!(cfg.contains("per_head_stride_byte: 128"));
         assert!(!out_bool);
+    }
+
+    #[test]
+    fn scalar_metadata_and_selector_masks_share_selectgen_codegen() {
+        for is_meta in [false, true] {
+            let output = ChannelID::new();
+            let node = nodes::SelectGen::new_with_tile_size(output, 99,
+                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                vec![SymTileDim::Static(32)], is_meta);
+            let nodes: Vec<Box<dyn Node>> = vec![Box::new(node)];
+            let lanes = HashMap::from([(output, 2)]);
+            let cfgs = collect_io_cfg_for_group(&nodes, &[0], &lanes,
+                &HashMap::new(), &HashMap::new(), 0);
+            let cfg = &cfgs[&nodes[0].get_id()];
+            assert!(matches!(cfg, IOCfg::SG { is_meta: m, output_idx: 2, .. } if *m == is_meta));
+            let (bsv, is_source) = emit_io_union(cfg);
+            assert!(is_source);
+            assert!(bsv.contains("Tag_SelectGen SelectGenCfg"));
+            assert!(!bsv.contains("Tag_MetaDataGen"));
+            assert!(bsv.contains("file_path_id: 99"));
+        }
     }
 }

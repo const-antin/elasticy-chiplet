@@ -164,8 +164,8 @@ impl IoUnit {
     }
 
     /// `SelectGen`: stream `table[i]` one element per cycle,
-    /// with BSV's fixed (not loop-derived) stop-token scheme: 3 for every
-    /// element but the last, 4 (and end=1) for the last. No upstream to
+    /// with BSV's fixed (not loop-derived) stop-token scheme: 2 for every
+    /// element but the last, 3 (and end=1) for the last. No upstream to
     /// inherit a t_st from, so it's always 0 (`ReconfigurableIOUnit.bsv`'s
     /// `mkSelectGen`).
     /// `as_mask`: emit each table entry as [`Data::Mask128`] rather than a
@@ -186,7 +186,7 @@ impl IoUnit {
             return;
         }
         let is_last = i + 1 == table.len();
-        let (st, end) = if is_last { (4, 1) } else { (3, 0) };
+        let (st, end) = if is_last { (3, 1) } else { (2, 0) };
         self.emit(
             output_idx,
             ChannelMessage::inner(
@@ -565,7 +565,7 @@ impl Module for IoUnit {
                 }
             }
             ReconfigurableIoUnitConfig::SelectGen(c) => {
-                self.run_table_stream(c.output_idx, &c.table, true)
+                self.run_table_stream(c.output_idx, &c.table, !c.is_meta)
             }
             // `mkAR_Const` (`codegen_config.rs`'s `IOCfg::ARConst` doc): a
             // source that emits its config-literal value `c.count` times then
@@ -931,4 +931,32 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn unified_reader_preserves_metadata_values_and_selector_payload_types() {
+        use crate::hwsim::elasticy::configs::SelectGenConfig;
+        for is_meta in [false, true] {
+            let mut sim = Simulation::new();
+            let (unit, _, outputs) = build(&mut sim);
+            unit.reconfigure(Some(ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
+                output_idx: 0, table: vec![6, 7, 14], is_meta,
+            })));
+            for (i, expected) in [6, 7, 14].into_iter().enumerate() {
+                sim.run_until(20, || outputs[0].not_empty());
+                let msg = outputs[0].first();
+                outputs[0].deq();
+                outputs[0].commit();
+                let ChannelMessageBody::Inner((data, st, end, t_st)) = msg.body else {
+                    panic!("expected reader data");
+                };
+                match (is_meta, data) {
+                    (true, Data::Tile(tile)) => assert_eq!(tile.vals[0], expected),
+                    (false, Data::Mask128(mask)) => assert_eq!(mask, expected as u128),
+                    other => panic!("wrong unified-reader payload: {other:?}"),
+                }
+                assert_eq!((st, end, t_st), if i == 2 { (3, 1, 0) } else { (2, 0, 0) });
+            }
+            assert!(unit.all_outputs_end_token_dequeued());
+        }
+    }
 }
