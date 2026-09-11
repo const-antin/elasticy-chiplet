@@ -38,8 +38,8 @@ module mkPMULateEndTokenTest(Empty);
         outs[1].deq;
         case (m.body) matches
             tagged Tag_Data {.data, .st, .tst}: begin
-                if (st != (count == 31 ? 4 : 2)) begin
-                    $display("FAIL: wrong output stop count=%0d st=%0d", count, st);
+                if (ends != 0 || count >= 32 || st != (count == 31 ? 4 : 2)) begin
+                    $display("FAIL: unexpected output data count=%0d ends=%0d st=%0d", count, ends, st);
                     $finish(1);
                 end
                 count <= count + 1;
@@ -83,8 +83,8 @@ module mkPMULateEndTokenTest(Empty);
         await(count == 32);
         delay(512);
         action
-            if (ends != 1) begin
-                $display("FAIL: input End lost after all %0d data tiles drained", count);
+            if (count != 32 || ends != 1) begin
+                $display("FAIL: wrong completion state count=%0d ends=%0d", count, ends);
                 $finish(1);
             end else $display("PASS: End forwarded once after 32 data tiles (early=%0d backpressure=%0d)", early_end, backpressure);
         endaction
