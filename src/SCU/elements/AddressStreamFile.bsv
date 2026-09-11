@@ -1,0 +1,145 @@
+package AddressStreamFile;
+import AddressStream::*;
+import Configs::*;
+import Parameters::*;
+import Types::*;
+import GetPut::*;
+import PathForId::*;
+import Vector::*;
+
+// Compatibility for hand-authored linear configs. New compiler output embeds
+// the table in AddressStreamCfg, so synthesis never depends on a file loader.
+function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(ReconfigurableIOUnitConfig oldCfg);
+    actionvalue
+        Maybe#(AddressStreamCfg) result = normalizeAddressStreamCfg(oldCfg);
+        Bool literal = case (oldCfg) matches
+            tagged Tag_AR_Const .*: True;
+            default: False;
+        endcase;
+        if (!isValid(result) && !literal)
+            $fatal(1, "Invalid or unrepresentable legacy address configuration");
+        `ifndef SYNTHESIS
+        if (oldCfg matches tagged Tag_AR_Linear .x &&& x.ragged_file_path_id >= 0 &&& result matches tagged Valid .initialCfg) begin
+            AddressStreamCfg c = initialCfg;
+            let f <- $fopen(PathForId::pathForId(unpack(truncate(pack(x.ragged_file_path_id)))), "r");
+            if (f == InvalidFile) $fatal(1, "Cannot open legacy ragged extent file");
+            // Keep each entry's EOF predicate independent. Accumulating an
+            // eof flag across this unrolled loop makes full IO elaboration
+            // spend minutes comparing nested predicates. Repeated fgetc at
+            // EOF returns -1 and leaves the remaining default extents intact.
+            for (Integer i=0; i<64; i=i+1) begin
+                Bit#(32) value = 0;
+                Int#(32) ch <- $fgetc(f);
+                if (ch != -1) begin
+                    for (Integer k=0; k<8; k=k+1) begin
+                        if (k != 0) ch <- $fgetc(f);
+                        if (!((ch>=48 && ch<=57)||(ch>=65 && ch<=70)||(ch>=97 && ch<=102)))
+                            $fatal(1, "Malformed ragged extent hex");
+                        Bit#(4) digit = truncate(pack(ch<=57 ? ch-48 : (ch<=70 ? ch-55 : ch-87)));
+                        value = (value << 4) | zeroExtend(digit);
+                    end
+                    Int#(32) newline <- $fgetc(f);
+                    if (newline == 13) newline <- $fgetc(f);
+                    if (newline != 10 && newline != -1) $fatal(1, "Malformed ragged extent line");
+                    c.ragged_extents[i] = unpack(value);
+                end
+            end
+            $fclose(f);
+            result = tagged Valid c;
+        end
+        `endif
+        return result;
+    endactionvalue
+endfunction
+
+// Simulation-only fixed-width hex words, LF terminated. Byte addresses refer
+// to payload bytes, not ASCII positions. File navigation is sequential because
+// Bluesim does not implement $fseek. RDA users connect the engine directly.
+interface AddressStreamFile;
+    method Action configure(Maybe#(AddressStreamCfg) cfg);
+    method Bool idle();
+endinterface
+module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)(AddressStreamFile);
+    Reg#(Int#(32)) fileId <- mkReg(-1);
+    Reg#(Bool) enabled <- mkReg(False);
+    Reg#(Maybe#(Tile)) pending <- mkReg(tagged Invalid);
+    Reg#(Bool) busy <- mkReg(False);
+    Reg#(Bool) mockWrites <- mkReg(False);
+    Reg#(AddressRequest) request <- mkRegU;
+    Reg#(UInt#(64)) cursor <- mkReg(0);
+    Reg#(UInt#(64)) target <- mkReg(0);
+    Reg#(UInt#(32)) digitIndex <- mkReg(0);
+    Reg#(Tile) accumulator <- mkReg(0);
+    PulseWire reconfiguring <- mkPulseWire;
+    `ifndef SYNTHESIS
+    Reg#(File) handle <- mkRegU;
+    `endif
+    rule reply (pending matches tagged Valid .v &&& !reconfiguring);
+        responses.put(v); pending <= tagged Invalid;
+    endrule
+    rule start (enabled && !busy && !isValid(pending) && !reconfiguring);
+        let req <- requests.get;
+        request <= req;
+        `ifndef SYNTHESIS
+        // Shape/control validation may discard tensor writes while preserving
+        // engine requests and AW events. Real metadata reads are unaffected.
+        if (fileId >= 0 && !(req.write && mockWrites)) begin
+            UInt#(64) bytes = zeroExtend((req.bits + 7) / 8);
+            if (bytes == 0 || req.address % bytes != 0)
+                $fatal(1, "AddressStreamFile: beat address must be aligned");
+            String path = PathForId::pathForId(unpack(truncate(pack(fileId))));
+            File f <- $fopen(path, req.write ? "r+" : "r");
+            if (f == InvalidFile && req.write) f <- $fopen(path, "w+");
+            if (f == InvalidFile) $fatal(1, "AddressStreamFile: cannot open %s", path);
+            handle <= f;
+            target <= (req.address / bytes) * (zeroExtend((req.bits + 3) / 4) + 1);
+            cursor <= 0; busy <= True; digitIndex <= 0; accumulator <= 0;
+        end else if (!req.write) pending <= tagged Valid 0;
+        `else
+        $fatal(1, "Connect mkReconfigurableIOUnitRDA to memory for synthesis");
+        `endif
+    endrule
+    `ifndef SYNTHESIS
+    rule seek (busy && cursor < target && !reconfiguring);
+        Int#(32) ch <- $fgetc(handle);
+        if (ch == -1) begin
+            if (!request.write) $fatal(1, "AddressStreamFile: read past EOF");
+            // Extend an output image with explicit zero words.
+            if (cursor % (zeroExtend(((request.bits+3)/4))+1) == zeroExtend(((request.bits+3)/4)))
+                $fwrite(handle, "\n");
+            else $fwrite(handle, "0");
+        end
+        cursor <= cursor + 1;
+    endrule
+    rule transfer (busy && cursor == target && digitIndex < (request.bits+3)/4 && !reconfiguring);
+        if (request.write) begin
+            UInt#(32) shift = (((request.bits+3)/4)-1-digitIndex)*4;
+            Bit#(4) digit = truncate(request.data >> shift);
+            $fwrite(handle, "%h", digit);
+        end else begin
+            Int#(32) ch <- $fgetc(handle);
+            if (!((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)))
+                $fatal(1, "AddressStreamFile: short or malformed hex word");
+            Bit#(4) digit = truncate(pack(ch <= 57 ? ch-48 : (ch <= 70 ? ch-55 : ch-87)));
+            accumulator <= (accumulator << 4) | zeroExtend(digit);
+        end
+        digitIndex <= digitIndex + 1;
+    endrule
+    rule close_word (busy && cursor == target && digitIndex == (request.bits+3)/4 && !reconfiguring);
+        if (request.write) $fwrite(handle, "\n");
+        $fclose(handle);
+        busy <= False;
+        if (!request.write) pending <= tagged Valid accumulator;
+    endrule
+    `endif
+    method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !isValid(pending));
+        reconfiguring.send; enabled <= isValid(c);
+        fileId <= isValid(c) ? fromMaybe(?, c).file_path_id : -1;
+        `ifndef SYNTHESIS
+        Bool mock <- $test$plusargs("mock-tensor-writes");
+        mockWrites <= mock;
+        `endif
+    endmethod
+    method Bool idle = !busy && !isValid(pending);
+endmodule
+endpackage

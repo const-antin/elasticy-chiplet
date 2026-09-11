@@ -126,8 +126,9 @@ mode retains BSC's platform defaults. macOS has no Linux `-Bsymbolic` binding.
 
 Protocol version 3 advertises one-lane geometry. The data BDPI envelope remains
 1086 bits; the internal one-bit VC flit is narrower. Programming uses a separate
-2048-bit envelope with one-bit scalars, or 4096 bits with four-bit scalars. Compile
-time checks ensure the hardware payloads fit. Programming padding is truncated
+8192-bit envelope for either scalar width. The unified IO configuration includes
+its ragged-extent table and exceeds the previous 4096-bit envelope. Compile-time
+checks ensure the hardware payloads fit. Programming padding is truncated
 before `write_config`; it does not become part of the mesh data flit. The DAM
 library itself is unchanged and remains pinned by `setup_dam.py`.
 
@@ -143,3 +144,5 @@ Changing only the mesh size or bandwidth in the JSON reuses the model. Changing
 scalar width also requires re-encoding and setting `scalar_bits` in the JSON.
 `run_flow` performs both steps consistently. All workers acknowledge their runtime
 locations before global instruction loading and start.
+
+For shape/control validation with tensor-file output deferred, set `DAM_MOCK_TENSOR_WRITES=1`. Workers receive `+mock-tensor-writes`: the address engine still accepts every write and emits AW events with the original file ID, but the file adapter discards write payloads. Real metadata/selector reads and the default file-writing behavior are unchanged. This switch does not validate output tensor files.

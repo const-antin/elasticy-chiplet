@@ -40,9 +40,11 @@ def main():
     build = args.build_dir.resolve()
     build.mkdir(parents=True, exist_ok=True)
     compiler = os.environ.get('CXX') or shutil.which('clang++') or 'c++'
-    config_bits = 2048 if args.scalar_bits == 1 else 4096
+    # Unified IO includes its ragged table: AnyGroupConfig exceeds 4096 bits.
+    # The bridge and runtime negotiate this separate programming envelope.
+    config_bits = 8192
     inputs = {'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
-              'protocol_version': PROTOCOL, 'bsc': str(Path(bsc).resolve()),
+              'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
               'architecture': platform.machine()}
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:

@@ -84,6 +84,9 @@ impl NodeWorker {
         listener.set_nonblocking(true)?;
         let log_file = File::create(log).with_context(|| format!("creating {}", log.display()))?;
         let mut command = Command::new(&executable);
+        if std::env::var("DAM_MOCK_TENSOR_WRITES").as_deref() == Ok("1") {
+            command.arg("+mock-tensor-writes");
+        }
         let (preload_key, helper_name) = if cfg!(target_os = "macos") {
             ("DYLD_INSERT_LIBRARIES", "stackfix.dylib")
         } else {

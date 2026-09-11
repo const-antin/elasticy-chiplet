@@ -17,10 +17,16 @@ import SerDesInstruction::*;
 import Reconfigurable_Any::*;
 import ChipletBandwidth::*;
 import SynthChipletBandwidth::*;
+import GetPut::*;
+import AddressStream::*;
 
 typedef TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT) CHIPLET_SIDE_PORTS;
 
 interface ChipletSystem;
+    // External memory ports indexed [cy * CHIPS_X + cx][io].
+    // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY for external attachment.
+    interface Vector#(NUM_CHIPS, Vector#(NUM_IO, Get#(AddressRequest))) memory_requests;
+    interface Vector#(NUM_CHIPS, Vector#(NUM_IO, Put#(Tile))) memory_responses;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
     method Action write_config(AnyGroupConfig cfg);
     method Action start();
@@ -138,6 +144,11 @@ module mkChipletSystem(ChipletSystem);
             end
         end
 
+    function Vector#(NUM_IO, Get#(AddressRequest)) f_memory_requests(ModernHeteroSystem s) = s.memory_requests;
+    function Vector#(NUM_IO, Put#(Tile)) f_memory_responses(ModernHeteroSystem s) = s.memory_responses;
+
+    interface memory_requests = map(f_memory_requests, chips);
+    interface memory_responses = map(f_memory_responses, chips);
     interface decoder = chips[0].decoder;
     method Action write_config(AnyGroupConfig cfg);
         // Each physical scheduler accepts only its absolute placement.

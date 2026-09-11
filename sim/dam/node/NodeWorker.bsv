@@ -14,7 +14,7 @@ import Reconfigurable_Any::*;
 // against the actual types below so a hardware ABI change fails at build time.
 typedef 1086 WireBits;
 `ifndef DAM_CONFIG_BITS
-`define DAM_CONFIG_BITS 2048
+`define DAM_CONFIG_BITS 8192
 `endif
 typedef `DAM_CONFIG_BITS ConfigBits;
 

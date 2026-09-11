@@ -31,10 +31,15 @@ import SynthInterconnect::*;
 import SynthInvalidationArbiter::*;
 import PMUTypes::*;
 import OffChipCredit::*;
+import AddressStream::*;
 
 typedef 512 NUM_MAX_INSTRUCTIONS;
 
 interface ModernHeteroSystem;
+    // One external memory connection per IO group, indexed like io_units.
+    // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY to disable the file backend.
+    interface Vector#(NUM_IO, Get#(AddressRequest)) memory_requests;
+    interface Vector#(NUM_IO, Put#(Tile)) memory_responses;
     method Action set_location(UInt#(32) x, UInt#(32) y);
     method Location location;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
@@ -452,6 +457,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         end
     endrule
 
+    function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
+    function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
+
     interface decoder = instruction_decoder;
 
     // Location is a one-time transaction propagated before any configuration.
@@ -523,6 +531,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) b = b && pmu_units[i].is_finished();
         return b;
     endmethod
+
+    interface memory_requests = map(io_memory_requests, io_units);
+    interface memory_responses = map(io_memory_responses, io_units);
 
     interface data_edge_left   = vc_interconnect.data_edge_left;
     interface data_edge_right  = vc_interconnect.data_edge_right;

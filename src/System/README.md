@@ -41,6 +41,45 @@ The top-level interface exposed by `mkModernHeteroSystem`:
 | `is_initialized` | `Bool` | Always `True`; ready flag for the testbench. |
 | `print_all_pmu_stats` | `Action` | Dump PMU performance counters to the simulation log. |
 
+### External IO memory ports
+
+`ModernHeteroSystem` exposes `memory_requests[io]` (`Get#(AddressRequest)`)
+and `memory_responses[io]` (`Put#(Tile)`) for every `NUM_IO` group. The IO
+index is the same index used by the system's IO placement and credit arbiter.
+`MultiChipSystem` and `ChipletSystem` expose these interfaces as
+`memory_requests[chip][io]` and `memory_responses[chip][io]`, where
+`chip = cy * CHIPS_X + cx`.
+
+These are direct interface forwards: requests and responses retain the IO
+group's readiness, backpressure, and credit handling. An external memory
+attachment must return each read response on the same `[chip][io]` port that
+issued its request. Writes commit on request acceptance and do not take a
+read response. No memory model, arbitration, or response routing is added
+at the system boundary.
+
+Compile with `SYNTHESIS` or `ADDRESS_STREAM_EXTERNAL_MEMORY` when attaching
+external memory. Without either define, the existing file backend remains
+attached for Bluesim; do not also drive the exposed memory interfaces in
+that mode. The built-in system runner testbenches do not attach external
+memory: external-memory mode requires a caller that services these ports.
+
+For a package/type check of these exported interfaces:
+
+```sh
+system_memory_build=$(mktemp -d "${TMPDIR:-/tmp}/system-memory-reexport.XXXXXX")
+LC_ALL=C bsc -u -cpp -Xcpp -Wno-invalid-pp-token -no-elab \
+  -D ADDRESS_STREAM_EXTERNAL_MEMORY \
+  -bdir "$system_memory_build" -info-dir "$system_memory_build" \
+  -p 'src:src/Misc:src/SMU:src/Cache:src/OffChip:src/Handshake:src/SCU:src/SCU/Operators:src/SCU/Groups:src/SCU/elements:src/Scheduler:src/Scheduler/Synth:src/Interconnect:src/System:src/System/Synth:res:+' \
+  src/System/ChipletSystem.bsv
+```
+
+This checks `ModernHeteroSystem.bsv`, `MultiChipSystem.bsv`, and
+`ChipletSystem.bsv`, including the exported vector interfaces. It does not
+establish full-system elaboration, scheduling, or runtime memory behavior.
+See [address-stream verification](../../docs/address-stream.md#verification)
+for the external-memory wrapper RTL and IO-group runtime tests.
+
 ### `FIFO_Nto1_IFC#(n, t)`
 
 | Sub-interface | Description |
