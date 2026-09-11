@@ -17,15 +17,35 @@ Self-gates: silently exits 0 if the file does not contain writeInstruction.
 import re
 import sys
 import os
+import shlex
 from collections import defaultdict
 
-GRID_N = 4
+def hardware_geometry(build_definitions):
+    """Read the same -D values passed to BSC, preserving legacy defaults."""
+    tokens = iter(shlex.split(build_definitions))
+    defines = {}
+    for token in tokens:
+        if token == "-D":
+            definition = next(tokens, "")
+        elif token.startswith("-D"):
+            definition = token[2:]
+        else:
+            continue
+        name, _, value = definition.partition("=")
+        defines[name] = value or "1"
+    if "CHIPLET_SYSTEM" not in defines:
+        return 4, 1, 1, False
+    n = int(defines.get("CHIPLET_GRID_N", "1"))
+    x = int(defines.get("CHIPLET_GRID_X", "2"))
+    y = int(defines.get("CHIPLET_GRID_Y", "2"))
+    if min(n, x, y) <= 0 or x * (2*n+1) > 64 or y * (2*n+2) > 64:
+        raise ValueError("invalid chiplet grid or global coordinate overflow")
+    return n, x, y, True
 
 # Multi-chip arrangement (mirrors Parameters.bsv). The fabric is a CHIPS_X x CHIPS_Y
 # grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
 # (cx * per-chip-width, cy * per-chip-height).
-CHIPS_X = 1
-CHIPS_Y = 1
+GRID_N, CHIPS_X, CHIPS_Y, CHIPLET_MODE = hardware_geometry(os.environ.get("BSC_DEFS", ""))
 
 # ---------------------------------------------------------------------------
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
@@ -130,8 +150,14 @@ _PLACE_RE = re.compile(
 _ORDER_RE = re.compile(r"order_index:\s*(\d+)")
 
 _GPID_RE = re.compile(
-    r"GlobalPortID\{\s*sid:\s*StreamID\{\s*id:\s*(\d+)\s*,"
+    r"GlobalPortID\s*\{\s*sid:\s*StreamID\s*\{\s*id:\s*(\d+)\s*,"
     r"\s*compute_type:\s*(ComputeType_\w+)\s*\}\s*,\s*pid:\s*(\d+)\s*\}"
+)
+
+_TARGET_LOC_RE = re.compile(
+    r"TargetLoc\s*\{\s*gpid:\s*" + _GPID_RE.pattern +
+    r"\s*,\s*location:\s*Location\s*\{\s*x:\s*fromInteger\((\d+)\)"
+    r"\s*,\s*y:\s*fromInteger\((\d+)\)\s*\}\s*\}"
 )
 
 _PARALLEL_BLOCK_RE = re.compile(
@@ -452,6 +478,10 @@ def check_cross_edge_budget(configs, n):
     crossings, which the fabric cannot do in a single hop -- they must be relayed through
     an egress/ingress pair on every intermediate chip.
     """
+    # Credit-preserving ChipletSystem uses routed, backpressured boundary
+    # links, not the legacy one-stream ingress/egress resource model below.
+    if CHIPLET_MODE:
+        return []
     errors = []
     w, h = per_chip_width(n), per_chip_height(n)
 
@@ -748,15 +778,22 @@ def check_unit_inputs(configs, full_text):
     errors = []
 
     # ----- Level 1: between groups -------------------------------------------
-    # A target's GlobalPortID fully specifies its destination (sid/type/pid) no
-    # matter how the targets vector is written (inline list, `targets[i] = ...`
-    # assignments, replicate(...)), so scan every GlobalPortID literal in the
-    # file: the consumer's fed input port is the target's pid.
+    # Local stream IDs require the physical destination from TargetLoc.
+    # Bare GlobalPortID literals remain supported for legacy globally-unique
+    # IDs, but cannot make a same-ID consumer at another location look fed.
     external_in = defaultdict(set)
-    for m in _GPID_RE.finditer(full_text):
+    located = list(_TARGET_LOC_RE.finditer(full_text))
+    for m in located:
         sid = int(m.group(1))
         ctype = CT_MAP.get(m.group(2), m.group(2))
-        external_in[(sid, ctype)].add(int(m.group(3)))
+        xy = (int(m.group(4)), int(m.group(5)))
+        external_in[(sid, ctype, xy)].add(int(m.group(3)))
+    for m in _GPID_RE.finditer(full_text):
+        if any(loc.start() <= m.start() < loc.end() for loc in located):
+            continue
+        sid = int(m.group(1))
+        ctype = CT_MAP.get(m.group(2), m.group(2))
+        external_in[(sid, ctype, None)].add(int(m.group(3)))
 
     # ----- Level 2: within each group (ordered operator pipeline) ------------
     for cfg in configs:
@@ -773,7 +810,9 @@ def check_unit_inputs(configs, full_text):
         if any(tag is not None and tag not in UNIT_PORTS for _, tag, _ in slots):
             continue
 
-        fed = set(external_in.get((cfg["stream_id"], cfg["compute_type"]), set()))
+        key = (cfg["stream_id"], cfg["compute_type"])
+        fed = set(external_in.get((*key, cfg["placement"]), set()))
+        fed.update(external_in.get((*key, None), set()))
 
         for slot_name, tag, seg in slots:
             if tag is None:
