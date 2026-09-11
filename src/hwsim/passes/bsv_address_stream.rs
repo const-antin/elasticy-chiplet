@@ -193,8 +193,11 @@ pub fn collect(
                 c.file = ar.file_path_id.try_into().unwrap();
                 if let Some(base) = ar.bsv_random_base_byte {
                     let beats = physical_beats(&dims(&ar.tensor_shape_tiled));
+                    // Reference reads use the payload as an expert index and
+                    // inherit the triggering stream's stop ranks. A plain
+                    // Address start drops those boundaries during BSV lowering.
                     c.start = format!(
-                        "tagged Address {{input_idx: {pulse_in_idx}, scale: ({beats} * {bytes})}}"
+                        "tagged IndexedPulse {{input_idx: {pulse_in_idx}, scale: ({beats} * {bytes}), trigger_rank: {trigger_rank}}}"
                     );
                     c.base = format!("({base} + {})", c.base);
                 }
@@ -646,6 +649,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn unified_address_stream_indexed_reference_preserves_trigger_rank() {
+        let input = ChannelID::new();
+        let output = ChannelID::new();
+        let mut reader = nodes::AddressReaderRef::new(input, output, 507, 2, Scalar::FP32(0.));
+        reader.tile_size = Some(tile());
+        reader.tensor_shape_tiled = sym(&[0, 8, 8]);
+        reader.out_shape_tiled = sym(&[0, 8, 8]);
+        reader.stride_tiled = sym(&[0, 16, 1]);
+        reader.bsv_random_base_byte = Some(4096);
+        let id = reader.get_id();
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(reader)];
+        let configs = collect(&graph, &[0], &HashMap::from([(output, 3)]),
+            &HashMap::from([(input, 1)]), &HashMap::new(), 0, 16);
+        let BsvIo::Stream(c) = &configs[&id] else { panic!("expected stream"); };
+        assert_eq!(c.start,
+            "tagged IndexedPulse {input_idx: 1, scale: (64 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), trigger_rank: 2}");
+        assert_eq!(c.base, "(4096 + 0)");
+        assert_eq!(c.shape, [0, 8, 8]);
+        // Ordinary RandomAddressReader remains unmerged; only a reference
+        // read inherits the stop ranks of its triggering tensor stream.
+        let fs = fixtures();
+        let BsvIo::Stream(random) = &fs[3] else { panic!("expected random stream"); };
+        assert!(random.start.starts_with("tagged Address {"));
+    }
+
+    #[test]
     fn unified_address_stream_parser_preserves_random_byte_base() {
         use crate::proto_driver::proto_headers::step_perf_ir_proto as p;
         let scalar = p::DataType {
@@ -734,7 +763,9 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(random.base, "(2147483648 + 0)");
-        assert!(random.start.starts_with("tagged Address"));
+        assert!(random.start.starts_with("tagged IndexedPulse"));
+        // This scalar producer is downtiled with physical trigger rank 2.
+        assert!(random.start.contains("trigger_rank: 2"));
         assert_eq!(random.shape, [0, 2, 1]);
     }
 
