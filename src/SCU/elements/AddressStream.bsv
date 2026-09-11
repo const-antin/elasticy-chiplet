@@ -246,6 +246,11 @@ module mkAddressStream(AddressStream);
                 Bool launch = True;
                 case (cfg.start) matches
                     tagged Pulse .p: launch = st >= p.trigger_rank;
+                    tagged IndexedPulse .p: begin
+                        launch = st >= p.trigger_rank;
+                        if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
+                        base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(p.scale);
+                    end
                     tagged Address .a: begin
                         if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(a.scale);
@@ -334,6 +339,7 @@ module mkAddressStream(AddressStream);
             Bool merge = False;
             case (cfg.start) matches
                 tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+                tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
                 tagged KV .k: if (!k.last_only) begin
                     trigger = k.trigger_rank; merge = True;
                     if (remaining == 1) begin

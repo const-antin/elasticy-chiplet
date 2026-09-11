@@ -296,6 +296,9 @@ fn available(
         }
     }
 }
+// Includes the count header; matches ModernHeteroSystem.NUM_MAX_INSTRUCTIONS.
+const INSTRUCTION_CAPACITY: usize = 1024;
+
 fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
     let text = fs::read_to_string(path)?;
     let lines: Vec<_> = text
@@ -306,7 +309,7 @@ fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
     ensure!(!lines.is_empty(), "empty instruction file");
     let count = usize::from_str_radix(lines[0], 16).context("instruction count")?;
     ensure!(
-        count < 512 && lines.len() == count + 1,
+        count < INSTRUCTION_CAPACITY && lines.len() == count + 1,
         "invalid instruction count/length"
     );
     lines[1..]
@@ -745,6 +748,41 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn instruction_capacity_matches_hardware() {
+        let hardware = include_str!("../../../../src/System/ModernHeteroSystem.bsv");
+        assert!(hardware.contains(&format!(
+            "typedef {INSTRUCTION_CAPACITY} NUM_MAX_INSTRUCTIONS;"
+        )));
+    }
+
+    #[test]
+    fn instruction_capacity_includes_count_header() {
+        let path = std::env::temp_dir().join(format!(
+            "dam-instruction-capacity-{}.hex",
+            std::process::id()
+        ));
+        for count in [820, 1023] {
+            fs::write(
+                &path,
+                format!("{count:08x}\n{}", "00000001\n".repeat(count)),
+            )
+            .unwrap();
+            let parsed =
+                instructions(&path, 1).expect("valid workload must fit 1024-entry decoder");
+            assert_eq!(parsed.len(), count);
+            assert!(parsed.iter().all(|words| words == &[1]));
+        }
+        fs::write(&path, format!("00000400\n{}", "00000001\n".repeat(1024))).unwrap();
+        assert!(
+            instructions(&path, 1).is_err(),
+            "header needs one decoder entry"
+        );
+        fs::write(&path, "00000334\n00000001\n").unwrap();
+        assert!(instructions(&path, 1).is_err(), "truncated input must fail");
+        fs::remove_file(path).unwrap();
+    }
 
     fn exercise(epochs: Arc<Epochs>, histories: Vec<Vec<Vec<Activity>>>) -> Vec<Result<bool>> {
         let (tx, rx) = mpsc::channel();

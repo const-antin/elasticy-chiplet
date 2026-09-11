@@ -223,6 +223,7 @@ module mkBSV_PMU#(
     // standalone Tag_EndToken on each output after that output's final real beat.
     Reg#(Bool) rg_data_stream_closed  <- mkConfigReg(False);
     Reg#(Bool) rg_token_stream_closed <- mkConfigReg(False);
+    Reg#(Bool) rg_data_end_announced <- mkConfigReg(False);
     // Snapshot of rg_last_written taken on the data-side end-token beat, i.e. the
     // location of the final stored tile. The read side needs this to tell the last
     // read of the LAST chunk from the last read of every other chunk: `dealloc`
@@ -1249,6 +1250,8 @@ module mkBSV_PMU#(
             // a recycled VP could otherwise make isFinalDataBeat fire early.
             if (rg_data_stream_closed) begin
                 rg_data_stream_closed <= False;
+                rg_token_stream_closed <= False;
+                rg_data_end_announced <= False;
                 rg_et_last_loc        <= tagged Invalid;
                 rg_release_closed     <= False;
             end
@@ -3361,6 +3364,27 @@ module mkBSV_PMU#(
             return False;
     endfunction
 
+    // The final read can retire BEFORE the separate input End beat arrives.
+    // In that order do_ack cannot recognize a final beat, and no later data
+    // acknowledgement will revisit the close. Token End is ordered after every
+    // read ref; once both streams close and every read/accum path drains, emit
+    // the missing End. Never let it overtake a buffered tile or a repeat.
+    rule close_drained_nonparallel_stream (
+            configured == CONFIGURED && !w_reconfiguring && !w_restoring
+            && !rg_parallel_active && !rg_passthrough
+            && rg_data_stream_closed && rg_token_stream_closed
+            && !rg_data_end_announced
+            && !isValid(rg_next_to_dequeue) && !isValid(rg_next_pending_load)
+            && !isValid(rg_token_lookahead_loc) && !repeat_in_progress
+            && !load_buf.notEmpty && !rg_pending_ack_data[0]
+            && !rg_load_bram_pending[1] && !oc_read_active
+            && !rg_accum_bram_pending[1] && !rg_accum_dirty
+            && !rg_accum_reducing && !rg_pr_reading
+            && !isValid(rg_pending_token_out[0]) && !isValid(rg_par_pending_token));
+        rg_data_et_pending[0] <= True;
+        rg_data_end_announced <= True;
+    endrule
+
     PulseWire do_deq <- mkPulseWire;
     rule deq if (do_deq);
         load_buf.deq;
@@ -3374,8 +3398,10 @@ module mkBSV_PMU#(
     rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
         // The stream's last real data beat has gone out: arm the standalone
         // Tag_EndToken that now follows it.
-        if (isFinalDataBeat(e))
+        if (isFinalDataBeat(e)) begin
             rg_data_et_pending[0] <= True;
+            rg_data_end_announced <= True;
+        end
         // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
         //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
@@ -3902,6 +3928,7 @@ module mkBSV_PMU#(
         // End-token transport state is per-stream; a reconfigure starts a new one.
         rg_data_stream_closed  <= False;
         rg_token_stream_closed <= False;
+        rg_data_end_announced <= False;
         rg_et_last_loc         <= tagged Invalid;
         rg_last_stored_loc     <= tagged Invalid;
         rg_release_closed      <= False;
