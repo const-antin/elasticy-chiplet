@@ -2224,13 +2224,15 @@ module mkMetaDataGen#(
     rule stream (opened && r.ready() && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
         let sel128 <- r.read(nextIdx);
         Tile tile = zeroExtend(pack(sel128));
-        StopToken st = (nextIdx == 63) ? 4 : 3;
+        // Scalar metadata has two trailing singleton tile dimensions, like
+        // SelectGen: ordinary entries close two levels; the final closes three.
+        StopToken st = (nextIdx + 1 == numLines) ? 3 : 2;
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
-        if (nextIdx == 63) begin
+        if (nextIdx + 1 == numLines) begin
             rg_pending_end_token <= True;
         end
     endrule
