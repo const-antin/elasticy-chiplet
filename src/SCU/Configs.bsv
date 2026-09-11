@@ -668,10 +668,9 @@ typedef struct {
     Opcode opc;
     Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    // When set, skip the st/end_token agreement checks and take the output's
-    // st/end_token/t_st from input 1 instead of input 0 -- for folds where
-    // input 0 is loop-carried state with no meaningful tokens of its own
-    // (e.g. a Scan loop's Select feedback).
+    // Scan folds take physical st from input 1 and logical t_st=max(input0,
+    // input1), preserving Select's loop boundary. Both inputs must end before
+    // emitting the standalone end token.
     Bool tokens_from_input_1;
     // Skip the agreement check while still taking the output's tokens from
     // input 0. The mirror image of `tokens_from_input_1`, for the case where
