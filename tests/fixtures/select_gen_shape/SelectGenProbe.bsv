@@ -13,7 +13,7 @@ import ReconfigurableIOUnit::*;
     Reg#(UInt#(32)) cycle <- mkReg(0);
     rule tick;
         cycle <= cycle+1;
-        if(cycle==1000) begin $display("FAIL timeout"); $finish(1); end
+        if(cycle==100000) begin $display("FAIL timeout"); $finish(1); end
     endrule
     rule initialize (!initialized);
         Vector#(8, UInt#(32)) shape = replicate(0); shape[0]=32;

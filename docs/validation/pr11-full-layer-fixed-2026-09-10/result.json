@@ -1,0 +1,32 @@
+{
+  "result": "PASS",
+  "execution_cycles": 63516,
+  "global_done_cycle": 63631,
+  "run_dir": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/pr11-layer-validation/example/out/pr11-full-layer/hwsim/dam/run-dl9ixk3b",
+  "model": "a21ea09a890049828cef0515335cf377a814a9ed9bf4f016b01557f4e6a571a9",
+  "tensor_reads": "file_path_id=-1",
+  "tensor_writes": "DAM_MOCK_TENSOR_WRITES=1",
+  "control_metadata": "real files 90,91,92",
+  "writer_events": {
+    "132": {
+      "AW_TRACE": 512,
+      "AW_END": 1
+    },
+    "159": {
+      "AW_TRACE": 16,
+      "AW_END": 1
+    },
+    "116": {
+      "AW_TRACE": 512,
+      "AW_END": 1
+    }
+  },
+  "final_output_shape": [
+    1,
+    1,
+    2,
+    8
+  ],
+  "final_output_stop_sequence": "all 16 match DFSIM",
+  "file_output_validation": "deferred"
+}

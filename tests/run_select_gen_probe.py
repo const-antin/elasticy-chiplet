@@ -32,7 +32,7 @@ def main():
         out = Path(directory)
         np.save(out / "MetadataGen_90.npy", np.arange(32, dtype=np.uint64))
         emitter._emit_spec(
-            out, {"file_path_id": 90, "total_tiles": 32, "reader_kind": "metadata_gen"},
+            out, {"file_path_id": 90, "total_tiles": 32, "reader_kind": "metadata_gen", "metadata_bits": 128},
             random_readers=False, random_seed=42,
         )
         common = [

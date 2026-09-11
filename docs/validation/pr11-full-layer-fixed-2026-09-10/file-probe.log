@@ -1,0 +1,12 @@
+[AW_TRACE CC:4 file_path_id:123 tensor_shape:2,0,0,0,0,0,0,0 st:0 end:0]
+[AW_TRACE CC:14 file_path_id:123 tensor_shape:2,0,0,0,0,0,0,0 st:1 end:0]
+[AW_END CC:16 file_path_id:123 tensor_shape:2,0,0,0,0,0,0,0 st:0 end:1]
+PASS writer memory progress
+
+PASS mocked=False: file contents, real metadata read, writer events
+[AW_TRACE CC:4 file_path_id:123 tensor_shape:2,0,0,0,0,0,0,0 st:0 end:0]
+[AW_TRACE CC:5 file_path_id:123 tensor_shape:2,0,0,0,0,0,0,0 st:1 end:0]
+[AW_END CC:7 file_path_id:123 tensor_shape:2,0,0,0,0,0,0,0 st:0 end:1]
+PASS writer memory progress
+
+PASS mocked=True: file contents, real metadata read, writer events
