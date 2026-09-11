@@ -2,7 +2,7 @@
 // Shared configuration enums and helper functions for code generation passes.
 // Used by both packed_codegen.rs (Bluespec generation) and fabric_builder.rs (rustsim instantiation).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 use crate::hwsim::graph::function::TypelessFunction;
@@ -123,16 +123,43 @@ pub fn closes_bufferize_token_loop(
     node_ids: &[usize],
     rs: &nodes::RepeatStatic,
 ) -> bool {
+    let internal = internal_pmu_token_channels(nodes, node_ids);
+    internal.contains(&rs.input) && internal.contains(&rs.output)
+}
+
+/// Token channels whose entire loop is implemented inside a PMU, rather than
+/// by the group's FIFO lanes and routing ports. Keep them in the logical graph
+/// for dfsim, but omit them from packing, lane assignment and routing together.
+///
+/// Only closed loops are eligible: a direct self-loop with internal replay
+/// enabled, or a RepeatStatic folded into the PMU in this same group. A direct
+/// loop with repeat=0 still uses external feedback. Passthrough disables the
+/// hardware's internal replay, and a repeat in another group cannot be folded.
+pub fn internal_pmu_token_channels(
+    nodes: &[Box<dyn Node>],
+    node_ids: &[usize],
+) -> HashSet<ChannelID> {
+    let mut internal = HashSet::new();
     for &idx in node_ids {
-        if let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() {
-            if b.token_outputs.len() == 1 && b.token_requests.len() == 1
-                && rs.input == b.token_outputs[0] && rs.output == b.token_requests[0] {
-                return true;
-            }
+        let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() else { continue; };
+        if b.passthrough || b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
+            continue;
+        }
+        let folded_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
+        let direct_internal = b.self_loop_repeat > 0 && b.token_outputs == b.token_requests;
+        if direct_internal || folded_repeat > 0 {
+            internal.insert(b.token_outputs[0]);
+            internal.insert(b.token_requests[0]);
         }
     }
-    false
+    internal
 }
+
+/// Disabled physical token index. Rustsim treats an out-of-range index as
+/// disconnected; BSV emission uses zero because internal replay ignores both
+/// token indices. This requires the matching RMU change in elasticy. There is
+/// no out-of-range BSV sentinel: all two-bit index values name physical lanes.
+pub const DISABLED_PMU_TOKEN_PORT: i32 = -1;
 
 /// Port index meaning "this port is not connected".
 ///
@@ -1098,6 +1125,7 @@ pub fn collect_pmu_cfg_for_group(
     sid: usize,
 ) -> HashMap<usize, PMUCfg> {
     let mut m = HashMap::new();
+    let internal_tokens = internal_pmu_token_channels(nodes, node_ids);
     // Use the same reserved neighbor port index as port assignment: highest valid port
     let reserved_neighbor_port: i32 = 4 as i32;
     for &idx in node_ids {
@@ -1107,8 +1135,16 @@ pub fn collect_pmu_cfg_for_group(
             let di = in_lane.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
 
-            let ti = in_lane.get(&b.get_inputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
-            let to = ch_k.get(&b.get_outputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let ti = if internal_tokens.contains(&b.token_requests[0]) {
+                DISABLED_PMU_TOKEN_PORT
+            } else {
+                in_lane.get(&b.token_requests[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
+            };
+            let to = if internal_tokens.contains(&b.token_outputs[0]) {
+                DISABLED_PMU_TOKEN_PORT
+            } else {
+                ch_k.get(&b.token_outputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
+            };
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
             let token_repeat = token_loop_repeat_static_count(nodes, node_ids, b);

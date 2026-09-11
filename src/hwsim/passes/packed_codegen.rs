@@ -20,6 +20,16 @@ const MAX_PORTS: u32 = 4;
 // -------------------- BSV HELPERS FOR CODEGEN --------------------
 
 fn bsv_i32(x: i32) -> String { format!("{}", x) }
+fn bsv_pmu_token_port(x: i32) -> String {
+    if x == DISABLED_PMU_TOKEN_PORT {
+        // Internal replay ignores the physical token indices in the RMU.
+        // All two-bit values are valid lanes, so an out-of-range value would
+        // truncate. Use a legal placeholder, never a fabricated extra port.
+        "0 /* internal PMU token loop; no physical port */".to_string()
+    } else {
+        bsv_i32(x)
+    }
+}
 fn bsv_bf16(x: f32) -> String {
     let bits = x.to_bits();
     // handle NaN/Inf somewhat sanely: if FP32 exponent all 1s, map to BF16 inf/NaN by truncation
@@ -407,8 +417,8 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),
-                to  = bsv_i32(*token_output_idx),
-                ti  = bsv_i32(*token_input_idx),
+                to  = bsv_pmu_token_port(*token_output_idx),
+                ti  = bsv_pmu_token_port(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
                 // HWSIM_MIN_STORAGE_LIMIT raises every Bufferize's
                 // storage_limit to at least N. Diagnostic for the
@@ -884,9 +894,11 @@ impl ConvertPackedToDynamicBluespecPass {
                 }
             }
             let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); MAX_PORTS as usize];
+            let internal_tokens = internal_pmu_token_channels(nodes, node_ids);
 
             for &pidx in node_ids {
                 for ch in nodes[pidx].get_outputs() {
+                    if internal_tokens.contains(&ch) { continue; }
                     // only edges that actually have a consumer can be routed
                     let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
 
