@@ -51,37 +51,39 @@ fn build_reader_hex_plan(
     plan
 }
 
-pub fn run_dfsim_only(
+/// Emit the input-file plan independently of the optional dataflow simulator.
+/// Hardware encoding needs the current graph's readers even when dfsim cannot
+/// attach one of that graph's operators.
+pub fn write_reader_hex_plan(
     pb_file: &str,
     graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
-    hardware_tile_size: usize,
 ) {
-    println!("\n--- Pre-pack dataflow simulation (dfsim-only mode) ---");
     let dyn_extent =
         hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default()
             .reader_dynamic_extent;
     let pb_parent = std::path::Path::new(pb_file)
         .parent()
         .expect("pb file must have a parent directory");
-    let real_hex = dfsim_real_hex_enabled();
     let plan = build_reader_hex_plan(graph, dyn_extent);
     let plan_path = pb_parent.join("dfsim_reader_hex_plan.json");
     let plan_json = serde_json::to_string_pretty(&plan)
         .unwrap_or_else(|e| panic!("dfsim_reader_hex_plan json: {e}"));
     std::fs::write(&plan_path, &plan_json)
         .unwrap_or_else(|e| panic!("write {}: {e}", plan_path.display()));
-    let n_addr = plan.iter().filter(|e| e["reader_kind"] == "address_reader").count();
-    let n_sel = plan.iter().filter(|e| e["reader_kind"] == "select_gen").count();
-    println!(
-        "Wrote dfsim reader hex plan → {} ({} AddressReaders{})",
-        plan_path.display(),
-        n_addr,
-        if real_hex {
-            format!(", {n_sel} SelectGens")
-        } else {
-            String::new()
-        },
-    );
+    println!("Wrote reader hex plan → {} ({} readers)", plan_path.display(), plan.len());
+}
+
+pub fn run_dfsim_only(
+    pb_file: &str,
+    graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
+    hardware_tile_size: usize,
+) {
+    println!("\n--- Pre-pack dataflow simulation (dfsim-only mode) ---");
+    let pb_parent = std::path::Path::new(pb_file)
+        .parent()
+        .expect("pb file must have a parent directory");
+    let plan_path = pb_parent.join("dfsim_reader_hex_plan.json");
+    let real_hex = dfsim_real_hex_enabled();
 
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()

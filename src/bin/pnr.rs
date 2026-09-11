@@ -163,6 +163,9 @@ fn run_pipeline(
         println!("Wrote downtiled graph → {downtiled_dot}");
     }
 
+    // Both hardware hex generation and dfsim consume this post-downtile plan.
+    dfsim::write_reader_hex_plan(pb_file, &nodes);
+
     {
         // Optional dfsim (DAM dataflow simulation before packing).
         // The simulation's internal timeout calls process::exit which would kill the
