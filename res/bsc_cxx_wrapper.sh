@@ -37,6 +37,22 @@ if echo "$INPUT" | grep -q "model_mk.*\.cxx" 2>/dev/null; then
     fi
     python3 "$SPLIT_SCRIPT" "$INPUT" "$SPLIT_PARTS" >&2 || exit 1
 
+    # The last part can still contain tens of thousands of reset calls in
+    # one function. Extract only the recognized generated reset block; the
+    # existing helper preserves the single guard and exact call order.
+    # split_schedule.py regenerated the parts and removed stale helper .cxx/.o
+    # files. Remove only its companion generated backups/manifests here.
+    for PART in "$DIR"/schedule_part_*.cxx; do
+      case "$PART" in *_reset_helper_*.cxx) continue ;; esac
+      if grep -q 'reset helpers extracted by split_reset_helpers.py' "$PART"; then
+        continue
+      fi
+      if grep -q 'if (do_reset_ticks(simHdl))' "$PART"; then
+        rm -f "$PART.reset_helpers.orig" "${PART%.cxx}_reset_helpers.mk"
+        python3 "$SCRIPT_DIR/split_reset_helpers.py" "$PART" >&2 || exit 1
+      fi
+    done
+
     # Build compile flags (everything except -o OUTPUT and the input file)
     COMPILE_FLAGS=""
     SKIP_NEXT=""
