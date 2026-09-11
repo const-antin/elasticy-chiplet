@@ -154,57 +154,6 @@ impl ScalarUnit {
     /// Whether a configured output lane can accept a value.
     ///
     /// An out-of-range index means the port is **unconnected**:
-    #[test]
-    fn retile_and_extraction_agree_on_physical_vector_layout() {
-        let mut packed = [0; 16];
-        let first = [1,2,3,4,0,0,0,0,0,0,0,0,0,0,0,0];
-        let second = [9,10,11,12,0,0,0,0,0,0,0,0,0,0,0,0];
-        pack_retiled_vector::<4,16>(&mut packed, &first, 0);
-        pack_retiled_vector::<4,16>(&mut packed, &second, 1);
-        assert_eq!(packed, [1,2,3,4,9,10,11,12,0,0,0,0,0,0,0,0]);
-        assert_eq!(extract_retiled_vector::<4,16>(&packed, 0, true), first);
-        assert_eq!(extract_retiled_vector::<4,16>(&packed, 1, true), second);
-        assert_eq!(extract_retiled_vector::<4,16>(&packed, 2, false), [3,11,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
-    }
-
-    #[test]
-    fn extraction_keeps_the_entire_selected_vector() {
-        let tile = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
-        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, true), [5,6,7,8,0,0,0,0,0,0,0,0,0,0,0,0]);
-        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, false), [2,6,10,14,0,0,0,0,0,0,0,0,0,0,0,0]);
-        assert_eq!(extract_retiled_vector::<4,16>(&tile, 3, true), [13,14,15,16,0,0,0,0,0,0,0,0,0,0,0,0]);
-    }
-
-    #[test]
-    fn retile_capacity_closure_saturates_stop_rank() {
-        use crate::hwsim::elasticy::configs::AccumRetileConfig;
-        let mut sim = Simulation::new();
-        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
-        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
-        let unit = Rc::new(ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs.clone(), outputs.clone(), gid()));
-        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {input_idx: 0, output_idx: 1, rank: 3})));
-        sim.add_module(unit);
-        for _ in 0..TILE_SIZE {
-            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(3)), 0, 0, 2, gid()));
-            inputs[0].commit(); sim.run(3);
-        }
-        match &outputs[1].first().body {
-            ChannelMessageBody::Inner((_, st, _, _)) => assert_eq!(*st, 0, "physical closure must not wrap the logical stop rank"),
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "masked retile extraction is not supported")]
-    fn masked_extraction_configuration_is_rejected() {
-        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
-        let mut sim = Simulation::new();
-        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
-        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
-        let unit = ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs, outputs, gid());
-        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {input_idx:0,output_idx:1,filter_mask:true,split_row:false})));
-    }
-
     /// `codegen_config` emits `reserved_neighbor_port` (== `NUM_PORTS`) for a
     /// channel nothing consumes, which is what the graph's final sink looks
     /// like. Such a port never backpressures -- the value is simply dropped
@@ -495,6 +444,58 @@ impl Module for ScalarUnit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retile_and_extraction_agree_on_physical_vector_layout() {
+        let mut packed = [0; 16];
+        let first = [1,2,3,4,0,0,0,0,0,0,0,0,0,0,0,0];
+        let second = [9,10,11,12,0,0,0,0,0,0,0,0,0,0,0,0];
+        pack_retiled_vector::<4,16>(&mut packed, &first, 0);
+        pack_retiled_vector::<4,16>(&mut packed, &second, 1);
+        assert_eq!(packed, [1,2,3,4,9,10,11,12,0,0,0,0,0,0,0,0]);
+        assert_eq!(extract_retiled_vector::<4,16>(&packed, 0, true), first);
+        assert_eq!(extract_retiled_vector::<4,16>(&packed, 1, true), second);
+        assert_eq!(extract_retiled_vector::<4,16>(&packed, 2, false), [3,11,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    }
+
+    #[test]
+    fn extraction_keeps_the_entire_selected_vector() {
+        let tile = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
+        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, true), [5,6,7,8,0,0,0,0,0,0,0,0,0,0,0,0]);
+        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, false), [2,6,10,14,0,0,0,0,0,0,0,0,0,0,0,0]);
+        assert_eq!(extract_retiled_vector::<4,16>(&tile, 3, true), [13,14,15,16,0,0,0,0,0,0,0,0,0,0,0,0]);
+    }
+
+    #[test]
+    fn retile_capacity_closure_saturates_stop_rank() {
+        use crate::hwsim::elasticy::configs::AccumRetileConfig;
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = Rc::new(ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs.clone(), outputs.clone(), gid()));
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {input_idx: 0, output_idx: 1, rank: 3})));
+        sim.add_module(unit);
+        for _ in 0..TILE_SIZE {
+            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(3)), 0, 0, 2, gid()));
+            inputs[0].commit(); sim.run(3);
+        }
+        match &outputs[1].first().body {
+            ChannelMessageBody::Inner((_, st, _, _)) => assert_eq!(*st, 0, "physical closure must not wrap the logical stop rank"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "masked retile extraction is not supported")]
+    fn masked_extraction_configuration_is_rejected() {
+        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs, outputs, gid());
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {input_idx:0,output_idx:1,filter_mask:true,split_row:false})));
+    }
+
+
     use super::*;
     use crate::hwsim::elasticy::configs::{Opcode, UnaryMapConfig};
     use crate::hwsim::elasticy::types::{ComputeType, Data, StreamID, Tile};

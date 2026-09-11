@@ -2,6 +2,11 @@ use prost_build::Config;
 use std::io::Result;
 
 fn main() -> Result<()> {
+    // Allows isolated worktrees to use an initialized protobuf checkout read-only.
+    println!("cargo:rerun-if-env-changed=HWSIM_STEP_PERF_IR");
+    let proto_root = std::env::var("HWSIM_STEP_PERF_IR")
+        .unwrap_or_else(|_| "step_perf_ir".into());
+    let proto_dir = std::path::Path::new(&proto_root).join("proto");
     // Compile stepir protobuf files
     // Config::new()
     //     .out_dir(std::env::var("OUT_DIR").unwrap()) // Generated files go here
@@ -24,12 +29,12 @@ fn main() -> Result<()> {
         .protoc_arg("--experimental_allow_proto3_optional")
         .compile_protos(
             &[
-                "step_perf_ir/proto/datatype.proto",
-                "step_perf_ir/proto/func.proto",
-                "step_perf_ir/proto/ops.proto",
-                "step_perf_ir/proto/graph.proto",
+                proto_dir.join("datatype.proto"),
+                proto_dir.join("func.proto"),
+                proto_dir.join("ops.proto"),
+                proto_dir.join("graph.proto"),
             ],
-            &["step_perf_ir/proto/"],
+            &[proto_dir],
         )
         .expect("Failed to compile step_perf_ir Protobuf definitions");
 

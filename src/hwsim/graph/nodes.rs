@@ -1512,6 +1512,10 @@ pub struct AddressReaderRef {
     pub trigger_rank: usize,
     /// Tile offset along the parallelized dimension for interleaved parallel access.
     pub par_offset: usize,
+    /// BSV lowering only: a RandomOffChipLoad is still modeled by the Rust
+    /// simulator as AddressReaderRef, but its address payload and byte base
+    /// must survive parsing for the hardware Address start mode.
+    pub bsv_random_base_byte: Option<u64>,
 }
 
 impl AddressReaderRef {
@@ -1536,6 +1540,7 @@ impl AddressReaderRef {
             trigger_rank,
             dtype,
             par_offset: 0,
+            bsv_random_base_byte: None,
         }
     }
 
@@ -1565,6 +1570,7 @@ impl AddressReaderRef {
             trigger_rank,
             dtype,
             par_offset: 0,
+            bsv_random_base_byte: None,
         }
     }
 
@@ -5336,6 +5342,8 @@ pub struct KvCacheRead {
     pub dtype: Scalar,
     pub trigger_rank: usize,
     pub par_offset: usize,
+    /// Original RandomOffChipLoad byte base, retained only for BSV lowering.
+    pub bsv_base_byte: u64,
 }
 
 impl KvCacheRead {
@@ -5371,6 +5379,7 @@ impl KvCacheRead {
             dtype,
             trigger_rank,
             par_offset,
+            bsv_base_byte: 0,
         }
     }
 }

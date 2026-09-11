@@ -1792,7 +1792,7 @@ fn parse_to_nodes_graph_inner(
                     .map(|&dim| SymTileDim::Static(dim as usize))
                     .collect();
                 */
-                nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
+                let mut reader = AddressReaderRef::new_with_tile_size(
                     input_channel,
                     output_channel,
                     operation.id as usize,
@@ -1806,7 +1806,9 @@ fn parse_to_nodes_graph_inner(
                     shape_tiled,
                     0, // trigger_rank
                     dtype,
-                )))
+                );
+                reader.bsv_random_base_byte = Some(u64::from(random_load.base_addr_byte));
+                nodes.push(Box::new(reader));
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
                 // Input channel (store consumes input)

@@ -17,6 +17,7 @@ pub mod eliminate_zip;
 // pub mod hop_lower;  // Removed: depends on hwlib
 pub mod nodetype;
 pub mod codegen_config;
+pub mod bsv_address_stream;
 pub mod packed_codegen;
 pub mod local_stream_ids;
 pub mod packing;
