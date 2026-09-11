@@ -1,5 +1,13 @@
 # PMU throughput improvements for issue #18
 
+The latest change combines on-chip reclamation with eviction-list unlinking when pending updates are clear, and forwards newly accepted ordinary chunk references into terminal read issuance. Profiling showed that these operations accounted for substantial short-stream idle time.
+
+Full-fabric N2/limit20 read throughput improves .533333→.761905 and stores .571429→.711111; N1/limit20 reads improve .262295→.390244. A fresh 58-case short sweep passes in 204.6 seconds with up to14 simulations in parallel. Of80 target rates,14 improve,62 are unchanged and4 regress slightly; the largest sweep regression is1.64%. Together with the earlier focused gate,68 distinct full-fabric cases pass. There are also41 small-fabric payload cases and3 backpressure tests. The full linear layer was not rerun in this increment.
+
+[Complete short-sweep comparison](../short-profile/cleanup/attempt2/short-sweep/README.md), [profiling report](../short-profile/README.md), and [full-fabric PDF](../throughput-assessment/throughput.pdf) document the results and limitations. The new provenance is in [checkpoint.json](../short-profile/cleanup/attempt2/checkpoint.json) and [full-build-status.json](../short-profile/cleanup/attempt2/full-build-status.json). Older provenance and representative traces below describe the preceding checkpoint, not this source revision. Large raw waveforms and experiment builds remain local; compact results and new representative traces are included.
+
+# Previous checkpoint: c0b4164a
+
 The accepted implementation pipelines local reads and retirement, prefetches upcoming chunk references, and overlaps ordinary first-tile storage with metadata cleanup. Accumulation drains avoid an unnecessary cooldown when no link update remains pending. Correctness fixes cover token retirement and End classification, accumulation bookkeeping, and retile continuation across local and neighboring storage.
 
 [Full-fabric before/after graphs and per-point tables](../throughput-assessment/throughput.pdf) compare the issue-opening source (`8431eacc` plus its recorded reproduction patch) with the newest passing measurement at each size. Blue is store, orange is read, dotted is original, solid is current. Each table row names its measured revision. Older passing points are retained where the newest large-case run exceeded its wall-clock budget; timeout markers and raw outcomes remain explicit. Those timeout reruns are deferred.

@@ -30,6 +30,9 @@ configs=[('baseline',2,'Baseline · limit 2'),('baseline',20,'Baseline · limit 
 checkpoint=load(GH/'bounded-validation/shared-input-fix/full-sweep')
 accum=load(GH/'incremental-drain-cooldown/full')
 current=load(GH/'store-cooldown-first-tile/full')
+short=load(GH/'short-profile/cleanup/attempt2/full')
+short_sweep=load(GH/'short-profile/cleanup/attempt2/short-sweep/full')
+short.update(short_sweep)
 original={}
 for limit in (2,20):original.update(load(ROOT/f'membench_results/storage_limit_{limit}',False))
 reproduced=load(GH/'issue-open/full')
@@ -37,7 +40,7 @@ before={**original,**reproduced}
 expected={(m,l,2**i) for m,l,_ in configs for i in (range(1,9) if m.startswith('retile') else range(11))}
 def select(data,m,l):return [data[k] for k in sorted(data,key=lambda k:k[2]) if k[:2]==(m,l) and k in expected]
 def state(path):return read(path).get('state','unknown') if path.exists() else 'not started'
-issue_state=state(GH/'issue-open/progress.json');current_state=state(GH/'store-cooldown-first-tile/full-progress.json')
+issue_state=state(GH/'issue-open/progress.json');current_state=state(GH/'short-profile/cleanup/attempt2/short-sweep/full-progress.json') if short_sweep else state(GH/'short-profile/cleanup/attempt2/full-progress.json') if short else state(GH/'store-cooldown-first-tile/full-progress.json')
 progress=read(GH/'issue-open/progress.json') if (GH/'issue-open/progress.json').exists() else {}
 outcomes={}
 for result in progress.get('cases',[]):
@@ -47,9 +50,10 @@ old_failed={k[1:] for k,passed in outcomes.items() if k[0]=='gh18-issue-open' an
 new_failed={k[1:] for k,passed in outcomes.items() if k[0]=='gh18-credit-admission' and not passed}
 new_count=len(current.keys() & expected);before_count=len(before.keys() & expected)
 status=f'Original hardware timings: {before_count}/104 (22 archived; {len(reproduced)} freshly payload-checked). Current store-overlap fix: {new_count}/104 full cases passed.'
-if old_failed or new_failed:status+=f'\nOriginal hardware test failures: {len(old_failed)}. Current hardware incomplete tests: {len(new_failed)}.'
+if short:status+=f'\nReclamation + handoff candidate: {len(short)} distinct full-fabric cases passed; other points retain their labeled earlier revisions.'
+if old_failed or new_failed:status+=f'\nOriginal hardware test failures: {len(old_failed)}. Earlier revision incomplete tests: {len(new_failed)}.'
 # One current curve per port: use the newest passing measurement at each N.
-latest={**checkpoint,**accum,**current}
+latest={**checkpoint,**accum,**current,**short}
 series=[(before,'Issue opening',None,':','o'),(latest,'Current verified',None,'-','s')]
 with PdfPages(DEST/'throughput.tmp.pdf') as pdf:
  fig,axes=plt.subplots(5,2,figsize=(14,17),sharey=True)
@@ -62,11 +66,13 @@ with PdfPages(DEST/'throughput.tmp.pdf') as pdf:
       color=override or color,linestyle=style,marker=marker,markersize=5,
       markerfacecolor=('none' if label=='Issue opening' else override or color),
       linewidth=1.6,alpha=1)
-  if not select(before,m,l):ax.text(.03,.06,('No valid original hardware measurements' if issue_state=='completed' else 'Original hardware measurements pending'),transform=ax.transAxes,fontsize=9,color='#555555')
+  notes=[]
+  if not select(before,m,l):notes.append('No valid original hardware measurements' if issue_state=='completed' else 'Original hardware measurements pending')
   failed=[k[2] for k in old_failed if k[:2]==(m,l)]
-  if failed:ax.text(.03,.15,'Original hardware test failures\nN='+','.join(map(str,sorted(failed))),transform=ax.transAxes,fontsize=8,color='#a02020')
+  if failed:notes.append('Original failures: N='+','.join(map(str,sorted(failed))))
   current_incomplete=[k[2] for k in new_failed if k[:2]==(m,l)]
-  if current_incomplete:ax.text(.03,.28,'Current hardware timed out: N='+','.join(map(str,sorted(current_incomplete))),transform=ax.transAxes,fontsize=8,color='#a02020')
+  if current_incomplete:notes.append('Earlier revision timed out: N='+','.join(map(str,sorted(current_incomplete))))
+  if notes:ax.text(.03,.04,'\n'.join(notes),transform=ax.transAxes,fontsize=7.5,color='#a02020',va='bottom',bbox=dict(facecolor='white',edgecolor='none',alpha=.85,pad=2))
   ax.axhline(.9,color='gray',linestyle='--',linewidth=.8)
   ax.set_xscale('log',base=2);ax.set(xlim=(.8,1300),ylim=(0,1.06),title=title,xlabel='Tiles per chunk (N)')
   ax.set_xticks([1,4,16,64,256,1024],labels=['1','4','16','64','256','1024']);ax.grid(alpha=.2)
@@ -76,16 +82,16 @@ with PdfPages(DEST/'throughput.tmp.pdf') as pdf:
   Line2D([],[],color='#1769aa',label='Store'),Line2D([],[],color='#df7c18',label='Read')]
  fig.legend(handles=legend,loc='upper center',bbox_to_anchor=(.5,.965),ncol=2,fontsize=9)
  fig.suptitle('PMU throughput — issue-opening hardware vs current hardware',fontsize=18,y=.99)
- fig.text(.5,.017,status+'\n'+f'Historical reconstruction: {issue_state}. Current focused verification: {current_state}.\n'
+ fig.text(.5,.017,status+'\n'+f'Historical reconstruction: {issue_state}. Current verification: {current_state}.\n'
   'One current curve per port; source revision listed per point in the tables. Full-fabric timings only.\n'
   'Archived original timings lack payload checks. New measurements require payload correctness. Accumulation: store only.\n'
   'Horizontal dashed line: 0.9. Windows include inter-chunk gaps. Retile N ≥ 512 excluded.',ha='center',fontsize=9)
- fig.tight_layout(rect=[0,.10,1,.915]);pdf.savefig(fig);fig.savefig(DEST/'throughput.png',dpi=130);plt.close(fig)
+ fig.tight_layout(rect=[0,.115,1,.915]);pdf.savefig(fig);fig.savefig(DEST/'throughput.png',dpi=130);plt.close(fig)
  rows=[]
  for m,l,title in configs:
   for k in sorted((k for k in expected if k[:2]==(m,l)),key=lambda k:k[2]):
-   newest=current.get(k) or accum.get(k) or checkpoint.get(k)
-   rev='Store overlap' if k in current else 'Accum fix' if k in accum else 'Checkpoint'
+   newest=short.get(k) or current.get(k) or accum.get(k) or checkpoint.get(k)
+   rev='Reclaim + handoff' if k in short else 'Store overlap' if k in current else 'Accum fix' if k in accum else 'Checkpoint'
    old=before.get(k)
    for phase in (['save'] if m.startswith('accum_') else ['save','read']):
     a=old[phase]['throughput'] if old else None;b=newest[phase]['throughput'] if newest else None
@@ -101,5 +107,5 @@ with PdfPages(DEST/'throughput.tmp.pdf') as pdf:
   fig.text(.5,.03,'Current revision is recorded per row; unmeasured new-revision points retain explicitly labeled checkpoint results.\nOriginal archived baseline timings are not payload-validated; missing original modes remain pending.',ha='center',fontsize=9)
   pdf.savefig(fig);plt.close(fig)
 (DEST/'throughput.tmp.pdf').replace(DEST/'throughput.pdf')
-(DEST/'graph-inputs.json').write_text(json.dumps({'scope':'issue-opening vs current, full fabric only','updated_unix':time.time(),'issue_opening_cases':before_count,'issue_opening_reproduced':len(reproduced),'latest_candidate_cases':new_count,'matrix_cases':104,'input_sha256':inputs},indent=2)+'\n')
+(DEST/'graph-inputs.json').write_text(json.dumps({'scope':'issue-opening vs current, full fabric only','updated_unix':time.time(),'issue_opening_cases':before_count,'issue_opening_reproduced':len(reproduced),'latest_candidate_cases':len(short) if short else new_count,'short_sweep_cases':len(short_sweep),'store_overlap_cases':new_count,'matrix_cases':104,'input_sha256':inputs},indent=2)+'\n')
 print(status)
