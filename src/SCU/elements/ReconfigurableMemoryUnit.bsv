@@ -196,12 +196,11 @@ module mkMemoryUnit#(
     // Data_in: present data to PMU (fires first)
     // ================================================================
 
-    // In internal-loop mode the reference stream closes internally. When the
-    // indices coincide, the physical FIFO's End belongs to the data stream.
+    // Internal replay owns no physical token FIFO. The configured token
+    // indices are ignored in this mode, so all lanes remain available to data
+    // or unrelated traffic passing through this stage.
     function Bool isExternalTokenInput(ChannelMessage cm);
-        Bool shared_internal = rg_self_loop_repeat > 0
-            && rg_data_in_idx == rg_token_in_idx;
-        return isMyRef(cm) || (isMyEndToken(cm) && !shared_internal);
+        return rg_self_loop_repeat == 0 && (isMyRef(cm) || isMyEndToken(cm));
     endfunction
 
     // Read external FIFO contents independently of internal token presentation.
@@ -209,6 +208,7 @@ module mkMemoryUnit#(
     Wire#(Maybe#(ChannelMessageBits)) w_external_token <- mkDWire(tagged Invalid);
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule present_external_token (configured == CONFIGURED
+                                     && rg_self_loop_repeat == 0
                                      && fromInteger(i) == rg_token_in_idx
                                      && input_fifos[i].notEmpty);
             ChannelMessage cm = unpack(input_fifos[i].first);
@@ -243,12 +243,12 @@ module mkMemoryUnit#(
     // Data presentation must not depend on same-cycle token output capture.
     rule attach_data_input if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool token_port = configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
-            Bool self_loop_in = token_port && (rg_self_loop_active[0] || rg_self_loop_end_pending[0]);
+            Bool token_port = configured == CONFIGURED && rg_self_loop_repeat == 0
+                && fromInteger(i) == rg_token_in_idx;
             Bool external_ref = token_port && input_fifos[i].notEmpty
                 && isExternalTokenInput(unpack(input_fifos[i].first));
             Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
-            if (!self_loop_in && !external_ref && data_port && input_fifos[i].notEmpty) begin
+            if (!external_ref && data_port && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 if (isMyEndToken(cm)
                     || (isMyTile(cm) && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))))
@@ -313,6 +313,7 @@ module mkMemoryUnit#(
     // the PMU accept a reference again on the next cycle (GH #18 accum_chunk).
     (* conflict_free = "dequeue_data_tile, dequeue_external_token" *)
     rule dequeue_external_token (!reconfiguring && configured == CONFIGURED
+                                 && rg_self_loop_repeat == 0
                                  && !rg_self_loop_active[1] && !rg_self_loop_end_pending[1]
                                  && pmu.token_in.accept);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -353,6 +354,7 @@ module mkMemoryUnit#(
     Vector#(NUM_PORTS, Wire#(Bool)) w_external_ref <- replicateM(mkDWire(False));
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule classify_external_ref (configured == CONFIGURED
+                                    && rg_self_loop_repeat == 0
                                     && fromInteger(i) == rg_token_in_idx
                                     && input_fifos[i].notEmpty);
             ChannelMessage cm = unpack(input_fifos[i].first);
@@ -402,18 +404,15 @@ module mkMemoryUnit#(
 
     function Bool dequeueAndPassHasWork();
         Bool has_work = False;
-        Bool self_loop_busy = rg_self_loop_active[0] || rg_self_loop_end_pending[0];
         Bool can_forward_ref = rg_self_loop_repeat == 0;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
             Bool is_ref_input = w_external_ref[i];
-            Bool self_loop_input = self_loop_busy && configured == CONFIGURED
-                && fromInteger(i) == rg_token_in_idx;
-            Bool has_ref_output = fromInteger(i) == rg_token_out_idx
+            Bool has_ref_output = can_forward_ref && fromInteger(i) == rg_token_out_idx
                 && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
             Bool has_tile_output = fromInteger(i) == rg_data_out_idx
                 && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
-            Bool has_passthrough = !is_data_in_port && !is_ref_input && !self_loop_input
+            Bool has_passthrough = !is_data_in_port && !is_ref_input
                 && !has_ref_output && !has_tile_output
                 && input_fifos[i].notEmpty && output_fifos[i].notFull;
             // Match actions in dequeue_and_pass, not merely pending inputs.
@@ -431,13 +430,10 @@ module mkMemoryUnit#(
             Bool is_for_ref_in = w_external_ref[i];
             Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
 
-            let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+            let has_ref_out = (rg_self_loop_repeat == 0 &&& fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
-            let self_loop_ref_in = rg_self_loop_active[0] && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
-            let self_loop_end_in = rg_self_loop_end_pending[0] && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
-
-            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || has_ref_out || has_tile_out) begin
+            if (is_for_ref_in || has_ref_out || has_tile_out) begin
 
                 if (has_ref_out && rg_self_loop_repeat == 0) begin
                     pmu.token_out.ack;

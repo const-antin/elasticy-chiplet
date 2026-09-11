@@ -14,7 +14,10 @@ import ConfigReg::*;
 // Production pipeline FIFOs and the captured arrival schedule expose the race:
 // the unfixed RMU replays the last 8-tile chunk (136 outputs for 128 inputs).
 // Unique payloads check every repeat, and completion requires exactly one end.
-module mkPMUShortChunkCase#(Integer repeats, Bool backpressure)(Empty);
+module mkPMUShortChunkCase#(Integer repeats, Bool backpressure, Integer internal_port)(Empty);
+
+    Bool reuse_ports = internal_port >= 0;
+    Integer data_out_port = reuse_ports ? 0 : 1;
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkPipelineFIFOF);
@@ -38,9 +41,9 @@ module mkPMUShortChunkCase#(Integer repeats, Bool backpressure)(Empty);
         passthrough: False,
         rank: 1,
         data_input_idx: 0,
-        token_input_idx: 1,
-        token_output_idx: 0,
-        data_output_idx: 1,
+        token_input_idx: fromInteger(reuse_ports ? internal_port : 1),
+        token_output_idx: fromInteger(reuse_ports ? internal_port : 0),
+        data_output_idx: fromInteger(data_out_port),
         storage_limit: 5,
         evict_priority: tagged Valid 4,
         accum_rank: tagged Invalid,
@@ -200,9 +203,9 @@ module mkPMUShortChunkCase#(Integer repeats, Bool backpressure)(Empty);
     Reg#(UInt#(32)) gen_idx    <- mkReg(0);
 
     // Each 2-tile chunk repeats before advancing to the next chunk.
-    rule drain_data (out_fifos[1].notEmpty && (!backpressure || (cycle_ctr % 5 != 0 && cycle_ctr % 7 != 0)));
-        out_fifos[1].deq;
-        ChannelMessage m = unpack(out_fifos[1].first);
+    rule drain_data (out_fifos[data_out_port].notEmpty && (!backpressure || (cycle_ctr % 5 != 0 && cycle_ctr % 7 != 0)));
+        out_fifos[data_out_port].deq;
+        ChannelMessage m = unpack(out_fifos[data_out_port].first);
         if (m.body matches tagged Tag_Data {.inner, .st, .t_st}
             &&& inner matches tagged Tag_Tile .tv) begin
             UInt#(32) want = (tiles_out / fromInteger(2 * repeats)) * 2 + tiles_out % 2;
@@ -223,7 +226,7 @@ module mkPMUShortChunkCase#(Integer repeats, Bool backpressure)(Empty);
     endrule
 
     // Count-one repeat consumes its token conduit internally.
-    rule reject_external_token (out_fifos[0].notEmpty);
+    rule reject_external_token (!reuse_ports && out_fifos[0].notEmpty);
         $display("FAIL: unexpected external token in internal self-loop mode");
         $finish(1);
     endrule
@@ -253,23 +256,63 @@ module mkPMUShortChunkCase#(Integer repeats, Bool backpressure)(Empty);
         in_fifos[0].enq(pack(ChannelMessage { body: tagged Tag_EndToken, id: gid }));
         end_sent <= True;
     endrule
+
+    // Fill every reclaimed lane with independent traffic while PMU replay is
+    // active. Include same-stream Refs and EndTokens to catch accidental token
+    // classification, and compare the entire message (payload, stops and ID).
+    Vector#(NUM_PORTS, Reg#(UInt#(32))) bypass_sent <- replicateM(mkReg(0));
+    Vector#(NUM_PORTS, Reg#(UInt#(32))) bypass_received <- replicateM(mkReg(0));
+    function ChannelMessage bypass_message(Integer lane, UInt#(32) idx);
+        ChannelMessage msg = make_tile(idx + fromInteger(lane * 1000), truncate(idx));
+        if (idx % 3 == 1)
+            msg.body = tagged Tag_Data tuple3(tagged Tag_Ref tuple2(unpack(zeroExtend(pack(idx))), True), 2, 1);
+        else if (idx % 3 == 2)
+            msg.body = tagged Tag_EndToken;
+        return msg;
+    endfunction
+    for (Integer i = 1; i < valueOf(NUM_PORTS); i = i + 1) begin
+        rule send_bypass (reuse_ports && configured && cycle_ctr >= 700 && bypass_sent[i] < 256);
+            in_fifos[i].enq(pack(bypass_message(i, bypass_sent[i])));
+            bypass_sent[i] <= bypass_sent[i] + 1;
+        endrule
+        rule check_bypass (reuse_ports && out_fifos[i].notEmpty && cycle_ctr % 5 != 0);
+            if (out_fifos[i].first != pack(bypass_message(i, bypass_received[i]))) begin
+                $display("FAIL: reclaimed lane %0d changed message %0d", i, bypass_received[i]);
+                $finish(1);
+            end
+            out_fifos[i].deq;
+            bypass_received[i] <= bypass_received[i] + 1;
+        endrule
+    end
     rule finish_test (cycle_ctr == 3000);
+        Bool bypass_ok = True;
+        for (Integer i = 1; i < valueOf(NUM_PORTS); i = i + 1)
+            if (reuse_ports && (bypass_sent[i] != 256 || bypass_received[i] != 256))
+                bypass_ok = False;
         $display("RESULT: sent=%0d output=%0d mismatches=%0d", gen_idx, tiles_out, bad_values);
-        if (gen_idx == 128 && tiles_out == expected && bad_values == 0 && end_seen)
-            $display("PASS: token retirement repeats=%0d backpressure=%0d outputs=%0d and end", repeats, pack(backpressure), tiles_out);
+        if (gen_idx == 128 && tiles_out == expected && bad_values == 0 && end_seen && bypass_ok)
+            $display("PASS: token retirement repeats=%0d backpressure=%0d outputs=%0d and end, internal_port=%0d", repeats, pack(backpressure), tiles_out, internal_port);
         else $display("FAIL: pipeline promotion count or payload mismatch");
         $finish(0);
     endrule
 endmodule
 
 module mkPMUShortChunkTest(Empty);
-    let test_case <- mkPMUShortChunkCase(1, False);
+    let test_case <- mkPMUShortChunkCase(1, False, -1);
 endmodule
 
 module mkPMUShortChunkBackpressureTest(Empty);
-    let test_case <- mkPMUShortChunkCase(1, True);
+    let test_case <- mkPMUShortChunkCase(1, True, -1);
 endmodule
 
 module mkPMUShortChunkRepeatTest(Empty);
-    let test_case <- mkPMUShortChunkCase(4, True);
+    let test_case <- mkPMUShortChunkCase(4, True, -1);
+endmodule
+
+module mkPMUInternalLoopReusedPortsTest(Empty);
+    let test_case <- mkPMUShortChunkCase(1, True, 1);
+endmodule
+
+module mkPMUInternalLoopSharedDataPortTest(Empty);
+    let test_case <- mkPMUShortChunkCase(4, True, 0);
 endmodule

@@ -827,6 +827,8 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
     StopToken rank;
     UInt#(32) storage_limit;
+    // Ignored when internal replay is enabled (repeat_cfg.count > 0 and
+    // !passthrough): token feedback does not claim physical FIFO lanes.
     UInt#(TLog#(NUM_PORTS))  token_output_idx;
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
