@@ -90,3 +90,24 @@ make TOPFILE=test/SCU/Groups/UnifiedIOGroupMemoryTest.bsv \
 It requires `PASS UnifiedIOGroup`; also reject any compiler warning that
 `apply_scheduler_config` can never fire. Configuration must preempt the
 always-enabled credit snapshot, otherwise the group never starts a stream.
+
+
+## Throughput and flow control
+
+Readers and writers can sustain one transfer per cycle when memory, credits,
+and downstream capacity permit it. The address walk advances when a request
+is accepted. Reads queue the corresponding stop metadata and preserve memory
+response order, so request issue, response acceptance, and output delivery can
+overlap. A new controlled walk may start in the same cycle as the previous
+walk issues its last beat, including single-beat pulse/address/KV commands.
+
+Eight response slots bound accepted but not yet acknowledged reads. Each read
+reserves a slot at issue and releases it at output acknowledgement. This also
+allows outstanding responses to drain during reconfiguration while buffered
+output is cancelled. The ordinary scheduler still reconfigures after stream
+completion. Read and write credit demand refill before depletion; grants are
+charged at request acceptance and unused grants survive reconfiguration.
+
+The file adapter pipelines its mock-memory response path. Real file navigation
+retains its sequential file-service latency. Throughput regressions and
+backpressure/cancellation tests are in `sim/dam/tests/io_credit`.

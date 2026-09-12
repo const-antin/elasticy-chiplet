@@ -43,12 +43,12 @@ module mkAddressStreamTest(Empty);
                     $fatal(1, "wrong request ", fshow(req));
             endaction
             delay(3);
-            action if(dut.request_ready) $fatal(1,"credit requested with read outstanding"); endaction
+            action if(dut.request_ready != (n < 5)) $fatal(1,"pipelined request readiness disagrees with remaining walk"); endaction
             dut.response.put(zeroExtend(pack(n + 11)));
             action held <= dut.send_data.dataout; endaction
             delay(4);
             action
-                if (dut.send_data.dataout != held || dut.done || dut.request_ready) $fatal(1, "backpressure lost output or requested credit");
+                if (dut.send_data.dataout != held || dut.done) $fatal(1, "backpressure lost output");
                 ChannelMessage m = unpack(fromMaybe(?, dut.send_data.dataout));
                 case (m.body) matches
                     tagged Tag_Data {.d, .st, .lt}: begin

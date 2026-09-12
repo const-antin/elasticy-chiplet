@@ -80,7 +80,8 @@ module mkAddressStreamIndexedPulseScenario#(Integer scenario)(Empty);
             action held <= dut.send_data.dataout; endaction
             delay(3);
             action
-                if (dut.send_data.dataout != held || dut.request_ready)
+                // Buffered output stays stable while later reads may issue.
+                if (dut.send_data.dataout != held)
                     $fatal(1, "FAIL IndexedPulse output changed under backpressure");
                 ChannelMessage m = unpack(fromMaybe(?, dut.send_data.dataout));
                 UInt#(9) walkBeat = beat%64;
