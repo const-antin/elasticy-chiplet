@@ -1155,7 +1155,9 @@ module mkBSV_PMU#(
         // Overwriting se wholesale here used to discard the max-rank arm.
         if (rg_release_on_et)
             se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
-        tt.st = se.new_st;
+        // Passthrough is one continuous stream, not rank-sized chunks.
+        // Preserve natural boundaries on both store and read paths.
+        tt.st = rg_passthrough ? store_st : se.new_st;
         // Singleton reduce group: collapse exactly one level on the terminator
         // (oracle out_st = in_st - 1), independent of eff_rank's re-reduction.
         if (singleton_accum_term) tt.st = (st_val >= 1) ? (st_val - 1) : 0;
@@ -2145,15 +2147,14 @@ module mkBSV_PMU#(
             tt = stampParallelTile(tt, rg_pr_saved_tile_in_chunk,
                 rg_pr_saved_row_in_mgroup, rg_pr_saved_chunk_col, rg_pr_saved_mgroup_idx);
         end else begin
-            if (nk_val == NEXT_NONE && !rg_release_on_et) begin
+            if (nk_val == NEXT_NONE && !rg_release_on_et && !rg_passthrough) begin
                 // A non-parallel accumulator's drain token already carries the
                 // FINAL reduced terminator (saved_st-1, oracle out_st = in_st-1),
                 // which can be below the bufferize rank. Emit it directly. A plain
                 // bufferize set's terminator instead sits at the bufferize rank,
                 // so re-add rg_rank to the token-relative stop level.
-                // Release-on-end-token stores every tile (terminator included)
-                // with its natural stop level, so no reconstruction is needed
-                // there: the stored st is emitted as-is.
+                // Release-on-end-token and passthrough store natural stop
+                // levels, including the terminator, without reconstruction.
                 tt.st = (isValid(rg_accum_rank) && !rg_parallel_active)
                             ? load_st
                             : (rg_rank + load_st);
@@ -2629,8 +2630,8 @@ module mkBSV_PMU#(
                 load_st = issueContext().st;
             end
 
-            // Release-on-end-token stores natural stop levels; no reconstruction.
-            if (nk_val == NEXT_NONE && !rg_release_on_et)
+            // Release-on-end-token and passthrough retain natural stop levels.
+            if (nk_val == NEXT_NONE && !rg_release_on_et && !rg_passthrough)
                 tt.st = rg_rank + load_st;
             tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
             LoadBufEntry entry = LoadBufEntry {
@@ -2780,8 +2781,8 @@ module mkBSV_PMU#(
                 nbr_load_st = issueContext().st;
             end
 
-            // Release-on-end-token stores natural stop levels; no reconstruction.
-            if (!isValid(sl.next) && !rg_release_on_et)
+            // Release-on-end-token and passthrough retain natural stop levels.
+            if (!isValid(sl.next) && !rg_release_on_et && !rg_passthrough)
                 rsp_data.st = rg_rank + nbr_load_st;
             rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
             if (frame_done) begin
