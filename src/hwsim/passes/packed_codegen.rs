@@ -561,6 +561,10 @@ impl ConvertPackedToDynamicBluespecPass {
         groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
         placement: &HashMap<usize, (usize, usize)>,
     ) {
+        for node in nodes {
+            assert!(!node.as_any().is::<nodes::Scan>(),
+                "PackedConfigs.bsv: Scan {} was not lowered into hardware operators", node.get_id());
+        }
         // Every group arrives already tagged with a canonical hardware tile
         // template name/type-composition (see `packed_packing::hardware_groups()`,
         // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
@@ -1058,6 +1062,20 @@ endpackage
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "was not lowered into hardware operators")]
+    fn rejects_unlowered_scan_instead_of_omitting_its_compute_slot() {
+        use super::*;
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(nodes::Scan::new(
+            ChannelID::new(), ChannelID::new(),
+            crate::hwsim::graph::function::TypelessFunction {
+                operations: vec![], n_inputs: 2, n_outputs: 1,
+            }, None, 4,
+        ))];
+        let mut codegen = ConvertPackedToDynamicBluespecPass::new(16, ".".into());
+        codegen.convert_to_bluespec(&graph, &vec![], &HashMap::new());
+    }
+
     use super::*;
 
     /// GH#3: the optional index port must emit `tagged Invalid` when absent,
