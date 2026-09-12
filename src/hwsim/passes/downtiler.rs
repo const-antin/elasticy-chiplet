@@ -48,6 +48,32 @@ mod kv_cache_metadata_tests {
     use super::*;
 
     #[test]
+    fn data_repeat_ref_rewrites_replayed_logical_boundaries() {
+        let input = ChannelID::new();
+        let reference = ChannelID::new();
+        let output = ChannelID::new();
+        let tile = [Static(16), Static(16)];
+        let reader = nodes::AddressReader::new_with_tile_size(input, 0, tile.clone(),
+            vec![Static(1), Static(1), Static(1)],
+            vec![Static(0), Static(1), Static(1)],
+            vec![Static(1), Static(1), Static(1)], false, Scalar::FP32(0.0));
+        let count = nodes::AddressReader::new_with_tile_size(reference, 1, tile.clone(),
+            vec![Static(1), Static(3), Static(1), Static(1)],
+            vec![Static(0), Static(1), Static(1), Static(1)],
+            vec![Static(1), Static(3), Static(1), Static(1)], false, Scalar::FP32(0.0));
+        let repeat = nodes::RepeatRef::new_with_tile_size(input, reference, output, 0, tile);
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(count), Box::new(repeat)];
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let repeat = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::RepeatRef>())
+            .expect("lowered reference replay");
+        let replay = lowered.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>())
+            .find(|n| n.token_outputs.contains(&repeat.input)).expect("data RepeatRef must be buffered");
+        assert!(replay.token_promotes_t_st_level,
+            "retaining the stored boundary marks every replay as a final Scan tile");
+        assert_eq!(replay.rank, 2);
+    }
+
+    #[test]
     fn metadata_counter_does_not_skip_scan_lowering() {
         let data = ChannelID::new();
         let ctr = ChannelID::new();
@@ -4068,6 +4094,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         next_id(), cropped.clone(),
                     );
                     buf.evict_priority = Some(buf.rank as u8 + 2);
+                    // Replaying data adds a logical loop: suppress the stored
+                    // tile boundary until the reference deallocates it.
+                    buf.token_promotes_t_st_level = true;
                     let rpt = nodes::RepeatRef::new_with_tile_size(
                         buf_to_rpt, par_node.count, rpt_to_buf,
                         par_node.rank, cropped.clone(),
@@ -4084,6 +4113,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         next_id(), cropped.clone(),
                     );
                     buf.evict_priority = Some(buf.rank as u8 + 2);
+                    // Replaying data adds a logical loop: suppress the stored
+                    // tile boundary until the reference deallocates it.
+                    buf.token_promotes_t_st_level = true;
                     let rpt = nodes::RepeatRef::new_with_tile_size(
                         buf_to_rpt, par_node.count, rpt_to_buf,
                         par_node.rank + 2, cropped.clone(),
