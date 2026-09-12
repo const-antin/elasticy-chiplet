@@ -36,8 +36,9 @@ import ConfigReg::*;
 // un-acked beat in flight, which is a throughput limit rather than a latency
 // that amortizes over the stream.
 //
-// PASS means at least one back-to-back beat was observed (II can reach 1).
-// FAIL means every beat was separated by >= 2 cycles.
+// With the unpaced producer below, all 512 reads should be consecutive,
+// including the three chunk handoffs. This locks in that measured improvement
+// for this fixture; it is not a universal II=1 requirement for other shapes.
 
 // 128 tiles/chunk = 16 pages per chunk (FRAMES_PER_SET=8), so page crossings
 // outnumber chunk boundaries ~20:1 -- the ratio the real sweep has at N>=128.
@@ -102,7 +103,7 @@ module mkPMUReadIssueIntervalTest(Empty);
     Reg#(UInt#(32)) gap1        <- mkReg(0);
     Reg#(UInt#(32)) gap2        <- mkReg(0);
     Reg#(UInt#(32)) gap3plus    <- mkReg(0);
-    Reg#(UInt#(32)) chunk_idx   <- mkReg(0);
+    Reg#(Bool) feeding <- mkReg(False);
     Reg#(UInt#(32)) gen_idx     <- mkReg(0);
 
     // Maximally fast consumer: no backpressure, no periodic stall, no condition
@@ -150,6 +151,19 @@ module mkPMUReadIssueIntervalTest(Empty);
     end
     rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
 
+    // The StmtFSM nested for-loop used a separate cycle for its increment,
+    // feeding about one tile every two cycles. Reads drained each 128-tile
+    // chunk at II=1, then waited 131 cycles for the next chunk to finish
+    // filling. Drive one tile per accepted cycle so this test can measure
+    // the PMU's inter-chunk handoff rather than its producer's pacing.
+    rule feed_data (feeding && gen_idx < expected);
+        Bool last_in_chunk = (gen_idx % fromInteger(valueOf(TILES_PER_CHUNK)))
+                             == fromInteger(valueOf(TILES_PER_CHUNK) - 1);
+        StopToken st = last_in_chunk ? (gen_idx + 1 == expected ? 2 : 1) : 0;
+        in_fifos[0].enq(pack(make_tile(gen_idx, st)));
+        gen_idx <= gen_idx + 1;
+    endrule
+
     mkAutoFSM(seq
         $display("\n===== PMU Read Initiation Interval Test (GH #18) =====");
         $display("%0d chunks x %0d tiles, storage_limit=100, zero-backpressure consumer",
@@ -160,17 +174,7 @@ module mkPMUReadIssueIntervalTest(Empty);
             rmu.set_new_config(tagged Valid buf_cfg);
         endaction
 
-        for (chunk_idx <= 0; chunk_idx < fromInteger(valueOf(NUM_CHUNKS));
-             chunk_idx <= chunk_idx + 1)
-            for (gen_idx <= 0; gen_idx < fromInteger(valueOf(TILES_PER_CHUNK));
-                 gen_idx <= gen_idx + 1)
-                action
-                    Bool last_in_chunk = (gen_idx + 1 == fromInteger(valueOf(TILES_PER_CHUNK)));
-                    Bool last_chunk    = (chunk_idx + 1 == fromInteger(valueOf(NUM_CHUNKS)));
-                    StopToken st = last_in_chunk ? (last_chunk ? 2 : 1) : 0;
-                    in_fifos[0].enq(pack(make_tile(
-                        chunk_idx * fromInteger(valueOf(TILES_PER_CHUNK)) + gen_idx, st)));
-                endaction
+        feeding <= True;
 
         while (tiles_out < expected && cycle_ctr < 200000)
             noAction;
@@ -183,18 +187,15 @@ module mkPMUReadIssueIntervalTest(Empty);
             $display("gap == 1 (back-to-back): %0d", gap1);
             $display("gap == 2:                %0d", gap2);
             $display("gap >= 3:                %0d", gap3plus);
-            if (span > 0)
-                $display("read throughput:   0.%03d flits/cycle", (tiles_out * 1000) / span);
+            if (span > 0) begin
+                UInt#(32) scaled_rate = (tiles_out * 1000) / span;
+                $display("read throughput:   %0d.%03d flits/cycle", scaled_rate / 1000, scaled_rate % 1000);
+            end
             $display("");
             if (tiles_out < expected) begin
                 $display("FAILED: only %0d of %0d tiles came back (timeout)", tiles_out, expected);
-            end else if (gap1 == 0) begin
-                $display("REPRODUCED (GH #18): no back-to-back read beats.");
-                $display("  Every one of the %0d gaps was >= 2 cycles with a consumer that",
-                         gap2 + gap3plus);
-                $display("  accepts a beat the same cycle it is presented, so the read");
-                $display("  initiation interval is internal to the PMU, not backpressure.");
-                $display("FAILED");
+            end else if (gap1 != expected - 1) begin
+                $display("FAILED: expected consecutive reads across all chunk handoffs; gap2=%0d gap3plus=%0d", gap2, gap3plus);
             end else begin
                 $display("PASSED: %0d back-to-back beats; read II reaches 1.", gap1);
             end
