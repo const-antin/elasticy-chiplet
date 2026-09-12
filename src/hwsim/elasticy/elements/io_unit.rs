@@ -163,17 +163,14 @@ impl IoUnit {
         self.outputs[out_idx].enq(msg);
     }
 
-    /// `SelectGen`: stream `table[i]` one element per cycle,
-    /// with BSV's fixed (not loop-derived) stop-token scheme: 2 for every
-    /// element but the last, 3 (and end=1) for the last. No upstream to
-    /// inherit a t_st from, so it's always 0 (`ReconfigurableIOUnit.bsv`'s
-    /// `mkSelectGen`).
+    /// Stream the table in row-major shape order, counting trailing closed
+    /// dimensions for st. The reader emits scalar control values with t_st=0.
     /// `as_mask`: emit each table entry as [`Data::Mask128`] rather than a
     /// [`Data::Tile`]. `SelectGen` feeds a `Partition`'s selector port, and
     /// `MetaUnit`'s `Cfg::Partition` only matches `Data::Mask128` — it
     /// `continue`s on anything else, so a `Tile` selector is silently skipped
     /// forever and the partition starves.
-    fn run_table_stream(&self, output_idx: usize, table: &[i64], as_mask: bool) {
+    fn run_table_stream(&self, output_idx: usize, table: &[i64], shape: &[u32], as_mask: bool) {
         if table.is_empty() || self.end_seen.read() {
             return;
         }
@@ -186,7 +183,14 @@ impl IoUnit {
             return;
         }
         let is_last = i + 1 == table.len();
-        let (st, end) = if is_last { (3, 1) } else { (2, 0) };
+        let mut remaining = (i + 1) as u32;
+        let mut st = 0;
+        for &extent in shape.iter().rev().filter(|&&n| n != 0) {
+            if remaining % extent != 0 { break; }
+            st += 1;
+            remaining /= extent;
+        }
+        let end = u8::from(is_last);
         self.emit(
             output_idx,
             ChannelMessage::inner(
@@ -565,7 +569,7 @@ impl Module for IoUnit {
                 }
             }
             ReconfigurableIoUnitConfig::SelectGen(c) => {
-                self.run_table_stream(c.output_idx, &c.table, !c.is_meta)
+                self.run_table_stream(c.output_idx, &c.table, &c.tensor_shape, !c.is_meta)
             }
             // `mkAR_Const` (`codegen_config.rs`'s `IOCfg::ARConst` doc): a
             // source that emits its config-literal value `c.count` times then
@@ -933,13 +937,38 @@ mod tests {
 
 
     #[test]
+    fn unified_reader_walks_scalar_and_multidimensional_shapes() {
+        use crate::hwsim::elasticy::configs::SelectGenConfig;
+        for (shape, expected) in [
+            (vec![1, 6], vec![0, 0, 0, 0, 0, 2]),
+            (vec![2, 3], vec![0, 0, 1, 0, 0, 2]),
+            (vec![6, 1, 1], vec![2, 2, 2, 2, 2, 3]),
+        ] {
+            let mut sim = Simulation::new();
+            let (unit, _, outputs) = build(&mut sim);
+            unit.reconfigure(Some(ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
+                output_idx: 0, table: vec![6; 6], tensor_shape: shape, is_meta: true,
+            })));
+            for (i, expected_st) in expected.into_iter().enumerate() {
+                sim.run_until(20, || outputs[0].not_empty());
+                let msg = outputs[0].first();
+                outputs[0].deq();
+                outputs[0].commit();
+                let ChannelMessageBody::Inner((_, st, end, t_st)) = msg.body else { panic!("expected data") };
+                assert_eq!((st, end, t_st), (expected_st, u8::from(i == 5), 0));
+            }
+            assert!(unit.all_outputs_end_token_dequeued());
+        }
+    }
+
+    #[test]
     fn unified_reader_preserves_metadata_values_and_selector_payload_types() {
         use crate::hwsim::elasticy::configs::SelectGenConfig;
         for is_meta in [false, true] {
             let mut sim = Simulation::new();
             let (unit, _, outputs) = build(&mut sim);
             unit.reconfigure(Some(ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
-                output_idx: 0, table: vec![6, 7, 14], is_meta,
+                output_idx: 0, table: vec![6, 7, 14], tensor_shape: vec![3, 1, 1], is_meta,
             })));
             for (i, expected) in [6, 7, 14].into_iter().enumerate() {
                 sim.run_until(20, || outputs[0].not_empty());

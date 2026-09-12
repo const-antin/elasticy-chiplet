@@ -662,6 +662,7 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
             ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
                 output_idx: *output_idx as usize,
                 table: reader_table(*file_path_id, tensor_shape),
+                tensor_shape: tensor_shape.iter().map(|&n| n as u32).collect(),
                 is_meta: *is_meta,
             })
         }

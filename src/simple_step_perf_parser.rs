@@ -2193,10 +2193,11 @@ fn parse_to_nodes_graph_inner(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&select_gen.dtype),
-                    select_gen
-                        .tensor_shape_tiled
-                        .iter()
-                        .map(|&dim| SymTileDim::Static(dim as usize))
+                    // The frontend source has one outer invocation axis; the
+                    // protobuf stores only the underlying tensor axes.
+                    std::iter::once(SymTileDim::Static(1))
+                        .chain(select_gen.tensor_shape_tiled.iter()
+                            .map(|&dim| SymTileDim::Static(dim as usize)))
                         .collect::<Vec<_>>(),
                         false
                 )))
@@ -2208,10 +2209,11 @@ fn parse_to_nodes_graph_inner(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&metadata_gen.dtype),
-                    metadata_gen
-                        .tensor_shape_tiled
-                        .iter()
-                        .map(|&dim| SymTileDim::Static(dim as usize))
+                    // The frontend source has one outer invocation axis; the
+                    // protobuf stores only the underlying tensor axes.
+                    std::iter::once(SymTileDim::Static(1))
+                        .chain(metadata_gen.tensor_shape_tiled.iter()
+                            .map(|&dim| SymTileDim::Static(dim as usize)))
                         .collect::<Vec<_>>(),
                         true
                 )))
@@ -6705,6 +6707,39 @@ mod test {
             consumed.contains(&ix.unwrap()),
             "the surviving index edge must be the one the consumer reads"
         );
+    }
+
+    #[test]
+    fn unified_reader_keeps_source_invocation_axis() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(1)),
+            col_size: Some(f32::ColSize::ColStatic(1)),
+        })) });
+        for is_meta in [false, true] {
+            let source = if is_meta {
+                OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+                    tensor_shape_tiled: vec![2, 3], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+                })
+            } else {
+                OpType::SelectGen(step_perf_ir_proto::SelectGen {
+                    tensor_shape_tiled: vec![2, 3], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+                    is_multihot: false,
+                })
+            };
+            let graph = ProgramGraph { name: "reader_shape".into(), phases: vec![], operators: vec![
+                Operation { id: 0, op_type: Some(source), parallel_factor: 1, ..Default::default() },
+                Operation { id: 1, parallel_factor: 1,
+                    op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                        input_id: 0, stream_idx: Some(0), tensor_shape_tiled: vec![1, 2, 3],
+                        tile_row: 1, tile_col: 1, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
+                    })), ..Default::default() },
+            ] };
+            let nodes = parse_to_nodes_graph(&graph);
+            let reader = nodes.iter().find_map(|n| n.as_any().downcast_ref::<SelectGen>()).unwrap();
+            assert_eq!(reader.is_meta, is_meta);
+            assert_eq!(reader.tensor_shape_tiled, Some(vec![SymTileDim::Static(1), SymTileDim::Static(2), SymTileDim::Static(3)]));
+        }
     }
 
     #[test]
