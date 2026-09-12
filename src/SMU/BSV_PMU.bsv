@@ -242,6 +242,9 @@ module mkBSV_PMU#(
     // already been invalidated, so snapshotting it there would lose the location
     // and the outgoing end token would never be emitted.
     Reg#(Maybe#(VPStorageLoc)) rg_last_stored_loc <- mkConfigReg(tagged Invalid);
+    // A source may close after its final read has already retired. Remember
+    // that retirement until the next store; a reused address must not inherit it.
+    Reg#(Bool) rg_last_store_retired[2] <- mkCReg(2, False);
     // One-shot pending outgoing end tokens, presented as an extra beat by
     // data_out / token_out once that port's final real message has been acked.
     Reg#(Bool) rg_data_et_pending[2]  <- mkCReg(2, False);
@@ -1056,6 +1059,7 @@ module mkBSV_PMU#(
         });
         rg_pending_nk_none_on[1] <= tagged Valid onAddr(w_nf_vp_map.set, 0);
         rg_last_stored_loc <= tagged Valid loc;
+        rg_last_store_retired[1] <= False;
         rg_last_written <= tagged Valid loc;
         rg_head <= tagged Valid vpLocToRef(loc);
         rg_next_free <= tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, 1);
@@ -1315,6 +1319,7 @@ module mkBSV_PMU#(
         if (updated_mem) begin
             w_data_in_accept <= True;
             rg_last_stored_loc <= tagged Valid loc;
+            rg_last_store_retired[1] <= False;
 
             `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_DBG: st=%0d store_st=%0d emit_now=%0d is_accum_fill=%0d accum_filled=%0d pos=%0d singleton=%0d data=%h",
                      $time, px, py, st_val, store_st, emit_now, is_accum_fill, rg_accum_filled, rg_accum_pos, singleton_accum_term, tile_data));
@@ -2361,6 +2366,10 @@ module mkBSV_PMU#(
         // last read of every chunk, and the per-tile et bit used to narrow that to
         // the last chunk of the stream.
         rg_et_last_loc      <= rg_last_stored_loc;
+        // Normal retirement arms End below. If retirement preceded this close,
+        // there will be no further do_ack event to do so.
+        if (!rg_parallel_active && rg_last_store_retired[0])
+            rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
         rg_par_matrix_et    <= 1;
         // The ref/token stream gets its own trailing end token once the token slot
@@ -3655,6 +3664,9 @@ module mkBSV_PMU#(
 
     rule do_ack (retire_q.notEmpty);
         LoadBufEntry e = unpack(retire_q.first);
+        if (!e.par_read && e.dealloc &&& rg_last_stored_loc matches tagged Valid .last_loc
+                &&& vpLocSamePage(e.loc, last_loc) &&& e.loc.idx == last_loc.idx)
+            rg_last_store_retired[0] <= True;
         // The stream's last real data beat has gone out: arm the standalone
         // Tag_EndToken that now follows it.
         if (isFinalDataBeat(e))
@@ -4201,6 +4213,7 @@ module mkBSV_PMU#(
         rg_token_stream_closed <= False;
         rg_et_last_loc         <= tagged Invalid;
         rg_last_stored_loc     <= tagged Invalid;
+        rg_last_store_retired[1] <= False;
         rg_release_closed      <= False;
         rg_data_et_pending[0]  <= False;
         rg_token_et_pending[0] <= False;
