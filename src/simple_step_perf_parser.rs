@@ -1679,8 +1679,22 @@ fn parse_to_nodes_graph_inner(
                 };
 
 
-                let ts_tiled = load.tensor_shape_tiled.clone();
-                let os_tiled = load.out_shape_tiled.clone();
+                let mut ts_tiled = load.tensor_shape_tiled.clone();
+                let mut os_tiled = load.out_shape_tiled.clone();
+                let mut stride_tiled = load.stride.clone();
+                // Source streams include invocation axes that are absent from
+                // the underlying tensor walk. Preserve singleton invocations in
+                // the hardware walk too: otherwise its final stop token is one
+                // level below the shape used by Flatten and RepeatRef lowering.
+                let stream_shape = dim_shapes_to_sym(&operation.out_stream_shape);
+                let outer_dims = stream_shape.len().saturating_sub(os_tiled.len());
+                if outer_dims > 0 {
+                    assert!(stream_shape[..outer_dims].iter().all(|d| *d == SymTileDim::Static(1)),
+                        "linear reader {} has non-singleton invocation axes", operation.id);
+                    ts_tiled.splice(0..0, std::iter::repeat(1).take(outer_dims));
+                    os_tiled.splice(0..0, std::iter::repeat(1).take(outer_dims));
+                    stride_tiled.splice(0..0, std::iter::repeat(0).take(outer_dims));
+                }
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
@@ -1695,7 +1709,7 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    load.stride
+                    stride_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
@@ -6707,6 +6721,47 @@ mod test {
             consumed.contains(&ix.unwrap()),
             "the surviving index edge must be the one the consumer reads"
         );
+    }
+
+    #[test]
+    fn linear_reader_preserves_singleton_invocation_boundary() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(16)),
+            col_size: Some(f32::ColSize::ColStatic(16)),
+        })) });
+        // The tensor has five axes; the source stream has a sixth invocation
+        // axis. A downstream Flatten(rank=5) must remove that invocation,
+        // not the batch boundary. Singleton axes must survive even though
+        // adding them leaves the number of tiles and addresses unchanged.
+        for with_invocation in [false, true] {
+            let mut shape = vec![16, 1, 1, 1, 1];
+            if with_invocation { shape.insert(0, 1); }
+            let graph = ProgramGraph { name: "linear_invocation".into(), phases: vec![], operators: vec![
+                Operation { id: 0, parallel_factor: 1,
+                    out_stream_shape: shape.iter().map(|&d| DimShape {
+                        r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(d)),
+                    }).collect(),
+                    op_type: Some(OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
+                        tensor_shape_tiled: vec![16, 1, 1, 1, 1],
+                        out_shape_tiled: vec![16, 1, 1, 1, 1],
+                        stride: vec![1, 1, 1, 16, 1], tile_row: 16, tile_col: 16,
+                        dtype: dtype.clone(), ..Default::default()
+                    })), ..Default::default() },
+                Operation { id: 1, parallel_factor: 1,
+                    op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                        input_id: 0, stream_idx: Some(0), tensor_shape_tiled: shape.clone(),
+                        tile_row: 16, tile_col: 16, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
+                    })), ..Default::default() },
+            ] };
+            let nodes = parse_to_nodes_graph(&graph);
+            let reader = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AddressReader>()).unwrap();
+            let expected: Vec<_> = shape.iter().map(|&d| SymTileDim::Static(d as usize)).collect();
+            assert_eq!(reader.out_shape_tiled, expected);
+            assert_eq!(reader.tensor_shape_tiled, expected);
+            assert_eq!(reader.stride_tiled.len(), expected.len());
+            if with_invocation { assert_eq!(reader.stride_tiled[0], SymTileDim::Static(0)); }
+        }
     }
 
     #[test]
