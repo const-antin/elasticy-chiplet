@@ -311,8 +311,8 @@ enum CrossingKind {
     /// crosses a real phase boundary, the PRODUCER's own tile must stay
     /// reserved from its phase through the consumer's.
     ForwardBuffered,
-    /// The consumer's group already owns buffering hardware and is the one
-    /// holding the value. If this crosses a real phase boundary, the
+    /// The crossing's consumer path reaches a buffer inside its group
+    /// before leaving the group. If this crosses a real phase boundary, the
     /// CONSUMER's own tile must be reserved starting at the producer's
     /// phase -- before the consumer's own phase even runs.
     BackwardBuffered,
@@ -328,6 +328,36 @@ struct ContextCrossing {
     prod_ctx: usize,
     cons_ctx: usize,
     kind: CrossingKind,
+}
+
+/// A PMU elsewhere in the group does not buffer a bypass lane. Follow this
+/// particular input until every branch reaches a Bufferize data input. Paths
+/// that leave the group, wait on another input, or cycle are not absorbers.
+fn group_buffers_input(
+    nodes: &[Box<dyn Node>], group: &[usize], consumer: usize, channel: ChannelID,
+) -> bool {
+    use crate::hwsim::graph::nodes::Bufferize;
+    let members: HashSet<usize> = group.iter().copied().collect();
+    let mut pending = vec![(consumer, channel)];
+    let mut seen = HashSet::new();
+    while let Some((nid, input)) = pending.pop() {
+        if !members.contains(&nid) || !seen.insert((nid, input)) { return false; }
+        if let Some(buffer) = nodes[nid].as_any().downcast_ref::<Bufferize>() {
+            if buffer.data_inputs.contains(&input) && !buffer.passthrough { continue; }
+            return false;
+        }
+        if nodes[nid].get_inputs() != vec![input] { return false; }
+        let outputs = nodes[nid].get_outputs();
+        if outputs.is_empty() { return false; }
+        for output in outputs {
+            let consumers: Vec<_> = nodes.iter().enumerate()
+                .filter(|(_, node)| node.get_inputs().contains(&output))
+                .map(|(idx, _)| idx).collect();
+            if consumers.is_empty() { return false; }
+            pending.extend(consumers.into_iter().map(|idx| (idx, output)));
+        }
+    }
+    true
 }
 
 /// Find every packed-group edge whose endpoints sit in different contexts
@@ -350,10 +380,6 @@ fn classify_context_crossings(
         }
     }
 
-    let group_has_pmu_node = |g: usize| -> bool {
-        safe_packed[g].1.iter().any(|&nid| matches!(node_to_nodetype(&all_nodes[nid]), NodeType::PMU))
-    };
-
     let mut crossings = Vec::new();
     for (cons_idx, node) in all_nodes.iter().enumerate() {
         let Some(&cons_group) = node_to_group.get(&cons_idx) else { continue };
@@ -369,7 +395,7 @@ fn classify_context_crossings(
                 placer::group_is_forward_holding_buffer(all_nodes, &safe_packed[prod_group].1);
             let kind = if prod_is_forward_holding {
                 CrossingKind::ForwardBuffered
-            } else if group_has_pmu_node(cons_group) {
+            } else if group_buffers_input(all_nodes, &safe_packed[cons_group].1, cons_idx, ch) {
                 CrossingKind::BackwardBuffered
             } else {
                 CrossingKind::NeedsPmu
@@ -2544,6 +2570,45 @@ mod tests {
     }
     fn bundle(name: &str, ctxs: &[u32]) -> PhaseSpec {
         PhaseSpec { name: name.to_string(), group_ids: ctxs.to_vec() }
+    }
+
+    #[test]
+    fn crossing_into_pmu_bypass_lane_needs_its_own_buffer() {
+        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        let source_in = ChannelID::new();
+        let crossing = ChannelID::new();
+        let unrelated = ChannelID::new();
+        let buffer_out = ChannelID::new();
+        let bypass_out = ChannelID::new();
+        let nodes: NodeVec = vec![
+            Box::new(Flatten::new(source_in, crossing, vec![1])),
+            Box::new(Bufferize::new(unrelated, buffer_out, 1)),
+            Box::new(Flatten::new(crossing, bypass_out, vec![1])),
+            Box::new(Flatten::new(bypass_out, ChannelID::new(), vec![1])),
+        ];
+        let groups = vec![
+            ("producer".into(), vec![0], vec![NodeType::Meta]),
+            ("pmu_with_bypass".into(), vec![1, 2], vec![NodeType::PMU, NodeType::Meta]),
+            ("downstream".into(), vec![3], vec![NodeType::Meta]),
+        ];
+        let crossings = classify_context_crossings(&nodes, &groups, &[0, 1, 1]);
+        let c = crossings.iter().find(|c| c.ch == crossing).unwrap();
+        assert_eq!(c.kind, CrossingKind::NeedsPmu,
+            "an unrelated Bufferize cannot absorb the crossing's bypass stream");
+    }
+
+    #[test]
+    fn crossing_into_buffer_data_can_follow_an_internal_unary_path() {
+        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        let input = ChannelID::new();
+        let middle = ChannelID::new();
+        let nodes: NodeVec = vec![
+            Box::new(Flatten::new(input, middle, vec![1])),
+            Box::new(Bufferize::new(middle, ChannelID::new(), 1)),
+        ];
+        assert!(group_buffers_input(&nodes, &[0, 1], 0, input));
+        assert!(group_buffers_input(&nodes, &[1], 1, middle));
+        assert!(!group_buffers_input(&nodes, &[0], 0, input));
     }
 
     #[test]
