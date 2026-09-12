@@ -20,6 +20,8 @@ module mkSelectGenMetadataTest(Empty);
     rule configure (cycle == 0);
         Vector#(8, UInt#(32)) shape = replicate(0);
         shape[0] = 3;
+        shape[1] = 1;
+        shape[2] = 1;
         reader.set_new_config(tagged Valid tagged Tag_SelectGen SelectGenCfg {
             output_idx: 0, tensor_shape: shape, file_path_id: 99 },
             StreamID {id: 0, compute_type: ComputeType_IO});

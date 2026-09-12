@@ -2111,7 +2111,21 @@ module mkSelectGen#(
         let sel128 = tables[nextIdx];
         Tile tile = zeroExtend(pack(sel128));
         Int#(32) lastIdx = numLines - 1;
-        StopToken st = (nextIdx == lastIdx) ? 3 : 2;
+        // Scalar lowering preserves the reader's actual stream shape. Count
+        // the trailing dimensions closed by this entry instead of assuming
+        // two singleton physical-tile axes. This also preserves the legacy
+        // 2/3 boundaries when the configured shape really is [N, 1, 1].
+        UInt#(32) remaining = unpack(pack(nextIdx + 1));
+        StopToken st = 0;
+        Bool carry = True;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (tensor_shape[d] != 0 && carry) begin
+                if (remaining % tensor_shape[d] == 0) begin
+                    st = st + 1;
+                    remaining = remaining / tensor_shape[d];
+                end else carry = False;
+            end
+        end
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
