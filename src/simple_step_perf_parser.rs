@@ -2454,13 +2454,21 @@ fn parse_to_nodes_graph_inner(
                     reassemble.switch_cycles.iter().map(|&c| c as usize).collect()
                 };
 
+                let merged_body = ChannelID::new();
                 nodes.push(Box::new(StepDeparallelize::new_with_tile_size(
                     input_channels,
-                    output_channel,
+                    merged_body,
                     reassemble.merge_rank as usize, // rank
                     switch_cycles,
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                     None,
+                )));
+                // StepDeparallelize deliberately clips all outer stop levels.
+                // StaticReassemble reconstructs a complete frontend stream, so
+                // restore its final outer boundary after both lanes have ended.
+                nodes.push(Box::new(PromoteOuter::new_with_tile_size(
+                    vec![merged_body], output_channel,
+                    [SymTileDim::Static(1), SymTileDim::Static(1)],
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile)) => {
@@ -6721,6 +6729,42 @@ mod test {
             consumed.contains(&ix.unwrap()),
             "the surviving index edge must be the one the consumer reads"
         );
+    }
+
+    #[test]
+    fn static_reassemble_restores_merged_stream_boundary() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(1)),
+            col_size: Some(f32::ColSize::ColStatic(1)),
+        })) });
+        let source = |id| Operation { id, parallel_factor: 1,
+            op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+                tensor_shape_tiled: vec![2], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+            })), ..Default::default() };
+        let graph = ProgramGraph { name: "reassemble_boundary".into(), phases: vec![], operators: vec![
+            source(0), source(1),
+            Operation { id: 2, parallel_factor: 1,
+                out_stream_shape: vec![DimShape { r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(4)) }],
+                op_type: Some(OpType::StaticReassemble(step_perf_ir_proto::StaticReassemble {
+                    input_id_list: vec![0, 1], input_stream_idx_list: vec![0, 0],
+                    merge_rank: 0, switch_cycles: vec![1, 1], input_dtype: dtype.clone(),
+                    write_back_mu: false,
+                })), ..Default::default() },
+            Operation { id: 3, parallel_factor: 1,
+                op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                    input_id: 2, stream_idx: Some(0), tensor_shape_tiled: vec![4],
+                    tile_row: 1, tile_col: 1, dtype, par_dispatch: 1, store_path: None,
+                })), ..Default::default() },
+        ] };
+        let nodes = parse_to_nodes_graph(&graph);
+        let merge = nodes.iter().find_map(|n| n.as_any().downcast_ref::<StepDeparallelize>()).unwrap();
+        let outer = nodes.iter().find_map(|n| n.as_any().downcast_ref::<PromoteOuter>()).unwrap();
+        let writer = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AddressWriter>()).unwrap();
+        assert_eq!(merge.rank, 0); // clipping semantics stay unchanged
+        assert_eq!(outer.get_inputs(), merge.get_outputs());
+        assert_eq!(writer.get_inputs(), outer.get_outputs());
+        assert_eq!(outer.get_meta().out_shape, Some(vec![SymTileDim::Static(4)]));
     }
 
     #[test]
