@@ -22,25 +22,28 @@ module mkColWiseAppendHandshakeTest (Test);
     let r <- mkColWiseAppend(0);
     let default_id = GlobalPortID {sid: StreamID {id: 7, compute_type: ComputeType_MU}, pid: 3};
 
-    function Tile sequentialTile(Scalar base);
+    // Form wide fixture values, then truncate explicitly for the timing datapath.
+    function Tile sequentialTile(Integer base);
         Integer scalar_bits = valueOf(SizeOf#(Scalar));
         Integer tile_size = valueOf(TILE_SIZE);
         Tile result = 0;
         for (Integer i = 0; i < tile_size * tile_size; i = i + 1) begin
-            Scalar value = base + fromInteger(i);
-            result[((i + 1) * scalar_bits) - 1 : i * scalar_bits] = pack(value);
+            Bit#(32) value = fromInteger(base + i);
+            Bit#(SizeOf#(Scalar)) lane = truncate(value);
+            result[((i + 1) * scalar_bits) - 1 : i * scalar_bits] = lane;
         end
         return result;
     endfunction
 
-    function Tile expectedColumnOne(Scalar tensor_base, Scalar vector_base);
+    function Tile expectedColumnOne(Integer tensor_base, Integer vector_base);
         Integer scalar_bits = valueOf(SizeOf#(Scalar));
         Integer tile_size = valueOf(TILE_SIZE);
         Tile result = sequentialTile(tensor_base);
         for (Integer row = 0; row < tile_size; row = row + 1) begin
-            Scalar value = vector_base + fromInteger(row);
+            Bit#(32) value = fromInteger(vector_base + row);
+            Bit#(SizeOf#(Scalar)) lane = truncate(value);
             Integer pos = row * tile_size + 1;
-            result[((pos + 1) * scalar_bits) - 1 : pos * scalar_bits] = pack(value);
+            result[((pos + 1) * scalar_bits) - 1 : pos * scalar_bits] = lane;
         end
         return result;
     endfunction
@@ -180,26 +183,29 @@ module mkColWiseAppendTest (Test);
     let r <- mkColWiseAppend(0);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
-    function Tile sequentialTile(Scalar base);
+    // Form wide fixture values, then truncate explicitly for the timing datapath.
+    function Tile sequentialTile(Integer base);
         Integer scalar_bits = valueOf(SizeOf#(Scalar));
         Integer tile_size = valueOf(TILE_SIZE);
         Tile result = 0;
         for (Integer i = 0; i < tile_size * tile_size; i = i + 1) begin
-            Scalar value = base + fromInteger(i);
-            result[((i + 1) * scalar_bits) - 1 : i * scalar_bits] = pack(value);
+            Bit#(32) value = fromInteger(base + i);
+            Bit#(SizeOf#(Scalar)) lane = truncate(value);
+            result[((i + 1) * scalar_bits) - 1 : i * scalar_bits] = lane;
         end
         return result;
     endfunction
 
     // Hand-derived fixture for inserting vector row 0 into local column 1.
-    function Tile expectedColumnOne(Scalar tensor_base, Scalar vector_base);
+    function Tile expectedColumnOne(Integer tensor_base, Integer vector_base);
         Integer scalar_bits = valueOf(SizeOf#(Scalar));
         Integer tile_size = valueOf(TILE_SIZE);
         Tile result = sequentialTile(tensor_base);
         for (Integer row = 0; row < tile_size; row = row + 1) begin
-            Scalar value = vector_base + fromInteger(row);
+            Bit#(32) value = fromInteger(vector_base + row);
+            Bit#(SizeOf#(Scalar)) lane = truncate(value);
             Integer pos = row * tile_size + 1;
-            result[((pos + 1) * scalar_bits) - 1 : pos * scalar_bits] = pack(value);
+            result[((pos + 1) * scalar_bits) - 1 : pos * scalar_bits] = lane;
         end
         return result;
     endfunction
@@ -253,7 +259,7 @@ module mkColWiseAppendTest (Test);
         endaction
     endfunction
 
-    // A 2x3 grid of physical 4x4 tiles. Logical column 5 is local column 1
+    // A 2x3 grid of physical tiles. Logical column TILE_SIZE + 1 is local column 1
     // in physical tile-grid column 1. Each row skips col 0, patches col 1,
     // and forwards the row tail.
     mkAutoFSM(seq
@@ -262,7 +268,7 @@ module mkColWiseAppendTest (Test);
                 tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3
             });
         endaction
-        action index_fifo.enq(mkMsg(indexTile(5), 2)); endaction
+        action index_fifo.enq(mkMsg(indexTile(fromInteger(valueOf(TILE_SIZE) + 1)), 2)); endaction
         action vector_fifo.enq(mkMsg(sequentialTile(300), 0)); endaction
         action vector_fifo.enq(mkMsg(sequentialTile(400), 2)); endaction
         action tensor_fifo.enq(mkMsg(sequentialTile(10), 0)); endaction
