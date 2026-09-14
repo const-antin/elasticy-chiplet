@@ -53,9 +53,20 @@ and after the change, with no additions. The local read interval check passes
 512 reads, all 511 intervals at one cycle. The shared-port check passes 512
 outputs plus End, four repeats and backpressure, with zero mismatches.
 
-Full-system validation results will be recorded separately with source and
-simulator hashes. The original saved chunk-1/chunk-2 instructions and immutable
-inputs are reused, isolating the RTL change from compiler or placement changes.
+Both final regression variants pass: four outputs for the interleaved chains,
+and six outputs for the page-reuse/backpressure variant.
+
+The rebuilt full simulator completes the original saved B16/S1 chunk-1 and
+chunk-2 programs at cycles 53396 and 44705 respectively, exactly matching the
+verified baseline. Instructions and immutable inputs are unchanged, isolating
+the RTL change from compiler or placement changes. The same binary reproduces
+the full N128/storage-limit-2 benchmark exactly: 4096 correct payloads, store
+throughput 0.999268114 and read throughput 1.000000, with identical first/last
+cycles. Simulator SHA-256:
+`9f7a621925ba2f55ea49ba78451d5ec05a3ae7685f0964ee55e3c8b1ef1acdfc`.
+
+The integrated fix branch records source, input, simulator, measurement and
+log provenance in `docs/validation/flash-decode-integration/remote-chain-fix.json`.
 These remain timing/control checks, not numerical BF16 validation. The original
 external issue package has not been run; local baseline throughput measurements
 do not establish a universal remote-store bandwidth guarantee.
