@@ -1,0 +1,252 @@
+{
+  "issues": [
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/18",
+      "author": "const-antin",
+      "created_at": "2026-07-15T21:05:56Z",
+      "closed_at": "2026-08-06T22:05:20Z",
+      "state": "closed",
+      "comments": 6,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/21",
+      "author": "const-antin",
+      "created_at": "2026-07-15T21:35:53Z",
+      "closed_at": "2026-07-17T17:14:50Z",
+      "state": "closed",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/22",
+      "author": "const-antin",
+      "created_at": "2026-07-17T17:31:58Z",
+      "closed_at": "2026-07-19T19:02:00Z",
+      "state": "closed",
+      "comments": 3,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/23",
+      "author": "nsobotka",
+      "created_at": "2026-07-27T21:36:27Z",
+      "closed_at": "2026-07-31T18:02:14Z",
+      "state": "closed",
+      "comments": 4,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/24",
+      "author": "const-antin",
+      "created_at": "2026-07-30T21:09:41Z",
+      "closed_at": "2026-07-30T23:06:37Z",
+      "state": "closed",
+      "comments": 1,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/25",
+      "author": "const-antin",
+      "created_at": "2026-08-12T16:31:09Z",
+      "closed_at": "2026-08-12T18:14:50Z",
+      "state": "closed",
+      "comments": 1,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/26",
+      "author": "const-antin",
+      "created_at": "2026-08-12T17:36:08Z",
+      "closed_at": "2026-08-12T22:46:41Z",
+      "state": "closed",
+      "comments": 2,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/27",
+      "author": "const-antin",
+      "created_at": "2026-08-17T03:59:03Z",
+      "closed_at": "2026-08-17T04:59:13Z",
+      "state": "closed",
+      "comments": 1,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/28",
+      "author": "const-antin",
+      "created_at": "2026-08-17T18:09:24Z",
+      "closed_at": "2026-08-17T18:11:04Z",
+      "state": "closed",
+      "comments": 1,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/29",
+      "author": "const-antin",
+      "created_at": "2026-08-17T18:10:38Z",
+      "closed_at": "2026-08-17T23:44:23Z",
+      "state": "closed",
+      "comments": 1,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/30",
+      "author": "const-antin",
+      "created_at": "2026-08-19T01:51:08Z",
+      "closed_at": "2026-08-19T09:34:47Z",
+      "state": "closed",
+      "comments": 1,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/31",
+      "author": "nsobotka",
+      "created_at": "2026-08-19T09:26:23Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 2,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/32",
+      "author": "const-antin",
+      "created_at": "2026-08-19T21:15:18Z",
+      "closed_at": "2026-09-11T21:11:10Z",
+      "state": "closed",
+      "comments": 2,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/33",
+      "author": "const-antin",
+      "created_at": "2026-09-07T21:15:09Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 4,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/34",
+      "author": "const-antin",
+      "created_at": "2026-09-08T15:56:46Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/35",
+      "author": "const-antin",
+      "created_at": "2026-09-08T15:59:38Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/36",
+      "author": "const-antin",
+      "created_at": "2026-09-08T16:08:13Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/37",
+      "author": "const-antin",
+      "created_at": "2026-09-08T17:45:35Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/38",
+      "author": "const-antin",
+      "created_at": "2026-09-08T17:56:41Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/39",
+      "author": "const-antin",
+      "created_at": "2026-09-13T18:32:06Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 0,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/issues/40",
+      "author": "const-antin",
+      "created_at": "2026-09-14T00:07:38Z",
+      "closed_at": null,
+      "state": "open",
+      "comments": 1,
+      "verified": true
+    }
+  ],
+  "drafts": [
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/pull/41",
+      "head": "f4aa540066522d82852416fdab12ab15d1fb7c2c",
+      "base": "migration/pr-elasticy-30-base",
+      "draft": true,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/pull/42",
+      "head": "b0ecc8f9a39f09678ae82a9499a39b1e030a7746",
+      "base": "migration/pr-elasticy-31-base",
+      "draft": true,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/pull/43",
+      "head": "a6084d248e26d550d4b55f1f4090c80919a86d8a",
+      "base": "migration/pr-elasticy-34-base",
+      "draft": true,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/pull/44",
+      "head": "78e6a0ba0bf0c80453df8fb44674cf47e3020558",
+      "base": "migration/pr-step_tl-26-base",
+      "draft": true,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/pull/45",
+      "head": "1c56e0081d5274aa79e5914de3d805b0135f71ba",
+      "base": "migration/pr-ragged-memory-base",
+      "draft": true,
+      "verified": true
+    },
+    {
+      "url": "https://github.com/const-antin/elasticy-integrated/pull/46",
+      "head": "c596fbf741c155fd511044e9d733fdcbdb2ecfab",
+      "base": "main",
+      "draft": true,
+      "verified": true
+    }
+  ],
+  "source_open_counts": {
+    "const-antin/elasticy": {
+      "open_issues": 0,
+      "open_prs": 0
+    },
+    "const-antin/elasticy-compiler": {
+      "open_issues": 0,
+      "open_prs": 0
+    },
+    "stanford-ppl/step_tl": {
+      "open_issues": 0,
+      "open_prs": 0
+    }
+  },
+  "target_pr8_preserved_open": true
+}

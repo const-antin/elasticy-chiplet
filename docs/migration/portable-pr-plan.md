@@ -1,5 +1,7 @@
 # Portable pull request migration plan
 
+This is the retained preparation report. Publication is complete; see [current PR mapping](pr-map.md) for URLs and final dispositions.
+
 Prepared locally in `/private/tmp/elasticy-publication-20260914/portable-target.git` from consolidated main `aa19e8f19d5e3dbaf84acf7ad0635c5f7caf35c1`. No remote pushes, PR mutations, comments, or closures were performed by this preparation.
 
 ## Source disposition

@@ -14,8 +14,10 @@ Authenticated checks confirmed that elasticy, elasticy-compiler and the target h
 
 ## Pull requests
 
-All 52 source PRs are represented in the [historical archive](legacy-prs/README.md). Six replacement drafts continue unfinished work; three already incorporated source PRs need no duplicate proposal. See [PR mapping](pr-map.md). Original native PR records remain in their source repositories; recreated drafts cannot retain native PR creation timestamps or review identity. Historical records in the archive retain that metadata.
+All 52 source PRs are represented in the [historical archive](legacy-prs/README.md). Six replacement drafts continue unfinished work; three already incorporated source PRs need no duplicate proposal. All 11 source PRs have been closed with migration links; five obsolete target PRs were also closed, with target#8 preserved. See [PR mapping](pr-map.md). Original native PR records remain in their source repositories; recreated drafts cannot retain native PR creation timestamps or review identity. Historical records in the archive retain that metadata.
 
 Five drafts target dedicated historical bases and require engineering reconciliation before main integration. Excluded virtual PMU accumulation and accumulator residency remain outside main. Unary is main-based and has focused compiler/hardware validation. Source repositories and branches remain available; none was deleted or archived. Existing frontend releases remain at their original URLs.
 
 The original github-inventory.json is a pre-migration snapshot. Current migration results are recorded in the linked mapping files.
+
+Final checks re-read all 21 transferred issues and six draft heads/bases from GitHub, confirmed zero remaining source open issues/PRs, and preserved target#8. See [final verification](final-verification.json).

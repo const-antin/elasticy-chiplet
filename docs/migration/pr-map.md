@@ -16,3 +16,5 @@ RTL#26 and compiler#5/#6 are already incorporated into the selected baseline. Ta
 Five drafts use historical review bases and must be reconciled onto main before merging. They preserve exact original proposed changes without replacing verified PMU behavior. Virtual accumulation and residency remain excluded from main. Unary #46 is based on main and passed 41 distinct Rust tests, two Python validators and compiler-to-BSV hardware checks; no fresh full production workload benchmark is claimed.
 
 See [detailed reconciliation requirements](portable-pr-plan.md), [commit mappings](portable-branches.json), and [published PR identifiers](published-drafts.json).
+
+All 11 previously open source PRs are now closed with migration links: eight are superseded by the six drafts and three were already incorporated. Existing target#16/#17 were superseded by #45/#46; target#10/#11/#12 were closed as incorporated. Target#8 remains open and unchanged. See [verified closure records](pr-dispositions.json). Closure timestamps reflect the migration date; pre-migration metadata remains in the historical archive.
