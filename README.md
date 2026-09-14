@@ -1,6 +1,6 @@
 # elasticy-integrated
 
-Meta-repository pinning **step_tl** (STeP), **hwsim**, and **elasticy** for end-to-end accelerator simulation.
+Monorepo containing **step_tl** (STeP), **hwsim** (elasticy-compiler), and **elasticy** for end-to-end accelerator simulation. Component histories are retained; external build dependencies remain submodules.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ cd elasticy-integrated
 ./scripts/bootstrap.sh
 ```
 
-> **Note:** Don't use bare `git submodule update --init --recursive` — `hwsim` has a dangling gitlink that breaks recursive init. Use `./scripts/bootstrap.sh` instead.
+> Use `./scripts/bootstrap.sh` to initialize build dependencies. Optional `hwsim/bluespec` and `elasticy_fpga` checkouts are not needed for the standard simulation flow.
 
 ### Prerequisites
 

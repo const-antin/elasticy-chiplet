@@ -37,7 +37,7 @@ def _ensure_step_tl_paths() -> None:
     st = step_tl_root / "src"
     if not st.is_dir():
         print(
-            "error: step_tl/src not found; run: git submodule update --init --recursive",
+            "error: step_tl/src not found; restore the step_tl/ directory from this monorepo",
             file=sys.stderr,
         )
         sys.exit(1)

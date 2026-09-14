@@ -3,10 +3,9 @@
 submodules:
 	./scripts/bootstrap.sh
 
-# Advance hwsim + elasticy to latest on their .gitmodules branch= (not step_tl)
+# Compatibility alias: first-party code follows the monorepo branch.
 submodules-remote: submodules
-	git submodule update --remote hwsim elasticy
-	./scripts/bootstrap.sh
+	@echo "First-party components are integrated; dependency pins were preserved."
 
 doctor:
 	@echo "python3: $$(python3 --version 2>&1 || true)"
@@ -16,7 +15,7 @@ doctor:
 
 # Generate Python protobuf stubs under step_tl/src/proto (requires protoc on PATH)
 step-tl-proto:
-	@test -d step_tl/step_perf_ir/proto || (echo "error: step_tl/step_perf_ir/proto missing — init/update the step_tl submodule" >&2; exit 1)
+	@test -d step_tl/step_perf_ir/proto || (echo "error: step_tl/step_perf_ir/proto missing — run ./scripts/bootstrap.sh" >&2; exit 1)
 	cd step_tl/step_perf_ir/proto && mkdir -p ../../src/proto && \
 		protoc --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.proto
 

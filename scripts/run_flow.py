@@ -54,7 +54,7 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
   --fpga          FPGA cycle-count shell: implies --fabric mini_fabric.json and builds
                   elasticy with BSC_DEFS="-D FPGA" (GRID_N=2 → 5x6, TILE_SIZE=1, SCALAR_W=8),
                   Phase B running mkTopFPGAFSMTest. Mirrors elasticy's `make test_topfpgafsm_fpga`.
-                  Checks out the elasticy submodule's `fpga` branch before running
+                  Requires a separate legacy elasticy checkout on its `fpga` branch
                   (aborts if elasticy/ has uncommitted changes on another branch).
                   -c/-s/-d/-p are unchanged; -a/-v are skipped because get_time() is 0 under
                   -D FPGA, so [AW_TRACE] cycles are all 0 (see TopFPGAFSM's cycle_count).
@@ -640,6 +640,19 @@ def ensure_elasticy_branch(branch: str) -> bool:
     commit the submodule happens to be pinned at. Refuses to switch a dirty
     working tree rather than risk clobbering local edits.
     """
+    component = (REPO_ROOT / "elasticy").resolve()
+    git_root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=component, capture_output=True, text=True,
+    )
+    if git_root.returncode or Path(git_root.stdout.strip()).resolve() != component:
+        print(
+            "[run_flow] error: elasticy is integrated into the monorepo; "
+            "automatic FPGA branch switching is unavailable. Use a separate "
+            "legacy FPGA checkout for this flow.",
+            file=sys.stderr,
+        )
+        return False
     current = _elasticy_branch()
     if current == branch:
         print(f"[run_flow] elasticy already on '{branch}'")
