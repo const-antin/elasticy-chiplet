@@ -179,7 +179,10 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     d.valid = True; d.offers = 1; d.consume = metaLane(p);
                     d.results[0] = metaForward(h[p], p);
                     if (h[p].st >= c.rank) begin
-                        d.results[0].st = h[p].st + w.saved_st;
+                        // Match DFSIM: child merges may already promote st.
+                        // Normalize every expert boundary, then close this
+                        // selector group only after its last local expert.
+                        d.results[0].st = c.rank + (w.mask == 0 ? w.saved_st : 0);
                         d.next_state.locked = False;
                     end
                 end else if (h[p].valid && h[p].end_token) begin

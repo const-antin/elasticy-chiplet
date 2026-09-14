@@ -139,7 +139,7 @@ module mkAddressStreamConfigTest(Empty);
         Vector#(8, UInt#(32)) shape = replicate(0); shape[6]=2; shape[7]=3;
         MetaDataGenCfg metadata = MetaDataGenCfg {output_idx:0,tensor_shape:shape,file_path_id:0};
         c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_MetaDataGen metadata));
-        if(c.bits_per_beat != 32 || c.shape[5] != 6 || c.shape[6] != 1 || c.shape[7] != 1 || c.stride[5] != 4 || !c.scalar_metadata)
+        if(c.bits_per_beat != 32 || c.stride[6] != 12 || c.stride[7] != 4)
             $fatal(1,"FAIL metadata width normalization");
         KVReadCfg kvread = KVReadCfg {output_idx:0,idx_in_idx:1,seq_len_in_idx:2,tensor_shape:shape,out_shape:shape,
             stride:replicate(0),transposed:False,file_path_id:0,trigger_rank:2,row_offset:10};

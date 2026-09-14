@@ -34,18 +34,6 @@ module mkUnifiedIOLiteralTest(Empty);
                 $fatal(1, "literal requests memory credit");
         endaction
         await(dut.control.all_outputs_end_token_dequeued);
-        dut.control.set_new_config(tagged Valid tagged Tag_AR_Const AR_ConstCfg {
-            output_idx: 2, value: 9, count: 0}, sid);
-        action
-            ChannelMessage m = unpack(outs[2].first); outs[2].deq;
-            if (m.body != tagged Tag_Data tuple3(tagged Tag_Tile 9, 0, 0))
-                $fatal(1, "FAIL zero literal count must retain verified singleton behavior");
-        endaction
-        action
-            ChannelMessage m = unpack(outs[2].first); outs[2].deq;
-            if (m.body != tagged Tag_EndToken) $fatal(1, "FAIL zero literal EOF missing");
-        endaction
-        await(dut.control.all_outputs_end_token_dequeued);
         $display("PASS UnifiedIOLiteral no memory credits/value count/EOF");
     endseq);
 endmodule

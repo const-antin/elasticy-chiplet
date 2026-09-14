@@ -35,7 +35,7 @@ module mkAR_Const#(Bit#(4) stage_position)(AR_Const);
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
   reconfiguring.send;
   if (cfg matches tagged Valid .c &&& c matches tagged Tag_AR_Const .x) begin
-   value <= x.value; left <= x.count == 0 ? 1 : x.count; ended <= False;
+   value <= x.value; left <= x.count; ended <= False;
    id <= GlobalPortID {sid: sid, pid: x.output_idx};
   end else begin left <= 0; ended <= True; end
  endmethod

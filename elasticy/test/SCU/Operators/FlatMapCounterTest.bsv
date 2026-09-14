@@ -105,8 +105,8 @@ module mkFlatMapCounterTest (Test);
         end else begin
             idle_cycles <= idle_cycles + 1;
             if (idle_cycles > 2000) begin
-                $display("[fmc] ERROR: STALLED after %0d outputs (of 9)",
-                         out_idx);
+                $display("[fmc] ERROR: STALLED after %0d outputs (of 9). trig_idx=%0d",
+                         out_idx, trig_idx);
                 test_failure();
             end
         end

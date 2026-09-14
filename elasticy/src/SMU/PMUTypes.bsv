@@ -177,9 +177,6 @@ typedef struct {
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
     Bool                 dealloc;
-    // The issue stage already queued this entry's successor. Retirement must
-    // not infer that from a global cursor, which may be several pages ahead.
-    Bool                 next_issued;
     // True when this entry was produced by a parallel (reblock) read. For such
     // entries the et stamped in `data` is authoritative (set only on the true
     // final tile of the stream), so the output end token is emitted directly
@@ -226,7 +223,6 @@ typedef struct {
 
 typedef struct {
     VPStorageLoc loc;
-    UInt#(8) frame_limit; // 0 streams the whole page; otherwise cap the burst.
 } MsgReqLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -365,7 +361,7 @@ function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
                                   PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
-        body: MsgReqLoad { loc: loc, frame_limit: 0 }
+        body: MsgReqLoad { loc: loc }
     };
 endfunction
 

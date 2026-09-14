@@ -248,7 +248,7 @@ module mkAddressStream(AddressStream);
                     tagged Pulse .p: launch = st >= p.trigger_rank;
                     tagged IndexedPulse .p: begin
                         launch = st >= p.trigger_rank;
-                        if (!isValid(value0)) $fatal(1, "AddressStream invalid indexed pulse payload");
+                        if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(p.scale);
                     end
                     tagged Address .a: begin
@@ -371,7 +371,6 @@ module mkAddressStream(AddressStream);
                     lt = truncate(sumLt-zeroExtend(ltTrigger));
                 end
             end
-            if (cfg.scalar_metadata) lt = 0;
             Tile t = cfg.transposed ? transpose_tile(tile) : tile;
             // Bits above the useful width are deterministic zero, including selectors.
             Tile mask = '1;
