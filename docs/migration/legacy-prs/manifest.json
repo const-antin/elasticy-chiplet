@@ -1,0 +1,1250 @@
+[
+  {
+    "repository": "const-antin/elasticy",
+    "number": 34,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy/pull/34",
+    "title": "Fix PMU remote chain metadata and accumulator residency under spill pressure",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 9,
+      "files": 7,
+      "git-commits": 9,
+      "timeline": 11
+    },
+    "patch": {
+      "base": "61e28dbeda448bf469ba5959d42e9cf27cd75374",
+      "head": "60d2d0d6b48364716208293f619cc3cc05689f96",
+      "merge_base": "61e28dbeda448bf469ba5959d42e9cf27cd75374",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/34/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 31,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy/pull/31",
+    "title": "Fix nonparallel PMU accumulation across virtual pages",
+    "counts": {
+      "comments": 1,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 1,
+      "files": 9,
+      "git-commits": 1,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "head": "0473b6070cff2ad257179328dc522f8de7e5ecdb",
+      "merge_base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/31/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 30,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy/pull/30",
+    "title": "Pipeline readers and writers for one transfer per cycle",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 0,
+      "commits": 1,
+      "files": 14,
+      "git-commits": 1,
+      "timeline": 1
+    },
+    "patch": {
+      "base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "head": "31b639a8a8a1abc9e4e683b1309f6c6cb6b6519d",
+      "merge_base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/30/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 29,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy/pull/29",
+    "title": "Execute configurable unary sequences using the CU accumulator",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 0,
+      "commits": 2,
+      "files": 12,
+      "git-commits": 2,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "head": "43894a77e6cfa1cf7e3b0665a5fd01f05eb574f3",
+      "merge_base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/29/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 28,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy/pull/28",
+    "title": "Stream ragged extents and KV lengths from metadata memory",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 5,
+      "files": 17,
+      "git-commits": 5,
+      "timeline": 7
+    },
+    "patch": {
+      "base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "head": "f71ce58af695f3669caeb2888a245fa2fb4771d7",
+      "merge_base": "9cf5d77993cb1a657c087008894be8155353cea8",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/28/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 27,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/27",
+    "title": "Fix MoE instruction capacity and stream termination on unified IO",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 5,
+      "files": 22,
+      "git-commits": 5,
+      "timeline": 9
+    },
+    "patch": {
+      "base": "8741d0e6e042866235c2b4a23b541d7a32d86f0a",
+      "head": "7515ce007f72b43c310801a04e2550df968c114a",
+      "merge_base": "8741d0e6e042866235c2b4a23b541d7a32d86f0a",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/27/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 26,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy/pull/26",
+    "title": "Integrate optimized single-lane DAM Bluesim models",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 0,
+      "commits": 1,
+      "files": 33,
+      "git-commits": 1,
+      "timeline": 2
+    },
+    "patch": {
+      "base": "09ed6111f1890eeb75f281d18f9109c7bf7cb6e0",
+      "head": "20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08",
+      "merge_base": "09ed6111f1890eeb75f281d18f9109c7bf7cb6e0",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/26/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 25,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/25",
+    "title": "Replace MU operator bank with a shared bufferless datapath",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 3,
+      "files": 54,
+      "git-commits": 3,
+      "timeline": 7
+    },
+    "patch": {
+      "base": "7c9e3640fbefcbc0b3b58ef1f5b15ba960a9f6d0",
+      "head": "09ed6111f1890eeb75f281d18f9109c7bf7cb6e0",
+      "merge_base": "7c9e3640fbefcbc0b3b58ef1f5b15ba960a9f6d0",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/25/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 24,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/24",
+    "title": "Unify BSV readers and writers behind a shape-aware address stream",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 18,
+      "git-commits": 1,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "7c9e3640fbefcbc0b3b58ef1f5b15ba960a9f6d0",
+      "head": "6c629f79864fe0223c4c922c0a1d6187cd9be37d",
+      "merge_base": "7c9e3640fbefcbc0b3b58ef1f5b15ba960a9f6d0",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/24/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 13,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/13",
+    "title": "Fix deadlock watchdog false positive from sparse activity sampling",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 1,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "c1273cb1a22b81d64574ff172d85f59dff1606b0",
+      "head": "04432912f5326a14c65fe268f23df9aafcdda04a",
+      "merge_base": "c1273cb1a22b81d64574ff172d85f59dff1606b0",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/13/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 6,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/6",
+    "title": "Fix PMU rank-3 accumulation deadlock + ragged output (GH #5)",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 2,
+      "files": 4,
+      "git-commits": 2,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "bb1f29ca75ec5cf71d79e7677e438982ecac4d39",
+      "head": "a3d51b34f591b06537b6447c693da2f5ad0bdff6",
+      "merge_base": "bb1f29ca75ec5cf71d79e7677e438982ecac4d39",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/6/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 4,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/4",
+    "title": "Decouple producer output / consumer input ports in the VC interconnect",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 12,
+      "files": 36,
+      "git-commits": 12,
+      "timeline": 14
+    },
+    "patch": {
+      "base": "3974032147dc5d1bb29231e936fe78b3bcd15dbc",
+      "head": "72a87671fe58f18dabf54c6439b4252b67164602",
+      "merge_base": "3974032147dc5d1bb29231e936fe78b3bcd15dbc",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/4/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy",
+    "number": 1,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy/pull/1",
+    "title": "Feature/preempt with handshake system test",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 250,
+      "files": 434,
+      "git-commits": 532,
+      "timeline": 252
+    },
+    "patch": {
+      "base": "b7fac2498614ff96faf1c935c9c50fffe02d76df",
+      "head": "19e0e34b5af383801fe30b3ac5762c6f3202b341",
+      "merge_base": "b7fac2498614ff96faf1c935c9c50fffe02d76df",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy/1/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 11,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/11",
+    "title": "Fuse unary chains into configurable temporal CU programs",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 0,
+      "commits": 1,
+      "files": 11,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "abbc771870abefc99af50067a68728e886485097",
+      "head": "59cdc9ef7edb44b27a609db985a327c3d91d4e2c",
+      "merge_base": "abbc771870abefc99af50067a68728e886485097",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/11/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 10,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/10",
+    "title": "Emit file-backed ragged metadata and fuse KV length readers",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 5,
+      "files": 11,
+      "git-commits": 5,
+      "timeline": 7
+    },
+    "patch": {
+      "base": "abbc771870abefc99af50067a68728e886485097",
+      "head": "b33c5c5ba89176451079fa98c718223a2c558f5d",
+      "merge_base": "abbc771870abefc99af50067a68728e886485097",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/10/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 9,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/9",
+    "title": "Integrate eager MoE routing fixes with unified address codegen",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 3,
+      "files": 6,
+      "git-commits": 3,
+      "timeline": 7
+    },
+    "patch": {
+      "base": "697b85e106cbf7c2ea74135458497ffc65e1fbe9",
+      "head": "61451e0d1c7cf94fc3f0d238c2850577c5ac3157",
+      "merge_base": "697b85e106cbf7c2ea74135458497ffc65e1fbe9",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/9/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 8,
+    "state": "closed",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/8",
+    "title": "Fix eager MoE routing and buffer boundaries in DFSIM",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 1,
+      "files": 5,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "38085756fbb0079aa7e7417721614cba5b6b7392",
+      "head": "b928013e395f881f9beb553ba23999bbad1dafed",
+      "merge_base": "38085756fbb0079aa7e7417721614cba5b6b7392",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/8/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 7,
+    "state": "closed",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/7",
+    "title": "Fix eager MoE routing and buffer boundaries for sequence/TP DFSIM",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 1,
+      "files": 4,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "c2bf02dd972c16f235f44d50d2a549cc15a873cd",
+      "head": "d2c9716d04ccd12af4e571f2cf7541b695c9b7ff",
+      "merge_base": "c2bf02dd972c16f235f44d50d2a549cc15a873cd",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/7/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 6,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/6",
+    "title": "Move payload operators to CU for the shared meta datapath",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 0,
+      "commits": 2,
+      "files": 12,
+      "git-commits": 2,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "38e8cd4b563f10fd9998bc6bd4cdf8c35b4d3123",
+      "head": "a044895f25740e3c570e03c53188728c93965293",
+      "merge_base": "38e8cd4b563f10fd9998bc6bd4cdf8c35b4d3123",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/6/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 5,
+    "state": "open",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/5",
+    "title": "Emit unified BSV address streams for every reader and writer kind",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 0,
+      "commits": 1,
+      "files": 10,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "38e8cd4b563f10fd9998bc6bd4cdf8c35b4d3123",
+      "head": "bef42c5fa243d712731f338074cc713572f47cbb",
+      "merge_base": "38e8cd4b563f10fd9998bc6bd4cdf8c35b4d3123",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/5/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 3,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/3",
+    "title": "Decouple src/dst ports: local per-group port assignment",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 2,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "483955b15a5a20850a2052dbaa0ac2061672369f",
+      "head": "f6ed347edde9d4854a84902e5f47e278acc1739e",
+      "merge_base": "483955b15a5a20850a2052dbaa0ac2061672369f",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/3/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 2,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/2",
+    "title": "Merge updated nodes with packing",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 17,
+      "files": 25,
+      "git-commits": 17,
+      "timeline": 19
+    },
+    "patch": {
+      "base": "0ca1be1b22feacffe3db522383291148764eee2d",
+      "head": "4003024bbcbb066e49862788961db8b00e10d15a",
+      "merge_base": "0ca1be1b22feacffe3db522383291148764eee2d",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/2/README.md"
+  },
+  {
+    "repository": "const-antin/elasticy-compiler",
+    "number": 1,
+    "state": "merged",
+    "url": "https://github.com/const-antin/elasticy-compiler/pull/1",
+    "title": "Updated to support dynamic tile sizes",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 10,
+      "files": 18,
+      "git-commits": 10,
+      "timeline": 12
+    },
+    "patch": {
+      "base": "20d468470a5c399f38ad6b63c6e79aa7bf8fe7b8",
+      "head": "4a7ee3eb37950e21db891ea322311263024b6868",
+      "merge_base": "20d468470a5c399f38ad6b63c6e79aa7bf8fe7b8",
+      "status": "complete"
+    },
+    "path": "const-antin/elasticy-compiler/1/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 29,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/29",
+    "title": "Integrate combined eager MoE and sequence/KV parallel runners",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 16,
+      "files": 11,
+      "git-commits": 16,
+      "timeline": 20
+    },
+    "patch": {
+      "base": "4614fe4a130b0ca7c8486200838a867f6252a03b",
+      "head": "90443fd2fb3ea3d4eb491e1525f700460b97ed44",
+      "merge_base": "4614fe4a130b0ca7c8486200838a867f6252a03b",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/29/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 28,
+    "state": "closed",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/28",
+    "title": "Attach eager-merge Qwen MoE to sequence and tensor parallel layers",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 1,
+      "files": 5,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7",
+      "head": "ab9abb11938cb1de942747697806d5212ae2f681",
+      "merge_base": "546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/28/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 27,
+    "state": "closed",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/27",
+    "title": "Attach eager-merge Qwen MoE to combined attention and TP layers",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 1,
+      "commits": 1,
+      "files": 5,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "4614fe4a130b0ca7c8486200838a867f6252a03b",
+      "head": "545997f9ecb8f45760eceab74cce03fb1f937a4c",
+      "merge_base": "4614fe4a130b0ca7c8486200838a867f6252a03b",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/27/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 26,
+    "state": "open",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/26",
+    "title": "Migrate FlashDecode to general Scan with independent KV readers",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 11,
+      "files": 38,
+      "git-commits": 11,
+      "timeline": 14
+    },
+    "patch": {
+      "base": "de47b9ff6060bd4f028fe05927e052ae17fc41d9",
+      "head": "fc349e0804834265476afe0572ec136d842ad4c8",
+      "merge_base": "de47b9ff6060bd4f028fe05927e052ae17fc41d9",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/26/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 25,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/25",
+    "title": "End to end layer to hwsim",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 2,
+      "files": 7,
+      "git-commits": 2,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "c31ae27985ecb5c5e8f394b47239435ba9ebb719",
+      "head": "f047e855f77ecc0dbb2b8212c424c0f511a155ff",
+      "merge_base": "a721df63d10533470a014de896290dc68c9eda53",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/25/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 24,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/24",
+    "title": "End to end layer",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 30,
+      "files": 137,
+      "git-commits": 30,
+      "timeline": 32
+    },
+    "patch": {
+      "base": "7664a90121abd699f6c3063e22cdda0bd886d123",
+      "head": "a721df63d10533470a014de896290dc68c9eda53",
+      "merge_base": "7664a90121abd699f6c3063e22cdda0bd886d123",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/24/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 23,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/23",
+    "title": "Hwsim",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 64,
+      "files": 121,
+      "git-commits": 64,
+      "timeline": 66
+    },
+    "patch": {
+      "base": "fd3e6a8ec2266fd1cc477e33b9c15ebe4a10ebd8",
+      "head": "7664a90121abd699f6c3063e22cdda0bd886d123",
+      "merge_base": "fce69c92df3c8679d5be55306ed0a97cc57ddd70",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/23/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 22,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/22",
+    "title": "clean up branches",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 3,
+      "files": 1,
+      "git-commits": 3,
+      "timeline": 6
+    },
+    "patch": {
+      "base": "f91120900192c67b5c044a79b36bee6109960862",
+      "head": "ef30a2053809f0c3b7fdec391f651052cd5395d4",
+      "merge_base": "f91120900192c67b5c044a79b36bee6109960862",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/22/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 21,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/21",
+    "title": "Integrate new Reshape & RetileStreamify that aligns with the definition presented in the paper",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 4,
+      "files": 14,
+      "git-commits": 4,
+      "timeline": 6
+    },
+    "patch": {
+      "base": "997ba03576b4ec0a978e7195878b47f172206827",
+      "head": "b6772ab2d61f3aa1435a579b1585f1161cc191cd",
+      "merge_base": "997ba03576b4ec0a978e7195878b47f172206827",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/21/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 20,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/20",
+    "title": "Simulate ws gemm",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 13,
+      "files": 22,
+      "git-commits": 13,
+      "timeline": 16
+    },
+    "patch": {
+      "base": "a76e455c2245caca760227939e210af240bb97bc",
+      "head": "79e73ad65ba70fb332424193157458fb8913d83d",
+      "merge_base": "a76e455c2245caca760227939e210af240bb97bc",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/20/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 19,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/19",
+    "title": "Simulate MoE for GEMV (with reassemble and memory(revet))",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 4,
+      "files": 8,
+      "git-commits": 4,
+      "timeline": 7
+    },
+    "patch": {
+      "base": "806c81713ed60e796a13dec9ae4f4a21818384d1",
+      "head": "3a07c9ae74710361225f527052abe4c212709806",
+      "merge_base": "806c81713ed60e796a13dec9ae4f4a21818384d1",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/19/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 18,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/18",
+    "title": "Add Accum(retilerow) and RetileStreamify",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 3,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "ab69efdf7fb0b330bbcc2a3f24d984cb6c7f5762",
+      "head": "1dbcb53beec981b545a6321d483a2850794e14e1",
+      "merge_base": "ab69efdf7fb0b330bbcc2a3f24d984cb6c7f5762",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/18/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 17,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/17",
+    "title": "improve usablity of logging",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 3,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "6258b0bcace0d73673488cfe8ce2b2874c68c4b5",
+      "head": "039ab1049c879c4d201ce781cd6d960f74bb67c5",
+      "merge_base": "f7313d9e76b419ba1770cb20274121e44d0a224a",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/17/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 16,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/16",
+    "title": "Fixed bug in simulator and made input stationary passing",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 3,
+      "files": 4,
+      "git-commits": 3,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "d8c79fb6b0bd1e81695070afb2282f95797b3e15",
+      "head": "f7313d9e76b419ba1770cb20274121e44d0a224a",
+      "merge_base": "d8c79fb6b0bd1e81695070afb2282f95797b3e15",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/16/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 15,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/15",
+    "title": "Add ws_v1 debug",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 1,
+      "files": 5,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "282ce467c07131d747756aa66861bf88ca8f33d4",
+      "head": "e6b84e16212450c6c7f1f6f130463eedcd448121",
+      "merge_base": "282ce467c07131d747756aa66861bf88ca8f33d4",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/15/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 14,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/14",
+    "title": "fix bug in reassemble and broadcast, add more test for dyn ops, add consumer context",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 2,
+      "files": 7,
+      "git-commits": 2,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "d7068a280f783e42dd05b9e8400a0f847cedc9e5",
+      "head": "0c5bf6abce94c867da208c62e7ee052d7fca2606",
+      "merge_base": "ecde86134b50ec01db65451c0a35fd6e6d5b86af",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/14/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 13,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/13",
+    "title": "Weight stationary v1",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 2,
+      "files": 3,
+      "git-commits": 2,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "ed9601c5f92c87888d62e06e7c7c5ef358456d28",
+      "head": "914e7dbc6b9a34dd0b24df0fae53af30ff675ba7",
+      "merge_base": "ed9601c5f92c87888d62e06e7c7c5ef358456d28",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/13/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 12,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/12",
+    "title": "Add init and new nodes ",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 3,
+      "files": 6,
+      "git-commits": 3,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "08866304804bccc3889c18d1a17e448e6ee56ca7",
+      "head": "ecde86134b50ec01db65451c0a35fd6e6d5b86af",
+      "merge_base": "2eb19b0efa3d5529396a2d4444cf66c577508329",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/12/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 11,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/11",
+    "title": "Add serialization and deserialization for FlatReassemble",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 6,
+      "files": 8,
+      "git-commits": 6,
+      "timeline": 8
+    },
+    "patch": {
+      "base": "3624289308bfa9888b1121d3ca2d20e06b3c8910",
+      "head": "2eb19b0efa3d5529396a2d4444cf66c577508329",
+      "merge_base": "3624289308bfa9888b1121d3ca2d20e06b3c8910",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/11/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 10,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/10",
+    "title": "Remove ExpandRef",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 2,
+      "files": 1,
+      "git-commits": 2,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "a8fbf847383773de58eb764c5e6bfcd5b0b137fc",
+      "head": "064e166c8000658b9d2b57b37bf48fae902f8d4c",
+      "merge_base": "546f181cc38c3acfa6cad98bb578daf416ff1570",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/10/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 9,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/9",
+    "title": "Fix reassemble_rank name",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 2,
+      "files": 3,
+      "git-commits": 2,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "f02365e6da7006f5f12dcbea1709f618243c5c4a",
+      "head": "546f181cc38c3acfa6cad98bb578daf416ff1570",
+      "merge_base": "f02365e6da7006f5f12dcbea1709f618243c5c4a",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/9/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 8,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/8",
+    "title": "handle nodes with multiple input for broadcast infer",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 1,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "f0f0ba47a8c484e67b4706e74ac19e81bd655158",
+      "head": "4e53c6881534f3aaf7701190ec441f3d0f5c189d",
+      "merge_base": "29d8c3604b67114b7b29c754f4426ef9f9313c99",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/8/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 7,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/7",
+    "title": "Update Flatten",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 4,
+      "files": 5,
+      "git-commits": 4,
+      "timeline": 7
+    },
+    "patch": {
+      "base": "a3dbbd0bf870a905fd7486eeb1c34245b7b0b197",
+      "head": "e172f932b0f707a6b440d2c7377c5fd8d654f690",
+      "merge_base": "a3dbbd0bf870a905fd7486eeb1c34245b7b0b197",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/7/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 6,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/6",
+    "title": "Add flatten and initial version for input-stationary (shapes checked)",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 3,
+      "files": 3,
+      "git-commits": 3,
+      "timeline": 5
+    },
+    "patch": {
+      "base": "6d9ffa594cf9c4da04cc1b784009b2477de1936d",
+      "head": "29d8c3604b67114b7b29c754f4426ef9f9313c99",
+      "merge_base": "6d9ffa594cf9c4da04cc1b784009b2477de1936d",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/6/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 5,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/5",
+    "title": "Try to fix shape",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 1,
+      "files": 3,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "6829ca9f5f81d1f118eec28aaa8e8637d5294abf",
+      "head": "11150bac680a5611a0b4ff23e57fb4b172c274b1",
+      "merge_base": "6829ca9f5f81d1f118eec28aaa8e8637d5294abf",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/5/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 4,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/4",
+    "title": "Add prooperties and functions for new ops",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 1,
+      "files": 2,
+      "git-commits": 1,
+      "timeline": 3
+    },
+    "patch": {
+      "base": "820769f529af445fa002cba725ced368cfd2d6b3",
+      "head": "cc56dd34429020378c45a6d2ed5497060c8046dc",
+      "merge_base": "820769f529af445fa002cba725ced368cfd2d6b3",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/4/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 3,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/3",
+    "title": "Add nodes",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 1,
+      "files": 3,
+      "git-commits": 1,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "8b11ed522bca13e9e44393a0e293aa6609e5d36e",
+      "head": "500ee51122d03e906a0ae59b2d9a80f8c41c8891",
+      "merge_base": "8b11ed522bca13e9e44393a0e293aa6609e5d36e",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/3/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 2,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/2",
+    "title": "Gina",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 2,
+      "commits": 2,
+      "files": 9,
+      "git-commits": 2,
+      "timeline": 4
+    },
+    "patch": {
+      "base": "7ee062787922db4f814be8438364f37a9721b042",
+      "head": "a9a8414e2ea0c0342bce1313266501031a328b8a",
+      "merge_base": "7ee062787922db4f814be8438364f37a9721b042",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/2/README.md"
+  },
+  {
+    "repository": "stanford-ppl/step_tl",
+    "number": 1,
+    "state": "merged",
+    "url": "https://github.com/stanford-ppl/step_tl/pull/1",
+    "title": "Merge",
+    "counts": {
+      "comments": 0,
+      "reviews": 0,
+      "review-comments": 0,
+      "events": 3,
+      "commits": 39,
+      "files": 37,
+      "git-commits": 39,
+      "timeline": 42
+    },
+    "patch": {
+      "base": "df71902ecbf1eb30c455c8ea0a86458fb991b1ea",
+      "head": "36a8212d4388b1967fe60538031a9896c0d73fcb",
+      "merge_base": "df71902ecbf1eb30c455c8ea0a86458fb991b1ea",
+      "status": "complete"
+    },
+    "path": "stanford-ppl/step_tl/1/README.md"
+  }
+]

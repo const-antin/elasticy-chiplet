@@ -1,0 +1,1149 @@
+From 59cdc9ef7edb44b27a609db985a327c3d91d4e2c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Fri, 11 Sep 2026 15:18:16 -0700
+Subject: [PATCH] Fuse unary chains into configurable temporal CU programs
+
+---
+ docs/unary-sequences.md               |  55 +++++
+ src/hwsim/elasticy/configs.rs         |  55 +++++
+ src/hwsim/elasticy/elements/scalar.rs | 178 +++++++++++++-
+ src/hwsim/elasticy/fabric_builder.rs  |  33 ++-
+ src/hwsim/passes/codegen_config.rs    |  25 +-
+ src/hwsim/passes/exp_taylor_pass.rs   | 195 ++++++++-------
+ src/hwsim/passes/mod.rs               |   2 +
+ src/hwsim/passes/nodetype.rs          |   4 +
+ src/hwsim/passes/packed_codegen.rs    |  42 +++-
+ src/hwsim/passes/packed_packing.rs    |   1 +
+ src/hwsim/passes/unary_sequence.rs    | 326 ++++++++++++++++++++++++++
+ 11 files changed, 808 insertions(+), 108 deletions(-)
+ create mode 100644 docs/unary-sequences.md
+ create mode 100644 src/hwsim/passes/unary_sequence.rs
+
+diff --git a/docs/unary-sequences.md b/docs/unary-sequences.md
+new file mode 100644
+index 0000000..9f8a20f
+--- /dev/null
++++ b/docs/unary-sequences.md
+@@ -0,0 +1,55 @@
++# Temporal unary sequences
++
++`pack_graph_with_best_templates` fuses consecutive, single-consumer unary
++Maps before assigning compute slots. The maximum is configurable:
++
++```sh
++HWSIM_MAX_UNARY_STEPS=5 cargo run --bin pnr -- <usual arguments>
++```
++
++Five is the default. Use a positive integer; one disables multi-operation
++fusion. A longer chain splits into chunks. The BSV hardware must be built
++with the matching bound (or a larger one), for example
++`bsc -D HWSIM_MAX_UNARY_STEPS=8 ...`. Generated configs use
++`unarySequenceConfig`, which rejects sequences longer than hardware capacity
++instead of truncating them. Changing hardware capacity changes config bit
++widths, so rebuild hardware and regenerate serialized configs together.
++
++The Taylor pass now emits `x+1 → square → ×0.5 → +0.5`. With the default
++limit this occupies one compute slot, replacing the previous broadcast and
++four spatial arithmetic nodes. This equals `1+x+x²/2` in real arithmetic;
++BF16 rounding can differ. SiLU still has its outer broadcast/binary multiply;
++eligible straight unary portions of its lowering fuse normally.
++
++Fusion requires equal NodeMeta and physical tile size, with no intermediate
++fan-out. It does not cross context, ownership, placement-group, shape or
++isolation boundaries. Only representable, shape-preserving BF16 arithmetic
++is eligible. Left-hand constant subtraction/division is not fused because
++existing opcodes do not encode operand reversal. Each fused Map has ordered
++in-place operations reading variable 0 and writing output 0.
++
++The CU uses its existing accumulator Tile register for all intermediates.
++One operation executes per cycle; the final result waits for acknowledgement.
++The original input stays at the FIFO head, so its id/st/t_st are preserved
++without another payload register. Accumulation, retile packing, and sequences
++are mutually exclusive configuration modes.
++
++Numerical models are unchanged: the production BSV ALU is a dataflow stub
++(unary identity), while tests inject a functional ALU to verify ordering and
++immediates. Rust fabric Scalar is integer-valued: fractional immediates are
++preserved, but results truncate to integer after each step; transcendental
++operations retain the existing stubs. This is not a BF16 accuracy model.
++The Rust fabric model explicitly rejects more than 256 steps because its
++shared retile/sequence counter is eight bits.
++
++Validation:
++
++```sh
++cargo test --lib unary_sequence
++cargo test --lib exp_taylor_pass
++cargo test --lib packed_ -- --test-threads=1
++# Generate the exact BSV fixture from the compiler:
++HWSIM_UNARY_FIXTURE=/tmp/GeneratedTaylor.bsv cargo test --lib taylor_codegen_emits
++# In the corresponding elasticy checkout:
++bash test/SCU/Operators/run_unary_sequence_tests.sh
++```
+diff --git a/src/hwsim/elasticy/configs.rs b/src/hwsim/elasticy/configs.rs
+index 324b7c9..6bfd212 100644
+--- a/src/hwsim/elasticy/configs.rs
++++ b/src/hwsim/elasticy/configs.rs
+@@ -561,6 +561,59 @@ frag_struct!(UnaryMapConfig {
+     output_idx
+ });
+ 
++/// One integer-mode unary operation, optionally using a scalar immediate.
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++pub struct UnaryStepConfig {
++    pub opc: Opcode,
++    pub constant_bits: u32,
++}
++frag_struct!(UnaryStepConfig { opc, constant_bits });
++impl FragmentCodec for Vec<UnaryStepConfig> {
++    fn encode(&self, w: &mut FragWriter) {
++        (self.len() as u16).encode(w);
++        for step in self { step.encode(w); }
++    }
++    fn decode(r: &mut FragReader) -> Self {
++        let n = u16::decode(r) as usize;
++        (0..n).map(|_| UnaryStepConfig::decode(r)).collect()
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++pub struct UnarySequenceConfig {
++    pub steps: Vec<UnaryStepConfig>,
++    pub input_idx: usize,
++    pub output_idx: usize,
++}
++frag_struct!(UnarySequenceConfig { steps, input_idx, output_idx });
++
++/// Immediate arithmetic preserves fractional constants until each result is
++/// converted to this simulator's integer Scalar. Fractional tile values and
++/// BF16 rounding are not modeled by the integer fabric ALU.
++pub fn compute_unary_step(x: &Tile, step: &UnaryStepConfig) -> Tile {
++    let constant = f32::from_bits(step.constant_bits) as f64;
++    match step.opc {
++        Opcode::AddBf16 | Opcode::SubBf16 | Opcode::MulBf16 | Opcode::DivBf16
++        | Opcode::MaxBf16 | Opcode::MinBf16 | Opcode::LtBf16 | Opcode::LeqBf16
++        | Opcode::ModuloBf16 => map2(x, x, |value, _| {
++            let value = value as f64;
++            (match step.opc {
++                Opcode::AddBf16 => value + constant,
++                Opcode::SubBf16 => value - constant,
++                Opcode::MulBf16 => value * constant,
++                Opcode::DivBf16 => if constant == 0.0 { 0.0 } else { value / constant },
++                Opcode::MaxBf16 => value.max(constant),
++                Opcode::MinBf16 => value.min(constant),
++                Opcode::LtBf16 => (value < constant) as u8 as f64,
++                Opcode::LeqBf16 => (value <= constant) as u8 as f64,
++                Opcode::ModuloBf16 => if constant == 0.0 { 0.0 } else { value % constant },
++                _ => unreachable!(),
++            }) as i64
++        }),
++        _ => compute_unary(x, step.opc),
++    }
++}
++
+ /// `BinaryMapConfig`. `tokens_from_input_1` mirrors the BSV field of the
+ /// same name (see `Configs.bsv`): when set, the output's st/end_token/t_st
+ /// come from input 1 instead of input 0 -- for folds where input 0 is
+@@ -597,6 +650,7 @@ pub enum ReconfigurableComputeUnitConfig {
+     AccumBigTile(AccumulateBigTileConfig),
+     Accum(AccumulateConfig),
+     UnaryMap(UnaryMapConfig),
++    UnarySequence(UnarySequenceConfig),
+     BinaryMap(BinaryMapConfig),
+ }
+ frag_enum_variants!(ReconfigurableComputeUnitConfig {
+@@ -606,6 +660,7 @@ frag_enum_variants!(ReconfigurableComputeUnitConfig {
+     Accum(AccumulateConfig) = 5,
+     UnaryMap(UnaryMapConfig) = 6,
+     BinaryMap(BinaryMapConfig) = 7,
++    UnarySequence(UnarySequenceConfig) = 8,
+ });
+ 
+ /// `BroadcastConfig`. `output_idx[i] = Some(phys)` enables output lane `i`.
+diff --git a/src/hwsim/elasticy/elements/scalar.rs b/src/hwsim/elasticy/elements/scalar.rs
+index bd8c593..84a2383 100644
+--- a/src/hwsim/elasticy/elements/scalar.rs
++++ b/src/hwsim/elasticy/elements/scalar.rs
+@@ -9,7 +9,7 @@
+ //! configured operator, asks its [`SchedulerPolicy`] which one to run, and
+ //! services that thread's head-most message using that thread's register bank.
+ 
+-use super::super::configs::{compute_binary, compute_unary, ReconfigurableComputeUnitConfig};
++use super::super::configs::{compute_binary, compute_unary, compute_unary_step, ReconfigurableComputeUnitConfig};
+ use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE, TILE_SIZE_SQUARE};
+ use super::super::threading::head_per_thread;
+ use super::super::types::{ChannelMessage, ChannelMessageBody, Data, GlobalPortID, Tile};
+@@ -51,6 +51,10 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
+         ReconfigurableComputeUnitConfig::AccumRetile(c) => { mark(c.input_idx); mark(c.output_idx); }
+         ReconfigurableComputeUnitConfig::TiledRetileStreamify(c) => { mark(c.input_idx); mark(c.output_idx); }
+ 
++        ReconfigurableComputeUnitConfig::UnarySequence(c) => {
++            mark(c.input_idx);
++            mark(c.output_idx);
++        }
+         ReconfigurableComputeUnitConfig::UnaryMap(c) => {
+             mark(c.input_idx);
+             mark(c.output_idx);
+@@ -76,7 +80,8 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
+ pub struct ScalarUnit {
+     cfg: RefCell<Option<ReconfigurableComputeUnitConfig>>,
+     acc: [Rc<Reg<Option<Tile>>>; NUM_THREADS],
+-    /// Retile position; gather payload shares `acc` with arithmetic accumulation.
++    /// Retile position or unary program counter; unary sequences support at most
++    /// 256 steps in this runtime. Gather and unary payload share `acc` with accumulation.
+     column: [Rc<Reg<u8>>; NUM_THREADS],
+     /// True once the configured operator's end token has been emitted, per thread.
+     end_seen: [Rc<Reg<bool>>; NUM_THREADS],
+@@ -122,6 +127,9 @@ impl ScalarUnit {
+         if let Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(c)) = &cfg {
+             assert!(!c.filter_mask, "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
+         }
++        if let Some(ReconfigurableComputeUnitConfig::UnarySequence(c)) = &cfg {
++            assert!((1..=256).contains(&c.steps.len()), "runtime unary sequence requires 1 to 256 steps");
++        }
+         let selected = cfg.is_some();
+         *self.cfg.borrow_mut() = cfg;
+         for t in 0..NUM_THREADS {
+@@ -301,6 +309,34 @@ impl Module for ScalarUnit {
+                 }
+             }
+ 
++            ReconfigurableComputeUnitConfig::UnarySequence(c) => {
++                let out_ready = self.out_ready(c.output_idx);
++                let pick = self.pick_single(c.input_idx, |t, msg| {
++                    matches!(msg.body, ChannelMessageBody::Inner((Data::Tile(_), _, _, _)))
++                        && (self.column[t].read() as usize + 1 < c.steps.len() || out_ready)
++                });
++                let (t, idx, buf) = match pick { Some(v) => v, None => return };
++                let msg = &buf[idx];
++                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
++                    let step = self.column[t].read() as usize;
++                    let operand = if step == 0 { tile.clone() } else {
++                        self.acc[t].read().expect("in-flight unary sequence has an accumulator")
++                    };
++                    let result = compute_unary_step(&operand, &c.steps[step]);
++                    self.mark_started(t);
++                    if step + 1 == c.steps.len() {
++                        self.emit(t, c.output_idx,
++                            ChannelMessage::inner(Data::Tile(result), *st, *end, *t_st, msg.id).with_thread(t));
++                        self.inputs[c.input_idx].deq_index(idx);
++                        self.acc[t].write(None);
++                        self.column[t].write(0);
++                    } else {
++                        // Keep the input head (and its metadata) until the final step.
++                        self.acc[t].write(Some(result));
++                        self.column[t].write((step + 1) as u8);
++                    }
++                }
++            }
+             ReconfigurableComputeUnitConfig::UnaryMap(c) => {
+                 let inp = &self.inputs[c.input_idx];
+                 let out_ready = self.out_ready(c.output_idx);
+@@ -637,3 +673,141 @@ mod tests {
+     }
+ 
+ }
++
++#[cfg(test)]
++mod unary_sequence_tests {
++    use super::*;
++    use crate::hwsim::elasticy::configs::{Opcode, UnarySequenceConfig, UnaryStepConfig};
++    use crate::hwsim::elasticy::types::{ComputeType, StreamID};
++    use bsv_runtime::{Commit, Simulation};
++
++    #[test]
++    fn unary_sequence_runs_one_step_per_cycle_and_preserves_tokens() {
++        let mut sim = Simulation::new();
++        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let acc = std::array::from_fn(|_| sim.reg::<Option<Tile>>(None));
++        let id = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType::CU }, pid: 0 };
++        let unit = Rc::new(ScalarUnit::new(acc.clone(), sim.reg_bank::<u8, NUM_THREADS>(0),
++            std::array::from_fn(|_| sim.reg(false)), inputs.clone(), outputs.clone(), id));
++        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::UnarySequence(UnarySequenceConfig {
++            steps: vec![UnaryStepConfig { opc: Opcode::AddBf16, constant_bits: (3.0_f32).to_bits() },
++                UnaryStepConfig { opc: Opcode::SquareBf16, constant_bits: (0.0_f32).to_bits() },
++                UnaryStepConfig { opc: Opcode::SubBf16, constant_bits: (2.0_f32).to_bits() }],
++            input_idx: 0, output_idx: 1,
++        })));
++        sim.add_module(unit.clone());
++        inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(2)), 3, 1, 2, id));
++        inputs[0].commit();
++        sim.run(1);
++        assert_eq!(acc[0].read(), Some(Tile::from_scalar(5)));
++        assert!(!outputs[1].not_empty());
++        assert!(!unit.all_outputs_end_token_dequeued());
++        sim.run(1);
++        assert_eq!(acc[0].read(), Some(Tile::from_scalar(25)));
++        assert!(!outputs[1].not_empty());
++        sim.run(1);
++        assert_eq!(outputs[1].first(), ChannelMessage::inner(Data::Tile(Tile::from_scalar(23)), 3, 1, 2, id));
++        assert!(!inputs[0].not_empty());
++        assert_eq!(acc[0].read(), None);
++        assert!(unit.all_outputs_end_token_dequeued());
++    }
++    #[test]
++    fn unary_sequence_backpressure_and_reconfiguration_reset_shared_state() {
++        let mut sim = Simulation::new();
++        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo_with_capacity::<ChannelMessage>(1)).collect();
++        let acc = std::array::from_fn(|_| sim.reg::<Option<Tile>>(None));
++        let id = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType::CU }, pid: 0 };
++        let unit = Rc::new(ScalarUnit::new(acc.clone(), sim.reg_bank::<u8, NUM_THREADS>(0),
++            std::array::from_fn(|_| sim.reg(false)), inputs.clone(), outputs.clone(), id));
++        let cfg = ReconfigurableComputeUnitConfig::UnarySequence(UnarySequenceConfig {
++            steps: vec![UnaryStepConfig { opc: Opcode::AddBf16, constant_bits: (3.0_f32).to_bits() },
++                UnaryStepConfig { opc: Opcode::SquareBf16, constant_bits: (0.0_f32).to_bits() }],
++            input_idx: 0, output_idx: 1,
++        });
++        unit.reconfigure(Some(cfg.clone()));
++        sim.add_module(unit.clone());
++        let message = ChannelMessage::inner(Data::Tile(Tile::from_scalar(2)), 1, 1, 0, id);
++        outputs[1].enq(message.clone());
++        outputs[1].commit();
++        inputs[0].enq(message.clone());
++        inputs[0].commit();
++        sim.run(4);
++        assert_eq!(acc[0].read(), Some(Tile::from_scalar(5)));
++        assert_eq!(outputs[1].first(), message);
++        assert!(inputs[0].not_empty());
++        assert!(!unit.all_outputs_end_token_dequeued());
++        unit.reconfigure(Some(cfg));
++        assert_eq!(acc[0].read(), None);
++        outputs[1].deq();
++        outputs[1].commit();
++        sim.run(1);
++        assert!(!outputs[1].not_empty());
++        assert_eq!(acc[0].read(), Some(Tile::from_scalar(5)));
++        sim.run(1);
++        assert_eq!(outputs[1].first(), ChannelMessage::inner(Data::Tile(Tile::from_scalar(25)), 1, 1, 0, id));
++        assert!(unit.all_outputs_end_token_dequeued());
++    }
++
++    #[test]
++    fn unary_sequence_runtime_config_preserves_all_steps_through_fragments() {
++        use crate::hwsim::elasticy::configs::{FragmentCodec, FragReader, FragWriter};
++        use crate::hwsim::passes::codegen_config::{ComputeCfg, UnaryStepCfg};
++        let config = crate::hwsim::elasticy::fabric_builder::compute_cfg_to_cu_config(&ComputeCfg::UnarySequence {
++            steps: vec![UnaryStepCfg { opc_tok: "ADD_BF16".into(), constant: 3.0 },
++                UnaryStepCfg { opc_tok: "SQUARE_BF16".into(), constant: 0.5 }],
++            input_idx: 0, output_idx: 1,
++        });
++        let mut writer = FragWriter::new();
++        config.encode(&mut writer);
++        let words = writer.into_vec();
++        assert_eq!(ReconfigurableComputeUnitConfig::decode(&mut FragReader::new(&words)), config);
++        match config {
++            ReconfigurableComputeUnitConfig::UnarySequence(c) => {
++                assert_eq!(c.steps, vec![UnaryStepConfig { opc: Opcode::AddBf16, constant_bits: (3.0_f32).to_bits() },
++                    UnaryStepConfig { opc: Opcode::SquareBf16, constant_bits: (0.5_f32).to_bits() }]);
++                assert_eq!((c.input_idx, c.output_idx), (0, 1));
++            }
++            _ => panic!("sequence must remain a sequence"),
++        }
++    }
++
++    #[test]
++    fn unary_sequence_fractional_immediate_is_not_truncated_before_multiplication() {
++        use crate::hwsim::elasticy::configs::compute_unary_step;
++        assert_eq!(compute_unary_step(&Tile::from_scalar(4), &UnaryStepConfig {
++            opc: Opcode::MulBf16, constant_bits: 0.5_f32.to_bits(),
++        }), Tile::from_scalar(2));
++    }
++
++    #[test]
++    fn unary_sequence_chunk_limits_preserve_singleton_immediates() {
++        use std::collections::HashMap;
++        use dam::channel::ChannelID;
++        use crate::hwsim::{graph::{nodes, function::{BaseOp, Operation, TypelessFunction, ValueType}},
++            passes::{exp_taylor_pass::ExpToTaylorPass, unary_sequence::fuse_unary_sequences, codegen_config::collect_compute_cfg_for_group}};
++        use crate::hwsim::elasticy::{configs::compute_unary_step, fabric_builder::compute_cfg_to_cu_config};
++        for limit in [1, 3] {
++            let input = ChannelID::new();
++            let output = ChannelID::new();
++            let map = nodes::Map::new(vec![input], output, TypelessFunction {
++                operations: vec![(Operation::Exp(BaseOp::Variable(0, ValueType::Float)), vec![0])], n_inputs: 1, n_outputs: 1,
++            });
++            let nodes = fuse_unary_sequences(ExpToTaylorPass::run(vec![Box::new(map)]), limit);
++            let mut steps = Vec::new();
++            for (index, node) in nodes.iter().enumerate() {
++                let configs = collect_compute_cfg_for_group(&nodes, &[index],
++                    &HashMap::from([(node.get_outputs()[0], 1)]), &HashMap::from([(node.get_inputs()[0], 0)]));
++                match compute_cfg_to_cu_config(&configs[&node.get_id()]) {
++                    ReconfigurableComputeUnitConfig::UnarySequence(config) => steps.extend(config.steps),
++                    _ => panic!("singleton arithmetic must retain sequence immediate semantics"),
++                }
++            }
++            assert_eq!(steps.iter().map(|step| f32::from_bits(step.constant_bits)).collect::<Vec<_>>(), vec![1.0, 0.0, 0.5, 0.5]);
++            let value = steps.iter().fold(Tile::from_scalar(3), |tile, step| compute_unary_step(&tile, step));
++            assert_eq!(value, Tile::from_scalar(8));
++        }
++    }
++
++}
+diff --git a/src/hwsim/elasticy/fabric_builder.rs b/src/hwsim/elasticy/fabric_builder.rs
+index e48ada5..14b95e6 100644
+--- a/src/hwsim/elasticy/fabric_builder.rs
++++ b/src/hwsim/elasticy/fabric_builder.rs
+@@ -19,7 +19,7 @@ use crate::hwsim::elasticy::configs::{
+     TiledRetileStreamifyConfig, AccumRetileConfig, ThresholdConfig, ReshapeConfig,
+     TiledReshapeConfig, PartitionConfig, ParallelizeConfig, EagerMergeConfig,
+     SelectConfig, TakeLastConfig,
+-    UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
++    UnaryMapConfig, UnarySequenceConfig, UnaryStepConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
+     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
+     SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
+     Opcode, GemmNodeConfig,
+@@ -119,8 +119,13 @@ pub fn string_to_opcode(tok: &str) -> Opcode {
+         "SUB_BF16" | "SUB_CONST_BF16" => Opcode::SubBf16,
+         "MUL_BF16" | "MUL_CONST_BF16" => Opcode::MulBf16,
+         "DIV_BF16" | "DIV_CONST_BF16" => Opcode::DivBf16,
++        "SQUARE_BF16" => Opcode::SquareBf16,
++        "NEGATE_BF16" => Opcode::NegateBf16,
++        "ID" => Opcode::Id,
+         "EXP_BF16" => Opcode::ExpBf16,
+         "SILU_BF16" => Opcode::SiluBf16,
++        "SIN_BF16" => Opcode::SinBf16,
++        "TANH_BF16" => Opcode::TanhBf16,
+         "ROWWISE_SUM_BF16" => Opcode::AddBf16, // fallback to Add
+         "ISEQUAL_BF16" => Opcode::LeqBf16, // fallback to LeqBf16
+         "MATMUL_T_BF16" => Opcode::MatmulTBf16,
+@@ -486,6 +491,32 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
+             panic!("Rust fabric simulation does not implement append compute units: {cfg:?}");
+         }
+ 
++        ComputeCfg::UnarySequence { steps, input_idx, output_idx } => {
++            ReconfigurableComputeUnitConfig::UnarySequence(UnarySequenceConfig {
++                steps: steps.iter().map(|step| UnaryStepConfig {
++                    opc: string_to_opcode(&step.opc_tok),
++                    constant_bits: step.constant.to_bits(),
++                }).collect(),
++                input_idx: *input_idx as usize,
++                output_idx: *output_idx as usize,
++            })
++        }
++        // Packing limits may leave eligible arithmetic as a singleton UnaryMap.
++        // Keep its immediate and use the same ALU semantics as a fused sequence.
++        ComputeCfg::UnaryMap { opc_tok, input_idx, output_idx, constant }
++            if matches!(opc_tok.as_str(), "ADD_CONST_BF16" | "SUB_CONST_BF16"
++                | "MUL_CONST_BF16" | "DIV_CONST_BF16" | "SQUARE_BF16"
++                | "NEGATE_BF16" | "ID" | "EXP_BF16" | "SILU_BF16"
++                | "SIN_BF16" | "TANH_BF16") => {
++            ReconfigurableComputeUnitConfig::UnarySequence(UnarySequenceConfig {
++                steps: vec![UnaryStepConfig {
++                    opc: string_to_opcode(opc_tok),
++                    constant_bits: constant.to_bits(),
++                }],
++                input_idx: *input_idx as usize,
++                output_idx: *output_idx as usize,
++            })
++        }
+         ComputeCfg::UnaryMap { opc_tok, input_idx, output_idx, constant: _ } => {
+             ReconfigurableComputeUnitConfig::UnaryMap(UnaryMapConfig {
+                 opc: string_to_opcode(opc_tok),
+diff --git a/src/hwsim/passes/codegen_config.rs b/src/hwsim/passes/codegen_config.rs
+index fc18a6c..1b084f3 100644
+--- a/src/hwsim/passes/codegen_config.rs
++++ b/src/hwsim/passes/codegen_config.rs
+@@ -795,6 +795,11 @@ pub fn collect_io_cfg_for_group(
+ }
+ 
+ // -------------------- Compute CFG --------------------
++#[derive(Clone, Debug, PartialEq)]
++pub struct UnaryStepCfg {
++    pub opc_tok: String,
++    pub constant: f32,
++}
+ #[derive(Clone, Debug)]
+ pub enum ComputeCfg {
+     AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
+@@ -803,6 +808,7 @@ pub enum ComputeCfg {
+     ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
+ 
+     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
++    UnarySequence { steps: Vec<UnaryStepCfg>, input_idx: i32, output_idx: i32 },
+     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
+     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
+     AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
+@@ -830,6 +836,11 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
+         },
+ 
+         // other ops unchanged
++        Square(..) => "SQUARE_BF16",
++        Negate(..) => "NEGATE_BF16",
++        Identity(..) => "ID",
++        Sin(..) => "SIN_BF16",
++        Tanh(..) => "TANH_BF16",
+         Exp(..) => "EXP_BF16",
+         Silu(..) => "SILU_BF16",
+         RowWiseSum(..) => "ROWWISE_SUM_BF16",
+@@ -980,8 +991,18 @@ pub fn collect_compute_cfg_for_group(
+             if n.get_inputs().len() == 1 {
+                 let ii = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
+                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
+-                let constant = extract_constant_from_typeless(&u.func);
+-                m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant: constant });
++                if u.func.operations.len() > 1 {
++                    assert!(super::unary_sequence::is_unary_sequence(u), "unsupported multi-operation Map {}", u.id);
++                    let steps = u.func.operations.iter().map(|(op, _)| {
++                        let (opc, constant) = super::unary_sequence::unary_instruction(op).unwrap();
++                        UnaryStepCfg { opc_tok: opc.into(), constant }
++                    }).collect();
++                    m.insert(id, ComputeCfg::UnarySequence { steps, input_idx: ii, output_idx: oo });
++                } else {
++                    let constant = super::unary_sequence::unary_instruction(&u.func.operations[0].0)
++                        .map(|(_, c)| c).unwrap_or_else(|| extract_constant_from_typeless(&u.func));
++                    m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant });
++                }
+                 continue;
+             } else if n.get_inputs().len() == 2 {
+                 let i0 = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
+diff --git a/src/hwsim/passes/exp_taylor_pass.rs b/src/hwsim/passes/exp_taylor_pass.rs
+index ebe9c03..deb4691 100644
+--- a/src/hwsim/passes/exp_taylor_pass.rs
++++ b/src/hwsim/passes/exp_taylor_pass.rs
+@@ -1,125 +1,116 @@
++use crate::hwsim::graph::{
++    function::{BaseOp, Operation, TypelessFunction, Value, ValueType},
++    nodes::{Map, Node},
++};
+ use dam::channel::ChannelID;
+-use crate::hwsim::{self, graph::{
+-    function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Broadcast, Map, Node, NodeMeta}, tile::SymTileDim
+-}};
+ 
+ pub struct ExpToTaylorPass {}
+ 
+ impl ExpToTaylorPass {
+     pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+-        let mut new_nodes = Vec::new();
+-
++        let mut result = Vec::new();
+         for node in nodes {
+             if let Some(m) = node.as_any().downcast_ref::<Map>() {
+-                match &m.func.operations[0].0 {
+-                    _operation @ crate::hwsim::graph::function::Operation::Exp(_) => {
+-                        // println!("Found exp map node: {:?}", m);
+-                        let tree = ExpToTaylorPass::make_exp_taylor(m);
+-                        new_nodes.extend(tree);
++                if m.func.operations.len() == 1 && m.inputs.len() == 1 {
++                    if let Operation::Exp(BaseOp::Variable(0, ty)) = m.func.operations[0].0 {
++                        result.extend(Self::make_exp_taylor(m, ty));
++                        continue;
+                     }
+-                    _ => {new_nodes.push(node);}
+                 }
+-            } else {
+-                new_nodes.push(node);
+             }
++            result.push(node);
+         }
+-        new_nodes
++        result
+     }
+ 
+-    fn make_exp_taylor(node: &Map) -> Vec<Box<dyn Node>> {
+-        let mut nodes_vec = Vec::new();
+-
+-        let tile: Option<[SymTileDim; 2]> = node.tile_size.clone();
+-        let id = node.id;
+-        let x_in = node.inputs[0];
+-        let y_out = node.output;
+-
+-        let x_ty = match &node.func.operations[0].0 {
+-            Operation::Exp(BaseOp::Variable(_, t)) => t.clone(),
+-            _ => ValueType::Float,
+-        };
+-
+-        // Broadcast x -> three consumers: x_a (for 1+x), x_b1 & x_b2 (for x*x)
+-        let x_a = ChannelID::new();
+-        let x_b1 = ChannelID::new();
+-        let x_b2 = ChannelID::new();
+-        nodes_vec.push(Box::new(Broadcast {
+-            input: x_in,
+-            outputs: vec![x_a, x_b1, x_b2],
+-            id, meta: NodeMeta::default(), tile_size: tile.clone(),
+-        }) as Box<dyn Node>);
+-
+-        // one_plus_x = 1 + x_a
+-        let one_plus_x = ChannelID::new();
+-        nodes_vec.push(Box::new(Map::new(
+-            vec![x_a],
+-            one_plus_x,
+-            TypelessFunction {
+-                operations: vec![(
+-                    Operation::Add(
+-                        BaseOp::Constant(hwsim::graph::function::Value::Float(1.0)),
+-                        BaseOp::Variable(0, x_ty.clone()),
+-                    ),
+-                    vec![0],
+-                )],
+-                n_inputs: 1, n_outputs: 1,
+-            },
+-        )) as Box<dyn Node>);
+-
+-        // x2 = x_b1 * x_b2
+-        let x2 = ChannelID::new();
+-        nodes_vec.push(Box::new(Map::new(
+-            vec![x_b1, x_b2],
+-            x2,
+-            TypelessFunction {
+-                operations: vec![(
+-                    Operation::Mul(
+-                        BaseOp::Variable(0, x_ty.clone()),
+-                        BaseOp::Variable(1, x_ty.clone()),
+-                    ),
+-                    vec![0],
+-                )],
+-                n_inputs: 2, n_outputs: 1,
+-            },
+-        )) as Box<dyn Node>);
+-
+-        // half_x2 = x2 / 2
+-        let half_x2 = ChannelID::new();
+-        nodes_vec.push(Box::new(Map::new(
+-            vec![x2],
+-            half_x2,
+-            TypelessFunction {
+-                operations: vec![(
+-                    Operation::Div(
+-                        BaseOp::Variable(0, x_ty.clone()),
+-                        BaseOp::Constant(hwsim::graph::function::Value::Float(2.0)),
+-                    ),
+-                    vec![0],
+-                )],
+-                n_inputs: 1, n_outputs: 1,
+-            },
+-        )) as Box<dyn Node>);
+-        // id += 1;
++    fn make_exp_taylor(node: &Map, ty: ValueType) -> Vec<Box<dyn Node>> {
++        // 1 + x + x²/2 = ((x+1)² + 1)/2. This straight chain needs
++        // only one intermediate tile when packed into a temporal CU.
++        // Algebraically equivalent; finite-precision rounding may differ.
++        let x = BaseOp::Variable(0, ty);
++        let operations = [
++            Operation::Add(x.clone(), BaseOp::Constant(Value::Float(1.0))),
++            Operation::Square(x.clone()),
++            Operation::Mul(x.clone(), BaseOp::Constant(Value::Float(0.5))),
++            Operation::Add(x, BaseOp::Constant(Value::Float(0.5))),
++        ];
++        let mut input = node.inputs[0];
++        let mut nodes = Vec::new();
++        for (i, op) in operations.into_iter().enumerate() {
++            let output = if i == 3 {
++                node.output
++            } else {
++                ChannelID::new()
++            };
++            let mut m = Map::new(
++                vec![input],
++                output,
++                TypelessFunction {
++                    operations: vec![(op, vec![0])],
++                    n_inputs: 1,
++                    n_outputs: 1,
++                },
++            );
++            m.meta = node.meta.clone();
++            m.tile_size = node.tile_size.clone();
++            nodes.push(Box::new(m) as Box<dyn Node>);
++            input = output;
++        }
++        nodes
++    }
++}
+ 
+-        // y_out = (1 + x) + (x^2 / 2)
+-        nodes_vec.push(Box::new(Map::new(
+-            vec![one_plus_x, half_x2],
+-            y_out,
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::hwsim::graph::tile::SymTileDim;
++    #[test]
++    fn taylor_is_four_unary_steps_with_preserved_shape() {
++        let input = ChannelID::new();
++        let output = ChannelID::new();
++        let mut exp = Map::new(
++            vec![input],
++            output,
+             TypelessFunction {
+                 operations: vec![(
+-                    Operation::Add(
+-                        BaseOp::Variable(0, x_ty.clone()),
+-                        BaseOp::Variable(1, x_ty),
+-                    ),
++                    Operation::Exp(BaseOp::Variable(0, ValueType::Float)),
+                     vec![0],
+                 )],
+-                n_inputs: 2, n_outputs: 1,
++                n_inputs: 1,
++                n_outputs: 1,
+             },
+-        )) as Box<dyn Node>);
+-
+-        for child in &mut nodes_vec {
+-            *child.get_meta_mut() = node.meta.clone();
++        );
++        exp.tile_size = Some([SymTileDim::Static(16), SymTileDim::Static(16)]);
++        exp.meta.context = Some(7);
++        let expected = exp.clone();
++        let nodes = ExpToTaylorPass::run(vec![Box::new(exp)]);
++        assert_eq!(nodes.len(), 4);
++        let maps: Vec<_> = nodes
++            .iter()
++            .map(|n| n.as_any().downcast_ref::<Map>().expect("unary Map"))
++            .collect();
++        assert_eq!(maps[0].inputs, vec![input]);
++        assert_eq!(maps[3].output, output);
++        for (i, m) in maps.iter().enumerate() {
++            assert_eq!(m.inputs.len(), 1);
++            assert_eq!(m.meta, expected.meta);
++            assert_eq!(m.tile_size, expected.tile_size);
++            if i > 0 {
++                assert_eq!(m.inputs[0], maps[i - 1].output);
++            }
+         }
+-        nodes_vec
++        use crate::hwsim::graph::function::Value;
++        let x = BaseOp::Variable(0, ValueType::Float);
++        assert_eq!(
++            maps.iter()
++                .map(|m| m.func.operations[0].0.clone())
++                .collect::<Vec<_>>(),
++            vec![
++                Operation::Add(x.clone(), BaseOp::Constant(Value::Float(1.0))),
++                Operation::Square(x.clone()),
++                Operation::Mul(x.clone(), BaseOp::Constant(Value::Float(0.5))),
++                Operation::Add(x, BaseOp::Constant(Value::Float(0.5))),
++            ]
++        );
+     }
+ }
+diff --git a/src/hwsim/passes/mod.rs b/src/hwsim/passes/mod.rs
+index d4ee184..a73cea4 100644
+--- a/src/hwsim/passes/mod.rs
++++ b/src/hwsim/passes/mod.rs
+@@ -256,3 +256,5 @@ pub fn to_hardware_and_simulate<'a>(
+ //         }
+ //     }
+ // }
++
++pub mod unary_sequence;
+diff --git a/src/hwsim/passes/nodetype.rs b/src/hwsim/passes/nodetype.rs
+index 0e01c7d..20c4c59 100644
+--- a/src/hwsim/passes/nodetype.rs
++++ b/src/hwsim/passes/nodetype.rs
+@@ -186,6 +186,10 @@ impl NodeVisitor for NodeTypeVisitor {
+     }
+ 
+     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn Any> {
++        if node.func.operations.len() > 1 {
++            assert!(super::unary_sequence::is_unary_sequence(node), "unsupported multi-operation Map");
++            return Box::new(NodeType::ElementWise);
++        }
+         assert_eq!(node.func.operations.len(), 1);
+         Box::new(NodeTypeVisitor::operation_to_node_type(
+             node.func.operations[0].0.clone(),
+diff --git a/src/hwsim/passes/packed_codegen.rs b/src/hwsim/passes/packed_codegen.rs
+index 7c6c1d0..b969c7c 100644
+--- a/src/hwsim/passes/packed_codegen.rs
++++ b/src/hwsim/passes/packed_codegen.rs
+@@ -280,7 +280,14 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
+                 bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
+ 
+         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
+-            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
++            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, constant: {}, input_idx: {}, output_idx: {} }})", opc_tok, bsv_bf16(*constant), bsv_i32(*input_idx), bsv_i32(*output_idx)),
++        ComputeCfg::UnarySequence { steps, input_idx, output_idx } => {
++            assert!(!steps.is_empty(), "cannot emit an empty unary sequence");
++            let instructions = steps.iter().map(|step| format!(
++                "UnaryStep {{ opc: {}, constant: {} }}", step.opc_tok, bsv_bf16(step.constant))).collect::<Vec<_>>();
++            format!("tagged Valid (tagged Tag_UnarySequence unarySequenceConfig({}, {}, {}))",
++                bsv_list(&instructions), bsv_i32(*input_idx), bsv_i32(*output_idx))
++        },
+         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1,skip_stop_token_check} => {
+             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
+             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {}, skip_stop_token_check: {} }})",
+@@ -1501,3 +1508,36 @@ endpackage
+         }
+     }
+ }
++
++#[cfg(test)]
++mod unary_sequence_tests {
++    use super::*;
++    use crate::hwsim::{graph::function::{BaseOp, Operation, TypelessFunction, ValueType}, passes::{exp_taylor_pass::ExpToTaylorPass, unary_sequence::fuse_unary_sequences}};
++    #[test]
++    fn taylor_codegen_emits_one_cu_sequence_with_ordered_immediates() {
++        let input = ChannelID::new();
++        let output = ChannelID::new();
++        let m = nodes::Map::new(vec![input], output, TypelessFunction {
++            operations: vec![(Operation::Exp(BaseOp::Variable(0, ValueType::Float)), vec![0])],
++            n_inputs: 1, n_outputs: 1,
++        });
++        let nodes = fuse_unary_sequences(ExpToTaylorPass::run(vec![Box::new(m)]), 5);
++        assert_eq!(nodes.len(), 1);
++        let cfg = collect_compute_cfg_for_group(&nodes, &[0], &HashMap::from([(output, 2)]), &HashMap::from([(input, 1)]));
++        let text = emit_compute_union(&cfg[&nodes[0].get_id()]);
++        assert!(text.contains("Tag_UnarySequence"), "{text}");
++        let expected = ["opc: ADD_CONST_BF16, constant: 16'h3f80", "opc: SQUARE_BF16, constant: 16'h0000", "opc: MUL_CONST_BF16, constant: 16'h3f00", "opc: ADD_CONST_BF16, constant: 16'h3f00"];
++        let mut tail = text.as_str();
++        for op in expected { tail = &tail[tail.find(op).expect(op)+op.len()..]; }
++        assert!(text.ends_with(", 1, 2))"), "{text}");
++        if let Ok(path) = std::env::var("HWSIM_UNARY_FIXTURE") {
++            std::fs::write(path, format!("import Configs::*;\nimport Vector::*;\nimport List::*;\nfunction Maybe#(ReconfigurableComputeUnitConfig) generatedTaylor();\nreturn {text};\nendfunction\n")).unwrap();
++        }
++    }
++    #[test]
++    fn single_unary_codegen_keeps_opcode_and_immediate() {
++        let text = emit_compute_union(&ComputeCfg::UnaryMap {opc_tok: "ADD_CONST_BF16".into(), constant: 1.0, input_idx: 0, output_idx: 3});
++        assert!(text.contains("opc: ADD_CONST_BF16"), "{text}");
++        assert!(text.contains("constant: 16'h3f80"), "{text}");
++    }
++}
+diff --git a/src/hwsim/passes/packed_packing.rs b/src/hwsim/passes/packed_packing.rs
+index 847827e..6dc8560 100644
+--- a/src/hwsim/passes/packed_packing.rs
++++ b/src/hwsim/passes/packed_packing.rs
+@@ -1543,6 +1543,7 @@ pub fn pack_graph_with_best_templates(
+     graph: Vec<Box<dyn Node>>,
+     templates: &[GroupTemplate],
+ ) -> (Vec<Box<dyn Node>>, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
++    let graph = super::unary_sequence::fuse_unary_sequences(graph, super::unary_sequence::configured_max_unary_steps());
+     let (_, groups) = pack_graph_with_templates(&graph, templates);
+     (graph, groups)
+ }
+diff --git a/src/hwsim/passes/unary_sequence.rs b/src/hwsim/passes/unary_sequence.rs
+new file mode 100644
+index 0000000..506c2fa
+--- /dev/null
++++ b/src/hwsim/passes/unary_sequence.rs
+@@ -0,0 +1,326 @@
++//! Temporal unary fusion, applied after lowering and immediately before packing.
++//!
++//! A fused Map has one input and an ordered list of in-place operations:
++//! each operation reads variable 0 and writes output 0. No graph channel or
++//! extra placement slot is allocated for intermediate values.
++use crate::hwsim::graph::{
++    function::{BaseOp, Operation, Value, ValueType},
++    nodes::{Map, Node},
++};
++use std::collections::HashMap;
++
++pub const DEFAULT_MAX_UNARY_STEPS: usize = 5;
++
++pub fn configured_max_unary_steps() -> usize {
++    match std::env::var("HWSIM_MAX_UNARY_STEPS") {
++        Ok(s) => s
++            .parse::<usize>()
++            .ok()
++            .filter(|&n| n > 0 && n <= u32::MAX as usize)
++            .expect("HWSIM_MAX_UNARY_STEPS must be a positive 32-bit integer"),
++        Err(std::env::VarError::NotPresent) => DEFAULT_MAX_UNARY_STEPS,
++        Err(_) => panic!("HWSIM_MAX_UNARY_STEPS must be a positive 32-bit integer"),
++    }
++}
++
++/// Only shape-preserving, representable unary arithmetic is eligible.
++/// Left-hand Sub/Div constants cannot be encoded by the existing opcodes.
++pub fn unary_instruction(op: &Operation) -> Option<(&'static str, f32)> {
++    use Operation::*;
++    let variable = |x: &BaseOp| matches!(x, BaseOp::Variable(0, ValueType::Float));
++    let constant = |x: &BaseOp| match x {
++        BaseOp::Constant(Value::Float(v)) => Some(*v),
++        _ => None,
++    };
++    match op {
++        Add(a, b) | Mul(a, b) => {
++            let c = if variable(a) {
++                constant(b)
++            } else if variable(b) {
++                constant(a)
++            } else {
++                None
++            }?;
++            Some((
++                if matches!(op, Add(..)) {
++                    "ADD_CONST_BF16"
++                } else {
++                    "MUL_CONST_BF16"
++                },
++                c,
++            ))
++        }
++        Sub(a, b) | Div(a, b) if variable(a) => Some((
++            if matches!(op, Sub(..)) {
++                "SUB_CONST_BF16"
++            } else {
++                "DIV_CONST_BF16"
++            },
++            constant(b)?,
++        )),
++        Square(x) if variable(x) => Some(("SQUARE_BF16", 0.0)),
++        Negate(x) if variable(x) => Some(("NEGATE_BF16", 0.0)),
++        Identity(x) if variable(x) => Some(("ID", 0.0)),
++        Exp(x) if variable(x) => Some(("EXP_BF16", 0.0)),
++        Silu(x) if variable(x) => Some(("SILU_BF16", 0.0)),
++        Sin(x) if variable(x) => Some(("SIN_BF16", 0.0)),
++        Tanh(x) if variable(x) => Some(("TANH_BF16", 0.0)),
++        _ => None,
++    }
++}
++
++pub fn is_unary_sequence(m: &Map) -> bool {
++    m.inputs.len() == 1
++        && m.func.n_inputs == 1
++        && m.func.n_outputs == 1
++        && m.st_from_input.is_none()
++        && !m.func.operations.is_empty()
++        && m.func
++            .operations
++            .iter()
++            .all(|(op, out)| out == &[0] && unary_instruction(op).is_some())
++}
++
++pub fn fuse_unary_sequences(nodes: Vec<Box<dyn Node>>, max_steps: usize) -> Vec<Box<dyn Node>> {
++    assert!(
++        max_steps > 0 && max_steps <= u32::MAX as usize,
++        "unary sequence limit must be positive and fit 32 bits"
++    );
++    let mut consumers: HashMap<_, Vec<usize>> = HashMap::new();
++    for (i, n) in nodes.iter().enumerate() {
++        for ch in n.get_inputs() {
++            consumers.entry(ch).or_default().push(i);
++        }
++    }
++    let maps: Vec<_> = nodes
++        .iter()
++        .map(|n| {
++            n.as_any()
++                .downcast_ref::<Map>()
++                .filter(|m| is_unary_sequence(m))
++        })
++        .collect();
++    let mut next = vec![None; nodes.len()];
++    let mut has_previous = vec![false; nodes.len()];
++    for (i, map) in maps.iter().enumerate() {
++        if let Some(m) = map {
++            if let Some(users) = consumers.get(&m.output) {
++                if users.len() == 1 {
++                    let j = users[0];
++                    if let Some(n) = maps[j] {
++                        if i != j && m.meta == n.meta && m.tile_size == n.tile_size {
++                            next[i] = Some(j);
++                            has_previous[j] = true;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    let mut replacements: HashMap<usize, Map> = HashMap::new();
++    let mut consumed = vec![false; nodes.len()];
++    for root in 0..nodes.len() {
++        if has_previous[root] || maps[root].is_none() {
++            continue;
++        }
++        let mut current = Some(root);
++        while let Some(start) = current {
++            if consumed[start] {
++                break;
++            }
++            let mut fused = maps[start].unwrap().clone();
++            // Existing canonical sequences can be combined within the bound.
++            let mut group = vec![start];
++            let mut end = start;
++            while let Some(j) = next[end] {
++                if group.contains(&j) || consumed[j] {
++                    break;
++                }
++                let n = maps[j].unwrap();
++                if fused.func.operations.len() + n.func.operations.len() > max_steps {
++                    break;
++                }
++                fused.func.operations.extend(n.func.operations.clone());
++                fused.output = n.output;
++                group.push(j);
++                end = j;
++            }
++            // Existing oversized Maps are rejected rather than silently
++            // emitting an instruction vector that the target cannot hold.
++            assert!(
++                fused.func.operations.len() <= max_steps,
++                "existing unary sequence exceeds configured limit"
++            );
++            for i in group {
++                consumed[i] = true;
++            }
++            replacements.insert(start, fused);
++            current = next[end];
++        }
++    }
++    // Cycles have no root; leave them untouched instead of deleting their
++    // feedback or guessing at a safe temporal execution order.
++    nodes
++        .into_iter()
++        .enumerate()
++        .filter_map(|(i, n)| {
++            if let Some(m) = replacements.remove(&i) {
++                Some(Box::new(m) as Box<dyn Node>)
++            } else if consumed[i] {
++                None
++            } else {
++                Some(n)
++            }
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::hwsim::graph::{
++        function::{BaseOp, Operation, TypelessFunction, Value, ValueType},
++        nodes::{ChipletPlacement, Map},
++        tile::SymTileDim,
++    };
++    use dam::channel::ChannelID;
++
++    fn chain(count: usize) -> Vec<Box<dyn Node>> {
++        let ch: Vec<_> = (0..=count).map(|_| ChannelID::new()).collect();
++        (0..count)
++            .map(|i| {
++                Box::new(Map::new(
++                    vec![ch[i]],
++                    ch[i + 1],
++                    TypelessFunction {
++                        operations: vec![(
++                            Operation::Add(
++                                BaseOp::Variable(0, ValueType::Float),
++                                BaseOp::Constant(Value::Float(i as f32)),
++                            ),
++                            vec![0],
++                        )],
++                        n_inputs: 1,
++                        n_outputs: 1,
++                    },
++                )) as Box<dyn Node>
++            })
++            .collect()
++    }
++    fn sizes(nodes: &[Box<dyn Node>]) -> Vec<usize> {
++        nodes
++            .iter()
++            .map(|n| {
++                n.as_any()
++                    .downcast_ref::<Map>()
++                    .unwrap()
++                    .func
++                    .operations
++                    .len()
++            })
++            .collect()
++    }
++    #[test]
++    fn configurable_chunks_preserve_endpoints_and_instruction_order() {
++        for limit in [1, 2, 3, 5, 8] {
++            let nodes = chain(11);
++            let input = nodes[0].get_inputs();
++            let output = nodes[10].get_outputs();
++            let fused = fuse_unary_sequences(nodes, limit);
++            let expected: Vec<_> = (0..11).step_by(limit).map(|i| limit.min(11 - i)).collect();
++            assert_eq!(sizes(&fused), expected);
++            assert_eq!(fused[0].get_inputs(), input);
++            assert_eq!(fused.last().unwrap().get_outputs(), output);
++            let ops: Vec<_> = fused
++                .iter()
++                .flat_map(|n| {
++                    n.as_any()
++                        .downcast_ref::<Map>()
++                        .unwrap()
++                        .func
++                        .operations
++                        .clone()
++                })
++                .collect();
++            for (i, (op, _)) in ops.iter().enumerate() {
++                assert_eq!(
++                    *op,
++                    Operation::Add(
++                        BaseOp::Variable(0, ValueType::Float),
++                        BaseOp::Constant(Value::Float(i as f32))
++                    )
++                );
++            }
++            assert_eq!(sizes(&fuse_unary_sequences(fused, limit)), expected);
++        }
++    }
++    #[test]
++    fn fusion_uses_edges_not_vector_order() {
++        let mut nodes = chain(4);
++        let input = nodes[0].get_inputs();
++        let output = nodes[3].get_outputs();
++        nodes.reverse();
++        let fused = fuse_unary_sequences(nodes, 5);
++        assert_eq!(sizes(&fused), vec![4]);
++        assert_eq!(fused[0].get_inputs(), input);
++        assert_eq!(fused[0].get_outputs(), output);
++    }
++    #[test]
++    fn never_fuse_through_fanout_or_placement_shape_boundaries() {
++        let mut nodes = chain(3);
++        let tap = nodes[0].get_outputs()[0];
++        let mut extra = chain(1).pop().unwrap();
++        extra.rewrite_source(extra.get_inputs()[0], vec![tap]);
++        nodes.push(extra);
++        assert_eq!(fuse_unary_sequences(nodes, 5).len(), 3);
++        for boundary in 0..5 {
++            let mut nodes = chain(2);
++            match boundary {
++                0 => nodes[1].get_meta_mut().context = Some(2),
++                1 => {
++                    nodes[1].get_meta_mut().chiplet_placement = Some(ChipletPlacement {
++                        domain: 0,
++                        shard: 1,
++                    })
++                }
++                2 => nodes[1].get_meta_mut().placement_group = Some(3),
++                3 => nodes[1].get_meta_mut().out_shape = Some(vec![SymTileDim::Static(4)]),
++                _ => nodes[1].get_meta_mut().merge_isolated_region = true,
++            }
++            assert_eq!(fuse_unary_sequences(nodes, 5).len(), 2);
++        }
++    }
++    #[test]
++    fn public_packing_entry_fuses_compute_slots() {
++        use crate::hwsim::passes::packed_packing::{
++            hardware_groups, pack_graph_with_best_templates,
++        };
++        let (nodes, groups) = pack_graph_with_best_templates(chain(4), &hardware_groups());
++        assert_eq!(sizes(&nodes), vec![4]);
++        assert_eq!(groups.len(), 1);
++        assert_eq!(groups[0].1, vec![0]);
++    }
++    #[test]
++    fn cycles_and_nonrepresentable_arithmetic_are_not_fused() {
++        let mut nodes = chain(3);
++        let input = nodes[0].get_inputs()[0];
++        let output = nodes[2].get_outputs()[0];
++        nodes[0].rewrite_source(input, vec![output]);
++        assert_eq!(sizes(&fuse_unary_sequences(nodes, 5)), vec![1, 1, 1]);
++        assert!(unary_instruction(&Operation::Div(
++            BaseOp::Constant(Value::Float(1.0)),
++            BaseOp::Variable(0, ValueType::Float)
++        ))
++        .is_none());
++        assert!(unary_instruction(&Operation::Add(
++            BaseOp::Variable(1, ValueType::Float),
++            BaseOp::Constant(Value::Float(1.0))
++        ))
++        .is_none());
++    }
++    #[test]
++    #[should_panic(expected = "positive")]
++    fn zero_limit_is_rejected() {
++        fuse_unary_sequences(chain(2), 0);
++    }
++}

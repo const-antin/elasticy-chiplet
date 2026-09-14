@@ -1,0 +1,3713 @@
+diff --git a/MultichipExample.md b/MultichipExample.md
+new file mode 100644
+index 00000000..19766646
+--- /dev/null
++++ b/MultichipExample.md
+@@ -0,0 +1,107 @@
++# Multi-Chip Simulation Example
++
++This document describes how to run a cross-chip simulation on the `elasticy` fabric and
++how the multi-chip system is put together.
++
++## Overview
++
++`mkModernHeteroSystem` is now an **offset-aware chip tile**. A new top module,
++`mkMultiChipSystem`, instantiates a `CHIPS_X x CHIPS_Y` grid of these tiles, lays them
++out into one shared absolute coordinate space, and wires neighboring chips together with
++credit-based cross-chip FIFOs (data + credit networks, both VC sublanes, both
++directions) on all four edges.
++
++Requests are no longer hardcoded to scheduler `(0,0)`. Each `HandshakeFabricBridge`
++computes the *owning chip's* scheduler corner from the request's absolute
++`target_location`, so a unit on one chip can target a unit on another.
++
++### Current configuration (`src/Parameters.bsv`)
++
++| Parameter | Value | Meaning |
++|-----------|-------|---------|
++| `GRID_N`  | 2     | Per-chip grid size |
++| `CHIPS_X` | 2     | Chips across (columns) |
++| `CHIPS_Y` | 1     | Chips down (rows) |
++
++With `GRID_N = 2`, each chip is `5` wide (`2*GRID_N + 1`) and `6` tall
++(`2*GRID_N + 2`). The `2x1` layout therefore covers absolute coordinates:
++
++```
++chip 0: x in [0,4]      chip 1: x in [5,9]
++        y in [0,5]              y in [0,5]
++```
++
++A unit's chip index is derived from its absolute placement:
++
++```
++cx = abs_x / HETERO_IC_WIDTH      (per-chip width  = 5)
++cy = abs_y / HETERO_IC_HEIGHT     (per-chip height = 6)
++chip = cy * CHIPS_X + cx
++```
++
++## Two-step workflow
++
++This mirrors the single-chip `Overlap.bsv` -> `mkModernHeteroSystemTest` flow. A
++program generator serializes the configs into `instructions.hex`; a separate system
++runner loads that file and dispatches each config to the chip that owns its placement.
++
++Run both commands from the `elasticy/` directory, in order.
++
++### Step 1 - generate the program
++
++Builds, validates (`res/validate_program.py`), and runs the program generator, which
++writes `instructions.hex` into the current directory.
++
++```bash
++make lightning TOPFILE=test/Programs/OverlapMultiChip.bsv TOPMODULE=mkOverlapMultiChipSmoke
++```
++
++### Step 2 - build and run the multi-chip system
++
++Loads `instructions.hex` and simulates the `CHIPS_X x CHIPS_Y` system.
++
++```bash
++make lightning TOPFILE=src/System/MultiChipSystem.bsv TOPMODULE=mkMultiChipSystemTest
++```
++
++Once `mkMultiChipSystemTest` has been built once, re-run just the simulation (after
++regenerating `instructions.hex` in step 1) with:
++
++```bash
++make b_sim TOPFILE=src/System/MultiChipSystem.bsv TOPMODULE=mkMultiChipSystemTest
++```
++
++## The example program
++
++`test/Programs/OverlapMultiChip.bsv` (`mkOverlapMultiChipSmoke`) emits two configs:
++
++- **Producer**: an IO `AR_Linear` placed at absolute `(1, 5)` -> **chip 0** (local
++  `(1, 5)`), targeting the PMU at absolute `(7, 1)`.
++- **Consumer**: a PMU `Printer` placed at absolute `(7, 1)` -> **chip 1** (local
++  `(2, 1)`).
++
++Because producer and consumer live on different chips, the IO's request is routed to
++chip 1's scheduler corner `(5, 0)`, and the reconfig/data traffic crosses the chip
++boundary through the cross-chip FIFOs.
++
++## How the system runner dispatches configs
++
++`mkMultiChipSystemTest` (in `src/System/MultiChipSystem.bsv`) reads the whole program
++from one chip's decoder, then for each config computes the owning chip from the
++absolute placement and writes it into that chip's scheduler:
++
++```
++chip = chip_of(cfg.placement)
++sys.sched_<type>[chip].write_config(cfg, cfg.ready)
++```
++
++After all configs are loaded it starts every chip's schedulers and waits for them all
++to finish.
++
++## Changing the topology
++
++To grow the grid (e.g. `2x2`), set `CHIPS_X` / `CHIPS_Y` in `src/Parameters.bsv` and
++keep `IC_MAX_WIDTH` / `IC_MAX_HEIGHT` large enough to cover the total absolute extent.
++`res/validate_program.py` reads the same `GRID_N` / `CHIPS_X` / `CHIPS_Y` constants and
++expands the valid placement coordinates across every chip, so program validation stays
++in sync with the fabric.
+diff --git a/docs/superpowers/plans/2026-07-15-decouple-request-response-ports.md b/docs/superpowers/plans/2026-07-15-decouple-request-response-ports.md
+new file mode 100644
+index 00000000..b5c92c09
+--- /dev/null
++++ b/docs/superpowers/plans/2026-07-15-decouple-request-response-ports.md
+@@ -0,0 +1,632 @@
++# Decouple request/response (and data) ports in the VC interconnect — Implementation Plan
++
++> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
++
++**Goal:** Let a producer's output port `i` feed *any* consumer input port `j` (independently), so one unit can drive e.g. `(s1,p0)` and `(s2,p0)` concurrently from two different output ports, each with its own flow control.
++
++**Architecture:** Split the virtual channel's conflated role. The `vc` field stays the **source output port `i`** (owns the source-side credit counter + mesh buffer lane). A new `eject_port` field on every flit carries the **destination input port `j`** (= the target `GlobalPortID.pid`) and governs which ext-port a flit is ejected on at its destination node. Routers eject by `eject_port` instead of by `vc`. Credits return to port `i` by stamping the returning credit's `eject_port` with the incoming data flit's `vc`. The BSV control/data logic already keys on the target gpid, so the only code changes are in the interconnect and (to lift the compiler-side restriction) one validator function.
++
++**Tech Stack:** Bluespec SystemVerilog (bsc), Bluesim; Python 3 (program validator); GNU Make build wrapper.
++
++## Global Constraints
++
++- **Behavior-preserving when `j == i`.** For every existing program `eject_port == vc == i`, so ejection must be bit-identical to today. All existing tests must pass unchanged. This is the primary safety property.
++- **Work on branch `decouple-request-response-port`** (already created; based on the merge of `origin/multichip-example` @ `3e86c68` into `main`). Do not touch `main`.
++- **`NUM_PORTS == 4`**, `VCID = Bit#(TLog#(NUM_PORTS))` (2 bits), `PortID = UInt#(TLog#(NUM_PORTS))` (2 bits). The mesh routers are `mkVCRouter4` (4 VCs). There are exactly 4 ext ports per router node.
++- **Build/run a Bluesim test:** `make lightning TOPFILE=<path.bsv> TOPMODULE=<mkModule> b_all`. Re-run just the sim after a first build: `make b_sim TOPFILE=<path.bsv> TOPMODULE=<mkModule>`. A test passes by calling `test_success()` (BDPI) and fails via `test_failure()`; the `Test`/`Empty` module drives itself with `mkAutoFSM`.
++- **Commit after each task** with a descriptive message ending in the `Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>` trailer.
++
++---
++
++## File map
++
++- **Modify** `src/Interconnect/InterconnectTypes.bsv` — add `eject_port` to `VCFlit` (Task 1).
++- **Modify** `src/Interconnect/VCInterconnect.bsv` — stamp `eject_port` at the two flit construction sites (Task 1); rewrite `mkVCRouter4` ext-ejection to select by `eject_port` (Task 2).
++- **Create** `test/Interconnect/VCEjectPortTest.bsv` — focused decoupling + credit-return tests (Task 2).
++- **Modify** `res/validate_program.py` — remove `check_ports` and its call (Task 3).
++- **No changes** to handshakes, groups, scheduler, or `DataWithTarget` — they already key on the target gpid.
++
++---
++
++## Task 1: Add `eject_port` field to `VCFlit` and stamp it (behavior-preserving)
++
++**Files:**
++- Modify: `src/Interconnect/InterconnectTypes.bsv:30-37` (the `VCFlit` struct)
++- Modify: `src/Interconnect/VCInterconnect.bsv:768-775` (`mkVCInputUnit.get_next`)
++- Modify: `src/Interconnect/VCInterconnect.bsv:830-843` (`mkVCOutputUnit` credit emission in `do_ack`)
++
++**Interfaces:**
++- Produces: `VCFlit#(data_t)` gains a field `VCID eject_port;`. This propagates to `VCDataFlit`, `VCCreditFlit`, `WideVCFlit` (all typedefs over `VCFlit`). Task 2 consumes `flit.eject_port`.
++
++This task adds the field and populates it correctly, but does **not** change ejection yet (routers still eject by `vc`). Because every existing program has `j == i`, the stamped `eject_port` equals the port a flit already ejects on, so behavior is unchanged. The gate is "existing interconnect tests still pass."
++
++- [ ] **Step 1: Add the field to `VCFlit`**
++
++In `src/Interconnect/InterconnectTypes.bsv`, change the `VCFlit` struct (currently):
++
++```bsv
++typedef struct {
++    VCID vc;
++    XLoc src_x;
++    YLoc src_y;
++    XLoc x;
++    YLoc y;
++    data_t data;
++} VCFlit#(type data_t) deriving (Bits, FShow);
++```
++
++to:
++
++```bsv
++typedef struct {
++    VCID vc;         // source output port i: owns source-side credit counter + mesh buffer lane
++    VCID eject_port; // destination input port j: which ext-port to eject on at the destination node
++    XLoc src_x;
++    YLoc src_y;
++    XLoc x;
++    YLoc y;
++    data_t data;
++} VCFlit#(type data_t) deriving (Bits, FShow);
++```
++
++- [ ] **Step 2: Stamp `eject_port` on data flits at injection**
++
++In `src/Interconnect/VCInterconnect.bsv`, `mkVCInputUnit`'s `get_next` method (around line 768) currently returns:
++
++```bsv
++    method ActionValue#(VCDataFlit) get_next();
++        data_in.deq;
++        return VCDataFlit {
++            vc: vc_id, data: data_in.first.data,
++            src_x: xl, src_y: yl,
++            x: data_in.first.x, y: data_in.first.y
++        };
++    endmethod
++```
++
++Change it to derive `eject_port` from the packed `ChannelMessage`'s target port (`id.pid`):
++
++```bsv
++    method ActionValue#(VCDataFlit) get_next();
++        data_in.deq;
++        ChannelMessage cm = unpack(data_in.first.data);
++        return VCDataFlit {
++            vc: vc_id,                        // source output port i (unchanged)
++            eject_port: pack(cm.id.pid),      // destination input port j = target gpid.pid
++            data: data_in.first.data,
++            src_x: xl, src_y: yl,
++            x: data_in.first.x, y: data_in.first.y
++        };
++    endmethod
++```
++
++(`cm.id.pid` is a `PortID` = `UInt#(TLog#(NUM_PORTS))`; `pack(...)` converts it to `VCID` = `Bit#(TLog#(NUM_PORTS))`, same width.)
++
++- [ ] **Step 3: Stamp `eject_port` on returning credits**
++
++In `src/Interconnect/VCInterconnect.bsv`, `mkVCOutputUnit`'s `do_ack` rule (around line 830) enqueues the credit:
++
++```bsv
++        data_out.deq;
++        if (!vc_data_is_credit_free(data.data))
++            credit_fifo.enq(VCCreditFlit {
++                vc: vc_id, src_x: xl, src_y: yl,
++                x: data.src_x, y: data.src_y, data: ?
++            });
++```
++
++The credit must return to the source's port `i` (the owner of the counter), which is the incoming data flit's `vc`. Change to:
++
++```bsv
++        data_out.deq;
++        if (!vc_data_is_credit_free(data.data))
++            credit_fifo.enq(VCCreditFlit {
++                vc: vc_id,
++                eject_port: data.vc,   // return credit to the source's output port i (data flit's vc)
++                src_x: xl, src_y: yl,
++                x: data.src_x, y: data.src_y, data: ?
++            });
++```
++
++- [ ] **Step 4: Build an existing interconnect test to confirm it compiles and still passes**
++
++Run:
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCInterconnectThroughputTest.bsv TOPMODULE=mkVCInterconnectThroughputTest b_all
++```
++
++Expected: builds cleanly and the sim ends with the test's normal PASS/completion output (no `bsc` type errors, no `test_failure`). Because `eject_port` is stamped but not yet consumed by ejection, behavior is identical to before.
++
++- [ ] **Step 5: Build the routing/multi-VC test module to confirm no regression**
++
++Run:
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCInterconnectTest.bsv TOPMODULE=mkVCSimpleRoutingTest b_all
++```
++
++Expected: prints `VCSimpleRoutingTest PASSED` and calls `test_success()`.
++
++- [ ] **Step 6: Commit**
++
++```bash
++git add src/Interconnect/InterconnectTypes.bsv src/Interconnect/VCInterconnect.bsv
++git commit -m "Add eject_port field to VCFlit and stamp it (behavior-preserving)
++
++VCFlit gains eject_port (destination input port j = target gpid.pid),
++stamped from the ChannelMessage at data injection and from the data flit's
++vc on returning credits. Ejection still keyed on vc, so behavior is
++identical while j==i for all existing programs.
++
++Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
++```
++
++---
++
++## Task 2: Rewrite `mkVCRouter4` ext-ejection to select by `eject_port`
++
++**Files:**
++- Create: `test/Interconnect/VCEjectPortTest.bsv`
++- Modify: `src/Interconnect/VCInterconnect.bsv:526-588` (the four `route_to_ext_0..3` rules in `mkVCRouter4`), and add one helper function near the existing `gE`/`ne` helpers (around line 238-246).
++
++**Interfaces:**
++- Consumes: `flit.eject_port` (Task 1).
++- Produces: routers now eject a flit onto ext-port `k` iff the flit is at this node (`gE`) **and** `flit.eject_port == k`, scanning all VC buffers. Applies to both the data router and the credit router (both are `mkVCRouter4`).
++
++The four `route_to_ext_j` rules currently look only at their own VC-`j` buffers (9 FIFOs) and eject VC-`j` onto ext-port `j`. After this change each `route_to_ext_j` considers **all** VC buffers (36 FIFOs) and ejects those whose `eject_port == j`. A FIFO head has exactly one `eject_port`, so the four ext rules never contend for the same FIFO head. Transit (directional) routing is unchanged — `eject_port` only matters once a flit has arrived (`gE`).
++
++- [ ] **Step 1: Write the failing decoupling test**
++
++Create `test/Interconnect/VCEjectPortTest.bsv` with a test that injects at source **port 1** a flit whose target `pid = 0`, and expects it ejected on the destination's **port 0** (not port 1). Source node `(1,1)` is non-corner; destination node `(1,0)` (`x=1,y=0`).
++
++```bsv
++import VCInterconnect::*;
++import Types::*;
++import Parameters::*;
++import StmtFSM::*;
++import GetPut::*;
++import InterconnectTypes::*;
++import CommitIfc::*;
++import TestBase::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import Connectable::*;
++import Vector::*;
++
++(* synthesize *)
++module mkVCIC_EjectTest(VCInterconnectIfc#(2, 2, 4));
++    let ic <- mkVCInterconnect(12, 0, 0);
++    return ic;
++endmodule
++
++// A data ChannelMessage tagged with sid `s` and target input port `j` (id.pid = j).
++function ChannelMessage make_msg(UInt#(16) s, PortID j);
++    return ChannelMessage {
++        id: GlobalPortID { sid: StreamID { id: s, compute_type: ComputeType_MU }, pid: j },
++        body: tagged Tag_Data tuple4(tagged Tag_Scalar 0, 0, 0, 0)
++    };
++endfunction
++
++function DataWithTarget make_data(XLoc tx, YLoc ty, UInt#(16) s, PortID j);
++    return DataWithTarget { data: pack(make_msg(s, j)), x: tx, y: ty };
++endfunction
++
++// Inject at source port 1, target (x=1,y=0) with pid=0; expect ejection on dest port 0.
++// IMPORTANT: the test must be BOUNDED (cycle budget) and NON-BLOCKING. The RED case
++// (before the rewrite) ejects the flit on dest port 1, so dst_p0 never fills — a
++// blocking `dst_p0.first` in the FSM would hang the sim forever (looks like a stall,
++// not a clean failure). Drain both dest ports in free-running rules, latch what
++// happened, and let a cycle-budgeted FSM decide pass/fail.
++module mkVCEjectPortDecoupleTest(Test);
++    VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_EjectTest;
++
++    FIFOF#(DataWithTarget)     src_p1 <- mkFIFOF;     // source node (1,1), output port 1
++    FIFOF#(ChannelMessageBits) dst_p0 <- mkFIFOF;     // dest node (1,0), input port 0
++    FIFOF#(ChannelMessageBits) dst_p1 <- mkFIFOF;     // dest node (1,0), input port 1
++
++    mkConnection(src_p1, ic.recv[1][1][1]);           // recv[y][x][port]
++    mkConnection(ic.get[0][1][0], toPut(dst_p0));     // get[y][x][port]
++    mkConnection(ic.get[0][1][1], toPut(dst_p1));
++
++    Reg#(Bool)      sent        <- mkReg(False);
++    Reg#(Bool)      got_p0      <- mkReg(False);
++    Reg#(Bool)      got_p0_bad  <- mkReg(False);
++    Reg#(Bool)      got_p1      <- mkReg(False);
++    Reg#(UInt#(32)) cyc         <- mkReg(0);
++
++    rule do_send if (!sent); src_p1.enq(make_data(1, 0, 77, 0)); sent <= True; endrule   // -> node (1,0), pid=0
++    rule tick; cyc <= cyc + 1; endrule
++    rule drain_p0 if (dst_p0.notEmpty);
++        ChannelMessage x = unpack(dst_p0.first); dst_p0.deq;
++        got_p0 <= True;
++        if (x.id.sid.id != 77) got_p0_bad <= True;
++    endrule
++    rule drain_p1 if (dst_p1.notEmpty); dst_p1.deq; got_p1 <= True; endrule
++
++    let fsm <- mkAutoFSM(seq
++        await(got_p0 || got_p1 || cyc > 2000);
++        action
++            if (got_p1) begin
++                $display("ERROR: flit ejected on dest port 1, not port 0");
++                test_failure();
++            end else if (!got_p0) begin
++                $display("ERROR: flit never arrived on dest port 0 within budget (wrong-port ejection?)");
++                test_failure();
++            end else if (got_p0_bad) begin
++                $display("ERROR: wrong sid on dest port 0");
++                test_failure();
++            end else begin
++                $display("VCEjectPortDecoupleTest PASSED");
++                test_success();
++            end
++        endaction
++    endseq);
++endmodule
++```
++
++- [ ] **Step 2: Run the test to verify it fails**
++
++Run:
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCEjectPortTest.bsv TOPMODULE=mkVCEjectPortDecoupleTest b_all
++```
++
++Expected: FAIL **cleanly and quickly** — the flit ejects on dest port 1 (VC-based ejection: source port 1 → dest port 1), so `drain_p1` latches `got_p1`, the FSM's `await` completes, and it prints `ERROR: flit ejected on dest port 1, not port 0` then `test_failure()`. This confirms the same-port restriction is still active. (The test is cycle-budgeted, so it never hangs — a hang would indicate a build/env problem, not RED.)
++
++Run the sim under a shell `timeout` so any unexpected hang returns control promptly instead of tripping a stall watchdog, e.g. prefix the run or use `make b_sim` after building. If a `make lightning ... b_all` runs silently for a long time, that is the first-time full interconnect compile (expected, ~1-3 min), not a hang.
++
++- [ ] **Step 3: Add the `geEj` ejection predicate helper**
++
++In `src/Interconnect/VCInterconnect.bsv`, near the existing `gE`/`ne` helpers (around line 238-246), add:
++
++```bsv
++    // Eject predicate: flit is at this node AND targets ext-port j.
++    function Bool geEj(Integer j, VCFlit#(data_t) f) = gE(f) && (f.eject_port == fromInteger(j));
++```
++
++- [ ] **Step 4: Rewrite `route_to_ext_0` to select by `eject_port` across all VC buffers**
++
++Replace the existing `route_to_ext_0` rule (lines 526-540) with the version below. It uses `ne(fifo, pred)` (the existing `notEmpty && pred(first)` helper) with the `geEj(0)` predicate, over **all 36** input FIFOs. The `s` sel codes are the fixed FIFO indices documented at lines 260-265.
++
++```bsv
++    (* fire_when_enabled *)
++    rule route_to_ext_0 if (
++        ne(t0a,geEj0)||ne(t0b,geEj0)||ne(t1a,geEj0)||ne(t1b,geEj0)||ne(t2a,geEj0)||ne(t2b,geEj0)||ne(t3a,geEj0)||ne(t3b,geEj0)||
++        ne(b0a,geEj0)||ne(b0b,geEj0)||ne(b1a,geEj0)||ne(b1b,geEj0)||ne(b2a,geEj0)||ne(b2b,geEj0)||ne(b3a,geEj0)||ne(b3b,geEj0)||
++        ne(l0a,geEj0)||ne(l0b,geEj0)||ne(l1a,geEj0)||ne(l1b,geEj0)||ne(l2a,geEj0)||ne(l2b,geEj0)||ne(l3a,geEj0)||ne(l3b,geEj0)||
++        ne(r0a,geEj0)||ne(r0b,geEj0)||ne(r1a,geEj0)||ne(r1b,geEj0)||ne(r2a,geEj0)||ne(r2b,geEj0)||ne(r3a,geEj0)||ne(r3b,geEj0)||
++        ne(e0,geEj0)||ne(e1,geEj0)||ne(e2,geEj0)||ne(e3,geEj0)
++    );
++        VCFlit#(data_t) d = ?; Bit#(6) s = ?;
++        if      (ne(t0a,geEj0)) begin d=t0a.first; s=0;  end
++        else if (ne(t0b,geEj0)) begin d=t0b.first; s=1;  end
++        else if (ne(t1a,geEj0)) begin d=t1a.first; s=2;  end
++        else if (ne(t1b,geEj0)) begin d=t1b.first; s=3;  end
++        else if (ne(t2a,geEj0)) begin d=t2a.first; s=4;  end
++        else if (ne(t2b,geEj0)) begin d=t2b.first; s=5;  end
++        else if (ne(t3a,geEj0)) begin d=t3a.first; s=6;  end
++        else if (ne(t3b,geEj0)) begin d=t3b.first; s=7;  end
++        else if (ne(b0a,geEj0)) begin d=b0a.first; s=8;  end
++        else if (ne(b0b,geEj0)) begin d=b0b.first; s=9;  end
++        else if (ne(b1a,geEj0)) begin d=b1a.first; s=10; end
++        else if (ne(b1b,geEj0)) begin d=b1b.first; s=11; end
++        else if (ne(b2a,geEj0)) begin d=b2a.first; s=12; end
++        else if (ne(b2b,geEj0)) begin d=b2b.first; s=13; end
++        else if (ne(b3a,geEj0)) begin d=b3a.first; s=14; end
++        else if (ne(b3b,geEj0)) begin d=b3b.first; s=15; end
++        else if (ne(l0a,geEj0)) begin d=l0a.first; s=16; end
++        else if (ne(l0b,geEj0)) begin d=l0b.first; s=17; end
++        else if (ne(l1a,geEj0)) begin d=l1a.first; s=18; end
++        else if (ne(l1b,geEj0)) begin d=l1b.first; s=19; end
++        else if (ne(l2a,geEj0)) begin d=l2a.first; s=20; end
++        else if (ne(l2b,geEj0)) begin d=l2b.first; s=21; end
++        else if (ne(l3a,geEj0)) begin d=l3a.first; s=22; end
++        else if (ne(l3b,geEj0)) begin d=l3b.first; s=23; end
++        else if (ne(r0a,geEj0)) begin d=r0a.first; s=24; end
++        else if (ne(r0b,geEj0)) begin d=r0b.first; s=25; end
++        else if (ne(r1a,geEj0)) begin d=r1a.first; s=26; end
++        else if (ne(r1b,geEj0)) begin d=r1b.first; s=27; end
++        else if (ne(r2a,geEj0)) begin d=r2a.first; s=28; end
++        else if (ne(r2b,geEj0)) begin d=r2b.first; s=29; end
++        else if (ne(r3a,geEj0)) begin d=r3a.first; s=30; end
++        else if (ne(r3b,geEj0)) begin d=r3b.first; s=31; end
++        else if (ne(e0,geEj0))  begin d=e0.first;  s=32; end
++        else if (ne(e1,geEj0))  begin d=e1.first;  s=33; end
++        else if (ne(e2,geEj0))  begin d=e2.first;  s=34; end
++        else if (ne(e3,geEj0))  begin d=e3.first;  s=35; end
++        out_ext0_rw.wset(d);
++        out_ext0_sel.wset(s);
++    endrule
++```
++
++Add, at the top of this rule's scope (just before the rule, inside the module), the partial-application binding so `geEj0` resolves:
++
++```bsv
++    function Bool geEj0(VCFlit#(data_t) f) = geEj(0, f);
++```
++
++- [ ] **Step 5: Rewrite `route_to_ext_1`, `route_to_ext_2`, `route_to_ext_3` identically**
++
++Apply the exact same transformation to the other three ext rules (lines 542-588). They are line-for-line identical to `route_to_ext_0` except for two substitutions each:
++
++- `route_to_ext_1`: replace every `geEj0` with `geEj1`, and both `out_ext0_rw`/`out_ext0_sel` with `out_ext1_rw`/`out_ext1_sel`.
++- `route_to_ext_2`: replace `geEj0`→`geEj2`, `out_ext0_*`→`out_ext2_*`.
++- `route_to_ext_3`: replace `geEj0`→`geEj3`, `out_ext0_*`→`out_ext3_*`.
++
++Add the matching partial-application bindings alongside `geEj0`:
++
++```bsv
++    function Bool geEj1(VCFlit#(data_t) f) = geEj(1, f);
++    function Bool geEj2(VCFlit#(data_t) f) = geEj(2, f);
++    function Bool geEj3(VCFlit#(data_t) f) = geEj(3, f);
++```
++
++The guard OR-list and the 36-way if/else body are otherwise **exactly** the block shown in Step 4 (all 36 FIFOs, same `s` codes) — only the predicate name and the output RWire names change.
++
++- [ ] **Step 6: Run the decoupling test to verify it passes**
++
++Run:
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCEjectPortTest.bsv TOPMODULE=mkVCEjectPortDecoupleTest b_all
++```
++
++Expected: prints `VCEjectPortDecoupleTest PASSED` and calls `test_success()`. The flit injected at source port 1 (pid=0) is now ejected on dest port 0.
++
++- [ ] **Step 7: Add and run a credit-return test (decoupled connection, > initial credit)**
++
++Append this module to `test/Interconnect/VCEjectPortTest.bsv`. It sends 16 flits (> the 12 initial credits) on a decoupled connection (source non-corner node `(1,1)` port 1 → dest `(1,0)` port 0). If the returning credit went to the wrong source port, source port 1's counter would starve after 12 flits and the run would never reach 16.
++
++```bsv
++module mkVCEjectPortCreditTest(Test);
++    VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_EjectTest;
++
++    FIFOF#(DataWithTarget)     src_p1 <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) dst_p0 <- mkFIFOF;
++    mkConnection(src_p1, ic.recv[1][1][1]);
++    mkConnection(ic.get[0][1][0], toPut(dst_p0));
++
++    Reg#(UInt#(8)) sent  <- mkReg(0);
++    Reg#(UInt#(8)) recvd <- mkReg(0);
++    Reg#(UInt#(32)) budget <- mkReg(0);
++
++    rule do_send if (sent < 16);
++        src_p1.enq(make_data(1, 0, 100, 0));   // node (1,0), pid=0
++        sent <= sent + 1;
++    endrule
++
++    rule do_recv if (dst_p0.notEmpty);
++        dst_p0.deq;
++        recvd <= recvd + 1;
++    endrule
++
++    rule tick; budget <= budget + 1; endrule
++
++    let fsm <- mkAutoFSM(seq
++        await(recvd == 16 || budget > 5000);
++        if (recvd == 16) begin
++            $display("VCEjectPortCreditTest PASSED (recvd=%d)", recvd);
++            test_success();
++        end else begin
++            $display("ERROR: only %d/16 flits delivered before timeout (credit starvation?)", recvd);
++            test_failure();
++        end
++    endseq);
++endmodule
++```
++
++Run:
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCEjectPortTest.bsv TOPMODULE=mkVCEjectPortCreditTest b_all
++```
++
++Expected: prints `VCEjectPortCreditTest PASSED (recvd=16)`.
++
++- [ ] **Step 8: Confirm existing interconnect tests still pass (j==i unchanged)**
++
++Run both:
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCInterconnectTest.bsv TOPMODULE=mkVCSimpleRoutingTest b_all
++make lightning TOPFILE=test/Interconnect/VCInterconnectThroughputTest.bsv TOPMODULE=mkVCInterconnectThroughputTest b_all
++```
++
++Expected: both pass (`VCSimpleRoutingTest PASSED`; throughput test completes normally). These use `j == i`, so `eject_port == vc` and ejection is unchanged.
++
++- [ ] **Step 9: Commit**
++
++```bash
++git add src/Interconnect/VCInterconnect.bsv test/Interconnect/VCEjectPortTest.bsv
++git commit -m "Eject flits by eject_port in mkVCRouter4 (decouple source/dest ports)
++
++route_to_ext_j now selects flits with eject_port==j across all VC buffers
++(was: VC-j only), for both data and credit routers. A producer output port i
++can now feed any consumer input port j; credits still return to source port i.
++Behavior-preserving when j==i.
++
++Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
++```
++
++---
++
++## Task 3: Relax the compiler validator (remove `check_ports`)
++
++**Files:**
++- Modify: `res/validate_program.py:355-370` (delete `check_ports`), `:722` (remove its call), `:8` (update the header comment).
++
++**Interfaces:**
++- Consumes: nothing from earlier tasks.
++- Produces: `res/validate_program.py` no longer rejects programs where `targets[i].pid != i`. The dataflow check (`check_unit_inputs`) already seeds a consumer's fed input port from the target's `pid` (line 626: `external_in[...].add(int(m.group(3)))`), so it correctly handles `j != i` and still flags genuinely unfed ports — no change needed there.
++
++- [ ] **Step 1: Derive a `j != i` fixture from a known-good program**
++
++Rather than hand-author a validator-parseable file, derive the fixture from `test/Programs/Overlap.bsv` (which validates cleanly today, `j == i`) by editing exactly one target's `pid`. `Overlap.bsv:56` has a config whose `targets[1]` points at the PMU with `pid: 1` (so `j == i == 1`). Change that one `pid: 1` to `pid: 2`, making `j=2 != i=1` — a program `check_ports` rejects today.
++
++```bash
++SCRATCH=/private/tmp/claude-501/-Users-konstantinhossfeld-git-kunle-elasticy/a80bf21c-9af4-4087-8d2b-f22e930e1289/scratchpad
++mkdir -p "$SCRATCH"
++cp test/Programs/Overlap.bsv "$SCRATCH/prog_j_ne_i.bsv"
++```
++
++Then, in `$SCRATCH/prog_j_ne_i.bsv`, in the config at what was `Overlap.bsv:56`, find the second target — `TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, ...}` — and change `pid: 1` to `pid: 2`. (Edit only that one occurrence; leave the `targets[0]` CU target and all other configs untouched.)
++
++- [ ] **Step 2: Run the validator on the fixture to verify it currently FAILS**
++
++```bash
++python3 res/validate_program.py "$SCRATCH/prog_j_ne_i.bsv"
++```
++
++Expected (before the change): a `check_ports` error `ERROR [port] ... with pid=2, but must be pid=1 (output port index must match input port)`, exit code 1.
++
++- [ ] **Step 3: Remove `check_ports` and its call**
++
++In `res/validate_program.py`:
++
++1. Delete the entire `check_ports` function (lines 355-370):
++
++```python
++def check_ports(configs):
++    errors = []
++    for cfg in configs:
++        self_sid = (cfg["stream_id"], cfg["compute_type"])
++        for t in cfg["targets"]:
++            target_sid = (t["target_sid"], t["target_type"])
++            if target_sid == self_sid:
++                continue
++            if t["pid"] != t["port_idx"]:
++                errors.append(
++                    f"ERROR [port] line {cfg['line']}: {cfg['name']} "
++                    f"targets[{t['port_idx']}] -> {t['target_type']}:{t['target_sid']} "
++                    f"with pid={t['pid']}, but must be pid={t['port_idx']} "
++                    f"(output port index must match input port)"
++                )
++    return errors
++```
++
++2. In `main()` (line 720-725), remove the `+ check_ports(configs)` term:
++
++```python
++    errors = (
++        check_placements(configs, GRID_N)
++        + check_parallel_configs(configs)
++        + check_unit_inputs(configs, text)
++    )
++```
++
++3. Update the module docstring (line 8): delete the `2) Port matching: ...` line, and renumber the remaining checks if desired (cosmetic).
++
++- [ ] **Step 4: Run the validator on Fixture A to verify it now PASSES**
++
++```bash
++python3 res/validate_program.py "$SCRATCH/prog_j_ne_i.bsv"
++```
++
++Expected: `=== Program validation PASSED ...`, exit code 0.
++
++- [ ] **Step 5: Confirm the dataflow safety net is intact (didn't over-remove)**
++
++Verify `check_unit_inputs` is still assembled into `errors` (guards against accidentally gutting dataflow validation), and that its port-seeding still reads the target `pid`:
++
++```bash
++grep -n "check_unit_inputs(configs, text)" res/validate_program.py
++grep -n "external_in\[.*\].add(int(m.group(3)))" res/validate_program.py
++```
++
++Expected: both lines are present (the call in `main`'s `errors` tuple, and the seed-by-`pid` line). This confirms `j != i` programs still get their consumer input ports seeded and genuinely unfed ports are still flagged.
++
++- [ ] **Step 6: Confirm an existing real program still validates**
++
++```bash
++python3 res/validate_program.py test/Programs/Overlap.bsv
++```
++
++Expected: `=== Program validation PASSED ...` (Overlap uses `j == i`, unaffected).
++
++- [ ] **Step 7: Commit**
++
++```bash
++git add res/validate_program.py
++git commit -m "Remove check_ports: allow target pid != source output-port index
++
++The interconnect now delivers a flit to the target input port j = gpid.pid
++independent of the source output port i, so the compiler no longer needs
++targets[i].pid == i. The dataflow check (check_unit_inputs) already seeds a
++consumer's fed port from the target pid, so unfed ports are still caught.
++
++Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
++```
++
++---
++
++## Task 4: Full regression — confirm `j == i` behavior preserved end-to-end
++
++**Files:** none modified. This task runs existing tests as the integration gate.
++
++**Interfaces:**
++- Consumes: the changes from Tasks 1-3.
++- Produces: confidence that no existing program regressed.
++
++- [ ] **Step 1: Run the interconnect test suite**
++
++```bash
++make lightning TOPFILE=test/Interconnect/VCInterconnectTest.bsv       TOPMODULE=mkVCSimpleRoutingTest        b_all
++make lightning TOPFILE=test/Interconnect/VCInterconnectTest.bsv       TOPMODULE=mkVCMultiVCTest              b_all
++make lightning TOPFILE=test/Interconnect/VCInterconnectTest.bsv       TOPMODULE=mkVCMultiDirectionTest       b_all
++make lightning TOPFILE=test/Interconnect/VCInterconnectTest.bsv       TOPMODULE=mkVCBackpressureTest         b_all
++make lightning TOPFILE=test/Interconnect/VCInterconnectThroughputTest.bsv TOPMODULE=mkVCInterconnectThroughputTest b_all
++make lightning TOPFILE=test/Interconnect/IOtoICThroughputTest.bsv     TOPMODULE=mkIOtoICThroughputTest       b_all
++```
++
++Expected: each prints its `PASSED` line / completes normally, none call `test_failure`.
++
++- [ ] **Step 2: Run the single-chip full-program flow (Overlap)**
++
++Generate the program, then build+run the system that consumes it:
++
++```bash
++make lightning TOPFILE=test/Programs/Overlap.bsv TOPMODULE=mkPackedConfigsSmoke b_all
++make lightning TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest b_all
++```
++
++Expected: the generator writes `instructions.hex`; `mkModernHeteroSystemTest` loads it, all schedulers finish, and the run ends with success (no `test_failure`, no deadlock/timeout). This exercises the real handshake + data path over the modified interconnect with `j == i`.
++
++- [ ] **Step 3: Run the multi-chip full-program flow**
++
++```bash
++make lightning TOPFILE=test/Programs/OverlapMultiChip.bsv TOPMODULE=mkOverlapMultiChipSmoke b_all
++make lightning TOPFILE=src/System/MultiChipSystem.bsv TOPMODULE=mkMultiChipSystemTest b_all
++```
++
++Expected: both steps complete; the cross-chip example finishes (confirms the added `VCFlit` field serializes correctly across cross-chip FIFOs).
++
++- [ ] **Step 4: Run a couple of PMU/GEMM program tests as broader regression**
++
++```bash
++make lightning TOPFILE=test/GemmPMUIsolationTest.bsv TOPMODULE=mkGemmPMUIsolationTest b_all
++make lightning TOPFILE=test/PMUAccumTest.bsv TOPMODULE=mkPMUAccumTest b_all
++```
++
++Expected: both complete successfully.
++
++- [ ] **Step 5: Final verification note + commit (docs only, if any)**
++
++If any test fails, do not proceed — treat it as a regression and debug (the change is behavior-preserving for `j == i`, so any failure is a real defect in Task 1/2). In particular, if a full-program run (Step 2/3) **deadlocks or times out**, suspect the response-ejection path: a response flit ejects at the requester's port `j` (its `id.pid`) and reaches the waiting output handshake only via the bridge's `requester_port` redispatch. If that redispatch proves insufficient, apply the spec's fallback — thread an explicit `eject_port = requester_port` for `Tag_Response` flits (set it in `mkHandshakeFabricBridge` Leg C / at injection) instead of deriving `eject_port` from `id.pid` in `mkVCInputUnit.get_next`. See the spec's "Risks to resolve during implementation" section.
++
++If all pass, the decoupling is complete and safe. No code commit needed here unless you updated docs; if so:
++
++```bash
++git add -A
++git commit -m "Regression pass: existing single-/multi-chip programs unaffected by port decoupling
++
++Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
++```
++
++---
++
++## Notes / deferred work
++
++- **End-to-end `j != i` full-program test.** The spec's item 7 asks for a full-program test of the `(s1,p0)+(s2,p0)`-from-two-output-ports scenario. This plan proves the mechanism deterministically at the interconnect level (Task 2, decoupling + credit tests) and lifts the compiler restriction (Task 3), but does **not** author a new full ModernHeteroSystem program with `j != i`, because writing correct configs/placements/hex blind is error-prone. Once the mechanism is landed, a follow-up can add such a program by adapting `test/Programs/Overlap.bsv` (route a producer's two output ports to two consumers' port 0), validated with the now-relaxed `res/validate_program.py`. Flag this to the user at handoff.
++- **Head-of-line trade-off (accepted, from the spec):** two different sources both using output-port index `i` toward the same region share VC-`i` router buffers near that node — a throughput effect, never a shared credit counter. Out of scope.
+diff --git a/docs/superpowers/specs/2026-07-15-decouple-request-response-ports-design.md b/docs/superpowers/specs/2026-07-15-decouple-request-response-ports-design.md
+new file mode 100644
+index 00000000..fc952f73
+--- /dev/null
++++ b/docs/superpowers/specs/2026-07-15-decouple-request-response-ports-design.md
+@@ -0,0 +1,171 @@
++# Decouple request/response (and data) ports in the VC interconnect
++
++**Date:** 2026-07-15
++**Branch:** `decouple-request-response-port` (based on merge of `origin/multichip-example` @ `3e86c68` into `main`)
++**Status:** Design — awaiting review before implementation plan
++
++## Problem
++
++Today a connection from a producer's output port `i` to a consumer's input
++port `j` requires `i == j`. The user wants to remove this restriction: a
++producer output port should be able to feed *any* consumer input port,
++independently. Concretely, one unit must be able to drive `(s1, p0)` and
++`(s2, p0)` **concurrently from two different output ports** — two connections
++that both target input port 0 but on different streams, each with its own
++independent flow control.
++
++## Where the restriction actually lives
++
++Investigation on the merged basis shows the same-port coupling exists in exactly
++**two** places. The BSV control/data logic is already port-agnostic.
++
++1. **Interconnect hardware** (`src/Interconnect/VCInterconnect.bsv`). Every flit
++   injected at ext-port `p` is stamped `vc = p` (`mkVCInterconnect`, the
++   `vc = truncate(pack(p))` line), and each router ejects a VC-`k` flit onto
++   ext-port `k` (`route_to_ext_0..3` pull only from their own VC's buffers). So
++   a flit injected at source port `i` can only ever be ejected at destination
++   port `i`. This applies to **both data and control** flits, and symmetrically
++   to the credit-return network.
++
++2. **Compiler validator** (`res/validate_program.py`, `check_ports`,
++   documented as check #2). It rejects any program where a target's `pid`
++   differs from the source output-port index: `targets[i].pid must equal i`.
++
++Everything else is already keyed on the **target** `GlobalPortID = {sid, pid=j}`
++and does not assume `i == j`:
++
++- The group stamps outgoing data with the target's gpid:
++  `attach_out` enqueues `ChannelMessage { ..., id: tgt.gpid }`
++  (`Reconfigurable_*` groups), so `data.id.pid == j` already, sourced from the
++  config target.
++- The output handshake's request (`request_id`), its `current_config`, and its
++  response match all follow that same target gpid.
++- Every input handshake `input_handshakes[k]` of a unit is configured with the
++  unit's `sid` (`reconfigure({sid, pid: k})` for all `k`), so a request/data
++  landing on any port `k` matches on `sid`.
++- The fabric bridge redispatches responses to the correct waiting output
++  handshake by `requester_port`, and the scheduler ingress reads all ext-ports
++  at the corner and arbitrates — both are already port-agnostic at their
++  consumers.
++
++## Model
++
++Reframe the VC as a **connection identity**, splitting the two roles that the
++port index currently conflates:
++
++- **VC = source outbound connection = source output port `i`.** Owns the
++  source-side credit counter and the mesh buffer lane. A unit therefore has
++  `NUM_VCS` (= `NUM_PORTS` = 4) independent **outbound** connections, each with
++  its own credit channel. `(s1, p0)` from output port `i1` and `(s2, p0)` from
++  output port `i2` occupy VC `i1` and VC `i2` — distinct credit counters, never
++  coupled, even though both target `pid = 0`.
++
++- **`eject_port` = destination inbound port `j` = target `gpid.pid`.** Governs
++  which ext-port a flit is ejected on at its destination node, delivering it to
++  `input_handshake[j]`. Independent of `i`. A unit likewise has `NUM_VCS`
++  independent **inbound** connections.
++
++- **Credit return** goes back to the source's port `i` (owner of the counter),
++  carried by stamping the returning credit's `eject_port` with the incoming data
++  flit's source port `i`.
++
++`i` and `j` are now independent dimensions carried on every flit: `vc` (= `i`)
++governs the source side; `eject_port` (= `j`) governs the destination side.
++
++## Design changes
++
++### A. Interconnect — the enabling change (`src/Interconnect/`)
++
++1. **`VCFlit` gains an `eject_port` field** (VCID width) in
++   `InterconnectTypes.bsv`. It propagates automatically to `VCDataFlit`,
++   `VCCreditFlit`, and `WideVCFlit`.
++
++2. **`mkVCInputUnit.get_next`** stamps `eject_port = unpack(data).id.pid` (the
++   target input port `j`); `vc = vc_id` stays unchanged (source port `i`).
++
++3. **`mkVCRouter4` ext-ejection** (`route_to_ext_0..3`): select head flits by
++   `gE(flit) && flit.eject_port == portindex`, scanning **all** VC buffers,
++   instead of by VC == portindex. The `dispatch_deq(sel)` deq mechanism is
++   unchanged (it already deqs by physical FIFO index). Because a FIFO head has a
++   single `eject_port`, exactly one ext-port considers it — the partition by
++   `eject_port` value is clean, no new cross-port contention on a FIFO head.
++
++4. **`mkVCOutputUnit` credit emission** stamps the returning credit's
++   `eject_port = <incoming data flit>.vc` (the source port `i`), so the credit
++   ejects at the source's ext-port `i` → `input_units[src][i]`, the counter that
++   sent the data.
++
++   Both the data router and the credit router are `mkVCRouter4`, so they eject
++   uniformly by `eject_port`. Credits carry `eject_port = i`; data carries
++   `eject_port = j`.
++
++### B. Compiler validator (`res/validate_program.py`)
++
++5. **Remove `check_ports` (check #2)** and its call site — the `pid == port_idx`
++   rule no longer holds.
++
++6. Ensure the **dataflow check (#4)** seeds a consumer's input port from the
++   target `pid` (`j`), not from the source output-port index, so it still
++   correctly flags unfed input ports and dead units after decoupling.
++
++### C. Program / test
++
++7. Add a test program exercising `j != i` — the
++   `(s1, p0)` + `(s2, p0)`-from-two-output-ports scenario — asserting correct
++   delivery and completion. Keep existing programs (which use `j == i`) working.
++
++## Correctness argument
++
++- **Behavior-preserving when `j == i`.** For all existing programs `eject_port`
++  == `vc` == `i`, so ejection is bit-identical to today. Existing tests must
++  pass unchanged — this is the primary safety property and the first thing to
++  verify.
++- **Credit isolation.** Each source output port `i` is a distinct VC with its
++  own credit counter. Two connections from different output ports never share a
++  credit counter, even when both target `pid 0` on different `sid`s — which is
++  exactly the scenario the user requires.
++- **Credit return correctness.** Data (`vc = i`) → dst port `j`; dst emits credit
++  (`eject_port = i`) → ejects at source port `i` → `input_units[src][i]`. The
++  `put_credit` acceptance check is location-based (unchanged), and the credit
++  arrives from the dst node, which matches `last_target`.
++- **Per-port request/response independence preserved.** Each output handshake
++  still issues and matches its own request against the full target gpid; the
++  bridge delivers each readiness-ack to the specific waiting handshake by
++  `requester_port`. No collapsing to `sid`-only matching.
++
++## Non-goals / accepted trade-offs
++
++- **Transient head-of-line blocking.** Two *different* sources both using output
++  port index `i` toward the same region share VC-`i` router buffers near that
++  node. This is a throughput effect, not a correctness or starvation one (they
++  never share a credit counter). Eliminating it would require per-`(i, j)`
++  buffering (≈4× the router FIFOs) and is out of scope.
++- No change to response/request matching semantics, scheduler placement logic,
++  or the config-fragment reconfiguration path.
++
++## Risks to resolve during implementation
++
++- **Response ejection port.** A response flit carries `id = request_id`
++  (`pid = j`), so with the uniform rule it ejects at the requester's port `j` and
++  reaches the waiting output handshake via the bridge's existing
++  `requester_port` redispatch. Verify this redispatch covers every case; if not,
++  thread an explicit `eject_port` for responses (set to `requester_port = i`)
++  rather than deriving it from `id.pid`.
++- **Router ejection rewrite** is the single largest edit. Verify BSC accepts the
++  widened selection (each `route_to_ext_j` now considers all VC buffers) and
++  that liveness holds: a backpressured consumer port `j` should stall only flits
++  whose `eject_port == j` (head-of-line within a shared VC buffer is expected and
++  no worse in kind than today).
++- **Cross-chip / tiled interconnect.** Adding a field to `VCFlit` changes
++  serialized widths on cross-chip edges (`VCInterconnectTiled.bsv`,
++  `MultiChipSystem.bsv`). Verify these still build and connect.
++- **Dataflow validator** must model delivery to port `j` (item 6).
++
++## Verification plan
++
++- Build and run the existing suite (especially `Overlap`, GEMM, and PMU tests):
++  all must pass unchanged (the `j == i` preservation property).
++- Add and run the new `j != i` test (item 7): assert correct operand delivery
++  and program completion.
++- Run `res/validate_program.py` against a `j != i` program: must pass after the
++  check #2 removal, and must still reject a genuinely unfed input port.
+diff --git a/res/validate_program.py b/res/validate_program.py
+index 5392f279..a59b845f 100644
+--- a/res/validate_program.py
++++ b/res/validate_program.py
+@@ -5,9 +5,8 @@
+ Checks:
+   1a) Placement type: config is placed on correct tile type for its group tag
+   1b) Placement conflict: no two configs at the same (x,y) without distinct order_index
+-  2)  Port matching: for every external target, targets[i].pid must equal i
+-  3)  Parallel config sanity (n/m ranges, accum mutual exclusion)
+-  4)  Dataflow: every configured (non-Invalid) unit's input port must have a
++  2)  Parallel config sanity (n/m ranges, accum mutual exclusion)
++  3)  Dataflow: every configured (non-Invalid) unit's input port must have a
+       producer (an external target feeding it, or an upstream unit in the same
+       group writing it). Catches dead units (e.g. a Printer tapping a port that
+       nothing fills) that never receive an end token and hang the program.
+@@ -20,12 +19,37 @@
+ import os
+ from collections import defaultdict
+ 
+-GRID_N = 4
++GRID_N = 2
++
++# Multi-chip arrangement (mirrors Parameters.bsv). The fabric is a CHIPS_X x CHIPS_Y
++# grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
++# (cx * per-chip-width, cy * per-chip-height).
++CHIPS_X = 2
++CHIPS_Y = 1
+ 
+ # ---------------------------------------------------------------------------
+ # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
+ # ---------------------------------------------------------------------------
+ 
++def per_chip_width(n):
++    return 2 * n + 1
++
++
++def per_chip_height(n):
++    return 2 * n + 2
++
++
++def expand_multichip(base_coords, n):
++    """Replicate per-chip local coords across the CHIPS_X x CHIPS_Y chip grid."""
++    w = per_chip_width(n)
++    h = per_chip_height(n)
++    out = set()
++    for (x, y) in base_coords:
++        for cx in range(CHIPS_X):
++            for cy in range(CHIPS_Y):
++                out.add((x + cx * w, y + cy * h))
++    return out
++
+ def gen_io_coords(n):
+     coords = set()
+     for i in range(n):
+@@ -247,10 +271,10 @@ def parse_configs(text):
+ def check_placements(configs, n):
+     errors = []
+     valid = {
+-        "IO":  gen_io_coords(n),
+-        "PMU": gen_pmu_coords(n),
+-        "MMU": gen_mmu_coords(n),
+-        "CU":  gen_cu_coords(n),
++        "IO":  expand_multichip(gen_io_coords(n), n),
++        "PMU": expand_multichip(gen_pmu_coords(n), n),
++        "MMU": expand_multichip(gen_mmu_coords(n), n),
++        "CU":  expand_multichip(gen_cu_coords(n), n),
+     }
+     coord_types = {}
+     for tile_type, coords in valid.items():
+@@ -327,24 +351,6 @@ def check_parallel_configs(configs):
+     return errors
+ 
+ 
+-def check_ports(configs):
+-    errors = []
+-    for cfg in configs:
+-        self_sid = (cfg["stream_id"], cfg["compute_type"])
+-        for t in cfg["targets"]:
+-            target_sid = (t["target_sid"], t["target_type"])
+-            if target_sid == self_sid:
+-                continue
+-            if t["pid"] != t["port_idx"]:
+-                errors.append(
+-                    f"ERROR [port] line {cfg['line']}: {cfg['name']} "
+-                    f"targets[{t['port_idx']}] -> {t['target_type']}:{t['target_sid']} "
+-                    f"with pid={t['pid']}, but must be pid={t['port_idx']} "
+-                    f"(output port index must match input port)"
+-                )
+-    return errors
+-
+-
+ # ---------------------------------------------------------------------------
+ # Intra-group dataflow model
+ #
+@@ -694,7 +700,6 @@ def main():
+ 
+     errors = (
+         check_placements(configs, GRID_N)
+-        + check_ports(configs)
+         + check_parallel_configs(configs)
+         + check_unit_inputs(configs, text)
+     )
+diff --git a/src/Handshake/HandshakeFabricBridge.bsv b/src/Handshake/HandshakeFabricBridge.bsv
+new file mode 100644
+index 00000000..54cbf347
+--- /dev/null
++++ b/src/Handshake/HandshakeFabricBridge.bsv
+@@ -0,0 +1,128 @@
++package HandshakeFabricBridge;
++
++// Bridge between one (unit, port) and its fabric router port. It carries normal data
++// transparently, and additionally moves the handshake request/response control traffic
++// over the interconnect:
++//   - Leg A: injects each output handshake's scheduler request as a Tag_Request packet
++//            addressed to the scheduler corner (0,0), stamping this unit's location and
++//            output-port index (so the eventual response can be dispatched directly).
++//   - Leg C: injects each input handshake's location response as a Tag_Response packet
++//            addressed to the requester, and on egress intercepts Tag_Response packets and
++//            delivers them to the matching output handshake (by requester_port).
++// Control packets (Tag_Request/Tag_Response) are credit-exempt in the interconnect, and
++// take priority over data on injection so a response is never stuck behind a data stream.
++
++import Types::*;
++import Parameters::*;
++import HandshakeTypes::*;
++import InterconnectTypes::*;
++import CommitIfc::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import Vector::*;
++
++function Bool is_tag_response(ChannelMessageBits raw);
++    ChannelMessage cm = unpack(raw);
++    case (cm.body) matches
++        tagged Tag_Response ._: return True;
++        default: return False;
++    endcase
++endfunction
++
++module mkHandshakeFabricBridge#(
++    Location loc,
++    Integer p_int,
++    UInt#(32) chip_w,
++    UInt#(32) chip_h,
++    SendCommit#(DataWithPTarget) unit_send,
++    RecvCommit#(ChannelMessageBits) unit_recv,
++    Vector#(NUM_PORTS, PublicOutputHandshake) all_poh,
++    GetPortResponse gpr,
++    RecvCommit#(DataWithTarget) fabric_recv,
++    SendCommit#(ChannelMessageBits) fabric_get
++) (Empty);
++
++    // Owning-chip scheduler corner for an absolute target location: requests are
++    // addressed there so the chip that contains the target maps/schedules it.
++    function Tuple2#(XLoc, YLoc) scheduler_corner(Location tloc);
++        UInt#(32) tx = extend(tloc.x);
++        UInt#(32) ty = extend(tloc.y);
++        XLoc cx = truncate((tx / chip_w) * chip_w);
++        YLoc cy = truncate((ty / chip_h) * chip_h);
++        return tuple2(cx, cy);
++    endfunction
++
++    PortID p = fromInteger(p_int);
++    PublicOutputHandshake poh = all_poh[p_int];
++
++    // Outgoing control packets (requests + responses) waiting to be injected.
++    FIFOF#(DataWithTarget) ctrl_out <- mkPipelineFIFOF;
++    // Decouples the unit's combinational data SendCommit from the injection arbiter.
++    FIFOF#(DataWithTarget) send_buf <- mkBypassFIFOF;
++
++    rule drain_send (send_buf.notFull);
++        send_buf.enq(unit_send.dataout());
++        unit_send.ack();
++    endrule
++
++    // Leg A: requester output handshake -> scheduler at (0,0).
++    rule gen_request (poh.has_next_request_to_scheduler());
++        let rc <- poh.get_next_request_to_scheduler();
++        GlobalPortID tgt = ?;
++        UInt#(8) c = 0;
++        Bool terminate = False;
++        Location tloc = Location { x: 0, y: 0 };
++        case (rc) matches
++            tagged Tag_Request .r:   begin tgt = r.request_id; c = r.ctr; tloc = r.target_location; end
++            tagged Tag_Terminate .r: begin tgt = r.request_id; c = r.ctr; terminate = True; tloc = r.target_location; end
++        endcase
++        ChannelMessageRequestType crt = ChannelMessageRequestType { location: loc, ctr: c, requester_port: p, target_location: tloc };
++        ChannelMessage cm = ChannelMessage {
++            body: terminate ? tagged Tag_Terminate crt : tagged Tag_Request crt,
++            id: tgt };
++        // Address the request to the scheduler corner of the chip that owns the target.
++        match { .corner_x, .corner_y } = scheduler_corner(tloc);
++        ctrl_out.enq(DataWithTarget { x: corner_x, y: corner_y, data: pack(cm) });
++    endrule
++
++    // Leg C (egress): target input handshake -> requester.
++    rule gen_response (gpr.has_port_response());
++        let resp <- gpr.get_port_response();
++        if (resp matches tagged Tag_Response .r) begin
++            ChannelMessageResponseType crt = ChannelMessageResponseType {
++                responder_location: r.location,
++                requester_port: r.request.requester_port };
++            ChannelMessage cm = ChannelMessage { body: tagged Tag_Response crt, id: r.request.request_id };
++            ctrl_out.enq(DataWithTarget { x: r.request.location.x, y: r.request.location.y, data: pack(cm) });
++        end
++    endrule
++
++    // Injection: control packets take priority over data. datain and accept must live in
++    // separate rules (the interconnect input port schedules them apart).
++    rule inject_present (ctrl_out.notEmpty || send_buf.notEmpty);
++        if (ctrl_out.notEmpty) fabric_recv.datain(ctrl_out.first);
++        else                   fabric_recv.datain(send_buf.first);
++    endrule
++    rule inject_ack ((ctrl_out.notEmpty || send_buf.notEmpty) && fabric_recv.accept());
++        if (ctrl_out.notEmpty) ctrl_out.deq;
++        else                   send_buf.deq;
++    endrule
++
++    // Egress: divert Tag_Response to the right output handshake; everything else is data.
++    rule egress_response (is_tag_response(fabric_get.dataout()));
++        ChannelMessage cm = unpack(fabric_get.dataout());
++        if (cm.body matches tagged Tag_Response .rsp)
++            all_poh[rsp.requester_port].put_response(tagged Tag_Response Response {
++                request: RequestType { request_id: cm.id, location: loc, ctr: 0, requester_port: rsp.requester_port, target_location: loc },
++                location: rsp.responder_location });
++        fabric_get.ack();
++    endrule
++    rule egress_data_present (!is_tag_response(fabric_get.dataout()));
++        unit_recv.datain(fabric_get.dataout());
++    endrule
++    rule egress_data_ack (!is_tag_response(fabric_get.dataout()) && unit_recv.accept());
++        fabric_get.ack();
++    endrule
++endmodule
++
++endpackage
+diff --git a/src/Handshake/HandshakeInput.bsv b/src/Handshake/HandshakeInput.bsv
+index 96eaced9..1570f47e 100644
+--- a/src/Handshake/HandshakeInput.bsv
++++ b/src/Handshake/HandshakeInput.bsv
+@@ -71,7 +71,7 @@ module mkInputHandshake#(
+                     if (state == Idle &&& isValid(current_config) &&& current_config.Valid.sid == data.id.sid) begin
+                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Idle to Active. Request details: ", fshow(rq)));
+                         response_fifo.enq(tagged Tag_Response Response {
+-                            request: RequestType {request_id: data.id, location: rq.location},
++                            request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location},
+                             location: location
+                         });
+                         state <= Active;
+@@ -79,7 +79,7 @@ module mkInputHandshake#(
+                     end else if (state == Idle &&& (!isValid(current_config) || current_config.Valid.sid != data.id.sid)) begin 
+                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Caching this request", fshow(rq)));
+                         input_data.deq();
+-                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location};
++                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location};
+                     end
+                 end
+                 default: begin
+diff --git a/src/Handshake/HandshakeOutput.bsv b/src/Handshake/HandshakeOutput.bsv
+index bc968565..4dbb8cb6 100644
+--- a/src/Handshake/HandshakeOutput.bsv
++++ b/src/Handshake/HandshakeOutput.bsv
+@@ -32,8 +32,8 @@ endfunction
+ 
+ interface OutputHandshake_IFC;
+ 
+-    // Important: This one has to be called with the ID of the TARGET, not with the ID of the unit itself.
+-    method Action reconfigure(Maybe#(GlobalPortID) new_id);
++    // Important: This one has to be called with the TARGET (gpid + location), not with the unit itself.
++    method Action reconfigure(Maybe#(TargetLoc) new_target);
+     method Action put_response(ResponseChannel response);
+ 
+     method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+@@ -63,6 +63,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
+ 
+     Reg#(OutputUnitState) state[2] <- mkCReg(2, Idle);
+     Reg#(Maybe#(GlobalPortID)) current_config <- mkReg(tagged Invalid);
++    // Physical location of the target, supplied at compile time via the config target.
++    Reg#(Location) target_loc <- mkReg(Location { x: 0, y: 0 });
+     Reg#(Bool) saw_end_token <- mkReg(False);
+     Reg#(Bool) completed <- mkReg(False);
+ 
+@@ -77,7 +79,9 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
+                     state[0] <= tagged WaitingForResponse;
+                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Idle -> WaitingForResponse"));
+                     current_config <= tagged Valid as_channel_message(in).id;
+-                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location });
++                    // requester_port is stamped by the group-level control injector (which knows this handshake's port index).
++                    // target_location comes from the config target so the scheduler can route without a stored sid->location table.
++                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location, ctr: 0, requester_port: 0, target_location: target_loc });
+                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
+                 end
+             end
+@@ -85,11 +89,12 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
+                 if (response_fifo.notEmpty &&&
+                     response_fifo.first matches tagged Tag_Response .resp &&&
+                     resp.request.request_id == current_config.Valid) begin
+-                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Processing response for request %d to location %d", resp.request.request_id, resp.request.location));
+-                    state[0] <= tagged Configured resp.location;
++                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Processing response (readiness ack) for request %d", resp.request.request_id));
++                    // The response is now only a readiness ack; route to the config-provided target location.
++                    state[0] <= tagged Configured target_loc;
+                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: WaitingForResponse -> Configured"));
+                     if (input_wire matches tagged Valid .in) begin
+-                        output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: resp.location.x, y: resp.location.y };
++                        output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: target_loc.x, y: target_loc.y };
+                     end
+                     response_fifo.deq();
+                 end
+@@ -116,11 +121,17 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
+         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Configured -> Idle (end token, output drained)"));
+     endrule
+ 
+-    method Action reconfigure(Maybe#(GlobalPortID) new_id) if (state[0] == Idle);
+-        current_config <= new_id;
++    method Action reconfigure(Maybe#(TargetLoc) new_target) if (state[0] == Idle);
++        case (new_target) matches
++            tagged Valid .t: begin
++                current_config <= tagged Valid t.gpid;
++                target_loc <= t.location;
++            end
++            tagged Invalid: current_config <= tagged Invalid;
++        endcase
+         saw_end_token <= False;
+         completed <= False;
+-        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Reconfigured output handshake. New target: ", fshow(new_id)));
++        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Reconfigured output handshake. New target: ", fshow(new_target)));
+     endmethod
+ 
+     method Action put_response(ResponseChannel response);
+diff --git a/src/Handshake/HandshakeTypes.bsv b/src/Handshake/HandshakeTypes.bsv
+index 08c6d770..73772237 100644
+--- a/src/Handshake/HandshakeTypes.bsv
++++ b/src/Handshake/HandshakeTypes.bsv
+@@ -13,6 +13,8 @@ typedef struct {
+     RequestID request_id;
+     Location location;
+     RequestCtrType ctr;
++    PortID requester_port; // output port of the requesting unit (for direct response dispatch)
++    Location target_location; // physical location of the target (from the requester's config target)
+ } RequestType deriving (Bits, Eq, FShow);
+ 
+ typedef union tagged {
+@@ -34,3 +36,16 @@ typedef ChannelMessageBody Data;
+ typedef ChannelMessageBits DataWithVTarget;
+ typedef DataWithTarget DataWithPTarget;
+ 
++// Shared public handshake views exposed by every reconfigurable group module.
++// Moved here (from each group) so a single fabric bridge can wire them uniformly.
++interface GetPortResponse;
++    method ActionValue#(ResponseChannel) get_port_response();
++    method Bool has_port_response();
++endinterface
++
++interface PublicOutputHandshake;
++    method Action put_response(ResponseChannel response);
++    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
++    method Bool has_next_request_to_scheduler();
++endinterface
++
+diff --git a/src/Interconnect/InterconnectTypes.bsv b/src/Interconnect/InterconnectTypes.bsv
+index d4ca798e..e0bbef8a 100644
+--- a/src/Interconnect/InterconnectTypes.bsv
++++ b/src/Interconnect/InterconnectTypes.bsv
+@@ -28,7 +28,8 @@ typedef Flit#(Credit) CreditFlit;
+ typedef Bit#(TLog#(NUM_PORTS)) VCID;
+ 
+ typedef struct {
+-    VCID vc;
++    VCID vc;         // source output port i: owns source-side credit counter + mesh buffer lane
++    VCID eject_port; // destination input port j: which ext-port to eject on at the destination node
+     XLoc src_x;
+     YLoc src_y;
+     XLoc x;
+diff --git a/src/Interconnect/VCInterconnect.bsv b/src/Interconnect/VCInterconnect.bsv
+index 447f5439..726219bc 100644
+--- a/src/Interconnect/VCInterconnect.bsv
++++ b/src/Interconnect/VCInterconnect.bsv
+@@ -26,6 +26,10 @@ function Bool vc_data_is_credit_free(ChannelMessageBits data);
+         is_credit_free = True;
+     else if (cm.body matches tagged Tag_Unblock .unblock)
+         is_credit_free = True;
++    else if (cm.body matches tagged Tag_Request .rq)
++        is_credit_free = True;
++    else if (cm.body matches tagged Tag_Response .rsp)
++        is_credit_free = True;
+     return is_credit_free;
+ endfunction
+ 
+@@ -98,6 +102,55 @@ interface VCRouterIfc#(type data_t, numeric type num_vcs);
+     method UInt#(32) stats_contention_right;
+ endinterface
+ 
++// ============================================================================
++// VCRouterEdge: one mesh-edge of a router, exposed so a chip's boundary routers
++// can be wired to a neighbor chip's boundary routers (cross-chip links).
++// Mirrors the intra-chip connect rules: output lane 0/1 (SendCommit) and the two
++// input sublanes a/b (put). Lane 0 feeds the neighbor's sublane a, lane 1 -> b.
++// ============================================================================
++interface VCRouterEdge#(type data_t);
++    interface SendCommit#(VCFlit#(data_t)) out_0;
++    interface SendCommit#(VCFlit#(data_t)) out_1;
++    method Action put_a(VCFlit#(data_t) flit);
++    method Action put_b(VCFlit#(data_t) flit);
++endinterface
++
++function VCRouterEdge#(data_t) mkRouterEdgeLeft(VCRouterIfc#(data_t, np) r);
++    return interface VCRouterEdge;
++        interface out_0 = r.out_left_0;
++        interface out_1 = r.out_left_1;
++        method Action put_a(VCFlit#(data_t) f) = r.put_left_a(f);
++        method Action put_b(VCFlit#(data_t) f) = r.put_left_b(f);
++    endinterface;
++endfunction
++
++function VCRouterEdge#(data_t) mkRouterEdgeRight(VCRouterIfc#(data_t, np) r);
++    return interface VCRouterEdge;
++        interface out_0 = r.out_right_0;
++        interface out_1 = r.out_right_1;
++        method Action put_a(VCFlit#(data_t) f) = r.put_right_a(f);
++        method Action put_b(VCFlit#(data_t) f) = r.put_right_b(f);
++    endinterface;
++endfunction
++
++function VCRouterEdge#(data_t) mkRouterEdgeTop(VCRouterIfc#(data_t, np) r);
++    return interface VCRouterEdge;
++        interface out_0 = r.out_top_0;
++        interface out_1 = r.out_top_1;
++        method Action put_a(VCFlit#(data_t) f) = r.put_top_a(f);
++        method Action put_b(VCFlit#(data_t) f) = r.put_top_b(f);
++    endinterface;
++endfunction
++
++function VCRouterEdge#(data_t) mkRouterEdgeBottom(VCRouterIfc#(data_t, np) r);
++    return interface VCRouterEdge;
++        interface out_0 = r.out_bottom_0;
++        interface out_1 = r.out_bottom_1;
++        method Action put_a(VCFlit#(data_t) f) = r.put_bottom_a(f);
++        method Action put_b(VCFlit#(data_t) f) = r.put_bottom_b(f);
++    endinterface;
++endfunction
++
+ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
+     provisos (Bits#(data_t, data_t_size));
+ 
+@@ -192,6 +245,9 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
+         return fifo.notEmpty && chk(fifo.first);
+     endfunction
+ 
++    // Eject predicate: flit is at this node AND targets ext-port j.
++    function Bool geEj(Integer j, VCFlit#(data_t) f) = gE(f) && (f.eject_port == fromInteger(j));
++
+     function Action enq_by_vc(FIFOF#(VCFlit#(data_t)) f0, FIFOF#(VCFlit#(data_t)) f1,
+                               FIFOF#(VCFlit#(data_t)) f2, FIFOF#(VCFlit#(data_t)) f3,
+                               VCFlit#(data_t) flit);
+@@ -469,67 +525,205 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
+     endrule
+ 
+     // ==== Ext routing rules (single flit, both sublanes eligible) ====
++    // Ejection now selects by eject_port across ALL VC buffers (not VC-j only):
++    // route_to_ext_j ejects a flit iff gE(f) && f.eject_port == j.
++    function Bool geEj0(VCFlit#(data_t) f) = geEj(0, f);
++    function Bool geEj1(VCFlit#(data_t) f) = geEj(1, f);
++    function Bool geEj2(VCFlit#(data_t) f) = geEj(2, f);
++    function Bool geEj3(VCFlit#(data_t) f) = geEj(3, f);
+ 
+     (* fire_when_enabled *)
+-    rule route_to_ext_0 if (ne(l0a,gE)||ne(l0b,gE)||ne(r0a,gE)||ne(r0b,gE)||ne(t0a,gE)||ne(t0b,gE)||ne(b0a,gE)||ne(b0b,gE)||ne(e0,gE));
++    rule route_to_ext_0 if (
++        ne(t0a,geEj0)||ne(t0b,geEj0)||ne(t1a,geEj0)||ne(t1b,geEj0)||ne(t2a,geEj0)||ne(t2b,geEj0)||ne(t3a,geEj0)||ne(t3b,geEj0)||
++        ne(b0a,geEj0)||ne(b0b,geEj0)||ne(b1a,geEj0)||ne(b1b,geEj0)||ne(b2a,geEj0)||ne(b2b,geEj0)||ne(b3a,geEj0)||ne(b3b,geEj0)||
++        ne(l0a,geEj0)||ne(l0b,geEj0)||ne(l1a,geEj0)||ne(l1b,geEj0)||ne(l2a,geEj0)||ne(l2b,geEj0)||ne(l3a,geEj0)||ne(l3b,geEj0)||
++        ne(r0a,geEj0)||ne(r0b,geEj0)||ne(r1a,geEj0)||ne(r1b,geEj0)||ne(r2a,geEj0)||ne(r2b,geEj0)||ne(r3a,geEj0)||ne(r3b,geEj0)||
++        ne(e0,geEj0)||ne(e1,geEj0)||ne(e2,geEj0)||ne(e3,geEj0)
++    );
+         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
+-        if      (ne(l0a,gE)) begin d=l0a.first; s=16; end
+-        else if (ne(l0b,gE)) begin d=l0b.first; s=17; end
+-        else if (ne(r0a,gE)) begin d=r0a.first; s=24; end
+-        else if (ne(r0b,gE)) begin d=r0b.first; s=25; end
+-        else if (ne(t0a,gE)) begin d=t0a.first; s=0;  end
+-        else if (ne(t0b,gE)) begin d=t0b.first; s=1;  end
+-        else if (ne(b0a,gE)) begin d=b0a.first; s=8;  end
+-        else if (ne(b0b,gE)) begin d=b0b.first; s=9;  end
+-        else if (ne(e0,gE))  begin d=e0.first;  s=32; end
++        if      (ne(t0a,geEj0)) begin d=t0a.first; s=0;  end
++        else if (ne(t0b,geEj0)) begin d=t0b.first; s=1;  end
++        else if (ne(t1a,geEj0)) begin d=t1a.first; s=2;  end
++        else if (ne(t1b,geEj0)) begin d=t1b.first; s=3;  end
++        else if (ne(t2a,geEj0)) begin d=t2a.first; s=4;  end
++        else if (ne(t2b,geEj0)) begin d=t2b.first; s=5;  end
++        else if (ne(t3a,geEj0)) begin d=t3a.first; s=6;  end
++        else if (ne(t3b,geEj0)) begin d=t3b.first; s=7;  end
++        else if (ne(b0a,geEj0)) begin d=b0a.first; s=8;  end
++        else if (ne(b0b,geEj0)) begin d=b0b.first; s=9;  end
++        else if (ne(b1a,geEj0)) begin d=b1a.first; s=10; end
++        else if (ne(b1b,geEj0)) begin d=b1b.first; s=11; end
++        else if (ne(b2a,geEj0)) begin d=b2a.first; s=12; end
++        else if (ne(b2b,geEj0)) begin d=b2b.first; s=13; end
++        else if (ne(b3a,geEj0)) begin d=b3a.first; s=14; end
++        else if (ne(b3b,geEj0)) begin d=b3b.first; s=15; end
++        else if (ne(l0a,geEj0)) begin d=l0a.first; s=16; end
++        else if (ne(l0b,geEj0)) begin d=l0b.first; s=17; end
++        else if (ne(l1a,geEj0)) begin d=l1a.first; s=18; end
++        else if (ne(l1b,geEj0)) begin d=l1b.first; s=19; end
++        else if (ne(l2a,geEj0)) begin d=l2a.first; s=20; end
++        else if (ne(l2b,geEj0)) begin d=l2b.first; s=21; end
++        else if (ne(l3a,geEj0)) begin d=l3a.first; s=22; end
++        else if (ne(l3b,geEj0)) begin d=l3b.first; s=23; end
++        else if (ne(r0a,geEj0)) begin d=r0a.first; s=24; end
++        else if (ne(r0b,geEj0)) begin d=r0b.first; s=25; end
++        else if (ne(r1a,geEj0)) begin d=r1a.first; s=26; end
++        else if (ne(r1b,geEj0)) begin d=r1b.first; s=27; end
++        else if (ne(r2a,geEj0)) begin d=r2a.first; s=28; end
++        else if (ne(r2b,geEj0)) begin d=r2b.first; s=29; end
++        else if (ne(r3a,geEj0)) begin d=r3a.first; s=30; end
++        else if (ne(r3b,geEj0)) begin d=r3b.first; s=31; end
++        else if (ne(e0,geEj0))  begin d=e0.first;  s=32; end
++        else if (ne(e1,geEj0))  begin d=e1.first;  s=33; end
++        else if (ne(e2,geEj0))  begin d=e2.first;  s=34; end
++        else if (ne(e3,geEj0))  begin d=e3.first;  s=35; end
+         out_ext0_rw.wset(d);
+         out_ext0_sel.wset(s);
+     endrule
+ 
+     (* fire_when_enabled *)
+-    rule route_to_ext_1 if (ne(l1a,gE)||ne(l1b,gE)||ne(r1a,gE)||ne(r1b,gE)||ne(t1a,gE)||ne(t1b,gE)||ne(b1a,gE)||ne(b1b,gE)||ne(e1,gE));
++    rule route_to_ext_1 if (
++        ne(t0a,geEj1)||ne(t0b,geEj1)||ne(t1a,geEj1)||ne(t1b,geEj1)||ne(t2a,geEj1)||ne(t2b,geEj1)||ne(t3a,geEj1)||ne(t3b,geEj1)||
++        ne(b0a,geEj1)||ne(b0b,geEj1)||ne(b1a,geEj1)||ne(b1b,geEj1)||ne(b2a,geEj1)||ne(b2b,geEj1)||ne(b3a,geEj1)||ne(b3b,geEj1)||
++        ne(l0a,geEj1)||ne(l0b,geEj1)||ne(l1a,geEj1)||ne(l1b,geEj1)||ne(l2a,geEj1)||ne(l2b,geEj1)||ne(l3a,geEj1)||ne(l3b,geEj1)||
++        ne(r0a,geEj1)||ne(r0b,geEj1)||ne(r1a,geEj1)||ne(r1b,geEj1)||ne(r2a,geEj1)||ne(r2b,geEj1)||ne(r3a,geEj1)||ne(r3b,geEj1)||
++        ne(e0,geEj1)||ne(e1,geEj1)||ne(e2,geEj1)||ne(e3,geEj1)
++    );
+         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
+-        if      (ne(l1a,gE)) begin d=l1a.first; s=18; end
+-        else if (ne(l1b,gE)) begin d=l1b.first; s=19; end
+-        else if (ne(r1a,gE)) begin d=r1a.first; s=26; end
+-        else if (ne(r1b,gE)) begin d=r1b.first; s=27; end
+-        else if (ne(t1a,gE)) begin d=t1a.first; s=2;  end
+-        else if (ne(t1b,gE)) begin d=t1b.first; s=3;  end
+-        else if (ne(b1a,gE)) begin d=b1a.first; s=10; end
+-        else if (ne(b1b,gE)) begin d=b1b.first; s=11; end
+-        else if (ne(e1,gE))  begin d=e1.first;  s=33; end
++        if      (ne(t0a,geEj1)) begin d=t0a.first; s=0;  end
++        else if (ne(t0b,geEj1)) begin d=t0b.first; s=1;  end
++        else if (ne(t1a,geEj1)) begin d=t1a.first; s=2;  end
++        else if (ne(t1b,geEj1)) begin d=t1b.first; s=3;  end
++        else if (ne(t2a,geEj1)) begin d=t2a.first; s=4;  end
++        else if (ne(t2b,geEj1)) begin d=t2b.first; s=5;  end
++        else if (ne(t3a,geEj1)) begin d=t3a.first; s=6;  end
++        else if (ne(t3b,geEj1)) begin d=t3b.first; s=7;  end
++        else if (ne(b0a,geEj1)) begin d=b0a.first; s=8;  end
++        else if (ne(b0b,geEj1)) begin d=b0b.first; s=9;  end
++        else if (ne(b1a,geEj1)) begin d=b1a.first; s=10; end
++        else if (ne(b1b,geEj1)) begin d=b1b.first; s=11; end
++        else if (ne(b2a,geEj1)) begin d=b2a.first; s=12; end
++        else if (ne(b2b,geEj1)) begin d=b2b.first; s=13; end
++        else if (ne(b3a,geEj1)) begin d=b3a.first; s=14; end
++        else if (ne(b3b,geEj1)) begin d=b3b.first; s=15; end
++        else if (ne(l0a,geEj1)) begin d=l0a.first; s=16; end
++        else if (ne(l0b,geEj1)) begin d=l0b.first; s=17; end
++        else if (ne(l1a,geEj1)) begin d=l1a.first; s=18; end
++        else if (ne(l1b,geEj1)) begin d=l1b.first; s=19; end
++        else if (ne(l2a,geEj1)) begin d=l2a.first; s=20; end
++        else if (ne(l2b,geEj1)) begin d=l2b.first; s=21; end
++        else if (ne(l3a,geEj1)) begin d=l3a.first; s=22; end
++        else if (ne(l3b,geEj1)) begin d=l3b.first; s=23; end
++        else if (ne(r0a,geEj1)) begin d=r0a.first; s=24; end
++        else if (ne(r0b,geEj1)) begin d=r0b.first; s=25; end
++        else if (ne(r1a,geEj1)) begin d=r1a.first; s=26; end
++        else if (ne(r1b,geEj1)) begin d=r1b.first; s=27; end
++        else if (ne(r2a,geEj1)) begin d=r2a.first; s=28; end
++        else if (ne(r2b,geEj1)) begin d=r2b.first; s=29; end
++        else if (ne(r3a,geEj1)) begin d=r3a.first; s=30; end
++        else if (ne(r3b,geEj1)) begin d=r3b.first; s=31; end
++        else if (ne(e0,geEj1))  begin d=e0.first;  s=32; end
++        else if (ne(e1,geEj1))  begin d=e1.first;  s=33; end
++        else if (ne(e2,geEj1))  begin d=e2.first;  s=34; end
++        else if (ne(e3,geEj1))  begin d=e3.first;  s=35; end
+         out_ext1_rw.wset(d);
+         out_ext1_sel.wset(s);
+     endrule
+ 
+     (* fire_when_enabled *)
+-    rule route_to_ext_2 if (ne(l2a,gE)||ne(l2b,gE)||ne(r2a,gE)||ne(r2b,gE)||ne(t2a,gE)||ne(t2b,gE)||ne(b2a,gE)||ne(b2b,gE)||ne(e2,gE));
++    rule route_to_ext_2 if (
++        ne(t0a,geEj2)||ne(t0b,geEj2)||ne(t1a,geEj2)||ne(t1b,geEj2)||ne(t2a,geEj2)||ne(t2b,geEj2)||ne(t3a,geEj2)||ne(t3b,geEj2)||
++        ne(b0a,geEj2)||ne(b0b,geEj2)||ne(b1a,geEj2)||ne(b1b,geEj2)||ne(b2a,geEj2)||ne(b2b,geEj2)||ne(b3a,geEj2)||ne(b3b,geEj2)||
++        ne(l0a,geEj2)||ne(l0b,geEj2)||ne(l1a,geEj2)||ne(l1b,geEj2)||ne(l2a,geEj2)||ne(l2b,geEj2)||ne(l3a,geEj2)||ne(l3b,geEj2)||
++        ne(r0a,geEj2)||ne(r0b,geEj2)||ne(r1a,geEj2)||ne(r1b,geEj2)||ne(r2a,geEj2)||ne(r2b,geEj2)||ne(r3a,geEj2)||ne(r3b,geEj2)||
++        ne(e0,geEj2)||ne(e1,geEj2)||ne(e2,geEj2)||ne(e3,geEj2)
++    );
+         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
+-        if      (ne(l2a,gE)) begin d=l2a.first; s=20; end
+-        else if (ne(l2b,gE)) begin d=l2b.first; s=21; end
+-        else if (ne(r2a,gE)) begin d=r2a.first; s=28; end
+-        else if (ne(r2b,gE)) begin d=r2b.first; s=29; end
+-        else if (ne(t2a,gE)) begin d=t2a.first; s=4;  end
+-        else if (ne(t2b,gE)) begin d=t2b.first; s=5;  end
+-        else if (ne(b2a,gE)) begin d=b2a.first; s=12; end
+-        else if (ne(b2b,gE)) begin d=b2b.first; s=13; end
+-        else if (ne(e2,gE))  begin d=e2.first;  s=34; end
++        if      (ne(t0a,geEj2)) begin d=t0a.first; s=0;  end
++        else if (ne(t0b,geEj2)) begin d=t0b.first; s=1;  end
++        else if (ne(t1a,geEj2)) begin d=t1a.first; s=2;  end
++        else if (ne(t1b,geEj2)) begin d=t1b.first; s=3;  end
++        else if (ne(t2a,geEj2)) begin d=t2a.first; s=4;  end
++        else if (ne(t2b,geEj2)) begin d=t2b.first; s=5;  end
++        else if (ne(t3a,geEj2)) begin d=t3a.first; s=6;  end
++        else if (ne(t3b,geEj2)) begin d=t3b.first; s=7;  end
++        else if (ne(b0a,geEj2)) begin d=b0a.first; s=8;  end
++        else if (ne(b0b,geEj2)) begin d=b0b.first; s=9;  end
++        else if (ne(b1a,geEj2)) begin d=b1a.first; s=10; end
++        else if (ne(b1b,geEj2)) begin d=b1b.first; s=11; end
++        else if (ne(b2a,geEj2)) begin d=b2a.first; s=12; end
++        else if (ne(b2b,geEj2)) begin d=b2b.first; s=13; end
++        else if (ne(b3a,geEj2)) begin d=b3a.first; s=14; end
++        else if (ne(b3b,geEj2)) begin d=b3b.first; s=15; end
++        else if (ne(l0a,geEj2)) begin d=l0a.first; s=16; end
++        else if (ne(l0b,geEj2)) begin d=l0b.first; s=17; end
++        else if (ne(l1a,geEj2)) begin d=l1a.first; s=18; end
++        else if (ne(l1b,geEj2)) begin d=l1b.first; s=19; end
++        else if (ne(l2a,geEj2)) begin d=l2a.first; s=20; end
++        else if (ne(l2b,geEj2)) begin d=l2b.first; s=21; end
++        else if (ne(l3a,geEj2)) begin d=l3a.first; s=22; end
++        else if (ne(l3b,geEj2)) begin d=l3b.first; s=23; end
++        else if (ne(r0a,geEj2)) begin d=r0a.first; s=24; end
++        else if (ne(r0b,geEj2)) begin d=r0b.first; s=25; end
++        else if (ne(r1a,geEj2)) begin d=r1a.first; s=26; end
++        else if (ne(r1b,geEj2)) begin d=r1b.first; s=27; end
++        else if (ne(r2a,geEj2)) begin d=r2a.first; s=28; end
++        else if (ne(r2b,geEj2)) begin d=r2b.first; s=29; end
++        else if (ne(r3a,geEj2)) begin d=r3a.first; s=30; end
++        else if (ne(r3b,geEj2)) begin d=r3b.first; s=31; end
++        else if (ne(e0,geEj2))  begin d=e0.first;  s=32; end
++        else if (ne(e1,geEj2))  begin d=e1.first;  s=33; end
++        else if (ne(e2,geEj2))  begin d=e2.first;  s=34; end
++        else if (ne(e3,geEj2))  begin d=e3.first;  s=35; end
+         out_ext2_rw.wset(d);
+         out_ext2_sel.wset(s);
+     endrule
+ 
+     (* fire_when_enabled *)
+-    rule route_to_ext_3 if (ne(l3a,gE)||ne(l3b,gE)||ne(r3a,gE)||ne(r3b,gE)||ne(t3a,gE)||ne(t3b,gE)||ne(b3a,gE)||ne(b3b,gE)||ne(e3,gE));
++    rule route_to_ext_3 if (
++        ne(t0a,geEj3)||ne(t0b,geEj3)||ne(t1a,geEj3)||ne(t1b,geEj3)||ne(t2a,geEj3)||ne(t2b,geEj3)||ne(t3a,geEj3)||ne(t3b,geEj3)||
++        ne(b0a,geEj3)||ne(b0b,geEj3)||ne(b1a,geEj3)||ne(b1b,geEj3)||ne(b2a,geEj3)||ne(b2b,geEj3)||ne(b3a,geEj3)||ne(b3b,geEj3)||
++        ne(l0a,geEj3)||ne(l0b,geEj3)||ne(l1a,geEj3)||ne(l1b,geEj3)||ne(l2a,geEj3)||ne(l2b,geEj3)||ne(l3a,geEj3)||ne(l3b,geEj3)||
++        ne(r0a,geEj3)||ne(r0b,geEj3)||ne(r1a,geEj3)||ne(r1b,geEj3)||ne(r2a,geEj3)||ne(r2b,geEj3)||ne(r3a,geEj3)||ne(r3b,geEj3)||
++        ne(e0,geEj3)||ne(e1,geEj3)||ne(e2,geEj3)||ne(e3,geEj3)
++    );
+         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
+-        if      (ne(l3a,gE)) begin d=l3a.first; s=22; end
+-        else if (ne(l3b,gE)) begin d=l3b.first; s=23; end
+-        else if (ne(r3a,gE)) begin d=r3a.first; s=30; end
+-        else if (ne(r3b,gE)) begin d=r3b.first; s=31; end
+-        else if (ne(t3a,gE)) begin d=t3a.first; s=6;  end
+-        else if (ne(t3b,gE)) begin d=t3b.first; s=7;  end
+-        else if (ne(b3a,gE)) begin d=b3a.first; s=14; end
+-        else if (ne(b3b,gE)) begin d=b3b.first; s=15; end
+-        else if (ne(e3,gE))  begin d=e3.first;  s=35; end
++        if      (ne(t0a,geEj3)) begin d=t0a.first; s=0;  end
++        else if (ne(t0b,geEj3)) begin d=t0b.first; s=1;  end
++        else if (ne(t1a,geEj3)) begin d=t1a.first; s=2;  end
++        else if (ne(t1b,geEj3)) begin d=t1b.first; s=3;  end
++        else if (ne(t2a,geEj3)) begin d=t2a.first; s=4;  end
++        else if (ne(t2b,geEj3)) begin d=t2b.first; s=5;  end
++        else if (ne(t3a,geEj3)) begin d=t3a.first; s=6;  end
++        else if (ne(t3b,geEj3)) begin d=t3b.first; s=7;  end
++        else if (ne(b0a,geEj3)) begin d=b0a.first; s=8;  end
++        else if (ne(b0b,geEj3)) begin d=b0b.first; s=9;  end
++        else if (ne(b1a,geEj3)) begin d=b1a.first; s=10; end
++        else if (ne(b1b,geEj3)) begin d=b1b.first; s=11; end
++        else if (ne(b2a,geEj3)) begin d=b2a.first; s=12; end
++        else if (ne(b2b,geEj3)) begin d=b2b.first; s=13; end
++        else if (ne(b3a,geEj3)) begin d=b3a.first; s=14; end
++        else if (ne(b3b,geEj3)) begin d=b3b.first; s=15; end
++        else if (ne(l0a,geEj3)) begin d=l0a.first; s=16; end
++        else if (ne(l0b,geEj3)) begin d=l0b.first; s=17; end
++        else if (ne(l1a,geEj3)) begin d=l1a.first; s=18; end
++        else if (ne(l1b,geEj3)) begin d=l1b.first; s=19; end
++        else if (ne(l2a,geEj3)) begin d=l2a.first; s=20; end
++        else if (ne(l2b,geEj3)) begin d=l2b.first; s=21; end
++        else if (ne(l3a,geEj3)) begin d=l3a.first; s=22; end
++        else if (ne(l3b,geEj3)) begin d=l3b.first; s=23; end
++        else if (ne(r0a,geEj3)) begin d=r0a.first; s=24; end
++        else if (ne(r0b,geEj3)) begin d=r0b.first; s=25; end
++        else if (ne(r1a,geEj3)) begin d=r1a.first; s=26; end
++        else if (ne(r1b,geEj3)) begin d=r1b.first; s=27; end
++        else if (ne(r2a,geEj3)) begin d=r2a.first; s=28; end
++        else if (ne(r2b,geEj3)) begin d=r2b.first; s=29; end
++        else if (ne(r3a,geEj3)) begin d=r3a.first; s=30; end
++        else if (ne(r3b,geEj3)) begin d=r3b.first; s=31; end
++        else if (ne(e0,geEj3))  begin d=e0.first;  s=32; end
++        else if (ne(e1,geEj3))  begin d=e1.first;  s=33; end
++        else if (ne(e2,geEj3))  begin d=e2.first;  s=34; end
++        else if (ne(e3,geEj3))  begin d=e3.first;  s=35; end
+         out_ext3_rw.wset(d);
+         out_ext3_sel.wset(s);
+     endrule
+@@ -665,10 +859,14 @@ interface VCInputUnitIfc;
+     method UInt#(32) stats_blocked_count;
+ endinterface
+ 
+-module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
++module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) corner_x, Int#(32) corner_y, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
+     XLoc xl = unpack(truncate(pack(x)));
+     YLoc yl = unpack(truncate(pack(y)));
+ 
++    // This input unit sits at the chip's scheduler-injection corner: such corners
++    // inject scheduler traffic without participating in credit flow control.
++    Bool is_corner = (x == corner_x && y == corner_y);
++
+     Wire#(DataWithTarget) data_attached <- mkWire;
+     Wire#(Bool) accepted <- mkDWire(False);
+     FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
+@@ -680,13 +878,13 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
+     Reg#(UInt#(32)) stats_blocked <- mkConfigReg(0);
+ 
+     Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
+-    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
++    Bool is_credit_relevant = !is_corner && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
+ 
+     Bool is_new_target = False;
+     if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
+         is_new_target = (lx != data_attached.x || ly != data_attached.y);
+ 
+-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
++    rule handle_input if (credit_reg[1] > 0 || is_corner || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
+         `ifdef DEBUG_INTERCONNECT
+         let t <- get_time();
+         dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
+@@ -704,21 +902,24 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
+         accepted <= True;
+     endrule
+ 
+-    rule count_iu_blocked if (credit_reg[0] == 0 && (x != 0 || y != 0));
++    rule count_iu_blocked if (credit_reg[0] == 0 && !is_corner);
+         if (`DEBUG_IC_STATS != 0) stats_blocked <= stats_blocked + 1;
+     endrule
+ 
+     method ActionValue#(VCDataFlit) get_next();
+         data_in.deq;
++        ChannelMessage cm = unpack(data_in.first.data);
+         return VCDataFlit {
+-            vc: vc_id, data: data_in.first.data,
++            vc: vc_id,                        // source output port i (unchanged)
++            eject_port: pack(cm.id.pid),      // destination input port j = target gpid.pid
++            data: data_in.first.data,
+             src_x: xl, src_y: yl,
+             x: data_in.first.x, y: data_in.first.y
+         };
+     endmethod
+ 
+     method Action put_credit(VCCreditFlit credit);
+-        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin
++        if (!is_corner &&& (credit.src_x != 0 || credit.src_y != 0)) begin
+             Bool accept_credit = True;
+             if (last_target matches tagged Valid {.lx, .ly})
+                 accept_credit = (credit.src_x == lx && credit.src_y == ly);
+@@ -780,7 +981,9 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id,
+         data_out.deq;
+         if (!vc_data_is_credit_free(data.data))
+             credit_fifo.enq(VCCreditFlit {
+-                vc: vc_id, src_x: xl, src_y: yl,
++                vc: vc_id,
++                eject_port: data.vc,   // return credit to the source's output port i (data flit's vc)
++                src_x: xl, src_y: yl,
+                 x: data.src_x, y: data.src_y, data: ?
+             });
+         stats_active <= True;
+@@ -846,12 +1049,26 @@ interface VCInterconnectIfc#(numeric type width, numeric type height, numeric ty
+     interface Vector#(height, Vector#(width, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
+     interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
+     interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessageBits))))) get_maybe;
++    // Cross-chip boundary edge ports (data + credit networks, both VC sublanes).
++    // left/right are indexed by row (height); top/bottom by column (width).
++    interface Vector#(height, VCRouterEdge#(ChannelMessageBits)) data_edge_left;
++    interface Vector#(height, VCRouterEdge#(ChannelMessageBits)) data_edge_right;
++    interface Vector#(width,  VCRouterEdge#(ChannelMessageBits)) data_edge_top;
++    interface Vector#(width,  VCRouterEdge#(ChannelMessageBits)) data_edge_bottom;
++    interface Vector#(height, VCRouterEdge#(Credit)) credit_edge_left;
++    interface Vector#(height, VCRouterEdge#(Credit)) credit_edge_right;
++    interface Vector#(width,  VCRouterEdge#(Credit)) credit_edge_top;
++    interface Vector#(width,  VCRouterEdge#(Credit)) credit_edge_bottom;
+ endinterface
+ 
+-module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, height, num_ports))
++// x_off/y_off shift this interconnect's routers into a larger absolute coordinate
++// grid so XY routing flows seamlessly across chip boundaries (see mkMultiChipSystem).
++module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_off) (VCInterconnectIfc#(width, height, num_ports))
+     provisos (Add#(1, _a, num_ports), Add#(num_ports, 0, 4));
+ 
+     Int#(32) nports = fromInteger(valueOf(num_ports));
++    Int#(32) corner_x = unpack(pack(x_off));
++    Int#(32) corner_y = unpack(pack(y_off));
+ 
+     Vector#(height, Vector#(width, Vector#(num_ports, VCInputUnitIfc))) input_units = newVector;
+     Vector#(height, Vector#(width, Vector#(num_ports, VCOutputUnitIfc))) output_units = newVector;
+@@ -881,14 +1098,19 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
+ 
+     for (Int#(32) y = 0; y < fromInteger(valueOf(height)); y = y + 1) begin
+         for (Int#(32) x = 0; x < fromInteger(valueOf(width)); x = x + 1) begin
+-            data_routers[y][x] <- mkVCChannelMessageRouter(unpack(pack(x)), unpack(pack(y)));
+-            credit_routers[y][x] <- mkVCCreditRouter(unpack(pack(x)), unpack(pack(y)));
++            // Absolute coordinates (local index shifted by the chip offset).
++            UInt#(32) abs_x_u = x_off + unpack(pack(x));
++            UInt#(32) abs_y_u = y_off + unpack(pack(y));
++            Int#(32)  abs_x = unpack(pack(abs_x_u));
++            Int#(32)  abs_y = unpack(pack(abs_y_u));
++            data_routers[y][x] <- mkVCChannelMessageRouter(abs_x_u, abs_y_u);
++            credit_routers[y][x] <- mkVCCreditRouter(abs_x_u, abs_y_u);
+ 
+             for (Int#(32) p = 0; p < nports; p = p + 1) begin
+                 VCID vc = truncate(pack(p));
+                 Bit#(4) pid = truncate(pack(p));
+-                input_units[y][x][p] <- mkVCInputUnit(initial_credit, x, y, vc, pid);
+-                output_units[y][x][p] <- mkVCOutputUnit(x, y, initial_credit, vc, pid);
++                input_units[y][x][p] <- mkVCInputUnit(initial_credit, abs_x, abs_y, corner_x, corner_y, vc, pid);
++                output_units[y][x][p] <- mkVCOutputUnit(abs_x, abs_y, initial_credit, vc, pid);
+ 
+                 rule connect_iu_to_dr;
+                     let flit <- input_units[y][x][p].get_next();
+@@ -1067,7 +1289,29 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
+     function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;
+     function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
+ 
++    // Boundary edge constructors (pick the outermost router in each direction).
++    Integer w_last = valueOf(width) - 1;
++    Integer h_last = valueOf(height) - 1;
++
++    function VCRouterEdge#(ChannelMessageBits) d_left(Integer i)   = mkRouterEdgeLeft(data_routers[i][0]);
++    function VCRouterEdge#(ChannelMessageBits) d_right(Integer i)  = mkRouterEdgeRight(data_routers[i][w_last]);
++    function VCRouterEdge#(ChannelMessageBits) d_top(Integer j)    = mkRouterEdgeTop(data_routers[0][j]);
++    function VCRouterEdge#(ChannelMessageBits) d_bottom(Integer j) = mkRouterEdgeBottom(data_routers[h_last][j]);
++    function VCRouterEdge#(Credit) c_left(Integer i)   = mkRouterEdgeLeft(credit_routers[i][0]);
++    function VCRouterEdge#(Credit) c_right(Integer i)  = mkRouterEdgeRight(credit_routers[i][w_last]);
++    function VCRouterEdge#(Credit) c_top(Integer j)    = mkRouterEdgeTop(credit_routers[0][j]);
++    function VCRouterEdge#(Credit) c_bottom(Integer j) = mkRouterEdgeBottom(credit_routers[h_last][j]);
++
+     interface recv = map(map(map(do_recv)), input_units);
+     interface get = map(map(map(do_send)), output_units);
+     interface get_maybe = map(map(map(do_send_maybe)), output_units);
++
++    interface data_edge_left   = genWith(d_left);
++    interface data_edge_right  = genWith(d_right);
++    interface data_edge_top    = genWith(d_top);
++    interface data_edge_bottom = genWith(d_bottom);
++    interface credit_edge_left   = genWith(c_left);
++    interface credit_edge_right  = genWith(c_right);
++    interface credit_edge_top    = genWith(c_top);
++    interface credit_edge_bottom = genWith(c_bottom);
+ endmodule
+diff --git a/src/Interconnect/VCInterconnectTiled.bsv b/src/Interconnect/VCInterconnectTiled.bsv
+index ab94055b..0e7a5eb8 100644
+--- a/src/Interconnect/VCInterconnectTiled.bsv
++++ b/src/Interconnect/VCInterconnectTiled.bsv
+@@ -62,7 +62,7 @@ module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
+             for (Int#(32) p = 0; p < 4; p = p + 1) begin
+                 VCID vc = truncate(pack(p));
+                 Bit#(4) pid = truncate(pack(p));
+-                input_units[y][x][p] <- mkVCInputUnit(initial_credit, gx, gy, vc, pid);
++                input_units[y][x][p] <- mkVCInputUnit(initial_credit, gx, gy, 0, 0, vc, pid);
+                 output_units[y][x][p] <- mkVCOutputUnit(gx, gy, initial_credit, vc, pid);
+ 
+                 rule connect_iu_to_dr;
+@@ -309,7 +309,7 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5,
+         for (Int#(32) p = 0; p < 4; p = p + 1) begin
+             VCID vc = truncate(pack(p));
+             Bit#(4) pid = truncate(pack(p));
+-            col4_iu[y][p] <- mkVCInputUnit(initial_credit, 4, y, vc, pid);
++            col4_iu[y][p] <- mkVCInputUnit(initial_credit, 4, y, 0, 0, vc, pid);
+             col4_ou[y][p] <- mkVCOutputUnit(4, y, initial_credit, vc, pid);
+ 
+             rule connect_iu_to_dr;
+diff --git a/src/Parameters.bsv b/src/Parameters.bsv
+index e2090316..69b936cc 100644
+--- a/src/Parameters.bsv
++++ b/src/Parameters.bsv
+@@ -10,10 +10,17 @@
+ typedef TILE_SIZE_C TILE_SIZE;
+ typedef FRPS_C FRAMES_PER_SET;
+ typedef SETS_C SETS;
+-typedef 4 GRID_N;
++typedef 2 GRID_N;
+ typedef GRID_N NUM_PMUS_X;
+ typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
+ 
++// Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
++// Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
++// absolute coordinate grid (see mkMultiChipSystem).
++typedef 2 CHIPS_X;
++typedef 1 CHIPS_Y;
++typedef TMul#(CHIPS_X, CHIPS_Y) NUM_CHIPS;
++
+ typedef Int#(SCALAR_C) Scalar;
+ typedef UInt#(STOP_TOKEN_C) StopToken;
+ // Logical tile stop token (t_st): closes logical-tile levels, unaffected by
+@@ -135,8 +142,10 @@ typedef struct {
+ } StorageAddr deriving(Bits, Eq, FShow);
+ 
+ // Interconnect Parameters (must cover grid-derived coordinates; see ModernHeteroSystem layout)
+-typedef 20 IC_MAX_WIDTH;
+-typedef 20 IC_MAX_HEIGHT;
++// Widened to give headroom for multi-chip absolute coordinates (CHIPS_X/CHIPS_Y tiles
++// offset into one grid): a coordinate may be as large as CHIPS_* * (per-chip extent).
++typedef 64 IC_MAX_WIDTH;
++typedef 64 IC_MAX_HEIGHT;
+ 
+ typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
+ typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
+@@ -146,6 +155,14 @@ typedef struct {
+     YLoc y;
+ } Location deriving (Bits, Eq, FShow);
+ 
++// A connection target: the destination GlobalPortID plus its physical location.
++// The location is filled in at compile time so the scheduler no longer needs to
++// store a sid->location table.
++typedef struct {
++    GlobalPortID gpid;
++    Location location;
++} TargetLoc deriving (Bits, Eq, FShow);
++
+ typedef 80 MAX_STREAM_IDS_PER_TYPE;
+ 
+ typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
+diff --git a/src/SCU/Groups/Reconfigurable_Any.bsv b/src/SCU/Groups/Reconfigurable_Any.bsv
+index 0bfd00c4..7b430dc9 100644
+--- a/src/SCU/Groups/Reconfigurable_Any.bsv
++++ b/src/SCU/Groups/Reconfigurable_Any.bsv
+@@ -11,7 +11,7 @@ typedef struct {
+     Maybe#(ReconfigurableMetaUnitConfig) mu3;
+     StreamID id;
+     Bool ready;
+-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
++    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+     Maybe#(Location) placement;
+     OrderIndex order_index;
+ } ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
+@@ -22,7 +22,7 @@ typedef struct {
+     Maybe#(ReconfigurableMetaUnitConfig) mu3;
+     StreamID id;
+     Bool ready;
+-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
++    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+     Maybe#(Location) placement;
+     OrderIndex order_index;
+ } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
+@@ -35,7 +35,7 @@ typedef struct {
+     Maybe#(ReconfigurableComputeUnitConfig) cu1;
+     StreamID id;
+     Bool ready;
+-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
++    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+     Maybe#(Location) placement;
+     OrderIndex order_index;
+ } ReconfigurablePMU_3META_COMPUTE_Config deriving (Bits, FShow, Eq);
+@@ -45,7 +45,7 @@ typedef struct {
+     Maybe#(ReconfigurableComputeUnitConfig) cu1;
+     StreamID id;
+     Bool ready;
+-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
++    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+     Maybe#(Location) placement;
+     OrderIndex order_index;
+ } ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow, Eq);
+@@ -56,7 +56,7 @@ typedef struct {
+     Maybe#(ReconfigurableMetaUnitConfig) mu1;
+     StreamID id;
+     Bool ready;
+-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
++    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+     Maybe#(Location) placement;
+     OrderIndex order_index;
+ } ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);
+diff --git a/src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv b/src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv
+index 29bedb41..40c84b92 100644
+--- a/src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv
++++ b/src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv
+@@ -32,16 +32,7 @@ endfunction
+ 
+ typedef 3 NUM_STAGES;
+ 
+-interface GetPortResponse;
+-    method ActionValue#(ResponseChannel) get_port_response();
+-    method Bool has_port_response();
+-endinterface
+-
+-interface PublicOutputHandshake;
+-    method Action put_response(ResponseChannel response);
+-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+-    method Bool has_next_request_to_scheduler();
+-endinterface 
++// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
+ 
+ interface ReconfigurableCOMPUTE_DIRECT;
+     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
+@@ -84,7 +75,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
+     
+     /****** Configuration State ******/
+     // Configuration State
+-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
++    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
+     Reg#(Maybe#(GlobalPortID)) id <- mkConfigReg(tagged Invalid);
+     PulseWire reconfiguring <- mkPulseWire;
+     Reg#(Bool) configured <- mkConfigReg(False);
+@@ -220,7 +211,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
+             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
+                 ChannelMessage out_cm = unpack(output_fifo[i].first);
+                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
++                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+                 end
+             end 
+diff --git a/src/SCU/Groups/Reconfigurable_IO_3META.bsv b/src/SCU/Groups/Reconfigurable_IO_3META.bsv
+index 6eca7c26..1923adfc 100644
+--- a/src/SCU/Groups/Reconfigurable_IO_3META.bsv
++++ b/src/SCU/Groups/Reconfigurable_IO_3META.bsv
+@@ -31,16 +31,7 @@ typedef 4 NUM_STAGES;
+ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
+ 
+ 
+-interface GetPortResponse;
+-    method ActionValue#(ResponseChannel) get_port_response();
+-    method Bool has_port_response();
+-endinterface
+-
+-interface PublicOutputHandshake;
+-    method Action put_response(ResponseChannel response);
+-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+-    method Bool has_next_request_to_scheduler();
+-endinterface 
++// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
+ 
+ interface ReconfigurableIO_3META;
+     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
+@@ -93,7 +84,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
+ 
+     /****** Configuration State ******/
+     // Configuration State
+-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
++    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
+     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+     PulseWire reconfiguring <- mkPulseWire;
+     Reg#(Bool) configured <- mkConfigReg(False);
+@@ -268,7 +259,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
+             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
+                 ChannelMessage out_cm = unpack(output_fifo[i].first);
+                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
++                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+                 end
+             end 
+diff --git a/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv b/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv
+index d9c471f1..beb65f4d 100644
+--- a/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv
++++ b/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv
+@@ -28,16 +28,7 @@ import Connectable::*;
+ typedef 2 NUM_STAGES;
+ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
+ 
+-interface GetPortResponse;
+-    method ActionValue#(ResponseChannel) get_port_response();
+-    method Bool has_port_response();
+-endinterface
+-
+-interface PublicOutputHandshake;
+-    method Action put_response(ResponseChannel response);
+-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+-    method Bool has_next_request_to_scheduler();
+-endinterface 
++// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
+ 
+ interface ReconfigurableMATMUL_0PRE_0POST;
+     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
+@@ -105,7 +96,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
+     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
+     /****** Configuration State ******/
+     // Configuration State
+-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
++    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
+     Reg#(Maybe#(GlobalPortID)) id <- mkConfigReg(tagged Invalid);
+     PulseWire reconfiguring <- mkPulseWire;
+     Reg#(Bool) configured <- mkConfigReg(False);
+@@ -252,7 +243,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
+             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
+                 ChannelMessage out_cm = unpack(output_fifo[i].first);
+                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
++                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+                 end
+             end 
+diff --git a/src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv b/src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv
+index e87b32f7..449fabb0 100644
+--- a/src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv
++++ b/src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv
+@@ -37,16 +37,7 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
+     `define DEBUG_META_CHAIN_3_DISPLAY(args) if (False) $display args
+ `endif
+ 
+-interface GetPortResponse;
+-    method ActionValue#(ResponseChannel) get_port_response();
+-    method Bool has_port_response();
+-endinterface
+-
+-interface PublicOutputHandshake;
+-    method Action put_response(ResponseChannel response);
+-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+-    method Bool has_next_request_to_scheduler();
+-endinterface 
++// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
+ 
+ interface ReconfigurableMETA_CHAIN_3;
+     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
+@@ -88,7 +79,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
+ 
+     /****** Configuration State ******/
+     // Configuration State
+-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
++    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
+     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+     PulseWire reconfiguring <- mkPulseWire;
+     Reg#(Bool) configured <- mkConfigReg(False);
+@@ -225,7 +216,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
+             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
+                 ChannelMessage out_cm = unpack(output_fifo[i].first);
+                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
++                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+                 end
+             end 
+diff --git a/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv b/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv
+index f6b7109a..0acf84ad 100644
+--- a/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv
++++ b/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv
+@@ -44,16 +44,7 @@ function FIFOF#(ChannelMessageBits) as_bits_fifof(FIFOF#(ChannelMessage) f);
+     endinterface;
+ endfunction
+ 
+-interface GetPortResponse;
+-    method ActionValue#(ResponseChannel) get_port_response();
+-    method Bool has_port_response();
+-endinterface
+-
+-interface PublicOutputHandshake;
+-    method Action put_response(ResponseChannel response);
+-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+-    method Bool has_next_request_to_scheduler();
+-endinterface 
++// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
+ 
+ typedef 5 NUM_STAGES;
+ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
+@@ -130,7 +121,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
+ 
+     /****** Configuration State ******/
+     // Configuration State
+-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
++    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
+     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+     PulseWire reconfiguring <- mkPulseWire;
+     Reg#(Bool) configured <- mkConfigReg(False);
+@@ -309,7 +300,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
+             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
+                 ChannelMessage out_cm = unpack(output_fifo[i].first);
+                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
++                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+                 end
+             end 
+diff --git a/src/Scheduler/Scheduler.bsv b/src/Scheduler/Scheduler.bsv
+index fc874048..70916951 100644
+--- a/src/Scheduler/Scheduler.bsv
++++ b/src/Scheduler/Scheduler.bsv
+@@ -38,7 +38,12 @@ interface Scheduler#(numeric type num_resources, numeric type num_slots, type co
+ endinterface
+ 
+ // Variant that accepts pre-built (potentially synthesized) sub-modules.
++// x_off/y_off shift this scheduler's resources into the larger absolute coordinate
++// grid: reconfig destinations are emitted at (local coords + offset), and incoming
++// absolute target locations are mapped back to local resource indices (loc - offset).
+ module mkSchedulerCore#(
++    UInt#(32) x_off,
++    UInt#(32) y_off,
+     function Tuple2#(XLoc, YLoc) unit_coords(UInt#(TLog#(num_resources)) idx),
+     function UInt#(TLog#(num_resources)) coord_to_idx(Location loc),
+     ComputeType my_compute_type
+@@ -62,11 +67,14 @@ module mkSchedulerCore#(
+     Vector#(num_resources, FIFOF#(SchedulerReadyEntry)) ready_fifos <- replicateM(mkSizedFIFOF(valueOf(5)));
+ 
+     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
+-        return unit_coords(idx);
++        let c = unit_coords(idx);
++        return tuple2(tpl_1(c) + truncate(x_off), tpl_2(c) + truncate(y_off));
+     endfunction
+ 
+     function UInt#(TLog#(num_resources)) locationToResourceIdx(Location loc);
+-        return coord_to_idx(loc);
++        // Incoming target locations are absolute; map back into this chip's local frame.
++        Location local_loc = Location { x: loc.x - truncate(x_off), y: loc.y - truncate(y_off) };
++        return coord_to_idx(local_loc);
+     endfunction
+ 
+     function Vector#(MaxReconfigFragments, ChannelMessage) splitConfigToFrags(config_type cfg);
+@@ -79,7 +87,10 @@ module mkSchedulerCore#(
+             x: dx, y: dy,
+             data: pack(ChannelMessage {
+                 body: tagged Tag_Request ChannelMessageRequestType {
+-                    location: rq.location },
++                    location: rq.location,
++                    ctr: rq.ctr,
++                    requester_port: rq.requester_port,
++                    target_location: rq.target_location },
+                 id: rq.request_id
+             })
+         };
+@@ -93,7 +104,6 @@ module mkSchedulerCore#(
+ 
+     RegFile#(UInt#(TLog#(num_slots)), Maybe#(config_type)) configs <- mkRegFileFull;
+     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
+-    RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFileFull;
+ 
+     Vector#(num_resources, Reg#(Bool)) resource_busy <- replicateM(mkReg(False));
+ 
+@@ -242,8 +252,8 @@ module mkSchedulerCore#(
+                     `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
+                     // Set up multi-fragment burst (replaces single-shot enqueue).
+                     sched_frag_buf <= splitConfigToFrags(next_config);
+-                    sched_frag_dx <= tpl_1(unit_coords(idx));
+-                    sched_frag_dy <= tpl_2(unit_coords(idx));
++                    sched_frag_dx <= tpl_1(idToGlobalCoords(idx));
++                    sched_frag_dy <= tpl_2(idToGlobalCoords(idx));
+                     sched_frag_idx <= 0;
+                     sched_frag_pending <= True;
+                     resource_busy[idx] <= True;
+@@ -289,11 +299,11 @@ module mkSchedulerCore#(
+         let ri = tpl_1(fs);
+         let slot = tpl_2(fs);
+         let port = tpl_3(fs);
+-        let coords = idToGlobalCoords(ri);
+ 
+         if (pending_request[port].sub(slot) matches tagged Valid .rq) begin
+-            `DEBUG_SCHEDULER_DISPLAY(("flush_pending: forwarding buffered request port ", port, " to (", tpl_1(coords), ",", tpl_2(coords), ")"));
+-            pending_flush_fifo.enq(packRequest(rq, tpl_1(coords), tpl_2(coords)));
++            // Forward to the target location carried in the buffered request.
++            `DEBUG_SCHEDULER_DISPLAY(("flush_pending: forwarding buffered request port ", port, " to (", rq.target_location.x, ",", rq.target_location.y, ")"));
++            pending_flush_fifo.enq(packRequest(rq, rq.target_location.x, rq.target_location.y));
+             pending_request[port].upd(slot, tagged Invalid);
+         end
+ 
+@@ -351,31 +361,29 @@ module mkSchedulerCore#(
+                 if (allocated matches tagged Valid .v) begin
+                     if (to_fabric_fifo.notFull) begin
+                         request_from_ic.deq;
+-                        let coords = idToGlobalCoords(v);
+-                        to_fabric_fifo.enq(packRequest(rq_type, tpl_1(coords), tpl_2(coords)));
++                        // Route to the target location carried in the request (from the requester's config target).
++                        to_fabric_fifo.enq(packRequest(rq_type, rq_type.target_location.x, rq_type.target_location.y));
+                     end
+                 end else begin
+                     request_from_ic.deq;
+                     pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
+                     if (!is_ready) begin
+                         marked_as_ready.upd(truncate(id.sid.id), True);
+-                        let placement = placements.sub(truncate(id.sid.id));
+                         let z = sid_order_index.sub(sid_slot);
+                         let entry = tuple3(id, ready_counter, z);
+                         ready_counter <= ready_counter + 1;
+-                        if (placement matches tagged Valid .loc) begin
+-                            let ri = locationToResourceIdx(loc);
+-                            if (order_eligible(ri, z)) begin
+-                                if (ready_fifos[ri].notFull)
+-                                    ready_fifos[ri].enq(entry);
+-                            end else begin
+-                                if (free_order_slot[ri] matches tagged Valid .j) begin
+-                                    order_waiting[ri][j] <= tagged Valid entry;
+-                                    order_waiting_count <= order_waiting_count + 1;
+-                                    `DEBUG_SCHEDULER_DISPLAY(("handle_request: SID ", id.sid.id, " order-blocked on resource ", ri, ", buffered in order_waiting[", j, "]"));
+-                                end else
+-                                    `DEBUG_SCHEDULER_DISPLAY(("FATAL: order_waiting full for resource ", ri));
+-                            end
++                        // Target location comes from the request (the requester's config target).
++                        let ri = locationToResourceIdx(rq_type.target_location);
++                        if (order_eligible(ri, z)) begin
++                            if (ready_fifos[ri].notFull)
++                                ready_fifos[ri].enq(entry);
++                        end else begin
++                            if (free_order_slot[ri] matches tagged Valid .j) begin
++                                order_waiting[ri][j] <= tagged Valid entry;
++                                order_waiting_count <= order_waiting_count + 1;
++                                `DEBUG_SCHEDULER_DISPLAY(("handle_request: SID ", id.sid.id, " order-blocked on resource ", ri, ", buffered in order_waiting[", j, "]"));
++                            end else
++                                `DEBUG_SCHEDULER_DISPLAY(("FATAL: order_waiting full for resource ", ri));
+                         end
+                     end
+                 end
+@@ -402,7 +410,6 @@ module mkSchedulerCore#(
+         configs.upd(id, tagged Valid cfg);
+         marked_as_ready.upd(id, is_ready);
+         let placement = getPlacement(cfg);
+-        placements.upd(id, placement);
+         let z = getOrderIndex(cfg);
+         sid_order_index.upd(id, z);
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+diff --git a/src/Scheduler/SchedulerImport.bsv b/src/Scheduler/SchedulerImport.bsv
+index 2f2058e3..ce5e4dc1 100644
+--- a/src/Scheduler/SchedulerImport.bsv
++++ b/src/Scheduler/SchedulerImport.bsv
+@@ -61,33 +61,33 @@ function Vector#(NUM_PMU, Tuple2#(XLoc, YLoc)) pmuCoordVec();
+ endfunction
+ 
+ (* synthesize *)
+-module mkIOScheduler(Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config));
++module mkIOScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config));
+     let sc <- mkSchedulerCore(
+-        io_id_to_coords, io_coords_to_id, ComputeType_IO
++        x_off, y_off, io_id_to_coords, io_coords_to_id, ComputeType_IO
+     );
+     return sc;
+ endmodule
+ 
+ (* synthesize *)
+-module mkCUScheduler(Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
++module mkCUScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
+     let sc <- mkSchedulerCore(
+-        cu_id_to_coords, cu_coords_to_id, ComputeType_CU
++        x_off, y_off, cu_id_to_coords, cu_coords_to_id, ComputeType_CU
+     );
+     return sc;
+ endmodule
+ 
+ (* synthesize *)
+-module mkMMUScheduler(Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
++module mkMMUScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
+     let sc <- mkSchedulerCore(
+-        mmu_id_to_coords, mmu_coords_to_id, ComputeType_MMU
++        x_off, y_off, mmu_id_to_coords, mmu_coords_to_id, ComputeType_MMU
+     );
+     return sc;
+ endmodule
+ 
+ (* synthesize *)
+-module mkPMUScheduler(Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config));
++module mkPMUScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config));
+     let sc <- mkSchedulerCore(
+-        pmu_id_to_coords, pmu_coords_to_id, ComputeType_PMU
++        x_off, y_off, pmu_id_to_coords, pmu_coords_to_id, ComputeType_PMU
+     );
+     return sc;
+ endmodule
+diff --git a/src/System/ModernHeteroSystem.bsv b/src/System/ModernHeteroSystem.bsv
+index 6f0341f5..444865a0 100644
+--- a/src/System/ModernHeteroSystem.bsv
++++ b/src/System/ModernHeteroSystem.bsv
+@@ -26,6 +26,7 @@ import Parameters::*;
+ import CommitToFIFO::*;
+ import CommitIfc::*;
+ import HandshakeTypes::*;
++import HandshakeFabricBridge::*;
+ import ModernHeteroSystemImports::*;
+ import SchedulerImport::*;
+ import SynthInterconnect::*;
+@@ -46,6 +47,16 @@ interface ModernHeteroSystem;
+     interface Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
+     method Bool is_initialized;
+     method Action print_all_pmu_stats();
++    // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
++    // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
++    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_left;
++    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_right;
++    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_top;
++    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_bottom;
++    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_left;
++    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_right;
++    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_top;
++    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_bottom;
+ endinterface
+ 
+ Integer n_io  = valueOf(NUM_IO);
+@@ -60,10 +71,20 @@ function FIFOF#(Bool) get_done_cu(ReconfigurableCOMPUTE_DIRECT x) = x.done;
+ function FIFOF#(Bool) get_done_mmu(ReconfigurableMATMUL_0PRE_0POST x) = x.done;
+ function FIFOF#(Bool) get_done_pmu(ReconfigurablePMU_3META_COMPUTE x) = x.done;
+ 
++// x_off/y_off place this tile into the larger multi-chip absolute coordinate grid.
++// Interconnect array indices stay local (0..width/height-1); unit identities, bridge
++// locations, scheduler reconfig targets, and router coordinates are all absolute.
+ (* synthesize *)
+-module mkModernHeteroSystem (ModernHeteroSystem);
++module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSystem);
+ 
+     Integer n = valueOf(GRID_N);
++
++    // Add the chip offset to a locally-computed coordinate to get its absolute coordinate.
++    function XLoc abs_x(XLoc lx) = lx + truncate(x_off);
++    function YLoc abs_y(YLoc ly) = ly + truncate(y_off);
++    // Per-chip dimensions, used by the bridges to find the owning chip's scheduler corner.
++    UInt#(32) chip_w = fromInteger(valueOf(HETERO_IC_WIDTH));
++    UInt#(32) chip_h = fromInteger(valueOf(HETERO_IC_HEIGHT));
+     Integer n_io  = valueOf(NUM_IO);
+     Integer n_cu  = valueOf(NUM_CU);
+     Integer n_mu  = valueOf(NUM_MU);
+@@ -73,7 +94,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+     Integer n_resources = valueOf(NUM_RESOURCES);
+     Integer n_oci = valueOf(OFFCHIP_CREDIT_CLIENTS);
+ 
+-    VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem;
++    VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
+     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
+     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
+ 
+@@ -138,19 +159,19 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+     // IO units (off-chip credit client ids 0 .. n_io-1)
+     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
+     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
+-        io_units[i] <- mkReconfigurableIO_3META(Location { x: to_xloc(io_x(fromInteger(i))), y: to_yloc(io_y(fromInteger(i))) });
++        io_units[i] <- mkReconfigurableIO_3META(Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) });
+     end
+ 
+     // CU (Compute) units
+     Vector#(NUM_CU, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
+     for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) begin
+-        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: to_xloc(cu_x(fromInteger(i))), y: to_yloc(cu_y(fromInteger(i))) });
++        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
+     end
+ 
+     // MMU (Matmul) units
+     Vector#(NUM_MMU, ReconfigurableMATMUL_0PRE_0POST) matmul_units = newVector;
+     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
+-        matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: to_xloc(mmu_x(fromInteger(i))), y: to_yloc(mmu_y(fromInteger(i))) });
++        matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) });
+     end
+ 
+     // PMU units
+@@ -166,7 +187,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+         Vector#(NUM_DIRS, Bool) nflags = newVector;
+         nflags[0] = has_n; nflags[1] = has_s; nflags[2] = has_w; nflags[3] = has_e;
+         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
+-            Location { x: to_xloc(pmu_gx(fromInteger(i))), y: to_yloc(pmu_gy(fromInteger(i))) },
++            Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+             Location { x: fromInteger(nx_i), y: fromInteger(ny_i) },
+             pack(nflags)
+         );
+@@ -232,12 +253,6 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+         if (oc_mon_cc % 1024 == 0)
+             $display("[OC_CREDIT] cc=%0d rd_grants=%0d rd_stalls=%0d wr_grants=%0d wr_stalls=%0d",
+                 oc_mon_cc, oc_cnt_rd_grant, oc_cnt_rd_stall, oc_cnt_wr_grant, oc_cnt_wr_stall);
+-        // TEMP deadlock-debug cycle cap: terminate after the pipeline has had
+-        // ample time to drain (reads plateau by ~40k cycles).
+-        if (oc_mon_cc == 80000) begin
+-            $display("[CYCLE_CAP] reached cc=%0d without completion; finishing for diagnosis", oc_mon_cc);
+-            $finish(0);
+-        end
+     endrule
+ 
+     // Done signal vectors from group units
+@@ -286,10 +301,10 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+     endrule
+ 
+     // Schedulers (using mkSchedulerCore with pre-built synth sub-modules)
+-    let scheduler_io <- mkIOScheduler;
+-    let scheduler_compute <- mkCUScheduler;
+-    let scheduler_matmul <- mkMMUScheduler;
+-    let scheduler_pmu <- mkPMUScheduler;
++    let scheduler_io <- mkIOScheduler(x_off, y_off);
++    let scheduler_compute <- mkCUScheduler(x_off, y_off);
++    let scheduler_matmul <- mkMMUScheduler(x_off, y_off);
++    let scheduler_pmu <- mkPMUScheduler(x_off, y_off);
+ 
+     // Fabric-out FIFOs: scheduler request messages to inject at (0,0)
+     FIFOF#(DataWithTarget) fabric_out_io <- mkPipelineFIFOF;
+@@ -356,29 +371,47 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+         endrule 
+     end
+ 
+-    // Wire units into the VC interconnect
++    // Wire units into the VC interconnect through per-(unit,port) handshake bridges.
++    // Each bridge carries data transparently and additionally injects/intercepts the
++    // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
+     for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
++        Location loc = Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) };
+         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            mkConnection(io_units[i].sends[p], vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
+-            mkConnection(io_units[i].recvs[p], vc_interconnect.get[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
++            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
++                io_units[i].sends[p], io_units[i].recvs[p],
++                io_units[i].public_output_handshakes, io_units[i].get_port_responses[p],
++                vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
++                vc_interconnect.get[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
+         end
+     end
+     for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
++        Location loc = Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) };
+         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            mkConnection(compute_units[i].sends[p], vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
+-            mkConnection(compute_units[i].recvs[p], vc_interconnect.get[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
++            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
++                compute_units[i].sends[p], compute_units[i].recvs[p],
++                compute_units[i].public_output_handshakes, compute_units[i].get_port_responses[p],
++                vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
++                vc_interconnect.get[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
+         end
+     end
+     for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
++        Location loc = Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) };
+         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            mkConnection(matmul_units[i].sends[p], vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p]);
+-            mkConnection(vc_interconnect.get[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p], matmul_units[i].recvs[p]);
++            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
++                matmul_units[i].sends[p], matmul_units[i].recvs[p],
++                matmul_units[i].public_output_handshakes, matmul_units[i].get_port_responses[p],
++                vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
++                vc_interconnect.get[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p]);
+         end
+     end
+     for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
++        Location loc = Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) };
+         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            mkConnection(pmu_units[i].sends[p], vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p]);
+-            mkConnection(pmu_units[i].recvs[p], vc_interconnect.get[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p]);
++            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
++                pmu_units[i].sends[p], pmu_units[i].recvs[p],
++                pmu_units[i].public_output_handshakes, pmu_units[i].get_port_responses[p],
++                vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
++                vc_interconnect.get[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p]);
+         end
+     end
+ 
+@@ -472,134 +505,36 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+     Integer base_mmu = n_io + n_cu;
+     Integer base_pmu = n_io + n_cu + n_mmu;
+ 
+-    // Collect handshake requests from all units/ports into requests_all
+-    FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), Tuple2#(Location, RequestChannel)) req_arb <- mkFIFO_Nto1;
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_io + i) * n_ports + p;
+-            rule collect_req_io;
+-                let rc <- io_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+-                req_arb.inputs_fifo[idx].enq(tuple2(request_loc_of(rc), rc));
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_cu + i) * n_ports + p;
+-            rule collect_req_compute;
+-                let rc <- compute_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+-                req_arb.inputs_fifo[idx].enq(tuple2(request_loc_of(rc), rc));
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_mmu + i) * n_ports + p;
+-            rule collect_req_matmul;
+-                let rc <- matmul_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+-                req_arb.inputs_fifo[idx].enq(tuple2(request_loc_of(rc), rc));
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_pmu + i) * n_ports + p;
+-            rule collect_req_pmu;
+-                let rc <- pmu_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+-                req_arb.inputs_fifo[idx].enq(tuple2(request_loc_of(rc), rc));
+-            endrule
+-        end
+-    rule fwd_requests;
+-        requests_all.enq(req_arb.out.first);
+-        req_arb.out.deq;
+-    endrule
+-
+-
+-    // Response collection (N-to-1)
+-    FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), ResponseChannel) resp_arb <- mkFIFO_Nto1;
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_io + i) * n_ports + p;
+-            rule collect_resp_io if (io_units[i].get_port_responses[p].has_port_response());
+-                let r <- io_units[i].get_port_responses[p].get_port_response();
+-                resp_arb.inputs_fifo[idx].enq(r);
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_cu + i) * n_ports + p;
+-            rule collect_resp_compute if (compute_units[i].get_port_responses[p].has_port_response());
+-                let r <- compute_units[i].get_port_responses[p].get_port_response();
+-                resp_arb.inputs_fifo[idx].enq(r);
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_mmu + i) * n_ports + p;
+-            rule collect_resp_matmul if (matmul_units[i].get_port_responses[p].has_port_response());
+-                let r <- matmul_units[i].get_port_responses[p].get_port_response();
+-                resp_arb.inputs_fifo[idx].enq(r);
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_pmu + i) * n_ports + p;
+-            rule collect_resp_pmu if (pmu_units[i].get_port_responses[p].has_port_response());
+-                let r <- pmu_units[i].get_port_responses[p].get_port_response();
+-                resp_arb.inputs_fifo[idx].enq(r);
+-            endrule
+-        end
+-
+-    // Broadcast 1-to-N for responses
+-    Broadcast_1toN_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), ResponseChannel) resp_bcast <- mkBroadcast_1toN;
+-
+-    rule broadcast_one_port_response;
+-        resp_bcast.in.enq(resp_arb.out.first);
+-        resp_arb.out.deq;
+-    endrule
+-
+-    // Delivery: one rule per unit/port
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_io + i) * n_ports + p;
+-            PortID port_id = fromInteger(p);
+-            rule deliver_io;
+-                if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+-                    io_units[i].public_output_handshakes[p].put_response(resp);
+-                    resp_bcast.outputs[idx].ack;
++    // Scheduler ingress: handshake requests now arrive over the fabric, addressed to the
++    // (0,0) corner. Eject them from every VC at (0,0), then feed the existing compute_type
++    // demux. Requests and responses between units are handled by the per-port fabric bridges.
++    FIFO_Nto1_IFC#(NUM_PORTS, Tuple2#(Location, RequestChannel)) sched_ingress_arb <- mkFIFO_Nto1;
++    for (Integer p = 0; p < n_ports; p = p + 1) begin
++        rule read_sched_ingress;
++            let raw = vc_interconnect.get[0][0][p].dataout();
++            ChannelMessage cm = unpack(raw);
++            case (cm.body) matches
++                tagged Tag_Request .rq: begin
++                    sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
++                        tagged Tag_Request RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
++                    vc_interconnect.get[0][0][p].ack();
+                 end
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_cu + i) * n_ports + p;
+-            PortID port_id = fromInteger(p);
+-            rule deliver_compute;
+-                if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+-                    compute_units[i].public_output_handshakes[p].put_response(resp);
+-                    resp_bcast.outputs[idx].ack;
++                tagged Tag_Terminate .rq: begin
++                    sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
++                        tagged Tag_Terminate RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
++                    vc_interconnect.get[0][0][p].ack();
+                 end
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_mmu + i) * n_ports + p;
+-            PortID port_id = fromInteger(p);
+-            rule deliver_matmul;
+-                if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+-                    matmul_units[i].public_output_handshakes[p].put_response(resp);
+-                    resp_bcast.outputs[idx].ack;
++                default: begin
++                    // Unexpected at the scheduler corner; drop to avoid blocking the egress.
++                    vc_interconnect.get[0][0][p].ack();
+                 end
+-            endrule
+-        end
+-    for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
+-        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+-            Integer idx = (base_pmu + i) * n_ports + p;
+-            PortID port_id = fromInteger(p);
+-            rule deliver_pmu;
+-                if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+-                    pmu_units[i].public_output_handshakes[p].put_response(resp);
+-                    resp_bcast.outputs[idx].ack;
+-                end
+-            endrule
+-        end
++            endcase
++        endrule
++    end
++    rule fwd_requests;
++        requests_all.enq(sched_ingress_arb.out.first);
++        sched_ingress_arb.out.deq;
++    endrule
+ 
+ 
+     interface decoder = instruction_decoder;
+@@ -607,6 +542,16 @@ module mkModernHeteroSystem (ModernHeteroSystem);
+     interface sched_compute = scheduler_compute;
+     interface sched_matmul = scheduler_matmul;
+     interface sched_pmu = scheduler_pmu;
++
++    interface data_edge_left   = vc_interconnect.data_edge_left;
++    interface data_edge_right  = vc_interconnect.data_edge_right;
++    interface data_edge_top    = vc_interconnect.data_edge_top;
++    interface data_edge_bottom = vc_interconnect.data_edge_bottom;
++    interface credit_edge_left   = vc_interconnect.credit_edge_left;
++    interface credit_edge_right  = vc_interconnect.credit_edge_right;
++    interface credit_edge_top    = vc_interconnect.credit_edge_top;
++    interface credit_edge_bottom = vc_interconnect.credit_edge_bottom;
++
+     method Bool is_initialized = True;
+ 
+     method Action print_all_pmu_stats();
+@@ -620,7 +565,7 @@ endmodule
+ // [timeout_minutes=0.00001]
+ module mkModernHeteroSystemTest (Empty);
+ 
+-    ModernHeteroSystem sys <- mkModernHeteroSystem;
++    ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
+ 
+     mkAutoFSM(seq
+         while (sys.decoder.hasMore) action
+diff --git a/src/System/ModernHeteroSystemImports.bsv b/src/System/ModernHeteroSystemImports.bsv
+index 474795b3..bb9b4df0 100644
+--- a/src/System/ModernHeteroSystemImports.bsv
++++ b/src/System/ModernHeteroSystemImports.bsv
+@@ -20,6 +20,10 @@ typedef 1 OFFCHIP_WRITE_OC_TILE_CREDITS;
+ typedef TAdd#(TMul#(2, GRID_N), 1) HETERO_IC_WIDTH;
+ typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_HEIGHT;
+ 
++// Total absolute-coordinate extent of the multi-chip grid (CHIPS_X x CHIPS_Y tiles).
++typedef TMul#(CHIPS_X, HETERO_IC_WIDTH)  TOTAL_IC_WIDTH;
++typedef TMul#(CHIPS_Y, HETERO_IC_HEIGHT) TOTAL_IC_HEIGHT;
++
+ typedef TAdd#(NUM_IO, TAdd#(NUM_CU, TAdd#(NUM_MMU, NUM_PMU))) NUM_RESOURCES;
+ typedef 4  NUM_PAGE_SIZE;
+ typedef 800 NUM_TOTAL_PAGES;
+diff --git a/src/System/MultiChipSystem.bsv b/src/System/MultiChipSystem.bsv
+new file mode 100644
+index 00000000..c16bde7e
+--- /dev/null
++++ b/src/System/MultiChipSystem.bsv
+@@ -0,0 +1,201 @@
++package MultiChipSystem;
++
++// Multi-chip top: arranges a CHIPS_X x CHIPS_Y grid of mkModernHeteroSystem tiles
++// into one large absolute coordinate grid. Each tile is offset by (cx*HETERO_IC_WIDTH,
++// cy*HETERO_IC_HEIGHT). Adjacent tiles are coupled through cross-chip FIFOs that bridge
++// the data and credit router edges, so XY routing and credit flow control extend across
++// chip boundaries. Per-chip decoder/scheduler interfaces are exposed as vectors so a
++// testbench can load a program onto each tile.
++
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import GetPut::*;
++import StmtFSM::*;
++import Types::*;
++import Parameters::*;
++import InterconnectTypes::*;
++import CommitIfc::*;
++import VCInterconnect::*;
++import Scheduler::*;
++import SerDesInstruction::*;
++import Reconfigurable_Any::*;
++import Reconfigurable_IO_3META::*;
++import Reconfigurable_COMPUTE_DIRECT::*;
++import Reconfigurable_MATMUL_0PRE_0POST::*;
++import Reconfigurable_PMU_3META_COMPUTE::*;
++import ModernHeteroSystem::*;
++import ModernHeteroSystemImports::*;
++
++interface MultiChipSystem;
++    interface Vector#(NUM_CHIPS, InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS)) decoders;
++    interface Vector#(NUM_CHIPS, Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config)) sched_io;
++    interface Vector#(NUM_CHIPS, Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config)) sched_compute;
++    interface Vector#(NUM_CHIPS, Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config)) sched_matmul;
++    interface Vector#(NUM_CHIPS, Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config)) sched_pmu;
++    method Bool is_initialized;
++    method Action print_all_pmu_stats();
++endinterface
++
++// Bidirectional cross-chip link between two router edges (one per chip), buffered by
++// FIFOs. Mirrors the intra-chip connect rules: lane 0 -> neighbor sublane a, lane 1 -> b.
++module mkVCEdgeFifoLink#(VCRouterEdge#(data_t) ea, VCRouterEdge#(data_t) eb) (Empty)
++    provisos (Bits#(data_t, sz));
++
++    FIFOF#(VCFlit#(data_t)) ab0 <- mkPipelineFIFOF;
++    FIFOF#(VCFlit#(data_t)) ab1 <- mkPipelineFIFOF;
++    FIFOF#(VCFlit#(data_t)) ba0 <- mkPipelineFIFOF;
++    FIFOF#(VCFlit#(data_t)) ba1 <- mkPipelineFIFOF;
++
++    // ea -> eb
++    rule push_ab0; ab0.enq(ea.out_0.dataout()); ea.out_0.ack(); endrule
++    rule pop_ab0;  eb.put_a(ab0.first); ab0.deq; endrule
++    rule push_ab1; ab1.enq(ea.out_1.dataout()); ea.out_1.ack(); endrule
++    rule pop_ab1;  eb.put_b(ab1.first); ab1.deq; endrule
++
++    // eb -> ea
++    rule push_ba0; ba0.enq(eb.out_0.dataout()); eb.out_0.ack(); endrule
++    rule pop_ba0;  ea.put_a(ba0.first); ba0.deq; endrule
++    rule push_ba1; ba1.enq(eb.out_1.dataout()); eb.out_1.ack(); endrule
++    rule pop_ba1;  ea.put_b(ba1.first); ba1.deq; endrule
++endmodule
++
++module mkMultiChipSystem (MultiChipSystem);
++
++    Integer cx_n = valueOf(CHIPS_X);
++    Integer cy_n = valueOf(CHIPS_Y);
++    Integer w    = valueOf(HETERO_IC_WIDTH);
++    Integer h    = valueOf(HETERO_IC_HEIGHT);
++
++    // Instantiate the tiles, each offset into the absolute coordinate grid.
++    Vector#(NUM_CHIPS, ModernHeteroSystem) chips = newVector;
++    for (Integer cy = 0; cy < cy_n; cy = cy + 1)
++        for (Integer cx = 0; cx < cx_n; cx = cx + 1) begin
++            Integer idx = cy * cx_n + cx;
++            chips[idx] <- mkModernHeteroSystem(fromInteger(cx * w), fromInteger(cy * h));
++        end
++
++    // Horizontal links: tile (cx,cy) right edge <-> tile (cx+1,cy) left edge.
++    for (Integer cy = 0; cy < cy_n; cy = cy + 1)
++        for (Integer cx = 0; cx + 1 < cx_n; cx = cx + 1) begin
++            Integer a = cy * cx_n + cx;
++            Integer b = cy * cx_n + (cx + 1);
++            for (Integer y = 0; y < h; y = y + 1) begin
++                mkVCEdgeFifoLink(chips[a].data_edge_right[y],   chips[b].data_edge_left[y]);
++                mkVCEdgeFifoLink(chips[a].credit_edge_right[y], chips[b].credit_edge_left[y]);
++            end
++        end
++
++    // Vertical links: tile (cx,cy) bottom edge <-> tile (cx,cy+1) top edge.
++    for (Integer cy = 0; cy + 1 < cy_n; cy = cy + 1)
++        for (Integer cx = 0; cx < cx_n; cx = cx + 1) begin
++            Integer a = cy * cx_n + cx;
++            Integer b = (cy + 1) * cx_n + cx;
++            for (Integer x = 0; x < w; x = x + 1) begin
++                mkVCEdgeFifoLink(chips[a].data_edge_bottom[x],   chips[b].data_edge_top[x]);
++                mkVCEdgeFifoLink(chips[a].credit_edge_bottom[x], chips[b].credit_edge_top[x]);
++            end
++        end
++
++    function InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) f_dec(ModernHeteroSystem s) = s.decoder;
++    function Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) f_sio(ModernHeteroSystem s) = s.sched_io;
++    function Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) f_scu(ModernHeteroSystem s) = s.sched_compute;
++    function Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) f_smmu(ModernHeteroSystem s) = s.sched_matmul;
++    function Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) f_spmu(ModernHeteroSystem s) = s.sched_pmu;
++
++    interface decoders      = map(f_dec, chips);
++    interface sched_io      = map(f_sio, chips);
++    interface sched_compute = map(f_scu, chips);
++    interface sched_matmul  = map(f_smmu, chips);
++    interface sched_pmu     = map(f_spmu, chips);
++
++    method Bool is_initialized = True;
++
++    method Action print_all_pmu_stats();
++        for (Integer i = 0; i < valueOf(NUM_CHIPS); i = i + 1)
++            chips[i].print_all_pmu_stats();
++    endmethod
++
++endmodule
++
++// ============================================================================
++// System runner (step 2 of the two-step flow). Mirrors mkModernHeteroSystemTest:
++// reads the program from instructions.hex (via one chip's decoder) and writes each
++// config into the scheduler of the chip that OWNS the config's placement, derived
++// from the absolute placement coordinates. Then starts all chips and runs.
++//   Step 1:  make lightning TOPFILE=test/Programs/OverlapMultiChip.bsv TOPMODULE=mkOverlapMultiChipSmoke
++//   Step 2:  make b_sim    TOPFILE=src/System/MultiChipSystem.bsv      TOPMODULE=mkMultiChipSystemTest
++// ============================================================================
++
++// [timeout_minutes=5]
++module mkMultiChipSystemTest (Empty);
++
++    MultiChipSystem sys <- mkMultiChipSystem;
++
++    // Owning chip index for an absolute placement (column-major chip grid).
++    function UInt#(32) chip_of(Maybe#(Location) mloc);
++        Location l = fromMaybe(Location { x: 0, y: 0 }, mloc);
++        UInt#(32) cx = extend(l.x) / fromInteger(valueOf(HETERO_IC_WIDTH));
++        UInt#(32) cy = extend(l.y) / fromInteger(valueOf(HETERO_IC_HEIGHT));
++        return cy * fromInteger(valueOf(CHIPS_X)) + cx;
++    endfunction
++
++    function Bool all_finished();
++        Bool b = True;
++        for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1)
++            b = b && sys.sched_io[c].is_finished
++                  && sys.sched_compute[c].is_finished
++                  && sys.sched_matmul[c].is_finished
++                  && sys.sched_pmu[c].is_finished;
++        return b;
++    endfunction
++
++    mkAutoFSM(seq
++        while (sys.decoders[0].hasMore) action
++            let cfg <- sys.decoders[0].readInstruction();
++            case (cfg) matches
++                tagged Tag_IO_3META .c:
++                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
++                        if (chip_of(c.placement) == fromInteger(ci))
++                            sys.sched_io[ci].write_config(c, c.ready);
++                tagged Tag_COMPUTE_DIRECT .c:
++                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
++                        if (chip_of(c.placement) == fromInteger(ci))
++                            sys.sched_compute[ci].write_config(c, c.ready);
++                tagged Tag_META_CHAIN_3 .c:
++                    noAction;
++                tagged Tag_MATMUL_0PRE_0POST .c:
++                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
++                        if (chip_of(c.placement) == fromInteger(ci))
++                            sys.sched_matmul[ci].write_config(c, c.ready);
++                tagged Tag_PMU_3META_COMPUTE .c:
++                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
++                        if (chip_of(c.placement) == fromInteger(ci))
++                            sys.sched_pmu[ci].write_config(c, c.ready);
++            endcase
++        endaction
++
++        action
++            for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1) begin
++                sys.sched_io[c].start();
++                sys.sched_compute[c].start();
++                sys.sched_matmul[c].start();
++                sys.sched_pmu[c].start();
++            end
++        endaction
++
++        await(all_finished());
++
++        repeat (1000) noAction;
++
++`ifndef SYNTHESIS
++        action sys.print_all_pmu_stats(); endaction
++`endif
++
++        $display("MultiChip test complete");
++        $finish(0);
++    endseq);
++
++endmodule
++
++endpackage
+diff --git a/src/System/Synth/SynthInterconnect.bsv b/src/System/Synth/SynthInterconnect.bsv
+index 6c5238ff..30e985da 100644
+--- a/src/System/Synth/SynthInterconnect.bsv
++++ b/src/System/Synth/SynthInterconnect.bsv
+@@ -6,8 +6,8 @@ import Parameters::*;
+ import ModernHeteroSystemImports::*;
+ 
+ (* synthesize *)
+-module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS));
+-    let i <- mkVCInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS));
++module mkVCInterconnect_ModernHeteroSystem#(UInt#(32) x_off, UInt#(32) y_off)(VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS));
++    let i <- mkVCInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS), x_off, y_off);
+     return i;
+ endmodule
+ 
+diff --git a/src/Types.bsv b/src/Types.bsv
+index 66ef88c8..b62d6557 100644
+--- a/src/Types.bsv
++++ b/src/Types.bsv
+@@ -137,8 +137,15 @@ typedef struct {
+ typedef struct {
+   Location location;
+   UInt#(8) ctr;
++  PortID requester_port; // output port of the requesting unit (for direct response dispatch)
++  Location target_location; // physical location of the target (from the requester's config target)
+ } ChannelMessageRequestType deriving (Bits, Eq, FShow);
+ 
++typedef struct {
++  Location responder_location; // physical location of the responding (target) unit
++  PortID requester_port;       // output port on the requester to deliver the response to
++} ChannelMessageResponseType deriving (Bits, Eq, FShow);
++
+ // Total bits in a reassembled config (largest variant of Reconfigurable_Any_Config).
+ typedef SizeOf#(Reconfigurable_Any_Config) ReconfigurableAnyConfigBits;
+ 
+@@ -160,6 +167,7 @@ typedef union tagged {
+   Tuple4#(Data, StopToken, EndToken, TileSt) Tag_Inner;
+   ChannelMessageRequestType                         Tag_Request;
+   ChannelMessageRequestType                         Tag_Terminate;
++  ChannelMessageResponseType                        Tag_Response;
+   void                                              Tag_Divider;
+   ReconfigFragment                                  Tag_Reconfig_Fragment;
+ } ChannelMessageBody deriving (Bits, FShow, Eq);
+diff --git a/test/Handshake/HandshakeFabricBridgeTest.bsv b/test/Handshake/HandshakeFabricBridgeTest.bsv
+new file mode 100644
+index 00000000..d0a27443
+--- /dev/null
++++ b/test/Handshake/HandshakeFabricBridgeTest.bsv
+@@ -0,0 +1,241 @@
++package HandshakeFabricBridgeTest;
++
++// Unit test for mkHandshakeFabricBridge (defined in ModernHeteroSystem.bsv).
++//
++// The bridge sits between one (unit, port) and its fabric router port and is the
++// core of "handshakes over the interconnect". It must:
++//   Leg A  : turn an output handshake's scheduler request into a Tag_Request packet
++//            addressed to the (0,0) scheduler corner, stamped with this unit's location
++//            and output-port index.
++//   Leg C  : turn an input handshake's location response into a Tag_Response packet
++//            addressed to the requester, and on egress intercept incoming Tag_Response
++//            packets and deliver them to the matching output handshake (by requester_port).
++//   Data   : pass normal data through transparently in both directions.
++//
++// We drive the bridge with mock handshake/fabric endpoints and assert on each behavior.
++
++import Types::*;
++import Parameters::*;
++import HandshakeTypes::*;
++import InterconnectTypes::*;
++import HandshakeFabricBridge::*;   // mkHandshakeFabricBridge
++import FIFOF::*;
++import SpecialFIFOs::*;
++import StmtFSM::*;
++import CommitIfc::*;
++import Vector::*;
++import FShow::*;
++
++// SendCommit backed by a FIFOF (a controllable source of outgoing items).
++function SendCommit#(t) fifoSource(FIFOF#(t) f);
++    return interface SendCommit;
++        method t dataout() if (f.notEmpty);
++            return f.first;
++        endmethod
++        method Action ack();
++            f.deq;
++        endmethod
++    endinterface;
++endfunction
++
++// RecvCommit that captures everything presented to it into a FIFOF.
++module mkCaptureRecv#(FIFOF#(t) cap)(RecvCommit#(t)) provisos (Bits#(t, n));
++    RWire#(t) w <- mkRWire;
++    rule do_capture (w.wget matches tagged Valid .d &&& cap.notFull);
++        cap.enq(d);
++    endrule
++    method Action datain(t d);
++        w.wset(d);
++    endmethod
++    method Bool accept();
++        return cap.notFull;
++    endmethod
++endmodule
++
++(* synthesize *)
++module mkHandshakeFabricBridgeTest(Empty);
++
++    Location my_loc        = Location { x: 3, y: 5 };  // the unit hosting this bridge
++    Location requester_loc = Location { x: 7, y: 1 };  // some other unit
++    PortID   bridge_port   = 2;                        // this bridge's port index
++
++    GlobalPortID target = GlobalPortID {
++        sid: StreamID { id: 10, compute_type: ComputeType_CU }, pid: 3
++    };
++
++    // ---- Mock output handshakes (one per port) ----
++    Vector#(NUM_PORTS, FIFOF#(RequestChannel))  req_src  <- replicateM(mkFIFOF); // requests the OH wants to send
++    Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) resp_cap <- replicateM(mkFIFOF); // responses delivered to the OH
++
++    function PublicOutputHandshake mkPoh(Integer i);
++        return interface PublicOutputHandshake;
++            method Action put_response(ResponseChannel response);
++                resp_cap[i].enq(response);
++            endmethod
++            method ActionValue#(RequestChannel) get_next_request_to_scheduler();
++                req_src[i].deq;
++                return req_src[i].first;
++            endmethod
++            method Bool has_next_request_to_scheduler();
++                return req_src[i].notEmpty;
++            endmethod
++        endinterface;
++    endfunction
++    Vector#(NUM_PORTS, PublicOutputHandshake) all_poh = genWith(mkPoh);
++
++    // ---- Mock input handshake (this port's) producing location responses ----
++    FIFOF#(ResponseChannel) gpr_src <- mkFIFOF;
++    GetPortResponse gpr = interface GetPortResponse;
++        method ActionValue#(ResponseChannel) get_port_response();
++            gpr_src.deq;
++            return gpr_src.first;
++        endmethod
++        method Bool has_port_response();
++            return gpr_src.notEmpty;
++        endmethod
++    endinterface;
++
++    // ---- Mock unit data out / in ----
++    FIFOF#(DataWithPTarget)    unit_send_src <- mkBypassFIFOF;   // unit -> fabric data
++    FIFOF#(ChannelMessageBits) unit_recv_cap <- mkSizedFIFOF(8); // fabric -> unit data (captured)
++    SendCommit#(DataWithPTarget)    unit_send = fifoSource(unit_send_src);
++    RecvCommit#(ChannelMessageBits) unit_recv <- mkCaptureRecv(unit_recv_cap);
++
++    // ---- Mock fabric ports ----
++    FIFOF#(DataWithTarget)     fabric_in_cap  <- mkSizedFIFOF(8); // packets injected by the bridge (captured)
++    FIFOF#(ChannelMessageBits) fabric_out_src <- mkSizedFIFOF(8); // packets the fabric delivers to the bridge
++    RecvCommit#(DataWithTarget)     fabric_recv <- mkCaptureRecv(fabric_in_cap);
++    SendCommit#(ChannelMessageBits) fabric_get = fifoSource(fabric_out_src);
++
++    // ---- Device under test ----
++    // Large chip dimensions so the single-chip target maps to scheduler corner (0,0).
++    Empty bridge <- mkHandshakeFabricBridge(
++        my_loc, 2, 100, 100,
++        unit_send, unit_recv,
++        all_poh, gpr,
++        fabric_recv, fabric_get);
++
++    Reg#(UInt#(32)) cc <- mkReg(0);
++    rule tick; cc <= cc + 1; endrule
++    rule timeout if (cc > 500);
++        $display("FAIL: timeout at cycle %0d", cc);
++        $finish(1);
++    endrule
++
++    function Action fail(String msg);
++        return action
++            $display("FAIL: %s (cc=%0d)", msg, cc);
++            $finish(1);
++        endaction;
++    endfunction
++
++    mkAutoFSM(seq
++        $display("=== Handshake Fabric Bridge Test ===");
++
++        // ---------- Leg A: output handshake request -> Tag_Request to (0,0) ----------
++        action
++            req_src[2].enq(tagged Tag_Request RequestType {
++                request_id: target, location: requester_loc, ctr: 5, requester_port: 0,
++                target_location: Location { x: 7, y: 1 } });
++        endaction
++        while (!fabric_in_cap.notEmpty) noAction;
++        action
++            let dwt = fabric_in_cap.first; fabric_in_cap.deq;
++            ChannelMessage cm = unpack(dwt.data);
++            $display("[%0d] Leg A injected: dest=(%0d,%0d) ", cc, dwt.x, dwt.y, fshow(cm));
++            if (dwt.x != 0 || dwt.y != 0) fail("Leg A: request not addressed to (0,0)");
++            if (cm.id != target) fail("Leg A: wrong target id");
++            if (cm.body matches tagged Tag_Request .rq) begin
++                if (rq.location != my_loc)       fail("Leg A: requester location not stamped");
++                if (rq.requester_port != 2)      fail("Leg A: requester_port not stamped to bridge port");
++                if (rq.ctr != 5)                 fail("Leg A: ctr not preserved");
++            end else
++                fail("Leg A: body is not Tag_Request");
++            $display("[%0d] PASS Leg A: request injected to scheduler corner", cc);
++        endaction
++
++        // ---------- Leg C egress: input handshake response -> Tag_Response to requester ----------
++        action
++            gpr_src.enq(tagged Tag_Response Response {
++                request: RequestType { request_id: target, location: requester_loc, ctr: 7, requester_port: 2 },
++                location: my_loc });
++        endaction
++        while (!fabric_in_cap.notEmpty) noAction;
++        action
++            let dwt = fabric_in_cap.first; fabric_in_cap.deq;
++            ChannelMessage cm = unpack(dwt.data);
++            $display("[%0d] Leg C injected: dest=(%0d,%0d) ", cc, dwt.x, dwt.y, fshow(cm));
++            if (dwt.x != requester_loc.x || dwt.y != requester_loc.y) fail("Leg C: response not addressed to requester");
++            if (cm.id != target) fail("Leg C: wrong id");
++            if (cm.body matches tagged Tag_Response .rsp) begin
++                if (rsp.responder_location != my_loc) fail("Leg C: responder_location wrong");
++                if (rsp.requester_port != 2)          fail("Leg C: requester_port wrong");
++            end else
++                fail("Leg C: body is not Tag_Response");
++            $display("[%0d] PASS Leg C: response injected to requester", cc);
++        endaction
++
++        // ---------- Egress dispatch: incoming Tag_Response -> matching output handshake ----------
++        action
++            ChannelMessage rcm = ChannelMessage {
++                body: tagged Tag_Response ChannelMessageResponseType {
++                    responder_location: Location { x: 9, y: 9 }, requester_port: 1 },
++                id: target };
++            fabric_out_src.enq(pack(rcm));
++        endaction
++        while (!resp_cap[1].notEmpty) noAction;
++        action
++            let r = resp_cap[1].first; resp_cap[1].deq;
++            $display("[%0d] dispatched response to OH[1]: ", cc, fshow(r));
++            if (r matches tagged Tag_Response .resp) begin
++                if (resp.request.request_id != target)            fail("dispatch: wrong request_id");
++                if (resp.location != Location { x: 9, y: 9 })      fail("dispatch: wrong responder location");
++            end else
++                fail("dispatch: not a Tag_Response");
++            if (resp_cap[0].notEmpty || resp_cap[2].notEmpty || resp_cap[3].notEmpty)
++                fail("dispatch: response delivered to the wrong output handshake");
++            $display("[%0d] PASS egress dispatch: response routed by requester_port", cc);
++        endaction
++
++        // ---------- Data passthrough OUT: unit -> fabric ----------
++        action
++            ChannelMessage dcm = ChannelMessage {
++                body: tagged Tag_Data tuple4(tagged Tag_Scalar 42, 0, 0, 0), id: target };
++            unit_send_src.enq(DataWithTarget { x: requester_loc.x, y: requester_loc.y, data: pack(dcm) });
++        endaction
++        while (!fabric_in_cap.notEmpty) noAction;
++        action
++            let dwt = fabric_in_cap.first; fabric_in_cap.deq;
++            ChannelMessage cm = unpack(dwt.data);
++            if (dwt.x != requester_loc.x || dwt.y != requester_loc.y) fail("data out: wrong dest");
++            if (cm.body matches tagged Tag_Data .d) begin
++                if (tpl_1(d) != tagged Tag_Scalar 42) fail("data out: payload corrupted");
++            end else
++                fail("data out: not Tag_Data");
++            $display("[%0d] PASS data passthrough out", cc);
++        endaction
++
++        // ---------- Data passthrough IN: fabric -> unit ----------
++        action
++            ChannelMessage dcm = ChannelMessage {
++                body: tagged Tag_Data tuple4(tagged Tag_Scalar 77, 0, 1, 0), id: target };
++            fabric_out_src.enq(pack(dcm));
++        endaction
++        while (!unit_recv_cap.notEmpty) noAction;
++        action
++            let raw = unit_recv_cap.first; unit_recv_cap.deq;
++            ChannelMessage cm = unpack(raw);
++            if (cm.body matches tagged Tag_Data .d) begin
++                if (tpl_1(d) != tagged Tag_Scalar 77) fail("data in: payload corrupted");
++                if (tpl_3(d) != 1)                    fail("data in: end token lost");
++            end else
++                fail("data in: not Tag_Data");
++            $display("[%0d] PASS data passthrough in", cc);
++        endaction
++
++        $display("[%0d] === ALL TESTS PASSED ===", cc);
++        $finish(0);
++    endseq);
++endmodule
++
++endpackage
+diff --git a/test/Interconnect/ICContentionTest.bsv b/test/Interconnect/ICContentionTest.bsv
+index 643dc6a3..d2cbaac8 100644
+--- a/test/Interconnect/ICContentionTest.bsv
++++ b/test/Interconnect/ICContentionTest.bsv
+@@ -29,7 +29,7 @@ typedef 500 N_TILES;
+ 
+ (* synthesize *)
+ module mkICContentionTest(Empty);
+-    VCInterconnectIfc#(IC_W, IC_H, IC_P) ic <- mkVCInterconnect(valueOf(IC_CR));
++    VCInterconnectIfc#(IC_W, IC_H, IC_P) ic <- mkVCInterconnect(valueOf(IC_CR), 0, 0);
+ 
+     Reg#(UInt#(32)) cc <- mkReg(0);
+     rule tick; cc <= cc + 1; endrule
+diff --git a/test/Interconnect/IOtoICThroughputTest.bsv b/test/Interconnect/IOtoICThroughputTest.bsv
+index a364f07d..3cb3f856 100644
+--- a/test/Interconnect/IOtoICThroughputTest.bsv
++++ b/test/Interconnect/IOtoICThroughputTest.bsv
+@@ -49,7 +49,7 @@ endfunction
+ (* synthesize *)
+ module mkIOtoICThroughputTest(Empty);
+     ReconfigurableIO_3META io <- mkReconfigurableIO_3META(Location { x: 1, y: 0 });
+-    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14);
++    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14, 0, 0);
+ 
+     // Scheduler stub for IO
+     Vector#(4, Reg#(Maybe#(RequestChannel))) io_pq <- replicateM(mkReg(tagged Invalid));
+@@ -163,7 +163,7 @@ endmodule
+ (* synthesize *)
+ module mkIOtoICToPMUThroughputTest(Empty);
+     ReconfigurableIO_3META io <- mkReconfigurableIO_3META(Location { x: 1, y: 0 });
+-    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14);
++    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14, 0, 0);
+     ReconfigurablePMU_3META_COMPUTE pmu <- mkReconfigurablePMU_3META_COMPUTE(
+         Location { x: 0, y: 0 },
+         Location { x: 0, y: 0 },
+diff --git a/test/Interconnect/SwitchBoxFullTest.bsv b/test/Interconnect/SwitchBoxFullTest.bsv
+index 3bfdb9f3..22e11ec7 100644
+--- a/test/Interconnect/SwitchBoxFullTest.bsv
++++ b/test/Interconnect/SwitchBoxFullTest.bsv
+@@ -111,7 +111,7 @@ module mkSwitchBoxFullTest(Empty);
+ 
+     // ---- Helpers ----
+     function VCFlit#(ChannelMessageBits) mk(VCID vc, XLoc sx, YLoc sy, XLoc dx, YLoc dy);
+-        return VCFlit { vc: vc, src_x: sx, src_y: sy, x: dx, y: dy, data: 0 };
++        return VCFlit { vc: vc, eject_port: vc, src_x: sx, src_y: sy, x: dx, y: dy, data: 0 };
+     endfunction
+ 
+     let fsm <- mkAutoFSM(seq
+diff --git a/test/Interconnect/SwitchBoxTest.bsv b/test/Interconnect/SwitchBoxTest.bsv
+index 4166fb23..7a327a7b 100644
+--- a/test/Interconnect/SwitchBoxTest.bsv
++++ b/test/Interconnect/SwitchBoxTest.bsv
+@@ -37,13 +37,13 @@ module mkSwitchBoxTest(Empty);
+ 
+     rule inject if (cc == 1);
+         // from north, dest south (4,7) — lane a only
+-        sb.put_top_a(VCFlit { vc: 0, src_x: 4, src_y: 4, x: 4, y: 7, data: 0 });
++        sb.put_top_a(VCFlit { vc: 0, eject_port: 0, src_x: 4, src_y: 4, x: 4, y: 7, data: 0 });
+         // from south, dest north (4,3) — lane a only
+-        sb.put_bottom_a(VCFlit { vc: 0, src_x: 4, src_y: 6, x: 4, y: 3, data: 0 });
++        sb.put_bottom_a(VCFlit { vc: 0, eject_port: 0, src_x: 4, src_y: 6, x: 4, y: 3, data: 0 });
+         // from east, dest west (2,5) — lane a only
+-        sb.put_right_a(VCFlit { vc: 0, src_x: 5, src_y: 5, x: 2, y: 5, data: 0 });
++        sb.put_right_a(VCFlit { vc: 0, eject_port: 0, src_x: 5, src_y: 5, x: 2, y: 5, data: 0 });
+         // from west, dest east (6,5) — lane a only
+-        sb.put_left_a(VCFlit { vc: 0, src_x: 3, src_y: 5, x: 6, y: 5, data: 0 });
++        sb.put_left_a(VCFlit { vc: 0, eject_port: 0, src_x: 3, src_y: 5, x: 6, y: 5, data: 0 });
+         $display("[CC %0d] injected 4 flits: N->S, S->N, E->W, W->E", cc);
+     endrule
+ 
+diff --git a/test/Interconnect/VCEjectPortTest.bsv b/test/Interconnect/VCEjectPortTest.bsv
+new file mode 100644
+index 00000000..0c83a989
+--- /dev/null
++++ b/test/Interconnect/VCEjectPortTest.bsv
+@@ -0,0 +1,122 @@
++import VCInterconnect::*;
++import Types::*;
++import Parameters::*;
++import StmtFSM::*;
++import GetPut::*;
++import InterconnectTypes::*;
++import CommitIfc::*;
++import TestBase::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import Connectable::*;
++import Vector::*;
++
++(* synthesize *)
++module mkVCIC_EjectTest(VCInterconnectIfc#(2, 2, 4));
++    let ic <- mkVCInterconnect(12, 0, 0);
++    return ic;
++endmodule
++
++// A data ChannelMessage tagged with sid `s` and target input port `j` (id.pid = j).
++function ChannelMessage make_msg(UInt#(16) s, PortID j);
++    return ChannelMessage {
++        id: GlobalPortID { sid: StreamID { id: s, compute_type: ComputeType_MU }, pid: j },
++        body: tagged Tag_Data tuple4(tagged Tag_Scalar 0, 0, 0, 0)
++    };
++endfunction
++
++function DataWithTarget make_data(XLoc tx, YLoc ty, UInt#(16) s, PortID j);
++    return DataWithTarget { data: pack(make_msg(s, j)), x: tx, y: ty };
++endfunction
++
++// Inject at source port 1, target (x=1,y=0) with pid=0; expect ejection on dest port 0.
++// IMPORTANT: the test must be BOUNDED (cycle budget) and NON-BLOCKING. The RED case
++// (before the rewrite) ejects the flit on dest port 1, so dst_p0 never fills — a
++// blocking `dst_p0.first` in the FSM would hang the sim forever (looks like a stall,
++// not a clean failure). Drain both dest ports in free-running rules, latch what
++// happened, and let a cycle-budgeted FSM decide pass/fail.
++module mkVCEjectPortDecoupleTest(Test);
++    VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_EjectTest;
++
++    FIFOF#(DataWithTarget)     src_p1 <- mkFIFOF;     // source node (1,1), output port 1
++    FIFOF#(ChannelMessageBits) dst_p0 <- mkFIFOF;     // dest node (1,0), input port 0
++    FIFOF#(ChannelMessageBits) dst_p1 <- mkFIFOF;     // dest node (1,0), input port 1
++
++    mkConnection(src_p1, ic.recv[1][1][1]);           // recv[y][x][port]
++    mkConnection(ic.get[0][1][0], toPut(dst_p0));     // get[y][x][port]
++    mkConnection(ic.get[0][1][1], toPut(dst_p1));
++
++    Reg#(Bool)      sent        <- mkReg(False);
++    Reg#(Bool)      got_p0      <- mkReg(False);
++    Reg#(Bool)      got_p0_bad  <- mkReg(False);
++    Reg#(Bool)      got_p1      <- mkReg(False);
++    Reg#(UInt#(32)) cyc         <- mkReg(0);
++
++    rule do_send if (!sent); src_p1.enq(make_data(1, 0, 77, 0)); sent <= True; endrule   // -> node (1,0), pid=0
++    rule tick; cyc <= cyc + 1; endrule
++    rule drain_p0 if (dst_p0.notEmpty);
++        ChannelMessage x = unpack(dst_p0.first); dst_p0.deq;
++        got_p0 <= True;
++        if (x.id.sid.id != 77) got_p0_bad <= True;
++    endrule
++    rule drain_p1 if (dst_p1.notEmpty); dst_p1.deq; got_p1 <= True; endrule
++
++    let fsm <- mkAutoFSM(seq
++        await(got_p0 || got_p1 || cyc > 2000);
++        action
++            if (got_p1) begin
++                $display("ERROR: flit ejected on dest port 1, not port 0");
++                test_failure();
++            end else if (!got_p0) begin
++                $display("ERROR: flit never arrived on dest port 0 within budget (wrong-port ejection?)");
++                test_failure();
++            end else if (got_p0_bad) begin
++                $display("ERROR: wrong sid on dest port 0");
++                test_failure();
++            end else begin
++                $display("VCEjectPortDecoupleTest PASSED");
++                test_success();
++            end
++        endaction
++    endseq);
++endmodule
++
++// Credit-return decoupling: send 16 flits (> the 12 initial credits) on a decoupled
++// connection (source non-corner node (1,1) port 1 -> dest (1,0) port 0). If the
++// returning credit went to the wrong source port, source port 1's counter would
++// starve after 12 flits and the run would never reach 16. Bounded by `budget`.
++module mkVCEjectPortCreditTest(Test);
++    VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_EjectTest;
++
++    FIFOF#(DataWithTarget)     src_p1 <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) dst_p0 <- mkFIFOF;
++    mkConnection(src_p1, ic.recv[1][1][1]);
++    mkConnection(ic.get[0][1][0], toPut(dst_p0));
++
++    Reg#(UInt#(8)) sent  <- mkReg(0);
++    Reg#(UInt#(8)) recvd <- mkReg(0);
++    Reg#(UInt#(32)) budget <- mkReg(0);
++
++    rule do_send if (sent < 16);
++        src_p1.enq(make_data(1, 0, 100, 0));   // node (1,0), pid=0
++        sent <= sent + 1;
++    endrule
++
++    rule do_recv if (dst_p0.notEmpty);
++        dst_p0.deq;
++        recvd <= recvd + 1;
++    endrule
++
++    rule tick; budget <= budget + 1; endrule
++
++    let fsm <- mkAutoFSM(seq
++        await(recvd == 16 || budget > 5000);
++        if (recvd == 16) action
++            $display("VCEjectPortCreditTest PASSED (recvd=%d)", recvd);
++            test_success();
++        endaction else action
++            $display("ERROR: only %d/16 flits delivered before timeout (credit starvation?)", recvd);
++            test_failure();
++        endaction
++    endseq);
++endmodule
+diff --git a/test/Interconnect/VCInterconnectBuildComparePlain.bsv b/test/Interconnect/VCInterconnectBuildComparePlain.bsv
+index 2ad0b6e2..d5847158 100644
+--- a/test/Interconnect/VCInterconnectBuildComparePlain.bsv
++++ b/test/Interconnect/VCInterconnectBuildComparePlain.bsv
+@@ -6,6 +6,6 @@ import InterconnectTypes::*;
+ 
+ (* synthesize *)
+ module mkVCIC_Plain_4x4(VCInterconnectIfc#(4, 4, 4));
+-    let ic <- mkVCInterconnect(14);
++    let ic <- mkVCInterconnect(14, 0, 0);
+     return ic;
+ endmodule
+diff --git a/test/Interconnect/VCInterconnectTest.bsv b/test/Interconnect/VCInterconnectTest.bsv
+index 338233ca..31bdaedb 100644
+--- a/test/Interconnect/VCInterconnectTest.bsv
++++ b/test/Interconnect/VCInterconnectTest.bsv
+@@ -14,13 +14,13 @@ import Vector::*;
+ 
+ (* synthesize *)
+ module mkVCIC_2x2(VCInterconnectIfc#(2, 2, 4));
+-    let ic <- mkVCInterconnect(12);
++    let ic <- mkVCInterconnect(12, 0, 0);
+     return ic;
+ endmodule
+ 
+ function ChannelMessage make_msg(UInt#(8) ctr_val);
+     return ChannelMessage {
+-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
++        id: GlobalPortID { sid: StreamID { id: zeroExtend(ctr_val), compute_type: ComputeType_MU }, pid: 0 },
+         body: unpack(0)
+     };
+ endfunction
+@@ -29,6 +29,20 @@ function DataWithTarget make_data(XLoc tx, YLoc ty, UInt#(8) ctr_val);
+     return DataWithTarget { data: pack(make_msg(ctr_val)), x: tx, y: ty };
+ endfunction
+ 
++// pid-aware variants: the message's pid (= target input port j) now drives which
++// ext-port the flit ejects on at the destination. Used by the concurrent multi-VC /
++// multi-direction tests, where each stream targets a specific dest input port.
++function ChannelMessage make_msg_pid(UInt#(8) ctr_val, PortID j);
++    return ChannelMessage {
++        id: GlobalPortID { sid: StreamID { id: zeroExtend(ctr_val), compute_type: ComputeType_MU }, pid: j },
++        body: unpack(0)
++    };
++endfunction
++
++function DataWithTarget make_data_pid(XLoc tx, YLoc ty, UInt#(8) ctr_val, PortID j);
++    return DataWithTarget { data: pack(make_msg_pid(ctr_val, j)), x: tx, y: ty };
++endfunction
++
+ function ChannelMessage unpack_cm(ChannelMessageBits b) = unpack(b);
+ 
+ // Test 1: Basic routing. Send from (0,0) VC0 to (1,1) on a 2x2 grid.
+@@ -49,8 +63,8 @@ module mkVCSimpleRoutingTest(Test);
+         action
+             ChannelMessage x = unpack_cm(output_fifo.first());
+             output_fifo.deq();
+-            if (x.ctr != 42) begin
+-                $display("ERROR: Got ctr=%d, expected 42", x.ctr);
++            if (x.id.sid.id != 42) begin
++                $display("ERROR: Got ctr=%d, expected 42", x.id.sid.id);
+                 test_failure();
+             end
+         endaction
+@@ -78,26 +92,28 @@ module mkVCMultiVCTest(Test);
+     Reg#(UInt#(8)) rcvd0 <- mkReg(0);
+     Reg#(UInt#(8)) rcvd1 <- mkReg(0);
+ 
++    // in0 -> dest (0,1) input port 0; in1 -> dest (0,1) input port 1.
++    // pid = target input port so each stream ejects on its intended port.
+     rule send_vc0 if (sent0 < 5);
+-        in0.enq(make_data(0, 1, sent0));
++        in0.enq(make_data_pid(0, 1, sent0, 0));
+         sent0 <= sent0 + 1;
+     endrule
+ 
+     rule send_vc1 if (sent1 < 5);
+-        in1.enq(make_data(0, 1, 100 + sent1));
++        in1.enq(make_data_pid(0, 1, 100 + sent1, 1));
+         sent1 <= sent1 + 1;
+     endrule
+ 
+     rule recv_vc0;
+         out0.deq;
+         rcvd0 <= rcvd0 + 1;
+-        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).ctr);
++        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).id.sid.id);
+     endrule
+ 
+     rule recv_vc1;
+         out1.deq;
+         rcvd1 <= rcvd1 + 1;
+-        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).ctr);
++        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).id.sid.id);
+     endrule
+ 
+     let fsm <- mkAutoFSM(seq
+@@ -144,10 +160,12 @@ module mkVCMultiDirectionTest(Test);
+     Reg#(UInt#(8)) r2 <- mkReg(0);
+     Reg#(UInt#(8)) r3 <- mkReg(0);
+ 
+-    rule send0 if (s0 < fromInteger(num_send)); in_00.enq(make_data(1,1, s0)); s0 <= s0+1; endrule
+-    rule send1 if (s1 < fromInteger(num_send)); in_10.enq(make_data(1,1, 50+s1)); s1 <= s1+1; endrule
+-    rule send2 if (s2 < fromInteger(num_send)); in_01.enq(make_data(1,1, 100+s2)); s2 <= s2+1; endrule
+-    rule send3 if (s3 < fromInteger(num_send)); in_11.enq(make_data(1,1, 150+s3)); s3 <= s3+1; endrule
++    // Each sender targets a distinct input port at (1,1); pid = that port so the
++    // flit ejects there (was: relied on VC==source-port ejection, now removed).
++    rule send0 if (s0 < fromInteger(num_send)); in_00.enq(make_data_pid(1,1, s0, 0)); s0 <= s0+1; endrule
++    rule send1 if (s1 < fromInteger(num_send)); in_10.enq(make_data_pid(1,1, 50+s1, 1)); s1 <= s1+1; endrule
++    rule send2 if (s2 < fromInteger(num_send)); in_01.enq(make_data_pid(1,1, 100+s2, 2)); s2 <= s2+1; endrule
++    rule send3 if (s3 < fromInteger(num_send)); in_11.enq(make_data_pid(1,1, 150+s3, 3)); s3 <= s3+1; endrule
+ 
+     rule rcv0; out0.deq; r0 <= r0+1; endrule
+     rule rcv1; out1.deq; r1 <= r1+1; endrule
+@@ -196,8 +214,8 @@ module mkVCBackpressureTest(Test);
+     rule drain if (!stall);
+         ChannelMessage cm = unpack_cm(out0.first);
+         out0.deq;
+-        if (cm.ctr != expected_ctr) begin
+-            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.ctr);
++        if (cm.id.sid.id != zeroExtend(expected_ctr)) begin
++            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.id.sid.id);
+             test_failure();
+         end
+         expected_ctr <= expected_ctr + 1;
+diff --git a/test/Interconnect/VCInterconnectThroughputTest.bsv b/test/Interconnect/VCInterconnectThroughputTest.bsv
+index af88b629..e195876b 100644
+--- a/test/Interconnect/VCInterconnectThroughputTest.bsv
++++ b/test/Interconnect/VCInterconnectThroughputTest.bsv
+@@ -17,7 +17,7 @@ typedef 200 NUM_TILES;
+ 
+ (* synthesize *)
+ module mkVCInterconnectThroughputTest(Empty);
+-    VCInterconnectIfc#(TEST_WIDTH, TEST_HEIGHT, TEST_PORTS) ic <- mkVCInterconnect(valueOf(TEST_CREDITS));
++    VCInterconnectIfc#(TEST_WIDTH, TEST_HEIGHT, TEST_PORTS) ic <- mkVCInterconnect(valueOf(TEST_CREDITS), 0, 0);
+ 
+     Reg#(UInt#(32)) cc <- mkReg(0);
+     Reg#(UInt#(32)) inject_count <- mkReg(0);
+diff --git a/test/Programs/Overlap.bsv b/test/Programs/Overlap.bsv
+new file mode 100644
+index 00000000..503ece01
+--- /dev/null
++++ b/test/Programs/Overlap.bsv
+@@ -0,0 +1,114 @@
++package PackedConfigs;
++import Reconfigurable_Any::*;
++import SerDesInstruction::*;
++import Types::*; import Parameters::*; import Configs::*; import Operation::*;
++import Vector::*; import List::*; import StmtFSM::*;
++function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
++  provisos (Bits#(t, _));
++
++  function Vector#(n, t) fill(Integer i, List#(t) lst, Vector#(n, t) acc);
++    Vector#(n, t) out;
++    if (i >= valueOf(n)) begin
++      out = acc;
++    end else begin
++      case (lst) matches
++        tagged Nil: begin
++          out = acc;
++        end
++        default: begin
++          let h    = List::head(lst);
++          let rest = List::tail(lst);
++          Vector#(n, t) tmp = acc;
++          tmp[i] = h;
++          out = fill(i + 1, rest, tmp);
++        end
++      endcase
++    end
++    return out;
++  endfunction
++
++  return fill(0, xs, replicate(pad));
++endfunction
++
++
++// Group Configurations
++ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
++    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, 
++    tensor_shape: vecFromListPad(Cons(2, Cons(2, Cons(2, Cons(2, Cons(2, Nil))))), 0), 
++    out_shape: vecFromListPad(Cons(2, Cons(2, Cons(2, Cons(2, Cons(2, Nil))))), 0), 
++    stride: vecFromListPad(Cons(8, Cons(8, Cons(8, Cons(8, Cons(8, Nil))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False)}),
++    mu1: tagged Invalid /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    id: StreamID{ id:0, compute_type: ComputeType_IO },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(4), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: True,
++    placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(9) },
++    order_index: 0
++ };
++ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUTE_Config {
++    pmu1: tagged Invalid, // tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 10, evict_priority: tagged Valid 4, accum_reduces_t_st_level: False, token_promotes_t_st_level: False}),
++    mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0}) /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    cu1: tagged Invalid /* no compute node in group */,
++    id: StreamID{ id:0, compute_type: ComputeType_PMU },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(9) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(4), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(9) },
++    order_index: 0
++ };
++
++// Group Configurations
++ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
++    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(2, Cons(2, Cons(2, Cons(2, Cons(2, Nil))))), 0), 
++    out_shape: vecFromListPad(Cons(2, Cons(2, Cons(2, Cons(2, Cons(2, Nil))))), 0), stride: vecFromListPad(Cons(8, Cons(8, Cons(8, Cons(8, Cons(8, Nil))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False)}),
++    mu1: tagged Invalid /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    id: StreamID{ id:1, compute_type: ComputeType_IO },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(4), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: True,
++    placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(9) },
++    order_index: 1
++ };
++ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
++    pmu1: tagged Invalid, // tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 10, evict_priority: tagged Valid 4, accum_reduces_t_st_level: False, token_promotes_t_st_level: False}),
++    mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0}) /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    cu1: tagged Invalid /* no compute node in group */,
++    id: StreamID{ id:1, compute_type: ComputeType_PMU },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(9) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(4), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(9) },
++    order_index: 1
++ };
++
++(* synthesize *)
++module mkPackedConfigsSmoke(Empty);
++  InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
++  Reg#(UInt#(32)) idx <- mkReg(0);
++  function UInt#(32) divB(UInt#(32) x); return x / 16; endfunction
++  function UInt#(32) modB(UInt#(32) x); return x % 16; endfunction
++  mkAutoFSM(seq
++    while (idx < 60)
++      action
++        let b = divB(idx);
++        let j = modB(idx);
++        case (b)
++  0: case (j)
++  0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
++  1: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_1);
++  2: encoder.writeInstruction(tagged Tag_IO_3META config_2);
++  3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
++  endcase
++        default: noAction;
++        endcase
++        idx <= idx + 1;
++      endaction
++    action encoder.close(); endaction
++    action $display("PackedConfigs: touched all configs (0..60)"); $finish(0); endaction
++  endseq);
++endmodule
++endpackage
+diff --git a/test/Programs/OverlapMultiChip.bsv b/test/Programs/OverlapMultiChip.bsv
+new file mode 100644
+index 00000000..7fc3c3bb
+--- /dev/null
++++ b/test/Programs/OverlapMultiChip.bsv
+@@ -0,0 +1,89 @@
++package OverlapMultiChip;
++
++// Cross-chip variant of the Overlap program (IO AR_Linear -> PMU Printer).
++// Step 1 of the two-step flow: this module serializes the configs into
++// instructions.hex via the InstructionEncoder. Step 2 (mkMultiChipSystemTest in
++// src/System/MultiChipSystem.bsv) loads instructions.hex and dispatches each config
++// to the chip that owns its placement.
++//
++// Layout (GRID_N=2 => per-chip 5x6; CHIPS_X=2, CHIPS_Y=1):
++//   chip 0 covers absolute x in [0,4], chip 1 covers absolute x in [5,9].
++//   IO  placed at absolute (1,5) -> chip 0 (local (1,5)).
++//   PMU placed at absolute (7,1) -> chip 1 (local (2,1)).
++// The IO targets the PMU at absolute (7,1); its request is routed to chip 1's
++// scheduler corner (5,0), and the reconfig/data flow crosses the chip boundary.
++
++import Reconfigurable_Any::*;
++import SerDesInstruction::*;
++import Types::*; import Parameters::*; import Configs::*; import Operation::*;
++import Vector::*; import List::*; import StmtFSM::*;
++
++function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
++  provisos (Bits#(t, _));
++
++  function Vector#(n, t) fill(Integer i, List#(t) lst, Vector#(n, t) acc);
++    Vector#(n, t) out;
++    if (i >= valueOf(n)) begin
++      out = acc;
++    end else begin
++      case (lst) matches
++        tagged Nil: begin
++          out = acc;
++        end
++        default: begin
++          let h    = List::head(lst);
++          let rest = List::tail(lst);
++          Vector#(n, t) tmp = acc;
++          tmp[i] = h;
++          out = fill(i + 1, rest, tmp);
++        end
++      endcase
++    end
++    return out;
++  endfunction
++
++  return fill(0, xs, replicate(pad));
++endfunction
++
++// Producer: IO AR_Linear on chip 0, targeting the PMU on chip 1 at absolute (7,1).
++ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
++    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0,
++    tensor_shape: vecFromListPad(Cons(2, Cons(2, Cons(2, Cons(2, Cons(2, Nil))))), 0),
++    out_shape: vecFromListPad(Cons(2, Cons(2, Cons(2, Cons(2, Cons(2, Nil))))), 0),
++    stride: vecFromListPad(Cons(8, Cons(8, Cons(8, Cons(8, Cons(8, Nil))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: 0}),
++    mu1: tagged Invalid,
++    mu2: tagged Invalid,
++    mu3: tagged Invalid,
++    id: StreamID{ id:0, compute_type: ComputeType_IO },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(7), y: fromInteger(1) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: True,
++    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(5) },
++    order_index: 0
++ };
++
++// Consumer: PMU Printer on chip 1 at absolute (7,1). Waits for the IO's request.
++ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUTE_Config {
++    pmu1: tagged Invalid,
++    mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0}),
++    mu2: tagged Invalid,
++    mu3: tagged Invalid,
++    cu1: tagged Invalid,
++    id: StreamID{ id:0, compute_type: ComputeType_PMU },
++    targets: vecFromListPad(Nil, tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(7), y: fromInteger(1) },
++    order_index: 0
++ };
++
++(* synthesize *)
++module mkOverlapMultiChipSmoke(Empty);
++  InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
++  mkAutoFSM(seq
++    encoder.writeInstruction(tagged Tag_IO_3META config_0);
++    encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_1);
++    action encoder.close(); endaction
++    action $display("OverlapMultiChip: wrote cross-chip program to instructions.hex"); $finish(0); endaction
++  endseq);
++endmodule
++
++endpackage

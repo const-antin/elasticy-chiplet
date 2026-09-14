@@ -1,0 +1,6 @@
+[
+  {
+    "sha": "59cdc9ef7edb44b27a609db985a327c3d91d4e2c",
+    "raw_git_commit": "tree 834ee1476cf487d08826cd7289cb2f0bce7d27f8\nparent abbc771870abefc99af50067a68728e886485097\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789165096 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789165096 -0700\n\nFuse unary chains into configurable temporal CU programs\n"
+  }
+]

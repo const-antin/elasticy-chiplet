@@ -1,0 +1,84 @@
+[
+  {
+    "sha": "0473b6070cff2ad257179328dc522f8de7e5ecdb",
+    "node_id": "C_kwDOPKac79oAKDA0NzNiNjA3MGNmZjJhZDI1NzE3OTMyOGRjNTIyZjhkZTdlNWVjZGI",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-13T04:38:23Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-13T04:38:23Z"
+      },
+      "message": "Fix nonparallel PMU accumulation across virtual pages",
+      "tree": {
+        "sha": "8504a1caace103a4c409604c6abb4e615f79bcdc",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/8504a1caace103a4c409604c6abb4e615f79bcdc"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/0473b6070cff2ad257179328dc522f8de7e5ecdb",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/0473b6070cff2ad257179328dc522f8de7e5ecdb",
+    "html_url": "https://github.com/const-antin/elasticy/commit/0473b6070cff2ad257179328dc522f8de7e5ecdb",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/0473b6070cff2ad257179328dc522f8de7e5ecdb/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "9cf5d77993cb1a657c087008894be8155353cea8",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/9cf5d77993cb1a657c087008894be8155353cea8",
+        "html_url": "https://github.com/const-antin/elasticy/commit/9cf5d77993cb1a657c087008894be8155353cea8"
+      }
+    ]
+  }
+]

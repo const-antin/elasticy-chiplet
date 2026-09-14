@@ -1,0 +1,38 @@
+[
+  {
+    "sha": "9826d99e297239cc1aded431cff5ed937752aa67",
+    "filename": "src/step_py/ops.py",
+    "status": "modified",
+    "additions": 7,
+    "deletions": 7,
+    "changes": 14,
+    "blob_url": "https://github.com/stanford-ppl/step_tl/blob/546f181cc38c3acfa6cad98bb578daf416ff1570/src%2Fstep_py%2Fops.py",
+    "raw_url": "https://github.com/stanford-ppl/step_tl/raw/546f181cc38c3acfa6cad98bb578daf416ff1570/src%2Fstep_py%2Fops.py",
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/src%2Fstep_py%2Fops.py?ref=546f181cc38c3acfa6cad98bb578daf416ff1570",
+    "patch": "@@ -1031,7 +1031,7 @@ def replace_input(\n class FlatReassemble(StepOps):\n     _inputs: List[Union[StepOps, Tuple[StepOps, int]]]\n     control: Union[StepOps, Tuple[StepOps, int]]\n-    in_stream_rank: int\n+    reassemble_rank: int\n     switch_cycles: List[int]\n     write_back_mu: bool\n     _stream: Stream\n@@ -1041,31 +1041,31 @@ def __init__(\n         graph: MultiDiGraph,\n         inputs: List[Union[StepOps, Tuple[StepOps, int]]],\n         control: Union[StepOps, Tuple[StepOps, int]],\n-        in_stream_rank: int,  # Remove dimensions at rank larger or equal to this value\n+        reassemble_rank: int,  # Remove dimensions at rank larger or equal to this value\n         switch_cycles: List[int],\n         write_back_mu: bool,\n     ):\n         super().__init__()\n \n         self._inputs = inputs\n         self.control = control\n-        self.in_stream_rank = in_stream_rank\n+        self.reassemble_rank = reassemble_rank\n         self.switch_cycles = switch_cycles\n         self.write_back_mu = write_back_mu\n \n         in_streams = [get_stream(input) for input in inputs]\n         assert all(\n-            stream.shape[len(stream.shape) - in_stream_rank :]\n-            == in_streams[0].shape[len(in_streams[0].shape) - in_stream_rank :]\n+            stream.shape[len(stream.shape) - reassemble_rank :]\n+            == in_streams[0].shape[len(in_streams[0].shape) - reassemble_rank :]\n             for stream in in_streams\n-        ), \"All input streams must have the same shape for the last 'in_stream_rank' dimensions.\"\n+        ), \"All input streams must have the same shape for the last 'reassemble_rank' dimensions.\"\n         control_stream: Stream = get_stream(control)\n         new_name = sympy.Symbol(f\"{str(self)}_dyn\")\n         self._stream = Stream(\n             stream_dtype=in_streams[0].stream_dtype,\n             shape=control_stream.shape\n             + (new_name,)\n-            + in_streams[0].shape[len(in_streams[0].shape) - in_stream_rank :],\n+            + in_streams[0].shape[len(in_streams[0].shape) - reassemble_rank :],\n         )\n \n         for input_node in inputs:"
+  },
+  {
+    "sha": "bdeae474c358e229cd2358db0c9cede2610121d9",
+    "filename": "tests/test_expert.py",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 3,
+    "changes": 6,
+    "blob_url": "https://github.com/stanford-ppl/step_tl/blob/546f181cc38c3acfa6cad98bb578daf416ff1570/tests%2Ftest_expert.py",
+    "raw_url": "https://github.com/stanford-ppl/step_tl/raw/546f181cc38c3acfa6cad98bb578daf416ff1570/tests%2Ftest_expert.py",
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/tests%2Ftest_expert.py?ref=546f181cc38c3acfa6cad98bb578daf416ff1570",
+    "patch": "@@ -372,7 +372,7 @@ def test_weight_routing():\n         graph=step_graph,\n         inputs=expert_loaders_gate,\n         control=control,\n-        in_stream_rank=REASSEMBLE_RANK,\n+        reassemble_rank=REASSEMBLE_RANK,\n         switch_cycles=[1] * EXPERT,\n         write_back_mu=False,\n     )\n@@ -421,7 +421,7 @@ def test_weight_routing():\n         graph=step_graph,\n         inputs=expert_loaders_up,\n         control=control,\n-        in_stream_rank=REASSEMBLE_RANK,\n+        reassemble_rank=REASSEMBLE_RANK,\n         switch_cycles=[1] * EXPERT,\n         write_back_mu=False,\n     )\n@@ -522,7 +522,7 @@ def test_weight_routing():\n         graph=step_graph,\n         inputs=expert_loaders_down,\n         control=control,\n-        in_stream_rank=REASSEMBLE_RANK,\n+        reassemble_rank=REASSEMBLE_RANK,\n         switch_cycles=[1] * EXPERT,\n         write_back_mu=False,\n     )"
+  },
+  {
+    "sha": "51699070353a2e16c66db169a3994d22a84f1b6d",
+    "filename": "tests_zgh/test_weight_stationary_zgh.py",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2,
+    "blob_url": "https://github.com/stanford-ppl/step_tl/blob/546f181cc38c3acfa6cad98bb578daf416ff1570/tests_zgh%2Ftest_weight_stationary_zgh.py",
+    "raw_url": "https://github.com/stanford-ppl/step_tl/raw/546f181cc38c3acfa6cad98bb578daf416ff1570/tests_zgh%2Ftest_weight_stationary_zgh.py",
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/tests_zgh%2Ftest_weight_stationary_zgh.py?ref=546f181cc38c3acfa6cad98bb578daf416ff1570",
+    "patch": "@@ -256,7 +256,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei\n         step_graph,\n         weighted_feature_streams, # [Dyn]\n         select_gen, # [1, N]\n-        in_stream_rank=0,\n+        reassemble_rank=0,\n         switch_cycles=[1 for _ in range(E)],\n         write_back_mu=False,\n     ) # [1, N, Ragged]"
+  }
+]

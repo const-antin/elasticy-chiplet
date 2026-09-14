@@ -1,0 +1,84 @@
+[
+  {
+    "sha": "59cdc9ef7edb44b27a609db985a327c3d91d4e2c",
+    "node_id": "C_kwDOM86twtoAKDU5Y2RjOWVmN2VkYjQ0YjI3YTYwOWRiOTg1YTMyN2MzZDkxZDRlMmM",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T22:18:16Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T22:18:16Z"
+      },
+      "message": "Fuse unary chains into configurable temporal CU programs",
+      "tree": {
+        "sha": "834ee1476cf487d08826cd7289cb2f0bce7d27f8",
+        "url": "https://api.github.com/repos/const-antin/elasticy-compiler/git/trees/834ee1476cf487d08826cd7289cb2f0bce7d27f8"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy-compiler/git/commits/59cdc9ef7edb44b27a609db985a327c3d91d4e2c",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy-compiler/commits/59cdc9ef7edb44b27a609db985a327c3d91d4e2c",
+    "html_url": "https://github.com/const-antin/elasticy-compiler/commit/59cdc9ef7edb44b27a609db985a327c3d91d4e2c",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy-compiler/commits/59cdc9ef7edb44b27a609db985a327c3d91d4e2c/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "abbc771870abefc99af50067a68728e886485097",
+        "url": "https://api.github.com/repos/const-antin/elasticy-compiler/commits/abbc771870abefc99af50067a68728e886485097",
+        "html_url": "https://github.com/const-antin/elasticy-compiler/commit/abbc771870abefc99af50067a68728e886485097"
+      }
+    ]
+  }
+]

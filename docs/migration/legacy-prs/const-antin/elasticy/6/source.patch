@@ -1,0 +1,418 @@
+From f3c81a0f750fc0bc430a8b514304653faac1a3e0 Mon Sep 17 00:00:00 2001
+From: nsobotka <90986529+nsobotka@users.noreply.github.com>
+Date: Sun, 19 Jul 2026 11:44:12 -0700
+Subject: [PATCH 1/2] Fix PMU accumulation deadlock + ragged output (GH #5)
+
+PMU s2 (config_5) accumulating at rank 3 over an [4,4,4,1,1] input
+produced ragged output and then stalled before completing. Root causes,
+all in the accumulation path:
+
+1. Storage-limit over-count during accumulation (the stall).
+   mkMemoryUnit's rank_count gate (rank_count <= storage_limit) is meant
+   to bound the number of *stored streams*. During accumulation the PMU
+   folds many input groups into far fewer output groups, but rank_count
+   was incremented once per *input* boundary tile (st >= accum_rank) while
+   only decremented once per *output* group read back + deallocated. The
+   increments outran the deallocs, so rank_count ratcheted past
+   storage_limit and slammed the input gate shut - the drain-triggering
+   terminator (st=5) could then never enter, wedging the whole upstream
+   (MMU) behind it. The previous st<accum_rank exemption only skipped the
+   fill tiles, not the boundary tiles. Now exempt ALL input tiles from
+   rank_count while accumulating; the PMU core's accept() already bounds
+   accumulator storage.
+
+2. RMW read-during-write hazard in the accumulator (dropped addends).
+   phase7_accum_rmw_req/drain_req could issue a portB read the same cycle
+   the previous tile's portA writeback committed, reading the stale value
+   and silently dropping an addend. Gate both on a new w_accum_wb pulse.
+
+3. npDrain/npSub drain-boundary semantics (the ragged output).
+   Aligned the non-parallel drain / sub-piece rewind boundaries with the
+   accumulation model (store st<R, restart fold at st==R, emit at st>R):
+   npDrain(ar)=ar+1, npSub(ar)=ar.
+
+Also moves a preempts attribute onto its later-defined rule in the MMU
+group to satisfy BSV's no-forward-reference rule (G0054), surfaced while
+rebuilding.
+
+Adds the issue-#5 repro graph (test/Programs/PMU_Debug.bsv) and makes
+test/PMUAccumMultiGroupTest.bsv faithful to the real size-1-inflated
+stop-token stream. Full mkModernHeteroSystemTest run now terminates with
+the correct 16-tile output.
+
+Co-authored-by: Cursor <cursoragent@cursor.com>
+---
+ .../Reconfigurable_MATMUL_0PRE_0POST.bsv      |   4 +-
+ src/SCU/elements/ReconfigurableMemoryUnit.bsv |  14 +-
+ src/SMU/BSV_PMU.bsv                           |  44 ++++--
+ test/Programs/PMU_Debug.bsv                   | 144 ++++++++++++++++++
+ 4 files changed, 189 insertions(+), 17 deletions(-)
+ create mode 100644 test/Programs/PMU_Debug.bsv
+
+diff --git a/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv b/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv
+index beb65f4d92d50ecc5c63dac6964a1243b0cb6139..78d77d481c543ebed502580d55e71e5effca0a14 100644
+--- a/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv
++++ b/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv
+@@ -166,7 +166,6 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
+             default: return False;
+         endcase
+     endfunction
+-(* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
+     rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
+         let raw = frominterconnect_fifof[0].fifof.first;
+         frominterconnect_fifof[0].fifof.deq;
+@@ -236,7 +235,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
+             end
+         end
+     endrule
+-    
++
+     // Ensure block tokens have priority over regular data messages
+     rule attach_out if (!reconfiguring && isValid(id)); 
+         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
+@@ -253,6 +252,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
+     // Drop messages once the output unit has acknowledged them (its recv.accept
+     // goes high in the same cycle that send.ack is called downstream).
+     // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
++    (* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
+     rule accept_deq;
+         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+             if (output_handshakes[i].rcv.accept()) begin
+diff --git a/src/SCU/elements/ReconfigurableMemoryUnit.bsv b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+index 8f4c65a6b0af4b97cd866dec07cd9b5284a4f9aa..56c27b495d4d1c94619c2cd8cdfb73e2a3a14023 100644
+--- a/src/SCU/elements/ReconfigurableMemoryUnit.bsv
++++ b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+@@ -162,9 +162,17 @@ module mkMemoryUnit#(
+                 if (is_for_tile_in && pmu.data_in.accept) begin
+                     ChannelMessage cm = unpack(input_fifos[i].first);
+                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
+-                        Bool is_accum_fill = False;
+-                        if (rg_accum_rank matches tagged Valid .ar &&& st < ar)
+-                            is_accum_fill = True;
++                        // Accumulation folds many input groups into far fewer output
++                        // groups, so counting input boundary tiles (st>=accum_rank)
++                        // toward the storage-limit gate over-counts: increments (one
++                        // per input boundary) outrun deallocs (one per read-back
++                        // output group), ratcheting rank_count past storage_limit and
++                        // wedging the input FIFO (the drain-triggering terminator can
++                        // then never get in). When accumulating, the PMU core's own
++                        // accept() bounds accumulator storage, so exempt ALL input
++                        // tiles from rank_count here (not just the st<accum_rank fill
++                        // tiles, which was the incomplete previous behavior).
++                        Bool is_accum_fill = isValid(rg_accum_rank);
+                         if (!is_accum_fill)
+                             new_rank_count = new_rank_count + 1;
+                     end
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index 1f49eae05f9b3360540444dc322567a7347ef51d..2fbb5a90362d41147759fde18b776acc9724686b 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -410,6 +410,10 @@ module mkBSV_PMU#(
+     Reg#(Maybe#(Bit#(OC_ADDR_W))) rg_pending_nk_none_oc[2] <- mkCReg(2, tagged Invalid);
+     Reg#(Bool) rg_emit_cooldown <- mkConfigReg(False);
+ 
++    // Asserted the cycle an accumulator writeback (RMW read-modify-write) commits
++    // to portA, so a same-cycle accum read is deferred and never sees stale data.
++    PulseWire w_accum_wb     <- mkPulseWire;
++
+     PulseWire w_restoring    <- mkPulseWire;
+     Wire#(Bool) w_reconfiguring <- mkDWire(False);
+ 
+@@ -764,18 +768,19 @@ module mkBSV_PMU#(
+ 
+     function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
+ 
+-    // NON-PARALLEL accumulator boundaries (buffer.rs accum_ingest contract,
+-    // ported in test/golden_model/accum_oracle.py). An accumulator configured
+-    // with accum_rank=ar collapses exactly the axis at nesting level ar-1:
+-    //   * drain (finalize the running total) at st >= max(ar-1, 1)
++    // NON-PARALLEL accumulator boundaries. An accumulator configured with
++    // accum_rank=ar implements the direct-comparison contract:
++    //   * store (fill the running total) every tile with st <= ar
+     //   * sub-piece rewind (reset the accumulate cursor onto the next slice to
+-    //     sum) at st >= max(ar-2, 0)
+-    // These are INDEPENDENT of the configured bufferize rank (rg_rank); using
+-    // rg_rank (the old behavior) drained one level too high and reduced the
+-    // wrong axis. Scoped to the non-parallel path: the parallel (PmuThenScatter)
+-    // accum read keeps its own head-capture rank thresholds below.
+-    function StopToken npDrain(StopToken ar) = (ar >= 2) ? (ar - 1) : 1;   // max(ar-1,1)
+-    function StopToken npSub(StopToken ar)   = (ar >= 2) ? (ar - 2) : 0;   // max(ar-2,0)
++    //     sum) exactly at the group boundary st == ar
++    //   * drain (finalize and emit the accumulated stream) at st > ar
++    // i.e. drain at st >= ar+1 and rewind at st >= ar. These are INDEPENDENT of
++    // the configured bufferize rank (rg_rank). Scoped to the non-parallel path:
++    // the parallel (PmuThenScatter) accum read keeps its own head-capture rank
++    // thresholds below (matching that path on OUTPUT data+stop-token is a
++    // separate piece of logic not yet implemented).
++    function StopToken npDrain(StopToken ar) = ar + 1;   // fill while st <= ar; drain when st > ar
++    function StopToken npSub(StopToken ar)   = ar;       // rewind the positional fold at st == ar
+ 
+     // ================================================================
+     // Store tile
+@@ -1191,6 +1196,13 @@ module mkBSV_PMU#(
+                            &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
+                            &&& !rg_evicting
+                            &&& !rg_accum_bram_pending[1]
++                           // All RMWs of a reduce group hit the SAME accumulator
++                           // frame. Issuing a portB read the same cycle the previous
++                           // tile's portA writeback commits returns the stale value
++                           // and silently drops one addend (visible only when input
++                           // pacing packs two RMWs into adjacent cycles). Block the
++                           // read in the exact cycle a writeback fires.
++                           &&& !w_accum_wb
+                            &&& !w_reconfiguring &&& !w_restoring);
+         // Parallel (blocked) layout walks (set_idx, frame); non-parallel keeps
+         // the contiguous pos-based addressing. Non-parallel uses the oracle
+@@ -1246,6 +1258,9 @@ module mkBSV_PMU#(
+             datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et })
+         });
+         rg_accum_bram_pending[0] <= False;
++        // Signal the writeback so a same-cycle accum read (which would see the
++        // stale pre-update value) is deferred one cycle. See phase7_accum_rmw_req.
++        w_accum_wb.send();
+     endrule
+ 
+     // ================================================================
+@@ -1270,6 +1285,10 @@ module mkBSV_PMU#(
+                              // drain token from that slot, so it keeps the guard).
+                              &&& (rg_parallel_active || !isValid(rg_pending_token_out[0]))
+                              &&& !rg_accum_bram_pending[1]
++                             // Same read-during-write hazard as phase7_accum_rmw_req:
++                             // the drain reads the accumulator frame the final RMW
++                             // just wrote back. Block in the cycle a writeback fires.
++                             &&& !w_accum_wb
+                              &&& !w_reconfiguring &&& !w_restoring);
+         UInt#(5) set_idx = rg_parallel_active ? rg_accum_set_idx
+                                               : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+@@ -3123,7 +3142,8 @@ module mkBSV_PMU#(
+     // ================================================================
+     interface RecvCommit data_in;
+         method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
+-            w_data_in_msg <= tagged Valid unpack(bits);
++            ChannelMessage cm_din = unpack(bits);
++            w_data_in_msg <= tagged Valid cm_din;
+         endmethod
+         method Bool accept();
+             return w_data_in_accept;
+diff --git a/test/Programs/PMU_Debug.bsv b/test/Programs/PMU_Debug.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cd0f3b628dada7e7e9fa8cf3c2d0bb203bdfb33
+--- /dev/null
++++ b/test/Programs/PMU_Debug.bsv
+@@ -0,0 +1,144 @@
++package PackedConfigs;
++import Reconfigurable_Any::*;
++import SerDesInstruction::*;
++import Types::*; import Parameters::*; import Configs::*; import Operation::*;
++import Vector::*; import List::*; import StmtFSM::*;
++function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
++  provisos (Bits#(t, _));
++
++  function Vector#(n, t) fill(Integer i, List#(t) lst, Vector#(n, t) acc);
++    Vector#(n, t) out;
++    if (i >= valueOf(n)) begin
++      out = acc;
++    end else begin
++      case (lst) matches
++        tagged Nil: begin
++          out = acc;
++        end
++        default: begin
++          let h    = List::head(lst);
++          let rest = List::tail(lst);
++          Vector#(n, t) tmp = acc;
++          tmp[i] = h;
++          out = fill(i + 1, rest, tmp);
++        end
++      endcase
++    end
++    return out;
++  endfunction
++
++  return fill(0, xs, replicate(pad));
++endfunction
++
++
++// Group Configurations
++ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
++    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(4, Cons(0, Cons(1, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
++    mu1: tagged Invalid /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    id: StreamID{ id:0, compute_type: ComputeType_IO },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(2) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: True,
++    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) },
++    order_index: 0
++ };
++ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
++    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(1, Cons(4, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 1, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
++    mu1: tagged Invalid /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    id: StreamID{ id:1, compute_type: ComputeType_IO },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(5), y: fromInteger(2) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: True,
++    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(1) },
++    order_index: 0
++ };
++ReconfigurablePMU_3META_COMPUTE_Config config_2 = ReconfigurablePMU_3META_COMPUTE_Config {
++    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 1, rank: 1, promotes: True }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
++    mu1: tagged Invalid /* missing meta cfg id 6 */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    cu1: tagged Invalid /* no compute node in group */,
++    id: StreamID{ id:0, compute_type: ComputeType_PMU },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(3), y: fromInteger(2) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MMU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(2) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(2) },
++    order_index: 0
++ };
++ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
++    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 1, rank: 2, promotes: True }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
++    mu1: tagged Invalid /* missing meta cfg id 8 */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    cu1: tagged Invalid /* no compute node in group */,
++    id: StreamID{ id:1, compute_type: ComputeType_PMU },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(5), y: fromInteger(2) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MMU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(2) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(2) },
++    order_index: 0
++ };
++ReconfigurableMATMUL_0PRE_0POST_Config config_4 = ReconfigurableMATMUL_0PRE_0POST_Config {
++    mmu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: ADD_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0 }),
++    cu1: tagged Valid (tagged Tag_Accum AccumulateConfig { opc: ADD_BF16, rank: 1, init: 0, input_idx: 0, output_idx: 0 }),
++    id: StreamID{ id:0, compute_type: ComputeType_MMU },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(3), y: fromInteger(4) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(2) },
++    order_index: 0
++ };
++ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUTE_Config {
++    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 10, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False }),
++    mu1: tagged Invalid /* no meta node in group */,
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    cu1: tagged Invalid /* no compute node in group */,
++    id: StreamID{ id:2, compute_type: ComputeType_PMU },
++    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(4) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(1), y: fromInteger(4) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(4) },
++    order_index: 0
++ };
++ReconfigurableIO_3META_Config config_6 = ReconfigurableIO_3META_Config {
++    io1: tagged Invalid, // Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), file_path_id: 3}),
++    mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0 }),
++    mu2: tagged Invalid /* no meta node in group */,
++    mu3: tagged Invalid /* no meta node in group */,
++    id: StreamID{ id:2, compute_type: ComputeType_IO },
++    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
++    ready: False,
++    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(4) },
++    order_index: 0
++ };
++
++(* synthesize *)
++module mkPackedConfigsSmoke(Empty);
++  InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
++  Reg#(UInt#(32)) idx <- mkReg(0);
++  function UInt#(32) divB(UInt#(32) x); return x / 16; endfunction
++  function UInt#(32) modB(UInt#(32) x); return x % 16; endfunction
++  mkAutoFSM(seq
++    while (idx < 7)
++      action
++        let b = divB(idx);
++        let j = modB(idx);
++        case (b)
++  0: case (j)
++  0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
++  1: encoder.writeInstruction(tagged Tag_IO_3META config_1);
++  2: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_2);
++  3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
++  4: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_4);
++  5: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_5);
++  6: encoder.writeInstruction(tagged Tag_IO_3META config_6);
++  default: noAction;
++  endcase
++        default: noAction;
++        endcase
++        idx <= idx + 1;
++      endaction
++    action encoder.close(); endaction
++    action $display("PackedConfigs: touched all configs (0..7)"); $finish(0); endaction
++  endseq);
++endmodule
++endpackage
+\ No newline at end of file
+-- 
+2.49.0
+
+
+From a3d51b34f591b06537b6447c693da2f5ad0bdff6 Mon Sep 17 00:00:00 2001
+From: nsobotka <90986529+nsobotka@users.noreply.github.com>
+Date: Sun, 19 Jul 2026 11:58:38 -0700
+Subject: [PATCH 2/2] PMU accum storage-limit: fix rank_count instead of
+ disabling it (GH #5)
+
+Follow-up to the accumulation deadlock fix. The prior change exempted ALL
+input tiles from rank_count while accumulating, which effectively disabled
+the element-level storage limit (rank_count only decremented, drifting
+negative, so the gate never applied).
+
+Keep the counter live and instead advance it only on the boundary that
+survives into the reduced output stream: st >= accum_rank+1. Accumulation
+folds every sub-piece up to and including st==accum_rank into one reduced
+result, so only boundaries above the reduced axis become distinct stored
+output streams that get read back + deallocated. Increments now match the
+dealloc granularity, so rank_count tracks real outstanding storage and the
+storage limit stays enforced (rather than being bypassed) during accum.
+
+Exemption changed from st < accum_rank to st <= accum_rank; non-accum path
+unchanged.
+
+Co-authored-by: Cursor <cursoragent@cursor.com>
+---
+ src/SCU/elements/ReconfigurableMemoryUnit.bsv | 26 +++++++++++--------
+ 1 file changed, 15 insertions(+), 11 deletions(-)
+
+diff --git a/src/SCU/elements/ReconfigurableMemoryUnit.bsv b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+index 56c27b495d4d1c94619c2cd8cdfb73e2a3a14023..5626b090f0429b3c73dc93ede1edd39a1f860ecd 100644
+--- a/src/SCU/elements/ReconfigurableMemoryUnit.bsv
++++ b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+@@ -162,17 +162,21 @@ module mkMemoryUnit#(
+                 if (is_for_tile_in && pmu.data_in.accept) begin
+                     ChannelMessage cm = unpack(input_fifos[i].first);
+                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
+-                        // Accumulation folds many input groups into far fewer output
+-                        // groups, so counting input boundary tiles (st>=accum_rank)
+-                        // toward the storage-limit gate over-counts: increments (one
+-                        // per input boundary) outrun deallocs (one per read-back
+-                        // output group), ratcheting rank_count past storage_limit and
+-                        // wedging the input FIFO (the drain-triggering terminator can
+-                        // then never get in). When accumulating, the PMU core's own
+-                        // accept() bounds accumulator storage, so exempt ALL input
+-                        // tiles from rank_count here (not just the st<accum_rank fill
+-                        // tiles, which was the incomplete previous behavior).
+-                        Bool is_accum_fill = isValid(rg_accum_rank);
++                        // Accumulation reduces the accum_rank axis, so every input
++                        // sub-piece boundary up to and including st==accum_rank folds
++                        // into a single reduced result; only boundaries ABOVE the
++                        // reduced axis (st >= accum_rank+1) survive as distinct stored
++                        // output streams that later get read back + deallocated.
++                        // Counting every st>=accum_rank input tile therefore
++                        // over-counts (increments outrun deallocs), ratcheting
++                        // rank_count past storage_limit and wedging the input FIFO so
++                        // the drain-triggering terminator can never get in (GH #5).
++                        // Advance the counter only on the surviving output-group
++                        // boundary (accum_rank+1) so increments match dealloc
++                        // granularity and the storage limit stays functional.
++                        Bool is_accum_fill = False;
++                        if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
++                            is_accum_fill = True;
+                         if (!is_accum_fill)
+                             new_rank_count = new_rank_count + 1;
+                     end
+-- 
+2.49.0
+

@@ -1,0 +1,317 @@
+From 500ee51122d03e906a0ae59b2d9a80f8c41c8891 Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 00:25:43 +0000
+Subject: [PATCH] Add nodes
+
+---
+ src/step_py/functions/map_fn.py         | 12 ++---
+ src/step_py/ops.py                      | 66 +++++++++++++++++++----
+ tests_zgh/test_weight_stationary_zgh.py | 69 ++++++++++++++-----------
+ 3 files changed, 100 insertions(+), 47 deletions(-)
+
+diff --git a/src/step_py/functions/map_fn.py b/src/step_py/functions/map_fn.py
+index 0df29265440a461dabdd930e78e37a259dd4c71e..f248e2c60eed27e5f14dedce0d0171a6d38726d2 100644
+--- a/src/step_py/functions/map_fn.py
++++ b/src/step_py/functions/map_fn.py
+@@ -86,7 +86,7 @@ class SelectMul(MapFn):
+             tile_2d.shape[1],
+         )
+         return Tile(
+-            dtype=tile_2d.dtype, shape=result_shape
++            tile_dtype=tile_2d.tile_dtype, shape=result_shape
+         )
+     
+ class Mul(MapFn):
+@@ -122,7 +122,7 @@ class Mul(MapFn):
+         output_shape = (max(tile_a_0, tile_b_0), max(tile_a_1, tile_b_1))
+ 
+         return Tile(
+-            dtype=tile_a.dtype, shape=output_shape
++            tile_dtype=tile_a.tile_dtype, shape=output_shape
+         )
+     
+ class Add(MapFn):
+@@ -158,7 +158,7 @@ class Add(MapFn):
+         output_shape = (max(tile_a_0, tile_b_0), max(tile_a_1, tile_b_1))
+ 
+         return Tile(
+-            dtype=tile_a.dtype, shape=output_shape
++            tile_dtype=tile_a.tile_dtype, shape=output_shape
+         )
+ 
+ class Silu(MapFn):
+@@ -173,11 +173,11 @@ class Silu(MapFn):
+         if len(input_tp) != 1:
+             raise ValueError("SiLU requires exactly one input type.")
+ 
+-        tile = input_tp[0]
++        in_tile = input_tp[0]
+ 
+-        if not isinstance(tile, Tile):
++        if not isinstance(in_tile, Tile):
+             raise TypeError("Input to SiLU must be of type Tile.")
+ 
+         return Tile(
+-            dtype=tile.dtype, shape=tile.shape
++            tile_dtype=in_tile.tile_dtype, shape=in_tile.shape
+         )  # SiLU does not change the shape
+\ No newline at end of file
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 17e0365d6cc9e4d8ed9ddcbb4881bbd1557d53c7..e1794dc33aa654f9b1febf149f9588ba96096580 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -1044,16 +1044,23 @@ class FlatReassemble(StepOps):
+         self.write_back_mu = write_back_mu
+ 
+         in_streams = [get_stream(input) for input in inputs]
+-        assert all(
+-            stream.shape[-in_stream_rank:] == in_streams[0].shape[-in_stream_rank:]
+-            for stream in in_streams
+-        ), "All input streams must have the same shape for the last 'in_stream_rank' dimensions."
++        if in_stream_rank != 0:
++            assert all(
++                stream.shape[-in_stream_rank:] == in_streams[0].shape[-in_stream_rank:]
++                for stream in in_streams
++            ), "All input streams must have the same shape for the last 'in_stream_rank' dimensions."
+         control_stream: Stream = get_stream(control)
+         new_name = sympy.Symbol(f"{str(self)}_dyn")
+-        self._stream = Stream(
+-            dtype=in_streams[0].dtype,
+-            shape=control_stream.shape + (new_name,) + in_streams[0].shape[-in_stream_rank:]
+-        )
++        if in_stream_rank == 0:
++            self._stream = Stream(
++                stream_dtype=in_streams[0].stream_dtype,
++                shape=control_stream.shape + (new_name,)
++            )
++        else:
++            self._stream = Stream(
++                stream_dtype=in_streams[0].stream_dtype,
++                shape=control_stream.shape + (new_name,) + in_streams[0].shape[-in_stream_rank:]
++            )
+ 
+         for input_node in inputs:
+             node = input_node if isinstance(input_node, StepOps) else input_node[0]
+@@ -1088,7 +1095,7 @@ class UnaryMap(StepOps):
+         in_stream: Stream = get_stream(input)
+ 
+         self._stream = Stream(
+-            dtype=self.fn.apply((in_stream.dtype,)),
++            stream_dtype=self.fn.apply((in_stream.stream_dtype,)),
+             shape=in_stream.shape,
+         )
+ 
+@@ -1117,7 +1124,7 @@ class ExpandRef(StepOps):
+         assert in_stream.shape[:-1] == ref_stream.shape[:-1]
+         assert in_stream[-1] == 1
+         self._stream = Stream(
+-            dtype=in_stream.dtype,
++            stream_dtype=in_stream.stream_dtype,
+             shape=ref_stream
+         )
+ 
+@@ -1125,4 +1132,41 @@ class ExpandRef(StepOps):
+         graph.add_edge(input_node, self)
+         ref_node = ref if isinstance(ref, StepOps) else ref[0]
+         graph.add_edge(ref_node, self)
+-        
+\ No newline at end of file
++
++class Accum(StepOps):
++    _input: Union[StepOps, Tuple[StepOps, int]]
++    fn: MapFn
++    accum_rank: int
++    write_back_mu: bool
++    compute_bw: int
++    _stream: Stream
++
++    def __init__(
++        self,
++        graph: MultiDiGraph,
++        input: Union[StepOps, Tuple[StepOps, int]],
++        fn: MapFn,
++        accum_rank: int,
++        write_back_mu: bool,
++        compute_bw: int,
++    ):
++        super().__init__()
++
++        self._input = input
++        self.fn = fn
++        self.accum_rank = accum_rank
++        self.write_back_mu = write_back_mu
++        self.compute_bw = compute_bw
++
++        in_stream: Stream = get_stream(input)
++
++        self._stream = Stream(
++            stream_dtype=self.fn.apply((in_stream.stream_dtype,)),
++            shape=in_stream.shape[: -self.accum_rank],
++        )
++
++        input_node = input if isinstance(input, StepOps) else input[0]
++        graph.add_edge(input_node, self)
++
++
++
+diff --git a/tests_zgh/test_weight_stationary_zgh.py b/tests_zgh/test_weight_stationary_zgh.py
+index b24985663d1a4a1102b319c3ebd6eb9d254c8d60..84c794f1e068cbd45892c54bd1b6c3db407300ed 100644
+--- a/tests_zgh/test_weight_stationary_zgh.py
++++ b/tests_zgh/test_weight_stationary_zgh.py
+@@ -103,14 +103,11 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+     # Data: [1,] of [F // tile_F]
+     # Ref: [Dyn,]
+     ready_up_loads = [
+-        Streamify(
++        DynStreamify(
+             step_graph,
+-            ExpandRef(
+-                step_graph,
+-                data_stream, # [1,]
+-                ref_stream, # [Dyn,]
+-            ),
+-            [],
++            data_stream, # [1,]
++            ref_stream, # [Dyn,]
++            0,
+             1,
+         )
+         for data_stream, ref_stream in zip(deranked_up_loads, expert_feature_streams)
+@@ -122,8 +119,8 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+             stream,
+             repeat_count=F // tile_F,
+         )
+-        for stream in promoted_feature_streams
+-    ] # [1, Dyn, F // tile_F]
++        for stream in expert_feature_streams
++    ] # [Dyn, F // tile_F]
+ 
+     up_feature_streams = [
+         BinaryMap(
+@@ -133,7 +130,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+             map_fn.Matmul(weight_transposed=False),
+         )
+         for feature, weight in zip(repeated_feature_streams, ready_up_loads)
+-    ] # [1, Dyn, F // tile_F]
++    ] # [Dyn, F // tile_F]
+ 
+     # Do the same for gate_loads
+     deranked_gate_loads = [
+@@ -148,12 +145,12 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+         DynStreamify(
+             step_graph,
+             data_stream, # [1,]
+-            ref_stream, # [1, Dyn]
++            ref_stream, # [Dyn,]
++            0,
+             1,
+-            1
+         )
+         for data_stream, ref_stream in zip(deranked_gate_loads, promoted_feature_streams)
+-    ] # [1, Dyn, F // tile_F]
++    ] # [Dyn, F // tile_F]
+     gate_feature_streams = [
+         UnaryMap(
+             step_graph,
+@@ -166,7 +163,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+             map_fn.Silu()
+         )
+         for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
+-    ] # [1, Dyn, F // tile_F]
++    ] # [Dyn, F // tile_F]
+ 
+     projected_feature_streams = [
+         BinaryMap(
+@@ -176,7 +173,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+             map_fn.Mul()
+         )
+         for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
+-    ] # [1, Dyn, F // tile_F]
++    ] # [Dyn, F // tile_F]
+ 
+     deranked_down_loads = [
+         Bufferize(
+@@ -190,12 +187,12 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+         DynStreamify(
+             step_graph,
+             data_stream, # [1,]
+-            ref_stream, # [1, Dyn]
++            ref_stream, # [Dyn,]
++            0,
+             1,
+-            1
+         )
+         for data_stream, ref_stream in zip(deranked_down_loads, promoted_feature_streams)
+-    ] # [1, Dyn, F // tile_F]
++    ] # [Dyn, F // tile_F]
+     down_feature_streams = [
+         BinaryMapAccum(
+             step_graph,
+@@ -207,7 +204,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+             1024
+         )
+         for feature, weight in zip(projected_feature_streams, ready_down_loads)
+-    ] # [1, Dyn]
++    ] # [Dyn]
+ 
+     expert_weight_streams = FlatPartition(
+         step_graph,
+@@ -219,24 +216,16 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+         num_consumers=E
+     ) # [Dyn]
+ 
+-    promoted_expert_weight_streams = [
+-        Promote(
+-            step_graph,
+-            stream,
+-            1
+-        )
+-        for stream in expert_weight_streams
+-    ] # [1, Dyn]
+ 
+     weighted_feature_streams = [
+         BinaryMap(
+             step_graph,
+             down_feature_streams[i],
+-            promoted_expert_weight_streams[i],
++            expert_weight_streams[i],
+             map_fn.SelectMul(0, i)
+         )
+         for i in range(E)
+-    ] # [1, Dyn]
++    ] # [Dyn]
+ 
+     reassembled_stream = FlatReassemble(
+         step_graph,
+@@ -244,7 +233,27 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+         in_stream_rank=0,
+         switch_cycles=[1 for _ in range(E)],
+         write_back_mu=False,
+-    )
++    ) # [Dyn, Ragged]
++
++    accumed_stream = Accum(
++        step_graph,
++        reassembled_stream,
++        map_fn.Add(),
++        1,
++        False,
++        1024
++    ) # [Dyn]
++
++    output_stream = OffChipStore(
++        step_graph,
++        accumed_stream,
++        underlying=input_tensor,
++        stride=(1,),
++        out_shape_tiled=(N,),
++        tile_row=1,
++        tile_col=D,
++        par_dispatch=offchip_par_dispatch,
++    ) # [1, N]
+ 
+ 
+ 
+-- 
+2.49.0
+

@@ -1,0 +1,66 @@
+[
+  {
+    "sha": "eaa8ad42df993892ae086e6755e6bf434ab2a1ae",
+    "raw_git_commit": "tree 2c8585e117b447122037b0101358ce6191fe5d3e\nparent de47b9ff6060bd4f028fe05927e052ae17fc41d9\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788561509 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788561509 -0700\n\nSupport innermost stream sharding\n"
+  },
+  {
+    "sha": "a976cae65eca42d43e9296eac4fd8cf9b2b69f3c",
+    "raw_git_commit": "tree fbfe8fb9c5f14fed43004082326bd569aa8f682a\nparent eaa8ad42df993892ae086e6755e6bf434ab2a1ae\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788561711 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788561711 -0700\n\nPreserve legacy rank-zero stream handling\n"
+  },
+  {
+    "sha": "dab4a3a7b8ae649f03d7242604b0c9e40c5a2664",
+    "raw_git_commit": "tree 33c2c7e473b54985fe0da41c6486fc2118c8ba67\nparent a976cae65eca42d43e9296eac4fd8cf9b2b69f3c\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788562009 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788562009 -0700\n\nAdd Python KV cache TP helpers\n"
+  },
+  {
+    "sha": "a34dfa6707b305889a1105daa355f4ae1d2997e2",
+    "raw_git_commit": "tree 91d968c2afa8c1c0fbabb93bd578a36fcdaa4c55\nparent dab4a3a7b8ae649f03d7242604b0c9e40c5a2664\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788562167 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788562167 -0700\n\nFix KV cache TP degree-one helpers\n"
+  },
+  {
+    "sha": "8e87816c0d5c8a902d59e9fc40da0ae47b4d551a",
+    "raw_git_commit": "tree 2f8ece905ea879d5d736c13dd27cf7cbaff56f57\nparent a34dfa6707b305889a1105daa355f4ae1d2997e2\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788562693 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788562693 -0700\n\nAdd sharded KV cache attention path\n"
+  },
+  {
+    "sha": "2342a7a70eb40761b21f1ebd1a9d29098b800274",
+    "raw_git_commit": "tree 14d7e0809b520c5ecd56efc13872fdca637a836c\nparent 8e87816c0d5c8a902d59e9fc40da0ae47b4d551a\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788563505 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788563505 -0700\n\nStrengthen KV cache TP topology tests\n"
+  },
+  {
+    "sha": "1ecfa7d5f7dbc32df47dad4cc41df397a6e818cd",
+    "raw_git_commit": "tree 9fab8f552f6f2a236e8617d7cbb0a9bca2da1997\nparent 2342a7a70eb40761b21f1ebd1a9d29098b800274\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788564101 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788564101 -0700\n\nTest KV cache TP routing by edge\n"
+  },
+  {
+    "sha": "65f758bab4e4e1190a0dc0ea698248c5378908fc",
+    "raw_git_commit": "tree b26cef7c6493d3521e6db7fdc34f7b60625c9f93\nparent 1ecfa7d5f7dbc32df47dad4cc41df397a6e818cd\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788564404 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788564404 -0700\n\nExpose independent K and V cache TP degrees\n"
+  },
+  {
+    "sha": "608772cd93e2d46f22761872c17eacd5b54bdd64",
+    "raw_git_commit": "tree f10475973fbae266200d74b5fe520975e70b8d0f\nparent 65f758bab4e4e1190a0dc0ea698248c5378908fc\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788564575 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788564575 -0700\n\nTest parent KV cache TP example wrapper\n"
+  },
+  {
+    "sha": "5597d7b09bff066c97f528800cd48373317c5777",
+    "raw_git_commit": "tree ed2eaa7bd250357dcd69239dad2029f6b708a24c\nparent 608772cd93e2d46f22761872c17eacd5b54bdd64\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788565050 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788565050 -0700\n\nTest hardware-valid parent KV cache TP geometry\n"
+  },
+  {
+    "sha": "f441c3ffaec37935aaf0baf89c105a832cbb07ca",
+    "raw_git_commit": "tree 3ab9d050ededeee8509d2f0c352d93859f9952a3\nparent 5597d7b09bff066c97f528800cd48373317c5777\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788566254 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788566254 -0700\n\nMake KV cache TP rank-zero routing backend-safe\n"
+  },
+  {
+    "sha": "546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7",
+    "raw_git_commit": "tree 486bd7be385f9fd3448a3390b2027a280de893b1\nparent f441c3ffaec37935aaf0baf89c105a832cbb07ca\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788821785 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1788821785 -0700\n\nCombine sequence-block and column-sharded KV attention\n"
+  },
+  {
+    "sha": "e64035d993d6aef5535f21ada5293625b3df5f38",
+    "raw_git_commit": "tree 6e4a9a3aeafe958847e2db34304a4068274f5148\nparent 4614fe4a130b0ca7c8486200838a867f6252a03b\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076700 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789145505 -0700\n\nAttach Qwen eager-merge MoE to combined attention layers\n"
+  },
+  {
+    "sha": "3e7d4edfe0287800a713679a4f08f940133c4b08",
+    "raw_git_commit": "tree 09850d2e7ae9cddae22c74e4ee420c3c9626518d\nparent e64035d993d6aef5535f21ada5293625b3df5f38\nparent 546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789145583 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789145583 -0700\n\nIntegrate sequence and KV parallel runners while preserving chiplet ownership\n"
+  },
+  {
+    "sha": "46000c233864340d9892ec684bc1e442bc0fe3e1",
+    "raw_git_commit": "tree 4bf59cffa076f1879326149df875296a9ceb3f41\nparent 3e7d4edfe0287800a713679a4f08f940133c4b08\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789146780 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789146780 -0700\n\nRemove shadowed sequence parallel regressions after branch reconciliation\n"
+  },
+  {
+    "sha": "90443fd2fb3ea3d4eb491e1525f700460b97ed44",
+    "raw_git_commit": "tree 5092b66f5744a07e23458f7ae559b92d70ca0d99\nparent 46000c233864340d9892ec684bc1e442bc0fe3e1\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789148579 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789148579 -0700\n\nKeep KV parallel tests collectable without the parent repository\n"
+  }
+]

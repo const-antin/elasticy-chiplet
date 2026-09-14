@@ -1,0 +1,65 @@
+{
+  "pull_requests": 52,
+  "repositories": {
+    "const-antin/elasticy": 13,
+    "const-antin/elasticy-compiler": 10,
+    "stanford-ppl/step_tl": 29
+  },
+  "states": {
+    "open": 11,
+    "merged": 37,
+    "closed": 4
+  },
+  "collections": {
+    "comments": 1,
+    "reviews": 0,
+    "review-comments": 0,
+    "events": 99,
+    "commits": 559,
+    "files": 1240,
+    "git-commits": 841,
+    "timeline": 690
+  },
+  "detailed_metadata_records": 52,
+  "local_binary_diffs": 52,
+  "local_patch_series": 52,
+  "github_patch_files": 50,
+  "github_diff_files": 50,
+  "github_endpoint_limitations": [
+    {
+      "repository": "const-antin/elasticy",
+      "number": 1,
+      "file": "github.patch",
+      "error": "gh: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (HTTP 406)\n"
+    },
+    {
+      "repository": "const-antin/elasticy",
+      "number": 1,
+      "file": "github.diff",
+      "error": "gh: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (HTTP 406)\n"
+    },
+    {
+      "repository": "stanford-ppl/step_tl",
+      "number": 23,
+      "file": "github.patch",
+      "error": "gh: Sorry, the diff exceeded the maximum number of lines (20000) (HTTP 406)\n"
+    },
+    {
+      "repository": "stanford-ppl/step_tl",
+      "number": 23,
+      "file": "github.diff",
+      "error": "gh: Sorry, the diff exceeded the maximum number of lines (20000) (HTTP 406)\n"
+    }
+  ],
+  "completeness": "Detailed API counts match archived comments, review comments, files and complete local Git commits for every PR. Review/event/timeline collections were paginated. All 52 metadata, descriptions, conversations, local diffs and commit histories are present.",
+  "compressed_patch_series": [
+    {
+      "path": "const-antin/elasticy/1/source.patch.gz",
+      "bytes": 17719433
+    },
+    {
+      "path": "stanford-ppl/step_tl/23/source.patch.gz",
+      "bytes": 103114987
+    }
+  ]
+}

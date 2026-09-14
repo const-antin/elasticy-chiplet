@@ -1,0 +1,22 @@
+[
+  {
+    "sha": "550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+    "raw_git_commit": "tree 4b28c271a1917b272fc924555081e15012c13ba9\nparent 8741d0e6e042866235c2b4a23b541d7a32d86f0a\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789145881 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789145881 -0700\n\nfix: support MoE instruction counts without decoder wraparound\n"
+  },
+  {
+    "sha": "1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+    "raw_git_commit": "tree 3bfabd525a7c411556a283f8ad5d080e33d25a16\nparent 550ecd04e9bf6b03886130bd25be3ed939e7fa08\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789146122 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789146122 -0700\n\nfix: close PMU streams after a late input End\n"
+  },
+  {
+    "sha": "d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+    "raw_git_commit": "tree 114a6c251369d51bc75a92e7f4dcd507bbeab396\nparent 1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789146750 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789146750 -0700\n\nfix: preserve expert-group boundaries through nested reassembly\n"
+  },
+  {
+    "sha": "912b13225413c2dd8898503b926b03e3808c6a0e",
+    "raw_git_commit": "tree b87c5db013463b8a1ca973b1a6f16afd545b0740\nparent d2bfea12e2fa680cdbf140dca049fc91bef81cc1\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789147343 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789147557 -0700\n\ntest: cover MoE selector and IO handshake regressions\n"
+  },
+  {
+    "sha": "7515ce007f72b43c310801a04e2550df968c114a",
+    "raw_git_commit": "tree 57a1a7fd00027db33f373892fd4dafccb11417fe\nparent 912b13225413c2dd8898503b926b03e3808c6a0e\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789149682 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789149682 -0700\n\nfix: preserve indexed address stream boundaries\n"
+  }
+]

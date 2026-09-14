@@ -1,0 +1,545 @@
+diff --git a/test_pytorch/test_extract_qwen3.py b/test_pytorch/test_extract_qwen3.py
+index df749c54a9d2d23c71074506db23b546dc522e45..55349744c998e25ec991c6913b1a9cfd87c156cc 100644
+--- a/test_pytorch/test_extract_qwen3.py
++++ b/test_pytorch/test_extract_qwen3.py
+@@ -2,12 +2,14 @@ import torch
+ from transformers import (
+     AutoConfig,
+ )
++from transformers.cache_utils import DynamicCache, StaticCache
+ 
+ 
+ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
+     Qwen3MoeDecoderLayer,
+     Qwen3MoeSparseMoeBlock,
+     Qwen3MoeMLP,
++    Qwen3MoeAttention,
+ )
+ from torch.export import export
+ from torch.fx.passes.graph_drawer import FxGraphDrawer
+@@ -19,6 +21,165 @@ from models.qwen3 import (
+ )
+ 
+ 
++# Register DynamicCache as a pytree node for torch.export compatibility
++def _flatten_dynamic_cache(cache):
++    """
++    Flatten DynamicCache into a list of tensors and context.
++    Returns: (flat_list, context)
++    """
++    # Extract all key and value tensors from cache layers
++    flat = []
++    layer_info = []  # Store which layers have keys/values
++
++    for layer in cache.layers:
++        has_keys = hasattr(layer, "keys") and layer.keys is not None
++        has_values = hasattr(layer, "values") and layer.values is not None
++        layer_info.append((has_keys, has_values))
++
++        if has_keys:
++            flat.append(layer.keys)
++        if has_values:
++            flat.append(layer.values)
++
++    # Store metadata needed to reconstruct
++    context = {
++        "num_layers": len(cache.layers),
++        "layer_types": [type(layer).__name__ for layer in cache.layers],
++        "layer_info": layer_info,  # Which layers have keys/values
++    }
++    return flat, context
++
++
++def _unflatten_dynamic_cache(flat, context):
++    """
++    Reconstruct DynamicCache from flattened tensors and context.
++    """
++    from transformers.cache_utils import DynamicLayer
++
++    cache = DynamicCache()
++    num_layers = context["num_layers"]
++    layer_info = context.get("layer_info", [(True, True)] * num_layers)
++
++    # Reconstruct layers from flat tensors
++    cache.layers = []
++    flat_idx = 0
++    for i in range(num_layers):
++        layer = DynamicLayer()
++        has_keys, has_values = layer_info[i]
++
++        if has_keys and flat_idx < len(flat):
++            layer.keys = flat[flat_idx]
++            flat_idx += 1
++        else:
++            layer.keys = None
++
++        if has_values and flat_idx < len(flat):
++            layer.values = flat[flat_idx]
++            flat_idx += 1
++        else:
++            layer.values = None
++
++        cache.layers.append(layer)
++
++    return cache
++
++
++"""
++# Register the flatten/unflatten functions for DynamicCache
++torch.utils._pytree.register_pytree_node(
++    DynamicCache,
++    _flatten_dynamic_cache,
++    _unflatten_dynamic_cache,
++)
++"""
++'''
++# Register StaticCache as a pytree node for torch.export compatibility
++def _flatten_static_cache(cache):
++    """
++    Flatten StaticCache into a list of tensors and context.
++    Returns: (flat_list, context)
++    """
++    # Extract all key and value tensors from cache layers
++    flat = []
++    layer_info = []  # Store which layers have keys/values
++
++    for layer in cache.layers:
++        has_keys = hasattr(layer, "keys") and layer.keys is not None
++        has_values = hasattr(layer, "values") and layer.values is not None
++        layer_info.append((has_keys, has_values))
++
++        if has_keys:
++            flat.append(layer.keys)
++        if has_values:
++            flat.append(layer.values)
++
++    # Store metadata needed to reconstruct
++    context = {
++        "num_layers": len(cache.layers),
++        "layer_types": [type(layer).__name__ for layer in cache.layers],
++        "layer_info": layer_info,  # Which layers have keys/values
++        "max_cache_len": (
++            cache.max_cache_len if hasattr(cache, "max_cache_len") else None
++        ),
++    }
++    return flat, context
++
++
++def _unflatten_static_cache(flat, context):
++    """
++    Reconstruct StaticCache from flattened tensors and context.
++    Note: This is a simplified reconstruction that may not work for all StaticCache variations.
++    For proper reconstruction, you'd need to store more metadata about layer types.
++    """
++    from transformers.cache_utils import StaticLayer
++
++    cache = StaticCache.__new__(StaticCache)
++    num_layers = context["num_layers"]
++    layer_info = context.get("layer_info", [(True, True)] * num_layers)
++
++    # Reconstruct layers from flat tensors
++    cache.layers = []
++    flat_idx = 0
++    for i in range(num_layers):
++        # Create a basic StaticLayer - in production, you'd want to use the correct layer type
++        layer = StaticLayer.__new__(StaticLayer)
++        has_keys, has_values = layer_info[i]
++
++        if has_keys and flat_idx < len(flat):
++            layer.keys = flat[flat_idx]
++            flat_idx += 1
++        else:
++            layer.keys = None
++
++        if has_values and flat_idx < len(flat):
++            layer.values = flat[flat_idx]
++            flat_idx += 1
++        else:
++            layer.values = None
++
++        cache.layers.append(layer)
++
++    # Note: max_cache_len is a property computed from layers, so we don't need to set it
++
++    return cache
++
++
++# Register the flatten/unflatten functions for StaticCache
++torch.utils._pytree.register_pytree_node(
++    StaticCache,
++    _flatten_static_cache,
++    _unflatten_static_cache,
++)
++'''
++
++"""
++Qwen3MoeAttention
++Qwen3MoeMLP ✅
++Qwen3MoeSparseMoeBlock  ❌ (data-dependent control flow)
++Qwen3MoeRMSNorm ✅
++"""
++
++
+ def test_static_qwen3_aten_capture():
+     """
+     This test shows the overall flow of how to capture a model's ATen graph.
+@@ -165,3 +326,359 @@ def test_qwen3_moe_custom_op_functional():
+     """
+     TODO: Construct a test that shows your implementation of Qwen3MoeSparseMoeBlockCustomOp is correct.
+     """
++
++
++def test_qwen3_attention():
++    """
++    Test Qwen3MoeAttention ATen graph capture without KV cache.
++
++    https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py#L152
++    """
++
++    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
++
++    # We use the config to load the model to avoid downloading the large weights
++    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
++    model = Qwen3MoeAttention(config, layer_idx=0)
++    model.eval()
++
++    # Prepare dummy inputs matching input shape
++    batch_size, seq_length, hidden_size = 1, 10, config.hidden_size
++
++    # hidden_states: [batch_size, seq_length, hidden_size]
++    hidden_states = torch.randn(batch_size, seq_length, hidden_size)
++
++    # position_embeddings: tuple of (cos, sin) for RoPE
++    # Shape should be [batch_size, seq_length, head_dim] or [1, seq_length, head_dim]
++    head_dim = getattr(
++        config, "head_dim", config.hidden_size // config.num_attention_heads
++    )
++    cos = torch.randn(1, seq_length, head_dim)
++    sin = torch.randn(1, seq_length, head_dim)
++    position_embeddings = (cos, sin)
++
++    # attention_mask: [batch_size, 1, seq_length, seq_length] for causal mask
++    # As we are testing decoding, we can set it to None
++    attention_mask = None
++
++    # past_key_values and cache_position can be None for initial forward pass
++    past_key_values = None
++    cache_position = None
++
++    # Capture ATen graph using torch.export
++    try:
++        exported_program = export(
++            model,
++            (
++                hidden_states,
++                position_embeddings,
++                attention_mask,
++                past_key_values,
++                cache_position,
++            ),
++        )
++        print("✅ Export succeeded!")
++
++        visualize_aten_graph(
++            exported_program,
++            print_op_set=True,
++            graph_format=["tabular", "svg"],
++            graph_name="qwen3_attention",
++        )
++    except Exception as e:
++        print(f"\n\n❌ Export failed: \n\n{e}")
++        return None
++
++
++def test_qwen3_attention_with_cache():
++    """
++    Test Qwen3MoeAttention ATen graph capture with DynamicCache.
++    This tests the KV cache update path in the attention mechanism.
++
++    https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py#L152
++    """
++
++    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
++
++    # We use the config to load the model to avoid downloading the large weights
++    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
++    model = Qwen3MoeAttention(config, layer_idx=0)
++    model.eval()
++
++    # Prepare dummy inputs matching input shape
++    # For decoding with cache, we use a longer sequence to test cache behavior
++    batch_size, seq_length, hidden_size = 1, 5, config.hidden_size
++    past_seq_length = 10  # Previous tokens in cache
++    total_seq_length = past_seq_length + seq_length
++
++    # hidden_states: [batch_size, seq_length, hidden_size]
++    hidden_states = torch.randn(batch_size, seq_length, hidden_size)
++
++    # position_embeddings: tuple of (cos, sin) for RoPE
++    # IMPORTANT: cos/sin should match the CURRENT sequence length being processed
++    # The shape should be [batch_size, seq_length, head_dim]
++    head_dim = getattr(
++        config, "head_dim", config.hidden_size // config.num_attention_heads
++    )
++    cos = torch.randn(batch_size, seq_length, head_dim)
++    sin = torch.randn(batch_size, seq_length, head_dim)
++    position_embeddings = (cos, sin)
++
++    # attention_mask: None or [batch_size, 1, seq_length, total_seq_length]
++    attention_mask = None
++
++    # Initialize DynamicCache with past key-values
++    # Keys and values shape: [batch_size, num_key_value_heads, past_seq_length, head_dim]
++    num_key_value_heads = config.num_key_value_heads
++    past_key_values = DynamicCache()
++
++    # Pre-fill the cache with dummy past keys and values for layer 0
++    past_keys = torch.randn(batch_size, num_key_value_heads, past_seq_length, head_dim)
++    past_values = torch.randn(
++        batch_size, num_key_value_heads, past_seq_length, head_dim
++    )
++    past_key_values.update(past_keys, past_values, layer_idx=0)
++
++    # cache_position: [seq_length] tensor indicating positions of current tokens
++    # For continuing from past cache, positions would be [10, 11, 12, 13, 14]
++    cache_position = torch.arange(past_seq_length, total_seq_length, dtype=torch.long)
++
++    # Capture ATen graph using torch.export
++    try:
++        exported_program = export(
++            model,
++            (
++                hidden_states,
++                position_embeddings,
++                attention_mask,
++                past_key_values,
++                cache_position,
++            ),
++        )
++        print("✅ Export with cache succeeded!")
++
++        visualize_aten_graph(
++            exported_program,
++            print_op_set=True,
++            graph_format=["tabular", "svg"],
++            graph_name="qwen3_attention_with_cache",
++        )
++    except Exception as e:
++        print(f"\n\n❌ Export with cache failed: \n\n{e}")
++        import traceback
++
++        traceback.print_exc()
++        return None
++
++
++def test_qwen3_attention_with_static_cache():
++    """
++    Test Qwen3MoeAttention ATen graph capture with StaticCache.
++    StaticCache has fixed shapes which makes it more compatible with torch.export.
++
++    https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py#L152
++    """
++
++    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
++
++    # We use the config to load the model to avoid downloading the large weights
++    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
++    model = Qwen3MoeAttention(config, layer_idx=0)
++    model.eval()
++
++    # Prepare dummy inputs matching input shape
++    batch_size, seq_length, hidden_size = 1, 5, config.hidden_size
++    max_cache_len = 20  # Maximum cache length for StaticCache
++
++    # hidden_states: [batch_size, seq_length, hidden_size]
++    hidden_states = torch.randn(batch_size, seq_length, hidden_size)
++
++    # position_embeddings: tuple of (cos, sin) for RoPE
++    # IMPORTANT: cos/sin should match the CURRENT sequence length being processed,
++    # not the max_cache_len. The cache_position is used to select which positions.
++    head_dim = getattr(
++        config, "head_dim", config.hidden_size // config.num_attention_heads
++    )
++    # Shape: [batch_size, seq_length, head_dim] to match current input
++    cos = torch.randn(batch_size, seq_length, head_dim)
++    sin = torch.randn(batch_size, seq_length, head_dim)
++    position_embeddings = (cos, sin)
++
++    # attention_mask: None
++    attention_mask = None
++
++    # Initialize StaticCache with fixed shapes
++    # StaticCache requires: config, batch_size, max_cache_len, and dtype
++    past_key_values = StaticCache(
++        config=config,
++        batch_size=batch_size,
++        max_cache_len=max_cache_len,
++        device=hidden_states.device,
++        dtype=hidden_states.dtype,
++    )
++
++    # cache_position: [seq_length] tensor indicating positions of current tokens
++    # For the first call, this would be [0, 1, 2, 3, 4]
++    cache_position = torch.arange(0, seq_length, dtype=torch.long)
++
++    # Capture ATen graph using torch.export
++    try:
++        exported_program = export(
++            model,
++            (
++                hidden_states,
++                position_embeddings,
++                attention_mask,
++                past_key_values,
++                cache_position,
++            ),
++        )
++        print("✅ Export with StaticCache succeeded!")
++
++        visualize_aten_graph(
++            exported_program,
++            print_op_set=True,
++            graph_format=["tabular", "svg"],
++            graph_name="qwen3_attention_with_static_cache",
++        )
++    except Exception as e:
++        print(f"\n\n❌ Export with StaticCache failed: \n\n{e}")
++        import traceback
++
++        traceback.print_exc()
++        return None
++
++
++def test_qwen3_attention_compile():
++    """
++    Test Qwen3MoeAttention ATen graph capture using torch.compile with DynamicCache.
++    This tests the KV cache update path in the attention mechanism.
++
++    https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py#L152
++    """
++
++    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
++
++    # We use the config to load the model to avoid downloading the large weights
++    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
++    model = Qwen3MoeAttention(config, layer_idx=0)
++    model.eval()
++
++    # Prepare dummy inputs matching input shape
++    # For decoding with cache, we use a longer sequence to test cache behavior
++    batch_size, seq_length, hidden_size = 1, 5, config.hidden_size
++    past_seq_length = 10  # Previous tokens in cache
++    total_seq_length = past_seq_length + seq_length
++
++    # hidden_states: [batch_size, seq_length, hidden_size]
++    hidden_states = torch.randn(batch_size, seq_length, hidden_size)
++
++    # position_embeddings: tuple of (cos, sin) for RoPE
++    # IMPORTANT: cos/sin should match the CURRENT sequence length being processed
++    # The shape should be [batch_size, seq_length, head_dim]
++    head_dim = getattr(
++        config, "head_dim", config.hidden_size // config.num_attention_heads
++    )
++    cos = torch.randn(batch_size, seq_length, head_dim)
++    sin = torch.randn(batch_size, seq_length, head_dim)
++    position_embeddings = (cos, sin)
++
++    # attention_mask: None or [batch_size, 1, seq_length, total_seq_length]
++    attention_mask = None
++
++    # Initialize DynamicCache with past key-values
++    # Keys and values shape: [batch_size, num_key_value_heads, past_seq_length, head_dim]
++    num_key_value_heads = config.num_key_value_heads
++    past_key_values = DynamicCache()
++
++    # Pre-fill the cache with dummy past keys and values for layer 0
++    past_keys = torch.randn(batch_size, num_key_value_heads, past_seq_length, head_dim)
++    past_values = torch.randn(
++        batch_size, num_key_value_heads, past_seq_length, head_dim
++    )
++    past_key_values.update(past_keys, past_values, layer_idx=0)
++
++    # cache_position: [seq_length] tensor indicating positions of current tokens
++    # For continuing from past cache, positions would be [10, 11, 12, 13, 14]
++    cache_position = torch.arange(past_seq_length, total_seq_length, dtype=torch.long)
++
++    # Capture ATen graph using torch.compile with a custom backend
++    captured_graph = None
++
++    def capture_backend(gm: torch.fx.GraphModule, example_inputs):
++        """Custom backend that captures the graph and returns the original module."""
++        nonlocal captured_graph
++        captured_graph = gm
++        return gm
++
++    try:
++        # Compile with custom backend to capture the ATen graph
++        compiled_model = torch.compile(model, backend=capture_backend)
++
++        # Run the compiled model to trigger graph capture
++        output = compiled_model(
++            hidden_states,
++            position_embeddings,
++            attention_mask,
++            past_key_values,
++            cache_position,
++        )
++
++        if captured_graph is not None:
++            print("✅ Compile succeeded!")
++
++            # Visualize the captured graph
++            print("\n===== ATen Ops in Compiled Graph =====")
++            aten_ops = set()
++            for node in captured_graph.graph.nodes:
++                if node.op == "call_function":
++                    aten_ops.add(str(node.target))
++
++            for op in sorted(aten_ops):
++                print(op)
++            print("======================================")
++            print(f"Total ATen Ops: {len(aten_ops)}")
++
++            # Save graph visualization
++            import io
++            import contextlib
++            from torch.fx.passes.graph_drawer import FxGraphDrawer
++
++            # Save tabular format
++            try:
++                buffer = io.StringIO()
++                with contextlib.redirect_stdout(buffer):
++                    captured_graph.graph.print_tabular()
++                tabular_output = buffer.getvalue()
++
++                timestamp = time.strftime("%m%d_%H%M%S")
++                tabular_file = f"qwen3_attention_compile_{timestamp}.txt"
++                with open(tabular_file, "w") as f:
++                    f.write(tabular_output)
++                print(f"✓ Saved tabular graph as {tabular_file}")
++            except Exception as tab_error:
++                print(f"✗ Could not save tabular: {tab_error}")
++
++            # Save DOT format
++            try:
++                timestamp = time.strftime("%m%d_%H%M%S")
++                dot_file = f"qwen3_attention_compile_{timestamp}.dot"
++                dot_content = (
++                    FxGraphDrawer(captured_graph, "qwen3_attention_compile")
++                    .get_dot_graph()
++                    .to_string()
++                )
++                with open(dot_file, "w") as file:
++                    file.write(dot_content)
++                print(f"✓ Saved graph as {dot_file}")
++            except Exception as dot_error:
++                print(f"✗ Could not save DOT: {dot_error}")
++        else:
++            print("❌ Graph capture failed: captured_graph is None")
++
++    except Exception as e:
++        print(f"\n\n❌ Compile failed: \n\n{e}")
++        import traceback
++
++        traceback.print_exc()
++        return None

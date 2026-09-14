@@ -1,0 +1,1066 @@
+diff --git a/docs/address-stream.md b/docs/address-stream.md
+index ee5ee137..5ee901bd 100644
+--- a/docs/address-stream.md
++++ b/docs/address-stream.md
+@@ -17,6 +17,7 @@ Selectors and metadata use the same address and boundary logic as tensors.
+ | --- | --- | --- |
+ | Self | None | One configured walk from base |
+ | Pulse | Input and trigger rank | A walk per qualifying boundary |
++| IndexedPulse | Address input, scale and trigger rank | A walk from base + input * scale per qualifying boundary, with the input stops merged like Pulse |
+ | Address | Address input and scale | Walk from base + input * scale |
+ | KV | Index/length inputs, row/position strides | Length walks, or just the last position for append |
+ 
+diff --git a/sim/dam/runtime/src/fabric.rs b/sim/dam/runtime/src/fabric.rs
+index 1bbd7850..acf1b4cb 100644
+--- a/sim/dam/runtime/src/fabric.rs
++++ b/sim/dam/runtime/src/fabric.rs
+@@ -296,6 +296,9 @@ fn available(
+         }
+     }
+ }
++// Includes the count header; matches ModernHeteroSystem.NUM_MAX_INSTRUCTIONS.
++const INSTRUCTION_CAPACITY: usize = 1024;
++
+ fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
+     let text = fs::read_to_string(path)?;
+     let lines: Vec<_> = text
+@@ -306,7 +309,7 @@ fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
+     ensure!(!lines.is_empty(), "empty instruction file");
+     let count = usize::from_str_radix(lines[0], 16).context("instruction count")?;
+     ensure!(
+-        count < 512 && lines.len() == count + 1,
++        count < INSTRUCTION_CAPACITY && lines.len() == count + 1,
+         "invalid instruction count/length"
+     );
+     lines[1..]
+@@ -746,6 +749,41 @@ mod tests {
+     use std::sync::mpsc;
+     use std::time::Duration;
+ 
++    #[test]
++    fn instruction_capacity_matches_hardware() {
++        let hardware = include_str!("../../../../src/System/ModernHeteroSystem.bsv");
++        assert!(hardware.contains(&format!(
++            "typedef {INSTRUCTION_CAPACITY} NUM_MAX_INSTRUCTIONS;"
++        )));
++    }
++
++    #[test]
++    fn instruction_capacity_includes_count_header() {
++        let path = std::env::temp_dir().join(format!(
++            "dam-instruction-capacity-{}.hex",
++            std::process::id()
++        ));
++        for count in [820, 1023] {
++            fs::write(
++                &path,
++                format!("{count:08x}\n{}", "00000001\n".repeat(count)),
++            )
++            .unwrap();
++            let parsed =
++                instructions(&path, 1).expect("valid workload must fit 1024-entry decoder");
++            assert_eq!(parsed.len(), count);
++            assert!(parsed.iter().all(|words| words == &[1]));
++        }
++        fs::write(&path, format!("00000400\n{}", "00000001\n".repeat(1024))).unwrap();
++        assert!(
++            instructions(&path, 1).is_err(),
++            "header needs one decoder entry"
++        );
++        fs::write(&path, "00000334\n00000001\n").unwrap();
++        assert!(instructions(&path, 1).is_err(), "truncated input must fail");
++        fs::remove_file(path).unwrap();
++    }
++
+     fn exercise(epochs: Arc<Epochs>, histories: Vec<Vec<Vec<Activity>>>) -> Vec<Result<bool>> {
+         let (tx, rx) = mpsc::channel();
+         for (index, node_epochs) in histories.into_iter().enumerate() {
+diff --git a/src/Misc/SerDesInstruction.bsv b/src/Misc/SerDesInstruction.bsv
+index 9f08aee0..92014788 100644
+--- a/src/Misc/SerDesInstruction.bsv
++++ b/src/Misc/SerDesInstruction.bsv
+@@ -93,7 +93,7 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
+         Bit#(32) count = truncate(countBits);
+         
+         // Assert that the count is smaller than maxInstructions
+-        if (count > fromInteger(valueOf(maxInstructions))) begin
++        if (count >= fromInteger(valueOf(maxInstructions))) begin
+             `DEBUG_SERDESINSTRUCTION_DISPLAY(("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions)));
+             $finish(1);
+         end
+diff --git a/src/SCU/Configs.bsv b/src/SCU/Configs.bsv
+index 026c0d9e..f63a127a 100644
+--- a/src/SCU/Configs.bsv
++++ b/src/SCU/Configs.bsv
+@@ -571,6 +571,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
+             endcase
+             case (x.start) matches
+                 tagged Pulse .p: input_indices[0] = tagged Valid p.input_idx;
++                tagged IndexedPulse .p: input_indices[0] = tagged Valid p.input_idx;
+                 tagged Address .a: input_indices[0] = tagged Valid a.input_idx;
+                 tagged KV .k: begin
+                     input_indices[0] = tagged Valid k.idx_in_idx;
+@@ -809,6 +810,9 @@ typedef union tagged {
+ typedef union tagged {
+     void Self;
+     struct { PortID input_idx; StopToken trigger_rank; } Pulse;
++    // Start a pulse-like walk from an indexed base. The qualifying control's
++    // physical and logical stops are merged with the configured walk.
++    struct { PortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
+     struct { PortID input_idx; UInt#(64) scale; } Address;
+     // Read: seq_len walks at position_stride spacing. last_only selects just
+     // max(seq_len-1,0), for cache append writes. Zero seq_len emits no reads.
+diff --git a/src/SCU/MetaComplexControl.bsv b/src/SCU/MetaComplexControl.bsv
+index 8a13878e..922a5001 100644
+--- a/src/SCU/MetaComplexControl.bsv
++++ b/src/SCU/MetaComplexControl.bsv
+@@ -179,7 +179,10 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
+                     d.valid = True; d.offers = 1; d.consume = metaLane(p);
+                     d.results[0] = metaForward(h[p], p);
+                     if (h[p].st >= c.rank) begin
+-                        d.results[0].st = h[p].st + w.saved_st;
++                        // Match DFSIM: child merges may already promote st.
++                        // Normalize every expert boundary, then close this
++                        // selector group only after its last local expert.
++                        d.results[0].st = c.rank + (w.mask == 0 ? w.saved_st : 0);
+                         d.next_state.locked = False;
+                     end
+                 end else if (h[p].valid && h[p].end_token) begin
+diff --git a/src/SCU/elements/AddressStream.bsv b/src/SCU/elements/AddressStream.bsv
+index a1268f5b..16b5875d 100644
+--- a/src/SCU/elements/AddressStream.bsv
++++ b/src/SCU/elements/AddressStream.bsv
+@@ -246,6 +246,11 @@ module mkAddressStream(AddressStream);
+                 Bool launch = True;
+                 case (cfg.start) matches
+                     tagged Pulse .p: launch = st >= p.trigger_rank;
++                    tagged IndexedPulse .p: begin
++                        launch = st >= p.trigger_rank;
++                        if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
++                        base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(p.scale);
++                    end
+                     tagged Address .a: begin
+                         if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
+                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(a.scale);
+@@ -334,6 +339,7 @@ module mkAddressStream(AddressStream);
+             Bool merge = False;
+             case (cfg.start) matches
+                 tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
++                tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+                 tagged KV .k: if (!k.last_only) begin
+                     trigger = k.trigger_rank; merge = True;
+                     if (remaining == 1) begin
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index a698feb2..49a3f7e2 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -223,6 +223,7 @@ module mkBSV_PMU#(
+     // standalone Tag_EndToken on each output after that output's final real beat.
+     Reg#(Bool) rg_data_stream_closed  <- mkConfigReg(False);
+     Reg#(Bool) rg_token_stream_closed <- mkConfigReg(False);
++    Reg#(Bool) rg_data_end_announced <- mkConfigReg(False);
+     // Snapshot of rg_last_written taken on the data-side end-token beat, i.e. the
+     // location of the final stored tile. The read side needs this to tell the last
+     // read of the LAST chunk from the last read of every other chunk: `dealloc`
+@@ -1249,6 +1250,8 @@ module mkBSV_PMU#(
+             // a recycled VP could otherwise make isFinalDataBeat fire early.
+             if (rg_data_stream_closed) begin
+                 rg_data_stream_closed <= False;
++                rg_token_stream_closed <= False;
++                rg_data_end_announced <= False;
+                 rg_et_last_loc        <= tagged Invalid;
+                 rg_release_closed     <= False;
+             end
+@@ -3361,6 +3364,27 @@ module mkBSV_PMU#(
+             return False;
+     endfunction
+ 
++    // The final read can retire BEFORE the separate input End beat arrives.
++    // In that order do_ack cannot recognize a final beat, and no later data
++    // acknowledgement will revisit the close. Token End is ordered after every
++    // read ref; once both streams close and every read/accum path drains, emit
++    // the missing End. Never let it overtake a buffered tile or a repeat.
++    rule close_drained_nonparallel_stream (
++            configured == CONFIGURED && !w_reconfiguring && !w_restoring
++            && !rg_parallel_active && !rg_passthrough
++            && rg_data_stream_closed && rg_token_stream_closed
++            && !rg_data_end_announced
++            && !isValid(rg_next_to_dequeue) && !isValid(rg_next_pending_load)
++            && !isValid(rg_token_lookahead_loc) && !repeat_in_progress
++            && !load_buf.notEmpty && !rg_pending_ack_data[0]
++            && !rg_load_bram_pending[1] && !oc_read_active
++            && !rg_accum_bram_pending[1] && !rg_accum_dirty
++            && !rg_accum_reducing && !rg_pr_reading
++            && !isValid(rg_pending_token_out[0]) && !isValid(rg_par_pending_token));
++        rg_data_et_pending[0] <= True;
++        rg_data_end_announced <= True;
++    endrule
++
+     PulseWire do_deq <- mkPulseWire;
+     rule deq if (do_deq);
+         load_buf.deq;
+@@ -3374,8 +3398,10 @@ module mkBSV_PMU#(
+     rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
+         // The stream's last real data beat has gone out: arm the standalone
+         // Tag_EndToken that now follows it.
+-        if (isFinalDataBeat(e))
++        if (isFinalDataBeat(e)) begin
+             rg_data_et_pending[0] <= True;
++            rg_data_end_announced <= True;
++        end
+         // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
+         //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
+         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
+@@ -3902,6 +3928,7 @@ module mkBSV_PMU#(
+         // End-token transport state is per-stream; a reconfigure starts a new one.
+         rg_data_stream_closed  <= False;
+         rg_token_stream_closed <= False;
++        rg_data_end_announced <= False;
+         rg_et_last_loc         <= tagged Invalid;
+         rg_last_stored_loc     <= tagged Invalid;
+         rg_release_closed      <= False;
+diff --git a/src/System/ModernHeteroSystem.bsv b/src/System/ModernHeteroSystem.bsv
+index 2679390a..0bde5449 100644
+--- a/src/System/ModernHeteroSystem.bsv
++++ b/src/System/ModernHeteroSystem.bsv
+@@ -33,7 +33,8 @@ import PMUTypes::*;
+ import OffChipCredit::*;
+ import AddressStream::*;
+ 
+-typedef 512 NUM_MAX_INSTRUCTIONS;
++// Includes the count header; keep DAM runtime instruction capacity in sync.
++typedef 1024 NUM_MAX_INSTRUCTIONS;
+ 
+ interface ModernHeteroSystem;
+     // One external memory connection per IO group, indexed like io_units.
+diff --git a/test/ARDynamicEndTokenTest.bsv b/test/ARDynamicEndTokenTest.bsv
+new file mode 100644
+index 00000000..d5bf5cd6
+--- /dev/null
++++ b/test/ARDynamicEndTokenTest.bsv
+@@ -0,0 +1,65 @@
++import Vector::*;
++import Types::*;
++import Parameters::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import Configs::*;
++import StmtFSM::*;
++import ReconfigurableIOUnit::*;
++
++(* synthesize *)
++module mkARDynamicEndTokenTest(Empty);
++    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkPipelineFIFOF);
++    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkPipelineFIFOF);
++    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0};
++    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid gid);
++    let dut <- mkReconfigurableIOUnit(ins, outs, my_id, 0);
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    Reg#(UInt#(32)) ends <- mkReg(0);
++    Reg#(UInt#(32)) count <- mkReg(0);
++    Reg#(Bool) burst <- mkReg(False);
++    Reg#(Bool) backpressure <- mkReg(False);
++    rule tick;
++        cycles <= cycles + 1;
++        dut.offchip_read_credit_grant(True);
++        dut.offchip_write_credit_grant(False);
++        if (cycles == 500) begin $display("FAIL: dynamic reader lost End"); $finish(1); end
++    endrule
++    rule consume (!backpressure || cycles % 7 == 0);
++        ChannelMessage msg = unpack(outs[0].first);
++        outs[0].deq;
++        if (msg.body matches tagged Tag_EndToken) begin
++            if (ends != 0 || count != (burst ? 2 : 0)) begin $display("FAIL: early or duplicate End"); $finish(1); end
++            ends <= ends + 1;
++        end else if (msg.body matches tagged Tag_Data {.d, .st, .tst}) begin
++            if (!burst || count >= 2 || ends != 0 || d != tagged Tag_Tile 0 ||
++                st != (count == 0 ? 0 : 1) || tst != 0) begin
++                $display("FAIL: unexpected synthetic data or stop rank"); $finish(1);
++            end
++            count <= count + 1;
++        end else begin $display("FAIL: unexpected message"); $finish(1); end
++    endrule
++    mkAutoFSM(seq
++        action
++            let b <- $test$plusargs("burst"); burst <= b;
++            let bp <- $test$plusargs("backpressure"); backpressure <= bp;
++        endaction
++        action
++            Vector#(8, UInt#(32)) shape = replicate(0); shape[0]=2;
++            dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic AR_DynCfg {
++                output_idx: 0, pulse_in_idx: 0, tensor_shape: shape,
++                out_shape: shape, stride: replicate(1), transposed: False,
++                file_path_id: -1, trigger_rank: 2 }, gid.sid);
++        endaction
++        delay(8);
++        if (burst) ins[0].enq(pack(ChannelMessage {
++            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 2, 0), id: gid}));
++        ins[0].enq(pack(ChannelMessage {body: tagged Tag_EndToken, id: gid}));
++        await(ends == 1);
++        delay(32);
++        action
++            if (!dut.all_outputs_end_token_dequeued) begin $display("FAIL: reader not done"); $finish(1); end
++            else $display("PASS: dynamic reader forwards End once (burst=%0d backpressure=%0d)", burst, backpressure);
++        endaction
++    endseq);
++endmodule
+diff --git a/test/ARDynamicEndTokenTest.md b/test/ARDynamicEndTokenTest.md
+new file mode 100644
+index 00000000..aab20232
+--- /dev/null
++++ b/test/ARDynamicEndTokenTest.md
+@@ -0,0 +1,17 @@
++# Dynamic reader End with pipeline FIFOs
++
++The shared MoE run showed dynamic weight readers with input End present, no output End, and their IO done bit false. This version uses the current unified `mkReconfigurableIOUnit` and the pipeline FIFOs used by its production wrapper.
++
++`file_path_id = -1` selects the current file adapter's deterministic synthetic read response. The burst cases therefore check two zero payloads as well as their physical and logical stop ranks. The empty cases exercise a delayed trailing End without issuing memory reads.
++
++```sh
++make b_compile b_link TOPFILE=test/ARDynamicEndTokenTest.bsv TOPMODULE=mkARDynamicEndTokenTest \
++  'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=1' \
++  B_SIM_BUILD_DIR=build/ar-dynamic-end BIN_DIR=build/ar-dynamic-end/bin
++build/ar-dynamic-end/bin/mkARDynamicEndTokenTest_b_sim
++build/ar-dynamic-end/bin/mkARDynamicEndTokenTest_b_sim +burst
++build/ar-dynamic-end/bin/mkARDynamicEndTokenTest_b_sim +backpressure
++build/ar-dynamic-end/bin/mkARDynamicEndTokenTest_b_sim +burst +backpressure
++```
++
++The default stream is empty; `+burst` supplies one trigger generating two tiles. All use pipeline FIFOs and read-only credit grants. Each run checks data count and stop ranks, exactly one End after the data, and the IO completion bit. Require PASS and no FAIL, rather than relying on Bluesim exit status.
+diff --git a/test/ARDynamicPassthroughTest.bsv b/test/ARDynamicPassthroughTest.bsv
+new file mode 100644
+index 00000000..d1ad15b9
+--- /dev/null
++++ b/test/ARDynamicPassthroughTest.bsv
+@@ -0,0 +1,81 @@
++import Vector::*;
++import Types::*;
++import Parameters::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import Configs::*;
++import StmtFSM::*;
++import ReconfigurableIOUnit::*;
++
++(* synthesize *)
++module mkARDynamicPassthroughTest(Empty);
++    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkPipelineFIFOF);
++    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkPipelineFIFOF);
++    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0};
++    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid gid);
++    let dut <- mkReconfigurableIOUnit(ins, outs, my_id, 0);
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    Reg#(UInt#(32)) ends <- mkReg(0);
++    Reg#(UInt#(32)) count <- mkReg(0);
++    Reg#(Bool) burst <- mkReg(False);
++    Reg#(Bool) backpressure <- mkReg(False);
++    Reg#(UInt#(32)) forwarded <- mkReg(0);
++    rule drain_passthrough;
++        ChannelMessage msg = unpack(outs[1].first);
++        outs[1].deq;
++        if (forwarded != 0 || msg.body != tagged Tag_Data tuple3(tagged Tag_Tile 42, 1, 0)) begin
++            $display("FAIL: duplicated or corrupted passthrough, count=%0d", forwarded); $finish(1);
++        end
++        forwarded <= forwarded + 1;
++    endrule
++    rule tick;
++        cycles <= cycles + 1;
++        dut.offchip_read_credit_grant(True);
++        dut.offchip_write_credit_grant(False);
++        if (cycles == 500) begin $display("FAIL: dynamic reader lost End"); $finish(1); end
++    endrule
++    rule consume (!backpressure || cycles % 7 == 0);
++        ChannelMessage msg = unpack(outs[0].first);
++        outs[0].deq;
++        if (msg.body matches tagged Tag_EndToken) begin
++            if (ends != 0 || count != (burst ? 2 : 0)) begin $display("FAIL: early or duplicate End"); $finish(1); end
++            ends <= ends + 1;
++        end else if (msg.body matches tagged Tag_Data {.d, .st, .tst}) begin
++            if (!burst || count >= 2 || ends != 0 || d != tagged Tag_Tile 0 ||
++                st != (count == 0 ? 0 : 1) || tst != 0) begin
++                $display("FAIL: unexpected synthetic data or stop rank"); $finish(1);
++            end
++            count <= count + 1;
++        end else begin $display("FAIL: unexpected message"); $finish(1); end
++    endrule
++    mkAutoFSM(seq
++        action
++            let b <- $test$plusargs("burst"); burst <= b;
++            let bp <- $test$plusargs("backpressure"); backpressure <= bp;
++        endaction
++        action
++            Vector#(8, UInt#(32)) shape = replicate(0); shape[0]=2;
++            dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic AR_DynCfg {
++                output_idx: 0, pulse_in_idx: 0, tensor_shape: shape,
++                out_shape: shape, stride: replicate(1), transposed: False,
++                file_path_id: -1, trigger_rank: 2 }, gid.sid);
++        endaction
++        delay(8);
++        ins[1].enq(pack(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile 42, 1, 0), id: gid}));
++        delay(24);
++        action
++            if (forwarded != 1) begin $display("FAIL: passthrough blocked while reader has no trigger"); $finish(1); end
++        endaction
++        // A below-threshold trigger must be consumed without emitting data.
++        ins[0].enq(pack(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 1, 0), id: gid}));
++        if (burst) ins[0].enq(pack(ChannelMessage {
++            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 2, 0), id: gid}));
++        ins[0].enq(pack(ChannelMessage {body: tagged Tag_EndToken, id: gid}));
++        await(ends == 1);
++        delay(32);
++        action
++            if (!dut.all_outputs_end_token_dequeued) begin $display("FAIL: reader not done"); $finish(1); end
++            else $display("PASS: passthrough forwards once while trigger absent; below-rank trigger consumed; reader End once (burst=%0d backpressure=%0d)", burst, backpressure);
++        endaction
++    endseq);
++endmodule
+diff --git a/test/ARDynamicPassthroughTest.md b/test/ARDynamicPassthroughTest.md
+new file mode 100644
+index 00000000..c65b1e7c
+--- /dev/null
++++ b/test/ARDynamicPassthroughTest.md
+@@ -0,0 +1,17 @@
++# Dynamic reader must not duplicate unrelated passthrough lanes
++
++This current unified IO-wrapper test supplies one flit to an unclaimed physical lane while leaving the reader trigger lane empty for 24 cycles. Exactly one copy must emerge. It then supplies a below-threshold trigger (which must be consumed without output), optionally one qualifying trigger, and End. Pipeline FIFOs reproduce the shared simulator's wrapper behavior, and `file_path_id = -1` makes qualifying reads return deterministic zero payloads.
++
++The old reader could duplicate passthrough while its trigger lane was empty because its acceptance query inherited a trigger-present guard. The unified engine avoids that coupling with independent per-lane classify, passthrough, and dequeue rules; this regression protects that behavior without restoring the retired reader.
++
++```sh
++make b_compile b_link TOPFILE=test/ARDynamicPassthroughTest.bsv TOPMODULE=mkARDynamicPassthroughTest \
++  'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=1' \
++  B_SIM_BUILD_DIR=build/ar-dynamic-passthrough BIN_DIR=build/ar-dynamic-passthrough/bin
++build/ar-dynamic-passthrough/bin/mkARDynamicPassthroughTest_b_sim
++build/ar-dynamic-passthrough/bin/mkARDynamicPassthroughTest_b_sim +burst
++build/ar-dynamic-passthrough/bin/mkARDynamicPassthroughTest_b_sim +backpressure
++build/ar-dynamic-passthrough/bin/mkARDynamicPassthroughTest_b_sim +burst +backpressure
++```
++
++Require PASS and no FAIL in every run. Each verifies exactly one passthrough copy, the expected reader data count and stop ranks, exactly one End, and the reader completion bit. Bluesim can exit zero on `$finish(1)`, so exit status alone is insufficient.
+diff --git a/test/Misc/InstructionCapacityTest.bsv b/test/Misc/InstructionCapacityTest.bsv
+new file mode 100644
+index 00000000..3283a291
+--- /dev/null
++++ b/test/Misc/InstructionCapacityTest.bsv
+@@ -0,0 +1,29 @@
++package InstructionCapacityTest;
++import SerDesInstruction::*;
++import StmtFSM::*;
++
++(* synthesize *)
++module mkInstructionCapacityTest(Empty);
++    InstructionDecoder#(Bit#(32), 1024) decoder <- mkInstructionDecoder;
++    Reg#(UInt#(32)) expected <- mkReg(1);
++    mkAutoFSM(seq
++        // Allow the file decoder to initialize before checking hasMore.
++        delay(2);
++        while (decoder.hasMore) action
++            let value <- decoder.readInstruction;
++            if (value != pack(expected)) begin
++                $display("FAIL: instruction %0d decoded as %0d", expected, value);
++                $finish(1);
++            end
++            expected <= expected + 1;
++        endaction
++        action
++            if (expected != 1024) begin
++                $display("FAIL: decoded %0d instructions", expected - 1);
++                $finish(1);
++            end
++            $display("PASS: decoded all 1023 instructions without address wrap");
++        endaction
++    endseq);
++endmodule
++endpackage
+diff --git a/test/Misc/InstructionCapacityTest.md b/test/Misc/InstructionCapacityTest.md
+new file mode 100644
+index 00000000..896ead69
+--- /dev/null
++++ b/test/Misc/InstructionCapacityTest.md
+@@ -0,0 +1,25 @@
++# Instruction capacity regression
++
++The decoder has 1024 entries: one count header and at most 1023 payloads.
++`sim/dam/runtime/src/fabric.rs` tests 820 and 1023 valid payloads, overflow at
++1024, malformed lengths, and agreement with the hardware capacity constant.
++Changing the system limit from 512 to 1024 doubles the instruction `RegFile`
++depth and widens its address from 9 to 10 bits. The first entry remains the
++count header, so this storage change provides 1023 payload slots rather than
++1024 payload instructions.
++
++Run `cargo test --locked --manifest-path sim/dam/runtime/Cargo.toml`.
++
++For the hardware boundary test, build:
++
++```
++make b_compile b_link TOPFILE=test/Misc/InstructionCapacityTest.bsv TOPMODULE=mkInstructionCapacityTest B_SIM_BUILD_DIR=build/instruction-capacity-test BIN_DIR=build/instruction-capacity-test/bin
++```
++
++Run the resulting binary from a directory containing `instructions.hex` with
++header `000003ff`, followed by the numbers 1 through 1023 as eight-digit hex,
++one per line. It must print `PASS: decoded all 1023 instructions without address wrap`.
++The test checks every payload value, so addressing the header again or skipping
++an entry fails. A file headed `00000400` with 1024 payloads must terminate during
++decoder initialization without printing PASS. Bluesim may return exit status zero
++for `$finish(1)`, so inspect its output as well as the process status.
+diff --git a/test/PMULateEndTokenTest.bsv b/test/PMULateEndTokenTest.bsv
+new file mode 100644
+index 00000000..c770aeda
+--- /dev/null
++++ b/test/PMULateEndTokenTest.bsv
+@@ -0,0 +1,93 @@
++package PMULateEndTokenTest;
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import StmtFSM::*;
++import Configs::*;
++import Types::*;
++import Parameters::*;
++import ReconfigurableMemoryUnit::*;
++(* synthesize *)
++module mkPMULateEndTokenTest(Empty);
++    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkFIFOF);
++    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkBypassFIFOF);
++    FIFOF#(ChannelMessageBits) nb_in <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
++    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
++    let pmu <- mkMemoryUnit(ins, outs, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
++    GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    Reg#(UInt#(32)) count <- mkReg(0);
++    Reg#(UInt#(32)) ends <- mkReg(0);
++    Reg#(UInt#(32)) i <- mkReg(0);
++    Reg#(Bool) early_end <- mkReg(False);
++    Reg#(Bool) backpressure <- mkReg(False);
++    rule clock_tick;
++        cycles <= cycles + 1;
++        if (cycles == 20000) begin
++            $display("FAIL: PMU watchdog expired");
++            $finish(1);
++        end
++    endrule
++    rule feedback (!backpressure || cycles % 64 == 0);
++        ins[1].enq(outs[0].first);
++        outs[0].deq;
++    endrule
++    rule consume (!backpressure || cycles % 128 == 0);
++        ChannelMessage m = unpack(outs[1].first);
++        outs[1].deq;
++        case (m.body) matches
++            tagged Tag_Data {.data, .st, .tst}: begin
++                if (ends != 0 || count >= 32 || st != (count == 31 ? 4 : 2)) begin
++                    $display("FAIL: unexpected output data count=%0d ends=%0d st=%0d", count, ends, st);
++                    $finish(1);
++                end
++                count <= count + 1;
++            end
++            tagged Tag_EndToken: begin
++                if (count != 32 || ends != 0) begin
++                    $display("FAIL: early or duplicate End count=%0d ends=%0d", count, ends);
++                    $finish(1);
++                end
++                ends <= ends + 1;
++            end
++        endcase
++    endrule
++    mkAutoFSM(seq
++        action
++            let early <- $test$plusargs("early_end");
++            let pressure <- $test$plusargs("backpressure");
++            early_end <= early;
++            backpressure <= pressure;
++        endaction
++        action
++            my_id <= tagged Valid gid;
++            pmu.set_new_config(tagged Valid (tagged Tag_Bufferize BufferizeConfig {
++                rank: 2, data_input_idx: 0, token_output_idx: 0,
++                token_input_idx: 1, data_output_idx: 1, storage_limit: 5,
++                evict_priority: tagged Valid 2, accum_rank: tagged Valid 4,
++                repeat_cfg: RepeatConfig {count: 0, rank: 2, promotes: False},
++                parallel: tagged Invalid, accum_reduces_t_st_level: True,
++                token_promotes_t_st_level: False, passthrough: False
++            }));
++        endaction
++        for (i <= 0; i < 256; i <= i + 1) action
++            StopToken st = i == 255 ? 5 : ((i % 8 == 7) ? 3 : 2);
++            ins[0].enq(pack(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile 0, st, 0), id: gid}));
++        endaction
++        if (!early_end) seq
++            await(count == 32);
++            delay(20);
++        endseq
++        ins[0].enq(pack(ChannelMessage {body: tagged Tag_EndToken, id: gid}));
++        await(count == 32);
++        delay(512);
++        action
++            if (count != 32 || ends != 1) begin
++                $display("FAIL: wrong completion state count=%0d ends=%0d", count, ends);
++                $finish(1);
++            end else $display("PASS: End forwarded once after 32 data tiles (early=%0d backpressure=%0d)", early_end, backpressure);
++        endaction
++    endseq);
++endmodule
++endpackage
+diff --git a/test/PMULateEndTokenTest.md b/test/PMULateEndTokenTest.md
+new file mode 100644
+index 00000000..9114030b
+--- /dev/null
++++ b/test/PMULateEndTokenTest.md
+@@ -0,0 +1,24 @@
++# PMU end-token timing regression
++
++The combined attention/MoE run stalled downstream of PMU `(29,5)`: the accumulating buffer consumed 256 data tiles followed by End, emitted 32 data tiles, and consumed its feedback End, but never emitted data End. The last data acknowledgement preceded input End, so `isFinalDataBeat` could not detect closure and no later acknowledgement retried it.
++
++This test uses the same nonparallel accumulating buffer shape. By default it waits until all 32 output tiles have drained before sending input End. Before the fix it reports `FAIL: late input End lost after all 32 data tiles drained`. The fixed implementation waits for both streams to close and outstanding reads to drain, then announces End once.
++
++Build from the Elasticy directory:
++
++```sh
++make b_compile b_link TOPFILE=test/PMULateEndTokenTest.bsv TOPMODULE=mkPMULateEndTokenTest \
++  'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=1' \
++  B_SIM_BUILD_DIR=build/pmu-late-end BIN_DIR=build/pmu-late-end/bin
++```
++
++Run each timing variant:
++
++```sh
++build/pmu-late-end/bin/mkPMULateEndTokenTest_b_sim
++build/pmu-late-end/bin/mkPMULateEndTokenTest_b_sim +early_end
++build/pmu-late-end/bin/mkPMULateEndTokenTest_b_sim +backpressure
++build/pmu-late-end/bin/mkPMULateEndTokenTest_b_sim +early_end +backpressure
++```
++
++Each must print PASS and no FAIL. Bluesim can exit zero after `$finish(1)`, so exit status alone is insufficient. The checks enforce 32 outputs, their stop-token levels, no early End, and no duplicate End. Backpressure throttles feedback and output consumption independently. `+early_end` sends End immediately after the input data rather than waiting for output drain.
+diff --git a/test/ReassembleGroupBoundaryTest.bsv b/test/ReassembleGroupBoundaryTest.bsv
+new file mode 100644
+index 00000000..9501ba61
+--- /dev/null
++++ b/test/ReassembleGroupBoundaryTest.bsv
+@@ -0,0 +1,98 @@
++import Vector::*;
++import Types::*;
++import Parameters::*;
++import FIFOF::*;
++import Configs::*;
++import StmtFSM::*;
++import ReconfigurableMetaUnit::*;
++import SpecialFIFOs::*;
++
++// Mirrors DFSIM's multihot_tree_preserves_experts_and_one_group_boundary.
++// Bits 0 and 1 share the left subtree; bit 59 exercises a high global index
++// and foreign bits at both leaves. The second selector is one-hot with a
++// zero stop increment. Distinct payloads verify expert order is preserved.
++(* synthesize *)
++module mkReassembleGroupBoundaryTest(Empty);
++    Vector#(3, Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessageBits))) ins <- replicateM(replicateM(mkPipelineFIFOF));
++    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
++    Vector#(3, Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) outs <- replicateM(replicateM(mkPipelineFIFOF));
++    Vector#(3, Reg#(Maybe#(GlobalPortID))) ids <- replicateM(mkReg(tagged Valid gid));
++    function makeNode(Integer n) = actionvalue
++        let unit <- mkReconfigurableMetaUnit(ins[n], outs[n], ids[n], 0);
++        return unit;
++    endactionvalue;
++    Vector#(3, ReconfigurableMetaUnit_IFC) rs <- genWithM(makeNode);
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    Reg#(UInt#(32)) count <- mkReg(0);
++    Reg#(UInt#(32)) ends <- mkReg(0);
++    Reg#(Bool) backpressure <- mkReg(False);
++    function ChannelMessageBits tile(Bit#(128) value, StopToken st);
++        return pack(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(value), st, 1), id: gid});
++    endfunction
++    ChannelMessageBits end_msg = pack(ChannelMessage {body: tagged Tag_EndToken, id: gid});
++    rule tick;
++        cycles <= cycles + 1;
++        if (cycles == 4000) begin $display("FAIL: Reassemble watchdog"); $finish(1); end
++    endrule
++    for (Integer n=0; n<2; n=n+1) begin
++        rule forward;
++            ins[2][n].enq(outs[n][0].first);
++            outs[n][0].deq;
++        endrule
++    end
++    rule consume (!backpressure || cycles % 7 == 0);
++        ChannelMessage msg = unpack(outs[2][0].first);
++        outs[2][0].deq;
++        case (msg.body) matches
++            tagged Tag_Data {.data, .st, .tst}: begin
++                Bit#(128) expected = count == 0 ? 10 : count == 1 ? 11 : count == 2 ? 20 : count == 3 ? 30 : 40;
++                StopToken expected_st = count == 0 ? 0 : count == 3 ? 4 : 2;
++                if (data != tagged Tag_Tile zeroExtend(expected) || st != expected_st || tst != 1 || count >= 5 || ends != 0) begin
++                    $display("FAIL: output %0d expected value=%0d st=%0d, got ", count, expected, expected_st, fshow(msg));
++                    $finish(1);
++                end
++                count <= count + 1;
++            end
++            tagged Tag_EndToken: begin
++                if (count != 5 || ends != 0) begin $display("FAIL: early/duplicate End"); $finish(1); end
++                ends <= ends + 1;
++            end
++        endcase
++    endrule
++    mkAutoFSM(seq
++        action
++            let bp <- $test$plusargs("backpressure"); backpressure <= bp;
++            for (Integer n=0; n<3; n=n+1) begin
++                Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partitions=replicate(0);
++                partitions[0] = n == 0 ? 1 : 59;
++                Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(PortID)) ports = replicate(tagged Invalid);
++                ports[0] = tagged Valid 0;
++                if (n != 1) ports[1] = tagged Valid 1;
++                rs[n].set_new_config(tagged Valid tagged Tag_Reassemble ReassembleConfig {
++                    input_idx: ports, output_idx: 0,
++                    num_inputs: n == 1 ? 1 : 2, sel_fifo_idx: 3,
++                    idx_lo: n == 1 ? 59 : 0, idx_hi: n == 0 ? 1 : 59,
++                    partition_indices: partitions, hold_rank: 2 }, gid.sid);
++            end
++        endaction
++        action
++            for (Integer n=0; n<3; n=n+1) ins[n][3].enq(tile((128'b1 << 59) | 3, 3));
++            ins[0][0].enq(tile(10,0)); ins[0][1].enq(tile(20,3)); ins[1][0].enq(tile(30,3));
++        endaction
++        action
++            for (Integer n=0; n<3; n=n+1) ins[n][3].enq(tile(128'b1 << 59, 1));
++            ins[0][0].enq(tile(11,3)); ins[1][0].enq(tile(40,3));
++        endaction
++        action
++            for (Integer n=0; n<3; n=n+1) ins[n][3].enq(end_msg);
++            ins[0][0].enq(end_msg); ins[0][1].enq(end_msg); ins[1][0].enq(end_msg);
++        endaction
++        await(ends == 1);
++        delay(64);
++        action
++            if (count != 5 || ends != 1 || !rs[2].all_outputs_end_token_dequeued) begin
++                $display("FAIL: wrong completion state"); $finish(1);
++            end else $display("PASS: shared UnifiedMeta nested multihot reassembly preserves expert order and one group boundary (backpressure=%0d)",backpressure);
++        endaction
++    endseq);
++endmodule
+diff --git a/test/ReassembleGroupBoundaryTest.md b/test/ReassembleGroupBoundaryTest.md
+new file mode 100644
+index 00000000..a539ed09
+--- /dev/null
++++ b/test/ReassembleGroupBoundaryTest.md
+@@ -0,0 +1,17 @@
++# Nested multihot expert-group boundaries
++
++This regression instantiates `mkReconfigurableMetaUnit`, the production wrapper around `UnifiedMeta` used by the shared simulator. It mirrors the DFSIM tests in `hwsim/src/hwsim/hwsim-df/operators/reassemble.rs`, particularly `multihot_tree_preserves_experts_and_one_group_boundary` and `nested_reassembly_does_not_accumulate_stop_rank_bias`.
++
++Three distinct experts, selected by bits 0, 1, and 59, are merged through two levels. Bits 0 and 1 share a subtree. The first expert includes a non-boundary flit. Only the last expert closes the selector group; child stop ranks must be capped before the parent applies its boundary. A second one-hot selector exercises a zero stop increment. The test also includes foreign bits at both leaves, terminal End, and an optional throttled output consumer.
++
++Before the fix, the first expert boundary emerges at rank 7 instead of rank 2. The fix matches DFSIM: cap boundaries at `hold_rank` and add the selector increment only for the last local selected expert.
++
++```sh
++make b_compile b_link TOPFILE=test/ReassembleGroupBoundaryTest.bsv TOPMODULE=mkReassembleGroupBoundaryTest \
++  'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=1' \
++  B_SIM_BUILD_DIR=build/unified-gather-group BIN_DIR=build/unified-gather-group/bin
++build/unified-gather-group/bin/mkReassembleGroupBoundaryTest_b_sim
++build/unified-gather-group/bin/mkReassembleGroupBoundaryTest_b_sim +backpressure
++```
++
++Both runs must print PASS and no FAIL. Check output text because Bluesim can exit zero after `$finish(1)`.
+diff --git a/test/SCU/elements/AddressStreamIndexedPulseTest.bsv b/test/SCU/elements/AddressStreamIndexedPulseTest.bsv
+new file mode 100644
+index 00000000..4e040e51
+--- /dev/null
++++ b/test/SCU/elements/AddressStreamIndexedPulseTest.bsv
+@@ -0,0 +1,136 @@
++import AddressStream::*;
++import Configs::*;
++import Parameters::*;
++import Types::*;
++import Vector::*;
++import GetPut::*;
++import StmtFSM::*;
++import CommitIfc::*;
++import FIFOF::*;
++
++function ChannelMessageBits indexedPulseData(UInt#(64) value, StopToken st, TileSt lt);
++    return pack(ChannelMessage {
++        id: GlobalPortID {sid: StreamID {id: 7, compute_type: ComputeType_IO}, pid: 0},
++        body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(value)), st, lt)});
++endfunction
++
++function ChannelMessageBits indexedPulseEOF();
++    return pack(ChannelMessage {
++        id: GlobalPortID {sid: StreamID {id: 7, compute_type: ComputeType_IO}, pid: 0},
++        body: tagged Tag_EndToken});
++endfunction
++
++// Scenario 0 reproduces the IO731 shape [0,8,8] case: rank-2 control plus two
++// physical walk axes must produce terminal st=4. Scenario 1 checks a nonzero
++// trigger, ignored low-rank controls, and different stop ranks/indices across
++// walks. Scenario 2 proves that ordinary Address retains its original stops.
++module mkAddressStreamIndexedPulseScenario#(Integer scenario)(Empty);
++    AddressStream dut <- mkAddressStream;
++    FIFOF#(ChannelMessageBits) controls <- mkFIFOF;
++    Reg#(UInt#(16)) cycles <- mkReg(0);
++    Reg#(UInt#(9)) beat <- mkReg(0);
++    Reg#(Bool) secondSent <- mkReg(False);
++    Reg#(Maybe#(ChannelMessageBits)) held <- mkReg(tagged Invalid);
++
++    rule watchdog;
++        cycles <= cycles + 1;
++        if (cycles == 2000) $fatal(1, "FAIL IndexedPulse timeout");
++    endrule
++    rule drive_control;
++        dut.recv_control0.datain(controls.first);
++    endrule
++    rule pop_control (dut.recv_control0.accept);
++        controls.deq;
++    endrule
++    rule feed_second_index (scenario == 1 && beat == 64 && !secondSent);
++        controls.enq(indexedPulseData(3, 4, 3));
++        secondSent <= True;
++    endrule
++
++    AddressStreamCfg c = defaultAddressStreamCfg();
++    c.shape[6] = 8; c.shape[7] = 8;
++    c.stride[6] = 64; c.stride[7] = 8;
++    c.base = 32; c.bits_per_beat = 64;
++    if (scenario == 2)
++        c.start = tagged Address {input_idx: 0, scale: 4096};
++    else
++        c.start = tagged IndexedPulse {input_idx: 0, scale: 4096, trigger_rank: scenario == 1 ? 2 : 0};
++
++    mkAutoFSM(seq
++        dut.set_config(tagged Valid c, StreamID {id: 7, compute_type: ComputeType_IO});
++        if (scenario == 1) seq
++            // This control is consumed, but its rank is below trigger_rank.
++            controls.enq(indexedPulseData(9, 1, 7));
++            await(!controls.notEmpty);
++            delay(5);
++            action if (dut.request_ready) $fatal(1, "FAIL IndexedPulse launched below trigger rank"); endaction
++            controls.enq(indexedPulseData(1, 2, 1));
++        endseq
++        else controls.enq(indexedPulseData(3, 2, 1));
++        while (beat < (scenario == 1 ? 128 : 64)) seq
++            action
++                let req <- dut.request.get;
++                UInt#(9) walkBeat = beat%64;
++                UInt#(64) index = scenario == 1 && beat < 64 ? 1 : 3;
++                UInt#(64) expected = 32 + index*4096 + zeroExtend(walkBeat/8)*64 + zeroExtend(walkBeat%8)*8;
++                if (req.address != expected || req.write || req.bits != 64)
++                    $fatal(1, "FAIL IndexedPulse address beat=%0d got ", beat, fshow(req));
++            endaction
++            dut.response.put(zeroExtend(pack(beat)));
++            action held <= dut.send_data.dataout; endaction
++            delay(3);
++            action
++                if (dut.send_data.dataout != held || dut.request_ready)
++                    $fatal(1, "FAIL IndexedPulse output changed under backpressure");
++                ChannelMessage m = unpack(fromMaybe(?, dut.send_data.dataout));
++                UInt#(9) walkBeat = beat%64;
++                StopToken terminalSt = scenario == 0 ? 4 : (scenario == 1 && beat >= 64 ? 4 : 2);
++                StopToken expectedSt = walkBeat == 63 ? terminalSt : (walkBeat%8 == 7 ? 1 : 0);
++                TileSt expectedLt = scenario == 2 ? 0 : (scenario == 1 && beat >= 64 ? 3 : 1);
++                if (m.body != tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(beat)), expectedSt, expectedLt))
++                    $fatal(1, "FAIL IndexedPulse boundary scenario=%0d beat=%0d expected st=%0d lt=%0d got ",
++                        scenario, beat, expectedSt, expectedLt, fshow(m));
++                dut.send_data.ack;
++                beat <= beat + 1;
++            endaction
++        endseq
++        controls.enq(indexedPulseEOF());
++        await(isValid(dut.send_data.dataout));
++        action
++            if (dut.send_data.dataout != tagged Valid indexedPulseEOF() || dut.done)
++                $fatal(1, "FAIL IndexedPulse EOF/ack");
++            dut.send_data.ack;
++        endaction
++        await(dut.done);
++        $display("PASS AddressStream IndexedPulse scenario %0d", scenario);
++    endseq);
++endmodule
++
++(* synthesize *)
++module mkAddressStreamIndexedPulseTest(Empty);
++    let m <- mkAddressStreamIndexedPulseScenario(0);
++endmodule
++
++(* synthesize *)
++module mkAddressStreamIndexedPulseTriggerTest(Empty);
++    let m <- mkAddressStreamIndexedPulseScenario(1);
++endmodule
++
++(* synthesize *)
++module mkAddressStreamAddressIsolationTest(Empty);
++    let m <- mkAddressStreamIndexedPulseScenario(2);
++endmodule
++
++(* synthesize *)
++module mkAddressStreamIndexedPulseConfigTest(Empty);
++    rule check;
++        AddressStreamCfg c = defaultAddressStreamCfg();
++        c.direction = tagged Read {output_idx: 2};
++        c.start = tagged IndexedPulse {input_idx: 1, scale: 4096, trigger_rank: 2};
++        match {.ins, .outs} = decodeIOUnitIndices(tagged Tag_AddressStream c);
++        if (ins[0] != tagged Valid 1 || isValid(ins[1]) || isValid(ins[2]) || outs[0] != tagged Valid 2)
++            $fatal(1, "FAIL IndexedPulse port decode");
++        $display("PASS AddressStream IndexedPulse port decode");
++        $finish(0);
++    endrule
++endmodule
+diff --git a/test/SCU/elements/run_indexed_pulse_tests.sh b/test/SCU/elements/run_indexed_pulse_tests.sh
+new file mode 100755
+index 00000000..59456ba9
+--- /dev/null
++++ b/test/SCU/elements/run_indexed_pulse_tests.sh
+@@ -0,0 +1,35 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/../../.."
++export LC_ALL=C
++
++indexed_build=${ADDRESS_STREAM_BUILD:-$(mktemp -d "${TMPDIR:-/tmp}/indexed-pulse-tests.XXXXXX")}
++mkdir -p "$indexed_build"
++indexed_paths="$(find src test -type d | tr '\n' ':'):res:+"
++echo "Build artifacts: $indexed_build"
++
++bsc -cpp -Xcpp -Wno-invalid-pp-token -u -sim -steps-warn-interval 1000000 \
++  -bdir "$indexed_build" -simdir "$indexed_build" -info-dir "$indexed_build" \
++  -p "$indexed_paths" test/SCU/elements/AddressStreamIndexedPulseTest.bsv \
++  >"$indexed_build/compile.log" 2>&1 || { cat "$indexed_build/compile.log"; exit 1; }
++
++for indexed_top in \
++  mkAddressStreamIndexedPulseTest \
++  mkAddressStreamIndexedPulseTriggerTest \
++  mkAddressStreamAddressIsolationTest \
++  mkAddressStreamIndexedPulseConfigTest
++do
++  bsc -sim -Xc++ -O0 -e "$indexed_top" \
++    -bdir "$indexed_build" -simdir "$indexed_build" \
++    -o "$indexed_build/$indexed_top" >"$indexed_build/$indexed_top.link.log" 2>&1 || {
++      cat "$indexed_build/$indexed_top.link.log"
++      exit 1
++    }
++  "$indexed_build/$indexed_top" >"$indexed_build/$indexed_top.log" 2>&1 || true
++  cat "$indexed_build/$indexed_top.log"
++  if ! rg -q '^PASS AddressStream IndexedPulse' "$indexed_build/$indexed_top.log" || \
++     rg -q 'FAIL|timeout' "$indexed_build/$indexed_top.log"
++  then
++    exit 1
++  fi
++done
+diff --git a/test/SelectGenCapacityTest.bsv b/test/SelectGenCapacityTest.bsv
+new file mode 100644
+index 00000000..7380120e
+--- /dev/null
++++ b/test/SelectGenCapacityTest.bsv
+@@ -0,0 +1,66 @@
++import Vector::*;
++import Types::*;
++import Parameters::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import Configs::*;
++import StmtFSM::*;
++import ReconfigurableIOUnit::*;
++
++(* synthesize *)
++module mkSelectGenCapacityTest(Empty);
++    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkPipelineFIFOF);
++    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkPipelineFIFOF);
++    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0};
++    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid gid);
++    let dut <- mkReconfigurableIOUnit(ins, outs, my_id, 0);
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    Reg#(UInt#(32)) ends <- mkReg(0);
++    Reg#(UInt#(32)) count <- mkReg(0);
++    Reg#(UInt#(32)) total <- mkReg(128);
++    Reg#(Bool) backpressure <- mkReg(False);
++    Reg#(Bool) truncated <- mkReg(False);
++    rule tick;
++        cycles <= cycles + 1;
++        dut.offchip_read_credit_grant(True);
++        dut.offchip_write_credit_grant(False);
++        if (cycles == 1500000) begin $display("FAIL: SelectGen lost End"); $finish(1); end
++    endrule
++    rule consume (!backpressure || cycles % 7 == 0);
++        ChannelMessage msg = unpack(outs[0].first);
++        outs[0].deq;
++        if (msg.body matches tagged Tag_EndToken) begin
++            if (ends != 0 || count != total) begin $display("FAIL: early or duplicate End count=%0d", count); $finish(1); end
++            ends <= ends + 1;
++        end else if (msg.body matches tagged Tag_Data {.d, .st, .tst}) begin
++            UInt#(7) expert_bit = 56 + truncate(count % 4);
++            UInt#(128) expected_word = (1 << expert_bit) | zeroExtend(count + 1);
++            Tile expected = zeroExtend(pack(expected_word));
++            StopToken expected_st = count == total - 1 ? 2 : (count % 4 == 3 ? 1 : 0);
++            if (d != tagged Tag_Tile expected || st != expected_st || tst != 0 || ends != 0 || count >= total) begin
++                $display("FAIL: selector[%0d] expected=%h st=%0d actual=", count, expected, expected_st, fshow(msg)); $finish(1);
++            end
++            count <= count + 1;
++        end else begin $display("FAIL: unexpected message"); $finish(1); end
++    endrule
++    mkAutoFSM(seq
++        action
++            let full <- $test$plusargs("full");
++            let short <- $test$plusargs("truncated");
++            total <= full ? 256 : 128;
++            truncated <= short;
++            let bp <- $test$plusargs("backpressure"); backpressure <= bp;
++        endaction
++        action
++            Vector#(8, UInt#(32)) shape = replicate(0); shape[0]=total / 4; shape[1]=4;
++            dut.set_new_config(tagged Valid tagged Tag_SelectGen SelectGenCfg {
++                output_idx: 0, tensor_shape: shape, file_path_id: truncated ? 5 : 4 }, gid.sid);
++        endaction
++        await(ends == 1);
++        delay(32);
++        action
++            if (!dut.all_outputs_end_token_dequeued) begin $display("FAIL: SelectGen not done"); $finish(1); end
++            else $display("PASS: all %0d selectors and End (backpressure=%0d)", total, backpressure);
++        endaction
++    endseq);
++endmodule
+diff --git a/test/SelectGenCapacityTest.md b/test/SelectGenCapacityTest.md
+new file mode 100644
+index 00000000..90e5e877
+--- /dev/null
++++ b/test/SelectGenCapacityTest.md
+@@ -0,0 +1,44 @@
++# SelectGen long-stream regression
++
++This test uses the production unified `mkReconfigurableIOUnit` wrapper,
++pipeline FIFOs, and the current `AddressStreamFile` adapter. It verifies every
++128-bit selector and stop rank for 128- and 256-entry streams, including expert
++bits 56 through 59, then requires exactly one End and the IO completion bit.
++
++The current adapter reads each requested word directly from the file and has no
++256-entry preload-table contract. There is therefore no 260-entry rejection
++case. A separate truncated 64-line fixture must fail when a 128-entry shape
++tries to read beyond EOF.
++
++`AddressStreamFile` reopens the file and seeks from its beginning for every
++word. At 128 bits, 256 entries require about
++`33 * sum(0..255) = 1,077,120` seek cycles plus digit transfer and handshake
++cycles. The focused watchdog is 1,500,000 cycles; the old 4,000-cycle preload
++budget is invalid for this adapter.
++
++```sh
++make b_compile b_link TOPFILE=test/SelectGenCapacityTest.bsv TOPMODULE=mkSelectGenCapacityTest \
++  'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=1' \
++  B_SIM_BUILD_DIR=build/selectgen-stream BIN_DIR=build/selectgen-stream/bin
++mkdir -p build/selectgen-stream/fixture
++python3 - <<'PY'
++from pathlib import Path
++values = [(1 << (56 + i % 4)) | (i + 1) for i in range(256)]
++Path('build/selectgen-stream/fixture/4.hex').write_text(
++    ''.join(f'{value:032x}\n' for value in values)
++)
++Path('build/selectgen-stream/fixture/5.hex').write_text(
++    ''.join(f'{value:032x}\n' for value in values[:64])
++)
++PY
++cd build/selectgen-stream/fixture
++../bin/mkSelectGenCapacityTest_b_sim
++../bin/mkSelectGenCapacityTest_b_sim +backpressure
++../bin/mkSelectGenCapacityTest_b_sim +full
++../bin/mkSelectGenCapacityTest_b_sim +full +backpressure
++../bin/mkSelectGenCapacityTest_b_sim +truncated
++```
++
++The four complete-file cases must print PASS and no FAIL. The truncated case
++must report `AddressStreamFile: short or malformed hex word` and must not print
++PASS. Bluesim can exit zero on a deliberate failure, so inspect output text.

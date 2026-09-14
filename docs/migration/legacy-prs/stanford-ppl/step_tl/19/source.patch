@@ -1,0 +1,1969 @@
+From 569ac82b2ff38484c81d79c9e677b719037658dd Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Wed, 25 Jun 2025 00:06:43 +0000
+Subject: [PATCH 1/4] step ws gemv
+
+---
+ src/rewrite/broadcast.py           |   6 +-
+ src/step_py/ops.py                 |  34 +-
+ src/utils/moe.py                   | 159 ++++++
+ src/utils/moe_gold_calc.py         |  72 ---
+ tests/test_weight_stationary_v1.py | 801 +++++++++++++++++++++++++++++
+ 5 files changed, 986 insertions(+), 86 deletions(-)
+ create mode 100644 src/utils/moe.py
+ delete mode 100644 src/utils/moe_gold_calc.py
+ create mode 100644 tests/test_weight_stationary_v1.py
+
+diff --git a/src/rewrite/broadcast.py b/src/rewrite/broadcast.py
+index da266a2f3135348926f297929467e46abb5cb097..19c494a2f3d827ef8979118ba46db048d3396b6a 100644
+--- a/src/rewrite/broadcast.py
++++ b/src/rewrite/broadcast.py
+@@ -79,9 +79,9 @@ def infer_broadcast(graph: nx.MultiDiGraph) -> nx.MultiDiGraph:
+             broadcast = Broadcast(
+                 graph=graph, input=src_node, num_consumers=len(dst_node_list)
+             )
+-            print(
+-                f"Broadcasting {src_node} to {len(dst_node_list)} consumers: {dst_node_list}"
+-            )
++            # print(
++            #     f"Broadcasting {src_node} to {len(dst_node_list)} consumers: {dst_node_list}"
++            # )
+ 
+             # Update the downstream nodes
+             for idx, dst_node in enumerate(dst_node_list):
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 27634be84ba7bd615fad94c1722f85d31b112b3b..3650cff9d5246d940b9c72e6c020962ce062f8d6 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -8,6 +8,7 @@ from step_py.datatype import Buffer, Stream, Tile, Select, Float16, Float32
+ from networkx import MultiDiGraph
+ import sympy
+ 
++
+ def get_stream(input: Union["StepOps", Tuple["StepOps", int]]) -> Stream:
+     if isinstance(input, StepOps):
+         return input.stream
+@@ -420,15 +421,18 @@ class BinaryMap(StepOps):
+         in1_stream: Stream = get_stream(in1)
+         in2_stream: Stream = get_stream(in2)
+ 
+-        assert (
+-            in1_stream.shape == in2_stream.shape
+-        ), f"Input streams must have the same shape: {in1_stream.shape} != {in2_stream.shape}"
++        for dim in range(len(in1_stream.shape)):
++            if isinstance(in1_stream.shape[dim], int):
++                if in1_stream.shape[dim] != in2_stream.shape[dim]:
++                    raise ValueError(
++                        f"Input streams must have the same shape for the static dims: {in1_stream.shape} != {in2_stream.shape}"
++                    )
+ 
+         self._stream = Stream(
+             stream_dtype=self.fn.apply(
+                 (in1_stream.stream_dtype, in2_stream.stream_dtype)
+             ),
+-            shape=self.in1.stream.shape,
++            shape=in1_stream.shape,
+         )
+ 
+         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
+@@ -1346,6 +1350,7 @@ class Flatten(StepOps):
+             raise ValueError("The shape of the input stream shouldn't change")
+         self._input = new_input
+ 
++
+ class Reshape(StepOps):
+     _input: Union[StepOps, Tuple[StepOps, int]]
+     chunk_size: int
+@@ -1357,18 +1362,22 @@ class Reshape(StepOps):
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
+         chunk_size: int,
+-        reshape_rank: int
++        reshape_rank: int,
+     ):
+         super().__init__()
+         self._input = input
+         self.chunk_size = chunk_size
+         self.reshape_rank = reshape_rank
+         in_stream: Stream = get_stream(input)
+-        assert reshape_rank >= 0 and reshape_rank <= in_stream.rank, f"Reshape rank must be between 0 and {in_stream.rank}."
++        assert (
++            reshape_rank >= 0 and reshape_rank <= in_stream.rank
++        ), f"Reshape rank must be between 0 and {in_stream.rank}."
+         rank_pos = in_stream.rank - reshape_rank
+         self._stream = Stream(
+             stream_dtype=in_stream.stream_dtype,
+-            shape=in_stream.shape[:rank_pos] + (ceiling(in_stream.shape[rank_pos] / chunk_size), chunk_size) + in_stream.shape[(rank_pos + 1):]
++            shape=in_stream.shape[:rank_pos]
++            + (ceiling(in_stream.shape[rank_pos] / chunk_size), chunk_size)
++            + in_stream.shape[(rank_pos + 1) :],
+         )
+ 
+         input_node = input if isinstance(input, StepOps) else input[0]
+@@ -1419,20 +1428,24 @@ class RetileStreamify(StepOps):
+         self,
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
+-        split_row: bool
++        split_row: bool,
+     ):
+         super().__init__()
+         self._input = input
+         self.split_row = split_row
+         in_stream: Stream = get_stream(input)
+         if split_row:
+-            output_stream_shape = in_stream.shape[:-1] + (in_stream.shape[-1] * in_stream.stream_dtype.shape[0],)
++            output_stream_shape = in_stream.shape[:-1] + (
++                in_stream.shape[-1] * in_stream.stream_dtype.shape[0],
++            )
+             output_stream_dtype = Tile(
+                 shape=(1, in_stream.stream_dtype.shape[1]),
+                 tile_dtype=in_stream.stream_dtype.tile_dtype,
+             )
+         else:
+-            output_stream_shape = in_stream.shape[:-1] + (in_stream.shape[-1] * in_stream.stream_dtype.shape[1],)
++            output_stream_shape = in_stream.shape[:-1] + (
++                in_stream.shape[-1] * in_stream.stream_dtype.shape[1],
++            )
+             output_stream_dtype = Tile(
+                 shape=(in_stream.stream_dtype.shape[0], 1),
+                 tile_dtype=in_stream.stream_dtype.tile_dtype,
+@@ -1445,7 +1458,6 @@ class RetileStreamify(StepOps):
+         input_node = input if isinstance(input, StepOps) else input[0]
+         graph.add_edge(input_node, self)
+ 
+-
+     @property
+     def stream(self) -> Stream:
+         """The stream of the operation."""
+diff --git a/src/utils/moe.py b/src/utils/moe.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1fd609a5aab6c067b0bd3925713171e49413ea2
+--- /dev/null
++++ b/src/utils/moe.py
+@@ -0,0 +1,159 @@
++import torch
++from typing import List, Optional
++import torch.nn.functional as F
++
++
++def topk_to_multihot(
++    topk_indices: torch.Tensor,  # [B*N, active_experts]
++    num_experts: int,
++) -> torch.Tensor:
++    """
++    vector of indices of selected expert => multihot vector
++
++    (e.g., [1,2,5] => [0,1,1,0,0,1])
++
++    [B*N, active_experts] => [B*N, num_experts]
++    """
++    # pylint: disable=not-callable
++    one_hot_selection = F.one_hot(
++        topk_indices, num_classes=num_experts
++    )  # [B*N, active_experts, num_experts]
++    return one_hot_selection.sum(dim=-2)  # [B*N, num_experts]
++
++
++def topk_to_onehot(
++    topk_indices: torch.Tensor,  # [B*N, active_experts]
++    num_experts: int,
++) -> torch.Tensor:
++    """
++    vector of indices of selected expert => one-hot vector
++
++    (e.g., [1,2,5] => [[1,0,0,0,0,0],[0,1,0,0,0,0],[0,0,0,0,0,1]])
++
++    [B*N, active_experts] => [B*N, active_experts, num_experts]
++    """
++    # pylint: disable=not-callable
++    one_hot_selection = F.one_hot(
++        topk_indices, num_classes=num_experts
++    )  # [B*N, active_experts, num_experts]
++    return one_hot_selection  # [B*N, active_experts, num_experts]
++
++
++def expert_distribution_from_topk(
++    topk_indices: torch.Tensor,  # [B*N, active_experts]
++    num_experts: int,
++) -> List[int]:
++    """
++    [B*N, active_experts] => [num_experts]
++    """
++    return torch.bincount(topk_indices.flatten(), minlength=num_experts).tolist()
++
++
++def moe_gold_calc(
++    input_tensor: torch.Tensor,
++    expert_indices: torch.Tensor,
++    expert_weights: Optional[torch.Tensor],
++    linear_gate_list: List[torch.nn.Linear],
++    linear_up_list: List[torch.nn.Linear],
++    linear_down_list: List[torch.nn.Linear],
++) -> torch.Tensor:
++    """
++    Args:
++        input_tensor: Tensor of shape [B * N, dim]
++        expert_indices: Tensor of shape [B* N, active_experts] with integer values [0, num_experts-1]
++        expert_weights: Tensor of shape [B* N, active_experts]
++        linear_gate_list: List of linear layers for gating
++        linear_up_list: List of linear layers for up projection
++        linear_down_list: List of linear layers for down projection
++    Returns:
++        Tensor of shape [B, N, MLP_HID]
++    """
++    num_experts = len(linear_gate_list)
++    y = torch.zeros_like(input_tensor)
++    counts = torch.bincount(expert_indices.flatten(), minlength=num_experts).tolist()
++    for i in range(num_experts):
++        if counts[i] == 0:
++            continue
++        idx, top = torch.where(expert_indices == i)
++        expert_i = linear_down_list[i](
++            F.silu(linear_gate_list[i](input_tensor[idx]))
++            * linear_up_list[i](input_tensor[idx])
++        )  # [B*N, dim]
++        if expert_weights is not None:
++            y[idx] += expert_i * expert_weights[idx, top, None]
++        else:
++            y[idx] += expert_i
++    return y
++
++
++def moe_linear_gold_calc_batched(
++    input_tensor: torch.Tensor,
++    expert_indices: torch.Tensor,
++    expert_tensors: list[torch.Tensor],
++):
++    """
++    Args:
++        input_tensor: Tensor of shape [B, N, H]
++        expert_indices: Tensor of shape [B, N] with integer values [0, EXPERT-1]
++        expert_tensors: List of EXPERT tensors, each of shape [H, MLP_HID]
++
++    Returns:
++        Tensor of shape [B, N, MLP_HID]
++    """
++    shape = input_tensor.size()
++    H = shape[-1]  # Last dimension is H
++    MLP_HID = expert_tensors[0].shape[1]
++    EXPERT = len(expert_tensors)
++
++    # Stack all expert tensors into a single tensor [EXPERT, H, MLP_HID]
++    stacked_experts = torch.stack(expert_tensors, dim=0)
++
++    # Flatten the input and indices for easier indexing
++    flat_input = input_tensor.view(-1, H)  # [B*N, H]
++    flat_indices = expert_indices.view(-1)  # [B*N]
++
++    # Use advanced indexing to select the right expert for each position
++    selected_experts = stacked_experts[flat_indices]  # [B*N, H, MLP_HID]
++
++    # Batch matrix multiplication: [B*N, 1, H] @ [B*N, H, MLP_HID] = [B*N, 1, MLP_HID]
++    flat_input_expanded = flat_input.unsqueeze(1)  # [B*N, 1, H]
++    result = torch.bmm(flat_input_expanded, selected_experts)  # [B*N, 1, MLP_HID]
++
++    # Remove the extra dimension and reshape back
++    result = result.squeeze(1)  # [B*N, MLP_HID]
++
++    output = result.view(shape[:-1] + (MLP_HID,))  # [B, N, MLP_HID]
++
++    return output
++
++
++def test_moe_gold_calc_batched():
++    B, N, H = 2, 3, 4
++    MLP_HID = 5
++    EXPERT = N
++
++    input_tensor = torch.randn(B, N, H)
++    expert_indices = torch.tensor([[0, 1, 2], [0, 1, 2]])  # [B,N]
++
++    expert_tensors = [
++        torch.randn(H, MLP_HID) for _ in range(EXPERT)
++    ]  # [H, MLP_HID] x EXPERT
++
++    # Gold calculation
++    input_tensor_unsqueezed = input_tensor.unsqueeze(2)  # [B, N, 1, H]
++    expert_tensors_stacked = (
++        torch.stack(expert_tensors, dim=0).unsqueeze(0).expand(B, -1, -1, -1)
++    )  # [B, EXPERT, H, MLP_HID]
++    gold = torch.bmm(
++        input_tensor_unsqueezed.view(B * N, 1, H),
++        expert_tensors_stacked.reshape(B * N, H, MLP_HID),
++    )  # [B * N, 1, MLP_HID]
++
++    gold_formatted = gold.view(B, N, MLP_HID)  # [B, N, MLP_HID]
++
++    output = moe_linear_gold_calc_batched(input_tensor, expert_indices, expert_tensors)
++    assert output.shape == (B, N, MLP_HID), "Output shape mismatch"
++    assert gold_formatted.shape == (B, N, MLP_HID), "Output shape mismatch"
++    assert torch.allclose(output, gold_formatted, atol=1e-6), "Output values mismatch"
++
++    print("Test passed!")
+diff --git a/src/utils/moe_gold_calc.py b/src/utils/moe_gold_calc.py
+deleted file mode 100644
+index 41a2d551d921e38a60ac3f632556c743577f8271..0000000000000000000000000000000000000000
+--- a/src/utils/moe_gold_calc.py
++++ /dev/null
+@@ -1,72 +0,0 @@
+-import torch
+-
+-
+-def moe_linear_gold_calc_batched(
+-    input_tensor: torch.Tensor,
+-    expert_indices: torch.Tensor,
+-    expert_tensors: list[torch.Tensor],
+-):
+-    """
+-    Args:
+-        input_tensor: Tensor of shape [B, N, H]
+-        expert_indices: Tensor of shape [B, N] with integer values [0, EXPERT-1]
+-        expert_tensors: List of EXPERT tensors, each of shape [H, MLP_HID]
+-
+-    Returns:
+-        Tensor of shape [B, N, MLP_HID]
+-    """
+-    B, N, H = input_tensor.shape
+-    MLP_HID = expert_tensors[0].shape[1]
+-    EXPERT = len(expert_tensors)
+-
+-    # Stack all expert tensors into a single tensor [EXPERT, H, MLP_HID]
+-    stacked_experts = torch.stack(expert_tensors, dim=0)
+-
+-    # Flatten the input and indices for easier indexing
+-    flat_input = input_tensor.view(-1, H)  # [B*N, H]
+-    flat_indices = expert_indices.view(-1)  # [B*N]
+-
+-    # Use advanced indexing to select the right expert for each position
+-    selected_experts = stacked_experts[flat_indices]  # [B*N, H, MLP_HID]
+-
+-    # Batch matrix multiplication: [B*N, 1, H] @ [B*N, H, MLP_HID] = [B*N, 1, MLP_HID]
+-    flat_input_expanded = flat_input.unsqueeze(1)  # [B*N, 1, H]
+-    result = torch.bmm(flat_input_expanded, selected_experts)  # [B*N, 1, MLP_HID]
+-
+-    # Remove the extra dimension and reshape back
+-    result = result.squeeze(1)  # [B*N, MLP_HID]
+-    output = result.view(B, N, MLP_HID)  # [B, N, MLP_HID]
+-
+-    return output
+-
+-
+-def test_moe_gold_calc_batched():
+-    B, N, H = 2, 3, 4
+-    MLP_HID = 5
+-    EXPERT = N
+-
+-    input_tensor = torch.randn(B, N, H)
+-    expert_indices = torch.tensor([[0, 1, 2], [0, 1, 2]])  # [B,N]
+-
+-    expert_tensors = [
+-        torch.randn(H, MLP_HID) for _ in range(EXPERT)
+-    ]  # [H, MLP_HID] x EXPERT
+-
+-    # Gold calculation
+-    input_tensor_unsqueezed = input_tensor.unsqueeze(2)  # [B, N, 1, H]
+-    expert_tensors_stacked = (
+-        torch.stack(expert_tensors, dim=0).unsqueeze(0).expand(B, -1, -1, -1)
+-    )  # [B, EXPERT, H, MLP_HID]
+-    gold = torch.bmm(
+-        input_tensor_unsqueezed.view(B * N, 1, H),
+-        expert_tensors_stacked.reshape(B * N, H, MLP_HID),
+-    )  # [B * N, 1, MLP_HID]
+-
+-    gold_formatted = gold.view(B, N, MLP_HID)  # [B, N, MLP_HID]
+-
+-    output = moe_linear_gold_calc_batched(input_tensor, expert_indices, expert_tensors)
+-    assert output.shape == (B, N, MLP_HID), "Output shape mismatch"
+-    assert gold_formatted.shape == (B, N, MLP_HID), "Output shape mismatch"
+-    assert torch.allclose(output, gold_formatted, atol=1e-6), "Output values mismatch"
+-
+-    print("Test passed!")
+diff --git a/tests/test_weight_stationary_v1.py b/tests/test_weight_stationary_v1.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..658ee99b0d91f2e63e46454ddd6631bb93714495
+--- /dev/null
++++ b/tests/test_weight_stationary_v1.py
+@@ -0,0 +1,801 @@
++from networkx import MultiDiGraph
++import torch
++from step_py.kernels.linear import LinearTileConfig
++from step_py.utility_ops import *
++from step_py.ops import *
++import numpy as np
++from sim import simulate, HBMConfig
++from step_py.functions import map_fn, init_fn
++from utils.gold_checking import check_gold_tensor
++from utils.draw_graph import save_graph_format
++from rewrite.broadcast import infer_broadcast
++from utils.moe import *
++
++
++def ws_tile_mn_mk_gemv(
++    model_config,
++    batch: int,
++    gate_compute_bw: int,
++    up_compute_bw,
++    act_fn_compute_bw,
++    mult_compute_bw,
++    down_compute_bw,
++    input_tensor: torch.Tensor,
++    expert_multihot: torch.Tensor,
++    expert_onehot: torch.Tensor,
++    expert_weights: torch.Tensor,
++    w_gate_list: list[torch.Tensor],
++    w_up_list: list[torch.Tensor],
++    w_down_list: list[torch.Tensor],
++    tile_F: int,
++):
++    F = model_config.moe_inter_dim
++    D = model_config.dim
++
++    step_graph: MultiDiGraph = MultiDiGraph()
++
++    # ------------ Stage 1: Load input tensor ------------
++    # - tensor shape: [B, D]
++    # - stream shape: [1, B, 1] (tile: [1, D])
++    in_load = OffChipLoad(
++        underlying=input_tensor,
++        stride=(
++            D // D,
++            1,
++        ),
++        out_shape_tiled=(
++            batch,
++            1,
++        ),
++        tile_row=1,
++        tile_col=D,
++        par_dispatch=4,
++    )
++
++    flatten_in_load = Flatten(
++        graph=step_graph,
++        input=in_load,
++        min_rank=0,
++        max_rank=1,
++    )
++
++    # ------------ Stage 2: Generate the selection stream ------------
++    # - tensor shape: [B, n_routed_experts]
++    # - stream shape: [1, B] (tile: Multihot)
++    feature_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_multihot,
++    )
++
++    # - tensor shape: [B, n_activated_experts, n_routed_experts]
++    # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
++    weight_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_onehot,
++    )
++
++    # ------------ Stage 3: Load the weights for expert weighted sum ------------
++    # - tensor shape: [B, n_activated_experts]
++    # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
++    weights_load = OffChipLoad(
++        underlying=expert_weights,
++        stride=(model_config.n_activated_experts, 1),
++        out_shape_tiled=(batch, model_config.n_activated_experts),
++        tile_row=1,
++        tile_col=1,
++        par_dispatch=4,
++    )
++
++    # ------------ Stage 4: Partition the input feature stream ------------
++    # - input stream shape:   [1, B]
++    # - control stream shape: [1, B]
++    # - partition_rank: 0
++    # - output stream: [Dyn] x n_routed_experts (tile: [1, D])
++    expert_feature_streams = FlatPartition(
++        step_graph,
++        flatten_in_load,  # [1, B]
++        feature_select_gen,  # [1, B]
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
++        write_back_mu=False,
++        num_consumers=model_config.n_routed_experts,
++    )
++
++    # ------------ Stage 5: Repeat input features ------------
++    # - input stream shape:   [Dyn] x n_routed_experts
++    # - output stream shape:  [Dyn, F // tile_F] x n_routed_experts
++    repeated_feature_streams = [
++        RepeatStatic(
++            step_graph,
++            (expert_feature_streams, i),
++            repeat_factor=F // tile_F,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 6: Load up parameters ------------
++    # - tensor shape: [D, F]
++    # - ref stream shape: [Dyn]
++    # - per tensor stream shape:   [F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    up_loads = [
++        DynOffChipLoad(
++            graph=step_graph,
++            ref=(expert_feature_streams, i),
++            underlying=w_up_list[i],
++            stride=(1, D // D),
++            out_shape_tiled=(F // tile_F, 1),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=4,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F]    (tile: [D, tile_F])
++    ready_up_loads = [
++        Flatten(
++            graph=step_graph,
++            input=up_loads[i],
++            min_rank=0,
++            max_rank=1,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 7: Compute the up features ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, D])
++    # - weight stream shape:  [Dyn, F // tile_F] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
++    up_feature_streams = [
++        BinaryMap(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            False,
++            up_compute_bw,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
++    ]
++
++    # ------------ Stage 8: Load gate parameters ------------
++    # - tensor shape: [D, F]
++    # - ref stream shape: [Dyn]
++    # - per tensor stream shape:   [F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    gate_loads = [
++        DynOffChipLoad(
++            graph=step_graph,
++            ref=(expert_feature_streams, i),
++            underlying=w_gate_list[i],
++            stride=(1, D // D),
++            out_shape_tiled=(F // tile_F, 1),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=4,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F]    (tile: [D, tile_F])
++    ready_gate_loads = [
++        Flatten(
++            graph=step_graph,
++            input=gate_loads[i],
++            min_rank=0,
++            max_rank=1,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 8: Compute the gate features ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, D])
++    # - weight stream shape:  [Dyn, F // tile_F] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
++    pre_act_gate_feature_streams = [
++        BinaryMap(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            False,
++            gate_compute_bw,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
++    ]
++
++    # ------------ Stage 9: Compute the activation ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
++    gate_feature_streams = [
++        UnaryMap(
++            graph=step_graph,
++            input=feature,
++            fn=map_fn.Silu(),
++            write_back_mu=False,
++            compute_bw=act_fn_compute_bw,
++        )
++        for feature in pre_act_gate_feature_streams
++    ]
++
++    # ------------ Stage 10: Compute the projected features ------------
++    # - input1 stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - input2 stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - output stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    projected_feature_streams = [
++        BinaryMap(
++            step_graph, up_feature, gate_feature, map_fn.Mul(), False, mult_compute_bw
++        )
++        for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
++    ]
++
++    # ------------ Stage 11: Load down parameters ------------
++    # - tensor shape: [F, D]
++    # - ref stream shape: [Dyn]
++    # - per tensor stream shape:   [F // tile_F, 1] (tile: [tile_F, D])
++    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [tile_F, D])
++    down_loads = [
++        DynOffChipLoad(
++            graph=step_graph,
++            ref=(expert_feature_streams, i),
++            underlying=w_down_list[i],
++            stride=(D // D, 1),
++            out_shape_tiled=(F // tile_F, D // D),
++            tile_row=tile_F,
++            tile_col=D,
++            par_dispatch=4,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [tile_F, D])
++    # - output stream shape:  [Dyn, F // tile_F]    (tile: [tile_F, D])
++    ready_down_loads = [
++        Flatten(
++            graph=step_graph,
++            input=down_loads[i],
++            min_rank=0,
++            max_rank=1,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 12: Compute the down features ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - weight stream shape:  [Dyn, F // tile_F] (tile: [tile_F, D])
++    # - output stream shape:  [Dyn] (tile: [1, D])
++    down_feature_streams = [
++        BinaryMapAccum(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            init_fn.Zero(shape=(1, D), dtype=Float32()),
++            1,
++            False,
++            down_compute_bw,
++        )
++        for feature, weight in zip(projected_feature_streams, ready_down_loads)
++    ]
++
++    # ------------ Stage 13: Partition the scalar weights ------------
++    # - input stream shape:   [1, B]
++    # - control stream shape: [1, B]
++    # - partition_rank: 0
++    # - output stream: [Dyn] x n_routed_experts (tile: [1, D])
++    expert_weight_streams = FlatPartition(
++        step_graph,
++        weights_load,
++        weight_select_gen,
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
++        write_back_mu=False,
++        num_consumers=model_config.n_routed_experts,
++    )
++
++    # ------------ Stage 14: Compute the weighted features ------------
++    # - input1 stream shape:   [Dyn] (tile: [1, D])
++    # - input2 stream shape:   [Dyn] (tile: [1, 1])
++    # - output stream shape:   [Dyn] (tile: [1, D])
++    weighted_feature_streams = [
++        BinaryMap(
++            step_graph,
++            (expert_weight_streams, i),
++            down_feature_streams[i],
++            map_fn.Mul(),
++            False,
++            1024,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 15: Reassemble the weighted features ------------
++    # - input streams:   [Dyn] x n_routed_experts (tile: [1, D])
++    # - control stream: [1, B]
++    # - reassemble_rank: 0
++    # - output stream: [1, B, n_activated_experts] (tile: [1, D])
++    reassembled_stream = FlatReassemble(
++        step_graph,
++        weighted_feature_streams,  # [Dyn]
++        feature_select_gen,  # [1, B]
++        reassemble_rank=0,
++        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
++        write_back_mu=False,
++    )
++
++    # ------------ Stage 16: Accumulate the reassembled features ------------
++    # - input stream shape:  [1, B, n_activated_experts] (tile: [1, D])
++    # - reduction rank: 1
++    # - output stream shape: [1, B] (tile: [1, D])
++    accumed_stream = Accum(
++        step_graph,
++        reassembled_stream,
++        Tile(tile_dtype=Float32(), shape=(1, D)),
++        map_fn.Add(),
++        init_fn.Zero(shape=(1, D), dtype=Float32()),
++        1,
++        False,
++        mult_compute_bw,
++    )
++
++    # ------------ Stage 17: Store the output ------------
++    output = OffChipStore(
++        step_graph,
++        accumed_stream,
++        par_dispatch=4,
++        store_file_name="output",
++    )  # [1, B]
++
++    step_graph = infer_broadcast(step_graph)
++    OUTPUT_FILENAME = "moe_weight_stationary_gemv_step"
++    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++    return output
++
++
++def ws_tile_mn_mk_gemv(
++    model_config,
++    batch: int,
++    gate_compute_bw: int,
++    up_compute_bw,
++    act_fn_compute_bw,
++    mult_compute_bw,
++    down_compute_bw,
++    input_tensor: torch.Tensor,
++    expert_multihot: torch.Tensor,
++    expert_onehot: torch.Tensor,
++    expert_weights: torch.Tensor,
++    w_gate_list: list[torch.Tensor],
++    w_up_list: list[torch.Tensor],
++    w_down_list: list[torch.Tensor],
++    tile_F: int,
++):
++    F = model_config.moe_inter_dim
++    D = model_config.dim
++
++    step_graph: MultiDiGraph = MultiDiGraph()
++
++    # ------------ Stage 1: Load input tensor ------------
++    # - tensor shape: [B, D]
++    # - stream shape: [1, B, 1] (tile: [1, D])
++    in_load = OffChipLoad(
++        underlying=input_tensor,
++        stride=(
++            D // D,
++            1,
++        ),
++        out_shape_tiled=(
++            batch,
++            1,
++        ),
++        tile_row=1,
++        tile_col=D,
++        par_dispatch=4,
++    )
++
++    flatten_in_load = Flatten(
++        graph=step_graph,
++        input=in_load,
++        min_rank=0,
++        max_rank=1,
++    )
++
++    # ------------ Stage 2: Generate the selection stream ------------
++    # - tensor shape: [B, n_routed_experts]
++    # - stream shape: [1, B] (tile: Multihot)
++    feature_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_multihot,
++    )
++
++    # - tensor shape: [B, n_activated_experts, n_routed_experts]
++    # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
++    weight_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_onehot,
++    )
++
++    # ------------ Stage 3: Load the weights for expert weighted sum ------------
++    # - tensor shape: [B, n_activated_experts]
++    # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
++    weights_load = OffChipLoad(
++        underlying=expert_weights,
++        stride=(model_config.n_activated_experts, 1),
++        out_shape_tiled=(batch, model_config.n_activated_experts),
++        tile_row=1,
++        tile_col=1,
++        par_dispatch=4,
++    )
++
++    # ------------ Stage 4: Partition the input feature stream ------------
++    # - input stream shape:   [1, B]
++    # - control stream shape: [1, B]
++    # - partition_rank: 0
++    # - output stream: [Dyn] x n_routed_experts (tile: [1, D])
++    expert_feature_streams = FlatPartition(
++        step_graph,
++        flatten_in_load,  # [1, B]
++        feature_select_gen,  # [1, B]
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
++        write_back_mu=False,
++        num_consumers=model_config.n_routed_experts,
++    )
++
++    # ------------ Stage 5: Repeat input features ------------
++    # - input stream shape:   [Dyn] x n_routed_experts
++    # - output stream shape:  [Dyn, F // tile_F] x n_routed_experts
++    repeated_feature_streams = [
++        RepeatStatic(
++            step_graph,
++            (expert_feature_streams, i),
++            repeat_factor=F // tile_F,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 6: Load up parameters ------------
++    # - tensor shape: [D, F]
++    # - ref stream shape: [Dyn]
++    # - per tensor stream shape:   [F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    up_loads = [
++        DynOffChipLoad(
++            graph=step_graph,
++            ref=(expert_feature_streams, i),
++            underlying=w_up_list[i],
++            stride=(1, D // D),
++            out_shape_tiled=(F // tile_F, 1),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=4,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F]    (tile: [D, tile_F])
++    ready_up_loads = [
++        Flatten(
++            graph=step_graph,
++            input=up_loads[i],
++            min_rank=0,
++            max_rank=1,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 7: Compute the up features ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, D])
++    # - weight stream shape:  [Dyn, F // tile_F] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
++    up_feature_streams = [
++        BinaryMap(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            False,
++            up_compute_bw,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
++    ]
++
++    # ------------ Stage 8: Load gate parameters ------------
++    # - tensor shape: [D, F]
++    # - ref stream shape: [Dyn]
++    # - per tensor stream shape:   [F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    gate_loads = [
++        DynOffChipLoad(
++            graph=step_graph,
++            ref=(expert_feature_streams, i),
++            underlying=w_gate_list[i],
++            stride=(1, D // D),
++            out_shape_tiled=(F // tile_F, 1),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=4,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F]    (tile: [D, tile_F])
++    ready_gate_loads = [
++        Flatten(
++            graph=step_graph,
++            input=gate_loads[i],
++            min_rank=0,
++            max_rank=1,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 8: Compute the gate features ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, D])
++    # - weight stream shape:  [Dyn, F // tile_F] (tile: [D, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
++    pre_act_gate_feature_streams = [
++        BinaryMap(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            False,
++            gate_compute_bw,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
++    ]
++
++    # ------------ Stage 9: Compute the activation ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
++    gate_feature_streams = [
++        UnaryMap(
++            graph=step_graph,
++            input=feature,
++            fn=map_fn.Silu(),
++            write_back_mu=False,
++            compute_bw=act_fn_compute_bw,
++        )
++        for feature in pre_act_gate_feature_streams
++    ]
++
++    # ------------ Stage 10: Compute the projected features ------------
++    # - input1 stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - input2 stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - output stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    projected_feature_streams = [
++        BinaryMap(
++            step_graph, up_feature, gate_feature, map_fn.Mul(), False, mult_compute_bw
++        )
++        for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
++    ]
++
++    # ------------ Stage 11: Load down parameters ------------
++    # - tensor shape: [F, D]
++    # - ref stream shape: [Dyn]
++    # - per tensor stream shape:   [F // tile_F, 1] (tile: [tile_F, D])
++    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [tile_F, D])
++    down_loads = [
++        DynOffChipLoad(
++            graph=step_graph,
++            ref=(expert_feature_streams, i),
++            underlying=w_down_list[i],
++            stride=(D // D, 1),
++            out_shape_tiled=(F // tile_F, D // D),
++            tile_row=tile_F,
++            tile_col=D,
++            par_dispatch=4,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [tile_F, D])
++    # - output stream shape:  [Dyn, F // tile_F]    (tile: [tile_F, D])
++    ready_down_loads = [
++        Flatten(
++            graph=step_graph,
++            input=down_loads[i],
++            min_rank=0,
++            max_rank=1,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 12: Compute the down features ------------
++    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
++    # - weight stream shape:  [Dyn, F // tile_F] (tile: [tile_F, D])
++    # - output stream shape:  [Dyn] (tile: [1, D])
++    down_feature_streams = [
++        BinaryMapAccum(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            init_fn.Zero(shape=(1, D), dtype=Float32()),
++            1,
++            False,
++            down_compute_bw,
++        )
++        for feature, weight in zip(projected_feature_streams, ready_down_loads)
++    ]
++
++    # ------------ Stage 13: Partition the scalar weights ------------
++    # - input stream shape:   [1, B]
++    # - control stream shape: [1, B]
++    # - partition_rank: 0
++    # - output stream: [Dyn] x n_routed_experts (tile: [1, D])
++    expert_weight_streams = FlatPartition(
++        step_graph,
++        weights_load,
++        weight_select_gen,
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
++        write_back_mu=False,
++        num_consumers=model_config.n_routed_experts,
++    )
++
++    # ------------ Stage 14: Compute the weighted features ------------
++    # - input1 stream shape:   [Dyn] (tile: [1, D])
++    # - input2 stream shape:   [Dyn] (tile: [1, 1])
++    # - output stream shape:   [Dyn] (tile: [1, D])
++    weighted_feature_streams = [
++        BinaryMap(
++            step_graph,
++            (expert_weight_streams, i),
++            down_feature_streams[i],
++            map_fn.Mul(),
++            False,
++            1024,
++        )
++        for i in range(model_config.n_routed_experts)
++    ]
++
++    # ------------ Stage 15: Reassemble the weighted features ------------
++    # - input streams:   [Dyn] x n_routed_experts (tile: [1, D])
++    # - control stream: [1, B]
++    # - reassemble_rank: 0
++    # - output stream: [1, B, n_activated_experts] (tile: [1, D])
++    reassembled_stream = FlatReassemble(
++        step_graph,
++        weighted_feature_streams,  # [Dyn]
++        feature_select_gen,  # [1, B]
++        reassemble_rank=0,
++        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
++        write_back_mu=False,
++    )
++
++    # ------------ Stage 16: Accumulate the reassembled features ------------
++    # - input stream shape:  [1, B, n_activated_experts] (tile: [1, D])
++    # - reduction rank: 1
++    # - output stream shape: [1, B] (tile: [1, D])
++    accumed_stream = Accum(
++        step_graph,
++        reassembled_stream,
++        Tile(tile_dtype=Float32(), shape=(1, D)),
++        map_fn.Add(),
++        init_fn.Zero(shape=(1, D), dtype=Float32()),
++        1,
++        False,
++        mult_compute_bw,
++    )
++
++    # ------------ Stage 17: Store the output ------------
++    output = OffChipStore(
++        step_graph,
++        accumed_stream,
++        par_dispatch=4,
++        store_file_name="output",
++    )  # [1, B]
++
++    step_graph = infer_broadcast(step_graph)
++    OUTPUT_FILENAME = "moe_weight_stationary_gemv_step"
++    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++    return output
++
++
++@dataclass
++class DeepSeekV316B:
++    n_routed_experts = 64
++    n_activated_experts = 6
++    dim = 2048
++    moe_inter_dim = 1408
++
++
++@dataclass
++class SmallerDeepSeekV3:
++    n_routed_experts = 64
++    n_activated_experts = 6
++    dim = 64
++    moe_inter_dim = 128
++
++
++def test_deepseekv3_ws_tile_mn_mk():
++    # ------------ Model Configuration ------------
++    model_config = SmallerDeepSeekV3()
++
++    # ------------ Batch Size ------------
++    B = 64
++
++    # ------------ Compute Bandwidths ------------
++    GATE_COMPUTE_BW = 1022
++    UP_COMPUTE_BW = 1022
++    ACT_FN_COMPUTE_BW = 1022
++    MULT_COMPUTE_BW = 1022
++    DOWN_COMPUTE_BW = 1022
++
++    # ------------ Input generation ------------
++    input_tensor = torch.randn(B, model_config.dim)
++
++    # ------------ Expert Indices ------------
++    expert_indices = torch.topk(
++        torch.randn(B, model_config.dim), model_config.n_activated_experts, dim=-1
++    )[1]
++
++    # [B, n_routed_experts]
++    expert_multihot = topk_to_multihot(expert_indices, model_config.n_routed_experts)
++
++    # [B, n_activated_experts, n_routed_experts]
++    expert_onehot = topk_to_onehot(expert_indices, model_config.n_routed_experts)
++
++    # ------------ Expert Routed Weights ------------
++    # [B, n_activated_experts]
++    expert_weights = torch.randn(B, model_config.n_activated_experts)
++
++    # ------------ Expert Weights (gate, up, down) ------------
++    linear_gate_list = [
++        torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
++        for _ in range(model_config.n_routed_experts)
++    ]
++    linear_up_list = [
++        torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
++        for _ in range(model_config.n_routed_experts)
++    ]
++    linear_down_list = [
++        torch.nn.Linear(model_config.moe_inter_dim, model_config.dim, bias=False)
++        for _ in range(model_config.n_routed_experts)
++    ]
++
++    w_gate_list = [
++        linear_gate.weight.T.detach().clone().contiguous()
++        for linear_gate in linear_gate_list
++    ]
++    w_up_list = [
++        linear_up.weight.T.detach().clone().contiguous() for linear_up in linear_up_list
++    ]
++    w_down_list = [
++        linear_down.weight.T.detach().clone().contiguous()
++        for linear_down in linear_down_list
++    ]
++
++    ws_tile_mn_mk_gemv(
++        model_config=model_config,
++        batch=B,
++        gate_compute_bw=GATE_COMPUTE_BW,
++        up_compute_bw=UP_COMPUTE_BW,
++        act_fn_compute_bw=ACT_FN_COMPUTE_BW,
++        mult_compute_bw=MULT_COMPUTE_BW,
++        down_compute_bw=DOWN_COMPUTE_BW,
++        input_tensor=input_tensor,
++        expert_multihot=expert_multihot,
++        expert_onehot=expert_onehot,
++        expert_weights=expert_weights,
++        w_gate_list=w_gate_list,
++        w_up_list=w_up_list,
++        w_down_list=w_down_list,
++        tile_F=16,
++    )
++
++    # Gold calculation
++    # final_gold = moe_gold_calc(
++    #     input_tensor,
++    #     expert_indices,
++    #     expert_weights,  # expert_weights is not used in the gold calculation
++    #     linear_gate_list,
++    #     linear_up_list,
++    #     linear_down_list,
++    # )
+-- 
+2.49.0
+
+
+From 4f9d262280331438f245618faf8bee54b9b17080 Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Wed, 25 Jun 2025 06:20:37 +0000
+Subject: [PATCH 2/4] make gemv ver run end to end
+
+---
+ src/sim/__init__.py                |  3 ++
+ step-perf                          |  2 +-
+ step_perf_ir                       |  2 +-
+ tests/test_weight_stationary_v1.py | 59 ++++++++++++++++++++++--------
+ 4 files changed, 49 insertions(+), 17 deletions(-)
+
+diff --git a/src/sim/__init__.py b/src/sim/__init__.py
+index 2a81a8ccca51729aacdb84040a297138928477b0..3726e27cbd473b48204e05b2a5399dc52e696567 100644
+--- a/src/sim/__init__.py
++++ b/src/sim/__init__.py
+@@ -48,6 +48,9 @@ def to_pb_elem_to_elem_func(op_fn: map_fn.MapFn) -> func_pb2.ElemtoElemFunc:
+     elif isinstance(op_fn, map_fn.Mul):
+         map_fn_pb = func_pb2.Mul()
+         func_pb.mul.CopyFrom(map_fn_pb)
++    elif isinstance(op_fn, map_fn.Add):
++        map_fn_pb = func_pb2.Add()
++        func_pb.add.CopyFrom(map_fn_pb)
+ 
+     else:
+         raise NotImplementedError(
+diff --git a/step-perf b/step-perf
+index 6ac5d42c97603ec57eac5103010dd9b6d8c7a355..a2bf11c6b5aa75ad8d2352bb3e0d25f36550dfff 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit 6ac5d42c97603ec57eac5103010dd9b6d8c7a355
++Subproject commit a2bf11c6b5aa75ad8d2352bb3e0d25f36550dfff
+diff --git a/step_perf_ir b/step_perf_ir
+index 64f21e99f5f9f5396961fa94811d9345db887b79..c0067bdde3a47a4d6ebf94e6ef36e1a73e3fd652 160000
+--- a/step_perf_ir
++++ b/step_perf_ir
+@@ -1 +1 @@
+-Subproject commit 64f21e99f5f9f5396961fa94811d9345db887b79
++Subproject commit c0067bdde3a47a4d6ebf94e6ef36e1a73e3fd652
+diff --git a/tests/test_weight_stationary_v1.py b/tests/test_weight_stationary_v1.py
+index 658ee99b0d91f2e63e46454ddd6631bb93714495..677d74c5031605e5b4f24f915d0553a67a3c878e 100644
+--- a/tests/test_weight_stationary_v1.py
++++ b/tests/test_weight_stationary_v1.py
+@@ -12,7 +12,7 @@ from rewrite.broadcast import infer_broadcast
+ from utils.moe import *
+ 
+ 
+-def ws_tile_mn_mk_gemv(
++def ws_tile_mn_mk_gemv_revet(
+     model_config,
+     batch: int,
+     gate_compute_bw: int,
+@@ -685,16 +685,30 @@ def ws_tile_mn_mk_gemv(
+     )
+ 
+     # ------------ Stage 17: Store the output ------------
++    # - input stream shape:    [1, B]    (tile: [1, D])
++    # - promoted stream shape: [1, B, 1] (tile: [1, D])
++    # - untiled tensor: [B,D]
+     output = OffChipStore(
+         step_graph,
+-        accumed_stream,
++        Promote(step_graph, accumed_stream, 0),
+         par_dispatch=4,
+         store_file_name="output",
+-    )  # [1, B]
++    )
++
++    print(f"Output untiled: {output.get_untiled_shape()}")
+ 
+     step_graph = infer_broadcast(step_graph)
++
+     OUTPUT_FILENAME = "moe_weight_stationary_gemv_step"
+     save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++
++    simulate(
++        step_graph,
++        False,  # logging
++        HBMConfig(64, 8, 2, 2, 1, 14),
++        "/home/ginasohn/step_tl/graph.pb",
++    )
++
+     return output
+ 
+ 
+@@ -714,9 +728,17 @@ class SmallerDeepSeekV3:
+     moe_inter_dim = 128
+ 
+ 
++@dataclass
++class SmallerMixtral:
++    n_routed_experts = 8
++    n_activated_experts = 2
++    dim = 64
++    moe_inter_dim = 128
++
++
+ def test_deepseekv3_ws_tile_mn_mk():
+     # ------------ Model Configuration ------------
+-    model_config = SmallerDeepSeekV3()
++    model_config = SmallerMixtral()
+ 
+     # ------------ Batch Size ------------
+     B = 64
+@@ -733,7 +755,9 @@ def test_deepseekv3_ws_tile_mn_mk():
+ 
+     # ------------ Expert Indices ------------
+     expert_indices = torch.topk(
+-        torch.randn(B, model_config.dim), model_config.n_activated_experts, dim=-1
++        torch.randn(B, model_config.n_routed_experts),
++        model_config.n_activated_experts,
++        dim=-1,
+     )[1]
+ 
+     # [B, n_routed_experts]
+@@ -744,7 +768,10 @@ def test_deepseekv3_ws_tile_mn_mk():
+ 
+     # ------------ Expert Routed Weights ------------
+     # [B, n_activated_experts]
+-    expert_weights = torch.randn(B, model_config.n_activated_experts)
++    # Apply softmax to normalize the weights
++    expert_weights = torch.softmax(
++        torch.randn(B, model_config.n_activated_experts), dim=-1
++    )
+ 
+     # ------------ Expert Weights (gate, up, down) ------------
+     linear_gate_list = [
+@@ -772,7 +799,7 @@ def test_deepseekv3_ws_tile_mn_mk():
+         for linear_down in linear_down_list
+     ]
+ 
+-    ws_tile_mn_mk_gemv(
++    output: OffChipStore = ws_tile_mn_mk_gemv(
+         model_config=model_config,
+         batch=B,
+         gate_compute_bw=GATE_COMPUTE_BW,
+@@ -791,11 +818,13 @@ def test_deepseekv3_ws_tile_mn_mk():
+     )
+ 
+     # Gold calculation
+-    # final_gold = moe_gold_calc(
+-    #     input_tensor,
+-    #     expert_indices,
+-    #     expert_weights,  # expert_weights is not used in the gold calculation
+-    #     linear_gate_list,
+-    #     linear_up_list,
+-    #     linear_down_list,
+-    # )
++    final_gold = moe_gold_calc(
++        input_tensor,
++        expert_indices,
++        expert_weights,
++        linear_gate_list,
++        linear_up_list,
++        linear_down_list,
++    )
++
++    check_gold_tensor(output.store_file_name, final_gold)
+-- 
+2.49.0
+
+
+From 32b6a34f9a71941bae8879dd8fbb43af984a5028 Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Wed, 25 Jun 2025 22:38:07 +0000
+Subject: [PATCH 3/4] updated for moe version revet
+
+---
+ step-perf                          |   2 +-
+ tests/test_weight_stationary_v1.py | 469 ++++++++++-------------------
+ 2 files changed, 159 insertions(+), 312 deletions(-)
+
+diff --git a/step-perf b/step-perf
+index a2bf11c6b5aa75ad8d2352bb3e0d25f36550dfff..2d57011c12f832eba9e60f98eef1e6c6dc45247e 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit a2bf11c6b5aa75ad8d2352bb3e0d25f36550dfff
++Subproject commit 2d57011c12f832eba9e60f98eef1e6c6dc45247e
+diff --git a/tests/test_weight_stationary_v1.py b/tests/test_weight_stationary_v1.py
+index 677d74c5031605e5b4f24f915d0553a67a3c878e..90e80eff111ff13dde8ace96c6db2ea6d06936c9 100644
+--- a/tests/test_weight_stationary_v1.py
++++ b/tests/test_weight_stationary_v1.py
+@@ -12,7 +12,8 @@ from rewrite.broadcast import infer_broadcast
+ from utils.moe import *
+ 
+ 
+-def ws_tile_mn_mk_gemv_revet(
++def ws_tile_mn_mk_gemv(
++    step_graph: MultiDiGraph,
+     model_config,
+     batch: int,
+     gate_compute_bw: int,
+@@ -32,8 +33,6 @@ def ws_tile_mn_mk_gemv_revet(
+     F = model_config.moe_inter_dim
+     D = model_config.dim
+ 
+-    step_graph: MultiDiGraph = MultiDiGraph()
+-
+     # ------------ Stage 1: Load input tensor ------------
+     # - tensor shape: [B, D]
+     # - stream shape: [1, B, 1] (tile: [1, D])
+@@ -312,6 +311,50 @@ def ws_tile_mn_mk_gemv_revet(
+         for i in range(model_config.n_routed_experts)
+     ]
+ 
++    return (weighted_feature_streams, feature_select_gen)
++
++
++def ws_tile_mn_mk_gemv_revet(
++    model_config,
++    batch: int,
++    gate_compute_bw: int,
++    up_compute_bw,
++    act_fn_compute_bw,
++    mult_compute_bw,
++    down_compute_bw,
++    input_tensor: torch.Tensor,
++    expert_multihot: torch.Tensor,
++    expert_onehot: torch.Tensor,
++    expert_weights: torch.Tensor,
++    w_gate_list: list[torch.Tensor],
++    w_up_list: list[torch.Tensor],
++    w_down_list: list[torch.Tensor],
++    tile_F: int,
++    logging: Optional[str],
++):
++
++    F = model_config.moe_inter_dim
++    D = model_config.dim
++
++    step_graph: MultiDiGraph = MultiDiGraph()
++    weighted_feature_streams, feature_select_gen = ws_tile_mn_mk_gemv(
++        step_graph,
++        model_config,
++        batch,
++        gate_compute_bw,
++        up_compute_bw,
++        act_fn_compute_bw,
++        mult_compute_bw,
++        down_compute_bw,
++        input_tensor,
++        expert_multihot,
++        expert_onehot,
++        expert_weights,
++        w_gate_list,
++        w_up_list,
++        w_down_list,
++        tile_F,
++    )
+     # ------------ Stage 15: Reassemble the weighted features ------------
+     # - input streams:   [Dyn] x n_routed_experts (tile: [1, D])
+     # - control stream: [1, B]
+@@ -323,7 +366,7 @@ def ws_tile_mn_mk_gemv_revet(
+         feature_select_gen,  # [1, B]
+         reassemble_rank=0,
+         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
+-        write_back_mu=False,
++        write_back_mu=True,
+     )
+ 
+     # ------------ Stage 16: Accumulate the reassembled features ------------
+@@ -337,25 +380,49 @@ def ws_tile_mn_mk_gemv_revet(
+         map_fn.Add(),
+         init_fn.Zero(shape=(1, D), dtype=Float32()),
+         1,
+-        False,
++        True,
+         mult_compute_bw,
+     )
+ 
+     # ------------ Stage 17: Store the output ------------
++    # - input stream shape:    [1, B]    (tile: [1, D])
++    # - promoted stream shape: [1, B, 1] (tile: [1, D])
++    # - untiled tensor: [B,D]
+     output = OffChipStore(
+         step_graph,
+-        accumed_stream,
++        Promote(step_graph, accumed_stream, 0),
+         par_dispatch=4,
+         store_file_name="output",
+-    )  # [1, B]
++    )
++
++    print(f"Output untiled: {output.get_untiled_shape()}")
+ 
+     step_graph = infer_broadcast(step_graph)
+-    OUTPUT_FILENAME = "moe_weight_stationary_gemv_step"
++
++    OUTPUT_FILENAME = "moe_weight_stationary_gemv_revet"
+     save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++
++    if logging is None:
++        simulate(
++            step_graph,
++            False,  # logging
++            HBMConfig(64, 8, 2, 2, 1, 14),
++            "/home/ginasohn/step_tl/graph.pb",
++        )
++    else:
++        assert isinstance(logging, str), "Logging must be a string path"
++        simulate(
++            step_graph,
++            True,  # logging
++            HBMConfig(64, 8, 2, 2, 1, 14),
++            "/home/ginasohn/step_tl/graph.pb",
++            logging,
++        )
++
+     return output
+ 
+ 
+-def ws_tile_mn_mk_gemv(
++def ws_tile_mn_mk_gemv_reassemble(
+     model_config,
+     batch: int,
+     gate_compute_bw: int,
+@@ -371,290 +438,31 @@ def ws_tile_mn_mk_gemv(
+     w_up_list: list[torch.Tensor],
+     w_down_list: list[torch.Tensor],
+     tile_F: int,
++    logging: Optional[str],
+ ):
++
+     F = model_config.moe_inter_dim
+     D = model_config.dim
+ 
+     step_graph: MultiDiGraph = MultiDiGraph()
+-
+-    # ------------ Stage 1: Load input tensor ------------
+-    # - tensor shape: [B, D]
+-    # - stream shape: [1, B, 1] (tile: [1, D])
+-    in_load = OffChipLoad(
+-        underlying=input_tensor,
+-        stride=(
+-            D // D,
+-            1,
+-        ),
+-        out_shape_tiled=(
+-            batch,
+-            1,
+-        ),
+-        tile_row=1,
+-        tile_col=D,
+-        par_dispatch=4,
+-    )
+-
+-    flatten_in_load = Flatten(
+-        graph=step_graph,
+-        input=in_load,
+-        min_rank=0,
+-        max_rank=1,
+-    )
+-
+-    # ------------ Stage 2: Generate the selection stream ------------
+-    # - tensor shape: [B, n_routed_experts]
+-    # - stream shape: [1, B] (tile: Multihot)
+-    feature_select_gen = SelectGen(
+-        is_multihot=True,
+-        tensor=expert_multihot,
+-    )
+-
+-    # - tensor shape: [B, n_activated_experts, n_routed_experts]
+-    # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
+-    weight_select_gen = SelectGen(
+-        is_multihot=True,
+-        tensor=expert_onehot,
+-    )
+-
+-    # ------------ Stage 3: Load the weights for expert weighted sum ------------
+-    # - tensor shape: [B, n_activated_experts]
+-    # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
+-    weights_load = OffChipLoad(
+-        underlying=expert_weights,
+-        stride=(model_config.n_activated_experts, 1),
+-        out_shape_tiled=(batch, model_config.n_activated_experts),
+-        tile_row=1,
+-        tile_col=1,
+-        par_dispatch=4,
+-    )
+-
+-    # ------------ Stage 4: Partition the input feature stream ------------
+-    # - input stream shape:   [1, B]
+-    # - control stream shape: [1, B]
+-    # - partition_rank: 0
+-    # - output stream: [Dyn] x n_routed_experts (tile: [1, D])
+-    expert_feature_streams = FlatPartition(
+-        step_graph,
+-        flatten_in_load,  # [1, B]
+-        feature_select_gen,  # [1, B]
+-        partition_rank=0,
+-        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
+-        write_back_mu=False,
+-        num_consumers=model_config.n_routed_experts,
+-    )
+-
+-    # ------------ Stage 5: Repeat input features ------------
+-    # - input stream shape:   [Dyn] x n_routed_experts
+-    # - output stream shape:  [Dyn, F // tile_F] x n_routed_experts
+-    repeated_feature_streams = [
+-        RepeatStatic(
+-            step_graph,
+-            (expert_feature_streams, i),
+-            repeat_factor=F // tile_F,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # ------------ Stage 6: Load up parameters ------------
+-    # - tensor shape: [D, F]
+-    # - ref stream shape: [Dyn]
+-    # - per tensor stream shape:   [F // tile_F, 1] (tile: [D, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [D, tile_F])
+-    up_loads = [
+-        DynOffChipLoad(
+-            graph=step_graph,
+-            ref=(expert_feature_streams, i),
+-            underlying=w_up_list[i],
+-            stride=(1, D // D),
+-            out_shape_tiled=(F // tile_F, 1),
+-            tile_row=D,
+-            tile_col=tile_F,
+-            par_dispatch=4,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [D, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F]    (tile: [D, tile_F])
+-    ready_up_loads = [
+-        Flatten(
+-            graph=step_graph,
+-            input=up_loads[i],
+-            min_rank=0,
+-            max_rank=1,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # ------------ Stage 7: Compute the up features ------------
+-    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, D])
+-    # - weight stream shape:  [Dyn, F // tile_F] (tile: [D, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
+-    up_feature_streams = [
+-        BinaryMap(
+-            step_graph,
+-            feature,
+-            weight,
+-            map_fn.Matmul(weight_transposed=False),
+-            False,
+-            up_compute_bw,
+-        )
+-        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
+-    ]
+-
+-    # ------------ Stage 8: Load gate parameters ------------
+-    # - tensor shape: [D, F]
+-    # - ref stream shape: [Dyn]
+-    # - per tensor stream shape:   [F // tile_F, 1] (tile: [D, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [D, tile_F])
+-    gate_loads = [
+-        DynOffChipLoad(
+-            graph=step_graph,
+-            ref=(expert_feature_streams, i),
+-            underlying=w_gate_list[i],
+-            stride=(1, D // D),
+-            out_shape_tiled=(F // tile_F, 1),
+-            tile_row=D,
+-            tile_col=tile_F,
+-            par_dispatch=4,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [D, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F]    (tile: [D, tile_F])
+-    ready_gate_loads = [
+-        Flatten(
+-            graph=step_graph,
+-            input=gate_loads[i],
+-            min_rank=0,
+-            max_rank=1,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # ------------ Stage 8: Compute the gate features ------------
+-    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, D])
+-    # - weight stream shape:  [Dyn, F // tile_F] (tile: [D, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
+-    pre_act_gate_feature_streams = [
+-        BinaryMap(
+-            step_graph,
+-            feature,
+-            weight,
+-            map_fn.Matmul(weight_transposed=False),
+-            False,
+-            gate_compute_bw,
+-        )
+-        for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
+-    ]
+-
+-    # ------------ Stage 9: Compute the activation ------------
+-    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
+-    # - output stream shape:  [Dyn, F // tile_F] (tile: [1, tile_F])
+-    gate_feature_streams = [
+-        UnaryMap(
+-            graph=step_graph,
+-            input=feature,
+-            fn=map_fn.Silu(),
+-            write_back_mu=False,
+-            compute_bw=act_fn_compute_bw,
+-        )
+-        for feature in pre_act_gate_feature_streams
+-    ]
+-
+-    # ------------ Stage 10: Compute the projected features ------------
+-    # - input1 stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
+-    # - input2 stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
+-    # - output stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
+-    projected_feature_streams = [
+-        BinaryMap(
+-            step_graph, up_feature, gate_feature, map_fn.Mul(), False, mult_compute_bw
+-        )
+-        for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
+-    ]
+-
+-    # ------------ Stage 11: Load down parameters ------------
+-    # - tensor shape: [F, D]
+-    # - ref stream shape: [Dyn]
+-    # - per tensor stream shape:   [F // tile_F, 1] (tile: [tile_F, D])
+-    # - output stream shape:  [Dyn, F // tile_F, 1] (tile: [tile_F, D])
+-    down_loads = [
+-        DynOffChipLoad(
+-            graph=step_graph,
+-            ref=(expert_feature_streams, i),
+-            underlying=w_down_list[i],
+-            stride=(D // D, 1),
+-            out_shape_tiled=(F // tile_F, D // D),
+-            tile_row=tile_F,
+-            tile_col=D,
+-            par_dispatch=4,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # - input stream shape:   [Dyn, F // tile_F, 1] (tile: [tile_F, D])
+-    # - output stream shape:  [Dyn, F // tile_F]    (tile: [tile_F, D])
+-    ready_down_loads = [
+-        Flatten(
+-            graph=step_graph,
+-            input=down_loads[i],
+-            min_rank=0,
+-            max_rank=1,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+-    # ------------ Stage 12: Compute the down features ------------
+-    # - input stream shape:   [Dyn, F // tile_F] (tile: [1, tile_F])
+-    # - weight stream shape:  [Dyn, F // tile_F] (tile: [tile_F, D])
+-    # - output stream shape:  [Dyn] (tile: [1, D])
+-    down_feature_streams = [
+-        BinaryMapAccum(
+-            step_graph,
+-            feature,
+-            weight,
+-            map_fn.Matmul(weight_transposed=False),
+-            init_fn.Zero(shape=(1, D), dtype=Float32()),
+-            1,
+-            False,
+-            down_compute_bw,
+-        )
+-        for feature, weight in zip(projected_feature_streams, ready_down_loads)
+-    ]
+-
+-    # ------------ Stage 13: Partition the scalar weights ------------
+-    # - input stream shape:   [1, B]
+-    # - control stream shape: [1, B]
+-    # - partition_rank: 0
+-    # - output stream: [Dyn] x n_routed_experts (tile: [1, D])
+-    expert_weight_streams = FlatPartition(
++    weighted_feature_streams, feature_select_gen = ws_tile_mn_mk_gemv(
+         step_graph,
+-        weights_load,
+-        weight_select_gen,
+-        partition_rank=0,
+-        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
+-        write_back_mu=False,
+-        num_consumers=model_config.n_routed_experts,
++        model_config,
++        batch,
++        gate_compute_bw,
++        up_compute_bw,
++        act_fn_compute_bw,
++        mult_compute_bw,
++        down_compute_bw,
++        input_tensor,
++        expert_multihot,
++        expert_onehot,
++        expert_weights,
++        w_gate_list,
++        w_up_list,
++        w_down_list,
++        tile_F,
+     )
+-
+-    # ------------ Stage 14: Compute the weighted features ------------
+-    # - input1 stream shape:   [Dyn] (tile: [1, D])
+-    # - input2 stream shape:   [Dyn] (tile: [1, 1])
+-    # - output stream shape:   [Dyn] (tile: [1, D])
+-    weighted_feature_streams = [
+-        BinaryMap(
+-            step_graph,
+-            (expert_weight_streams, i),
+-            down_feature_streams[i],
+-            map_fn.Mul(),
+-            False,
+-            1024,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
+-
+     # ------------ Stage 15: Reassemble the weighted features ------------
+     # - input streams:   [Dyn] x n_routed_experts (tile: [1, D])
+     # - control stream: [1, B]
+@@ -680,7 +488,7 @@ def ws_tile_mn_mk_gemv(
+         map_fn.Add(),
+         init_fn.Zero(shape=(1, D), dtype=Float32()),
+         1,
+-        False,
++        True,
+         mult_compute_bw,
+     )
+ 
+@@ -699,15 +507,25 @@ def ws_tile_mn_mk_gemv(
+ 
+     step_graph = infer_broadcast(step_graph)
+ 
+-    OUTPUT_FILENAME = "moe_weight_stationary_gemv_step"
++    OUTPUT_FILENAME = "moe_weight_stationary_gemv_reassemble"
+     save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
+ 
+-    simulate(
+-        step_graph,
+-        False,  # logging
+-        HBMConfig(64, 8, 2, 2, 1, 14),
+-        "/home/ginasohn/step_tl/graph.pb",
+-    )
++    if logging is None:
++        simulate(
++            step_graph,
++            False,  # logging
++            HBMConfig(64, 8, 2, 2, 1, 14),
++            "/home/ginasohn/step_tl/graph.pb",
++        )
++    else:
++        assert isinstance(logging, str), "Logging must be a string path"
++        simulate(
++            step_graph,
++            True,  # logging
++            HBMConfig(64, 8, 2, 2, 1, 14),
++            "/home/ginasohn/step_tl/graph.pb",
++            logging,
++        )
+ 
+     return output
+ 
+@@ -754,6 +572,9 @@ def test_deepseekv3_ws_tile_mn_mk():
+     input_tensor = torch.randn(B, model_config.dim)
+ 
+     # ------------ Expert Indices ------------
++    # Set the random seed
++    torch.manual_seed(42)
++
+     expert_indices = torch.topk(
+         torch.randn(B, model_config.n_routed_experts),
+         model_config.n_activated_experts,
+@@ -799,23 +620,49 @@ def test_deepseekv3_ws_tile_mn_mk():
+         for linear_down in linear_down_list
+     ]
+ 
+-    output: OffChipStore = ws_tile_mn_mk_gemv(
+-        model_config=model_config,
+-        batch=B,
+-        gate_compute_bw=GATE_COMPUTE_BW,
+-        up_compute_bw=UP_COMPUTE_BW,
+-        act_fn_compute_bw=ACT_FN_COMPUTE_BW,
+-        mult_compute_bw=MULT_COMPUTE_BW,
+-        down_compute_bw=DOWN_COMPUTE_BW,
+-        input_tensor=input_tensor,
+-        expert_multihot=expert_multihot,
+-        expert_onehot=expert_onehot,
+-        expert_weights=expert_weights,
+-        w_gate_list=w_gate_list,
+-        w_up_list=w_up_list,
+-        w_down_list=w_down_list,
+-        tile_F=16,
+-    )
++    mode = "gemv_revet"
++    # mode = "gemv_reassemble"
++    # mode = "gemm"
++    if mode == "gemm":
++        pass
++    elif mode == "gemv_revet":
++        output: OffChipStore = ws_tile_mn_mk_gemv_revet(
++            model_config=model_config,
++            batch=B,
++            gate_compute_bw=GATE_COMPUTE_BW,
++            up_compute_bw=UP_COMPUTE_BW,
++            act_fn_compute_bw=ACT_FN_COMPUTE_BW,
++            mult_compute_bw=MULT_COMPUTE_BW,
++            down_compute_bw=DOWN_COMPUTE_BW,
++            input_tensor=input_tensor,
++            expert_multihot=expert_multihot,
++            expert_onehot=expert_onehot,
++            expert_weights=expert_weights,
++            w_gate_list=w_gate_list,
++            w_up_list=w_up_list,
++            w_down_list=w_down_list,
++            tile_F=16,
++            logging="ws_gemv_revet",  # Set to a string path if logging is needed
++        )
++    elif mode == "gemv_reassemble":
++        output: OffChipStore = ws_tile_mn_mk_gemv_reassemble(
++            model_config=model_config,
++            batch=B,
++            gate_compute_bw=GATE_COMPUTE_BW,
++            up_compute_bw=UP_COMPUTE_BW,
++            act_fn_compute_bw=ACT_FN_COMPUTE_BW,
++            mult_compute_bw=MULT_COMPUTE_BW,
++            down_compute_bw=DOWN_COMPUTE_BW,
++            input_tensor=input_tensor,
++            expert_multihot=expert_multihot,
++            expert_onehot=expert_onehot,
++            expert_weights=expert_weights,
++            w_gate_list=w_gate_list,
++            w_up_list=w_up_list,
++            w_down_list=w_down_list,
++            tile_F=16,
++            logging="ws_gemv_reassemble",  # Set to a string path if logging is needed
++        )
+ 
+     # Gold calculation
+     final_gold = moe_gold_calc(
+-- 
+2.49.0
+
+
+From 3a07c9ae74710361225f527052abe4c212709806 Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Wed, 25 Jun 2025 23:01:48 +0000
+Subject: [PATCH 4/4] update the simulator and ir to latest stable branch
+
+---
+ step-perf    | 2 +-
+ step_perf_ir | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/step-perf b/step-perf
+index 2d57011c12f832eba9e60f98eef1e6c6dc45247e..821608cae9e28992dd0c7e943ae41a6329d3086c 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit 2d57011c12f832eba9e60f98eef1e6c6dc45247e
++Subproject commit 821608cae9e28992dd0c7e943ae41a6329d3086c
+diff --git a/step_perf_ir b/step_perf_ir
+index c0067bdde3a47a4d6ebf94e6ef36e1a73e3fd652..031a8643870b9f620e74fb82ac18c82ae5353ec4 160000
+--- a/step_perf_ir
++++ b/step_perf_ir
+@@ -1 +1 @@
+-Subproject commit c0067bdde3a47a4d6ebf94e6ef36e1a73e3fd652
++Subproject commit 031a8643870b9f620e74fb82ac18c82ae5353ec4
+-- 
+2.49.0
+

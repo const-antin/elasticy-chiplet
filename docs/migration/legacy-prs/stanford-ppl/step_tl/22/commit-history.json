@@ -1,0 +1,14 @@
+[
+  {
+    "sha": "ceda093995fc908506a619c75c4642bbd40fbb89",
+    "raw_git_commit": "tree ad01afdc4bac9e9c6fc7c5954e3c8f424a7fb650\nparent f91120900192c67b5c044a79b36bee6109960862\nauthor Gina Sohn <gina7484@gmail.com> 1761599082 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761599082 +0000\n\nadd code for extracting dynamic cache (still failing)\n"
+  },
+  {
+    "sha": "837ad5291f63d9c0003d50bdc76daddd293957c4",
+    "raw_git_commit": "tree f9b5d3468f9b9d3ef468f9b3c8f6847c7bfa852f\nparent ceda093995fc908506a619c75c4642bbd40fbb89\nauthor Gina Sohn <gina7484@gmail.com> 1761930604 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761930604 +0000\n\nadd torch.compile for qwen3 attention with cache\n"
+  },
+  {
+    "sha": "ef30a2053809f0c3b7fdec391f651052cd5395d4",
+    "raw_git_commit": "tree 6b328a6f13a13d1efe1e19ae4a7f49070aaf046a\nparent 837ad5291f63d9c0003d50bdc76daddd293957c4\nauthor Gina Sohn <gina7484@gmail.com> 1762034186 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1762034186 +0000\n\neliminate register_ptree_node (not needed for torch.compile)\n"
+  }
+]

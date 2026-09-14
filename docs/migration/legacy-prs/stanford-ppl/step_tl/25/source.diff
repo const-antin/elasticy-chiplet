@@ -1,0 +1,664 @@
+diff --git a/dyn_tiling/expert_routing/qwen_b1024/iter_002_layer_002.npz b/dyn_tiling/expert_routing/qwen_b1024/iter_002_layer_002.npz
+new file mode 100644
+index 0000000000000000000000000000000000000000..7530bf5774630cbbc4d984e000dc5d928b63a1b5
+GIT binary patch
+literal 2261
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/dyn_tiling/expert_routing/qwen_b1024/iter_022_layer_000.npz b/dyn_tiling/expert_routing/qwen_b1024/iter_022_layer_000.npz
+new file mode 100644
+index 0000000000000000000000000000000000000000..747a02fb7d872012dd616aa28f159fedc6e75a5b
+GIT binary patch
+literal 7154
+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
+F{|ma>C%6Cr
+
+literal 0
+HcmV?d00001
+
+diff --git a/dynamic_par/azure_trace/generate_kv_len.py b/dynamic_par/azure_trace/generate_kv_len.py
+index 1ded4a588b3987d730382accdce939aace7a4d9b..12e62a4f20a975d829be8cce00589f1339b238a5 100644
+--- a/dynamic_par/azure_trace/generate_kv_len.py
++++ b/dynamic_par/azure_trace/generate_kv_len.py
+@@ -48,37 +48,43 @@ if __name__ == "__main__":
+     # Example: extract ContextTokens for indices 2 to 4
+     input_filename = "/home/ginasohn/step_tl/dynamic_par/azure_trace/AzureLLMInferenceTrace_conv_1_5000.csv"
+ 
+-    # batch_size = 64
+-    # batch_list_b64 = [
+-    #     # batch with high stdev
+-    #     {"start": 961, "end": 1024, "stdev": 1457},
+-    #     {"start": 3239, "end": 3302, "stdev": 1374},
+-    #     {"start": 1727, "end": 1790, "stdev": 1370},
+-    #     # batch with medium_high stdev
+-    #     {"start": 3897, "end": 3960, "stdev": 1226},
+-    #     {"start": 881, "end": 944, "stdev": 1226},
+-    #     {"start": 1013, "end": 1076, "stdev": 1226},
+-    #     # batch with similar stdev
+-    #     {"start": 4007, "end": 4070, "stdev": 996},
+-    #     {"start": 3123, "end": 3186, "stdev": 995},
+-    #     {"start": 733, "end": 796, "stdev": 995},
+-    #     # batch with medium_low stdev
+-    #     {"start": 1505, "end": 1568, "stdev": 754},
+-    #     {"start": 355, "end": 418, "stdev": 754},
+-    #     {"start": 181, "end": 244, "stdev": 754},
+-    #     # batch with lowest stdev
+-    #     {"start": 2019, "end": 2082, "stdev": 508},
+-    #     {"start": 4185, "end": 4248, "stdev": 484},
+-    #     {"start": 271, "end": 334, "stdev": 477},
+-    # ]
+-    # for batch in batch_list_b64:
+-    #     extract_context_tokens(
+-    #         input_filename,
+-    #         f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
+-    #         batch["start"],
+-    #         batch["end"],
+-    #         batch_size,
+-    #     )
++    batch_size = 64
++    batch_list_b64 = [
++        # batch with high stdev
++        # {"start": 961, "end": 1024, "stdev": 1457},
++        # {"start": 3239, "end": 3302, "stdev": 1374},
++        # {"start": 1727, "end": 1790, "stdev": 1370},
++        # batch with medium_high stdev
++        # {"start": 3897, "end": 3960, "stdev": 1226},
++        # {"start": 881, "end": 944, "stdev": 1226},
++        # {"start": 1013, "end": 1076, "stdev": 1226},
++        # batch with median stdev
++        {"start": 4097, "end": 4160, "stdev": 1052},
++        {"start": 2817, "end": 2880, "stdev": 1061},
++        {"start": 1, "end": 64, "stdev": 1034},
++        {"start": 1025, "end": 1088, "stdev": 1062},
++        {"start": 3393, "end": 3456, "stdev": 1062},
++        # batch with similar stdev (average)
++        # {"start": 4007, "end": 4070, "stdev": 996},
++        # {"start": 3123, "end": 3186, "stdev": 995},
++        # {"start": 733, "end": 796, "stdev": 995},
++        # batch with medium_low stdev
++        # {"start": 1505, "end": 1568, "stdev": 754},
++        # {"start": 355, "end": 418, "stdev": 754},
++        # {"start": 181, "end": 244, "stdev": 754},
++        # # batch with lowest stdev
++        # {"start": 2019, "end": 2082, "stdev": 508},
++        # {"start": 4185, "end": 4248, "stdev": 484},
++        # {"start": 271, "end": 334, "stdev": 477},
++    ]
++    for batch in batch_list_b64:
++        extract_context_tokens(
++            input_filename,
++            f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
++            batch["start"],
++            batch["end"],
++            batch_size,
++        )
+ 
+     # batch_size = 16
+     # batch_list_b16 = [
+@@ -120,34 +126,34 @@ if __name__ == "__main__":
+     #         batch_size,
+     #     )
+ 
+-    batch_size = 80
+-    batch_list_b80 = [
+-        # batch with high stdev
+-        {"start": 981, "end": 1060, "stdev": 1413},
+-        {"start": 3227, "end": 3306, "stdev": 1334},
+-        {"start": 815, "end": 894, "stdev": 1310},
+-        # batch with medium_high stdev
+-        {"start": 3537, "end": 3616, "stdev": 1226},
+-        {"start": 4059, "end": 4138, "stdev": 1225},
+-        {"start": 869, "end": 948, "stdev": 1224},
+-        # batch with similar stdev
+-        {"start": 4687, "end": 4766, "stdev": 987},
+-        {"start": 3989, "end": 4068, "stdev": 986},
+-        {"start": 1891, "end": 1970, "stdev": 987},
+-        # batch with medium_low stdev
+-        {"start": 309, "end": 388, "stdev": 755},
+-        {"start": 2115, "end": 2194, "stdev": 754},
+-        {"start": 101, "end": 180, "stdev": 754},
+-        # batch with lowest stdev
+-        {"start": 4181, "end": 4260, "stdev": 562},
+-        {"start": 135, "end": 214, "stdev": 531},
+-        {"start": 2025, "end": 2104, "stdev": 529},
+-    ]
+-    for batch in batch_list_b80:
+-        extract_context_tokens(
+-            input_filename,
+-            f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
+-            batch["start"],
+-            batch["end"],
+-            batch_size,
+-        )
++    # batch_size = 80
++    # batch_list_b80 = [
++    #     # batch with high stdev
++    #     {"start": 981, "end": 1060, "stdev": 1413},
++    #     {"start": 3227, "end": 3306, "stdev": 1334},
++    #     {"start": 815, "end": 894, "stdev": 1310},
++    #     # batch with medium_high stdev
++    #     {"start": 3537, "end": 3616, "stdev": 1226},
++    #     {"start": 4059, "end": 4138, "stdev": 1225},
++    #     {"start": 869, "end": 948, "stdev": 1224},
++    #     # batch with similar stdev
++    #     {"start": 4687, "end": 4766, "stdev": 987},
++    #     {"start": 3989, "end": 4068, "stdev": 986},
++    #     {"start": 1891, "end": 1970, "stdev": 987},
++    #     # batch with medium_low stdev
++    #     {"start": 309, "end": 388, "stdev": 755},
++    #     {"start": 2115, "end": 2194, "stdev": 754},
++    #     {"start": 101, "end": 180, "stdev": 754},
++    #     # batch with lowest stdev
++    #     {"start": 4181, "end": 4260, "stdev": 562},
++    #     {"start": 135, "end": 214, "stdev": 531},
++    #     {"start": 2025, "end": 2104, "stdev": 529},
++    # ]
++    # for batch in batch_list_b80:
++    #     extract_context_tokens(
++    #         input_filename,
++    #         f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
++    #         batch["start"],
++    #         batch["end"],
++    #         batch_size,
++    #     )
+diff --git a/end_to_end/dynamic_combined.py b/end_to_end/dynamic_combined.py
+index 365da1ad1333652451194fc24309085c8df3a8a9..c765c1e36722c52282fa11e06eea856ed82795d1 100644
+--- a/end_to_end/dynamic_combined.py
++++ b/end_to_end/dynamic_combined.py
+@@ -111,7 +111,7 @@ def get_attention_memory_metric(
+     result_dict["attention_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
+ 
+ 
+-def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
++def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDict:
+     seed = 5
+     torch.manual_seed(seed)
+ 
+@@ -131,6 +131,7 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
+     result_dict["model_name"] = str(model_config.__class__.__name__)
+ 
+     # ====== Simulation config ======
++    unit_comp = 1024  # 2048
+     sim_config = {
+         "metadata_fifo_depth": 16,
+         "cache_write_back_fifo_depth": 4,
+@@ -139,18 +140,19 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
+         "mock_bf16": True,
+         "channel_dict": {},
+         "compute_bw": {
+-            "matmul": 1024,
+-            "exp": 1024,
+-            "multv": 1024,
+-            "tile_wise_rowsum": 1024,
+-            "intra_tile_rowsum": 1024,
+-            "softmax_div": 1024,
+-            "retile": 1024,
++            "matmul": unit_comp,
++            "exp": unit_comp,
++            "multv": unit_comp,
++            "tile_wise_rowsum": unit_comp,
++            "intra_tile_rowsum": unit_comp,
++            "softmax_div": unit_comp,
++            "retile": unit_comp,
+         },
+     }
+ 
+     # ====== Cache config ======
+-    maxN = 6464
++    # scale_seq = 8
++    maxN = 4096 * scale_seq  # 6464
+     tile_seq_len = 32
+     cache_row_offset_tiled = maxN // tile_seq_len
+ 
+@@ -313,6 +315,8 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
+             raw_np_arr = np.load(trace_file)
+             np_arr_int = raw_np_arr.astype(np.int64)
+             num_token_list = np_arr_int.tolist()
++            num_token_list = [x * scale_seq for x in num_token_list]
++
+             print(f"num_token_list: {num_token_list}")
+ 
+             seq_len_tiled = torch.tensor(
+@@ -638,7 +642,7 @@ def test_dynamic_models_qwen():
+     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+ 
+     # result_dict = run_dynamic_layer(model_name="qwen", is_small=True)
+-    result_dict = run_dynamic_layer(model_name="qwen", is_small=False)
++    result_dict = run_dynamic_layer(model_name="qwen", scale_seq=16, is_small=False)
+ 
+     add_sim_tracked(result_dict)
+ 
+@@ -665,7 +669,9 @@ def test_dynamic_models_qwen():
+ 
+     # Write single row
+     with open(
+-        f'./end_to_end/dynamic_{result_dict["model_name"]}.csv', "w", newline=""
++        f'./end_to_end/reproduce_paper/dynamic_{result_dict["model_name"]}.csv',
++        "w",
++        newline="",
+     ) as csvfile:
+         writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
+         writer.writeheader()
+@@ -677,7 +683,7 @@ def test_dynamic_models_mixtral():
+     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+ 
+     # result_dict = run_dynamic_layer(model_name="mixtral", is_small=True)
+-    result_dict = run_dynamic_layer(model_name="mixtral", is_small=False)
++    result_dict = run_dynamic_layer(model_name="mixtral", scale_seq=1, is_small=False)
+ 
+     add_sim_tracked(result_dict)
+ 
+@@ -704,7 +710,9 @@ def test_dynamic_models_mixtral():
+ 
+     # Write single row
+     with open(
+-        f'./end_to_end/dynamic_{result_dict["model_name"]}.csv', "w", newline=""
++        f'./end_to_end/reproduce_paper/dynamic_{result_dict["model_name"]}.csv',
++        "w",
++        newline="",
+     ) as csvfile:
+         writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
+         writer.writeheader()
+diff --git a/end_to_end/run_expr.sh b/end_to_end/run_expr.sh
+index d2552aca2f0c666900e1e5a44c2c9dac0a50bf5e..452d3cf55587d3e2ca7e0656af834bcaf00d2efa 100644
+--- a/end_to_end/run_expr.sh
++++ b/end_to_end/run_expr.sh
+@@ -1,5 +1,16 @@
+-time pytest end_to_end/static_baseline.py -s
+-time pytest end_to_end/dynamic_combined.py -s
++date
++time pytest end_to_end/static_baseline.py::test_static_qwen_tile64 -s # 100m (16x seq), 50m (1x seq)
++date
++time pytest end_to_end/static_baseline.py::test_static_qwen_tile8 -s # 120m (16x seq), 60m (1x seq)
++date
++time pytest end_to_end/dynamic_combined.py::test_dynamic_models_qwen -s # 57m (16x seq), 30m (1x seq)
++
++date
++time pytest end_to_end/static_baseline.py::test_static_mixtral_tile16 -s # 90m
++date
++time pytest end_to_end/static_baseline.py::test_static_mixtral_tile32 -s # 110m
++date
++time pytest end_to_end/dynamic_combined.py::test_dynamic_models_mixtral -s
+ 
+ # small: both around 3m 30s
+-# full: 110m, 98ms
+\ No newline at end of file
++# full: Mixtral 32(110m), Qwen 32(98m)
+\ No newline at end of file
+diff --git a/end_to_end/static_baseline.py b/end_to_end/static_baseline.py
+index d4a0cff71db109d20136c4e881b8b6b0f7a1b2f9..7f683c165bb8f6c43bb4ea06ad746c3d25ab0caa 100644
+--- a/end_to_end/static_baseline.py
++++ b/end_to_end/static_baseline.py
+@@ -236,7 +236,9 @@ def attention_flops(model_config: BaseModelConfig, num_token_list: List[int]) ->
+     return total_flops
+ 
+ 
+-def run_static_baseline(model_name: str, tile_N, is_small=False) -> ResultDict:
++def run_static_baseline(
++    model_name: str, tile_N, scale_seq=1, is_small=False
++) -> ResultDict:
+     seed = 5
+     torch.manual_seed(seed)
+ 
+@@ -255,6 +257,7 @@ def run_static_baseline(model_name: str, tile_N, is_small=False) -> ResultDict:
+     result_dict["model_name"] = str(model_config.__class__.__name__)
+ 
+     # ====== Simulation config ======
++    unit_comp = 1024  # 2048
+     sim_config = {
+         "metadata_fifo_depth": 16,
+         "cache_write_back_fifo_depth": 4,
+@@ -263,18 +266,19 @@ def run_static_baseline(model_name: str, tile_N, is_small=False) -> ResultDict:
+         "mock_bf16": True,
+         "channel_dict": {},
+         "compute_bw": {
+-            "matmul": 1024,
+-            "exp": 1024,
+-            "multv": 1024,
+-            "tile_wise_rowsum": 1024,
+-            "intra_tile_rowsum": 1024,
+-            "softmax_div": 1024,
+-            "retile": 1024,
++            "matmul": unit_comp,
++            "exp": unit_comp,
++            "multv": unit_comp,
++            "tile_wise_rowsum": unit_comp,
++            "intra_tile_rowsum": unit_comp,
++            "softmax_div": unit_comp,
++            "retile": unit_comp,
+         },
+     }
+ 
+     # ====== Cache config ======
+-    maxN = 6464
++    # scale_seq = 8
++    maxN = 4096 * scale_seq  # 6464 (before scaling)
+     tile_seq_len = 32
+     cache_row_offset_tiled = maxN // tile_seq_len
+ 
+@@ -432,6 +436,8 @@ def run_static_baseline(model_name: str, tile_N, is_small=False) -> ResultDict:
+             raw_np_arr = np.load(trace_file)
+             np_arr_int = raw_np_arr.astype(np.int64)
+             num_token_list = np_arr_int.tolist()
++            num_token_list = [x * scale_seq for x in num_token_list]
++
+             print(f"num_token_list: {num_token_list}")
+ 
+             seq_len_tiled = torch.tensor(
+@@ -754,7 +760,7 @@ def test_static_mixtral_tile16():
+     #     model_name="mixtral", tile_N=tile_N, is_small=True
+     # )
+     result_dict = run_static_baseline(
+-        model_name="mixtral", tile_N=tile_N, is_small=False
++        model_name="mixtral", tile_N=tile_N, scale_seq=1, is_small=False
+     )
+ 
+     add_sim_tracked(result_dict)
+@@ -782,7 +788,7 @@ def test_static_mixtral_tile16():
+ 
+     # Write single row
+     with open(
+-        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
++        f'./end_to_end/reproduce_paper/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+         "w",
+         newline="",
+     ) as csvfile:
+@@ -803,7 +809,7 @@ def test_static_mixtral_tile32():
+     #     model_name="mixtral", tile_N=tile_N, is_small=True
+     # )
+     result_dict = run_static_baseline(
+-        model_name="mixtral", tile_N=tile_N, is_small=False
++        model_name="mixtral", tile_N=tile_N, scale_seq=1, is_small=False
+     )
+ 
+     add_sim_tracked(result_dict)
+@@ -831,7 +837,7 @@ def test_static_mixtral_tile32():
+ 
+     # Write single row
+     with open(
+-        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
++        f'./end_to_end/reproduce_paper/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+         "w",
+         newline="",
+     ) as csvfile:
+@@ -850,7 +856,9 @@ def test_static_qwen_tile8():
+ 
+     tile_N = 8
+     # result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=True)
+-    result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=False)
++    result_dict = run_static_baseline(
++        model_name="qwen", tile_N=tile_N, scale_seq=16, is_small=False
++    )
+ 
+     add_sim_tracked(result_dict)
+ 
+@@ -877,7 +885,7 @@ def test_static_qwen_tile8():
+ 
+     # Write single row
+     with open(
+-        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
++        f'./end_to_end/reproduce_paper/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+         "w",
+         newline="",
+     ) as csvfile:
+@@ -896,7 +904,9 @@ def test_static_qwen_tile64():
+ 
+     tile_N = 64
+     # result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=True)
+-    result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=False)
++    result_dict = run_static_baseline(
++        model_name="qwen", tile_N=tile_N, scale_seq=16, is_small=False
++    )
+ 
+     add_sim_tracked(result_dict)
+ 
+@@ -925,7 +935,7 @@ def test_static_qwen_tile64():
+ 
+     # Write single row
+     with open(
+-        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
++        f'./end_to_end/reproduce_paper/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+         "w",
+         newline="",
+     ) as csvfile:
+diff --git a/end_to_end/visualize.py b/end_to_end/visualize.py
+index f70f65a9031fc8fcf42d472ad783523316ca58b0..9bf4466ef7d5e851bb5a5fa22e4b6eddc926d221 100644
+--- a/end_to_end/visualize.py
++++ b/end_to_end/visualize.py
+@@ -162,6 +162,33 @@ def create_bar_charts(
+ 
+     ax1.grid(True, alpha=0.3, linestyle="-", linewidth=1.5, axis="y")
+ 
++    # Add curved arrows from static to dynamic for each model
++    for i, model_name in enumerate(["Mixtral", "Qwen"]):
++        # Get static and dynamic speedup values
++        static_speedup = mixtral_speedup[0] if i == 0 else qwen_speedup[0]
++        dynamic_speedup = mixtral_speedup[2] if i == 0 else qwen_speedup[2]
++
++        # Position of arrows
++        x_static = i - width  # Position of static bar (center)
++        x_dynamic = i + width - width / 2  # Center of dynamic bar
++
++        # Add curved arrow from top of static bar to center of dynamic bar
++        ax1.annotate(
++            "",
++            xy=(x_dynamic, dynamic_speedup),  # End point (center of dynamic bar)
++            xytext=(x_static, static_speedup),  # Start point (static bar top)
++            arrowprops=dict(
++                arrowstyle="->",
++                lw=4,
++                color="black",
++                connectionstyle="arc3,rad=-0.3",  # Creates curved arrow (negative = curve upwards)
++                shrinkA=0,
++                shrinkB=0,
++                mutation_scale=35,  # Larger arrow head
++            ),
++            zorder=3,
++        )
++
+     # Chart 2: On-chip Memory
+     ax2 = axes[1]
+     bars2_static = ax2.bar(
+@@ -244,12 +271,12 @@ def create_bar_charts(
+             xy=(x_pos, dynamic_mem),  # End point (dynamic bar top)
+             xytext=(x_pos, static_mem),  # Start point (static bar height)
+             arrowprops=dict(
+-                arrowstyle="<->",
+-                lw=3,
++                arrowstyle="->",
++                lw=4,
+                 color="black",
+                 shrinkA=0,
+                 shrinkB=0,
+-                # mutation_scale=30,  # Larger arrow heads
++                mutation_scale=25,  # Larger arrow heads
+             ),
+             zorder=3,
+         )
+@@ -349,9 +376,9 @@ if __name__ == "__main__":
+     mixtral_model_name = "Mixtral8x7B"
+ 
+     is_large = True
+-    qwen_static_path = f"./end_to_end/20260106/static_{qwen_model_name}_tile8.csv"
+-    qwen_static2_path = f"./end_to_end/20260106/static_{qwen_model_name}_tile64.csv"
+-    qwen_dynamic_path = f"./end_to_end/20260106/dynamic_{qwen_model_name}.csv"
++    qwen_static_path = f"./end_to_end/20260110/static_{qwen_model_name}_tile8.csv"
++    qwen_static2_path = f"./end_to_end/20260110/static_{qwen_model_name}_tile64.csv"
++    qwen_dynamic_path = f"./end_to_end/20260110/dynamic_{qwen_model_name}.csv"
+     mixtral_static_path = (
+         f"./end_to_end/20260106/static_{mixtral_model_name}_tile16.csv"
+     )

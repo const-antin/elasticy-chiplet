@@ -1,0 +1,635 @@
+diff --git a/res/validate_program.py b/res/validate_program.py
+index 7cbded42efdfb389f35f9a0ea129f227e5cae356..92940fb598c93b335c6922d1449f4410b7782d65 100644
+--- a/res/validate_program.py
++++ b/res/validate_program.py
+@@ -601,6 +601,7 @@ UNIT_PORTS = {
+     "SelectGen":   ([], [("scalar", "output_idx")]),
+     "MetaDataGen": ([], [("scalar", "output_idx")]),
+     # Compute
++    "UnarySequence": ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+     "UnaryMap":    ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+     "BinaryMap":   ([("vec", "input_idx")], [("scalar", "output_idx")]),
+     "AccumBigTile": ([("scalar", "input_idx"), ("scalar", "partial_input_idx")],
+@@ -650,6 +651,7 @@ _CONFIG_STRUCT_TO_TAG = {
+     "ThresholdConfig": "Threshold",
+     "EagerMerge2": "EagerMerge",
+     "UnaryMapConfig": "UnaryMap",
++    "UnarySequenceConfig": "UnarySequence",
+     "BinaryMapConfig": "BinaryMap",
+     "AccumulateBigTileConfig": "AccumBigTile",
+     "AccumulateConfig": "Accum",
+@@ -665,6 +667,27 @@ _CONFIG_STRUCT_TO_TAG = {
+ 
+ 
+ def _scalar_field(seg, name):
++    # Codegen's checked microprogram helper has positional port arguments.
++    if name in ("input_idx", "output_idx") and "unarySequenceConfig" in seg:
++        call = re.search(r"unarySequenceConfig\s*\(", seg)
++        if call:
++            depth, start, args = 1, call.end(), []
++            for i in range(start, len(seg)):
++                if seg[i] == "(":
++                    depth += 1
++                elif seg[i] == ")":
++                    depth -= 1
++                    if depth == 0:
++                        args.append(seg[start:i].strip())
++                        break
++                elif seg[i] == "," and depth == 1:
++                    args.append(seg[start:i].strip())
++                    start = i + 1
++            if len(args) == 3:
++                port = args[1 if name == "input_idx" else 2]
++                m = re.fullmatch(r"(?:fromInteger\()?\s*(\d+)\s*\)?", port)
++                if m:
++                    return int(m.group(1))
+     m = re.search(r"(?<!\w)" + re.escape(name) + r"\s*:\s*(?:fromInteger\()?\s*(\d+)", seg)
+     return int(m.group(1)) if m else None
+ 
+diff --git a/src/SCU/ALU.bsv b/src/SCU/ALU.bsv
+index 01898a0a3ace327e2b3fa1497330cd69f11eba89..0b41dd248fdc8990d4e1a3fbad2b7924b4f080c2 100644
+--- a/src/SCU/ALU.bsv
++++ b/src/SCU/ALU.bsv
+@@ -6,6 +6,7 @@ import Configs::*;
+ 
+ interface ALU;
+     method Tile compute_unary(Tile x, Opcode opc);
++    method Tile compute_unary_constant(Tile x, Opcode opc, Bit#(16) constant);
+     method Tile compute_binary(Tile x, Tile y, Opcode opc);
+ endinterface
+ 
+@@ -15,6 +16,11 @@ module mkALU(ALU);
+         return x;
+     endmethod
+ 
++    // Production arithmetic remains a dataflow stub, including immediates.
++    method Tile compute_unary_constant(Tile x, Opcode opc, Bit#(16) constant);
++        return x;
++    endmethod
++
+     method Tile compute_binary(Tile x, Tile y, Opcode opc);
+         return x + y;
+     endmethod
+diff --git a/src/SCU/Configs.bsv b/src/SCU/Configs.bsv
+index f63a127aeadaa13b8878bf9b7f69f562fd1fde53..a7590429503f2100817761a97036117469be9fca 100644
+--- a/src/SCU/Configs.bsv
++++ b/src/SCU/Configs.bsv
+@@ -1,6 +1,7 @@
+ import Parameters::*;
+ import MetaInstructions::*;
+ import Vector::*;
++import List::*;
+ import PMUTypes::*;
+ 
+ // Stage counts for each group type
+@@ -613,6 +614,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
+             input_indices[0] = tagged Valid x.input_idx;
+             output_indices[0] = tagged Valid x.output_idx;
+         end
++        tagged Tag_UnarySequence .x: begin
++            input_indices[0] = tagged Valid x.input_idx;
++            output_indices[0] = tagged Valid x.output_idx;
++        end
+         tagged Tag_UnaryMap .x: begin
+             input_indices[0] = tagged Valid x.input_idx;
+             output_indices[0] = tagged Valid x.output_idx;
+@@ -681,6 +686,31 @@ typedef struct {
+     Bit#(16) constant;
+ } UnaryMapConfig deriving (Bits, FShow, Eq);
+ 
++// Shared accumulator microprogram bound; match or exceed hwsim's fusion limit.
++`ifndef HWSIM_MAX_UNARY_STEPS
++`define HWSIM_MAX_UNARY_STEPS 5
++`endif
++typedef `HWSIM_MAX_UNARY_STEPS MAX_UNARY_STEPS;
++typedef struct {
++    Opcode opc;
++    Bit#(16) constant;
++} UnaryStep deriving (Bits, FShow, Eq);
++typedef struct {
++    Vector#(MAX_UNARY_STEPS, UnaryStep) steps;
++    UInt#(32) length;
++    UInt#(TLog#(NUM_PORTS)) input_idx;
++    UInt#(TLog#(NUM_PORTS)) output_idx;
++} UnarySequenceConfig deriving (Bits, FShow, Eq);
++
++// List length is checked before conversion: never silently truncate codegen.
++function UnarySequenceConfig unarySequenceConfig(List#(UnaryStep) steps,
++    UInt#(TLog#(NUM_PORTS)) input_idx, UInt#(TLog#(NUM_PORTS)) output_idx);
++    Integer n = List::length(steps);
++    Vector#(MAX_UNARY_STEPS, UnaryStep) microcode = replicate(UnaryStep {opc: UNKNOWN_OP, constant: 0});
++    for (Integer i = 0; i < n; i = i + 1) microcode[i] = List::select(steps, i);
++    return (n < 1 || n > valueOf(MAX_UNARY_STEPS)) ? error("UnarySequence invalid length (check HWSIM_MAX_UNARY_STEPS)") : UnarySequenceConfig {steps: microcode, length: fromInteger(n), input_idx: input_idx, output_idx: output_idx};
++endfunction
++
+ typedef struct {
+     Opcode opc;
+     Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+@@ -726,6 +756,7 @@ typedef union tagged {
+     AccumulateConfig Tag_Accum;
+     UnaryMapConfig Tag_UnaryMap;
+     BinaryMapConfig Tag_BinaryMap;
++    UnarySequenceConfig Tag_UnarySequence;
+ } ReconfigurableComputeUnitConfig deriving (Bits, FShow, Eq);
+ 
+ 
+diff --git a/src/SCU/Operators/Accum.bsv b/src/SCU/Operators/Accum.bsv
+index 189bd93fddd2ee0dd03a43296cb34f6ad8035026..f624c6c98414d1e598dac22b3197b3010846aa1f 100644
+--- a/src/SCU/Operators/Accum.bsv
++++ b/src/SCU/Operators/Accum.bsv
+@@ -22,14 +22,20 @@ interface Accum_IFC;
+     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+ endinterface
+ 
+-module mkAccum#(
++module mkAccumWithUnary#(
+     function Tile compute_binary(Tile x, Tile y, Opcode opc),
++    function Tile compute_unary(Tile x, Opcode opc, Bit#(16) constant),
+     Bit#(4) stage_position
+     ) (Accum_IFC);
+ 
+     PulseWire reconfiguring <- mkPulseWire;
+ 
+     Reg#(StopToken) rank <- mkReg(0);
++    Reg#(Bool) sequence_mode <- mkReg(False);
++    Reg#(Vector#(MAX_UNARY_STEPS, UnaryStep)) sequence_steps <- mkRegU;
++    Reg#(UInt#(32)) sequence_length <- mkReg(0);
++    Reg#(UInt#(32)) sequence_pc <- mkReg(0);
++    PulseWire sequence_progress <- mkPulseWire;
+     Reg#(Bool) retile_mode <- mkReg(False);
+     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_ptr <- mkReg(0);
+     Wire#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) next_col_ptr <- mkDWire(0);
+@@ -48,7 +54,7 @@ module mkAccum#(
+     Reg#(GlobalPortID) rg_pending_end_id <- mkRegU;
+     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+ 
+-    rule run_accum if (!reconfiguring &&& configured == CONFIGURED &&& !rg_pending_end_token);
++    rule run_accum if (!reconfiguring &&& configured == CONFIGURED &&& !rg_pending_end_token &&& !sequence_mode);
+         // Only operate on our selected input port)
+         if (input_message.body matches tagged Tag_Data .inner_tuple) begin
+             // If accumulator is invalid, start new accumulation
+@@ -103,42 +109,80 @@ module mkAccum#(
+         end
+     endrule
+ 
++    // The FIFO head retains all metadata until final ack. Intermediate results
++    // use exactly the same acc register as reduction and retile packing.
++    rule run_sequence if (!reconfiguring && configured == CONFIGURED && sequence_mode);
++        if (input_message.body matches tagged Tag_Data .t) begin
++            if (sequence_pc < sequence_length) begin
++                let step = sequence_steps[sequence_pc];
++                let tile = sequence_pc == 0 ? tpl_1(t).Tag_Tile : fromMaybe(0, acc);
++                next_acc <= tagged Valid compute_unary(tile, step.opc, step.constant);
++                sequence_progress.send();
++            end else begin
++                output_message <= tagged Valid ChannelMessage {
++                    body: tagged Tag_Data tuple3(tagged Tag_Tile fromMaybe(0, acc), tpl_2(t), tpl_3(t)),
++                    id: input_message.id};
++                next_acc <= tagged Invalid;
++            end
++        end else if (input_message.body matches tagged Tag_EndToken) begin
++            output_message <= tagged Valid input_message;
++            next_acc <= tagged Invalid;
++        end
++    endrule
++
+     // Holds the trailing Tag_EndToken stable on the output wire every cycle
+     // (using the id latched when we entered this state, since the
+     // triggering input is long gone by now -- reading input_message here
+     // would depend on it being freshly re-driven, which it won't be once
+     // upstream's End was already accepted) until SendCommit.ack() actually
+     // consumes it; only then does ack() clear rg_pending_end_token below.
+-    rule emit_pending_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_pending_end_token);
++    rule emit_pending_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_pending_end_token &&& !sequence_mode);
+         output_message <= tagged Valid ChannelMessage {
+             body: tagged Tag_EndToken,
+             id: rg_pending_end_id
+         };
+     endrule
+     
+-    rule update_acc if (input_used);
++    rule update_acc if (!reconfiguring && (input_used || sequence_progress));
+         acc <= next_acc;
+         col_ptr <= next_col_ptr;
++        if (sequence_mode) sequence_pc <= sequence_progress ? sequence_pc + 1 : 0;
+     endrule
+ 
+     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+         reconfiguring.send();
+         col_ptr <= 0;
+         acc <= tagged Invalid;
++        sequence_pc <= 0;
+         
+-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin
++        if (new_config matches tagged Valid .v &&& v matches tagged Tag_UnarySequence .x) begin
++            if (x.length == 0 || x.length > fromInteger(valueOf(MAX_UNARY_STEPS))) begin
++                $display("UnarySequence invalid length: %0d (maximum %0d)", x.length, valueOf(MAX_UNARY_STEPS));
++                $finish(1);
++            end
++            sequence_mode <= True;
++            sequence_steps <= x.steps;
++            sequence_length <= x.length;
++            retile_mode <= False;
++            configured <= CONFIGURED;
++            rg_outputs_end_token_acked[0] <= False;
++            rg_pending_end_token <= False;
++        end else if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin
++            sequence_mode <= False;
+             rank <= x.rank; opc <= x.opc;
+             retile_mode <= False;
+             configured <= CONFIGURED;
+             rg_outputs_end_token_acked[0] <= False;
+             rg_pending_end_token <= False;
+         end else if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin
++            sequence_mode <= False;
+             rank <= x.rank;
+             retile_mode <= True;
+             configured <= CONFIGURED;
+             rg_outputs_end_token_acked[0] <= False;
+             rg_pending_end_token <= False;
+         end else begin
++            sequence_mode <= False;
+             configured <= NOT_SELECTED;
+             rg_outputs_end_token_acked[0] <= True;
+             rg_pending_end_token <= False;
+@@ -181,3 +225,12 @@ endmodule
+ function Tile addBF16(Tile x, Tile y, Opcode opc);
+     return add_tile(x, y);
+ endfunction
++
++// Legacy clients keep their binary-only interface and the dataflow unary stub.
++function Tile identityUnary(Tile x, Opcode opc, Bit#(16) constant);
++    return x;
++endfunction
++module mkAccum#(function Tile compute_binary(Tile x, Tile y, Opcode opc), Bit#(4) stage_position)(Accum_IFC);
++    let core <- mkAccumWithUnary(compute_binary, identityUnary, stage_position);
++    return core;
++endmodule
+diff --git a/src/SCU/Operators/README.md b/src/SCU/Operators/README.md
+index d1f80a08552560bccf2d5699cc6bc915c183e99a..d2f451043d69b537f726e32d4d908f0dfad41141 100644
+--- a/src/SCU/Operators/README.md
++++ b/src/SCU/Operators/README.md
+@@ -115,3 +115,24 @@ GemmNode uses a dedicated `set_new_config_raw(Maybe#(GemmNodeConfig))` method in
+ - **GemmNode weight prefetch buffer**: The 8-deep circular buffer in GemmNode decouples weight loading from compute, absorbing the cascade latency of weight rotation through the systolic array so that compute never stalls waiting for the next weight tile.
+ 
+ - **Synthesize boundaries**: Most stream-manipulation operators are marked `(* synthesize *)` to create separate Verilog modules, giving the synthesis tool freedom to place and optimize them independently. Arithmetic operators (UnaryMap, BinaryMap, Accum) are *not* synthesized separately because they are parameterized by function arguments (`compute_unary`, `compute_binary`) that must be inlined by the BSV compiler.
++
++### Unary sequences
++
++`Tag_UnarySequence` selects `mkAccumWithUnary` and reuses its existing `acc`
++tile register for ordered unary steps. The input FIFO head stays in place through
++all steps and output backpressure, preserving its id, stop token, and tile stop.
++Each cycle executes one step; the completed tile stays in `acc` until output ack.
++Reconfiguration clears the intermediate state. Legacy `mkAccum` remains available.
++
++`unarySequenceConfig(List#(UnaryStep), input_idx, output_idx)` checks a static
++list length at elaboration. Each step carries an opcode and 16-bit BF16 immediate.
++`HWSIM_MAX_UNARY_STEPS` sets the BSV bound (default 5), for example
++`bsc -D HWSIM_MAX_UNARY_STEPS=3 ...`. The compiler fusion limit must not exceed
++this bound. Literal configs are also checked at configuration time. Production
++unary arithmetic remains the existing dataflow stub; the regression uses an
++injected arithmetic function to check ordering and immediate propagation.
++
++Run `bash test/SCU/Operators/run_unary_sequence_tests.sh` for both bounds,
++backpressure, end tokens, reconfiguration, CU routing, and emitted Taylor config
++validation. `python3 test/test_validate_unary_sequence.py` checks validator port
++recognition for the checked constructor and literal configs.
+diff --git a/src/SCU/elements/ReconfigurableMatmulUnit.bsv b/src/SCU/elements/ReconfigurableMatmulUnit.bsv
+index 415e40e9a246168d4e68a3d5a5c202011b09f922..22ad3f7bc5b50dfe5d3033e706854411df0d0ec4 100644
+--- a/src/SCU/elements/ReconfigurableMatmulUnit.bsv
++++ b/src/SCU/elements/ReconfigurableMatmulUnit.bsv
+@@ -29,6 +29,11 @@ module mkMatmulALU(ALU);
+         return ?;
+     endmethod
+ 
++    // Complete the shared ALU interface; matmul does not use unary steps.
++    method Tile compute_unary_constant(Tile x, Opcode opc, Bit#(16) constant);
++        return x;
++    endmethod
++
+     method Tile compute_binary(Tile x, Tile y, Opcode opc);
+         return ?;
+     endmethod
+diff --git a/src/SCU/elements/ReconfigurableScalarUnit.bsv b/src/SCU/elements/ReconfigurableScalarUnit.bsv
+index cfa9c8be3d82dece3b88d43b83fcd6dd316fe99e..151c3472e514b5b8990c7c107f612de2fee231da 100644
+--- a/src/SCU/elements/ReconfigurableScalarUnit.bsv
++++ b/src/SCU/elements/ReconfigurableScalarUnit.bsv
+@@ -49,6 +49,7 @@ function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_
+             tagged Tag_RowWiseAppend .x: return RowWiseAppend_Selected;
+             tagged Tag_ColWiseAppend .x: return ColWiseAppend_Selected;
+             tagged Tag_RetileStreamify .x: return RetileStreamify_Selected;
++            tagged Tag_UnarySequence .x: return Accum_Selected;
+             tagged Tag_Accum .x: return Accum_Selected;
+             tagged Tag_UnaryMap .x: return UnaryMap_Selected;
+             tagged Tag_BinaryMap .x: return BinaryMap_Selected;
+@@ -81,7 +82,7 @@ module mkReconfigurableComputeUnit#(
+     let row_wise_append <- mkRowWiseAppend(id);
+     let col_wise_append <- mkColWiseAppend(id);
+     let tiledretilestreamify <- mkTiledRetileStreamify(id);
+-    let accum <- mkAccum(alu_accum.compute_binary, id);
++    let accum <- mkAccumWithUnary(alu_accum.compute_binary, alu_accum.compute_unary_constant, id);
+     let accumbigtile <- mkAccumBigTile(alu_accumbigtile.compute_binary, id);
+     let unarymap <- mkUnaryMap(alu_unary.compute_unary, id);
+     let binarymap <- mkBinaryMap(alu_binary.compute_binary, id);
+diff --git a/test/SCU/Operators/GeneratedTaylor.bsv b/test/SCU/Operators/GeneratedTaylor.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..1afa513bc0a0051da7f042fd94ea5c15b7b4f310
+--- /dev/null
++++ b/test/SCU/Operators/GeneratedTaylor.bsv
+@@ -0,0 +1,6 @@
++import Configs::*;
++import Vector::*;
++import List::*;
++function Maybe#(ReconfigurableComputeUnitConfig) generatedTaylor();
++return tagged Valid (tagged Tag_UnarySequence unarySequenceConfig(Cons(UnaryStep { opc: ADD_CONST_BF16, constant: 16'h3f80 }, Cons(UnaryStep { opc: SQUARE_BF16, constant: 16'h0000 }, Cons(UnaryStep { opc: MUL_CONST_BF16, constant: 16'h3f00 }, Cons(UnaryStep { opc: ADD_CONST_BF16, constant: 16'h3f00 }, Nil)))), 1, 2));
++endfunction
+diff --git a/test/SCU/Operators/GeneratedTaylorTest.bsv b/test/SCU/Operators/GeneratedTaylorTest.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..84c40090dd3a357120d71043937b7a8eeef05b5f
+--- /dev/null
++++ b/test/SCU/Operators/GeneratedTaylorTest.bsv
+@@ -0,0 +1,20 @@
++// GeneratedTaylor.bsv is emitted by hwsim's Taylor codegen regression test.
++import GeneratedTaylor::*;
++import Configs::*;
++import Vector::*;
++(* synthesize *)
++module mkGeneratedTaylorTest(Empty);
++    rule check;
++        let cfg = generatedTaylor();
++        if (cfg matches tagged Valid (tagged Tag_UnarySequence .x)) begin
++            if (x.length != 4 || x.input_idx != 1 || x.output_idx != 2 ||
++                x.steps[0] != UnaryStep {opc: ADD_CONST_BF16, constant:16'h3f80} ||
++                x.steps[1] != UnaryStep {opc: SQUARE_BF16, constant:0} ||
++                x.steps[2] != UnaryStep {opc: MUL_CONST_BF16, constant:16'h3f00} ||
++                x.steps[3] != UnaryStep {opc: ADD_CONST_BF16, constant:16'h3f00}) begin
++                $display("FAIL generated Taylor config"); $finish(1);
++            end
++        end else begin $display("FAIL generated Taylor tag"); $finish(1); end
++        $display("PASS generated Taylor config"); $finish(0);
++    endrule
++endmodule
+diff --git a/test/SCU/Operators/UnarySequenceTest.bsv b/test/SCU/Operators/UnarySequenceTest.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..69db82e52d7c3233ea3b14eff4c1e59ec45af06c
+--- /dev/null
++++ b/test/SCU/Operators/UnarySequenceTest.bsv
+@@ -0,0 +1,178 @@
++import ReconfigurableScalarUnit::*;
++import Types::*;
++import Parameters::*;
++import Vector::*;
++import List::*;
++import FIFOF::*;
++import StmtFSM::*;
++import Configs::*;
++import Accum::*;
++import CommitIfc::*;
++
++// Integer arithmetic deliberately makes opcode order and immediate bits visible.
++function Tile testUnary(Tile x, Opcode opc, Bit#(16) constant);
++    return opc == MUL_CONST_BF16 ? x * zeroExtend(constant) : x + zeroExtend(constant);
++endfunction
++function Tile testBinary(Tile x, Tile y, Opcode opc) = x + y;
++
++(* synthesize *)
++module mkUnarySequenceTest(Empty);
++    let dut <- mkAccumWithUnary(testBinary, testUnary, 0);
++    FIFOF#(ChannelMessageBits) inputs <- mkFIFOF;
++    Reg#(Bool) allowAck <- mkReg(False);
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    Reg#(UInt#(32)) seen <- mkReg(0);
++    Reg#(UInt#(32)) length <- mkReg(1);
++    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 3, compute_type: ComputeType_CU}, pid: 1};
++    function ChannelMessageBits msg(Tile tile, StopToken st);
++        return pack(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 1), id: gid});
++    endfunction
++    function UnarySequenceConfig sequenceConfig(UInt#(32) n);
++        Vector#(MAX_UNARY_STEPS, UnaryStep) steps = replicate(UnaryStep {opc: ADD_CONST_BF16, constant: 7});
++        for (Integer i=0; i<valueOf(MAX_UNARY_STEPS); i=i+1)
++            steps[i] = UnaryStep {opc: i % 2 == 0 ? ADD_CONST_BF16 : MUL_CONST_BF16, constant: fromInteger(i+2)};
++        return UnarySequenceConfig {steps: steps, length:n, input_idx:1, output_idx:3};
++    endfunction
++    function Tile expected(UInt#(32) n);
++        Tile result = 2;
++        // Independent scalar recurrence: +2, *3, +4, *5, +6, ...
++        for (Integer i=0; i<valueOf(MAX_UNARY_STEPS); i=i+1)
++            if (fromInteger(i)<n) result = i%2 == 0 ? result+fromInteger(i+2) : result*fromInteger(i+2);
++        return result;
++    endfunction
++    rule drive; dut.recv.datain(inputs.first); endrule
++    rule consume(dut.recv.accept); inputs.deq; endrule
++    rule ack(allowAck && isValid(dut.send.dataout)); dut.send.ack; seen <= seen+1; endrule
++    rule timeout;
++        cycles <= cycles+1;
++        if (cycles > 1000) begin $display("FAIL UnarySequence timeout"); $finish(1); end
++    endrule
++    function Action checkOutput(ChannelMessageBits expectedBits);
++        return action
++            if (dut.send.dataout != tagged Valid expectedBits || dut.recv.accept) begin
++                $display("FAIL UnarySequence output/backpressure expected %h got ",expectedBits, fshow(dut.send.dataout)); $finish(1);
++            end
++        endaction;
++    endfunction
++    mkAutoFSM(seq
++        // Exercise every legal length (1/4/5 by default, including alternate bounds).
++        for (length <= 1; length <= fromInteger(valueOf(MAX_UNARY_STEPS)); length <= length+1) seq
++            dut.set_new_config(tagged Valid tagged Tag_UnarySequence sequenceConfig(length));
++            inputs.enq(msg(2, 3));
++            delay(12);
++            repeat(3) checkOutput(msg(expected(length),3));
++            allowAck <= True;
++            await(!inputs.notEmpty);
++            allowAck <= False;
++            inputs.enq(pack(ChannelMessage {body: tagged Tag_EndToken, id: gid}));
++            delay(3);
++            repeat(3) checkOutput(pack(ChannelMessage {body: tagged Tag_EndToken, id: gid}));
++            action if (dut.all_outputs_end_token_dequeued) begin $display("FAIL early EOF"); $finish(1); end endaction
++            allowAck <= True;
++            await(dut.all_outputs_end_token_dequeued);
++            allowAck <= False;
++        endseq
++        // Switch reduction -> sequence with an unfinished reduction.
++        dut.set_new_config(tagged Valid tagged Tag_Accum AccumulateConfig {rank:2, opc:ADD_BF16,init:0,input_idx:1,output_idx:3});
++        inputs.enq(msg(91,0));
++        await(!inputs.notEmpty);
++        dut.set_new_config(tagged Valid tagged Tag_UnarySequence sequenceConfig(1));
++        inputs.enq(msg(2,3));
++        delay(4);
++        checkOutput(msg(4,3));
++        // Reset while output is stalled; retained FIFO head starts a fresh program.
++        dut.set_new_config(tagged Invalid);
++        delay(3);
++        action if (isValid(dut.send.dataout)) begin $display("FAIL reset output"); $finish(1); end endaction
++        dut.set_new_config(tagged Valid tagged Tag_UnarySequence sequenceConfig(fromInteger(valueOf(MAX_UNARY_STEPS))));
++        noAction;
++        // Reset during execution, then retile must discard the partial result.
++        dut.set_new_config(tagged Valid tagged Tag_AccumRetile AccumRetileConfig {rank:2,input_idx:1,output_idx:3});
++        delay(3);
++        checkOutput(msg(2,1));
++        allowAck <= True;
++        await(!inputs.notEmpty);
++        allowAck <= False;
++        dut.set_new_config(tagged Valid tagged Tag_Accum AccumulateConfig {rank:2,opc:ADD_BF16,init:0,input_idx:1,output_idx:3});
++        inputs.enq(msg(9,0));
++        await(!inputs.notEmpty);
++        inputs.enq(msg(4,3));
++        delay(3);
++        checkOutput(msg(13,1));
++        action $display("PASS UnarySequence max=%0d",valueOf(MAX_UNARY_STEPS)); $finish(0); endaction
++    endseq);
++endmodule
++
++(* synthesize *)
++module mkUnarySequenceInvalidTest(Empty);
++    let dut <- mkAccumWithUnary(testBinary,testUnary,0);
++    mkAutoFSM(seq
++        dut.set_new_config(tagged Valid tagged Tag_UnarySequence UnarySequenceConfig {
++            steps: replicate(UnaryStep {opc: ADD_CONST_BF16, constant: 0}),
++            length: fromInteger(valueOf(MAX_UNARY_STEPS)+1),input_idx:0,output_idx:0});
++        action $display("FAIL invalid length accepted"); $finish(1); endaction
++    endseq);
++endmodule
++
++(* synthesize *)
++module mkUnarySequenceCUTest(Empty);
++    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs <- replicateM(mkUGSizedFIFOF(8));
++    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs <- replicateM(mkUGSizedFIFOF(2));
++    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0};
++    Reg#(Maybe#(GlobalPortID)) myId <- mkReg(tagged Valid gid);
++    let cu <- mkReconfigurableComputeUnit(inputs, outputs, myId, 0);
++    Reg#(UInt#(32)) cycles <- mkReg(0);
++    rule timeout;
++        cycles <= cycles+1;
++        if (cycles>300) begin $display("FAIL CU timeout"); $finish(1); end
++    endrule
++    function ChannelMessageBits msg(Tile x);
++        return pack(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile x, 3, 1),id:gid});
++    endfunction
++    function Action check(Tile x);
++        return action
++            if (outputs[3].first != msg(x)) begin $display("FAIL CU sequence routing"); $finish(1); end
++            outputs[3].deq;
++        endaction;
++    endfunction
++    mkAutoFSM(seq
++        action
++            let cfg = tagged Tag_UnarySequence unarySequenceConfig(List::cons(UnaryStep {opc:ADD_CONST_BF16,constant:16'h3f80},List::nil),1,3);
++            cu.set_new_config(tagged Valid cfg);
++            let {ins,outs} = decodeComputeUnitIndices(cfg);
++            if (ins[0] != tagged Valid 1 || outs[0] != tagged Valid 3 || get_selected_cu(tagged Valid cfg) != Accum_Selected) begin
++                $display("FAIL CU sequence selection"); $finish(1);
++            end
++        endaction
++        inputs[1].enq(msg(7));
++        inputs[1].enq(msg(8));
++        inputs[1].enq(msg(9));
++        inputs[1].enq(pack(ChannelMessage {body:tagged Tag_EndToken,id:gid}));
++        delay(12);
++        action if(cu.all_outputs_end_token_dequeued) begin $display("FAIL CU early EOF"); $finish(1); end endaction
++        await(outputs[3].notEmpty);
++        check(7);
++        await(outputs[3].notEmpty);
++        check(8);
++        await(outputs[3].notEmpty);
++        check(9);
++        await(outputs[3].notEmpty);
++        action
++            if(outputs[3].first != pack(ChannelMessage {body:tagged Tag_EndToken,id:gid})) begin $display("FAIL CU EOF"); $finish(1); end
++            outputs[3].deq;
++        endaction
++        await(cu.all_outputs_end_token_dequeued);
++        action $display("PASS UnarySequence CU"); $finish(0); endaction
++    endseq);
++endmodule
++
++(* synthesize *)
++module mkUnarySequenceZeroTest(Empty);
++    let dut <- mkAccumWithUnary(testBinary,testUnary,0);
++    mkAutoFSM(seq
++        dut.set_new_config(tagged Valid tagged Tag_UnarySequence UnarySequenceConfig {
++            steps: replicate(UnaryStep {opc: ADD_CONST_BF16, constant: 0}),
++            length: 0,input_idx:0,output_idx:0});
++        action $display("FAIL invalid length accepted"); $finish(1); endaction
++    endseq);
++endmodule
+diff --git a/test/SCU/Operators/run_unary_sequence_tests.sh b/test/SCU/Operators/run_unary_sequence_tests.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..db14c48254fa4bdb1987cc7419132051df088e5d
+--- /dev/null
++++ b/test/SCU/Operators/run_unary_sequence_tests.sh
+@@ -0,0 +1,37 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/../../.."
++export LC_ALL=C
++unary_paths="$(find src test -type d | tr '\n' ':'):res:+"
++for unary_max in 5 3; do
++  unary_build=$(mktemp -d "${TMPDIR:-/tmp}/unary-sequence-tests.XXXXXX")
++  echo "Build artifacts: $unary_build (maximum $unary_max)"
++  bsc -cpp -Xcpp -Wno-invalid-pp-token -D HWSIM_MAX_UNARY_STEPS=$unary_max -u -sim -steps-warn-interval 1000000 \
++    -bdir "$unary_build" -simdir "$unary_build" -info-dir "$unary_build" -p "$unary_paths" \
++    test/SCU/Operators/UnarySequenceTest.bsv >"$unary_build/compile.log" 2>&1 || { cat "$unary_build/compile.log"; exit 1; }
++  for unary_top in mkUnarySequenceTest mkUnarySequenceInvalidTest mkUnarySequenceZeroTest mkUnarySequenceCUTest; do
++    bsc -sim -Xc++ -O0 -e "$unary_top" -bdir "$unary_build" -simdir "$unary_build" -o "$unary_build/$unary_top" >"$unary_build/link.log" 2>&1 || { cat "$unary_build/link.log"; exit 1; }
++    "$unary_build/$unary_top" >"$unary_build/$unary_top.log" 2>&1 || true
++    cat "$unary_build/$unary_top.log"
++    if [[ "$unary_top" == mkUnarySequenceInvalidTest || "$unary_top" == mkUnarySequenceZeroTest ]]; then rg -q 'UnarySequence invalid length' "$unary_build/$unary_top.log"; else rg -q 'PASS UnarySequence' "$unary_build/$unary_top.log"; fi
++    if rg -q 'FAIL|timeout' "$unary_build/$unary_top.log"; then exit 1; fi
++  done
++done
++
++unary_build=$(mktemp -d "${TMPDIR:-/tmp}/unary-codegen-tests.XXXXXX")
++for unary_max in 5 3; do
++  mkdir -p "$unary_build/$unary_max"
++  if bsc -cpp -Xcpp -Wno-invalid-pp-token -D HWSIM_MAX_UNARY_STEPS=$unary_max -u -sim \
++      -bdir "$unary_build/$unary_max" -simdir "$unary_build/$unary_max" -info-dir "$unary_build/$unary_max" -p "$unary_paths" \
++      test/SCU/Operators/GeneratedTaylorTest.bsv >"$unary_build/$unary_max/compile.log" 2>&1; then
++    if [[ "$unary_max" == 3 ]]; then echo 'FAIL oversized codegen accepted'; exit 1; fi
++    bsc -sim -Xc++ -O0 -e mkGeneratedTaylorTest -bdir "$unary_build/$unary_max" -simdir "$unary_build/$unary_max" \
++      -o "$unary_build/$unary_max/test" >"$unary_build/$unary_max/link.log" 2>&1
++    "$unary_build/$unary_max/test" | tee "$unary_build/$unary_max/run.log"
++    rg -q 'PASS generated Taylor config' "$unary_build/$unary_max/run.log"
++  else
++    if [[ "$unary_max" == 5 ]]; then cat "$unary_build/$unary_max/compile.log"; exit 1; fi
++    rg -q 'UnarySequence invalid length' "$unary_build/$unary_max/compile.log"
++    echo 'PASS oversized codegen rejected at elaboration'
++  fi
++done
+diff --git a/test/test_validate_unary_sequence.py b/test/test_validate_unary_sequence.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..74ae272d5c54551905b4a5801dd48db1881a13ac
+--- /dev/null
++++ b/test/test_validate_unary_sequence.py
+@@ -0,0 +1,31 @@
++"""Port recognition for checked unary microprogram constructors."""
++import importlib.util
++from pathlib import Path
++import unittest
++
++spec = importlib.util.spec_from_file_location(
++    "validate_program", Path(__file__).resolve().parents[1] / "res/validate_program.py"
++)
++validator = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(validator)
++
++
++class UnarySequencePortsTest(unittest.TestCase):
++    def test_checked_helper_ports(self):
++        segment = """tagged Tag_UnarySequence unarySequenceConfig(
++            List::cons(UnaryStep {opc: ADD_CONST_BF16, constant: 16'h3f80},
++            List::cons(UnaryStep {opc: MUL_CONST_BF16, constant: 16'h3f00}, List::nil)),
++            fromInteger(1), 3)"""
++        ins, outs = validator.UNIT_PORTS["UnarySequence"]
++        self.assertEqual(validator._collect_ports(segment, ins), [("input_idx", 1)])
++        self.assertEqual(validator._collect_ports(segment, outs), [("output_idx", 3)])
++
++    def test_literal_ports(self):
++        segment = "UnarySequenceConfig {steps: steps, length: 4, input_idx: 2, output_idx: 0}"
++        ins, outs = validator.UNIT_PORTS["UnarySequence"]
++        self.assertEqual(validator._collect_ports(segment, ins), [("input_idx", 2)])
++        self.assertEqual(validator._collect_ports(segment, outs), [("output_idx", 0)])
++
++
++if __name__ == "__main__":
++    unittest.main()

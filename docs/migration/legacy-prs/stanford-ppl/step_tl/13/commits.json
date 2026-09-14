@@ -1,0 +1,166 @@
+[
+  {
+    "sha": "aebc761fb80a30e0fdfc52d28060517f503bb767",
+    "node_id": "C_kwDOOzeyFNoAKGFlYmM3NjFmYjgwYTMwZTBmZGZjNTJkMjgwNjA1MTdmNTAzYmI3Njc",
+    "commit": {
+      "author": {
+        "name": "zhang677",
+        "email": "zgh23@stanford.edu",
+        "date": "2025-06-13T02:09:55Z"
+      },
+      "committer": {
+        "name": "zhang677",
+        "email": "zgh23@stanford.edu",
+        "date": "2025-06-13T02:09:55Z"
+      },
+      "message": "RIP SelectMul",
+      "tree": {
+        "sha": "9c1be4d412a5c644c3344fe7abda659f1af52beb",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/9c1be4d412a5c644c3344fe7abda659f1af52beb"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/aebc761fb80a30e0fdfc52d28060517f503bb767",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/aebc761fb80a30e0fdfc52d28060517f503bb767",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/aebc761fb80a30e0fdfc52d28060517f503bb767",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/aebc761fb80a30e0fdfc52d28060517f503bb767/comments",
+    "author": {
+      "login": "zhang677",
+      "id": 58754328,
+      "node_id": "MDQ6VXNlcjU4NzU0MzI4",
+      "avatar_url": "https://avatars.githubusercontent.com/u/58754328?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/zhang677",
+      "html_url": "https://github.com/zhang677",
+      "followers_url": "https://api.github.com/users/zhang677/followers",
+      "following_url": "https://api.github.com/users/zhang677/following{/other_user}",
+      "gists_url": "https://api.github.com/users/zhang677/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/zhang677/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/zhang677/subscriptions",
+      "organizations_url": "https://api.github.com/users/zhang677/orgs",
+      "repos_url": "https://api.github.com/users/zhang677/repos",
+      "events_url": "https://api.github.com/users/zhang677/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/zhang677/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "zhang677",
+      "id": 58754328,
+      "node_id": "MDQ6VXNlcjU4NzU0MzI4",
+      "avatar_url": "https://avatars.githubusercontent.com/u/58754328?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/zhang677",
+      "html_url": "https://github.com/zhang677",
+      "followers_url": "https://api.github.com/users/zhang677/followers",
+      "following_url": "https://api.github.com/users/zhang677/following{/other_user}",
+      "gists_url": "https://api.github.com/users/zhang677/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/zhang677/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/zhang677/subscriptions",
+      "organizations_url": "https://api.github.com/users/zhang677/orgs",
+      "repos_url": "https://api.github.com/users/zhang677/repos",
+      "events_url": "https://api.github.com/users/zhang677/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/zhang677/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "ed9601c5f92c87888d62e06e7c7c5ef358456d28",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/ed9601c5f92c87888d62e06e7c7c5ef358456d28",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/ed9601c5f92c87888d62e06e7c7c5ef358456d28"
+      }
+    ]
+  },
+  {
+    "sha": "914e7dbc6b9a34dd0b24df0fae53af30ff675ba7",
+    "node_id": "C_kwDOOzeyFNoAKDkxNGU3ZGJjNmI5YTM0ZGQwYjI0ZGYwZmFlNTNhZjMwZmY2NzViYTc",
+    "commit": {
+      "author": {
+        "name": "zhang677",
+        "email": "zgh23@stanford.edu",
+        "date": "2025-06-13T02:11:22Z"
+      },
+      "committer": {
+        "name": "zhang677",
+        "email": "zgh23@stanford.edu",
+        "date": "2025-06-13T02:11:22Z"
+      },
+      "message": "Remove SelectMul",
+      "tree": {
+        "sha": "9e8a6908a125856ce4d3c749451a4d129d59bcae",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/9e8a6908a125856ce4d3c749451a4d129d59bcae"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/914e7dbc6b9a34dd0b24df0fae53af30ff675ba7",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/914e7dbc6b9a34dd0b24df0fae53af30ff675ba7",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/914e7dbc6b9a34dd0b24df0fae53af30ff675ba7",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/914e7dbc6b9a34dd0b24df0fae53af30ff675ba7/comments",
+    "author": {
+      "login": "zhang677",
+      "id": 58754328,
+      "node_id": "MDQ6VXNlcjU4NzU0MzI4",
+      "avatar_url": "https://avatars.githubusercontent.com/u/58754328?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/zhang677",
+      "html_url": "https://github.com/zhang677",
+      "followers_url": "https://api.github.com/users/zhang677/followers",
+      "following_url": "https://api.github.com/users/zhang677/following{/other_user}",
+      "gists_url": "https://api.github.com/users/zhang677/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/zhang677/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/zhang677/subscriptions",
+      "organizations_url": "https://api.github.com/users/zhang677/orgs",
+      "repos_url": "https://api.github.com/users/zhang677/repos",
+      "events_url": "https://api.github.com/users/zhang677/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/zhang677/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "zhang677",
+      "id": 58754328,
+      "node_id": "MDQ6VXNlcjU4NzU0MzI4",
+      "avatar_url": "https://avatars.githubusercontent.com/u/58754328?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/zhang677",
+      "html_url": "https://github.com/zhang677",
+      "followers_url": "https://api.github.com/users/zhang677/followers",
+      "following_url": "https://api.github.com/users/zhang677/following{/other_user}",
+      "gists_url": "https://api.github.com/users/zhang677/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/zhang677/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/zhang677/subscriptions",
+      "organizations_url": "https://api.github.com/users/zhang677/orgs",
+      "repos_url": "https://api.github.com/users/zhang677/repos",
+      "events_url": "https://api.github.com/users/zhang677/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/zhang677/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "aebc761fb80a30e0fdfc52d28060517f503bb767",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/aebc761fb80a30e0fdfc52d28060517f503bb767",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/aebc761fb80a30e0fdfc52d28060517f503bb767"
+      }
+    ]
+  }
+]

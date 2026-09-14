@@ -1,0 +1,173 @@
+From eb24d8f721312711d43fcfabaedd6f6ff19ba346 Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 18:52:02 +0000
+Subject: [PATCH 1/2] RIP ExpandRef
+
+---
+ src/step_py/ops.py | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 9826d99e297239cc1aded431cff5ed937752aa67..5dad9aca595880d2946675f2f05503787d2a1bc6 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -852,13 +852,13 @@ class DynStreamify(StepOps):
+     bufferized_rank: int
+     _stream: Stream
+ 
+-    # [Genghan] There should be an ExpandRef hidden in the operation
++    # [Genghan] There is an ExpandRef hidden in the operation
+     def __init__(
+         self,
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
+         ref: Union[StepOps, Tuple[StepOps, int]],
+-        repeat_rank: int,  # Starting from this dim to dim 0, the input_stream should have 1s
++        repeat_rank: int,  # Starting from this rank to rank 0, the input_stream should have 1s
+         bufferized_rank: int,
+     ):
+         super().__init__()
+@@ -1193,24 +1193,33 @@ class UnaryMap(StepOps):
+ class ExpandRef(StepOps):
+     _input: Union[StepOps, Tuple[StepOps, int]]
+     ref: Union[StepOps, Tuple[StepOps, int]]
++    repeat_rank: int
+     _stream: Stream
+ 
+     def __init__(
+         self,
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
++        repeat_rank: int,
+         ref: Union[StepOps, Tuple[StepOps, int]],
+     ):
+         super().__init__()
+ 
+         self._input = input
+         self.ref = ref
++        self.repeat_rank = repeat_rank
+ 
+         in_stream: Stream = get_stream(input)
+         ref_stream: Stream = get_stream(ref)
+ 
+-        assert in_stream.shape[:-1] == ref_stream.shape[:-1]
+-        assert in_stream[-1] == 1
++        calc_rank = self.repeat_rank + 1
++        assert (
++            in_stream.shape[:-calc_rank] == ref_stream.shape[:-calc_rank]
++        ), f"Shapes up to the repeat rank don't match: {in_stream.shape[: -calc_rank]} != {ref_stream.shape[: -calc_rank]}"
++
++        assert (
++            in_stream.shape[-calc_rank:] == (1,) * calc_rank
++        ), f"Input stream shape must have 1s in the repeat rank dimensions {in_stream.shape[-calc_rank :]} != {(1,) * calc_rank}."
+         self._stream = Stream(stream_dtype=in_stream.stream_dtype, shape=ref_stream)
+ 
+         input_node = input if isinstance(input, StepOps) else input[0]
+-- 
+2.49.0
+
+
+From 064e166c8000658b9d2b57b37bf48fae902f8d4c Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 18:52:31 +0000
+Subject: [PATCH 2/2] Remove ExpandRef
+
+---
+ src/step_py/ops.py | 81 ----------------------------------------------
+ 1 file changed, 81 deletions(-)
+
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 5dad9aca595880d2946675f2f05503787d2a1bc6..651e8917542dd297fa15e86d07149ad1396ffbef 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -1189,87 +1189,6 @@ class UnaryMap(StepOps):
+             raise ValueError("The shape of the input stream shouldn't change")
+         self._input = new_input
+ 
+-
+-class ExpandRef(StepOps):
+-    _input: Union[StepOps, Tuple[StepOps, int]]
+-    ref: Union[StepOps, Tuple[StepOps, int]]
+-    repeat_rank: int
+-    _stream: Stream
+-
+-    def __init__(
+-        self,
+-        graph: MultiDiGraph,
+-        input: Union[StepOps, Tuple[StepOps, int]],
+-        repeat_rank: int,
+-        ref: Union[StepOps, Tuple[StepOps, int]],
+-    ):
+-        super().__init__()
+-
+-        self._input = input
+-        self.ref = ref
+-        self.repeat_rank = repeat_rank
+-
+-        in_stream: Stream = get_stream(input)
+-        ref_stream: Stream = get_stream(ref)
+-
+-        calc_rank = self.repeat_rank + 1
+-        assert (
+-            in_stream.shape[:-calc_rank] == ref_stream.shape[:-calc_rank]
+-        ), f"Shapes up to the repeat rank don't match: {in_stream.shape[: -calc_rank]} != {ref_stream.shape[: -calc_rank]}"
+-
+-        assert (
+-            in_stream.shape[-calc_rank:] == (1,) * calc_rank
+-        ), f"Input stream shape must have 1s in the repeat rank dimensions {in_stream.shape[-calc_rank :]} != {(1,) * calc_rank}."
+-        self._stream = Stream(stream_dtype=in_stream.stream_dtype, shape=ref_stream)
+-
+-        input_node = input if isinstance(input, StepOps) else input[0]
+-        graph.add_edge(input_node, self)
+-        ref_node = ref if isinstance(ref, StepOps) else ref[0]
+-        graph.add_edge(ref_node, self)
+-
+-    @property
+-    def stream(self) -> Stream:
+-        """The stream of the operation."""
+-        return self._stream
+-
+-    @property
+-    def stream_list(self) -> List[Stream]:
+-        return [self._stream]
+-
+-    @property
+-    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+-        return self._input
+-
+-    @property
+-    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+-        return [self._input, self.ref]
+-
+-    def stream_idx(self, idx: int) -> Stream:
+-        raise NotImplementedError(
+-            "Shouldn't be called for nodes that only have a single output stream"
+-        )
+-
+-    def __str__(self):
+-        cls = self.__class__.__name__
+-        return f"{cls}_{self.instance_id}"
+-
+-    def replace_input(
+-        self,
+-        org_input: Union["StepOps", Tuple["StepOps", int]],
+-        new_input: Union["StepOps", Tuple["StepOps", int]],
+-    ):
+-        if self._input == org_input:
+-            if get_stream(self.input) != get_stream(new_input):
+-                raise ValueError("The shape of the input stream shouldn't change")
+-            self._input = new_input
+-        elif self.ref == org_input:
+-            if get_stream(self.ref) != get_stream(new_input):
+-                raise ValueError("The shape of the input stream shouldn't change")
+-            self.ref = new_input
+-        else:
+-            raise ValueError("Wrong org_input")
+-
+-
+ class Accum(StepOps):
+     _input: Union[StepOps, Tuple[StepOps, int]]
+     fn: MapFn
+-- 
+2.49.0
+

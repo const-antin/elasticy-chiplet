@@ -1,5 +1,5 @@
 {
-  "status": "local source consolidation validated; not published",
+  "status": "Published consolidated code to main at aa19e8f19d5e3dbaf84acf7ad0635c5f7caf35c1; see publication.md for GitHub migration",
   "parent": {
     "repository": "const-antin/elasticy-integrated",
     "branch": "codex/dam-backend-integration",

@@ -1,0 +1,885 @@
+diff --git a/end_to_end/dynamic_combined_elasticy.py b/end_to_end/dynamic_combined_elasticy.py
+index 8ddf384..444eaf5 100644
+--- a/end_to_end/dynamic_combined_elasticy.py
++++ b/end_to_end/dynamic_combined_elasticy.py
+@@ -162,8 +162,14 @@ def get_attention_memory_metric(
+ def run_dynamic_layer(
+     model_name: str, scale_seq=1, is_small=False, online_softmax=False, tile_seq_len=32,
+     model_config_override=None,
++    include_moe=False, moe_regions=None, moe_tile_f=None, moe_round_n=16,
++    build_only=False,
+ ) -> tuple[MultiDiGraph, ResultDict]:
+-    """`online_softmax` selects the attention tail: False keeps the single-shot
++    """`include_moe` attaches eager-merge routed experts and Qwen's shared expert.
++    `moe_regions`, `moe_tile_f`, and `moe_round_n` control expert time sharing.
++    `build_only` skips visualization and simulation for run_flow graph exports.
++
++    `online_softmax` selects the attention tail: False keeps the single-shot
+     softmax this layer has always used, True swaps in the FlashAttention
+     online-softmax cascade (see `attention/flashattn.py`).
+ 
+@@ -181,6 +187,7 @@ def run_dynamic_layer(
+     Div([1,head_dim], [1,1]), and head_dim=16 fits one sub-tile, so no adapter
+     is ever inserted. Hence the default stays 32 for it."""
+     from pathlib import Path
++    from end_to_end.moe.elasticy import attach_eager_moe, moe_parameters
+ 
+     seed = 5
+     torch.manual_seed(seed)
+@@ -375,6 +382,10 @@ def run_dynamic_layer(
+     round_N = 8
+     tile_F = 48
+ 
++    if include_moe:
++        n_par_region, tile_F, round_N = moe_parameters(
++            model_config, moe_regions, moe_tile_f, moe_round_n)
++
+     expert_per_region = model_config.n_routed_experts // n_par_region
+ 
+     base_flops = 1024  # unit flop for 128 case (no time sharing)
+@@ -479,6 +490,14 @@ def run_dynamic_layer(
+         torch.randn(actual_batch_size, model_config.n_activated_experts), dim=-1
+     )  # [B, n_activated_experts]
+ 
++    if include_moe and model_name == "qwen1_5b":
++        # Qwen1.5-MoE has norm_topk_prob=false: normalize over all 60
++        # experts, then retain top-4 probabilities without renormalizing.
++        # Routing IDs remain the measured/synthetic fixture used above.
++        expert_weights = torch.softmax(
++            torch.randn(actual_batch_size, model_config.n_routed_experts), dim=-1
++        ).topk(model_config.n_activated_experts, dim=-1).values
++
+     sim_config["expert_counts"] = expert_counts.tolist()
+ 
+     # ---------------- Expert Weights ----------------------
+@@ -506,6 +525,16 @@ def run_dynamic_layer(
+         linear_down.weight.T.detach().clone().contiguous()
+         for linear_down in linear_down_list
+     ]
++    shared_weights = None
++    if include_moe and model_name == "qwen1_5b":
++        # HF Linear weights are [out,in]; STeP consumes their transpose.
++        # Preserve the checkpoint's 5632/1408 shared/routed width ratio.
++        shared_dim = 4 * model_config.moe_inter_dim
++        shared_weights = tuple(torch.randn(rows, cols) * 0.02 for rows, cols in (
++            (model_config.dim, shared_dim), (model_config.dim, shared_dim),
++            (shared_dim, model_config.dim), (model_config.dim, 1)))
++        for weight in w_gate_list + w_up_list + w_down_list:
++            weight.normal_(mean=0.0, std=0.02)
+     # ------------------------------------------------------
+ 
+     for kv_length_var, batch_list in batch_list_b64.items():
+@@ -864,85 +893,38 @@ def run_dynamic_layer(
+                 group_id=POST_ATTENTION_LAYERNORM,
+             )[0]
+ 
++            layer_output = post_attention_layer_norm
++            if include_moe:
++                layer_output = attach_eager_moe(
++                    step_graph, post_attention_layer_norm, res_add_0_src,
++                    expert_multihot, expert_onehot, expert_weights,
++                    w_gate_list, w_up_list, w_down_list, model_config, sim_config,
++                    n_par_region=n_par_region, tile_F=tile_F, round_N=round_N,
++                    shared_weights=shared_weights,
++                )
++
++            output_group = 14 if include_moe else POST_ATTENTION_LAYERNORM
+             _ = OffChipStore(
+                 step_graph,
+                 Reshape(
+                     step_graph,
+                     Reshape(
+                         step_graph,
+-                        post_attention_layer_norm,
++                        layer_output,
+                         par_factor,
+                         0,
+                         False,
+-                        group_id=POST_ATTENTION_LAYERNORM,
++                        group_id=output_group,
+                     ),
+                     1,
+-                    1,
++                    0 if include_moe else 1,
+                     True,
+-                    group_id=POST_ATTENTION_LAYERNORM,
++                    group_id=output_group,
+                 ),
+                 4,
+-                group_id=POST_ATTENTION_LAYERNORM,
+-            )
+-            # _ = PrinterContext(step_graph, res_add_0)
+-
+-            """
+-            # [RMS Norm => MoE]
+-            # in:  [par_factor] (tile: [tile_b,HID])
+-            # out: [B] (tile: [1,HID])
+-            #   => [1,B] (tile: [1,HID])
+-            prepare_moe = ReshapePadStream(
+-                graph=step_graph,
+-                input=RetileStreamify(
+-                    graph=step_graph, input=post_attention_layer_norm, split_row=True
+-                ),
+-                chunk_size=batch,
+-                reshape_rank=0,
+-                write_back_mu=False,
+-                pad_fn=init_fn.Zero(
+-                    shape=(1, model_config.hidden_dim), dtype=Float32()
+-                ),
+-                have_pad_stream=False,
++                group_id=output_group,
+             )
+ 
+-            # Calculate the metrics so far
+-            get_attention_memory_metric(result_dict, step_graph)
+-            result_dict["attention_metric"]["flops"] = attention_flops(
+-                model_config, num_token_list
+-            )
+-            attention_alloc_compute(result_dict, step_graph)
+-
+-            # Call the function to build the graph for the MoE part & residual add
+-            # & Calculate the metric for the MoE part
+-
+-            # input1 (prepare_moe): [1,B] (tile: [1,HID])
+-            # input2 (res_add_0):   [par_factor] (tile: [tile_b,HID])
+-            # output: [1,B] (tile: [1,HID])
+-            moe_output = build_and_calculate_dyn_moe_metric(
+-                step_graph,
+-                prepare_moe,
+-                res_add_0,
+-                expert_multihot,
+-                expert_onehot,
+-                expert_weights,
+-                w_gate_list,
+-                w_up_list,
+-                w_down_list,
+-                model_config,
+-                sim_config,
+-                batch,
+-                round_N,
+-                tile_F,
+-                n_par_region,
+-                result_dict,
+-            )
+-
+-            _ = ConsumerContext(
+-                graph=step_graph,
+-                input=moe_output,
+-            )
+-
+-            """
+             # The gating network has to be in here, but to preserve the
+             # expert routing data, we replace it with a SelectGen node for now.
+             # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
+@@ -987,6 +969,10 @@ def run_dynamic_layer(
+ 
+             step_graph = infer_broadcast(step_graph)
+ 
++            if build_only:
++                result_dict["cycles"] = None
++                continue
++
+             OUTPUT_FILENAME = "qkv_gen_attention"
+             save_graph_format(
+                 step_graph,
+diff --git a/end_to_end/dynamic_combined_elasticy_tp.py b/end_to_end/dynamic_combined_elasticy_tp.py
+index eb6a67f..14e0f3a 100644
+--- a/end_to_end/dynamic_combined_elasticy_tp.py
++++ b/end_to_end/dynamic_combined_elasticy_tp.py
+@@ -165,8 +165,14 @@ def run_dynamic_layer(
+     k_cache_tp_degree: int = 1,
+     v_cache_tp_degree: int = 1,
+     attention_builder=None,
++    include_moe=False, moe_regions=None, moe_tile_f=None, moe_round_n=16,
++    build_only=False,
+ ) -> tuple[MultiDiGraph, ResultDict]:
+-    """`online_softmax` selects the attention tail: False keeps the single-shot
++    """`include_moe` attaches eager-merge routed experts and Qwen's shared expert.
++    `moe_regions`, `moe_tile_f`, and `moe_round_n` control expert time sharing.
++    `build_only` skips visualization and simulation for run_flow graph exports.
++
++    `online_softmax` selects the attention tail: False keeps the single-shot
+     softmax this layer has always used, True swaps in the FlashAttention
+     online-softmax cascade (see `attention/flashattn.py`).
+ 
+@@ -187,6 +193,7 @@ def run_dynamic_layer(
+     `k_cache_tp_degree` and `v_cache_tp_degree` independently shard cache
+     columns and do not change this layer's existing batch/QKV parallelism."""
+     from pathlib import Path
++    from end_to_end.moe.elasticy import attach_eager_moe, moe_parameters
+ 
+     seed = 5
+     torch.manual_seed(seed)
+@@ -381,6 +388,10 @@ def run_dynamic_layer(
+     round_N = 8
+     tile_F = 48
+ 
++    if include_moe:
++        n_par_region, tile_F, round_N = moe_parameters(
++            model_config, moe_regions, moe_tile_f, moe_round_n)
++
+     expert_per_region = model_config.n_routed_experts // n_par_region
+ 
+     base_flops = 1024  # unit flop for 128 case (no time sharing)
+@@ -485,6 +496,14 @@ def run_dynamic_layer(
+         torch.randn(actual_batch_size, model_config.n_activated_experts), dim=-1
+     )  # [B, n_activated_experts]
+ 
++    if include_moe and model_name == "qwen1_5b":
++        # Qwen1.5-MoE has norm_topk_prob=false: normalize over all 60
++        # experts, then retain top-4 probabilities without renormalizing.
++        # Routing IDs remain the measured/synthetic fixture used above.
++        expert_weights = torch.softmax(
++            torch.randn(actual_batch_size, model_config.n_routed_experts), dim=-1
++        ).topk(model_config.n_activated_experts, dim=-1).values
++
+     sim_config["expert_counts"] = expert_counts.tolist()
+ 
+     # ---------------- Expert Weights ----------------------
+@@ -512,6 +531,16 @@ def run_dynamic_layer(
+         linear_down.weight.T.detach().clone().contiguous()
+         for linear_down in linear_down_list
+     ]
++    shared_weights = None
++    if include_moe and model_name == "qwen1_5b":
++        # HF Linear weights are [out,in]; STeP consumes their transpose.
++        # Preserve the checkpoint's 5632/1408 shared/routed width ratio.
++        shared_dim = 4 * model_config.moe_inter_dim
++        shared_weights = tuple(torch.randn(rows, cols) * 0.02 for rows, cols in (
++            (model_config.dim, shared_dim), (model_config.dim, shared_dim),
++            (shared_dim, model_config.dim), (model_config.dim, 1)))
++        for weight in w_gate_list + w_up_list + w_down_list:
++            weight.normal_(mean=0.0, std=0.02)
+     # ------------------------------------------------------
+ 
+     for kv_length_var, batch_list in batch_list_b64.items():
+@@ -876,85 +905,38 @@ def run_dynamic_layer(
+                 group_id=POST_ATTENTION_LAYERNORM,
+             )[0]
+ 
++            layer_output = post_attention_layer_norm
++            if include_moe:
++                layer_output = attach_eager_moe(
++                    step_graph, post_attention_layer_norm, res_add_0_src,
++                    expert_multihot, expert_onehot, expert_weights,
++                    w_gate_list, w_up_list, w_down_list, model_config, sim_config,
++                    n_par_region=n_par_region, tile_F=tile_F, round_N=round_N,
++                    shared_weights=shared_weights,
++                )
++
++            output_group = 14 if include_moe else POST_ATTENTION_LAYERNORM
+             _ = OffChipStore(
+                 step_graph,
+                 Reshape(
+                     step_graph,
+                     Reshape(
+                         step_graph,
+-                        post_attention_layer_norm,
++                        layer_output,
+                         par_factor,
+                         0,
+                         False,
+-                        group_id=POST_ATTENTION_LAYERNORM,
++                        group_id=output_group,
+                     ),
+                     1,
+-                    1,
++                    0 if include_moe else 1,
+                     True,
+-                    group_id=POST_ATTENTION_LAYERNORM,
++                    group_id=output_group,
+                 ),
+                 4,
+-                group_id=POST_ATTENTION_LAYERNORM,
+-            )
+-            # _ = PrinterContext(step_graph, res_add_0)
+-
+-            """
+-            # [RMS Norm => MoE]
+-            # in:  [par_factor] (tile: [tile_b,HID])
+-            # out: [B] (tile: [1,HID])
+-            #   => [1,B] (tile: [1,HID])
+-            prepare_moe = ReshapePadStream(
+-                graph=step_graph,
+-                input=RetileStreamify(
+-                    graph=step_graph, input=post_attention_layer_norm, split_row=True
+-                ),
+-                chunk_size=batch,
+-                reshape_rank=0,
+-                write_back_mu=False,
+-                pad_fn=init_fn.Zero(
+-                    shape=(1, model_config.hidden_dim), dtype=Float32()
+-                ),
+-                have_pad_stream=False,
++                group_id=output_group,
+             )
+ 
+-            # Calculate the metrics so far
+-            get_attention_memory_metric(result_dict, step_graph)
+-            result_dict["attention_metric"]["flops"] = attention_flops(
+-                model_config, num_token_list
+-            )
+-            attention_alloc_compute(result_dict, step_graph)
+-
+-            # Call the function to build the graph for the MoE part & residual add
+-            # & Calculate the metric for the MoE part
+-
+-            # input1 (prepare_moe): [1,B] (tile: [1,HID])
+-            # input2 (res_add_0):   [par_factor] (tile: [tile_b,HID])
+-            # output: [1,B] (tile: [1,HID])
+-            moe_output = build_and_calculate_dyn_moe_metric(
+-                step_graph,
+-                prepare_moe,
+-                res_add_0,
+-                expert_multihot,
+-                expert_onehot,
+-                expert_weights,
+-                w_gate_list,
+-                w_up_list,
+-                w_down_list,
+-                model_config,
+-                sim_config,
+-                batch,
+-                round_N,
+-                tile_F,
+-                n_par_region,
+-                result_dict,
+-            )
+-
+-            _ = ConsumerContext(
+-                graph=step_graph,
+-                input=moe_output,
+-            )
+-
+-            """
+             # The gating network has to be in here, but to preserve the
+             # expert routing data, we replace it with a SelectGen node for now.
+             # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
+@@ -999,6 +981,10 @@ def run_dynamic_layer(
+ 
+             step_graph = infer_broadcast(step_graph)
+ 
++            if build_only:
++                result_dict["cycles"] = None
++                continue
++
+             OUTPUT_FILENAME = "qkv_gen_attention"
+             save_graph_format(
+                 step_graph,
+diff --git a/end_to_end/moe/dynamic_timemultiplex.py b/end_to_end/moe/dynamic_timemultiplex.py
+index f066eef..963d461 100644
+--- a/end_to_end/moe/dynamic_timemultiplex.py
++++ b/end_to_end/moe/dynamic_timemultiplex.py
+@@ -42,9 +42,10 @@
+     EagerMerge,
+     Flatten,
+     Reshape,
++    get_stream,
+ )
+ from step_py.ops import LinearOffChipLoad as OffChipLoad
+-from step_py.utility_ops import SelectGen, ExpertAddrGen
++from step_py.utility_ops import SelectGen, ExpertAddrGen, ConsumerContext, MetadataGen
+ from step_py.functions import map_fn, init_fn, accum_fn, map_accum_fn
+ from step_py.datatype import Float32, Tile, DynTile
+ 
+@@ -71,9 +72,11 @@ def build_dyn_tile_timemultiplex_graph(
+     round_N: int,  # M
+     tile_F: int,  # Gate & Up (K), Down (N)
+     n_par_region: int,
++    fixed_tiles: bool = False,
+ ) -> Tuple[Union[StepOps, Tuple[StepOps, int]], int, int, int, List[StepOps]]:
+     """
+-    Constructs the STeP graph
++    Constructs the STeP graph. `fixed_tiles` uses bounded round_N-row tiles
++    for hwsim while retaining dynamic routing and eager expert time sharing.
+     """
+     op_list = []
+ 
+@@ -87,6 +90,17 @@ def build_dyn_tile_timemultiplex_graph(
+     F = model_config.moe_inter_dim
+     D = model_config.dim
+ 
++    if fixed_tiles:
++        # Hardware GEMMs consume transposed weights directly. Store each
++        # expert in that layout so push_transpose need not rewrite random
++        # address readers (which that pass does not support).
++        def transpose_bank(bank, rows, cols):
++            return bank.reshape(expert_per_region, rows, cols).transpose(1, 2).reshape(
++                expert_per_region * cols, rows).contiguous()
++        w_gate_list = [transpose_bank(w, D, F) for w in w_gate_list]
++        w_up_list = [transpose_bank(w, D, F) for w in w_up_list]
++        w_down_list = [transpose_bank(w, F, D) for w in w_down_list]
++
+     # ------------ Stage 1: Load input tensor ------------
+     # - tensor shape: [B, D]
+     # - stream shape: [1, B] (tile: [1, D])
+@@ -144,27 +158,26 @@ def build_dyn_tile_timemultiplex_graph(
+     reshape_ops = []
+     round_to_16 = []
+     for i in range(model_config.n_routed_experts):
+-        reshape_op = Reshape(
+-            step_graph,
+-            (unchunked_expert_feature_streams, i),
+-            round_N,
+-            0,
+-            write_back_mu=False,
+-            add_outer_dim=True,
+-            pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
+-        )
++        if fixed_tiles:
++            reshape_op = ReshapePadStream(
++                step_graph, (unchunked_expert_feature_streams, i), round_N, 0,
++                write_back_mu=False,
++                pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
++                have_pad_stream=False,
++            )
++            round_to_16.append(reshape_op)
++        else:
++            reshape_op = Reshape(
++                step_graph, (unchunked_expert_feature_streams, i), round_N, 0,
++                write_back_mu=False, add_outer_dim=True,
++                pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
++            )
++            flatten_op = Flatten(step_graph, reshape_op, min_rank=0, max_rank=1)
++            round_to_16.append(flatten_op)
++            op_list.append(flatten_op)
+         reshape_ops.append(reshape_op)
+         op_list.append(reshape_op)
+ 
+-        flatten_op = Flatten(
+-            step_graph,
+-            reshape_op,
+-            min_rank=0,
+-            max_rank=1,
+-        )
+-        round_to_16.append(flatten_op)
+-        op_list.append(flatten_op)
+-
+     # In this case, we don't need to specify the outermost 1 is a dynamic dim
+     # as it gets flattened with the dyn dim
+ 
+@@ -175,9 +188,9 @@ def build_dyn_tile_timemultiplex_graph(
+         Accum(
+             step_graph,
+             stream_i,
+-            DynTile(
++            (Tile(Float32(), (round_N, D)) if fixed_tiles else DynTile(
+                 tile_dtype=Float32(), shape=(stream_i.stream.shape[1], D)
+-            ),  # output type
++            )),  # output type
+             accum_fn.RetileRow(),
+             init_fn.Empty(shape=(0, D), dtype=Float32()),
+             1,
+@@ -219,15 +232,58 @@ def build_dyn_tile_timemultiplex_graph(
+     # 5.3: Generate addresses for expert loading
+     # - input stream shape:   [Σdyn_1]                 x n_par_region (dtype: Multihot)
+     # - output stream shape:  [Σdyn_1, F // tile_F, 1] x n_par_region (dtype: u64)
+-    expert_addr_gen = [
+-        ExpertAddrGen(
+-            graph=step_graph,
+-            input=merged_feature_streams[i].select_tuple(),
+-            num_tile_per_expert=F // tile_F,
+-            expert_addr_base=0,
+-        )
+-        for i in range(n_par_region)
+-    ]
++    if fixed_tiles:
++        # hwsim has no ExpertAddrGen lowering. Feed each expert's address
++        # sequence through the SAME eager selection, so arbitrary merge order
++        # still chooses the correct bank. Counts come from the routing fixture.
++        expert_addr_gen = []
++        counts = expert_multihot.sum(dim=0).tolist()
++        for region in range(n_par_region):
++            address_streams = []
++            for local_expert in range(expert_per_region):
++                expert = region * expert_per_region + local_expert
++                chunks = (int(counts[expert]) + round_N - 1) // round_N
++                addresses = torch.arange(F // tile_F, dtype=torch.int64)
++                addresses = addresses + local_expert * (F // tile_F)
++                metadata = MetadataGen(addresses.repeat(max(1, chunks), 1).to(torch.uint64))
++                if chunks:
++                    flattened = Flatten(step_graph, metadata, 1, 2)
++                    op_list.append(flattened)
++                else:
++                    # Hardware readers cannot have zero-length images. Drain
++                    # one dummy address group into a sink to produce an empty
++                    # stream with real stop tokens for the inactive expert.
++                    discard = SelectGen(is_multihot=True, tensor=torch.tensor([[0, 1]]), n=2)
++                    partition = FlatPartition(
++                        step_graph, metadata, discard, partition_rank=1,
++                        switch_cycles=[1, 1], write_back_mu=False, num_consumers=2)
++                    sink = ConsumerContext(step_graph, (partition, 1))
++                    flattened = (partition, 0)
++                    get_stream(flattened).shape = (0, F // tile_F)
++                    op_list.extend([discard, partition, sink])
++                address_streams.append(flattened)
++                op_list.append(metadata)
++            addresses = FlatReassemble(
++                step_graph, address_streams, merged_feature_streams[region].select_tuple(),
++                reassemble_rank=1, switch_cycles=[1] * expert_per_region,
++                write_back_mu=False)
++            # EagerMerge always chooses exactly one input: remove the
++            # singleton selection dimension introduced by FlatReassemble.
++            flat_addresses = Flatten(step_graph, addresses, 1, 2)
++            flat_addresses.stream.shape = get_stream(merged_feature_streams[region].select_tuple()).shape + (F // tile_F,)
++            ready = RepeatStatic(step_graph, flat_addresses, 1)
++            op_list.extend([addresses, flat_addresses])
++            expert_addr_gen.append(ready)
++    else:
++        expert_addr_gen = [
++            ExpertAddrGen(
++                graph=step_graph,
++                input=merged_feature_streams[i].select_tuple(),
++                num_tile_per_expert=F // tile_F,
++                expert_addr_base=0,
++            )
++            for i in range(n_par_region)
++        ]
+     op_list.extend(expert_addr_gen)
+ 
+     # ------------ Stage 6: Load up parameters ------------
+@@ -239,8 +295,8 @@ def build_dyn_tile_timemultiplex_graph(
+             graph=step_graph,
+             raddr=expert_addr_gen[i],
+             underlying=w_up_list[i],
+-            tile_row=D,
+-            tile_col=tile_F,
++            tile_row=tile_F if fixed_tiles else D,
++            tile_col=D if fixed_tiles else tile_F,
+             base_addr_byte=0,
+             par_dispatch=sim_config["par_dispatch"],
+             mock_bf16=sim_config["mock_bf16"],
+@@ -273,7 +329,7 @@ def build_dyn_tile_timemultiplex_graph(
+             step_graph,
+             feature,
+             weight,
+-            map_fn.DynMatmul(weight_transposed=False),
++            (map_fn.Matmul if fixed_tiles else map_fn.DynMatmul)(weight_transposed=fixed_tiles),
+             False,
+             sim_config["up_compute_bw"],
+         )
+@@ -291,8 +347,8 @@ def build_dyn_tile_timemultiplex_graph(
+             graph=step_graph,
+             raddr=expert_addr_gen[i],
+             underlying=w_gate_list[i],
+-            tile_row=D,
+-            tile_col=tile_F,
++            tile_row=tile_F if fixed_tiles else D,
++            tile_col=D if fixed_tiles else tile_F,
+             base_addr_byte=0,
+             par_dispatch=sim_config["par_dispatch"],
+             mock_bf16=sim_config["mock_bf16"],
+@@ -324,7 +380,7 @@ def build_dyn_tile_timemultiplex_graph(
+             step_graph,
+             feature,
+             weight,
+-            map_fn.DynMatmul(weight_transposed=False),
++            (map_fn.Matmul if fixed_tiles else map_fn.DynMatmul)(weight_transposed=fixed_tiles),
+             False,
+             sim_config["gate_compute_bw"],
+         )
+@@ -380,8 +436,8 @@ def build_dyn_tile_timemultiplex_graph(
+             graph=step_graph,
+             raddr=expert_addr_gen[i],
+             underlying=w_down_list[i],
+-            tile_row=tile_F,
+-            tile_col=D,
++            tile_row=D if fixed_tiles else tile_F,
++            tile_col=tile_F if fixed_tiles else D,
+             base_addr_byte=0,
+             par_dispatch=sim_config["par_dispatch"],
+             mock_bf16=sim_config["mock_bf16"],
+@@ -414,8 +470,9 @@ def build_dyn_tile_timemultiplex_graph(
+             step_graph,
+             feature,
+             weight,
+-            map_accum_fn.DynMatmul(weight_transposed=False),
+-            init_fn.Empty(shape=(0, D), dtype=Float32()),
++            (map_accum_fn.Matmul if fixed_tiles else map_accum_fn.DynMatmul)(weight_transposed=fixed_tiles),
++            (init_fn.Zero(shape=(round_N, D), dtype=Float32()) if fixed_tiles
++             else init_fn.Empty(shape=(0, D), dtype=Float32())),
+             1,
+             False,
+             sim_config["down_compute_bw"],
+@@ -462,15 +519,20 @@ def build_dyn_tile_timemultiplex_graph(
+     # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
+     # - input stream shape:  [dyn_1] (tile: [Dyn, D])
+     # - output stream shape: [dyn_1] (tile: [1, D])
+-    down_feature_streams = [
+-        RetileStreamify(
+-            graph=step_graph,
+-            input=(per_expert_results[i // expert_per_region], i % expert_per_region),
+-            split_row=True,
+-            filter_mask=True,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
++    down_feature_streams = []
++    for i in range(model_config.n_routed_experts):
++        source = (per_expert_results[i // expert_per_region], i % expert_per_region)
++        if fixed_tiles:
++            # Preserve the logical-tile boundary through hardware row splitting,
++            # including streams that contain only a single expert chunk.
++            source = Reshape(step_graph, source, 1, 0, False)
++            op_list.append(source)
++        rows = RetileStreamify(step_graph, source, split_row=True,
++                               filter_mask=not fixed_tiles)
++        if fixed_tiles:
++            op_list.append(rows)
++            rows = Flatten(step_graph, rows, 0, 1)
++        down_feature_streams.append(rows)
+     op_list.extend(down_feature_streams)
+ 
+     # Replace the Dyndim with the actual value
+@@ -478,7 +540,8 @@ def build_dyn_tile_timemultiplex_graph(
+         unchunked_expert_feature_streams.stream_list, down_feature_streams
+     ):
+         dyn_i = partitioned_stream.shape[0]
+-        retiled_stream.stream.shape = (dyn_i,)
++        if not fixed_tiles:
++            retiled_stream.stream.shape = (dyn_i,)
+ 
+     # ------------ Stage 13: Partition the scalar weights ------------
+     # - input stream shape:   [1, B, n_activated experts] (tile: [1, 1])
+@@ -497,6 +560,23 @@ def build_dyn_tile_timemultiplex_graph(
+     )
+     op_list.append(expert_weight_streams)
+ 
++    scalar_weights = [(expert_weight_streams, i) for i in range(model_config.n_routed_experts)]
++    if fixed_tiles:
++        # The backend has no implicit valid-row mask on fixed tiles. Pad the
++        # matching scalar weights with zeros and drain all padded expert rows.
++        scalar_weights = []
++        for i in range(model_config.n_routed_experts):
++            padded = ReshapePadStream(
++                step_graph, (expert_weight_streams, i), round_N, 0,
++                write_back_mu=False,
++                pad_fn=init_fn.Zero(shape=(1, 1), dtype=Float32()),
++                have_pad_stream=False)
++            flat = Flatten(step_graph, padded, 0, 1)
++            op_list.extend([padded, flat])
++            # The feature and scalar partitions have the same routing counts.
++            down_feature_streams[i].stream.shape = flat.stream.shape
++            scalar_weights.append(flat)
++
+     # ------------ Stage 14: Compute the weighted features ------------
+     # - input1 stream shape:   [Dyn] (tile: [1, 1])
+     # - input2 stream shape:   [Dyn] (tile: [1, D])
+@@ -504,7 +584,7 @@ def build_dyn_tile_timemultiplex_graph(
+     weighted_feature_streams = [
+         BinaryMap(
+             step_graph,
+-            (expert_weight_streams, i),
++            scalar_weights[i],
+             down_feature_streams[i],
+             map_fn.Mul(),
+             False,
+@@ -519,15 +599,31 @@ def build_dyn_tile_timemultiplex_graph(
+ 
+     # ------------ Stage 15: Reassemble the weighted features ------------
+     # Reassemble
++    reassemble_selection = expert_multihot
++    extra_rows = 0
++    if fixed_tiles:
++        counts = expert_multihot.sum(dim=0)
++        padding = (-counts) % round_N
++        extra_rows = int(padding.max())
++        extra = (torch.arange(extra_rows)[:, None] < padding[None, :]).to(expert_multihot.dtype)
++        reassemble_selection = torch.cat([expert_multihot, extra], dim=0)
+     feature_select_gen_reassemble = SelectGen(
+-        is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
++        is_multihot=True, tensor=reassemble_selection, n=model_config.n_routed_experts
+     )
+     op_list.append(feature_select_gen_reassemble)
++    reassemble_control = feature_select_gen_reassemble
++    if fixed_tiles:
++        # Scalar selectors have no physical tile axes in hwsim. Explicit
++        # singleton axes align their stop ranks with tensor reassembly; they
++        # are removed after the expert sum, preserving the logical output.
++        for _ in range(2):
++            reassemble_control = RepeatStatic(step_graph, reassemble_control, 1)
++            op_list.append(reassemble_control)
+ 
+     reassembled_stream = FlatReassemble(
+         step_graph,
+         weighted_feature_streams,  # [Dyn] # type: ignore (Cannot infer type of weighted_feature_streams properly)
+-        feature_select_gen_reassemble,  # [1, B]
++        reassemble_control,  # [1, B] plus scalar/tensor boundary axes
+         reassemble_rank=0,
+         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
+         write_back_mu=False,
+@@ -546,19 +642,39 @@ def build_dyn_tile_timemultiplex_graph(
+         sim_config["accum_compute_bw"],
+     )  # [1, B] (tile: [1, D])
+     op_list.append(accumed_stream)
++    if fixed_tiles:
++        accumed_stream = Flatten(step_graph, accumed_stream, 0, 2)
++        op_list.append(accumed_stream)
+ 
+     allocated_comp_flops += sim_config["accum_compute_bw"]
+ 
+     # [1,64] (tile: [1,HID])
+     # [64]
+     # [4,16] (tile: [1,HID])
+-    flatten_accumed = Flatten(step_graph, accumed_stream, 0, 1)
+-    op_list.append(flatten_accumed)
+-
++    if fixed_tiles and extra_rows:
++        selection = torch.zeros(batch + extra_rows, 2, dtype=torch.int64)
++        selection[:batch, 0] = 1
++        selection[batch:, 1] = 1
++        select_valid = SelectGen(is_multihot=True, tensor=selection, n=2)
++        trimmed = FlatPartition(
++            step_graph, accumed_stream, select_valid, partition_rank=0,
++            switch_cycles=[1, 1], write_back_mu=False, num_consumers=2)
++        sink_padding = ConsumerContext(step_graph, (trimmed, 1))
++        # This selection keeps exactly the original batch in original order.
++        get_stream((trimmed, 0)).shape = (batch,)
++        flatten_accumed = (trimmed, 0)
++        op_list.extend([select_valid, trimmed, sink_padding])
++    else:
++        flatten_accumed = Flatten(step_graph, accumed_stream, 0, 1)
++    if isinstance(flatten_accumed, StepOps):
++        op_list.append(flatten_accumed)
++
++    # Match the caller's residual tiling (the combined layers use B / par_factor).
++    output_tile_rows = get_stream(input_for_res_add).stream_dtype.shape[0]
+     reshape_moe_output = ReshapePadStream(
+         graph=step_graph,
+         input=flatten_accumed,
+-        chunk_size=16,
++        chunk_size=output_tile_rows,
+         reshape_rank=0,
+         write_back_mu=False,
+         pad_fn=init_fn.Zero(shape=(1, model_config.hidden_dim), dtype=Float32()),
+@@ -569,7 +685,7 @@ def build_dyn_tile_timemultiplex_graph(
+     pack_output = Accum(
+         graph=step_graph,
+         input=reshape_moe_output,
+-        output_stream_dtype=Tile(Float32(), (16, model_config.hidden_dim)),
++        output_stream_dtype=Tile(Float32(), (output_tile_rows, model_config.hidden_dim)),
+         fn=accum_fn.RetileRow(),
+         init_fn=init_fn.Empty(shape=(0, model_config.hidden_dim), dtype=Float32()),
+         accum_rank=1,
+diff --git a/end_to_end/moe/elasticy.py b/end_to_end/moe/elasticy.py
+new file mode 100644
+index 0000000..9fff356
+--- /dev/null
++++ b/end_to_end/moe/elasticy.py
+@@ -0,0 +1,109 @@
++"""Attach the eager-merge, time-multiplexed expert implementation to a layer.
++
++Weights use STeP's input-by-output layout, i.e. transposed from PyTorch Linear.
++Routing is supplied as a fixture, as in the existing end-to-end programs.
++"""
++import math
++
++import torch
++
++from end_to_end.moe.dynamic_timemultiplex import build_dyn_tile_timemultiplex_graph
++from step_py.datatype import Float32
++from step_py.functions import init_fn, map_fn
++from step_py.ops import (BinaryMap, Flatten, LinearOffChipLoad, RepeatStatic, Reshape,
++                         ReshapePadStream, RetileStreamify, UnaryMap, get_stream)
++
++
++def moe_parameters(config, n_par_region=None, tile_F=None, round_N=16):
++    """Prefer four shared regions and hardware-aligned, at-most-128-wide tiles."""
++    experts, width = config.n_routed_experts, config.moe_inter_dim
++    if n_par_region is None:
++        n_par_region = max(n for n in range(1, min(4, experts) + 1) if experts % n == 0)
++    if tile_F is None:
++        candidates = [n for n in range(16, min(128, width) + 1, 16) if width % n == 0]
++        tile_F = max(candidates) if candidates else math.gcd(width, 128)
++    for name, value in (("n_par_region", n_par_region), ("tile_F", tile_F), ("round_N", round_N)):
++        if type(value) is not int or value <= 0:
++            raise ValueError(f"{name} must be a positive integer")
++    if experts % n_par_region or width % tile_F:
++        raise ValueError("MoE regions must divide expert count and tile_F must divide expert width")
++    return n_par_region, tile_F, round_N
++
++
++def attach_eager_moe(graph, normalized, residual, expert_multihot, expert_onehot,
++                     expert_weights, w_gate, w_up, w_down, config, sim_config,
++                     *, n_par_region=None, tile_F=None, round_N=16, group_id=14,
++                     shared_weights=None):
++    """Return routed experts + optional Qwen shared expert + original residual.
++
++    Each region's random readers address a contiguous bank of whole experts.
++    Concatenating input-by-output matrices along rows gives ExpertAddrGen's
++    expert-major, then intermediate-tile address order for all three matrices.
++    """
++    n_par_region, tile_F, round_N = moe_parameters(config, n_par_region, tile_F, round_N)
++    batch = expert_weights.shape[0]
++    before = set(graph)
++    per_region = config.n_routed_experts // n_par_region
++
++    def pack(weights, shape):
++        if len(weights) != config.n_routed_experts or any(tuple(w.shape) != shape for w in weights):
++            raise ValueError(f"Expected {config.n_routed_experts} expert matrices of shape {shape}")
++        return [torch.cat(weights[i:i + per_region], dim=0).contiguous()
++                for i in range(0, len(weights), per_region)]
++
++    gate = pack(w_gate, (config.dim, config.moe_inter_dim))
++    up = pack(w_up, (config.dim, config.moe_inter_dim))
++    down = pack(w_down, (config.moe_inter_dim, config.dim))
++    if shared_weights is not None:
++        shared = build_shared_expert(graph, normalized, shared_weights, sim_config, group_id)
++        residual = BinaryMap(graph, residual, shared, map_fn.Add(), False,
++                             sim_config["compute_bw"]["exp"], group_id=group_id)
++    # Give the hardware row-streamifier an explicit logical-tile boundary.
++    # Remove the singleton again after splitting rows, preserving token order.
++    tokenized = RetileStreamify(
++        graph, Reshape(graph, normalized, 1, 0, False), split_row=True)
++    tokenized = Flatten(graph, tokenized, 0, 1)
++    prepared = ReshapePadStream(
++        graph, tokenized,
++        chunk_size=batch, reshape_rank=0, write_back_mu=False,
++        pad_fn=init_fn.Zero(shape=(1, config.hidden_dim), dtype=Float32()),
++        have_pad_stream=False)
++    output, _, _, _, _ = build_dyn_tile_timemultiplex_graph(
++        graph, prepared, residual, expert_multihot, expert_onehot, expert_weights,
++        gate, up, down, config, sim_config, batch, round_N, tile_F, n_par_region,
++        fixed_tiles=True)
++    for node in set(graph) - before:
++        node.group_id = group_id
++    return output
++
++
++def build_shared_expert(graph, input_stream, weights, sim_config, group_id):
++    """Qwen's always-active SwiGLU expert, weighted by sigmoid(x @ shared_gate)."""
++    gate, up, down, router = weights
++    count = int(math.prod(get_stream(input_stream).shape))
++    bw = sim_config["compute_bw"]["exp"]
++
++    def linear(source, weight):
++        # Hardware consumes transposed GEMM weights. Store that layout before
++        # repeating it so lowering need not push a transpose through RepeatStatic.
++        weight = weight.T.contiguous()
++        load = LinearOffChipLoad(
++            underlying=weight, stride=(1, 1), out_shape_tiled=(1, 1),
++            tile_row=weight.shape[0], tile_col=weight.shape[1],
++            par_dispatch=sim_config["par_dispatch"], mock_bf16=sim_config["mock_bf16"],
++            group_id=group_id)
++        load = Flatten(graph, load, 0, 2, group_id=group_id)
++        if count > 1:
++            load = Flatten(graph, RepeatStatic(graph, load, count), 0, 1)
++        return BinaryMap(graph, source, load, map_fn.Matmul(weight_transposed=True),
++                         False, bw, group_id=group_id)
++
++    activated = UnaryMap(graph, linear(input_stream, gate), map_fn.Silu(), False, bw)
++    hidden = BinaryMap(graph, activated, linear(input_stream, up), map_fn.Mul(), False, bw)
++    output = linear(hidden, down)
++    logits = linear(input_stream, router)
++    neg = UnaryMap(graph, logits, map_fn.MulImmediate(-1.0), False, bw)
++    exp = UnaryMap(graph, neg, map_fn.Exp(), False, bw)
++    denominator = UnaryMap(graph, exp, map_fn.AddImmediate(1.0), False, bw)
++    # Dividing by 1 + exp(-logits) applies sigmoid without a new operator.
++    return BinaryMap(graph, output, denominator, map_fn.Div(), False, bw)
+diff --git a/step-perf b/step-perf
+index de97bd0..1217993 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit de97bd06720e1b76d510b85ef92fc2a2f8363a92
++Subproject commit 121799324462ebd7ea372aa44ca157e8f9abafdf

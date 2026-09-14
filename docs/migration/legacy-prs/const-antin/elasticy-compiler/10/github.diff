@@ -1,0 +1,2113 @@
+diff --git a/docs/unified-address-codegen.md b/docs/unified-address-codegen.md
+index b26c61e..ae9aa9d 100644
+--- a/docs/unified-address-codegen.md
++++ b/docs/unified-address-codegen.md
+@@ -40,7 +40,7 @@ through KV fusion; actual LinearOffChipLoadRef nodes emit Pulse starts.
+ All shape/stride/ragged vectors are right-aligned and padded with inactive
+ leading axes to hardware rank 8. Existing graph singleton axes are retained.
+ Dynamic invocation placeholders specialize to one, matching the previous BSV
+-emitter; KV length control and ragged tables carry the runtime extents.
++emitter; KV length control and ragged memory metadata carry the runtime extents.
+ This does not add a general runtime symbolic-expression evaluator.
+ When a protobuf omits a singleton storage axis from out_shape (as the real
+ Python scan fixture does), only its redundant storage stride/ragged entry is
+@@ -80,20 +80,22 @@ handle_request stores an arriving request and enqueues an unallocated group
+ whose ready bit was false. Thus KVRead's false bit is intentional: its first
+ idx/seq_len request makes it schedulable, and the core then waits for the pair.
+ 
+-## Embedded ragged tables
++## Streaming ragged metadata
+ 
+-Set the codegen pass's public `ragged_files` map, or supply a JSON map through
+-`HWSIM_RAGGED_FILES`, for example:
++The compiler emits `ragged: tagged Valid RaggedSource { axis, address_space,
++base_address }` for a reader with one legacy ragged flag. The flag at graph
++axis `d` identifies the ragged axis `d + 1`; the emitter then pads that axis
++along with the shape to eight hardware axes. The ragged axis uses placeholder
++extent 1. Fixed outer dimensions and all payload strides are preserved.
+ 
+-```sh
+-HWSIM_RAGGED_FILES='{"77":"/absolute/path/extents.hex"}' cargo run --bin pnr -- ...
+-```
+-
+-The compiler reads 1..64 unsigned 32-bit hexadecimal values, embeds them in
+-`ragged_extents`, and fills unspecified entries with i+1. Zero extents and
+-0xffffffff are retained. Missing bindings, malformed words and overflow fail
+-generation. With no ragged file ID, Configs.bsv's i+1 defaults apply.
+-There is no hardware ragged-file loading in emitted configs.
++`ragged_file_path_id` supplies the metadata address-space ID and the base starts
++at byte 0. A negative/missing ID, multiple flags, an absent following axis, or
++metadata address overflow fails generation. The compiler does not open metadata
++files or require a path map or environment variable. The file backend binds the
++region independently and reads one unsigned 32-bit length for each fixed outer
++coordinate, in row-major order. There is no 64-entry limit or implicit default.
++Tensor payload mocking changes only the tensor file ID; metadata remains bound
++to its real address-space ID.
+ 
+ ## Reproduce verification
+ 
+@@ -113,7 +115,11 @@ repetitions each of byte addresses 0 and 16), returned payloads and st/t_st,
+ all 24 KVWrite request addresses/data, and independently arriving control/data
+ EOFs. PASS requires both cores to finish with exact request and accepted-input
+ counts. Additional config checks cover a 40-bit byte base, metadata width/shape,
+-and an embedded unsigned ragged table.
++and a streamed ragged metadata descriptor.
++A third actual core executes the emitted ragged config: it reads two metadata
++words from region 77 at byte offsets 0 and 4, returns six payload beats for
++lengths `[2, 0]`, and checks payload addresses, both stop fields, delayed
++responses, output backpressure, and acknowledged End.
+ The same cores are then reconfigured with nonsquare transposed random read/write
+ configs produced by the real downtiler from 32x48 logical tiles. Six actual
+ requests per direction verify the independent offset sequences above, a
+@@ -162,10 +168,13 @@ versions are required. Recreating this worktree requires the same lockfile.
+ 
+ ## Verification limits
+ 
+-The larger tiny-decode program was attempted but aborted in Symbolica during
++During the earlier unified-address integration, the larger tiny-decode program
++was attempted but aborted in Symbolica during
+ parsing: another unlicensed Symbolica instance was already running on the
+ machine. It did not reach codegen. No other process was stopped or modified.
+ Compiling the packed package proves schema/type compatibility, not whole-model
+-numerical equivalence. The generated-config/core fixture covers the two streams
++numerical equivalence. The generated-config/core fixture covers the streams
+ above; group/wrapper scheduling and whole-model behavior require integration
+-tests beyond that fixture.
++tests beyond that fixture. The parent repository's
++`docs/ragged-memory-validation-2026-09-11.md` records the current ragged-memory
++integration tests.
+diff --git a/examples/kv_memory_graph.rs b/examples/kv_memory_graph.rs
+new file mode 100644
+index 0000000..3921789
+--- /dev/null
++++ b/examples/kv_memory_graph.rs
+@@ -0,0 +1,92 @@
++//! Export the actual pre/post KV-memory graph without placement or simulation.
++//! Usage: cargo run --example kv_memory_graph -- input.pb output-directory
++use hwsim::hwsim::dot::graph_dot::DotGenerator;
++use hwsim::hwsim::graph::nodes::{KvCacheRead, Node};
++use hwsim::hwsim::passes::{
++    binarymap_to_append::BinaryMapToAppendPass,
++    broadcast_to_tree::BroadcastToTreePass,
++    contract_kv_cache::{ContractKvReads, ContractKvWrites},
++    contract_kv_memory::FuseKvMemoryLengths,
++    downtiler::Downtiler,
++    eager_merge_to_tree::EagerMergeToTreePass,
++    eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
++    exp_silu_pass::SiluToExpPass,
++    exp_taylor_pass::ExpToTaylorPass,
++    partition_to_tree::PartitionToTreePass,
++    push_transpose::PushTranspose,
++    reassemble_to_tree::ReassembleToTreePass,
++};
++use hwsim::phased_pnr::{apply_protobuf_colors, propagate_contexts};
++use hwsim::simple_step_perf_parser::{
++    load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
++};
++
++fn reads(nodes: &[Box<dyn Node>]) -> Vec<serde_json::Value> {
++    nodes.iter().filter_map(|n| n.as_any().downcast_ref::<KvCacheRead>()).map(|n| {
++        serde_json::json!({"id": n.id, "tensor_file": n.file_path_id,
++            "transposed": n.transposed_read, "row_offset": n.row_offset,
++            "tile": format!("{:?}", n.tile_size), "output_shape": format!("{:?}", n.out_shape_tiled),
++            "index_edge": format!("{:?}", n.idx), "inputs": n.get_inputs().len(),
++            "lengths": n.lengths.as_ref().map(|l| serde_json::json!({
++                "address_space": l.address_space, "base_address": l.base_address,
++                "shape": l.shape, "repeat_count": l.repeat_count}))})
++    }).collect()
++}
++
++fn main() {
++    let args: Vec<_> = std::env::args().collect();
++    assert_eq!(
++        args.len(),
++        3,
++        "usage: kv_memory_graph input.pb output-directory"
++    );
++    let out = std::path::Path::new(&args[2]);
++    std::fs::create_dir_all(out).unwrap();
++    let (mut nodes, groups) =
++        load_graph_before_downtile_with_groups_and_options(&args[1], GraphLoadOptions::default());
++    apply_protobuf_colors(&mut nodes, &groups);
++    let contexts: std::collections::HashSet<_> =
++        nodes.iter().filter_map(|n| n.get_meta().context).collect();
++    assert!(
++        contexts.len() <= 1,
++        "graph-only exporter requires one context; use pnr for cross-phase graphs"
++    );
++    nodes = ContractKvWrites::run(ContractKvReads::run(nodes));
++    nodes = BinaryMapToAppendPass::run(nodes);
++    nodes = PushTranspose::push_transpose(nodes);
++    // These attention-only graphs have no cross-phase boundaries to smooth.
++    nodes = Downtiler::downtile_heterogeneous(nodes, 16);
++    nodes = ExpToTaylorPass::run(SiluToExpPass::run(nodes));
++    nodes = PartitionToTreePass::run(nodes, 3);
++    nodes = ReassembleToTreePass::run(nodes, 3);
++    nodes = EagerMergeToTreePass::run(nodes, 2);
++    nodes = BroadcastToTreePass::run(nodes, 3);
++    nodes = EliminateSingletonBroadcastPass::run(nodes);
++    propagate_contexts(&mut nodes);
++    DotGenerator::write_dot_graph(
++        &nodes,
++        None,
++        out.join("before.dot").to_str().unwrap(),
++        false,
++    );
++    let before = reads(&nodes);
++    let result = FuseKvMemoryLengths::run(nodes);
++    let after = reads(&result.nodes);
++    DotGenerator::write_dot_graph(
++        &result.nodes,
++        None,
++        out.join("after.dot").to_str().unwrap(),
++        false,
++    );
++    std::fs::write(
++        out.join("summary.json"),
++        serde_json::to_string_pretty(&serde_json::json!({
++            "before": before, "after": after, "fused_reads": result.summary.fused_reads,
++            "fused_writes": result.summary.fused_writes, "rejected": result.summary.rejected,
++            "pruned_nodes": result.summary.pruned_nodes,
++            "pruned_broadcast_outputs": result.summary.pruned_broadcast_outputs
++        }))
++        .unwrap(),
++    )
++    .unwrap();
++}
+diff --git a/src/bin/pnr.rs b/src/bin/pnr.rs
+index 4836de4..c343227 100644
+--- a/src/bin/pnr.rs
++++ b/src/bin/pnr.rs
+@@ -21,6 +21,7 @@ use hwsim::hwsim::passes::{
+     binarymap_to_append::BinaryMapToAppendPass,
+     broadcast_to_tree::BroadcastToTreePass,
+     contract_kv_cache::{ContractKvReads, ContractKvWrites},
++    contract_kv_memory::FuseKvMemoryLengths,
+     downtiler::Downtiler,
+     eager_merge_to_tree::EagerMergeToTreePass,
+     eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
+@@ -195,6 +196,14 @@ fn run_pipeline(
+         }
+     }
+ 
++    // DFSIM deliberately observes the original explicit length stream. Only
++    // the BSV graph folds statically provable metadata sources into KVMemory.
++    let fusion = FuseKvMemoryLengths::run(nodes);
++    nodes = fusion.nodes;
++    let fused_dot = format!("{}/graph_kv_memory_fused.dot", out_dir);
++    DotGenerator::write_dot_graph(&nodes, None, &fused_dot, false);
++    println!("Wrote KV-memory-fused graph → {fused_dot}");
++
+     // Expand abstract SystolicArray nodes into n² MatmulT PE meshes before
+     // packing (must happen after propagate_contexts so phase tags carry
+     // through) -- mirrors derive_phases_from_color_dag's own ordering
+diff --git a/src/hwsim/graph/nodes.rs b/src/hwsim/graph/nodes.rs
+index b3d9e2d..a9a27f4 100644
+--- a/src/hwsim/graph/nodes.rs
++++ b/src/hwsim/graph/nodes.rs
+@@ -5316,6 +5316,20 @@ impl Node for CacheWriteAddrGen {
+     }
+ }
+ 
++/// Static metadata-file source folded into a KV reader or writer.
++///
++/// `shape` is the source stream shape after any proven scalar [`Flatten`].
++/// Its product is the number of unsigned32 words in the metadata region;
++/// `repeat_count` is the number of successive slot-index controls served by
++/// each word before advancing to the next word.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct KvLengthSource {
++    pub address_space: u32,
++    pub base_address: u64,
++    pub shape: Vec<u32>,
++    pub repeat_count: u32,
++}
++
+ /// Fused "KV$read" mega-node: a [`CacheReadAddrGen`] whose output feeds directly into an
+ /// [`AddressReaderRef`] (the node the parser currently builds for `RandomOffChipLoad`).
+ /// Built by `passes::contract_kv_cache::ContractKvReads`.
+@@ -5344,6 +5358,9 @@ pub struct KvCacheRead {
+     pub par_offset: usize,
+     /// Original RandomOffChipLoad byte base, retained only for BSV lowering.
+     pub bsv_base_byte: u64,
++    /// Memory-backed sequence lengths. When present, `seq_len` is no longer
++    /// an external graph input and BSV lowering emits `KVMemory`.
++    pub lengths: Option<KvLengthSource>,
+ }
+ 
+ impl KvCacheRead {
+@@ -5380,6 +5397,7 @@ impl KvCacheRead {
+             trigger_rank,
+             par_offset,
+             bsv_base_byte: 0,
++            lengths: None,
+         }
+     }
+ }
+@@ -5388,7 +5406,11 @@ impl Node for KvCacheRead {
+     impl_default_functions!(visit_kv_cache_read);
+ 
+     fn get_inputs(&self) -> Vec<EdgeID> {
+-        vec![self.idx, self.seq_len]
++        if self.lengths.is_some() {
++            vec![self.idx]
++        } else {
++            vec![self.idx, self.seq_len]
++        }
+     }
+ 
+     fn get_outputs(&self) -> Vec<EdgeID> {
+@@ -5415,7 +5437,7 @@ impl Debug for KvCacheRead {
+             f,
+             "KV$read {{ idx: {:?}, seq_len: {:?}, row_offset: {}, output: {:?}, id: {}, \
+              file_path_id: {}, tile_size: {:?}, transposed_read: {}, \
+-             tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, trigger_rank: {} }}",
++             tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, trigger_rank: {}, lengths: {:?} }}",
+             self.idx,
+             self.seq_len,
+             self.row_offset,
+@@ -5426,7 +5448,8 @@ impl Debug for KvCacheRead {
+             self.transposed_read,
+             self.tensor_shape_tiled,
+             self.out_shape_tiled,
+-            self.trigger_rank
++            self.trigger_rank,
++            self.lengths,
+         )
+     }
+ }
+@@ -5624,6 +5647,9 @@ pub struct KvCacheWrite {
+     pub scale_row: Option<usize>,
+     pub scale_col: Option<usize>,
+     pub per_head_stride_byte: u32,
++    /// Memory-backed sequence lengths. When present, `seq_len` is no longer
++    /// an external graph input and BSV lowering emits `KVMemory`.
++    pub lengths: Option<KvLengthSource>,
+ }
+ 
+ impl KvCacheWrite {
+@@ -5659,6 +5685,7 @@ impl KvCacheWrite {
+             scale_row,
+             scale_col,
+             per_head_stride_byte,
++            lengths: None,
+         }
+     }
+ }
+@@ -5667,7 +5694,11 @@ impl Node for KvCacheWrite {
+     impl_default_functions!(visit_kv_cache_write);
+ 
+     fn get_inputs(&self) -> Vec<EdgeID> {
+-        vec![self.idx, self.seq_len, self.wdata]
++        if self.lengths.is_some() {
++            vec![self.idx, self.wdata]
++        } else {
++            vec![self.idx, self.seq_len, self.wdata]
++        }
+     }
+ 
+     fn get_outputs(&self) -> Vec<EdgeID> {
+@@ -5695,7 +5726,7 @@ impl Debug for KvCacheWrite {
+             f,
+             "KV$write {{ idx: {:?}, seq_len: {:?}, row_offset: {}, repeat_count: {}, \
+              wdata: {:?}, id: {}, file_path_id: {}, tile_size: {:?}, \
+-             tensor_shape_tiled: {:?}, base_addr_byte: {} }}",
++             tensor_shape_tiled: {:?}, base_addr_byte: {}, lengths: {:?} }}",
+             self.idx,
+             self.seq_len,
+             self.row_offset,
+@@ -5705,7 +5736,8 @@ impl Debug for KvCacheWrite {
+             self.file_path_id,
+             self.tile_size,
+             self.tensor_shape_tiled,
+-            self.base_addr_byte
++            self.base_addr_byte,
++            self.lengths,
+         )
+     }
+ }
+diff --git a/src/hwsim/passes/bsv_address_stream.rs b/src/hwsim/passes/bsv_address_stream.rs
+index d0ae1ba..8b0584a 100644
+--- a/src/hwsim/passes/bsv_address_stream.rs
++++ b/src/hwsim/passes/bsv_address_stream.rs
+@@ -7,6 +7,14 @@ use crate::hwsim::graph::{
+ use dam::channel::ChannelID;
+ use std::collections::HashMap;
+ 
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RaggedSource {
++    /// Graph axis; padded to the eight-axis hardware shape by the emitter.
++    pub axis: usize,
++    pub address_space: u32,
++    pub base_address: u64,
++}
++
+ #[derive(Clone, Debug)]
+ pub struct AddressStream {
+     pub direction: String,
+@@ -18,9 +26,7 @@ pub struct AddressStream {
+     pub transposed: bool,
+     pub file: i32,
+     pub tensor_reader: bool,
+-    pub ragged: Vec<bool>,
+-    pub ragged_file: i32,
+-    pub ragged_extents: Option<Vec<u32>>,
++    pub ragged: Option<RaggedSource>,
+     pub write_advance_rank: Option<usize>,
+ }
+ 
+@@ -60,7 +66,7 @@ fn dims(ds: &[SymTileDim]) -> Vec<usize> {
+             SymTileDim::Static(v) => *v,
+             // Match the established BSV specialization of a dynamic invocation
+             // placeholder to one. Runtime KV lengths live in start.KV, and ragged
+-            // extents in the embedded table, not in this static shape vector.
++            // extents in memory, not in this static shape vector.
+             SymTileDim::Dynamic(_) => 1,
+         })
+         .collect()
+@@ -80,6 +86,19 @@ fn dense(shape: &[usize], bytes: &str) -> Vec<String> {
+     strides
+ }
+ 
++fn kv_length_source(source: &nodes::KvLengthSource) -> String {
++    let mut shape = vec![0u32; 8 - source.shape.len()];
++    shape.extend(&source.shape);
++    let list = shape
++        .iter()
++        .rev()
++        .fold("Nil".to_string(), |tail, value| format!("Cons({value}, {tail})"));
++    format!(
++        "KVLengthSource {{address_space: {}, base_address: {}, shape: vecFromListPad({}, 0), repeat_count: {}}}",
++        source.address_space, source.base_address, list, source.repeat_count,
++    )
++}
++
+ /// Lower directly from graph nodes so byte bases, physical tile dimensions,
+ /// scalar metadata rank, transpose and parallel offsets are not lost in IOCfg.
+ pub fn collect(
+@@ -144,11 +163,11 @@ pub fn collect(
+             transposed: false,
+             file: 0,
+             tensor_reader: matches!(kind, IoNode::Linear(_) | IoNode::Dynamic(_) | IoNode::Random(_) | IoNode::KvRead(_)),
+-            ragged: vec![],
+-            ragged_file: -1,
+-            ragged_extents: None,
++            ragged: None,
+             write_advance_rank: None,
+         };
++        let mut ragged_flags = Vec::new();
++        let mut ragged_file = -1;
+         let read = |p| format!("tagged Read {{output_idx: {p}}}");
+         let write = |p| format!("tagged Write {{input_idx: {p}}}");
+         let scaled = |ds: &[SymTileDim]| {
+@@ -171,8 +190,9 @@ pub fn collect(
+                 );
+                 c.transposed = ar.transposed_read;
+                 c.file = ar.file_path_id.try_into().unwrap();
+-                c.ragged = ar.ragged.clone();
+-                c.ragged_file = ar.ragged_file_path_id;
++                ragged_flags = ar.ragged.clone();
++                ragged_file = ar.ragged_file_path_id;
++                assert!(ragged_flags.iter().filter(|&&r| r).count() <= 1, "AddressStream supports only one ragged axis");
+             }
+             IoNode::Dynamic(ar) => {
+                 let (output_idx, pulse_in_idx, trigger_rank) =
+@@ -281,10 +301,9 @@ pub fn collect(
+                 c.file = sg.file_path_id.try_into().unwrap();
+             }
+             IoNode::KvRead(kr) => {
+-                let (output_idx, idx_in_idx, seq_len_in_idx, trigger_rank) = (
++                let (output_idx, idx_in_idx, trigger_rank) = (
+                     out_port(kr.output),
+                     in_port(kr.idx),
+-                    in_port(kr.seq_len),
+                     kr.trigger_rank,
+                 );
+                 c.direction = read(output_idx);
+@@ -300,14 +319,18 @@ pub fn collect(
+                 // appends two physical subtile axes inside each logical tile.
+                 let physical_beats = physical_beats(&dims(&kr.tensor_shape_tiled));
+                 let logical_bytes = format!("({physical_beats} * {bytes})");
+-                c.start = format!("tagged KV {{idx_in_idx: {idx_in_idx}, seq_len_in_idx: {seq_len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: False, trigger_rank: {trigger_rank}}}", kr.row_offset);
++                c.start = if let Some(lengths) = &kr.lengths {
++                    format!("tagged KVMemory {{idx_in_idx: {idx_in_idx}, lengths: {}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: False, trigger_rank: {trigger_rank}}}", kv_length_source(lengths), kr.row_offset)
++                } else {
++                    let seq_len_in_idx = in_port(kr.seq_len);
++                    format!("tagged KV {{idx_in_idx: {idx_in_idx}, seq_len_in_idx: {seq_len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: False, trigger_rank: {trigger_rank}}}", kr.row_offset)
++                };
+                 c.base = format!("({} + {})", kr.bsv_base_byte, c.base);
+                 c.transposed = kr.transposed_read;
+                 c.file = kr.file_path_id.try_into().unwrap();
+             }
+             IoNode::KvWrite(kw) => {
+-                let (idx_in_idx, seq_len_in_idx, wdata_in_idx) =
+-                    (in_port(kw.idx), in_port(kw.seq_len), in_port(kw.wdata));
++                let (idx_in_idx, wdata_in_idx) = (in_port(kw.idx), in_port(kw.wdata));
+                 c.direction = write(wdata_in_idx);
+                 assert!(kw.repeat_count > 0, "KVWrite repeat_count must be positive");
+                 c.shape = vec![kw.repeat_count];
+@@ -322,7 +345,12 @@ pub fn collect(
+                 // stride fields are already bytes.
+                 let physical_beats = physical_beats(&c.shape);
+                 let logical_bytes = format!("({physical_beats} * {bytes})");
+-                c.start = format!("tagged KV {{idx_in_idx: {idx_in_idx}, seq_len_in_idx: {seq_len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: True, trigger_rank: 0}}", kw.row_offset);
++                c.start = if let Some(lengths) = &kw.lengths {
++                    format!("tagged KVMemory {{idx_in_idx: {idx_in_idx}, lengths: {}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: True, trigger_rank: 0}}", kv_length_source(lengths), kw.row_offset)
++                } else {
++                    let seq_len_in_idx = in_port(kw.seq_len);
++                    format!("tagged KV {{idx_in_idx: {idx_in_idx}, seq_len_in_idx: {seq_len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: True, trigger_rank: 0}}", kw.row_offset)
++                };
+             }
+         }
+         let reader_tensor = match kind {
+@@ -332,7 +360,7 @@ pub fn collect(
+             _ => None,
+         };
+         if let Some(tensor) = reader_tensor {
+-            align_reader_axes(&mut c, &dims(tensor));
++            align_reader_axes(&mut c, &dims(tensor), &mut ragged_flags);
+         }
+         assert!(c.shape.len() <= 8, "AddressStream rank exceeds 8");
+         assert_eq!(
+@@ -341,12 +369,23 @@ pub fn collect(
+             "AddressStream shape/stride rank mismatch"
+         );
+         assert!(
+-            c.shape.iter().all(|&d| u32::try_from(d).is_ok()),
+-            "AddressStream extent exceeds UInt32"
++            ragged_flags.is_empty() || ragged_flags.len() == c.shape.len(),
++            "AddressStream ragged rank mismatch"
+         );
++        if let Some(parent) = ragged_flags.iter().position(|&r| r) {
++            let axis = parent + 1;
++            assert!(axis < c.shape.len(), "ragged flag needs a following axis");
++            let address_space = u32::try_from(ragged_file).expect("ragged axis needs a valid metadata file ID");
++            let entries = c.shape[..axis].iter().filter(|&&n| n != 0)
++                .try_fold(1u64, |count, &n| count.checked_mul(n as u64))
++                .expect("ragged metadata address overflow");
++            entries.checked_mul(4).expect("ragged metadata address overflow");
++            c.shape[axis] = 1;
++            c.ragged = Some(RaggedSource { axis, address_space, base_address: 0 });
++        }
+         assert!(
+-            c.ragged.is_empty() || c.ragged.len() == c.shape.len(),
+-            "AddressStream ragged rank mismatch"
++            c.shape.iter().all(|&d| u32::try_from(d).is_ok()),
++            "AddressStream extent exceeds UInt32"
+         );
+         validate_transpose(c.transposed, &tile, hardware_tile);
+         result.insert(n.get_id(), BsvIo::Stream(c));
+@@ -362,7 +401,7 @@ fn random_shape(rows: usize, cols: usize) -> Vec<usize> {
+     vec![rows, cols]
+ }
+ 
+-fn align_reader_axes(c: &mut AddressStream, tensor: &[usize]) {
++fn align_reader_axes(c: &mut AddressStream, tensor: &[usize], ragged_flags: &mut Vec<bool>) {
+     // Real protobufs may omit a singleton tensor-storage axis from out_shape
+     // while retaining its stride (the Python Scan fixture stores [4,1], walks
+     // [4]). The downtiler appends two physical axes to BOTH. Remove only those
+@@ -388,8 +427,9 @@ fn align_reader_axes(c: &mut AddressStream, tensor: &[usize]) {
+         "reader has unmatched non-singleton storage axes"
+     );
+     for d in removable {
+-        if c.ragged.len() == c.stride.len() {
+-            c.ragged.remove(d);
++        if ragged_flags.len() == c.stride.len() {
++            assert!(!ragged_flags[d], "cannot remove ragged parent axis during shape alignment");
++            ragged_flags.remove(d);
+         }
+         c.stride.remove(d);
+     }
+@@ -536,6 +576,22 @@ pub(crate) mod tests {
+             Some(3),
+             2048,
+         );
++        let mut kr_memory = kr.clone();
++        kr_memory.id = nodes::next_id();
++        kr_memory.lengths = Some(nodes::KvLengthSource {
++            address_space: 91,
++            base_address: 64,
++            shape: vec![2],
++            repeat_count: 2,
++        });
++        let mut kw_memory = kw.clone();
++        kw_memory.id = nodes::next_id();
++        kw_memory.lengths = Some(nodes::KvLengthSource {
++            address_space: 91,
++            base_address: 128,
++            shape: vec![1],
++            repeat_count: 1,
++        });
+         let graph: Vec<Box<dyn Node>> = vec![
+             Box::new(ar),
+             Box::new(ragged),
+@@ -548,6 +604,8 @@ pub(crate) mod tests {
+             Box::new(scalar),
+             Box::new(kr),
+             Box::new(kw),
++            Box::new(kr_memory),
++            Box::new(kw_memory),
+         ];
+         let outputs = graph
+             .iter()
+@@ -563,17 +621,66 @@ pub(crate) mod tests {
+             })
+             .collect();
+         let ids: Vec<_> = (0..graph.len()).collect();
+-        let mut lowered = collect(&graph, &ids, &outputs, &inputs, &HashMap::new(), 0, 16);
+-        embed_ragged_extents(
+-            &mut lowered,
+-            &HashMap::from([(
+-                77,
+-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsv/ragged.hex"),
+-            )]),
+-        );
++        let lowered = collect(&graph, &ids, &outputs, &inputs, &HashMap::new(), 0, 16);
+         graph.iter().map(|n| lowered[&n.get_id()].clone()).collect()
+     }
+ 
++    fn lower_ragged(shape: &[usize], flags: Vec<bool>, file: i32) -> BsvIo {
++        let mut ar = nodes::AddressReader::new(ChannelID::new(), ChannelID::new(), 10, Scalar::FP32(0.));
++        ar.tile_size = Some(tile());
++        ar.tensor_shape_tiled = sym(shape);
++        ar.out_shape_tiled = sym(shape);
++        ar.stride_tiled = sym(&vec![7; shape.len()]);
++        ar.ragged = flags;
++        ar.ragged_file_path_id = file;
++        let output = ar.output;
++        let id = ar.id;
++        collect(&vec![Box::new(ar)], &[0], &HashMap::from([(output, 0)]), &HashMap::new(), &HashMap::new(), 0, 16).remove(&id).unwrap()
++    }
++
++    #[test]
++    fn unified_address_stream_ragged_large_outer_without_file_access() {
++        let BsvIo::Stream(c) = lower_ragged(&[3, 65, 99, 2], vec![false, true, false, false], 2147483647) else { panic!() };
++        assert_eq!(c.shape, [3, 65, 1, 2]);
++        assert_eq!(c.stride, vec!["(7 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))"; 4]);
++    }
++
++    #[test]
++    #[should_panic(expected = "one ragged axis")]
++    fn unified_address_stream_rejects_multiple_ragged_axes() {
++        lower_ragged(&[2, 3, 4], vec![true, true, false], 77);
++    }
++
++    #[test]
++    #[should_panic(expected = "metadata file ID")]
++    fn unified_address_stream_rejects_missing_ragged_file() {
++        lower_ragged(&[2, 3], vec![true, false], -1);
++    }
++
++    #[test]
++    #[should_panic(expected = "following axis")]
++    fn unified_address_stream_rejects_ragged_last_flag() {
++        lower_ragged(&[2, 3], vec![false, true], 77);
++    }
++
++    #[test]
++    fn unified_address_stream_ignores_oversized_ragged_placeholder() {
++        let BsvIo::Stream(c) = lower_ragged(&[2, usize::MAX, 3], vec![true, false, false], 77) else { panic!() };
++        assert_eq!(c.shape, [2, 1, 3]);
++    }
++
++    #[test]
++    #[should_panic(expected = "extent exceeds UInt32")]
++    fn unified_address_stream_rejects_oversized_fixed_extent() {
++        lower_ragged(&[2, 1, usize::MAX], vec![true, false, false], 77);
++    }
++
++    #[test]
++    #[should_panic(expected = "metadata address overflow")]
++    fn unified_address_stream_rejects_ragged_outer_overflow() {
++        lower_ragged(&[u32::MAX as usize, u32::MAX as usize, 1], vec![false, true, false], 77);
++    }
++
+     #[test]
+     fn unified_address_stream_mock_tensor_readers_preserve_controls_and_shapes() {
+         let original = fixtures();
+@@ -582,7 +689,7 @@ pub(crate) mod tests {
+         for (index, (before, after)) in original.iter().zip(&mocked).enumerate() {
+             let mut expected = before.clone();
+             if let BsvIo::Stream(c) = &mut expected {
+-                if [0, 1, 2, 3, 9].contains(&index) { c.file = -1; }
++                if [0, 1, 2, 3, 9, 11].contains(&index) { c.file = -1; }
+             }
+             assert_eq!(format!("{after:?}"), format!("{expected:?}"), "fixture {index}");
+         }
+@@ -605,7 +712,7 @@ pub(crate) mod tests {
+         );
+         assert_eq!(cs[0].bits, "fromInteger(256 * valueOf(SizeOf#(Scalar)))");
+         assert!(cs[0].transposed);
+-        assert_eq!(cs[1].ragged, [true, false, false]);
++        assert_eq!(cs[1].ragged, Some(RaggedSource { axis: 1, address_space: 77, base_address: 0 }));
+         assert_eq!(cs[2].shape, [1, 2, 3]); // real leading singleton retained
+         assert!(cs[2].start.contains("input_idx: 0, trigger_rank: 2"));
+         assert_eq!(cs[3].base, "4096"); // already bytes, not file lines
+@@ -628,10 +735,7 @@ pub(crate) mod tests {
+             .start
+             .contains("row_stride: (65536 * (6 * fromInteger"));
+         assert!(cs[10].start.contains("position_stride: (6 * fromInteger"));
+-        assert_eq!(
+-            &cs[1].ragged_extents.as_ref().unwrap()[..4],
+-            &[0, 3, u32::MAX, 4]
+-        );
++
+     }
+ 
+     #[test]
+@@ -808,63 +912,3 @@ pub(crate) mod tests {
+         validate_transpose(true, &[16, 1], 16);
+     }
+ }
+-
+-/// Resolve file IDs at generation time; the hardware never opens a ragged file.
+-/// The mapping is explicit because graph nodes contain IDs, not host paths.
+-pub fn embed_ragged_extents(
+-    configs: &mut HashMap<usize, BsvIo>,
+-    files: &HashMap<i32, std::path::PathBuf>,
+-) {
+-    for cfg in configs.values_mut() {
+-        let BsvIo::Stream(c) = cfg else { continue };
+-        if c.ragged_file < 0 {
+-            continue;
+-        }
+-        let path = files.get(&c.ragged_file).unwrap_or_else(|| {
+-            panic!(
+-                "ragged file ID {} is unbound; set HWSIM_RAGGED_FILES to a JSON ID-to-path object",
+-                c.ragged_file
+-            )
+-        });
+-        let contents = std::fs::read_to_string(path)
+-            .unwrap_or_else(|e| panic!("ragged file {}: {e}", path.display()));
+-        c.ragged_extents = Some(parse_ragged_hex(&contents));
+-    }
+-}
+-
+-fn parse_ragged_hex(contents: &str) -> Vec<u32> {
+-    let mut entries = Vec::new();
+-    for line in contents.lines() {
+-        let line = line.split("//").next().unwrap().split('#').next().unwrap();
+-        for word in line.split_whitespace() {
+-            entries.push(
+-                u32::from_str_radix(word.strip_prefix("0x").unwrap_or(word), 16).unwrap_or_else(
+-                    |_| panic!("ragged extent is not an unsigned 32-bit hex word: {word}"),
+-                ),
+-            );
+-        }
+-    }
+-    assert!(
+-        !entries.is_empty() && entries.len() <= 64,
+-        "ragged extent table must contain 1..=64 entries"
+-    );
+-    // Same i+1 defaults as Configs.bsv for unspecified entries.
+-    entries.extend((entries.len()..64).map(|i| (i + 1) as u32));
+-    entries
+-}
+-
+-#[cfg(test)]
+-mod ragged_tests {
+-    use super::*;
+-    #[test]
+-    fn unified_address_stream_embeds_unsigned_ragged_hex() {
+-        let values = parse_ragged_hex("00000000\n00000003 // extent\nffffffff\n");
+-        assert_eq!(&values[..4], &[0, 3, u32::MAX, 4]);
+-        assert_eq!(values.len(), 64);
+-    }
+-    #[test]
+-    #[should_panic(expected = "unsigned 32-bit")]
+-    fn unified_address_stream_rejects_ragged_overflow() {
+-        parse_ragged_hex("100000000");
+-    }
+-}
+diff --git a/src/hwsim/passes/codegen_config.rs b/src/hwsim/passes/codegen_config.rs
+index fc18a6c..4283a73 100644
+--- a/src/hwsim/passes/codegen_config.rs
++++ b/src/hwsim/passes/codegen_config.rs
+@@ -761,6 +761,10 @@ pub fn collect_io_cfg_for_group(
+             continue;
+         }
+         if let Some(kr) = n.as_any().downcast_ref::<nodes::KvCacheRead>() {
++            assert!(
++                kr.lengths.is_none(),
++                "legacy Rust IO config cannot represent KVMemory; use BSV AddressStream lowering"
++            );
+             let oo = port_or(&kr.get_outputs()[0]);
+             let idx_i = in_port_or(&kr.idx);
+             let seq_i = in_port_or(&kr.seq_len);
+@@ -777,6 +781,10 @@ pub fn collect_io_cfg_for_group(
+             continue;
+         }
+         if let Some(kw) = n.as_any().downcast_ref::<nodes::KvCacheWrite>() {
++            assert!(
++                kw.lengths.is_none(),
++                "legacy Rust IO config cannot represent KVMemory; use BSV AddressStream lowering"
++            );
+             let idx_i = in_port_or(&kw.idx);
+             let seq_i = in_port_or(&kw.seq_len);
+             let wdata_i = in_port_or(&kw.wdata);
+diff --git a/src/hwsim/passes/contract_kv_memory.rs b/src/hwsim/passes/contract_kv_memory.rs
+new file mode 100644
+index 0000000..813e072
+--- /dev/null
++++ b/src/hwsim/passes/contract_kv_memory.rs
+@@ -0,0 +1,335 @@
++//! Fold a statically provable metadata-file length stream into `KVMemory`.
++//!
++//! This pass deliberately runs after optional DFSIM: simulation retains the
++//! original graph and its explicit length stream, while the BSV graph consumes
++//! only the slot-index stream and fetches lengths from the source file region.
++
++use std::collections::{HashMap, HashSet};
++
++use crate::hwsim::graph::{
++    nodes::{
++        AddressWriter, Broadcast, EdgeID, Flatten, KvCacheRead, KvCacheWrite, KvLengthSource, Node,
++        NodeID, RandomAddressWriter, RepeatStatic, SelectGen,
++    },
++    tile::SymTileDim,
++};
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct KvMemoryFusionSummary {
++    pub fused_reads: usize,
++    pub fused_writes: usize,
++    pub rejected: usize,
++    pub pruned_nodes: usize,
++    pub pruned_broadcast_outputs: usize,
++}
++
++pub struct KvMemoryFusionResult {
++    pub nodes: Vec<Box<dyn Node>>,
++    pub summary: KvMemoryFusionSummary,
++}
++
++pub struct FuseKvMemoryLengths;
++
++#[derive(Clone)]
++struct Trace {
++    descriptor: KvLengthSource,
++    nodes: HashSet<NodeID>,
++}
++
++fn producers(nodes: &[Box<dyn Node>]) -> HashMap<EdgeID, Option<usize>> {
++    let mut result = HashMap::new();
++    for (index, node) in nodes.iter().enumerate() {
++        for output in node.get_outputs() {
++            result
++                .entry(output)
++                .and_modify(|producer| *producer = None)
++                .or_insert(Some(index));
++        }
++    }
++    result
++}
++
++fn static_shape(shape: &[SymTileDim]) -> Option<Vec<u32>> {
++    shape
++        .iter()
++        .map(|dim| match dim {
++            SymTileDim::Static(value) if *value != 0 => u32::try_from(*value).ok(),
++            SymTileDim::Static(_) | SymTileDim::Dynamic(_) => None,
++        })
++        .collect()
++}
++
++fn cardinality(shape: &[u32]) -> Option<u64> {
++    shape.iter().try_fold(1u64, |product, extent| {
++        product.checked_mul(u64::from(*extent))
++    })
++}
++
++fn scalar_tile(node: &dyn Node) -> bool {
++    matches!(
++        node.get_tile_size(),
++        Some([SymTileDim::Static(1), SymTileDim::Static(1)])
++    )
++}
++
++fn file_is_written(nodes: &[Box<dyn Node>], file: usize) -> bool {
++    nodes.iter().any(|node| {
++        node.as_any()
++            .downcast_ref::<AddressWriter>()
++            .is_some_and(|writer| writer.file_path_id == file)
++            || node
++                .as_any()
++                .downcast_ref::<RandomAddressWriter>()
++                .is_some_and(|writer| writer.file_path_id == file)
++            || node
++                .as_any()
++                .downcast_ref::<KvCacheWrite>()
++                .is_some_and(|writer| writer.file_path_id == file)
++    })
++}
++
++fn trace_length_source(
++    nodes: &[Box<dyn Node>],
++    producer_of: &HashMap<EdgeID, Option<usize>>,
++    start: EdgeID,
++) -> Option<Trace> {
++    let mut edge = start;
++    let mut repeat_count = 1u32;
++    let mut flattened_shape: Option<Vec<u32>> = None;
++    let mut traced = HashSet::new();
++    let mut visited_edges = HashSet::new();
++
++    loop {
++        if !visited_edges.insert(edge) {
++            return None;
++        }
++        let index = producer_of.get(&edge).copied().flatten()?;
++        let node = &nodes[index];
++
++        if let Some(broadcast) = node.as_any().downcast_ref::<Broadcast>() {
++            if !broadcast.outputs.contains(&edge) {
++                return None;
++            }
++            traced.insert(broadcast.id);
++            edge = broadcast.input;
++            continue;
++        }
++
++        if let Some(repeat) = node.as_any().downcast_ref::<RepeatStatic>() {
++            let count = u32::try_from(repeat.count).ok()?;
++            if count == 0 {
++                return None;
++            }
++            repeat_count = repeat_count.checked_mul(count)?;
++            traced.insert(repeat.id);
++            edge = repeat.input;
++            continue;
++        }
++
++        if let Some(flatten) = node.as_any().downcast_ref::<Flatten>() {
++            // The transparent case is scalar and changes only stop boundaries.
++            // The internal file reader adopts the fixed post-Flatten shape;
++            // the KV engine itself performs no Flatten operation.
++            if flattened_shape.is_some() || !scalar_tile(flatten) || flatten.ranks.len() != 1 {
++                return None;
++            }
++            let shape = static_shape(flatten.meta.out_shape.as_deref()?)?;
++            if shape.len() > 8 {
++                return None;
++            }
++            cardinality(&shape)?;
++            flattened_shape = Some(shape);
++            traced.insert(flatten.id);
++            edge = flatten.input;
++            continue;
++        }
++
++        let source = node.as_any().downcast_ref::<SelectGen>()?;
++        if !source.is_meta || !scalar_tile(source) {
++            return None;
++        }
++        let source_shape = static_shape(source.tensor_shape_tiled.as_deref()?)?;
++        if source_shape.len() > 8 {
++            return None;
++        }
++        let entries = cardinality(&source_shape)?;
++        let shape = flattened_shape.unwrap_or_else(|| source_shape.clone());
++        if cardinality(&shape)? != entries {
++            return None;
++        }
++        // Prove both the final metadata byte address and expected control count.
++        entries.checked_mul(4)?;
++        entries.checked_mul(u64::from(repeat_count))?;
++        let address_space = u32::try_from(source.file_path_id).ok()?;
++        if file_is_written(nodes, source.file_path_id) {
++            return None;
++        }
++        traced.insert(source.id);
++        return Some(Trace {
++            descriptor: KvLengthSource {
++                address_space,
++                base_address: 0,
++                shape,
++                repeat_count,
++            },
++            nodes: traced,
++        });
++    }
++}
++
++fn prune_traced_branches(
++    mut nodes: Vec<Box<dyn Node>>,
++    traced: &HashSet<NodeID>,
++    summary: &mut KvMemoryFusionSummary,
++) -> Vec<Box<dyn Node>> {
++    loop {
++        let before_nodes = nodes.len();
++        let consumed: HashSet<EdgeID> = nodes.iter().flat_map(|node| node.get_inputs()).collect();
++
++        for node in &mut nodes {
++            if !traced.contains(&node.get_id()) {
++                continue;
++            }
++            if let Some(broadcast) = node.as_any_mut().downcast_mut::<Broadcast>() {
++                let before = broadcast.outputs.len();
++                broadcast.outputs.retain(|output| consumed.contains(output));
++                summary.pruned_broadcast_outputs += before - broadcast.outputs.len();
++            }
++        }
++
++        nodes.retain(|node| {
++            if !traced.contains(&node.get_id()) {
++                return true;
++            }
++            let removable = node.as_any().downcast_ref::<SelectGen>().is_some()
++                || node.as_any().downcast_ref::<RepeatStatic>().is_some()
++                || node.as_any().downcast_ref::<Flatten>().is_some();
++            !removable
++                || node
++                    .get_outputs()
++                    .iter()
++                    .any(|output| consumed.contains(output))
++        });
++
++        eliminate_traced_singleton_broadcasts(&mut nodes, traced);
++        if nodes.len() == before_nodes {
++            break;
++        }
++    }
++    nodes
++}
++
++fn eliminate_traced_singleton_broadcasts(nodes: &mut Vec<Box<dyn Node>>, traced: &HashSet<NodeID>) {
++    let consumed: HashSet<EdgeID> = nodes.iter().flat_map(|node| node.get_inputs()).collect();
++    let mut rewrites = HashMap::new();
++    let mut dead = HashSet::new();
++
++    for node in nodes.iter() {
++        let Some(broadcast) = node.as_any().downcast_ref::<Broadcast>() else {
++            continue;
++        };
++        if !traced.contains(&broadcast.id) {
++            continue;
++        }
++        let live: Vec<_> = broadcast
++            .outputs
++            .iter()
++            .copied()
++            .filter(|output| consumed.contains(output))
++            .collect();
++        if live.len() <= 1 {
++            dead.insert(broadcast.id);
++            if let Some(output) = live.first() {
++                rewrites.insert(*output, broadcast.input);
++            }
++        }
++    }
++
++    for node in nodes.iter_mut() {
++        for old_input in node.get_inputs() {
++            let Some(mut direct) = rewrites.get(&old_input).copied() else {
++                continue;
++            };
++            let mut seen = HashSet::new();
++            while let Some(next) = rewrites.get(&direct).copied() {
++                if !seen.insert(direct) {
++                    break;
++                }
++                direct = next;
++            }
++            assert!(
++                node.rewrite_source(old_input, vec![direct]),
++                "traced Broadcast consumer rejected source rewrite"
++            );
++        }
++    }
++    nodes.retain(|node| !dead.contains(&node.get_id()));
++}
++
++impl FuseKvMemoryLengths {
++    pub fn run(mut nodes: Vec<Box<dyn Node>>) -> KvMemoryFusionResult {
++        let producer_of = producers(&nodes);
++        let mut matches = Vec::new();
++        let mut summary = KvMemoryFusionSummary::default();
++
++        for (index, node) in nodes.iter().enumerate() {
++            let candidate = if let Some(read) = node.as_any().downcast_ref::<KvCacheRead>() {
++                read.lengths.is_none().then_some((read.seq_len, true))
++            } else if let Some(write) = node.as_any().downcast_ref::<KvCacheWrite>() {
++                write.lengths.is_none().then_some((write.seq_len, false))
++            } else {
++                None
++            };
++            let Some((seq_len, is_read)) = candidate else {
++                continue;
++            };
++            if let Some(trace) = trace_length_source(&nodes, &producer_of, seq_len) {
++                matches.push((index, is_read, trace));
++            } else {
++                summary.rejected += 1;
++            }
++        }
++
++        if matches.is_empty() {
++            println!(
++                "[kv-memory-fusion] reads=0 writes=0 rejected={} pruned_nodes=0 pruned_broadcast_outputs=0",
++                summary.rejected,
++            );
++            return KvMemoryFusionResult { nodes, summary };
++        }
++
++        let mut traced = HashSet::new();
++        for (index, is_read, trace) in matches {
++            traced.extend(trace.nodes);
++            if is_read {
++                nodes[index]
++                    .as_any_mut()
++                    .downcast_mut::<KvCacheRead>()
++                    .expect("matched KV read changed type")
++                    .lengths = Some(trace.descriptor);
++                summary.fused_reads += 1;
++            } else {
++                nodes[index]
++                    .as_any_mut()
++                    .downcast_mut::<KvCacheWrite>()
++                    .expect("matched KV write changed type")
++                    .lengths = Some(trace.descriptor);
++                summary.fused_writes += 1;
++            }
++        }
++
++        let before_prune = nodes.len();
++        nodes = prune_traced_branches(nodes, &traced, &mut summary);
++        summary.pruned_nodes = before_prune - nodes.len();
++        println!(
++            "[kv-memory-fusion] reads={} writes={} rejected={} pruned_nodes={} pruned_broadcast_outputs={}",
++            summary.fused_reads,
++            summary.fused_writes,
++            summary.rejected,
++            summary.pruned_nodes,
++            summary.pruned_broadcast_outputs,
++        );
++
++        KvMemoryFusionResult { nodes, summary }
++    }
++}
+diff --git a/src/hwsim/passes/mod.rs b/src/hwsim/passes/mod.rs
+index d4ee184..b8fa9aa 100644
+--- a/src/hwsim/passes/mod.rs
++++ b/src/hwsim/passes/mod.rs
+@@ -5,6 +5,7 @@ pub mod binarymap_to_append;
+ pub mod broadcast_to_tree;
+ pub mod contract_experts;
+ pub mod contract_kv_cache;
++pub mod contract_kv_memory;
+ // pub mod convert_to_dynamic_bluespec_pass;
+ // pub mod determine_tile_size;
+ pub mod downtiler;
+diff --git a/src/hwsim/passes/packed_codegen.rs b/src/hwsim/passes/packed_codegen.rs
+index 7c6c1d0..84826bc 100644
+--- a/src/hwsim/passes/packed_codegen.rs
++++ b/src/hwsim/passes/packed_codegen.rs
+@@ -311,17 +311,16 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
+                 full.extend(items);
+                 format!("vecFromListPad({}, {})", bsv_list(&full), zero)
+             };
+-            assert!(c.ragged_file < 0 || c.ragged_extents.is_some(),
+-                "AddressStream ragged file {} needs an extent-table binding", c.ragged_file);
+-            let extents = c.ragged_extents.as_ref().map(|values|
+-                format!("vecFromListPad({}, 0)", bsv_list(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>())))
+-                .unwrap_or_else(|| "genWith(addressStreamDefaultExtent)".into());
++            let ragged = c.ragged.as_ref().map(|r|
++                format!("tagged Valid RaggedSource {{ axis: {}, address_space: {}, base_address: {} }}",
++                    8 - c.shape.len() + r.axis, r.address_space, r.base_address))
++                .unwrap_or_else(|| "tagged Invalid".into());
+             let rank = c.write_advance_rank.map(|r| format!("tagged Valid {r}"))
+                 .unwrap_or_else(|| "tagged Invalid".into());
+-            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, ragged: {}, ragged_extents: {}, write_advance_rank: {} }})",
++            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, ragged: {}, write_advance_rank: {} }})",
+                 c.direction, c.start, pad(c.shape.iter().map(|d| d.to_string()).collect(), "0"),
+                 pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file,
+-                pad(c.ragged.iter().map(|&r| bsv_bool(r)).collect(), "False"), extents, rank),
++                ragged, rank),
+              c.start == "tagged Self" && c.direction.starts_with("tagged Read"))
+         }
+     }
+@@ -394,18 +393,13 @@ pub struct ConvertPackedToDynamicBluespecPass {
+     pub tile_size: usize,
+     pub name: String,
+     pub channel_map: HashMap<ChannelID, i32>,
+-    /// Host paths used only while embedding ragged extent tables into configs.
+-    pub ragged_files: HashMap<i32, std::path::PathBuf>,
+ }
+ 
+ impl ConvertPackedToDynamicBluespecPass {
+     pub fn new(tile_size: usize, name: String) -> Self {
+         let gen_bsv_path = Path::new(&name);
+         if !gen_bsv_path.exists() { std::fs::create_dir(gen_bsv_path).unwrap(); }
+-        let ragged_files = std::env::var("HWSIM_RAGGED_FILES").ok().map(|json|
+-            serde_json::from_str(&json).expect("HWSIM_RAGGED_FILES must be a JSON ID-to-path object"))
+-            .unwrap_or_default();
+-        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new(), ragged_files }
++        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
+     }
+ 
+     fn ensure_templates_exist(&self, templates: &[String]) {
+@@ -675,7 +669,6 @@ impl ConvertPackedToDynamicBluespecPass {
+             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
+             let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
+             let mut io_by = super::bsv_address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
+-            super::bsv_address_stream::embed_ragged_extents(&mut io_by, &self.ragged_files);
+             if std::env::var("HWSIM_BSV_MOCK_TENSOR_READERS").as_deref() == Ok("1") {
+                 for io in io_by.values_mut() { super::bsv_address_stream::mock_tensor_reader(io); }
+             }
+@@ -1204,6 +1197,30 @@ mod tests {
+ 
+     }
+ 
++    #[test]
++    fn unified_address_stream_emits_ragged_descriptor() {
++        let cases = super::super::bsv_address_stream::tests::fixtures();
++        let (text, _) = emit_io_union(&cases[1]);
++        assert!(text.contains("ragged: tagged Valid RaggedSource { axis: 6, address_space: 77, base_address: 0 }"), "{text}");
++        assert!(!text.contains("ragged_extents"));
++        assert!(emit_io_union(&cases[0]).0.contains("ragged: tagged Invalid"));
++    }
++
++    #[test]
++    fn unified_address_stream_emits_kv_memory_descriptors() {
++        let cases = super::super::bsv_address_stream::tests::fixtures();
++        let read = emit_io_union(&cases[11]).0;
++        let write = emit_io_union(&cases[12]).0;
++        for text in [&read, &write] {
++            assert!(text.contains("tagged KVMemory"), "{text}");
++            assert!(text.contains("KVLengthSource {address_space: 91"), "{text}");
++            assert!(!text.contains("seq_len_in_idx"), "{text}");
++        }
++        assert!(read.contains("base_address: 64") && read.contains("Cons(2, Nil)") && read.contains("repeat_count: 2"), "{read}");
++        assert!(write.contains("base_address: 128") && write.contains("Cons(1, Nil)"), "{write}");
++        assert!(write.contains("repeat_count: 1"), "{write}");
++    }
++
+     #[test]
+     fn unified_address_stream_bsv_fixture() {
+         use super::super::bsv_address_stream::{tests::fixtures, BsvIo};
+@@ -1263,10 +1280,16 @@ module mkUnifiedAddressFixture(Empty);
+     endfunction
+     AddressStream selectorCore <- mkAddressStream;
+     AddressStream writerCore <- mkAddressStream;
++    AddressStream kvMemoryReadCore <- mkAddressStream;
++    AddressStream kvMemoryWriteCore <- mkAddressStream;
++    Reg#(UInt#(32)) raggedBeat <- mkReg(0);
+     FIFOF#(ChannelMessageBits) idxInput <- mkFIFOF;
+     FIFOF#(ChannelMessageBits) lenInput <- mkFIFOF;
+     FIFOF#(ChannelMessageBits) dataInput <- mkFIFOF;
+     FIFOF#(ChannelMessageBits) readControl <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) kvMemoryReadIdx <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) kvMemoryWriteIdx <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) kvMemoryWriteData <- mkFIFOF;
+     Reg#(UInt#(32)) randomBeat <- mkReg(0);
+     Reg#(Bool) checked <- mkReg(False);
+     Reg#(UInt#(32)) cycles <- mkReg(0);
+@@ -1275,6 +1298,10 @@ module mkUnifiedAddressFixture(Empty);
+     Reg#(UInt#(32)) idxAccepted <- mkReg(0);
+     Reg#(UInt#(32)) lenAccepted <- mkReg(0);
+     Reg#(UInt#(32)) dataAccepted <- mkReg(0);
++    Reg#(UInt#(32)) kvMemoryReadAccepted <- mkReg(0);
++    Reg#(UInt#(32)) kvMemoryWriteIdxAccepted <- mkReg(0);
++    Reg#(UInt#(32)) kvMemoryWriteDataAccepted <- mkReg(0);
++    Reg#(UInt#(32)) kvMemoryBeat <- mkReg(0);
+     rule watchdog;
+         cycles <= cycles+1;
+         if(cycles == 2000) $fatal(1, "generated core fixture timeout");
+@@ -1287,14 +1314,22 @@ module mkUnifiedAddressFixture(Empty);
+     rule popIdx(writerCore.recv_control0.accept); idxInput.deq; idxAccepted <= idxAccepted+1; endrule
+     rule popLen(writerCore.recv_control1.accept); lenInput.deq; lenAccepted <= lenAccepted+1; endrule
+     rule popData(writerCore.recv_data.accept); dataInput.deq; dataAccepted <= dataAccepted+1; endrule
++    rule driveKvMemoryReadIdx; kvMemoryReadCore.recv_control0.datain(kvMemoryReadIdx.first); endrule
++    rule popKvMemoryReadIdx(kvMemoryReadCore.recv_control0.accept); kvMemoryReadIdx.deq; kvMemoryReadAccepted <= kvMemoryReadAccepted+1; endrule
++    rule driveKvMemoryWriteIdx; kvMemoryWriteCore.recv_control0.datain(kvMemoryWriteIdx.first); endrule
++    rule popKvMemoryWriteIdx(kvMemoryWriteCore.recv_control0.accept); kvMemoryWriteIdx.deq; kvMemoryWriteIdxAccepted <= kvMemoryWriteIdxAccepted+1; endrule
++    rule driveKvMemoryWriteData; kvMemoryWriteCore.recv_data.datain(kvMemoryWriteData.first); endrule
++    rule popKvMemoryWriteData(kvMemoryWriteCore.recv_data.accept); kvMemoryWriteData.deq; kvMemoryWriteDataAccepted <= kvMemoryWriteDataAccepted+1; endrule
+     rule check(!checked);
+         UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
+         let linear = stream(fixture0());
+         if (linear.base != bytes || linear.stride[5] != 3*bytes || linear.shape[5] != 2)
+             $fatal(1, "linear byte/shape lowering");
+         let ragged = stream(fixture1());
+-        if (!ragged.ragged[5] || ragged.ragged_extents[0] != 0 || ragged.ragged_extents[2] != maxBound)
+-            $fatal(1, "unsigned embedded ragged table");
++        if (ragged.ragged matches tagged Valid .source) begin
++            if (source.axis != 6 || source.address_space != 77 || source.base_address != 0 || ragged.shape[6] != 1)
++                $fatal(1, "ragged memory descriptor");
++        end else $fatal(1, "missing ragged memory descriptor");
+         let randomWrite = stream(fixture5());
+         if (randomWrite.base != 1099511627776) $fatal(1, "byte base narrowed");
+         let selector = stream(fixture6());
+@@ -1343,17 +1378,79 @@ module mkUnifiedAddressFixture(Empty);
+                 end
+             end
+         end else $fatal(1, "KV write start");
++        let kvMemoryRead = stream(fixture11());
++        if (kvMemoryRead.start matches tagged KVMemory .k) begin
++            if (k.lengths.address_space != 91 || k.lengths.base_address != 64 ||
++                k.lengths.shape[7] != 2 || k.lengths.repeat_count != 2)
++                $fatal(1, "KVMemory read descriptor");
++        end else $fatal(1, "KVMemory read start");
++        let kvMemoryWrite = stream(fixture12());
++        if (kvMemoryWrite.start matches tagged KVMemory .k) begin
++            if (k.lengths.address_space != 91 || k.lengths.base_address != 128 ||
++                k.lengths.shape[7] != 1 || k.lengths.repeat_count != 1 || !k.last_only)
++                $fatal(1, "KVMemory write descriptor");
++        end else $fatal(1, "KVMemory write start");
+         checked <= True;
+     endrule
+     mkAutoFSM(seq
+         await(checked);
++        // Run the compiler-emitted ragged descriptor directly. Lengths [2,0]
++        // close the final nonempty outer group before a trailing empty slice.
++        selectorCore.set_config(tagged Valid stream(fixture1()), StreamID {id: 7, compute_type: ComputeType_IO});
++        action
++            let req <- selectorCore.request.get;
++            if(req.space != tagged Ragged 77 || req.address != 0 || req.write || req.bits != 32)
++                $fatal(1, "ragged first metadata request: ", fshow(req));
++        endaction
++        delay(3);
++        selectorCore.response.put(2);
++        action
++            let req <- selectorCore.request.get;
++            if(req.space != tagged Ragged 77 || req.address != 4 || req.write || req.bits != 32)
++                $fatal(1, "ragged trailing-empty metadata request: ", fshow(req));
++        endaction
++        delay(2);
++        selectorCore.response.put(0);
++        while(raggedBeat < 6) seq
++            action
++                let req <- selectorCore.request.get;
++                UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
++                if(req.space != tagged Tensor || req.address != (zeroExtend(raggedBeat)+1)*bytes || req.write || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))))
++                    $fatal(1, "ragged payload request %0d: ", raggedBeat, fshow(req));
++            endaction
++            delay(2);
++            selectorCore.response.put(0);
++            await(isValid(selectorCore.send_data.dataout));
++            delay(2);
++            action
++                ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
++                StopToken expectedSt = raggedBeat == 5 ? 3 : (raggedBeat == 2 ? 1 : 0);
++                case(m.body) matches
++                    tagged Tag_Data {.d, .st, .lt}: begin
++                        if(d != tagged Tag_Tile 0 || st != expectedSt || lt != 1)
++                            $fatal(1, "ragged payload/st/t_st %0d: ", raggedBeat, fshow(m));
++                    end
++                    default: $fatal(1, "ragged premature EOF");
++                endcase
++                selectorCore.send_data.ack;
++                raggedBeat <= raggedBeat+1;
++            endaction
++        endseq
++        await(isValid(selectorCore.send_data.dataout));
++        action
++            ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
++            if(m.body != tagged Tag_EndToken || selectorCore.done || raggedBeat != 6)
++                $fatal(1, "ragged missing EOF/ack wait or request count");
++            selectorCore.send_data.ack;
++        endaction
++        await(selectorCore.done);
+         selectorCore.set_config(tagged Valid stream(fixture6()), StreamID {id: 7, compute_type: ComputeType_IO});
+         writerCore.set_config(tagged Valid stream(fixture10()), StreamID {id: 8, compute_type: ComputeType_IO});
+         while(readBeat < 12) seq
+             action
+                 let req <- selectorCore.request.get;
+                 UInt#(64) expectedAddress = readBeat < 6 ? 0 : 16;
+-                if(req.address != expectedAddress || req.write || req.bits != 128)
++                if(req.space != tagged Tensor || req.address != expectedAddress || req.write || req.bits != 128)
+                     $fatal(1, "selector core request %0d: ", readBeat, fshow(req));
+             endaction
+             delay(2);
+@@ -1394,7 +1491,7 @@ module mkUnifiedAddressFixture(Empty);
+                 let req <- writerCore.request.get;
+                 UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
+                 UInt#(64) expectedAddress = 16384 + 786450*bytes + zeroExtend(writeBeat/6)*2048 + zeroExtend(writeBeat%6)*bytes;
+-                if(!req.write || req.address != expectedAddress || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))) || req.data != zeroExtend(pack(writeBeat+1000)))
++                if(req.space != tagged Tensor || !req.write || req.address != expectedAddress || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))) || req.data != zeroExtend(pack(writeBeat+1000)))
+                     $fatal(1, "KV writer core beat %0d expected address %0d: ", writeBeat, expectedAddress, fshow(req));
+                 writeBeat <= writeBeat+1;
+             endaction
+@@ -1408,6 +1505,115 @@ module mkUnifiedAddressFixture(Empty);
+             if(!selectorCore.done || readBeat != 12 || writeBeat != 24 || idxAccepted != 2 || lenAccepted != 2 || dataAccepted != 25)
+                 $fatal(1, "generated core request/input/EOF counts");
+         endaction
++        // Execute the emitted KVMemory read. Metadata words [2,0] each serve
++        // two successive nonmonotonic slot controls; the second group emits
++        // no payload. Only the slot input is connected.
++        kvMemoryReadCore.set_config(tagged Valid stream(fixture11()), StreamID {id: 9, compute_type: ComputeType_IO});
++        kvMemoryReadIdx.enq(fixtureData(3, 1, 2));
++        action
++            let req <- kvMemoryReadCore.request.get;
++            if(req.space != tagged Ragged 91 || req.address != 64 || req.write || req.bits != 32)
++                $fatal(1, "KVMemory read first metadata request: ", fshow(req));
++        endaction
++        delay(3);
++        kvMemoryReadCore.response.put(2);
++        while(kvMemoryBeat < 12) seq
++            action
++                let req <- kvMemoryReadCore.request.get;
++                UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
++                UInt#(64) expectedAddress = 3*32*6*bytes + zeroExtend(kvMemoryBeat/6)*6*bytes + zeroExtend(kvMemoryBeat%6)*bytes;
++                if(req.space != tagged Tensor || req.write || req.address != expectedAddress)
++                    $fatal(1, "KVMemory read repeated group first slot beat %0d: ", kvMemoryBeat, fshow(req));
++            endaction
++            delay(2);
++            kvMemoryReadCore.response.put(zeroExtend(pack(kvMemoryBeat+200)));
++            await(isValid(kvMemoryReadCore.send_data.dataout));
++            action
++                ChannelMessage m = unpack(fromMaybe(?, kvMemoryReadCore.send_data.dataout));
++                case(m.body) matches
++                    tagged Tag_Data {.d, .st, .lt}: if(kvMemoryBeat == 11 && (st != 3 || lt != 4))
++                        $fatal(1, "KVMemory read merged stops: ", fshow(m));
++                    default: $fatal(1, "KVMemory read premature EOF");
++                endcase
++                kvMemoryReadCore.send_data.ack;
++                kvMemoryBeat <= kvMemoryBeat+1;
++            endaction
++        endseq
++        kvMemoryReadIdx.enq(fixtureData(1, 1, 2));
++        kvMemoryBeat <= 0;
++        while(kvMemoryBeat < 12) seq
++            action
++                let req <- kvMemoryReadCore.request.get;
++                UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
++                UInt#(64) expectedAddress = 32*6*bytes + zeroExtend(kvMemoryBeat/6)*6*bytes + zeroExtend(kvMemoryBeat%6)*bytes;
++                if(req.space != tagged Tensor || req.write || req.address != expectedAddress)
++                    $fatal(1, "KVMemory read repeated group second slot beat %0d: ", kvMemoryBeat, fshow(req));
++            endaction
++            kvMemoryReadCore.response.put(0);
++            await(isValid(kvMemoryReadCore.send_data.dataout));
++            action
++                ChannelMessage m = unpack(fromMaybe(?, kvMemoryReadCore.send_data.dataout));
++                case(m.body) matches
++                    tagged Tag_Data {.d, .st, .lt}: if(kvMemoryBeat == 11 && (st != 3 || lt != 4))
++                        $fatal(1, "KVMemory read repeated stops: ", fshow(m));
++                    default: $fatal(1, "KVMemory read premature EOF");
++                endcase
++                kvMemoryReadCore.send_data.ack;
++                kvMemoryBeat <= kvMemoryBeat+1;
++            endaction
++        endseq
++        kvMemoryReadIdx.enq(fixtureData(5, 1, 2));
++        action
++            let req <- kvMemoryReadCore.request.get;
++            if(req.space != tagged Ragged 91 || req.address != 68 || req.write || req.bits != 32)
++                $fatal(1, "KVMemory read second metadata request: ", fshow(req));
++        endaction
++        delay(2);
++        kvMemoryReadCore.response.put(0);
++        await(kvMemoryReadAccepted == 3);
++        kvMemoryReadIdx.enq(fixtureData(2, 1, 2));
++        await(kvMemoryReadAccepted == 4);
++        kvMemoryReadIdx.enq(fixtureEOF());
++        await(isValid(kvMemoryReadCore.send_data.dataout));
++        action
++            ChannelMessage m = unpack(fromMaybe(?, kvMemoryReadCore.send_data.dataout));
++            if(m.body != tagged Tag_EndToken || kvMemoryReadCore.done)
++                $fatal(1, "KVMemory read missing EOF/ack wait");
++            kvMemoryReadCore.send_data.ack;
++        endaction
++        await(kvMemoryReadCore.done);
++
++        // Execute the emitted last-only KVMemory writer. It must spend read
++        // credit on metadata before accepting the independent payload stream.
++        kvMemoryWriteCore.set_config(tagged Valid stream(fixture12()), StreamID {id: 10, compute_type: ComputeType_IO});
++        kvMemoryWriteIdx.enq(fixtureData(2, 1, 1));
++        action
++            let req <- kvMemoryWriteCore.request.get;
++            if(req.space != tagged Ragged 91 || req.address != 128 || req.write || req.bits != 32)
++                $fatal(1, "KVMemory writer metadata request: ", fshow(req));
++        endaction
++        delay(3);
++        kvMemoryWriteCore.response.put(4);
++        await(kvMemoryWriteIdxAccepted == 1);
++        kvMemoryWriteIdx.enq(fixtureEOF());
++        kvMemoryBeat <= 0;
++        while(kvMemoryBeat < 24) seq
++            kvMemoryWriteData.enq(fixtureData(zeroExtend(kvMemoryBeat)+3000, kvMemoryBeat%6 == 5 ? 2 : 0, 1));
++            action
++                let req <- kvMemoryWriteCore.request.get;
++                UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
++                UInt#(64) expectedAddress = 16384 + 786450*bytes + zeroExtend(kvMemoryBeat/6)*2048 + zeroExtend(kvMemoryBeat%6)*bytes;
++                if(req.space != tagged Tensor || !req.write || req.address != expectedAddress || req.data != zeroExtend(pack(kvMemoryBeat+3000)))
++                    $fatal(1, "KVMemory writer payload beat %0d: ", kvMemoryBeat, fshow(req));
++                kvMemoryBeat <= kvMemoryBeat+1;
++            endaction
++        endseq
++        kvMemoryWriteData.enq(fixtureEOF());
++        await(kvMemoryWriteCore.done);
++        action
++            if(kvMemoryReadAccepted != 5 || kvMemoryWriteIdxAccepted != 2 || kvMemoryWriteDataAccepted != 25)
++                $fatal(1, "KVMemory read/write input and End counts");
++        endaction
+         // Original logical tile is 2x3. Transposed read emits a 3x2 walk;
+         // transposed write consumes 2x3 and stores in a 3x2 layout.
+         selectorCore.set_config(tagged Valid stream(fixture3()), StreamID {id: 7, compute_type: ComputeType_IO});
+@@ -1418,7 +1624,7 @@ module mkUnifiedAddressFixture(Empty);
+                 Vector#(6, UInt#(64)) offsets = replicate(0);
+                 offsets[0]=0; offsets[1]=3; offsets[2]=1; offsets[3]=4; offsets[4]=2; offsets[5]=5;
+                 UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
+-                if(req.write || req.address != 4096+(12+offsets[randomBeat])*bytes)
++                if(req.space != tagged Tensor || req.write || req.address != 4096+(12+offsets[randomBeat])*bytes)
+                     $fatal(1, "random transpose read address beat %0d: ", randomBeat, fshow(req));
+             endaction
+             selectorCore.response.put(1 << valueOf(SizeOf#(Scalar)));
+@@ -1455,7 +1661,7 @@ module mkUnifiedAddressFixture(Empty);
+                 Vector#(6, UInt#(64)) offsets = replicate(0);
+                 offsets[0]=0; offsets[1]=2; offsets[2]=4; offsets[3]=1; offsets[4]=3; offsets[5]=5;
+                 UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
+-                if(!req.write || req.address != 1099511627776+(12+offsets[randomBeat])*bytes || req.data != (1 << (16*valueOf(SizeOf#(Scalar)))))
++                if(req.space != tagged Tensor || !req.write || req.address != 1099511627776+(12+offsets[randomBeat])*bytes || req.data != (1 << (16*valueOf(SizeOf#(Scalar)))))
+                     $fatal(1, "random transpose write beat %0d: ", randomBeat, fshow(req));
+                 randomBeat <= randomBeat+1;
+             endaction
+@@ -1466,7 +1672,7 @@ module mkUnifiedAddressFixture(Empty);
+         action
+             if(!selectorCore.done || randomBeat != 6 || idxAccepted != 4 || lenAccepted != 2 || dataAccepted != 32)
+                 $fatal(1, "random core completion/counts");
+-            $display("PASS unified generated address configs: actual cores, selector 12 beats, KVWrite 24 beats, nonsquare random transpose read/write 6 beats each");
++            $display("PASS unified generated address configs: actual cores, KVMemory read/write metadata, repeats, stops, addresses and End, ragged 2 metadata/6 payload beats with trailing zero, selector 12 beats, KVWrite 24 beats, nonsquare random transpose read/write 6 beats each");
+         endaction
+     endseq);
+ endmodule
+@@ -1483,7 +1689,7 @@ endpackage
+             std::fs::write(&fixture, &pkg).unwrap();
+             let search = format!("+:{}:../elasticy/src:../elasticy/src/SCU:../elasticy/src/SMU:../elasticy/src/SCU/elements:../elasticy/src/SCU/Groups:../elasticy/src/Misc", out.display());
+             let run = |args: &[&str]| {
+-                let output = std::process::Command::new("bsc").args(args).env("LC_ALL", "C")
++                let output = std::process::Command::new("bsc").args(["+RTS", "-K3G", "-RTS"]).args(args).env("LC_ALL", "C")
+                     .current_dir(root).output().expect("HWSIM_BSV_VERIFY requires bsc");
+                 assert!(output.status.success(), "bsc failed: {}\n{}",
+                     String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+@@ -1492,7 +1698,7 @@ endpackage
+             run(&["-u", "-sim", "-cpp", "-g", "mkUnifiedAddressFixture", "-bdir", dir,
+                 "-simdir", dir, "-info-dir", dir, "-p", &search, fixture.to_str().unwrap()]);
+             let executable = out.join("fixture");
+-            run(&["-sim", "-e", "mkUnifiedAddressFixture", "-bdir", dir, "-simdir", dir,
++            run(&["-sim", "-e", "mkUnifiedAddressFixture", "-Xc++", "-O0", "-bdir", dir, "-simdir", dir,
+                 "-o", executable.to_str().unwrap()]);
+             let result = std::process::Command::new(executable).env("LC_ALL", "C").output().unwrap();
+             assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+diff --git a/tests/bsv/UnifiedAddressFixture.bsv b/tests/bsv/UnifiedAddressFixture.bsv
+index ea19d94..0667dba 100644
+--- a/tests/bsv/UnifiedAddressFixture.bsv
++++ b/tests/bsv/UnifiedAddressFixture.bsv
+@@ -37,52 +37,53 @@ function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
+ endfunction
+ 
+ function Maybe#(ReconfigurableIOUnitConfig) fixture0();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 10, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 10, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture1();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 10, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(True, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: vecFromListPad(Cons(0, Cons(3, Cons(4294967295, Cons(4, Cons(5, Cons(6, Cons(7, Cons(8, Cons(9, Cons(10, Cons(11, Cons(12, Cons(13, Cons(14, Cons(15, Cons(16, Cons(17, Cons(18, Cons(19, Cons(20, Cons(21, Cons(22, Cons(23, Cons(24, Cons(25, Cons(26, Cons(27, Cons(28, Cons(29, Cons(30, Cons(31, Cons(32, Cons(33, Cons(34, Cons(35, Cons(36, Cons(37, Cons(38, Cons(39, Cons(40, Cons(41, Cons(42, Cons(43, Cons(44, Cons(45, Cons(46, Cons(47, Cons(48, Cons(49, Cons(50, Cons(51, Cons(52, Cons(53, Cons(54, Cons(55, Cons(56, Cons(57, Cons(58, Cons(59, Cons(60, Cons(61, Cons(62, Cons(63, Cons(64, Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))), 0), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 10, ragged: tagged Valid RaggedSource { axis: 6, address_space: 77, base_address: 0 }, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture2();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Pulse {input_idx: 0, trigger_rank: 2}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (2 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 11, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Pulse {input_idx: 0, trigger_rank: 2}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (2 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 11, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture3();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Address {input_idx: 0, scale: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(3, Cons(2, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 4096, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 12, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Address {input_idx: 0, scale: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(3, Cons(2, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 4096, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 12, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture4();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 13, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 13, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture5();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Address {input_idx: 1, scale: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((2 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 1099511627776, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 14, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Address {input_idx: 1, scale: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((2 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 1099511627776, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: True, file_path_id: 14, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture6();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * 16), Cons((1 * 16), Cons(0, Cons(0, Nil)))))))), 0), base: 0, bits_per_beat: 128, transposed: False, file_path_id: 15, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(2, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * 16), Cons((1 * 16), Cons(0, Cons(0, Nil)))))))), 0), base: 0, bits_per_beat: 128, transposed: False, file_path_id: 15, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture7();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * 4), Cons((1 * 4), Nil)))))))), 0), base: 0, bits_per_beat: 32, transposed: False, file_path_id: 16, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((3 * 4), Cons((1 * 4), Nil)))))))), 0), base: 0, bits_per_beat: 32, transposed: False, file_path_id: 16, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture8();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Nil)))))))), 0), base: 0, bits_per_beat: 32, transposed: False, file_path_id: 17, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Nil)))))))), 0), base: 0, bits_per_beat: 32, transposed: False, file_path_id: 17, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture9();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: (32 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: False, trigger_rank: 2}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 + 0), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 18, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: (32 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: False, trigger_rank: 2}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 + 0), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 18, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture10();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 2}, start: tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: (65536 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: True, trigger_rank: 0}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2048, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 16384, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 19, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 2}, start: tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: (65536 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: True, trigger_rank: 0}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2048, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 16384, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 19, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) fixture11();
+ return tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 3, value: fromInteger(7), count: 2 });
+ endfunction
++
+ function Maybe#(ReconfigurableIOUnitConfig) realProgram0();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((4 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 0, bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((4 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 0, bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 0, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) realProgram1();
+ return tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 0, value: fromInteger(4), count: 1 });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) realProgram2();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 3, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 3, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ function Maybe#(ReconfigurableIOUnitConfig) realProgram3();
+-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 4, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid });
++return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 4, ragged: tagged Invalid, write_advance_rank: tagged Invalid });
+ endfunction
+ 
+ function AddressStreamCfg stream(Maybe#(ReconfigurableIOUnitConfig) c);
+@@ -106,6 +107,7 @@ module mkUnifiedAddressFixture(Empty);
+     endfunction
+     AddressStream selectorCore <- mkAddressStream;
+     AddressStream writerCore <- mkAddressStream;
++    Reg#(UInt#(32)) raggedBeat <- mkReg(0);
+     FIFOF#(ChannelMessageBits) idxInput <- mkFIFOF;
+     FIFOF#(ChannelMessageBits) lenInput <- mkFIFOF;
+     FIFOF#(ChannelMessageBits) dataInput <- mkFIFOF;
+@@ -136,8 +138,10 @@ module mkUnifiedAddressFixture(Empty);
+         if (linear.base != bytes || linear.stride[5] != 3*bytes || linear.shape[5] != 2)
+             $fatal(1, "linear byte/shape lowering");
+         let ragged = stream(fixture1());
+-        if (!ragged.ragged[5] || ragged.ragged_extents[0] != 0 || ragged.ragged_extents[2] != maxBound)
+-            $fatal(1, "unsigned embedded ragged table");
++        if (ragged.ragged matches tagged Valid .source) begin
++            if (source.axis != 6 || source.address_space != 77 || source.base_address != 0 || ragged.shape[6] != 1)
++                $fatal(1, "ragged memory descriptor");
++        end else $fatal(1, "missing ragged memory descriptor");
+         let randomWrite = stream(fixture5());
+         if (randomWrite.base != 1099511627776) $fatal(1, "byte base narrowed");
+         let selector = stream(fixture6());
+@@ -190,13 +194,63 @@ module mkUnifiedAddressFixture(Empty);
+     endrule
+     mkAutoFSM(seq
+         await(checked);
++        // Run the compiler-emitted ragged descriptor directly. Lengths [2,0]
++        // close the final nonempty outer group before a trailing empty slice.
++        selectorCore.set_config(tagged Valid stream(fixture1()), StreamID {id: 7, compute_type: ComputeType_IO});
++        action
++            let req <- selectorCore.request.get;
++            if(req.space != tagged Ragged 77 || req.address != 0 || req.write || req.bits != 32)
++                $fatal(1, "ragged first metadata request: ", fshow(req));
++        endaction
++        delay(3);
++        selectorCore.response.put(2);
++        action
++            let req <- selectorCore.request.get;
++            if(req.space != tagged Ragged 77 || req.address != 4 || req.write || req.bits != 32)
++                $fatal(1, "ragged trailing-empty metadata request: ", fshow(req));
++        endaction
++        delay(2);
++        selectorCore.response.put(0);
++        while(raggedBeat < 6) seq
++            action
++                let req <- selectorCore.request.get;
++                UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
++                if(req.space != tagged Tensor || req.address != (zeroExtend(raggedBeat)+1)*bytes || req.write || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))))
++                    $fatal(1, "ragged payload request %0d: ", raggedBeat, fshow(req));
++            endaction
++            delay(2);
++            selectorCore.response.put(0);
++            await(isValid(selectorCore.send_data.dataout));
++            delay(2);
++            action
++                ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
++                StopToken expectedSt = raggedBeat == 5 ? 3 : (raggedBeat == 2 ? 1 : 0);
++                case(m.body) matches
++                    tagged Tag_Data {.d, .st, .lt}: begin
++                        if(d != tagged Tag_Tile 0 || st != expectedSt || lt != 1)
++                            $fatal(1, "ragged payload/st/t_st %0d: ", raggedBeat, fshow(m));
++                    end
++                    default: $fatal(1, "ragged premature EOF");
++                endcase
++                selectorCore.send_data.ack;
++                raggedBeat <= raggedBeat+1;
++            endaction
++        endseq
++        await(isValid(selectorCore.send_data.dataout));
++        action
++            ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
++            if(m.body != tagged Tag_EndToken || selectorCore.done || raggedBeat != 6)
++                $fatal(1, "ragged missing EOF/ack wait or request count");
++            selectorCore.send_data.ack;
++        endaction
++        await(selectorCore.done);
+         selectorCore.set_config(tagged Valid stream(fixture6()), StreamID {id: 7, compute_type: ComputeType_IO});
+         writerCore.set_config(tagged Valid stream(fixture10()), StreamID {id: 8, compute_type: ComputeType_IO});
+         while(readBeat < 12) seq
+             action
+                 let req <- selectorCore.request.get;
+                 UInt#(64) expectedAddress = readBeat < 6 ? 0 : 16;
+-                if(req.address != expectedAddress || req.write || req.bits != 128)
++                if(req.space != tagged Tensor || req.address != expectedAddress || req.write || req.bits != 128)
+                     $fatal(1, "selector core request %0d: ", readBeat, fshow(req));
+             endaction
+             delay(2);
+@@ -237,7 +291,7 @@ module mkUnifiedAddressFixture(Empty);
+                 let req <- writerCore.request.get;
+                 UInt#(64) bytes = fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8);
+                 UInt#(64) expectedAddress = 16384 + 786450*bytes + zeroExtend(writeBeat/6)*2048 + zeroExtend(writeBeat%6)*bytes;
+-                if(!req.write || req.address != expectedAddress || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))) || req.data != zeroExtend(pack(writeBeat+1000)))
++                if(req.space != tagged Tensor || !req.write || req.address != expectedAddress || req.bits != fromInteger(256*valueOf(SizeOf#(Scalar))) || req.data != zeroExtend(pack(writeBeat+1000)))
+                     $fatal(1, "KV writer core beat %0d expected address %0d: ", writeBeat, expectedAddress, fshow(req));
+                 writeBeat <= writeBeat+1;
+             endaction
+@@ -261,7 +315,7 @@ module mkUnifiedAddressFixture(Empty);
+                 Vector#(6, UInt#(64)) offsets = replicate(0);
+                 offsets[0]=0; offsets[1]=3; offsets[2]=1; offsets[3]=4; offsets[4]=2; offsets[5]=5;
+                 UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
+-                if(req.write || req.address != 4096+(12+offsets[randomBeat])*bytes)
++                if(req.space != tagged Tensor || req.write || req.address != 4096+(12+offsets[randomBeat])*bytes)
+                     $fatal(1, "random transpose read address beat %0d: ", randomBeat, fshow(req));
+             endaction
+             selectorCore.response.put(1 << valueOf(SizeOf#(Scalar)));
+@@ -298,7 +352,7 @@ module mkUnifiedAddressFixture(Empty);
+                 Vector#(6, UInt#(64)) offsets = replicate(0);
+                 offsets[0]=0; offsets[1]=2; offsets[2]=4; offsets[3]=1; offsets[4]=3; offsets[5]=5;
+                 UInt#(64) bytes = fromInteger((256*valueOf(SizeOf#(Scalar))+7)/8);
+-                if(!req.write || req.address != 1099511627776+(12+offsets[randomBeat])*bytes || req.data != (1 << (16*valueOf(SizeOf#(Scalar)))))
++                if(req.space != tagged Tensor || !req.write || req.address != 1099511627776+(12+offsets[randomBeat])*bytes || req.data != (1 << (16*valueOf(SizeOf#(Scalar)))))
+                     $fatal(1, "random transpose write beat %0d: ", randomBeat, fshow(req));
+                 randomBeat <= randomBeat+1;
+             endaction
+@@ -309,7 +363,7 @@ module mkUnifiedAddressFixture(Empty);
+         action
+             if(!selectorCore.done || randomBeat != 6 || idxAccepted != 4 || lenAccepted != 2 || dataAccepted != 32)
+                 $fatal(1, "random core completion/counts");
+-            $display("PASS unified generated address configs: actual cores, selector 12 beats, KVWrite 24 beats, nonsquare random transpose read/write 6 beats each");
++            $display("PASS unified generated address configs: actual cores, ragged 2 metadata/6 payload beats with trailing zero, selector 12 beats, KVWrite 24 beats, nonsquare random transpose read/write 6 beats each");
+         endaction
+     endseq);
+ endmodule
+diff --git a/tests/kv_memory_fusion.rs b/tests/kv_memory_fusion.rs
+new file mode 100644
+index 0000000..b311e0d
+--- /dev/null
++++ b/tests/kv_memory_fusion.rs
+@@ -0,0 +1,422 @@
++use dam::channel::ChannelID;
++use hwsim::hwsim::{
++    graph::{
++        nodes::{
++            AddressWriter, Broadcast, Flatten, KvCacheRead, KvCacheWrite, Node, Printer, Repeat,
++            RepeatStatic, SelectGen,
++        },
++        tile::SymTileDim,
++    },
++    passes::{codegen_config::collect_io_cfg_for_group, contract_kv_memory::FuseKvMemoryLengths},
++    scalar::Scalar,
++};
++
++fn sym(values: &[usize]) -> Vec<SymTileDim> {
++    values.iter().copied().map(SymTileDim::Static).collect()
++}
++
++fn scalar_source(output: ChannelID, file: usize, shape: &[usize]) -> SelectGen {
++    let mut source = SelectGen::new_with_tile_size(
++        output,
++        file,
++        [SymTileDim::Static(1), SymTileDim::Static(1)],
++        sym(shape),
++        true,
++    );
++    source.meta.out_shape = Some(sym(shape));
++    source
++}
++
++fn kv_read(seq_len: ChannelID) -> KvCacheRead {
++    KvCacheRead::new(
++        ChannelID::new(),
++        seq_len,
++        32,
++        ChannelID::new(),
++        18,
++        Some([SymTileDim::Static(16), SymTileDim::Static(16)]),
++        false,
++        sym(&[1, 2, 3]),
++        sym(&[1, 2, 3]),
++        sym(&[6, 3, 1]),
++        Scalar::FP32(0.),
++        2,
++        0,
++    )
++}
++
++fn kv_write(seq_len: ChannelID, payload_repeat: usize) -> KvCacheWrite {
++    KvCacheWrite::new(
++        ChannelID::new(),
++        seq_len,
++        65536,
++        payload_repeat,
++        ChannelID::new(),
++        19,
++        Some([SymTileDim::Static(16), SymTileDim::Static(16)]),
++        sym(&[payload_repeat, 2, 3]),
++        16384,
++        Scalar::FP32(0.),
++        Some(2),
++        Some(3),
++        2048,
++    )
++}
++
++fn find_read(nodes: &[Box<dyn Node>]) -> &KvCacheRead {
++    nodes
++        .iter()
++        .find_map(|node| node.as_any().downcast_ref::<KvCacheRead>())
++        .expect("KV read remains in graph")
++}
++
++#[test]
++fn direct_metadata_source_fuses_and_removes_length_edge() {
++    let lengths = ChannelID::new();
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(lengths, 91, &[4])),
++        Box::new(kv_read(lengths)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    let read = find_read(&result.nodes);
++    assert_eq!(result.summary.fused_reads, 1);
++    assert_eq!(result.summary.fused_writes, 0);
++    assert_eq!(read.get_inputs(), vec![read.idx]);
++    assert_eq!(
++        read.lengths.as_ref(),
++        Some(&hwsim::hwsim::graph::nodes::KvLengthSource {
++            address_space: 91,
++            base_address: 0,
++            shape: vec![4],
++            repeat_count: 1,
++        })
++    );
++    assert!(result
++        .nodes
++        .iter()
++        .all(|node| node.as_any().downcast_ref::<SelectGen>().is_none()));
++}
++
++#[test]
++fn repeats_are_multiplied_in_request_order() {
++    let source_out = ChannelID::new();
++    let repeated_twice = ChannelID::new();
++    let repeated_eight = ChannelID::new();
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(source_out, 91, &[32])),
++        Box::new(RepeatStatic::new(source_out, 2, repeated_twice)),
++        Box::new(RepeatStatic::new(repeated_twice, 4, repeated_eight)),
++        Box::new(kv_read(repeated_eight)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    let lengths = find_read(&result.nodes).lengths.as_ref().unwrap();
++    assert_eq!(lengths.shape, vec![32]);
++    assert_eq!(lengths.repeat_count, 8);
++    assert_eq!(result.nodes.len(), 1, "dead metadata chain is pruned");
++}
++
++#[test]
++fn scalar_flatten_uses_fixed_output_shape_without_changing_word_count() {
++    let source_out = ChannelID::new();
++    let flattened = ChannelID::new();
++    let mut source = scalar_source(source_out, 91, &[32]);
++    source.meta.out_shape = Some(sym(&[1, 32, 1, 1]));
++    let mut flatten = Flatten::new_with_tile_size(
++        source_out,
++        flattened,
++        vec![1],
++        [SymTileDim::Static(1), SymTileDim::Static(1)],
++    );
++    flatten.meta.out_shape = Some(sym(&[32, 1, 1]));
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(source),
++        Box::new(flatten),
++        Box::new(kv_read(flattened)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    let lengths = find_read(&result.nodes).lengths.as_ref().unwrap();
++    assert_eq!(lengths.shape, vec![32, 1, 1]);
++    assert_eq!(lengths.repeat_count, 1);
++}
++
++#[test]
++fn shared_source_survives_and_singleton_broadcast_is_rewired() {
++    let source_out = ChannelID::new();
++    let kv_lengths = ChannelID::new();
++    let external = ChannelID::new();
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(source_out, 91, &[4])),
++        Box::new(Broadcast::new(source_out, vec![kv_lengths, external])),
++        Box::new(kv_read(kv_lengths)),
++        Box::new(Printer::new(external)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    assert_eq!(result.summary.fused_reads, 1);
++    assert!(result
++        .nodes
++        .iter()
++        .any(|node| node.as_any().downcast_ref::<SelectGen>().is_some()));
++    assert!(result
++        .nodes
++        .iter()
++        .all(|node| node.as_any().downcast_ref::<Broadcast>().is_none()));
++    let printer = result
++        .nodes
++        .iter()
++        .find_map(|node| node.as_any().downcast_ref::<Printer>())
++        .unwrap();
++    assert_eq!(printer.input, source_out);
++}
++
++#[test]
++fn dead_broadcast_output_is_removed_when_two_external_branches_remain() {
++    let source_out = ChannelID::new();
++    let kv_lengths = ChannelID::new();
++    let external_a = ChannelID::new();
++    let external_b = ChannelID::new();
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(source_out, 91, &[4])),
++        Box::new(Broadcast::new(
++            source_out,
++            vec![kv_lengths, external_a, external_b],
++        )),
++        Box::new(kv_read(kv_lengths)),
++        Box::new(Printer::new(external_a)),
++        Box::new(Printer::new(external_b)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    let broadcast = result
++        .nodes
++        .iter()
++        .find_map(|node| node.as_any().downcast_ref::<Broadcast>())
++        .expect("two live external branches still need Broadcast");
++    assert_eq!(broadcast.outputs, vec![external_a, external_b]);
++}
++
++#[test]
++fn writer_payload_repeat_is_distinct_from_length_repeat() {
++    let lengths = ChannelID::new();
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(lengths, 91, &[32])),
++        Box::new(kv_write(lengths, 8)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    let write = result
++        .nodes
++        .iter()
++        .find_map(|node| node.as_any().downcast_ref::<KvCacheWrite>())
++        .unwrap();
++    assert_eq!(result.summary.fused_writes, 1);
++    assert_eq!(write.repeat_count, 8);
++    assert_eq!(write.lengths.as_ref().unwrap().repeat_count, 1);
++    assert_eq!(write.get_inputs(), vec![write.idx, write.wdata]);
++}
++
++#[test]
++fn unsupported_or_unprovable_sources_fall_back_unchanged() {
++    let cases: Vec<SelectGen> = vec![
++        // Payload selectors are not unsigned32 metadata sources.
++        SelectGen::new_with_tile_size(
++            ChannelID::new(),
++            91,
++            [SymTileDim::Static(1), SymTileDim::Static(1)],
++            sym(&[4]),
++            false,
++        ),
++        // Dynamic and zero fixed extents cannot prove request cardinality.
++        SelectGen::new_with_tile_size(
++            ChannelID::new(),
++            91,
++            [SymTileDim::Static(1), SymTileDim::Static(1)],
++            vec![SymTileDim::Dynamic(symbolica::atom::Atom::new())],
++            true,
++        ),
++        scalar_source(ChannelID::new(), 91, &[0]),
++    ];
++
++    for source in cases {
++        let lengths = source.output;
++        let graph: Vec<Box<dyn Node>> = vec![Box::new(source), Box::new(kv_read(lengths))];
++        let result = FuseKvMemoryLengths::run(graph);
++        assert_eq!(result.summary.fused_reads, 0);
++        let read = find_read(&result.nodes);
++        assert!(read.lengths.is_none());
++        assert_eq!(read.get_inputs(), vec![read.idx, read.seq_len]);
++        assert_eq!(result.nodes.len(), 2);
++    }
++}
++
++#[test]
++fn zero_fusions_leave_unrelated_singleton_broadcast_unchanged() {
++    let invalid_lengths = ChannelID::new();
++    let unrelated_source = ChannelID::new();
++    let unrelated_output = ChannelID::new();
++    let invalid_source = SelectGen::new_with_tile_size(
++        invalid_lengths,
++        91,
++        [SymTileDim::Static(1), SymTileDim::Static(1)],
++        sym(&[4]),
++        false,
++    );
++    let broadcast = Broadcast::new(unrelated_source, vec![unrelated_output]);
++    let broadcast_id = broadcast.id;
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(invalid_source),
++        Box::new(kv_read(invalid_lengths)),
++        Box::new(scalar_source(unrelated_source, 92, &[1])),
++        Box::new(broadcast),
++        Box::new(Printer::new(unrelated_output)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    assert_eq!(result.summary.fused_reads, 0);
++    assert_eq!(result.summary.pruned_nodes, 0);
++    assert_eq!(result.summary.pruned_broadcast_outputs, 0);
++    assert_eq!(result.nodes.len(), 5);
++    let preserved = result
++        .nodes
++        .iter()
++        .find_map(|node| node.as_any().downcast_ref::<Broadcast>())
++        .expect("an unrelated singleton Broadcast must survive fallback");
++    assert_eq!(preserved.id, broadcast_id);
++    assert_eq!(preserved.input, unrelated_source);
++    assert_eq!(preserved.outputs, vec![unrelated_output]);
++}
++
++#[test]
++fn successful_fusion_does_not_normalize_unrelated_singleton_broadcast() {
++    let lengths = ChannelID::new();
++    let unrelated_source = ChannelID::new();
++    let unrelated_output = ChannelID::new();
++    let unrelated = Broadcast::new(unrelated_source, vec![unrelated_output]);
++    let unrelated_id = unrelated.id;
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(lengths, 91, &[4])),
++        Box::new(kv_read(lengths)),
++        Box::new(scalar_source(unrelated_source, 92, &[1])),
++        Box::new(unrelated),
++        Box::new(Printer::new(unrelated_output)),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    assert_eq!(result.summary.fused_reads, 1);
++    let preserved = result
++        .nodes
++        .iter()
++        .find_map(|node| {
++            node.as_any()
++                .downcast_ref::<Broadcast>()
++                .filter(|broadcast| broadcast.id == unrelated_id)
++        })
++        .expect("fusion cleanup must only normalize traced branches");
++    assert_eq!(preserved.input, unrelated_source);
++    assert_eq!(preserved.outputs, vec![unrelated_output]);
++}
++
++#[test]
++fn repeat_and_source_overflow_fall_back_without_panicking() {
++    let repeat_source = ChannelID::new();
++    let repeat_a = ChannelID::new();
++    let repeat_b = ChannelID::new();
++    let repeated_graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(repeat_source, 91, &[4])),
++        Box::new(RepeatStatic::new(repeat_source, 1 << 16, repeat_a)),
++        Box::new(RepeatStatic::new(repeat_a, 1 << 16, repeat_b)),
++        Box::new(kv_read(repeat_b)),
++    ];
++    let repeated = FuseKvMemoryLengths::run(repeated_graph);
++    assert_eq!(repeated.summary.fused_reads, 0);
++
++    let zero_source = ChannelID::new();
++    let zero_output = ChannelID::new();
++    let zero_graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(zero_source, 91, &[4])),
++        Box::new(RepeatStatic::new(zero_source, 0, zero_output)),
++        Box::new(kv_read(zero_output)),
++    ];
++    assert_eq!(FuseKvMemoryLengths::run(zero_graph).summary.fused_reads, 0);
++
++    let dynamic_source = ChannelID::new();
++    let dynamic_output = ChannelID::new();
++    let dynamic_graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(dynamic_source, 91, &[4])),
++        Box::new(Repeat::new(
++            dynamic_source,
++            ChannelID::new(),
++            dynamic_output,
++        )),
++        Box::new(kv_read(dynamic_output)),
++    ];
++    assert_eq!(
++        FuseKvMemoryLengths::run(dynamic_graph).summary.fused_reads,
++        0
++    );
++
++    let extent_source = ChannelID::new();
++    let extent_graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(extent_source, 91, &[usize::MAX, 2])),
++        Box::new(kv_read(extent_source)),
++    ];
++    let extent_overflow = FuseKvMemoryLengths::run(extent_graph);
++    assert_eq!(extent_overflow.summary.fused_reads, 0);
++}
++
++#[test]
++fn a_writer_to_the_metadata_file_prevents_fusion() {
++    let lengths = ChannelID::new();
++    let graph: Vec<Box<dyn Node>> = vec![
++        Box::new(scalar_source(lengths, 91, &[4])),
++        Box::new(kv_read(lengths)),
++        Box::new(AddressWriter::new_with_tile_size(
++            ChannelID::new(),
++            91,
++            [SymTileDim::Static(1), SymTileDim::Static(1)],
++            sym(&[4]),
++            Scalar::FP32(0.),
++        )),
++    ];
++
++    let result = FuseKvMemoryLengths::run(graph);
++    assert_eq!(result.summary.fused_reads, 0);
++    assert!(find_read(&result.nodes).lengths.is_none());
++}
++
++#[test]
++#[should_panic(expected = "legacy Rust IO config cannot represent KVMemory")]
++fn legacy_rust_config_rejects_memory_backed_kv() {
++    let lengths = ChannelID::new();
++    let fused = FuseKvMemoryLengths::run(vec![
++        Box::new(scalar_source(lengths, 91, &[1])) as Box<dyn Node>,
++        Box::new(kv_read(lengths)) as Box<dyn Node>,
++    ]);
++    let node_ids: Vec<_> = (0..fused.nodes.len()).collect();
++    let output_lanes = fused
++        .nodes
++        .iter()
++        .flat_map(|node| node.get_outputs().into_iter().map(|edge| (edge, 0)))
++        .collect();
++    let input_lanes = fused
++        .nodes
++        .iter()
++        .flat_map(|node| {
++            node.get_inputs()
++                .into_iter()
++                .enumerate()
++                .map(|(port, edge)| (edge, port as u32))
++        })
++        .collect();
++    collect_io_cfg_for_group(
++        &fused.nodes,
++        &node_ids,
++        &output_lanes,
++        &input_lanes,
++        &std::collections::HashMap::new(),
++        0,
++    );
++}

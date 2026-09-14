@@ -1,0 +1,921 @@
+diff --git a/compile_proto.sh b/compile_proto.sh
+index a69ba2a..bbefbb7 100644
+--- a/compile_proto.sh
++++ b/compile_proto.sh
+@@ -1,5 +1,7 @@
+ cd step_perf_ir/proto
+ protoc --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.proto
++# You might need to add the --experimental_allow_proto3_optional flag if the command above fails to generate .proto files under --python_out
++# protoc --experimental_allow_proto3_optional --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.proto
+ cd ../../
+ 
+ cd step-perf
+diff --git a/src/sim/__init__.py b/src/sim/__init__.py
+index 64119b0..d0368ca 100644
+--- a/src/sim/__init__.py
++++ b/src/sim/__init__.py
+@@ -4,7 +4,7 @@
+ from step_py.utility_ops import *
+ from step_py.functions import map_fn
+ from proto import datatype_pb2, func_pb2, graph_pb2, ops_pb2
+-from step_py.datatype import ElementTP, Float32
++from step_py.datatype import *
+ import numpy as np
+ import step_perf
+ 
+@@ -47,13 +47,44 @@ def to_pb_elem_to_elem_func(op_fn: map_fn.MapFn) -> func_pb2.ElemtoElemFunc:
+     return func_pb
+ 
+ 
+-def to_pb_datatype(dtype: ElementTP) -> datatype_pb2.DataType:
+-    if isinstance(dtype, Float32):
++def to_pb_datatype(dtype: Union[Tile, Buffer, Select]) -> datatype_pb2.DataType:
++    if isinstance(dtype, Tile):
++        if isinstance(dtype.tile_dtype, Float32):
++            dtype_pb = datatype_pb2.DataType()
++            dtype_pb.f32.CopyFrom(datatype_pb2.F32())
++            return dtype_pb
++        elif isinstance(dtype.tile_dtype, Float16):
++            dtype_pb = datatype_pb2.DataType()
++            dtype_pb.f16.CopyFrom(datatype_pb2.F16())
++            return dtype_pb
++        else:
++            raise ValueError(f"Unsupported Tile datatype({dtype})")
++    elif isinstance(dtype, Buffer):
+         dtype_pb = datatype_pb2.DataType()
+-        dtype_pb.f32.CopyFrom(datatype_pb2.F32())
+-        return dtype_pb
++        if isinstance(dtype.buff_dtype, Tile):
++            buff_pb = datatype_pb2.Buffer()
+ 
+-    raise ValueError(f"Unsupported datatype({dtype}) for serialization")
++            if isinstance(dtype.buff_dtype.tile_dtype, Float32):
++                buff_pb.f32.CopyFrom(datatype_pb2.F32())
++            elif isinstance(dtype.buff_dtype.tile_dtype, Float16):
++                buff_pb.f16.CopyFrom(datatype_pb2.F16())
++            else:
++                raise ValueError(
++                    f"Unsupported Tile datatype({dtype.buff_dtype.tile_dtype}) for Buffer"
++                )
++
++            dtype_pb.buffer.CopyFrom(buff_pb)
++            return dtype_pb
++    elif isinstance(dtype, Select):
++        dtype_pb = datatype_pb2.DataType()
++        if isinstance(dtype, MultiHot):
++            dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
++            return dtype_pb
++        if isinstance(dtype, Index):
++            dtype_pb.index.CopyFrom(datatype_pb2.Index())
++            return dtype_pb
++
++        raise ValueError(f"Unsupported Select datatype({dtype})")
+ 
+ 
+ # pylint: disable=no-member
+@@ -78,12 +109,12 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 offchipstore_pb.input_id = input_node.instance_id
+                 offchipstore_pb.stream_idx = idx
+                 offchipstore_pb.dtype.CopyFrom(
+-                    to_pb_datatype(input_node.stream_idx(idx).dtype.dtype)
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                 )
+             else:
+                 offchipstore_pb.input_id = op.input.instance_id
+                 offchipstore_pb.dtype.CopyFrom(
+-                    to_pb_datatype(op.input.stream.dtype.dtype)
++                    to_pb_datatype(op.input.stream.stream_dtype)
+                 )
+ 
+             offchipstore_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
+@@ -103,7 +134,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+             offchipload_pb.n_byte = op.n_byte
+             offchipload_pb.par_dispatch = op.par_dispatch
+ 
+-            offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             file_path = f"{str(op)}.npy"
+             np.save(file_path, op.underlying.detach().numpy())
+@@ -118,32 +149,15 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 ref_node, idx = op.ref
+                 dyn_offchipload_pb.ref_stream_idx = idx
+                 dyn_offchipload_pb.ref_id = ref_node.instance_id
+-                if isinstance(ref_node.stream_idx(idx).dtype, MultiHot):
+-                    dtype_pb = datatype_pb2.DataType()
+-                    dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
+-                    dyn_offchipload_pb.ref_dtype.CopyFrom(dtype_pb)
+-                elif isinstance(ref_node.stream_idx(idx).dtype, Tile):
+-                    dyn_offchipload_pb.ref_dtype.CopyFrom(
+-                        to_pb_datatype(ref_node.stream_idx(idx).dtype.dtype)
+-                    )
+-                else:
+-                    raise ValueError(
+-                        f"Unsupported datatype({ref_node.stream_idx(idx).dtype}) for PrinterContext"
+-                    )
++                dyn_offchipload_pb.ref_dtype.CopyFrom(
++                    to_pb_datatype(ref_node.stream_idx(idx).stream_dtype)
++                )
++
+             else:
+                 dyn_offchipload_pb.ref_id = op.ref.instance_id
+-                if isinstance(op.ref.stream.dtype, MultiHot):
+-                    dtype_pb = datatype_pb2.DataType()
+-                    dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
+-                    dyn_offchipload_pb.ref_dtype.CopyFrom(dtype_pb)
+-                elif isinstance(op.ref.stream.dtype, Tile):
+-                    dyn_offchipload_pb.ref_dtype.CopyFrom(
+-                        to_pb_datatype(op.ref.stream.dtype.dtype)
+-                    )
+-                else:
+-                    raise ValueError(
+-                        f"Unsupported datatype({op.ref.stream.dtype}) for PrinterContext"
+-                    )
++                dyn_offchipload_pb.ref_dtype.CopyFrom(
++                    to_pb_datatype(op.ref.stream.stream_dtype)
++                )
+ 
+             dyn_offchipload_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
+             dyn_offchipload_pb.stride.extend(list(op.stride))
+@@ -153,7 +167,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+             dyn_offchipload_pb.n_byte = op.n_byte
+             dyn_offchipload_pb.par_dispatch = op.par_dispatch
+ 
+-            dyn_offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            dyn_offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             file_path = f"{str(op)}.npy"
+             np.save(file_path, op.underlying.detach().numpy())
+@@ -169,11 +183,13 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 binarymap_pb.stream_idx1 = idx
+                 binarymap_pb.input_id1 = input_node.instance_id
+                 binarymap_pb.dtype_a.CopyFrom(
+-                    to_pb_datatype(input_node.stream_idx(idx).dtype.dtype)
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                 )
+             else:
+                 binarymap_pb.input_id1 = op.in1.instance_id
+-                binarymap_pb.dtype_a.CopyFrom(to_pb_datatype(op.in1.stream.dtype.dtype))
++                binarymap_pb.dtype_a.CopyFrom(
++                    to_pb_datatype(op.in1.stream.stream_dtype)
++                )
+ 
+             if isinstance(op.in2, Tuple):
+                 input_node, idx = op.in2
+@@ -197,7 +213,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+             binarymap_pb.compute_bw = op.compute_bw
+             binarymap_pb.write_back_mu = op.write_back_mu
+ 
+-            binarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            binarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.binarymap.CopyFrom(binarymap_pb)
+         elif isinstance(op, Bufferize):
+@@ -211,7 +227,9 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 bufferize_pb.input_id = op.input.instance_id
+ 
+             bufferize_pb.rank = op.rank
+-            bufferize_pb.dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype.dtype))
++            bufferize_pb.dtype.CopyFrom(
++                to_pb_datatype(op.stream.stream_dtype.buff_dtype)
++            )
+ 
+             operator.bufferize.CopyFrom(bufferize_pb)
+         elif isinstance(op, Streamify):
+@@ -226,7 +244,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+ 
+             streamify_pb.repeat_factor.extend(list(op.repeat_factor))
+             streamify_pb.rank = op.rank
+-            streamify_pb.dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            streamify_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.streamify.CopyFrom(streamify_pb)
+         elif isinstance(op, DynStreamify):
+@@ -244,17 +262,17 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 dynstreamify_pb.ref_stream_idx = idx
+                 dynstreamify_pb.ref_id = ref_node.instance_id
+                 dynstreamify_pb.ref_dtype.CopyFrom(
+-                    to_pb_datatype(ref_node.stream_idx(idx).dtype.dtype)
++                    to_pb_datatype(ref_node.stream_idx(idx).stream_dtype)
+                 )
+             else:
+                 dynstreamify_pb.ref_id = op.ref.instance_id
+                 dynstreamify_pb.ref_dtype.CopyFrom(
+-                    to_pb_datatype(op.ref.stream.dtype.dtype)
++                    to_pb_datatype(op.ref.stream.stream_dtype)
+                 )
+ 
+             dynstreamify_pb.bufferized_rank = op.bufferized_rank
+             dynstreamify_pb.repeat_rank = op.repeat_rank
+-            dynstreamify_pb.input_dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            dynstreamify_pb.input_dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.dyn_streamify.CopyFrom(dynstreamify_pb)
+         elif isinstance(op, BinaryMapAccum):
+@@ -265,12 +283,12 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 binarymapaccum_pb.stream_idx1 = idx
+                 binarymapaccum_pb.input_id1 = input_node.instance_id
+                 binarymapaccum_pb.dtype_a.CopyFrom(
+-                    to_pb_datatype(input_node.stream_idx(idx).dtype.dtype)
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                 )
+             else:
+                 binarymapaccum_pb.input_id1 = op.in1.instance_id
+                 binarymapaccum_pb.dtype_a.CopyFrom(
+-                    to_pb_datatype(op.in1.stream.dtype.dtype)
++                    to_pb_datatype(op.in1.stream.stream_dtype)
+                 )
+ 
+             if isinstance(op.in2, Tuple):
+@@ -287,7 +305,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+             binarymapaccum_pb.compute_bw = op.compute_bw
+             binarymapaccum_pb.write_back_mu = op.write_back_mu
+ 
+-            binarymapaccum_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            binarymapaccum_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.binarymap_accum.CopyFrom(binarymapaccum_pb)
+         elif isinstance(op, RepeatStatic):
+@@ -302,7 +320,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 repeatstatic_pb.input_id = op.input.instance_id
+ 
+             repeatstatic_pb.repeat_factor = op.repeat_factor
+-            repeatstatic_pb.dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            repeatstatic_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.repeat_static.CopyFrom(repeatstatic_pb)
+         elif isinstance(op, Broadcast):
+@@ -316,7 +334,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 broadcast_pb.input_id = op.input.instance_id
+ 
+             broadcast_pb.num_consumers = op.num_consumers
+-            broadcast_pb.dtype.CopyFrom(to_pb_datatype(op.stream_idx(0).dtype.dtype))
++            broadcast_pb.dtype.CopyFrom(to_pb_datatype(op.stream_idx(0).stream_dtype))
+ 
+             operator.broadcast.CopyFrom(broadcast_pb)
+         elif isinstance(op, FlatPartition):
+@@ -327,12 +345,12 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 flatpartition_pb.input_stream_idx = idx
+                 flatpartition_pb.input_id = input_node.instance_id
+                 flatpartition_pb.input_dtype.CopyFrom(
+-                    to_pb_datatype(input_node.stream_idx(idx).dtype.dtype)
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                 )
+             else:
+                 flatpartition_pb.input_id = op.input.instance_id
+                 flatpartition_pb.input_dtype.CopyFrom(
+-                    to_pb_datatype(op.input.stream.dtype.dtype)
++                    to_pb_datatype(op.input.stream.stream_dtype)
+                 )
+ 
+             if isinstance(op.control, Tuple):
+@@ -340,13 +358,13 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 flatpartition_pb.control_stream_idx = idx
+                 flatpartition_pb.control_id = control_node.instance_id
+                 flatpartition_pb.control_dtype.CopyFrom(
+-                    to_pb_datatype(control_node.stream_idx(idx).dtype.dtype)
++                    to_pb_datatype(control_node.stream_idx(idx).stream_dtype)
+                 )
+ 
+             else:
+                 flatpartition_pb.control_id = op.control.instance_id
+                 flatpartition_pb.control_dtype.CopyFrom(
+-                    to_pb_datatype(op.control.stream.dtype.dtype)
++                    to_pb_datatype(op.control.stream.stream_dtype)
+                 )
+ 
+             flatpartition_pb.partition_rank = op.partition_rank
+@@ -367,7 +385,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 promote_pb.input_id = op.input.instance_id
+ 
+             promote_pb.promote_rank = op.promote_rank
+-            promote_pb.dtype.CopyFrom(to_pb_datatype(op.stream.dtype.dtype))
++            promote_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.promote.CopyFrom(promote_pb)
+         elif isinstance(op, SelectGen):
+@@ -388,34 +406,15 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 input_node, idx = op.input
+                 printercontext_pb.stream_idx = idx
+                 printercontext_pb.input_id = input_node.instance_id
+-                if isinstance(input_node.stream_idx(idx).dtype, MultiHot):
+-                    dtype_pb = datatype_pb2.DataType()
+-                    dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
+-                    printercontext_pb.dtype.CopyFrom(dtype_pb)
+-                elif isinstance(input_node.stream_idx(idx).dtype, Tile):
+-                    printercontext_pb.dtype.CopyFrom(
+-                        to_pb_datatype(input_node.stream_idx(idx).dtype.dtype)
+-                    )
+-                else:
+-                    raise ValueError(
+-                        f"Unsupported datatype({input_node.stream_idx(idx).dtype}) for PrinterContext"
+-                    )
++                printercontext_pb.dtype.CopyFrom(
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
++                )
+ 
+             else:
+                 printercontext_pb.input_id = op.input.instance_id
+-
+-                if isinstance(op.input.stream.dtype, MultiHot):
+-                    dtype_pb = datatype_pb2.DataType()
+-                    dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
+-                    printercontext_pb.dtype.CopyFrom(dtype_pb)
+-                elif isinstance(op.input.stream.dtype, Tile):
+-                    printercontext_pb.dtype.CopyFrom(
+-                        to_pb_datatype(op.input.stream.dtype.dtype)
+-                    )
+-                else:
+-                    raise ValueError(
+-                        f"Unsupported datatype({op.input.stream.dtype}) for PrinterContext"
+-                    )
++                printercontext_pb.dtype.CopyFrom(
++                    to_pb_datatype(op.input.stream.stream_dtype)
++                )
+ 
+             operator.printer_context.CopyFrom(printercontext_pb)
+         else:
+diff --git a/src/step_py/datatype.py b/src/step_py/datatype.py
+index 4423b6d..3569eaf 100644
+--- a/src/step_py/datatype.py
++++ b/src/step_py/datatype.py
+@@ -19,13 +19,13 @@ class Float32(ElementTP):
+ 
+ @dataclass
+ class Tile:
+-    dtype: ElementTP
++    tile_dtype: ElementTP
+     shape: Tuple[int, int]
+ 
+ 
+ @dataclass
+ class Buffer:
+-    dtype: Tile
++    buff_dtype: Tile
+     shape: Tuple[int, ...]
+ 
+     @property
+@@ -33,17 +33,21 @@ def rank(self) -> int:
+         return len(self.shape)
+ 
+ 
+-class MultiHot:
++class Select(ABC):
+     pass
+ 
+ 
+-class IndexN:
++class MultiHot(Select):
++    pass
++
++
++class Index(Select):
+     pass
+ 
+ 
+ @dataclass
+ class Stream:
+-    dtype: Union[Tile, Buffer]
++    stream_dtype: Union[Tile, Buffer, Select]
+     shape: Tuple[Union[int, DynDim], ...]
+ 
+     @property
+diff --git a/src/step_py/functions/map_fn.py b/src/step_py/functions/map_fn.py
+index 286cb2e..0df2926 100644
+--- a/src/step_py/functions/map_fn.py
++++ b/src/step_py/functions/map_fn.py
+@@ -60,7 +60,7 @@ def apply(self, input_tp: Tuple) -> Tile:
+             )
+ 
+         return Tile(
+-            dtype=tile_a.dtype, shape=result_shape
++            tile_dtype=tile_a.tile_dtype, shape=result_shape
+         )  # Return the resulting Tile type
+     
+ class SelectMul(MapFn):
+diff --git a/src/step_py/kernels/linear.py b/src/step_py/kernels/linear.py
+index 9707ee9..3a505ab 100644
+--- a/src/step_py/kernels/linear.py
++++ b/src/step_py/kernels/linear.py
+@@ -58,7 +58,7 @@ def Linear(
+         )
+ 
+     elif isinstance(input, (StepOps, Tuple)):
+-        outer_dims = get_stream(input).shape[:-1]
++        outer_dims = get_stream(input).shape[1:-1]
+         if N == tile_config.n:  # TileM / TileMK (Not tiling N)
+             formatted_input = Promote(graph=step_graph, input=input, promote_rank=1)
+         else:  # TileMN / TileMNK (N is tiled)
+@@ -67,7 +67,7 @@ def Linear(
+             formatted_input = Streamify(
+                 step_graph, buff, [N // tile_config.n], buff_rank
+             )
+-            printer = PrinterContext(step_graph, formatted_input)
++
+     # ================= Load weight =================
+     formatted_weight = OffChipLoad(
+         underlying=weight,
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 81a8f8f..17e0365 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -106,18 +106,22 @@ def __init__(
+             self.n_byte = 4
+ 
+             stream_dtype = Tile(
+-                dtype=Float32(),
++                tile_dtype=Float32(),
+                 shape=(tile_row, tile_col),
+             )
+-            self._stream = Stream(dtype=stream_dtype, shape=self.out_shape_tiled)
++            self._stream = Stream(
++                stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
++            )
+         elif underlying.dtype == torch.float16:
+             self.n_byte = 2
+ 
+             stream_dtype = Tile(
+-                dtype=Float16(),
++                tile_dtype=Float16(),
+                 shape=(tile_row, tile_col),
+             )
+-            self._stream = Stream(dtype=stream_dtype, shape=self.out_shape_tiled)
++            self._stream = Stream(
++                stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
++            )
+         else:
+             raise ValueError(f"Unsupported dtype: {underlying.dtype}")
+ 
+@@ -175,6 +179,7 @@ class DynOffChipLoad(StepOps):
+ 
+     def __init__(
+         self,
++        graph: MultiDiGraph,
+         ref: Union[StepOps, Tuple[StepOps, int]],
+         underlying: torch.Tensor,
+         stride: Tuple[int, ...],
+@@ -200,27 +205,30 @@ def __init__(
+         self.tile_col = tile_col
+         self.par_dispatch = par_dispatch
+ 
++        ref_node = ref if isinstance(ref, StepOps) else ref[0]
++        graph.add_edge(ref_node, self)
++
+         if underlying.dtype == torch.float32:
+             self.n_byte = 4
+ 
+             stream_dtype = Tile(
+-                dtype=Float32(),
++                tile_dtype=Float32(),
+                 shape=(tile_row, tile_col),
+             )
+             ref_stream: Stream = get_stream(ref)
+             self._stream = Stream(
+-                dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
++                stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
+             )
+         elif underlying.dtype == torch.float16:
+             self.n_byte = 2
+ 
+             stream_dtype = Tile(
+-                dtype=Float16(),
++                tile_dtype=Float16(),
+                 shape=(tile_row, tile_col),
+             )
+             ref_stream: Stream = get_stream(ref)
+             self._stream = Stream(
+-                dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
++                stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
+             )
+         else:
+             raise ValueError(f"Unsupported dtype: {underlying.dtype}")
+@@ -278,7 +286,7 @@ def __init__(
+ 
+         input_stream: Stream = get_stream(input)
+         self._stream = Stream(
+-            dtype=input_stream.dtype,
++            stream_dtype=input_stream.stream_dtype,
+             shape=tuple(input_stream.shape + (repeat_factor,)),
+         )
+ 
+@@ -340,7 +348,7 @@ def __init__(
+         stream_shape = list(input_stream.shape)
+         stream_shape.insert(len(input_stream.shape) - promote_rank, 1)
+         self._stream = Stream(
+-            dtype=input_stream.dtype,
++            stream_dtype=input_stream.stream_dtype,
+             shape=tuple(stream_shape),
+         )
+ 
+@@ -417,7 +425,9 @@ def __init__(
+         ), "Input streams must have the same shape."
+ 
+         self._stream = Stream(
+-            dtype=self.fn.apply((in1_stream.dtype, in2_stream.dtype)),
++            stream_dtype=self.fn.apply(
++                (in1_stream.stream_dtype, in2_stream.stream_dtype)
++            ),
+             shape=self.in1.stream.shape,
+         )
+ 
+@@ -507,15 +517,17 @@ def __init__(
+         assert rank > 0, "Rank must be greater than 0."
+         assert (
+             in1_stream.shape == in2_stream.shape
+-        ), "Input streams must have the same shape."
++        ), f"Input streams must have the same shape. {in1_stream.shape} != {in2_stream.shape}"
+ 
+         self._stream = Stream(
+-            dtype=self.fn.apply((in1_stream.dtype, in2_stream.dtype)),
++            stream_dtype=self.fn.apply(
++                (in1_stream.stream_dtype, in2_stream.stream_dtype)
++            ),
+             shape=self.in1.stream.shape[: -self.rank],
+         )
+ 
+-        self.accum_tile_row = self._stream.dtype.shape[-2]
+-        self.accum_tile_col = self._stream.dtype.shape[-1]
++        self.accum_tile_row = self._stream.stream_dtype.shape[-2]
++        self.accum_tile_col = self._stream.stream_dtype.shape[-1]
+ 
+         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
+         input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
+@@ -583,7 +595,7 @@ def __init__(
+ 
+         in_stream: Stream = get_stream(input)
+         self._stream = [
+-            Stream(dtype=in_stream.dtype, shape=in_stream.shape)
++            Stream(stream_dtype=in_stream.stream_dtype, shape=in_stream.shape)
+             for _ in range(num_consumers)
+         ]
+ 
+@@ -638,14 +650,14 @@ def __init__(
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
+         par_dispatch: int,
+-        store_file_name: str = "output.npy",
++        store_file_name: str = "output",
+     ):
+         super().__init__()
+ 
+         self._input = input
+-        self.tensor_shape_tiled = input.stream.shape
+-        self.tile_row = input.stream.dtype.shape[0]
+-        self.tile_col = input.stream.dtype.shape[1]
++        self.tensor_shape_tiled = input.stream.shape[1:]
++        self.tile_row = input.stream.stream_dtype.shape[0]
++        self.tile_col = input.stream.stream_dtype.shape[1]
+         self.store_file_name = store_file_name
+         self.par_dispatch = par_dispatch
+ 
+@@ -708,11 +720,13 @@ def __init__(
+         self.rank = rank
+ 
+         in_stream: Stream = get_stream(input)
+-        assert isinstance(in_stream.dtype, Tile), "Input stream must be a Tile type."
++        assert isinstance(
++            in_stream.stream_dtype, Tile
++        ), "Input stream must be a Tile type."
+ 
+         buffer_shape = tuple(in_stream.shape[-rank:])
+         self._stream = Stream(
+-            dtype=Buffer(in_stream.dtype, buffer_shape),
++            stream_dtype=Buffer(buff_dtype=in_stream.stream_dtype, shape=buffer_shape),
+             shape=in_stream.shape[: -self.rank],
+         )
+ 
+@@ -776,13 +790,13 @@ def __init__(
+ 
+         in_stream: Stream = get_stream(input)
+         assert isinstance(
+-            in_stream.dtype, Buffer
++            in_stream.stream_dtype, Buffer
+         ), "Input stream must be a Buffer type."
+ 
+-        buffer_shape = in_stream.dtype.shape
+-        buffer_dtype = in_stream.dtype.dtype
++        buffer_shape = in_stream.stream_dtype.shape
++        buffer_dtype = in_stream.stream_dtype.buff_dtype
+         self._stream = Stream(
+-            dtype=buffer_dtype,
++            stream_dtype=buffer_dtype,
+             shape=in_stream.shape + tuple(repeat_factor) + buffer_shape,
+         )
+ 
+@@ -860,13 +874,15 @@ def __init__(
+         ), "Input stream shape must have 1s in the repeat rank dimensions."
+ 
+         assert isinstance(
+-            in_stream.dtype, Buffer
++            in_stream.stream_dtype, Buffer
+         ), "Input stream must be a Buffer type."
+ 
+-        buffer_shape = in_stream.dtype.shape
+-        buffer_dtype = in_stream.dtype.dtype
++        buffer_shape = in_stream.stream_dtype.shape
++        buffer_dtype = in_stream.stream_dtype.buff_dtype
+ 
+-        self._stream = Stream(dtype=buffer_dtype, shape=ref_stream.shape + buffer_shape)
++        self._stream = Stream(
++            stream_dtype=buffer_dtype, shape=ref_stream.shape + buffer_shape
++        )
+ 
+         input_node = input if isinstance(input, StepOps) else input[0]
+         graph.add_edge(input_node, self)
+@@ -950,7 +966,7 @@ def __init__(
+         new_names = sympy.symbols(f"{str(self)}_0:{num_consumers}")
+         self._stream = [
+             Stream(
+-                dtype=in_stream.dtype,
++                stream_dtype=in_stream.stream_dtype,
+                 shape=[new_names[i]] + in_stream.shape[-partition_rank:],
+             )
+             for i in range(num_consumers)
+diff --git a/src/step_py/utility_ops.py b/src/step_py/utility_ops.py
+index 7008950..3f6ecc9 100644
+--- a/src/step_py/utility_ops.py
++++ b/src/step_py/utility_ops.py
+@@ -2,7 +2,7 @@
+ from dataclasses import dataclass
+ import torch
+ from typing import List, Tuple, Union
+-from step_py.datatype import MultiHot, IndexN, Stream
++from step_py.datatype import MultiHot, Index, Stream
+ from step_py.ops import StepOps, get_stream
+ from networkx import MultiDiGraph
+ 
+@@ -66,7 +66,7 @@ def __init__(self, is_multihot: bool, tensor: torch.Tensor):
+         self.is_multihot = is_multihot
+         self.underlying = tensor
+ 
+-        dtype = MultiHot() if is_multihot else IndexN()
++        dtype = MultiHot() if is_multihot else Index()
+         self._stream = Stream(dtype=dtype, shape=tuple(tensor.shape[:-1]))
+ 
+     @property
+diff --git a/tests/test_expert.py b/tests/test_expert.py
+index 6ed0fe1..f649fc5 100644
+--- a/tests/test_expert.py
++++ b/tests/test_expert.py
+@@ -5,6 +5,10 @@
+ from step_py.ops import *
+ import numpy as np
+ from sim import simulate, HBMConfig
++from step_py.functions import map_fn
++from utils.gold_checking import check_gold_tensor
++from utils.draw_graph import save_graph_format
++from rewrite.broadcast import infer_broadcast
+ 
+ 
+ def test_expert_selection_generation():
+@@ -35,19 +39,177 @@ def test_expert_selection_generation():
+     )
+ 
+ 
+-def test_expert_mnk_mnk():
+-    B = 32
++def test_prefill_expert_mnk_mnk():
++    # ===================== Input Creation =====================
++    B = 2
++    N = 16
+     H = 64
+     MLP_HID = 128
+ 
+-    gate_tile_config = LinearTileConfig(m=1, n=16, k=16)
+-    up_tile_config = LinearTileConfig(m=1, n=16, k=16)
+-    down_tile_config = LinearTileConfig(m=1, n=16, k=16)
++    input = torch.randn(B, N, H)
+ 
+-    input = torch.randn(B, H)
++    linear_gate = torch.nn.Linear(H, MLP_HID, bias=False)
++    linear_up = torch.nn.Linear(H, MLP_HID, bias=False)
++    linear_down = torch.nn.Linear(MLP_HID, H, bias=False)
++
++    gold_gate = linear_gate(input)  # [B, N, MLP_HID]
++    gold_up = linear_up(input)  # [B, N, MLP_HID]
++
++    w_gate = linear_gate.weight.T.detach().clone().contiguous()  # [H, MLP_HID]
++    w_up = linear_up.weight.T.detach().clone().contiguous()  # [H, MLP_HID]
++    w_down = linear_down.weight.T.detach().clone().contiguous()  # [MLP_HID, H]
+ 
+     _, expert_selection = torch.topk(torch.randn(B, H), 2, dim=-1)
+ 
+     # pylint: disable=not-callable
+     expert_selection_one_hot = torch.nn.functional.one_hot(expert_selection)
+     expert_selection_multi_hot = expert_selection_one_hot.sum(dim=-2)
++
++    # ===================== Tiling Config =====================
++    gate_up_tile_config = LinearTileConfig(m=1, n=32, k=32)
++    down_tile_config = LinearTileConfig(m=1, n=32, k=32)
++
++    # ===================== FLOP Allocation =====================
++    GATE_COMPUTE_BW = 1022
++    UP_COMPUTE_BW = 1022
++    ACT_FN_COMPUTE_BW = 1022
++    MULT_COMPUTE_BW = 1022
++    DOWN_COMPUTE_BW = 1022
++
++    # ===================== Create Step Graph =====================
++    # ---------- Formatting Inputs ----------
++    # Input
++    step_graph: MultiDiGraph = MultiDiGraph()
++
++    in_load = OffChipLoad(
++        underlying=input,  # [B, N, H] => [B, N // gate_up_tile_config.m, H // gate_up_tile_config.k]
++        stride=(
++            N // gate_up_tile_config.m * H // gate_up_tile_config.k,
++            H // gate_up_tile_config.k,
++            1,
++        ),
++        out_shape_tiled=(
++            B,
++            N // gate_up_tile_config.m,
++            H // gate_up_tile_config.k,
++        ),
++        tile_row=gate_up_tile_config.m,
++        tile_col=gate_up_tile_config.k,
++        par_dispatch=4,
++    )  # [1, B, N // gate_up_tile_config.m, H // gate_up_tile_config.k]
++
++    buff_input = Bufferize(
++        graph=step_graph,
++        input=in_load,
++        rank=1,
++    )  # [1, B, N // gate_up_tile_config.m]
++
++    formatted_input = Streamify(
++        graph=step_graph,
++        input=buff_input,
++        repeat_factor=[MLP_HID // gate_up_tile_config.n],
++        rank=1,
++    )  # [1, B, N // gate_up_tile_config.m, MLP_HID // gate_up_tile_config.n, H // gate_up_tile_config.k]
++
++    # W_gate
++    w_gate_load = DynOffChipLoad(
++        graph=step_graph,
++        ref=buff_input,
++        underlying=w_gate,  # [H, MLP_HID] => [H // gate_up_tile_config.k, MLP_HID // gate_up_tile_config.n]
++        stride=(1, MLP_HID // gate_up_tile_config.n),
++        out_shape_tiled=(
++            MLP_HID // gate_up_tile_config.n,
++            H // gate_up_tile_config.k,
++        ),
++        tile_row=gate_up_tile_config.k,
++        tile_col=gate_up_tile_config.n,
++        par_dispatch=4,
++    )  # [1, B, N // gate_up_tile_config.m, MLP_HID // gate_up_tile_config.n, H // gate_up_tile_config.k]
++
++    # W_up
++    # w_up = DynOffChipLoad(
++    #     graph=step_graph,
++    #     ref=buff_input,
++    #     underlying=w_up,  # [H, MLP_HID] => [H // gate_up_tile_config.k, MLP_HID // gate_up_tile_config.n]
++    #     stride=(1, H // gate_up_tile_config.k),
++    #     out_shape_tiled=(
++    #         MLP_HID // gate_up_tile_config.n,
++    #         H // gate_up_tile_config.k,
++    #     ),
++    #     tile_row=gate_up_tile_config.k,
++    #     tile_col=gate_up_tile_config.n,
++    #     par_dispatch=4,
++    # )  # [1, B, N // gate_up_tile_config.m, MLP_HID // gate_up_tile_config.n, H // gate_up_tile_config.k]
++
++    # ---------- Computation ----------
++    # Linear (Gate)
++    gate = BinaryMapAccum(
++        graph=step_graph,
++        in1=formatted_input,
++        in2=w_gate_load,
++        fn=map_fn.Matmul(),
++        rank=1,
++        write_back_mu=False,
++        compute_bw=GATE_COMPUTE_BW,
++    )
++
++    print = OffChipStore(graph=step_graph, input=gate, par_dispatch=4)
++    # Linear (Up)
++    # up = BinaryMapAccum(
++    #     graph=step_graph,
++    #     in1=formatted_input,
++    #     in2=w_up,
++    #     fn=map_fn.Matmul(),
++    #     rank=1,
++    #     write_back_mu=False,
++    #     compute_bw=UP_COMPUTE_BW,
++    # )
++
++    # Activation (SiLU)
++
++    # Elementwise Multiplication (Gate * Up)
++
++    # Linear (Down)
++    # bufferize 1D
++    # streamify (H // down_tile_config.n)
++    # BinaryMapAccum (1d)
++
++    # Output
++    # output_gate = OffChipStore(
++    #     graph=step_graph,
++    #     input=gate,
++    #     par_dispatch=4,
++    #     store_file_name="gate_output",
++    # )
++    # output_up = OffChipStore(
++    #     graph=step_graph,
++    #     input=up,
++    #     par_dispatch=4,
++    #     store_file_name="up_output",
++    # )
++
++    # ================ Check whether the shapes match ================
++
++    # print(f"Gold (gate) shape: {gold_gate.shape}")
++    # print(f"Output shape: {output_gate.get_untiled_shape()}")
++
++    # print(f"Gold (up) shape: {gold_up.shape}")
++    # print(f"Output shape: {output_up.get_untiled_shape()}")
++
++    # ================ Rewrite passes ================
++    step_graph = infer_broadcast(step_graph)
++
++    # ================ Print the STeP Graph ================
++    OUTPUT_FILENAME = "linear_gate_up"
++    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++
++    # ================ Simulate & Check the output ================
++    simulate(
++        step_graph,
++        False,  # logging
++        HBMConfig(64, 8, 2, 2, 1, 14),
++        "/home/ginasohn/step_tl/graph.pb",
++    )
++
++    check_gold_tensor("output", gold_gate)
++    # check_gold_tensor("up_output", gold_up)
+diff --git a/tests/test_loader.py b/tests/test_loader.py
+new file mode 100644
+index 0000000..5a38376
+--- /dev/null
++++ b/tests/test_loader.py
+@@ -0,0 +1,61 @@
++import torch
++from step_py.ops import *
++from step_py.utility_ops import *
++from step_py.functions import map_fn
++from sim import simulate, HBMConfig
++from utils.shape_checking import is_valid_view
++from utils.gold_checking import check_gold_tensor
++from utils.draw_graph import save_graph_format
++from rewrite.broadcast import infer_broadcast
++from networkx import MultiDiGraph, drawing
++
++
++def test_prefill_expert_mnk_mnk():
++    # ===================== Input Creation =====================
++    B = 16
++    N = 64
++    H = 128
++
++    input_tensor = torch.randn(B, N, H)
++
++    step_graph: MultiDiGraph = MultiDiGraph()
++
++    input = OffChipLoad(
++        underlying=input_tensor,  # [B, N, H] => [B, N // 1, H // 32]
++        stride=(
++            N // 1 * H // 32,
++            H // 32,
++            1,
++        ),
++        out_shape_tiled=(
++            B,
++            N // 1,
++            H // 32,
++        ),
++        tile_row=1,
++        tile_col=32,
++        par_dispatch=4,
++    )  # [1, B, N // 1, H // 32]
++
++    print = OffChipStore(
++        graph=step_graph,
++        input=input,
++        par_dispatch=4,
++    )
++
++    # ================ Rewrite passes ================
++    step_graph = infer_broadcast(step_graph)
++
++    # ================ Print the STeP Graph ================
++    OUTPUT_FILENAME = "linear_gate_up"
++    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++
++    # ================ Simulate & Check the output ================
++    simulate(
++        step_graph,
++        False,  # logging
++        HBMConfig(64, 8, 2, 2, 1, 14),
++        "/home/ginasohn/step_tl/graph.pb",
++    )
++
++    check_gold_tensor("output", input_tensor)

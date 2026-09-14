@@ -1,0 +1,6 @@
+[
+  {
+    "sha": "b928013e395f881f9beb553ba23999bbad1dafed",
+    "raw_git_commit": "tree b15b18f83979b598b61b15bddd6f48d5c4cc8ca6\nparent 38085756fbb0079aa7e7417721614cba5b6b7392\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076841 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076841 -0700\n\nPreserve eager MoE routing and buffer boundaries in DFSIM\n"
+  }
+]

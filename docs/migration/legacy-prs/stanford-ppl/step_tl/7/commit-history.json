@@ -1,0 +1,18 @@
+[
+  {
+    "sha": "daa4f5db5c7014cf67e3cdd07aa346d3f9d39af9",
+    "raw_git_commit": "tree 4e87ddcf322f1c0a3d47f1be51d654fd7975dce1\nparent a3dbbd0bf870a905fd7486eeb1c34245b7b0b197\nauthor zhang677 <zgh23@stanford.edu> 1749661521 +0000\ncommitter zhang677 <zgh23@stanford.edu> 1749661521 +0000\n\nSome bug in infer_broadcast\n"
+  },
+  {
+    "sha": "4b91b3c733d9309a8c5929a6a7b5eff7ea2bb76b",
+    "raw_git_commit": "tree d57d911e08af12fc609c291d685ea123d163e26f\nparent daa4f5db5c7014cf67e3cdd07aa346d3f9d39af9\nauthor zhang677 <zgh23@stanford.edu> 1749662150 +0000\ncommitter zhang677 <zgh23@stanford.edu> 1749662150 +0000\n\nAdd shape debug\n"
+  },
+  {
+    "sha": "39b4e6d99809e207c4068c7b27eaac35bd71ba5f",
+    "raw_git_commit": "tree a068fc6fe1bdb8ca1f119cee33a764f81731f2ae\nparent 4b91b3c733d9309a8c5929a6a7b5eff7ea2bb76b\nauthor zhang677 <zgh23@stanford.edu> 1749662182 +0000\ncommitter zhang677 <zgh23@stanford.edu> 1749662182 +0000\n\nRemove extra debug printing\n"
+  },
+  {
+    "sha": "e172f932b0f707a6b440d2c7377c5fd8d654f690",
+    "raw_git_commit": "tree 983d3e0bd7e8e2c88f1afd0f88245d87e6ed350d\nparent 39b4e6d99809e207c4068c7b27eaac35bd71ba5f\nauthor zhang677 <zgh23@stanford.edu> 1749665935 +0000\ncommitter zhang677 <zgh23@stanford.edu> 1749665935 +0000\n\nUpdate flatten signature\n"
+  }
+]

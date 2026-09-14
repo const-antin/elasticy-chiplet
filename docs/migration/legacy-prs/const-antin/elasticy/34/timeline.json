@@ -1,0 +1,611 @@
+[
+  {
+    "sha": "a18dc0b1063afa28777b89355c131472de14ab9e",
+    "node_id": "C_kwDOPKac79oAKGExOGRjMGIxMDYzYWZhMjg3NzdiODkzNTVjMTMxNDcyZGUxNGFiOWU",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/a18dc0b1063afa28777b89355c131472de14ab9e",
+    "html_url": "https://github.com/const-antin/elasticy/commit/a18dc0b1063afa28777b89355c131472de14ab9e",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T00:53:24Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T00:57:20Z"
+    },
+    "tree": {
+      "sha": "290a02e141965f3f0b595173b6a2fefd2090772e",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/290a02e141965f3f0b595173b6a2fefd2090772e"
+    },
+    "message": "fix: publish remote PMU terminal links with their data",
+    "parents": [
+      {
+        "sha": "61e28dbeda448bf469ba5959d42e9cf27cd75374",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/61e28dbeda448bf469ba5959d42e9cf27cd75374",
+        "html_url": "https://github.com/const-antin/elasticy/commit/61e28dbeda448bf469ba5959d42e9cf27cd75374"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "db91dd58edcba1aec677fb3f7270e2a6003a589a",
+    "node_id": "C_kwDOPKac79oAKGRiOTFkZDU4ZWRjYmExYWVjNjc3ZmIzZjcyNzBlMmE2MDAzYTU4OWE",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/db91dd58edcba1aec677fb3f7270e2a6003a589a",
+    "html_url": "https://github.com/const-antin/elasticy/commit/db91dd58edcba1aec677fb3f7270e2a6003a589a",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:10:31Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:10:31Z"
+    },
+    "tree": {
+      "sha": "45ee6e4a3f7606718faf6b3015e4702980d2217a",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/45ee6e4a3f7606718faf6b3015e4702980d2217a"
+    },
+    "message": "test: construct remote PMU tiles across supported layouts",
+    "parents": [
+      {
+        "sha": "a18dc0b1063afa28777b89355c131472de14ab9e",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/a18dc0b1063afa28777b89355c131472de14ab9e",
+        "html_url": "https://github.com/const-antin/elasticy/commit/a18dc0b1063afa28777b89355c131472de14ab9e"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "324e2f661c5376cad07f4765768aebc0ae669a1a",
+    "node_id": "C_kwDOPKac79oAKDMyNGUyZjY2MWM1Mzc2Y2FkMDdmNDc2NTc2OGFlYmMwYWU2NjlhMWE",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/324e2f661c5376cad07f4765768aebc0ae669a1a",
+    "html_url": "https://github.com/const-antin/elasticy/commit/324e2f661c5376cad07f4765768aebc0ae669a1a",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:17:30Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:23:01Z"
+    },
+    "tree": {
+      "sha": "b0cc501c54cb038d28e837e6395a02c496352972",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/b0cc501c54cb038d28e837e6395a02c496352972"
+    },
+    "message": "fix: recover resident accumulator workspace without blocking spills",
+    "parents": [
+      {
+        "sha": "db91dd58edcba1aec677fb3f7270e2a6003a589a",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/db91dd58edcba1aec677fb3f7270e2a6003a589a",
+        "html_url": "https://github.com/const-antin/elasticy/commit/db91dd58edcba1aec677fb3f7270e2a6003a589a"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "0bd6456900c1ba877600982c2d32b83b276fa9e5",
+    "node_id": "C_kwDOPKac79oAKDBiZDY0NTY5MDBjMWJhODc3NjAwOTgyYzJkMzJiODNiMjc2ZmE5ZTU",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/0bd6456900c1ba877600982c2d32b83b276fa9e5",
+    "html_url": "https://github.com/const-antin/elasticy/commit/0bd6456900c1ba877600982c2d32b83b276fa9e5",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:36:50Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:37:33Z"
+    },
+    "tree": {
+      "sha": "4472f48e2cda28448769e4b138b7c4179ad19e00",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/4472f48e2cda28448769e4b138b7c4179ad19e00"
+    },
+    "message": "fix: promote reserved accumulator pages after donation",
+    "parents": [
+      {
+        "sha": "324e2f661c5376cad07f4765768aebc0ae669a1a",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/324e2f661c5376cad07f4765768aebc0ae669a1a",
+        "html_url": "https://github.com/const-antin/elasticy/commit/324e2f661c5376cad07f4765768aebc0ae669a1a"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c",
+    "node_id": "C_kwDOPKac79oAKDljYTZkMmQ3ZTYyYmJlOTZiNjU5ZmIyZDYyNzIzOTY0N2FiMWNiM2M",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c",
+    "html_url": "https://github.com/const-antin/elasticy/commit/9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:50:24Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:50:24Z"
+    },
+    "tree": {
+      "sha": "48f31c2f43a49a419916a166773192a7142eb7bb",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/48f31c2f43a49a419916a166773192a7142eb7bb"
+    },
+    "message": "test: separate PMU credit observation from grant driving",
+    "parents": [
+      {
+        "sha": "0bd6456900c1ba877600982c2d32b83b276fa9e5",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/0bd6456900c1ba877600982c2d32b83b276fa9e5",
+        "html_url": "https://github.com/const-antin/elasticy/commit/0bd6456900c1ba877600982c2d32b83b276fa9e5"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "bea7014898de5e04f3f185eb7bca377572cdf212",
+    "node_id": "C_kwDOPKac79oAKGJlYTcwMTQ4OThkZTVlMDRmM2YxODVlYjdiY2EzNzc1NzJjZGYyMTI",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/bea7014898de5e04f3f185eb7bca377572cdf212",
+    "html_url": "https://github.com/const-antin/elasticy/commit/bea7014898de5e04f3f185eb7bca377572cdf212",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:57:17Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T01:57:17Z"
+    },
+    "tree": {
+      "sha": "5abba3504bf8480080023904c3622cd58ec6fabc",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/5abba3504bf8480080023904c3622cd58ec6fabc"
+    },
+    "message": "test: document and automate PMU remote storage reproduction",
+    "parents": [
+      {
+        "sha": "9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c",
+        "html_url": "https://github.com/const-antin/elasticy/commit/9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "2ee9188242a307abf9dd88d92b0204ccc897d0fb",
+    "node_id": "C_kwDOPKac79oAKDJlZTkxODgyNDJhMzA3YWJmOWRkODhkOTJiMDIwNGNjYzg5N2QwZmI",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/2ee9188242a307abf9dd88d92b0204ccc897d0fb",
+    "html_url": "https://github.com/const-antin/elasticy/commit/2ee9188242a307abf9dd88d92b0204ccc897d0fb",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T02:08:36Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T02:08:36Z"
+    },
+    "tree": {
+      "sha": "bba536131fd557c176b6d31afc993c10ca68ba8d",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/bba536131fd557c176b6d31afc993c10ca68ba8d"
+    },
+    "message": "docs: pin fixed native query replay command",
+    "parents": [
+      {
+        "sha": "bea7014898de5e04f3f185eb7bca377572cdf212",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/bea7014898de5e04f3f185eb7bca377572cdf212",
+        "html_url": "https://github.com/const-antin/elasticy/commit/bea7014898de5e04f3f185eb7bca377572cdf212"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "b4523bb48c4e27455851682c904f6f7286762cdd",
+    "node_id": "C_kwDOPKac79oAKGI0NTIzYmI0OGM0ZTI3NDU1ODUxNjgyYzkwNGY2ZjcyODY3NjJjZGQ",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/b4523bb48c4e27455851682c904f6f7286762cdd",
+    "html_url": "https://github.com/const-antin/elasticy/commit/b4523bb48c4e27455851682c904f6f7286762cdd",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T02:21:28Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T02:21:28Z"
+    },
+    "tree": {
+      "sha": "82d3e3f71364f50b955c7b1e1b0264e5200dc070",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/82d3e3f71364f50b955c7b1e1b0264e5200dc070"
+    },
+    "message": "docs: record matching traces for all four bandwidth failures",
+    "parents": [
+      {
+        "sha": "2ee9188242a307abf9dd88d92b0204ccc897d0fb",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/2ee9188242a307abf9dd88d92b0204ccc897d0fb",
+        "html_url": "https://github.com/const-antin/elasticy/commit/2ee9188242a307abf9dd88d92b0204ccc897d0fb"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "id": 31073102123,
+    "node_id": "RFRE_lADOPKac788AAAABRIEnPM8AAAAHPBnpKw",
+    "url": "https://api.github.com/repos/const-antin/elasticy/issues/events/31073102123",
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "ready_for_review",
+    "commit_id": null,
+    "commit_url": null,
+    "created_at": "2026-09-14T02:27:44Z",
+    "performed_via_github_app": null
+  },
+  {
+    "sha": "60d2d0d6b48364716208293f619cc3cc05689f96",
+    "node_id": "C_kwDOPKac79oAKDYwZDJkMGQ2YjQ4MzY0NzE2MjA4MjkzZjYxOWNjM2NjMDU2ODlmOTY",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/60d2d0d6b48364716208293f619cc3cc05689f96",
+    "html_url": "https://github.com/const-antin/elasticy/commit/60d2d0d6b48364716208293f619cc3cc05689f96",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T02:37:12Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T02:37:12Z"
+    },
+    "tree": {
+      "sha": "35c48af4f4850606c1259d240389976f6b7291fa",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/35c48af4f4850606c1259d240389976f6b7291fa"
+    },
+    "message": "docs: distinguish boundary bandwidth from offchip stress credits",
+    "parents": [
+      {
+        "sha": "b4523bb48c4e27455851682c904f6f7286762cdd",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/b4523bb48c4e27455851682c904f6f7286762cdd",
+        "html_url": "https://github.com/const-antin/elasticy/commit/b4523bb48c4e27455851682c904f6f7286762cdd"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "created_at": "2026-09-14T16:27:14Z",
+    "updated_at": "2026-09-14T16:27:14Z",
+    "source": {
+      "type": "issue",
+      "issue": {
+        "url": "https://api.github.com/repos/const-antin/elasticy/issues/33",
+        "repository_url": "https://api.github.com/repos/const-antin/elasticy",
+        "labels_url": "https://api.github.com/repos/const-antin/elasticy/issues/33/labels{/name}",
+        "comments_url": "https://api.github.com/repos/const-antin/elasticy/issues/33/comments",
+        "events_url": "https://api.github.com/repos/const-antin/elasticy/issues/33/events",
+        "html_url": "https://github.com/const-antin/elasticy/issues/33",
+        "id": 5443677639,
+        "node_id": "I_kwDOPKac788AAAABRHftxw",
+        "number": 33,
+        "title": "Query-replay PMU group loses a stop boundary and emits foreign payloads (standalone reproducer)",
+        "user": {
+          "login": "const-antin",
+          "id": 55327006,
+          "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+          "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/const-antin",
+          "html_url": "https://github.com/const-antin",
+          "followers_url": "https://api.github.com/users/const-antin/followers",
+          "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+          "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+          "organizations_url": "https://api.github.com/users/const-antin/orgs",
+          "repos_url": "https://api.github.com/users/const-antin/repos",
+          "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/const-antin/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "labels": [],
+        "state": "open",
+        "locked": false,
+        "assignees": [
+          {
+            "login": "nsobotka",
+            "id": 90986529,
+            "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+            "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/nsobotka",
+            "html_url": "https://github.com/nsobotka",
+            "followers_url": "https://api.github.com/users/nsobotka/followers",
+            "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+            "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+            "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+            "repos_url": "https://api.github.com/users/nsobotka/repos",
+            "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          }
+        ],
+        "milestone": null,
+        "comments": 1,
+        "created_at": "2026-09-14T00:07:38Z",
+        "updated_at": "2026-09-14T16:29:02Z",
+        "closed_at": null,
+        "assignee": {
+          "login": "nsobotka",
+          "id": 90986529,
+          "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+          "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/nsobotka",
+          "html_url": "https://github.com/nsobotka",
+          "followers_url": "https://api.github.com/users/nsobotka/followers",
+          "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+          "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+          "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+          "repos_url": "https://api.github.com/users/nsobotka/repos",
+          "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "author_association": "OWNER",
+        "active_lock_reason": null,
+        "sub_issues_summary": {
+          "total": 0,
+          "completed": 0,
+          "percent_completed": 0
+        },
+        "issue_dependencies_summary": {
+          "blocked_by": 0,
+          "total_blocked_by": 0,
+          "blocking": 0,
+          "total_blocking": 0
+        },
+        "repository": {
+          "id": 1017552111,
+          "node_id": "R_kgDOPKac7w",
+          "name": "elasticy",
+          "full_name": "const-antin/elasticy",
+          "private": true,
+          "owner": {
+            "login": "const-antin",
+            "id": 55327006,
+            "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+            "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/const-antin",
+            "html_url": "https://github.com/const-antin",
+            "followers_url": "https://api.github.com/users/const-antin/followers",
+            "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+            "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+            "organizations_url": "https://api.github.com/users/const-antin/orgs",
+            "repos_url": "https://api.github.com/users/const-antin/repos",
+            "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/const-antin/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "html_url": "https://github.com/const-antin/elasticy",
+          "description": null,
+          "fork": false,
+          "url": "https://api.github.com/repos/const-antin/elasticy",
+          "forks_url": "https://api.github.com/repos/const-antin/elasticy/forks",
+          "keys_url": "https://api.github.com/repos/const-antin/elasticy/keys{/key_id}",
+          "collaborators_url": "https://api.github.com/repos/const-antin/elasticy/collaborators{/collaborator}",
+          "teams_url": "https://api.github.com/repos/const-antin/elasticy/teams",
+          "hooks_url": "https://api.github.com/repos/const-antin/elasticy/hooks",
+          "issue_events_url": "https://api.github.com/repos/const-antin/elasticy/issues/events{/number}",
+          "events_url": "https://api.github.com/repos/const-antin/elasticy/events",
+          "assignees_url": "https://api.github.com/repos/const-antin/elasticy/assignees{/user}",
+          "branches_url": "https://api.github.com/repos/const-antin/elasticy/branches{/branch}",
+          "tags_url": "https://api.github.com/repos/const-antin/elasticy/tags",
+          "blobs_url": "https://api.github.com/repos/const-antin/elasticy/git/blobs{/sha}",
+          "git_tags_url": "https://api.github.com/repos/const-antin/elasticy/git/tags{/sha}",
+          "git_refs_url": "https://api.github.com/repos/const-antin/elasticy/git/refs{/sha}",
+          "trees_url": "https://api.github.com/repos/const-antin/elasticy/git/trees{/sha}",
+          "statuses_url": "https://api.github.com/repos/const-antin/elasticy/statuses/{sha}",
+          "languages_url": "https://api.github.com/repos/const-antin/elasticy/languages",
+          "stargazers_url": "https://api.github.com/repos/const-antin/elasticy/stargazers",
+          "contributors_url": "https://api.github.com/repos/const-antin/elasticy/contributors",
+          "subscribers_url": "https://api.github.com/repos/const-antin/elasticy/subscribers",
+          "subscription_url": "https://api.github.com/repos/const-antin/elasticy/subscription",
+          "commits_url": "https://api.github.com/repos/const-antin/elasticy/commits{/sha}",
+          "git_commits_url": "https://api.github.com/repos/const-antin/elasticy/git/commits{/sha}",
+          "comments_url": "https://api.github.com/repos/const-antin/elasticy/comments{/number}",
+          "issue_comment_url": "https://api.github.com/repos/const-antin/elasticy/issues/comments{/number}",
+          "contents_url": "https://api.github.com/repos/const-antin/elasticy/contents/{+path}",
+          "compare_url": "https://api.github.com/repos/const-antin/elasticy/compare/{base}...{head}",
+          "merges_url": "https://api.github.com/repos/const-antin/elasticy/merges",
+          "archive_url": "https://api.github.com/repos/const-antin/elasticy/{archive_format}{/ref}",
+          "downloads_url": "https://api.github.com/repos/const-antin/elasticy/downloads",
+          "issues_url": "https://api.github.com/repos/const-antin/elasticy/issues{/number}",
+          "pulls_url": "https://api.github.com/repos/const-antin/elasticy/pulls{/number}",
+          "milestones_url": "https://api.github.com/repos/const-antin/elasticy/milestones{/number}",
+          "notifications_url": "https://api.github.com/repos/const-antin/elasticy/notifications{?since,all,participating}",
+          "labels_url": "https://api.github.com/repos/const-antin/elasticy/labels{/name}",
+          "releases_url": "https://api.github.com/repos/const-antin/elasticy/releases{/id}",
+          "deployments_url": "https://api.github.com/repos/const-antin/elasticy/deployments",
+          "created_at": "2025-07-10T17:55:54Z",
+          "updated_at": "2026-08-20T23:00:46Z",
+          "pushed_at": "2026-09-14T18:33:47Z",
+          "git_url": "git://github.com/const-antin/elasticy.git",
+          "ssh_url": "git@github.com:const-antin/elasticy.git",
+          "clone_url": "https://github.com/const-antin/elasticy.git",
+          "svn_url": "https://github.com/const-antin/elasticy",
+          "homepage": null,
+          "size": 111916,
+          "stargazers_count": 0,
+          "watchers_count": 0,
+          "language": "Bluespec",
+          "has_issues": true,
+          "has_projects": true,
+          "has_downloads": false,
+          "has_wiki": true,
+          "has_pages": false,
+          "has_discussions": true,
+          "forks_count": 0,
+          "mirror_url": null,
+          "archived": false,
+          "disabled": false,
+          "open_issues_count": 14,
+          "license": null,
+          "allow_forking": true,
+          "is_template": false,
+          "web_commit_signoff_required": false,
+          "has_pull_requests": true,
+          "pull_request_creation_policy": "all",
+          "topics": [],
+          "visibility": "private",
+          "forks": 0,
+          "open_issues": 14,
+          "watchers": 0,
+          "default_branch": "main",
+          "permissions": {
+            "admin": true,
+            "maintain": true,
+            "push": true,
+            "triage": true,
+            "pull": true
+          }
+        },
+        "body": "A decode query-replay PMU group emits a stored eight-tile block without its closing stop token, then continues into payloads that were never supplied to that PMU. The downstream BinaryMap subsequently fails with `left=0 right=3`.\n\n## Self-contained reproduction\n\nReproduction commit: https://github.com/const-antin/elasticy/commit/48bf7ad6b59eca3a0a725f6f450d19242335c6e2\n\n```sh\ngit clone git@github.com:const-antin/elasticy.git elasticy-pmu-repro\ncd elasticy-pmu-repro\ngit checkout 48bf7ad6b59eca3a0a725f6f450d19242335c6e2\npython3 repro/query-replay-pmu/reproduce.py\n```\n\nThe commit includes the exact hardware/runtime snapshot, full `PackedConfigs.bsv`, matching `instructions.hex`, and all 36 input/control hex files in `inputs.tar.gz`, with SHA-256 checks. The script initializes the pinned BSC contrib dependency, builds the model/runtime, extracts fresh inputs, runs four chiplets, and checks the trace. The source snapshot preserves the failing version; it is **not a fix** and includes the DSE's prerequisite hardware/runtime changes relative to 8741d0e.\n\nPrerequisites: Python 3.10+, BSC/bluetcl, Make, C/C++, Rust 1.88+ and Cargo, and access to the pinned DAM dependency. Tested on macOS arm64 with BSC 2025.07 (282e82e), Homebrew LLVM clang++, and Apple clang. See the bundled README for overrides and output locations. Successful reproduction prints `REPRODUCED` and exits 0; an unrelated crash does not count as reproduction.\n\n## Configuration\n\n- Workload: `qwen15b_b16_s2048-255dfae5bbc99137`; batch 16, context 2048, CP4/TP1 attention, projection TP4, seed 42.\n- 2x2 chiplets; effective GRID_N=3; SIM_SCALAR_BITS=1; one read/write tile credit per cycle.\n- Query-replay **group 136**, physical **PMU (1,12), configuration 1**.\n- Bufferize rank 2, storage_limit 5, eviction priority 4; no accumulation, retile/parallel mode, passthrough, or internal static repeat.\n- Folded RepeatRef rank 2, input_data=0, input_ref=2, output_idx=0.\n- External PMU inputs: query tiles on port 0, KV reference stream on port 2, returned replay requests on port 1. Output goes to group 142 at (4,13), port 0.\n\n## First divergence\n\nThe PMU receives eight-tile query sets, each ending with st=2. The first two sets replay 32 times each. The next request, received at chip cycle 25432, is `head=0x1002, deallocate=False, st=0`.\n\n| Event | Zero-based PMU output index | Chip cycle | Expected | Actual |\n|---|---:|---:|---|---|\n| Third set's first replay terminator | 519 | 25531 | payload ...7ce7, st=2, t_st=4 | same payload, st=0, t_st=4 |\n| First payload absent from input | 520 | 25533 | valid query replay data | `3d6bac5f516d9e1f720a70c620bac446ee109b4ddf7708a5196b71cb3c52bae7`, st=0, t_st=0 |\n| Downstream BinaryMap | pair 520, one-based | 25677 | matching stop levels | `left=0 right=3 opcode=ADD_BF16` |\n\nThe foreign payload is absent from **all 42 query tiles** accepted by that PMU before failure. The trace checker compares each returned replay against a FIFO-of-sets reference model, using the actual incoming replay/deallocation requests. The two PMUs immediately before the BinaryMap (142 and 143) correctly forward the observed prefixes with their configured promotion: the wrong boundary already exists at group 136's output.\n\n## DFSIM comparison\n\nAll three observed BinaryMap-failing cases pass pre-packing DFSIM, with byte-identical regenerated protobuf graphs, 128/128 output tiles, and no dataflow errors:\n\n| Chiplets | Attention CP/TP | Context | DFSIM cycles |\n|---:|---|---:|---:|\n| 4 | 4/1 | 2048 | 200,264 |\n| 16 | 1/16 | 2048 | 196,657 |\n| 36 | 2/18 | 512 | 38,487 |\n\nThe standalone issue script reproduces the 4-chiplet hardware failure. These DFSIM observations are supporting comparisons, not an assertion that this script reruns the compiler/DFSIM suite.\n\n## Remaining root-cause distinction\n\nThis localizes corruption to the query-replay PMU **group path**, but does not yet distinguish stale/incorrect reference issuance or forwarding in the folded RepeatRef path from storage/chain metadata corruption inside the PMU. RepeatRef supplies a reference/deallocation request; it does not directly rewrite returned data tiles. The PMU's raw reference output into folded RepeatRef is internal and was not captured by the interconnect trace. That is the next signal to inspect. No fix is proposed in this issue.\n\nValidated packaged replay: `REPRODUCED`, 251.3 seconds, with freshly built O2 hardware and extracted fixture inputs. Full result is in `repro/query-replay-pmu/validated-result.json`. The initial native build was interrupted and resumed from build intermediates; first-time compilation can exceed one hour.\n",
+        "reactions": {
+          "url": "https://api.github.com/repos/const-antin/elasticy/issues/33/reactions",
+          "total_count": 0,
+          "+1": 0,
+          "-1": 0,
+          "laugh": 0,
+          "hooray": 0,
+          "confused": 0,
+          "heart": 0,
+          "rocket": 0,
+          "eyes": 0
+        },
+        "timeline_url": "https://api.github.com/repos/const-antin/elasticy/issues/33/timeline",
+        "performed_via_github_app": null,
+        "state_reason": null,
+        "pinned_comment": null
+      }
+    },
+    "event": "cross-referenced"
+  }
+]

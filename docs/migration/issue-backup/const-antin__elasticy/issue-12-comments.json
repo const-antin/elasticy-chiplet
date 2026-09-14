@@ -1,0 +1,49 @@
+[
+  {
+    "url": "https://api.github.com/repos/const-antin/elasticy/issues/comments/5312024730",
+    "html_url": "https://github.com/const-antin/elasticy/issues/12#issuecomment-5312024730",
+    "issue_url": "https://api.github.com/repos/const-antin/elasticy/issues/12",
+    "id": 5312024730,
+    "node_id": "IC_kwDOPKac788AAAABPJ8Qmg",
+    "user": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "created_at": "2026-08-17T04:57:45Z",
+    "updated_at": "2026-08-17T04:57:45Z",
+    "body": "This was already root-caused and fixed during the tc=1024 flash-attention-cascade debugging \u2014 it's exactly the false positive you describe. The watchdog only sampled 4 fixed physical tiles (unit-index-0 of each compute type) plus the scheduler injection corner, so any placement that doesn't happen to route a live stream through those specific tiles goes dark to the watchdog even while the fabric is genuinely making progress. We confirmed it by raising the threshold from 5000 to 5,000,000 on the same instructions.hex: the run finished cleanly at cycle 27241 with no other changes.\n\nThe fix (watch every unit/port of every type, keeping \"activity = value changed since last cycle\" so parked flits still read as inactive) has been running on the integration branch for a while; I've now cherry-picked it onto main as #13. Once that merges this can be closed.",
+    "author_association": "COLLABORATOR",
+    "pin": null,
+    "reactions": {
+      "url": "https://api.github.com/repos/const-antin/elasticy/issues/comments/5312024730/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": null
+  }
+]

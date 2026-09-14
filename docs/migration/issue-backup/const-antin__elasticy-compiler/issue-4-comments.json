@@ -1,0 +1,49 @@
+[
+  {
+    "url": "https://api.github.com/repos/const-antin/elasticy-compiler/issues/comments/5321356330",
+    "html_url": "https://github.com/const-antin/elasticy-compiler/issues/4#issuecomment-5321356330",
+    "issue_url": "https://api.github.com/repos/const-antin/elasticy-compiler/issues/4",
+    "id": 5321356330,
+    "node_id": "IC_kwDOM86tws8AAAABPS10Kg",
+    "user": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "created_at": "2026-08-17T23:17:10Z",
+    "updated_at": "2026-08-17T23:17:10Z",
+    "body": "This is improved a lot: from 180 to 144 nodes. A lot of the improvement comes from back edges through the interconnect, but minor improvements through merging boundary PMUs with subsequent operators, and through a secondary merge of groups if greedy wasn't optimal.\n\nI don't think these groups are perfectly optimal, I'm sure there are ways to more effectively pack them. If we really want to optimize this, we'd need a true back tracking algorithm. But for now this is much better.\n\nNote, fixed a bug in the visualization script which made duplicated nodes only show up as one instance (UMap -> UMap in the same compute unit only showed as UMap), which made it seem like the group was under packed. ",
+    "author_association": "COLLABORATOR",
+    "pin": null,
+    "reactions": {
+      "url": "https://api.github.com/repos/const-antin/elasticy-compiler/issues/comments/5321356330/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": null
+  }
+]

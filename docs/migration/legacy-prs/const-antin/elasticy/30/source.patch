@@ -1,0 +1,1054 @@
+From 31b639a8a8a1abc9e4e683b1309f6c6cb6b6519d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Fri, 11 Sep 2026 23:21:33 -0700
+Subject: [PATCH] Pipeline address-stream readers and writers for one transfer
+ per cycle
+
+---
+ docs/address-stream.md                        |  21 ++
+ .../tests/io_credit/AddressStreamCancel.bsv   |  53 ++++
+ .../io_credit/AddressStreamThroughput.bsv     | 131 ++++++++++
+ .../io_credit/IOReadCreditAccounting.bsv      |  76 ++++++
+ .../tests/io_credit/IOReadCreditPrefetch.bsv  |  60 +++++
+ .../tests/io_credit/IOWriteCreditPrefetch.bsv |  57 +++++
+ sim/dam/tests/io_credit/README.md             |  23 ++
+ sim/dam/tests/io_credit/run.py                |  15 ++
+ src/SCU/elements/AddressStream.bsv            | 235 ++++++++++--------
+ src/SCU/elements/AddressStreamFile.bsv        |  17 +-
+ src/SCU/elements/ReconfigurableIOUnit.bsv     |  11 +-
+ .../AddressStreamIndexedPulseTest.bsv         |   3 +-
+ test/SCU/elements/AddressStreamTest.bsv       |   4 +-
+ test/SCU/elements/UnifiedIOWrapperTest.bsv    |   6 +-
+ 14 files changed, 597 insertions(+), 115 deletions(-)
+ create mode 100644 sim/dam/tests/io_credit/AddressStreamCancel.bsv
+ create mode 100644 sim/dam/tests/io_credit/AddressStreamThroughput.bsv
+ create mode 100644 sim/dam/tests/io_credit/IOReadCreditAccounting.bsv
+ create mode 100644 sim/dam/tests/io_credit/IOReadCreditPrefetch.bsv
+ create mode 100644 sim/dam/tests/io_credit/IOWriteCreditPrefetch.bsv
+ create mode 100644 sim/dam/tests/io_credit/README.md
+ create mode 100644 sim/dam/tests/io_credit/run.py
+
+diff --git a/docs/address-stream.md b/docs/address-stream.md
+index 5ee901bdea685954c1a4f63b897852ca5947cf87..e4761c8ba407961a3d7703f7b6445de7afb86ff8 100644
+--- a/docs/address-stream.md
++++ b/docs/address-stream.md
+@@ -90,3 +90,24 @@ make TOPFILE=test/SCU/Groups/UnifiedIOGroupMemoryTest.bsv \
+ It requires `PASS UnifiedIOGroup`; also reject any compiler warning that
+ `apply_scheduler_config` can never fire. Configuration must preempt the
+ always-enabled credit snapshot, otherwise the group never starts a stream.
++
++
++## Throughput and flow control
++
++Readers and writers can sustain one transfer per cycle when memory, credits,
++and downstream capacity permit it. The address walk advances when a request
++is accepted. Reads queue the corresponding stop metadata and preserve memory
++response order, so request issue, response acceptance, and output delivery can
++overlap. A new controlled walk may start in the same cycle as the previous
++walk issues its last beat, including single-beat pulse/address/KV commands.
++
++Eight response slots bound accepted but not yet acknowledged reads. Each read
++reserves a slot at issue and releases it at output acknowledgement. This also
++allows outstanding responses to drain during reconfiguration while buffered
++output is cancelled. The ordinary scheduler still reconfigures after stream
++completion. Read and write credit demand refill before depletion; grants are
++charged at request acceptance and unused grants survive reconfiguration.
++
++The file adapter pipelines its mock-memory response path. Real file navigation
++retains its sequential file-service latency. Throughput regressions and
++backpressure/cancellation tests are in `sim/dam/tests/io_credit`.
+diff --git a/sim/dam/tests/io_credit/AddressStreamCancel.bsv b/sim/dam/tests/io_credit/AddressStreamCancel.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7fd80da71e0d416f4cef5dece4d037977f94cc5
+--- /dev/null
++++ b/sim/dam/tests/io_credit/AddressStreamCancel.bsv
+@@ -0,0 +1,53 @@
++package AddressStreamCancel;
++import AddressStream::*;
++import Configs::*;
++import Types::*;
++import Parameters::*;
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import GetPut::*;
++import CommitIfc::*;
++(* synthesize *) module mkAddressStreamCancel(Empty);
++ let dut <- mkAddressStream;
++ Vector#(5,FIFOF#(Tile)) memory <- replicateM(mkPipelineFIFOF);
++ Reg#(UInt#(32)) cycle <- mkReg(0);
++ Reg#(UInt#(32)) requests <- mkReg(0);
++ Reg#(UInt#(32)) received <- mkReg(0);
++ Reg#(UInt#(3)) phase <- mkReg(0);
++ Reg#(Bool) earlyCancel <- mkReg(False);
++ rule tick;cycle<=cycle+1;endrule
++ rule watchdog (cycle==300);$fatal(1,"FAIL reconfiguration deadlocked with stalled output phase=%0d requests=%0d",phase,requests);endrule
++ rule configure (phase==0 || phase==2);
++  Bool early <- $test$plusargs("early-cancel");earlyCancel<=early;
++  AddressStreamCfg c=defaultAddressStreamCfg();c.shape[7]=phase==0 ? 64 : 3;c.stride[7]=8;c.base=phase==0 ? 0 : 1024;c.bits_per_beat=64;
++  dut.set_config(tagged Valid c,StreamID{id:phase==0 ? 7 : 8,compute_type:ComputeType_IO});phase<=phase+1;
++ endrule
++ rule issue ((phase==1 && cycle<80) || phase==3);
++  let r <- dut.request.get;memory[0].enq(zeroExtend(pack(r.address)));requests<=requests+1;
++ endrule
++ for(Integer i=1;i<5;i=i+1) begin
++  rule memoryStage;memory[i].enq(memory[i-1].first);memory[i-1].deq;endrule
++ end
++ rule reply (cycle>=30);dut.response.put(memory[4].first);memory[4].deq;endrule
++ // Never acknowledge the first stream's output. Reconfiguration must still
++ // drain its accepted memory responses and cancel its buffered output.
++ rule cancel (phase==1 && cycle>=(earlyCancel ? 20 : 80));
++  dut.set_config(tagged Invalid,StreamID{id:7,compute_type:ComputeType_IO});
++  if(requests!=8)$fatal(1,"FAIL response capacity reservation requests=%0d",requests);
++  phase<=2;requests<=0;
++ endrule
++ rule drain (phase==3 &&& dut.send_data.dataout matches tagged Valid .bits);
++  ChannelMessage m=unpack(bits);
++  if(m.id.sid.id!=8)$fatal(1,"FAIL stale response survived reconfiguration");
++  if(m.body==tagged Tag_EndToken)begin
++   if(received!=3 || requests!=3)$fatal(1,"FAIL replacement stream counts");
++   phase<=4;
++  end else if(m.body matches tagged Tag_Data {.d,.st,.lt} &&& d matches tagged Tag_Tile .t)begin
++   if(t!=zeroExtend(pack(1024+received*8)))$fatal(1,"FAIL replacement payload");received<=received+1;
++  end else $fatal(1,"FAIL response type");
++  dut.send_data.ack;
++ endrule
++ rule finish (phase==4 && dut.done);$display("PASS cancellation with full output, delayed responses, replacement stream");$finish(0);endrule
++endmodule
++endpackage
+diff --git a/sim/dam/tests/io_credit/AddressStreamThroughput.bsv b/sim/dam/tests/io_credit/AddressStreamThroughput.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8499533f5371efc3943d66559ba33860c44a39b
+--- /dev/null
++++ b/sim/dam/tests/io_credit/AddressStreamThroughput.bsv
+@@ -0,0 +1,131 @@
++package AddressStreamThroughput;
++import AddressStream::*;
++import Configs::*;
++import Types::*;
++import Parameters::*;
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import GetPut::*;
++import CommitIfc::*;
++
++// Exercise every address-start mode in both directions. Controlled cases use
++// one- or two-beat invocations so a per-command setup bubble also fails tx=1.
++(* synthesize *) module mkAddressStreamThroughput(Empty);
++ let dut <- mkAddressStream;
++ Vector#(5, FIFOF#(Tile)) memory <- replicateM(mkPipelineFIFOF);
++ for(Integer i=1;i<5;i=i+1) begin
++  rule memoryStage;memory[i].enq(memory[i-1].first);memory[i-1].deq;endrule
++ end
++ Reg#(UInt#(5)) phase <- mkReg(0);
++ Reg#(Bool) running <- mkReg(False);
++ Reg#(Bool) stalled <- mkReg(False);
++ Reg#(UInt#(32)) cycle <- mkReg(0);
++ Reg#(UInt#(32)) requests <- mkReg(0);
++ Reg#(UInt#(32)) received <- mkReg(0);
++ Reg#(UInt#(32)) controls <- mkReg(0);
++ Reg#(UInt#(32)) firstRequest <- mkReg(0);
++ Reg#(UInt#(32)) lastRequest <- mkReg(0);
++ Reg#(UInt#(32)) firstOutput <- mkReg(0);
++ Reg#(UInt#(32)) lastOutput <- mkReg(0);
++ Reg#(Bool) sawEnd <- mkReg(False);
++ Reg#(Maybe#(ChannelMessageBits)) held <- mkReg(tagged Invalid);
++ StreamID sid=StreamID{id:7,compute_type:ComputeType_IO};
++ Bool writing=(phase>=6 && phase<12) || (phase==13 || phase==15 || phase==16);
++ UInt#(5) mode=phase<12 ? phase%6 : (phase==16 ? 7 : phase>=14 ? 6 : 0);
++ Bool transpose=phase==12 || phase==13;
++ Bool controlled=(mode>=1 && mode<=4) || mode==6 || mode==7;
++ UInt#(32) commandCount=(mode==3 || mode==7) ? 64 : 128;
++ function UInt#(64) expectedAddress(UInt#(32) n);
++  UInt#(64) i=zeroExtend(n);
++  return mode==1 ? 16 : (mode==3 || mode==7) ? 16+(i/2)*64+(i%2)*8 : mode==4 ? 16+i*64+8 : 16+i*8;
++ endfunction
++ function Tile transposePattern(UInt#(32) n, Bool transposed);
++  Vector#(TMul#(TILE_SIZE,TILE_SIZE),Scalar) values=replicate(0);
++  for(Integer r=0;r<valueOf(TILE_SIZE);r=r+1)
++   for(Integer c=0;c<valueOf(TILE_SIZE);c=c+1)
++    values[r*valueOf(TILE_SIZE)+c]=unpack(truncate(pack(n+fromInteger(transposed ? 2*r+c : r+2*c))));
++  return pack(values);
++ endfunction
++ function Tile payload(UInt#(32) n);
++  return transpose ? transposePattern(n,False) : zeroExtend(pack(expectedAddress(n))) | ('1 << 64);
++ endfunction
++ function ChannelMessageBits message(Tile value, Bool ended);
++  return pack(ChannelMessage{id:GlobalPortID{sid:sid,pid:0},body:ended ? tagged Tag_EndToken : tagged Tag_Data tuple3(tagged Tag_Tile value,0,0)});
++ endfunction
++ rule tick;cycle<=cycle+1;endrule
++ rule watchdog (cycle==20000);$fatal(1,"FAIL throughput timeout phase=%0d requests=%0d outputs=%0d controls=%0d",phase,requests,received,controls);endrule
++ rule configure (!running);
++  Bool bp <- $test$plusargs("backpressure");stalled<=bp;
++  AddressStreamCfg c=defaultAddressStreamCfg();
++  c.direction=writing ? tagged Write{input_idx:2} : tagged Read{output_idx:0};
++  c.base=16;c.shape[7]=controlled ? (mode==3 ? 2 : 1) : 128;c.stride[7]=8;
++  c.bits_per_beat=transpose ? fromInteger(valueOf(SizeOf#(Tile))) : 64;c.transposed=transpose;c.file_path_id=-1;
++  if(mode==1)c.start=tagged Pulse{input_idx:0,trigger_rank:0};
++  if(mode==6)c.start=tagged IndexedPulse{input_idx:0,scale:8,trigger_rank:0};
++  if(mode==7)begin c.start=tagged Address{input_idx:0,scale:64};c.write_advance_rank=tagged Valid 1;end
++  if(mode==2)c.start=tagged Address{input_idx:0,scale:8};
++  if(mode==3 || mode==4)c.start=tagged KV{idx_in_idx:0,seq_len_in_idx:1,row_stride:64,position_stride:8,last_only:mode==4,trigger_rank:0};
++  if(mode==5)begin c.shape[6]=8;c.shape[7]=16;c.stride[6]=128;c.ragged[6]=True;c.ragged_extents=replicate(16);end
++  dut.set_config(tagged Valid c,sid);running<=True;
++ endrule
++ rule driveControls (running && controlled && controls<=commandCount);
++  ChannelMessage control=unpack(message(zeroExtend(pack(controls)),controls==commandCount));
++  if(controls<commandCount)control.body=tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(controls)),truncate(controls%3),truncate(controls%2));
++  dut.recv_control0.datain(pack(control));
++  if(mode==3 || mode==4)dut.recv_control1.datain(message(mode==4 ? 2 : 1,controls==commandCount));
++ endrule
++ rule consumeControls (running && controlled && dut.recv_control0.accept);
++  if((mode==3 || mode==4) && !dut.recv_control1.accept)$fatal(1,"FAIL KV control pair split");
++  controls<=controls+1;
++ endrule
++ rule driveWrites (running && writing);
++  ChannelMessage dataMessage=unpack(message(payload(requests),requests==128));
++  if(mode==7 && requests<128)dataMessage.body=tagged Tag_Data tuple3(tagged Tag_Tile payload(requests),requests%2==1 ? 1 : 0,0);
++  dut.recv_data.datain(pack(dataMessage));
++ endrule
++ rule issue (running && (!stalled || !writing || cycle%11>=4));
++  let r <- dut.request.get;
++  if(requests>=128 || r.write!=writing || r.address!=expectedAddress(requests))$fatal(1,"FAIL request phase=%0d n=%0d address=%0d expected=%0d",phase,requests,r.address,expectedAddress(requests));
++  if(writing)begin
++   Tile expected=transpose ? transposePattern(requests,True) : zeroExtend(pack(expectedAddress(requests)));
++   if(r.data!=expected)$fatal(1,"FAIL write payload phase=%0d n=%0d",phase,requests);
++  end else memory[0].enq(payload(requests));
++  if(requests==0)firstRequest<=cycle;
++  lastRequest<=cycle;requests<=requests+1;
++ endrule
++ rule reply (running && memory[4].notEmpty && (!stalled || cycle%11>=4));
++  dut.response.put(memory[4].first);memory[4].deq;
++ endrule
++ rule drain (running && !writing &&& dut.send_data.dataout matches tagged Valid .bits);
++  if(held matches tagged Valid .previous &&& bits!=previous)$fatal(1,"FAIL output changed under backpressure");
++  if(stalled && cycle%13<5)held<=tagged Valid bits;
++  else begin
++   held<=tagged Invalid;
++   ChannelMessage m=unpack(bits);
++   if(m.id.sid!=sid)$fatal(1,"FAIL response stream id");
++   if(m.body==tagged Tag_EndToken)begin
++    if(received!=128 || dut.done)$fatal(1,"FAIL premature End");sawEnd<=True;
++   end else if(m.body matches tagged Tag_Data {.d,.st,.lt} &&& d matches tagged Tag_Tile .tile) begin
++    Tile expected=transpose ? transposePattern(received,True) : zeroExtend(pack(expectedAddress(received)));
++    StopToken expectedStop=controlled ? (mode==3 ? (received%2==1 ? 2 : 0) : 1) : (mode==5 ? (received==127 ? 2 : received%16==15 ? 1 : 0) : (received==127 ? 1 : 0));
++    UInt#(32) command=mode==3 ? received/2 : received;
++    TileSt expectedLogical=mode==3 ? 1+truncate(command%2) : 0;
++    if(mode==1 || mode==6)begin expectedStop=1+truncate(command%3);expectedLogical=truncate(command%2);end
++    if(mode==3 && received%2==1)expectedStop=2+truncate(command%3);
++    if(tile!=expected || st!=expectedStop || lt!=expectedLogical)$fatal(1,"FAIL response metadata/data phase=%0d n=%0d st=%0d lt=%0d",phase,received,st,lt);
++    if(received==0)firstOutput<=cycle;
++    lastOutput<=cycle;received<=received+1;
++   end else $fatal(1,"FAIL unexpected response");
++   dut.send_data.ack;
++  end
++ endrule
++ rule finish (running && dut.done);
++  if(requests!=128 || (!writing && (!sawEnd || received!=128)))$fatal(1,"FAIL incomplete phase=%0d",phase);
++  if(!stalled && (lastRequest-firstRequest!=127 || (!writing && lastOutput-firstOutput!=127)))$fatal(1,"FAIL tx=1 phase=%0d request_span=%0d output_span=%0d",phase,lastRequest-firstRequest,lastOutput-firstOutput);
++  $display("PASS phase=%0d write=%0d mode=%0d stalled=%0d request_span=%0d output_span=%0d",phase,writing,mode,stalled,lastRequest-firstRequest,lastOutput-firstOutput);
++  if(phase==16)$finish(0);
++  phase<=phase+1;running<=False;requests<=0;received<=0;controls<=0;sawEnd<=False;
++ endrule
++endmodule
++endpackage
+diff --git a/sim/dam/tests/io_credit/IOReadCreditAccounting.bsv b/sim/dam/tests/io_credit/IOReadCreditAccounting.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..f58f0d2117a933535e10588e72e51c35bf6390d9
+--- /dev/null
++++ b/sim/dam/tests/io_credit/IOReadCreditAccounting.bsv
+@@ -0,0 +1,76 @@
++package IOReadCreditAccounting;
++import AddressStream::*; import ReconfigurableIOUnit::*; import OffChipCredit::*;
++import Configs::*; import Types::*; import Parameters::*; import Vector::*;
++import FIFOF::*; import GetPut::*; import CommitIfc::*;
++(* synthesize *) module mkIOReadCreditAccounting(Empty);
++ Vector#(NUM_INPUTS,FIFOF#(ChannelMessageBits)) ins <- replicateM(mkFIFOF);
++ Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outs <- replicateM(mkFIFOF);
++ StreamID sid=StreamID{id:0,compute_type:ComputeType_IO};
++ Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Valid GlobalPortID{sid:sid,pid:0});
++ let dut <- mkReconfigurableIOUnitRDA(ins,outs,id,0);
++ Reg#(Bool) groupWant[2] <- mkCReg(2,False);
++ Reg#(Bool) systemWant <- mkReg(False);
++ function Bool want(UInt#(8) j)=systemWant;
++ function Bool noWant(UInt#(8) j)=False;
++ function UInt#(32) cost(UInt#(8) j)=1;
++ let hub <- mkOffChipCreditMultiArbiter(1,1,1,1,1,want,cost,noWant,cost);
++ Reg#(UInt#(32)) cycle <- mkReg(0);
++ Reg#(UInt#(32)) grants <- mkReg(0);
++ Reg#(UInt#(32)) requests <- mkReg(0);
++ Reg#(UInt#(32)) responses <- mkReg(0);
++ Reg#(UInt#(32)) received <- mkReg(0);
++ Reg#(UInt#(32)) pausedGrants <- mkReg(0);
++ Reg#(UInt#(32)) resumeAt <- mkReg(0);
++ Reg#(UInt#(3)) phase <- mkReg(0);
++ FIFOF#(Tuple2#(UInt#(64),UInt#(32))) pending <- mkFIFOF;
++ function AddressStreamCfg readerConfig();
++  AddressStreamCfg c=defaultAddressStreamCfg();c.direction=tagged Read{output_idx:0};
++  c.shape[7]=64;c.stride[7]=128;c.bits_per_beat=1024;c.file_path_id=-1;return c;
++ endfunction
++ rule tick;
++  cycle<=cycle+1;
++  if(cycle==3000)$fatal(1,"FAIL timeout");
++ endrule
++ rule check_accounting;
++  if(requests>grants)$fatal(1,"FAIL issued uncredited memory request");
++  if(grants-requests>8)$fatal(1,"FAIL unbounded read-credit prefetch balance=%0d",grants-requests);
++  if(cycle==80 && (grants<4 || requests!=2))$fatal(1,"FAIL did not prefetch during outstanding request grants=%0d requests=%0d",grants,requests);
++  if(cycle==350)pausedGrants<=grants;
++  if(cycle==399 && pausedGrants!=grants)$fatal(1,"FAIL kept taking grants under sustained output backpressure");
++ endrule
++ rule sampleGroup (phase!=0);groupWant[1]<=dut.control.offchip_read_credit_wanted;endrule
++ rule sampleSystem (phase!=0);systemWant<=groupWant[1];endrule
++ rule grant (phase!=0);
++  let g=hub.read_granted(0);dut.control.offchip_read_credit_grant(g);dut.control.offchip_write_credit_grant(False);
++
++ endrule
++ rule count_grants (hub.read_granted(0));grants<=grants+1;endrule
++ rule configure (phase==0 || (phase==2 && cycle>=resumeAt));
++  dut.control.set_new_config(tagged Valid (tagged Tag_AddressStream readerConfig()),sid);
++  phase<=phase==0?1:3;
++ endrule
++ rule issue (phase==1 || phase==3);
++  let r <- dut.request.get;
++  if(r.write || r.address!=zeroExtend((requests%64)*128))$fatal(1,"FAIL request type/address");
++  pending.enq(tuple2(r.address,requests==0?128:cycle+3));requests<=requests+1;
++ endrule
++ rule reply (pending.notEmpty && cycle>=tpl_2(pending.first));
++  dut.response.put(zeroExtend(pack(tpl_1(pending.first))));pending.deq;responses<=responses+1;
++ endrule
++ rule drain ((phase==1 || phase==3) && !(cycle>=200 && cycle<400));
++  ChannelMessage m=unpack(outs[0].first);outs[0].deq;
++  if(m.body==tagged Tag_EndToken)begin
++   if(phase==1)begin
++    if(received!=64 || requests!=64 || responses!=64)$fatal(1,"FAIL first stream counts");
++    dut.control.set_new_config(tagged Invalid,sid);phase<=2;resumeAt<=cycle+32;
++   end else begin
++    if(received!=128 || requests!=128 || responses!=128)$fatal(1,"FAIL second stream counts");
++    $display("PASS delayed response, output backpressure, bounded late grants and reconfiguration: requests=%0d responses=%0d tiles=%0d grants=%0d balance=%0d",requests,responses,received,grants,grants-requests);$finish(0);
++   end
++  end else if(m.body matches tagged Tag_Data {.d, .st, .lt} &&& d matches tagged Tag_Tile .t)begin
++   if(t!=zeroExtend(pack((received%64)*128)))$fatal(1,"FAIL payload order");
++   received<=received+1;
++  end else $fatal(1,"FAIL unexpected output");
++ endrule
++endmodule
++endpackage
+diff --git a/sim/dam/tests/io_credit/IOReadCreditPrefetch.bsv b/sim/dam/tests/io_credit/IOReadCreditPrefetch.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b284ec2b91beb5343b7a23b3a0e385c9f447605
+--- /dev/null
++++ b/sim/dam/tests/io_credit/IOReadCreditPrefetch.bsv
+@@ -0,0 +1,60 @@
++package IOReadCreditPrefetch;
++import AddressStream::*;
++import AddressStreamFile::*;
++import ReconfigurableIOUnit::*;
++import OffChipCredit::*;
++import Configs::*;
++import Types::*;
++import Parameters::*;
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import GetPut::*;
++import CommitIfc::*;
++(* synthesize *) module mkIOReadCreditPrefetch(Empty);
++ Vector#(NUM_INPUTS,FIFOF#(ChannelMessageBits)) ins <- replicateM(mkPipelineFIFOF);
++ Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outs <- replicateM(mkPipelineFIFOF);
++ StreamID sid=StreamID{id:0,compute_type:ComputeType_IO};
++ Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Valid GlobalPortID{sid:sid,pid:0});
++ Reg#(Bool) started <- mkReg(False);
++ let dut <- mkReconfigurableIOUnitRDA(ins,outs,id,0);
++ let memory <- mkAddressStreamFile(dut.request,dut.response);
++ Reg#(Bool) groupWant[2] <- mkCReg(2,False);
++ Reg#(Bool) systemWant <- mkReg(False);
++ function Bool want(UInt#(8) j)=systemWant;
++ function Bool noWant(UInt#(8) j)=False;
++ function UInt#(32) cost(UInt#(8) j)=1;
++ let hub <- mkOffChipCreditMultiArbiter(1,2,1,2,1,want,cost,noWant,cost);
++ Reg#(Bool) direct <- mkReg(False);
++ rule sampleGroup (started);groupWant[1]<=dut.control.offchip_read_credit_wanted;endrule
++ rule sampleSystem (started);systemWant<=groupWant[1];endrule
++ rule grant (started);
++  dut.control.offchip_read_credit_grant(direct || hub.read_granted(0));
++  dut.control.offchip_write_credit_grant(False);
++ endrule
++ Reg#(UInt#(32)) cycle <- mkReg(0);
++ Reg#(UInt#(32)) count <- mkReg(0);
++ Reg#(UInt#(32)) first <- mkReg(0);
++ Reg#(UInt#(32)) last <- mkReg(0);
++ rule tick;cycle<=cycle+1;if(cycle==10000)$fatal(1,"FAIL timeout");endrule
++ rule configure (!started);
++  Bool mode <- $test$plusargs("direct-grants");direct<=mode;
++  AddressStreamCfg c=defaultAddressStreamCfg();
++  c.direction=tagged Read{output_idx:0};c.shape[7]=1024;c.stride[7]=128;c.bits_per_beat=1024;c.file_path_id=-1;
++  dut.control.set_new_config(tagged Valid (tagged Tag_AddressStream c),sid);
++  memory.configure(tagged Valid c);started<=True;
++ endrule
++ rule drain (started && outs[0].notEmpty);
++  ChannelMessage m=unpack(outs[0].first);outs[0].deq;
++  if(m.body==tagged Tag_EndToken) begin
++   if(count!=1024)$fatal(1,"FAIL count %0d",count);
++   if(last-first!=1023)$fatal(1,"FAIL refill bubbles: 1024 tiles span=%0d expected=1023",last-first);
++   $display("PASS direct=%0d count=%0d first=%0d last=%0d span=%0d end=%0d",direct,count,first,last,last-first,cycle);$finish(0);
++  end else begin
++   if(count==0)first<=cycle;
++   if(count<20)$display("DATA cycle=%0d gap=%0d",cycle,cycle-last);
++   last<=cycle;count<=count+1;
++  end
++ endrule
++endmodule
++endpackage
+diff --git a/sim/dam/tests/io_credit/IOWriteCreditPrefetch.bsv b/sim/dam/tests/io_credit/IOWriteCreditPrefetch.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e15d144314c52c383965e15b275beace9456913
+--- /dev/null
++++ b/sim/dam/tests/io_credit/IOWriteCreditPrefetch.bsv
+@@ -0,0 +1,57 @@
++package IOWriteCreditPrefetch;
++import AddressStream::*;
++import ReconfigurableIOUnit::*;
++import OffChipCredit::*;
++import Configs::*;
++import Types::*;
++import Parameters::*;
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import GetPut::*;
++(* synthesize *) module mkIOWriteCreditPrefetch(Empty);
++ Vector#(NUM_INPUTS,FIFOF#(ChannelMessageBits)) ins <- replicateM(mkPipelineFIFOF);
++ Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outs <- replicateM(mkPipelineFIFOF);
++ StreamID sid=StreamID{id:0,compute_type:ComputeType_IO};
++ Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Valid GlobalPortID{sid:sid,pid:0});
++ let dut <- mkReconfigurableIOUnitRDA(ins,outs,id,0);
++ Reg#(Bool) started <- mkReg(False);
++ Reg#(Bool) groupWant[2] <- mkCReg(2,False);
++ Reg#(Bool) systemWant <- mkReg(False);
++ function Bool want(UInt#(8) j)=systemWant;
++ function Bool noWant(UInt#(8) j)=False;
++ function UInt#(32) cost(UInt#(8) j)=1;
++ let hub <- mkOffChipCreditMultiArbiter(1,1,1,1,1,noWant,cost,want,cost);
++ Reg#(UInt#(32)) cycle <- mkReg(0);
++ Reg#(UInt#(32)) supplied <- mkReg(0);
++ Reg#(UInt#(32)) count <- mkReg(0);
++ Reg#(UInt#(32)) first <- mkReg(0);
++ Reg#(UInt#(32)) last <- mkReg(0);
++ rule tick;cycle<=cycle+1;if(cycle==15000)$fatal(1,"FAIL writer timeout");endrule
++ rule configure (!started);
++  AddressStreamCfg c=defaultAddressStreamCfg();
++  c.direction=tagged Write{input_idx:0};c.shape[7]=1024;c.stride[7]=128;c.bits_per_beat=1024;c.file_path_id=-1;
++  dut.control.set_new_config(tagged Valid (tagged Tag_AddressStream c),sid);started<=True;
++ endrule
++ rule sampleGroup (started);groupWant[1]<=dut.control.offchip_write_credit_wanted;endrule
++ rule sampleSystem (started);systemWant<=groupWant[1];endrule
++ rule grant (started);
++  dut.control.offchip_read_credit_grant(False);
++  dut.control.offchip_write_credit_grant(hub.write_granted(0));
++ endrule
++ rule supply (started && supplied<=1024);
++  ChannelMessage m=ChannelMessage{id:GlobalPortID{sid:sid,pid:0},body:tagged Tag_EndToken};
++  if(supplied<1024)m.body=tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(supplied)),supplied==1023?1:0,0);
++  ins[0].enq(pack(m));supplied<=supplied+1;
++ endrule
++ rule memory (started);
++  let r <- dut.request.get;
++  if(!r.write || r.address!=zeroExtend(count)*128 || r.data!=zeroExtend(pack(count)))$fatal(1,"FAIL writer payload/address");
++  if(count==0)first<=cycle;last<=cycle;count<=count+1;
++ endrule
++ rule finish (started && dut.control.all_outputs_end_token_dequeued);
++  if(count!=1024 || last-first!=1023)$fatal(1,"FAIL writer throughput count=%0d span=%0d expected=1023",count,last-first);
++  $display("PASS writer count=%0d span=%0d",count,last-first);$finish(0);
++ endrule
++endmodule
++endpackage
+diff --git a/sim/dam/tests/io_credit/README.md b/sim/dam/tests/io_credit/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6671888c5320a52c152108cc1d1b86966dc4411
+--- /dev/null
++++ b/sim/dam/tests/io_credit/README.md
+@@ -0,0 +1,23 @@
++# Address-stream throughput and credit regressions
++
++Run from the elasticy repository with `bsc` and a C++ compiler on PATH:
++
++```sh
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test AddressStreamThroughput
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test AddressStreamThroughput --plusarg backpressure
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test IOReadCreditPrefetch
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test IOWriteCreditPrefetch
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test IOReadCreditAccounting
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test AddressStreamCancel
++python3 sim/dam/tests/io_credit/run.py --build-dir /tmp/io-tests --test AddressStreamCancel --plusarg early-cancel
++```
++
++Optionally pass `--bsv-seed PATH_TO_COMPATIBLE_BSV_CACHE` to accelerate dependency compilation. Tests use GRID_N=2 and four-bit scalars; BSC checks source dependencies when using a seed. Reuse the build directory to avoid redundant dependency copies.
++
++`AddressStreamThroughput` checks 17 read/write cases: self-started, pulse, address, KV, last-only KV, ragged, transpose, indexed pulse, and repeated writes within a controlled address. Every case must issue 128 requests in 127 cycles; reads must also deliver 128 tiles in 127 cycles despite five cycles of memory latency. Controlled cases use back-to-back one- or two-beat commands and varying stop metadata. It checks addresses, data masking, asymmetric transpose data, response order, stops, and End. The backpressure variant stalls memory responses, write acceptance, and read output; held output must remain stable.
++
++`IOReadCreditPrefetch` uses the real reader, file adapter, and sampled credit hub. `IOWriteCreditPrefetch` uses the real writer and a one-credit-per-cycle hub. Each must transfer 1,024 tiles with a 1,023-cycle first-to-last span. The serialized reader previously required 3,069 cycles even with early credit refill. Test boundary FIFOs match the production pipeline FIFOs.
++
++`IOReadCreditAccounting` delays the first response, pauses output consumption, and reconfigures between two 64-tile streams. It checks address/payload order, request/response counts, grants before spending, bounded late grants, and credit preservation across reconfiguration.
++
++`AddressStreamCancel` withholds output acknowledgements, delays memory responses, then cancels the stream. Accepted reads must have reserved response capacity so they can drain before reconfiguration without requiring downstream progress. The replacement stream must contain only its own data and stream ID.
+diff --git a/sim/dam/tests/io_credit/run.py b/sim/dam/tests/io_credit/run.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ffcfd61eaaf5d88277bdc0ed1d4768077a9f543
+--- /dev/null
++++ b/sim/dam/tests/io_credit/run.py
+@@ -0,0 +1,15 @@
++#!/usr/bin/env python3
++"""Compile real BSV reader/credit regression tests (no simulator sockets)."""
++from pathlib import Path
++import argparse,os,shutil,subprocess
++HERE=Path(__file__).resolve().parent
++HW=HERE.parents[3]
++p=argparse.ArgumentParser();p.add_argument('--build-dir',type=Path,required=True);p.add_argument('--bsv-seed',type=Path);p.add_argument('--plusarg',action='append',default=[]);p.add_argument('--test',default='IOReadCreditPrefetch');args=p.parse_args()
++out=args.build_dir.resolve();out.mkdir(parents=True,exist_ok=True);bsv=out/'bsv';bsv.mkdir(exist_ok=True)
++if args.bsv_seed:shutil.copytree(args.bsv_seed,bsv,dirs_exist_ok=True)
++paths=sorted({str(p.parent) for tree in ['src','res','bsc-contrib/Libraries'] for p in (HW/tree).rglob('*.bsv')})
++common=[os.environ.get('BSC','bsc'),'+RTS','-K3G','-RTS','-sim','-cpp','-aggressive-conditions','-D','SIM_SCALAR_BITS=4','-D','DAM_CONFIG_BITS=8192','-D','CHIPLET_SYSTEM','-D','CHIPLET_GRID_N=2','-D','CHIPLET_GRID_X=2','-D','CHIPLET_GRID_Y=2','-bdir',str(bsv),'-simdir',str(out),'-info-dir',str(out),'-p',':'.join(['+',str(HERE),*paths])]
++for extra in [['-u','-g','mk'+args.test,str(HERE/(args.test+'.bsv'))],['-e','mk'+args.test,'-Xc++','-O0','-o',str(out/'probe')]]:
++ subprocess.run(common+extra,cwd=out,env=dict(os.environ,LC_ALL='C'),check=True)
++r=subprocess.run([str(out/'probe'),*['+'+v for v in args.plusarg]],cwd=out,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT);print(r.stdout,end='')
++if r.returncode or 'FAIL' in r.stdout or 'PASS' not in r.stdout:raise SystemExit(1)
+diff --git a/src/SCU/elements/AddressStream.bsv b/src/SCU/elements/AddressStream.bsv
+index 16b5875dec8ea4a6aea0d2e02ff6a7ee08fd61a8..0100b3d993ce7a27853352118199837476908005 100644
+--- a/src/SCU/elements/AddressStream.bsv
++++ b/src/SCU/elements/AddressStream.bsv
+@@ -4,6 +4,7 @@ import Parameters::*;
+ import Types::*;
+ import Vector::*;
+ import GetPut::*;
++import FIFOF::*;
+ import CommitIfc::*;
+ import Transpose_tile::*;
+ 
+@@ -126,12 +127,40 @@ function Action traceWriterEvent(AddressStreamCfg c, StopToken st, Bool endToken
+ endfunction
+ `endif
+ 
++// Bounded pipeline FIFO: dequeue precedes enqueue, including when full.
++// The ordered occupancy ports avoid a scheduler cycle between the producer's
++// notFull check and the consumer's notEmpty check.
++module mkAddressStreamQueue(FIFOF#(t)) provisos (Bits#(t, width));
++    Vector#(8, Reg#(t)) slots <- replicateM(mkRegU);
++    Reg#(UInt#(3)) head <- mkReg(0);
++    Reg#(UInt#(3)) tail <- mkReg(0);
++    Reg#(UInt#(4)) count[2] <- mkCReg(2, 0);
++    method Bool notEmpty = count[0] != 0;
++    method t first if (count[0] != 0) = slots[head];
++    method Action deq if (count[0] != 0);
++        head <= head + 1; count[0] <= count[0] - 1;
++    endmethod
++    method Bool notFull = count[1] < 8;
++    method Action enq(t value) if (count[1] < 8);
++        slots[tail] <= value; tail <= tail + 1; count[1] <= count[1] + 1;
++    endmethod
++    method Action clear;
++        head <= 0; tail <= 0; count[1] <= 0;
++    endmethod
++endmodule
++
+ module mkAddressStream(AddressStream);
+     Reg#(AddressStreamCfg) cfg <- mkReg(defaultAddressStreamCfg());
+     Reg#(GlobalPortID) id <- mkRegU;
+     Reg#(Bool) enabled <- mkReg(False);
+-    Reg#(Bool) active <- mkReg(False);
+-    Reg#(Bool) outstanding <- mkReg(False);
++    // Port 0 advances the current beat; port 1 can launch the next command
++    // in that same cycle, without a bubble between short invocations.
++    Reg#(Bool) active[2] <- mkCReg(2, False);
++    FIFOF#(Tuple2#(StopToken, TileSt)) readMetadata <- mkAddressStreamQueue;
++    // Reserve an output slot at issue, releasing it only at downstream ack.
++    // Thus every pending response can drain even if output is stalled, and
++    // reconfiguration can cancel buffered data without a circular wait.
++    Reg#(UInt#(4)) occupied[2] <- mkCReg(2, 0);
+     Reg#(Bool) controlEnded <- mkReg(True);
+     Reg#(Bool) dataEnded <- mkReg(True);
+     Reg#(Bool) finished <- mkReg(True);
+@@ -139,13 +168,13 @@ module mkAddressStream(AddressStream);
+     Reg#(AddressStreamSuffixes) suffixes <- mkReg(replicate(replicate(0)));
+     Reg#(UInt#(3)) suffixDim <- mkReg(7);
+     Reg#(Bool) metadataReady <- mkReg(False);
+-    Reg#(Vector#(8, UInt#(32))) idx <- mkReg(replicate(0));
+-    Reg#(UInt#(64)) runBase <- mkReg(0);
+-    Reg#(UInt#(64)) beatOffset <- mkReg(0);
+-    Reg#(UInt#(64)) remaining <- mkReg(1);
++    Reg#(Vector#(8, UInt#(32))) idx[2] <- mkCReg(2, replicate(0));
++    Reg#(UInt#(64)) runBase[2] <- mkCReg(2, 0);
++    Reg#(UInt#(64)) beatOffset[2] <- mkCReg(2, 0);
++    Reg#(UInt#(64)) remaining[2] <- mkCReg(2, 1);
+     Reg#(StopToken) inputSt <- mkReg(0);
+     Reg#(TileSt) inputLt <- mkReg(0);
+-    Reg#(Maybe#(ChannelMessageBits)) outputMsg <- mkReg(tagged Invalid);
++    FIFOF#(ChannelMessageBits) outputQueue <- mkAddressStreamQueue;
+     Wire#(Maybe#(ChannelMessage)) c0 <- mkDWire(tagged Invalid);
+     Wire#(Maybe#(ChannelMessage)) c1 <- mkDWire(tagged Invalid);
+     Wire#(Maybe#(ChannelMessage)) wd <- mkDWire(tagged Invalid);
+@@ -155,12 +184,12 @@ module mkAddressStream(AddressStream);
+     PulseWire reconfiguring <- mkPulseWire;
+ 
+     function Bool idle();
+-        return enabled && metadataReady && !active && !outstanding && !isValid(outputMsg) && !reconfiguring;
++        return enabled && metadataReady && !active[0] && !readMetadata.notEmpty && !reconfiguring;
+     endfunction
+ 
+     function Bool requestReady();
+-        return enabled && metadataReady && active && !outstanding && !isValid(outputMsg) && !reconfiguring &&
+-            !addressStreamEmpty(cfg,idx,suffixes) && (addressStreamReads(cfg) || isValid(wd));
++        return enabled && metadataReady && active[0] && (!addressStreamReads(cfg) || occupied[1] < 8) && !reconfiguring &&
++            !addressStreamEmpty(cfg,idx[0],suffixes) && (addressStreamReads(cfg) || isValid(wd));
+     endfunction
+ 
+     // Eight setup cycles for ragged configurations; rectangular walks need
+@@ -179,31 +208,31 @@ module mkAddressStream(AddressStream);
+ 
+     function Action advance();
+         action
+-            let ext = addressStreamExtents(cfg,idx,suffixes);
+-            match {.st, .lt, .last} = addressStreamStops(ext, idx);
+-            Vector#(8, UInt#(32)) next = idx;
++            let ext = addressStreamExtents(cfg,idx[0],suffixes);
++            match {.st, .lt, .last} = addressStreamStops(ext, idx[0]);
++            Vector#(8, UInt#(32)) next = idx[0];
+             Bool carry = True;
+             for (Integer d=7; d>=0; d=d-1) if (cfg.shape[d] != 0 && carry) begin
+-                if (idx[d] == ext[d]-1) next[d] = 0;
+-                else begin next[d] = idx[d]+1; carry = False; end
++                if (idx[0][d] == ext[d]-1) next[d] = 0;
++                else begin next[d] = idx[0][d]+1; carry = False; end
+             end
+-            idx <= next;
++            idx[0] <= next;
+             if (last) begin
+-                if (remaining > 1) begin
+-                    remaining <= remaining-1;
++                if (remaining[0] > 1) begin
++                    remaining[0] <= remaining[0]-1;
+                     if (cfg.start matches tagged KV .k) begin
+-                        if (runBase > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
+-                        runBase <= runBase+k.position_stride;
++                        if (runBase[0] > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
++                        runBase[0] <= runBase[0]+k.position_stride;
+                     end
+-                end else active <= False;
++                end else active[0] <= False;
+             end
+         endaction
+     endfunction
+ 
+     // Skip empty ragged subtrees without issuing a phantom memory beat.
+-    rule skip_empty (enabled && metadataReady && active && !outstanding && !isValid(outputMsg) && !reconfiguring && addressStreamEmpty(cfg,idx,suffixes));
+-        let ext = addressStreamExtents(cfg,idx,suffixes);
+-        Vector#(8, UInt#(32)) next = idx;
++    rule skip_empty (enabled && metadataReady && active[0] && !reconfiguring && addressStreamEmpty(cfg,idx[0],suffixes));
++        let ext = addressStreamExtents(cfg,idx[0],suffixes);
++        Vector#(8, UInt#(32)) next = idx[0];
+         Int#(5) emptyDim = 8;
+         for (Integer d=7; d>=0; d=d-1)
+             if (cfg.shape[d] != 0 && ext[d] == 0) emptyDim = fromInteger(d);
+@@ -211,23 +240,23 @@ module mkAddressStream(AddressStream);
+         for (Integer d=7; d>=0; d=d-1) begin
+             if (fromInteger(d) >= emptyDim) next[d] = 0;
+             else if (cfg.shape[d] != 0 && carry) begin
+-                if (idx[d] == ext[d]-1) next[d] = 0;
+-                else begin next[d] = idx[d]+1; carry = False; end
++                if (idx[0][d] == ext[d]-1) next[d] = 0;
++                else begin next[d] = idx[0][d]+1; carry = False; end
+             end
+         end
+-        idx <= next;
++        idx[0] <= next;
+         if (carry) begin
+-            if (remaining > 1) begin
+-                remaining <= remaining-1;
++            if (remaining[0] > 1) begin
++                remaining[0] <= remaining[0]-1;
+                 if (cfg.start matches tagged KV .k) begin
+-                    if (runBase > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
+-                    runBase <= runBase+k.position_stride;
++                    if (runBase[0] > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
++                    runBase[0] <= runBase[0]+k.position_stride;
+                 end
+-            end else active <= False;
++            end else active[0] <= False;
+         end
+     endrule
+ 
+-    rule start_control (idle() && !controlEnded &&& c0 matches tagged Valid .m0);
++    rule start_control (enabled && metadataReady && !active[1] && !reconfiguring && !controlEnded &&& c0 matches tagged Valid .m0);
+         Bool needsPair = case (cfg.start) matches tagged KV .*: True; default: False; endcase;
+         Bool pairReady = !needsPair || isValid(c1);
+         ChannelMessage m1 = fromMaybe(?, c1);
+@@ -269,8 +298,8 @@ module mkAddressStream(AddressStream);
+                 if (launch) begin
+                     if (!addressStreamReads(cfg) && dataEnded) $fatal(1, "AddressStream request after write EOF");
+                     if (base > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
+-                    runBase <= truncate(base); remaining <= count; idx <= replicate(0); beatOffset <= 0;
+-                    inputSt <= st; inputLt <= lt; active <= True;
++                    runBase[1] <= truncate(base); remaining[1] <= count; idx[1] <= replicate(0); beatOffset[1] <= 0;
++                    inputSt <= st; inputLt <= lt; active[1] <= True;
+                 end
+             end else $fatal(1, "AddressStream invalid control message");
+         end
+@@ -281,17 +310,17 @@ module mkAddressStream(AddressStream);
+     // Do not fire on ordinary active write data: this rule shares ackData
+     // with request.get and can otherwise starve the file adapter's start rule.
+     rule write_end (enabled && metadataReady && !addressStreamReads(cfg) && !dataEnded && !reconfiguring &&
+-        (!active || !addressStreamEmpty(cfg,idx,suffixes)) &&& wd matches tagged Valid .m &&&
+-        (m.body == tagged Tag_EndToken || (!active && controlEnded)));
++        (!active[0] || !addressStreamEmpty(cfg,idx[0],suffixes)) &&& wd matches tagged Valid .m &&&
++        (m.body == tagged Tag_EndToken || (!active[0] && controlEnded)));
+         if (m.body == tagged Tag_EndToken) begin
+-            if (active) $fatal(1, "AddressStream premature write EOF");
++            if (active[0]) $fatal(1, "AddressStream premature write EOF");
+             else begin dataEnded <= True; ackData.send; end
+-        end else if (!active && controlEnded) $fatal(1, "AddressStream excess write data");
++        end else if (!active[0] && controlEnded) $fatal(1, "AddressStream excess write data");
+     endrule
+ 
+     rule finish (idle() && controlEnded && dataEnded && !finished && !eofQueued);
+         if (addressStreamReads(cfg)) begin
+-            outputMsg <= tagged Valid pack(ChannelMessage {id: id, body: tagged Tag_EndToken});
++            outputQueue.enq(pack(ChannelMessage {id: id, body: tagged Tag_EndToken}));
+             eofQueued <= True;
+         end else begin
+             finished <= True;
+@@ -303,11 +332,53 @@ module mkAddressStream(AddressStream);
+ 
+     interface Get request;
+         method ActionValue#(AddressRequest) get if (requestReady());
+-            UInt#(128) address = zeroExtend(runBase) + zeroExtend(beatOffset);
+-            for (Integer d=0; d<8; d=d+1) address = address + zeroExtend(idx[d])*zeroExtend(cfg.stride[d]);
++            UInt#(128) address = zeroExtend(runBase[0]) + zeroExtend(beatOffset[0]);
++            for (Integer d=0; d<8; d=d+1) address = address + zeroExtend(idx[0][d])*zeroExtend(cfg.stride[d]);
+             if (address > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
+             Tile data = 0;
+-            if (addressStreamReads(cfg)) outstanding <= True;
++            if (addressStreamReads(cfg)) begin
++                let ext = addressStreamExtents(cfg,idx[0],suffixes);
++                match {.st, .lt, .last} = addressStreamStops(ext, idx[0]);
++                StopToken trigger = 0; StopToken addSt = 0; TileSt addLt = 0;
++                Bool merge = False;
++                case (cfg.start) matches
++                    tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
++                    tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
++                    tagged KV .k: if (!k.last_only) begin
++                        trigger = k.trigger_rank; merge = True;
++                        if (remaining[0] == 1) begin
++                            if (inputSt == maxBound || inputLt == maxBound) $fatal(1, "AddressStream KV stop overflow");
++                            addSt = inputSt+1; addLt = inputLt+1;
++                        end
++                    end
++                    default: begin end
++                endcase
++                // Widen before arithmetic so malformed ranks cannot silently wrap.
++                if (merge) begin
++                    UInt#(16) sumSt = zeroExtend(st)+zeroExtend(addSt);
++                    UInt#(16) sumLt = zeroExtend(lt)+zeroExtend(addLt);
++                    TileSt ltTrigger = trigger > 2 ? trigger-2 : 0;
++                    Bool finalLogical = True;
++                    StopToken rank = 0;
++                    for (Integer d=7; d>=0; d=d-1) if (cfg.shape[d] != 0) begin
++                        rank = rank+1;
++                        if (rank > 2) finalLogical = finalLogical && idx[0][d] == ext[d]-1;
++                    end
++                    if (last) begin
++                        if (sumSt < zeroExtend(trigger) || sumSt-zeroExtend(trigger) > zeroExtend(StopToken'(maxBound)))
++                            $fatal(1, "AddressStream stop rank underflow/overflow");
++                        st = truncate(sumSt-zeroExtend(trigger));
++                    end
++                    if (finalLogical) begin
++                        if (sumLt < zeroExtend(ltTrigger) || sumLt-zeroExtend(ltTrigger) > zeroExtend(TileSt'(maxBound)))
++                            $fatal(1, "AddressStream logical stop rank underflow/overflow");
++                        lt = truncate(sumLt-zeroExtend(ltTrigger));
++                    end
++                end
++                readMetadata.enq(tuple2(st, lt));
++                occupied[1] <= occupied[1] + 1;
++                advance();
++            end
+             else begin
+                 ChannelMessage m = fromMaybe(?, wd);
+                 if (m.body matches tagged Tag_Data {.d, .st, .lt} &&& d matches tagged Tag_Tile .t) begin
+@@ -321,10 +392,10 @@ module mkAddressStream(AddressStream);
+                     `endif
+                     if (cfg.write_advance_rank matches tagged Valid .rank &&& st < rank) begin
+                         UInt#(64) bytes = (zeroExtend(cfg.bits_per_beat)+7)/8;
+-                        if (beatOffset > maxBound-bytes) $fatal(1, "AddressStream address overflow");
+-                        beatOffset <= beatOffset + bytes;
++                        if (beatOffset[0] > maxBound-bytes) $fatal(1, "AddressStream address overflow");
++                        beatOffset[0] <= beatOffset[0] + bytes;
+                     end
+-                    else begin beatOffset <= 0; advance(); end
++                    else begin beatOffset[0] <= 0; advance(); end
+                 end else $fatal(1, "AddressStream writes require Tag_Tile");
+             end
+             return AddressRequest {address: truncate(address), bits: cfg.bits_per_beat, data: data, write: !addressStreamReads(cfg)};
+@@ -332,52 +403,14 @@ module mkAddressStream(AddressStream);
+     endinterface
+ 
+     interface Put response;
+-        method Action put(Tile tile) if (addressStreamReads(cfg) && outstanding && !isValid(outputMsg) && !reconfiguring);
+-            let ext = addressStreamExtents(cfg,idx,suffixes);
+-            match {.st, .lt, .last} = addressStreamStops(ext, idx);
+-            StopToken trigger = 0; StopToken addSt = 0; TileSt addLt = 0;
+-            Bool merge = False;
+-            case (cfg.start) matches
+-                tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+-                tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+-                tagged KV .k: if (!k.last_only) begin
+-                    trigger = k.trigger_rank; merge = True;
+-                    if (remaining == 1) begin
+-                        if (inputSt == maxBound || inputLt == maxBound) $fatal(1, "AddressStream KV stop overflow");
+-                        addSt = inputSt+1; addLt = inputLt+1;
+-                    end
+-                end
+-                default: begin end
+-            endcase
+-            // Widen before arithmetic so malformed ranks cannot silently wrap.
+-            if (merge) begin
+-                UInt#(16) sumSt = zeroExtend(st)+zeroExtend(addSt);
+-                UInt#(16) sumLt = zeroExtend(lt)+zeroExtend(addLt);
+-                TileSt ltTrigger = trigger > 2 ? trigger-2 : 0;
+-                Bool finalLogical = True;
+-                StopToken rank = 0;
+-                for (Integer d=7; d>=0; d=d-1) if (cfg.shape[d] != 0) begin
+-                    rank = rank+1;
+-                    if (rank > 2) finalLogical = finalLogical && idx[d] == ext[d]-1;
+-                end
+-                if (last) begin
+-                    if (sumSt < zeroExtend(trigger) || sumSt-zeroExtend(trigger) > zeroExtend(StopToken'(maxBound)))
+-                        $fatal(1, "AddressStream stop rank underflow/overflow");
+-                    st = truncate(sumSt-zeroExtend(trigger));
+-                end
+-                if (finalLogical) begin
+-                    if (sumLt < zeroExtend(ltTrigger) || sumLt-zeroExtend(ltTrigger) > zeroExtend(TileSt'(maxBound)))
+-                        $fatal(1, "AddressStream logical stop rank underflow/overflow");
+-                    lt = truncate(sumLt-zeroExtend(ltTrigger));
+-                end
+-            end
++        method Action put(Tile tile) if (addressStreamReads(cfg) && readMetadata.notEmpty && outputQueue.notFull && !reconfiguring);
++            match {.st, .lt} = readMetadata.first;
+             Tile t = cfg.transposed ? transpose_tile(tile) : tile;
+             // Bits above the useful width are deterministic zero, including selectors.
+             Tile mask = '1;
+             if (cfg.bits_per_beat < fromInteger(valueOf(SizeOf#(Tile)))) mask = (1 << cfg.bits_per_beat)-1;
+-            outputMsg <= tagged Valid pack(ChannelMessage {id: id, body: tagged Tag_Data tuple3(tagged Tag_Tile (t & mask), st, lt)});
+-            outstanding <= False;
+-            advance();
++            outputQueue.enq(pack(ChannelMessage {id: id, body: tagged Tag_Data tuple3(tagged Tag_Tile (t & mask), st, lt)}));
++            readMetadata.deq;
+         endmethod
+     endinterface
+ 
+@@ -394,22 +427,24 @@ module mkAddressStream(AddressStream);
+         method Bool accept = ackData;
+     endinterface
+     interface SendCommit send_data;
+-        method Maybe#(ChannelMessageBits) dataout = outputMsg;
++        method Maybe#(ChannelMessageBits) dataout = outputQueue.notEmpty ? tagged Valid outputQueue.first : tagged Invalid;
+         method Action ack;
+-            if (outputMsg matches tagged Valid .bits) begin
+-                ChannelMessage m = unpack(bits);
+-                outputMsg <= tagged Invalid;
++            if (outputQueue.notEmpty) begin
++                ChannelMessage m = unpack(outputQueue.first);
++                outputQueue.deq;
+                 if (m.body == tagged Tag_EndToken) finished <= True;
++                else occupied[0] <= occupied[0] - 1;
+             end
+         endmethod
+     endinterface
+ 
+-    // Reconfiguration waits for the accepted read response to avoid assigning
+-    // an old untagged response to a new stream. Buffered output may be cancelled.
+-    method Action set_config(Maybe#(AddressStreamCfg) newCfg, StreamID sid) if (!outstanding);
++    // Responses are ordered. Reconfiguration waits for every accepted read
++    // response before changing its transform/configuration. Buffered output
++    // may be cancelled, matching the existing reconfiguration contract.
++    method Action set_config(Maybe#(AddressStreamCfg) newCfg, StreamID sid) if (!readMetadata.notEmpty);
+         reconfiguring.send;
+-        outputMsg <= tagged Invalid; eofQueued <= False;
+-        idx <= replicate(0); remaining <= 1; beatOffset <= 0;
++        outputQueue.clear; occupied[1] <= 0; eofQueued <= False;
++        idx[1] <= replicate(0); remaining[1] <= 1; beatOffset[1] <= 0;
+         if (newCfg matches tagged Valid .c) begin
+             if (c.bits_per_beat == 0 || c.bits_per_beat > fromInteger(valueOf(SizeOf#(Tile))))
+                 $fatal(1, "AddressStream invalid bits_per_beat");
+@@ -420,13 +455,13 @@ module mkAddressStream(AddressStream);
+             cfg <= c; enabled <= True; finished <= False;
+             metadataReady <= !addressStreamRagged(c); suffixDim <= 7;
+             Bool selfStart = c.start == tagged Self;
+-            active <= selfStart; controlEnded <= selfStart; dataEnded <= addressStreamReads(c);
+-            runBase <= c.base; inputSt <= 0; inputLt <= 0;
++            active[1] <= selfStart; controlEnded <= selfStart; dataEnded <= addressStreamReads(c);
++            runBase[1] <= c.base; inputSt <= 0; inputLt <= 0;
+             PortID port = 0;
+             if (c.direction matches tagged Read .r) port = r.output_idx;
+             id <= GlobalPortID {sid: sid, pid: port};
+         end else begin
+-            enabled <= False; active <= False; finished <= True;
++            enabled <= False; active[1] <= False; finished <= True;
+             controlEnded <= True; dataEnded <= True;
+         end
+     endmethod
+diff --git a/src/SCU/elements/AddressStreamFile.bsv b/src/SCU/elements/AddressStreamFile.bsv
+index 17b66aef204b0ef8823a7371602424a891dc668b..2fe20e797920ffd3877875ab938f847c9b0e46b3 100644
+--- a/src/SCU/elements/AddressStreamFile.bsv
++++ b/src/SCU/elements/AddressStreamFile.bsv
+@@ -4,6 +4,7 @@ import Configs::*;
+ import Parameters::*;
+ import Types::*;
+ import GetPut::*;
++import FIFOF::*;
+ import PathForId::*;
+ import Vector::*;
+ 
+@@ -62,7 +63,7 @@ endinterface
+ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)(AddressStreamFile);
+     Reg#(Int#(32)) fileId <- mkReg(-1);
+     Reg#(Bool) enabled <- mkReg(False);
+-    Reg#(Maybe#(Tile)) pending <- mkReg(tagged Invalid);
++    FIFOF#(Tile) pending <- mkAddressStreamQueue;
+     Reg#(Bool) busy <- mkReg(False);
+     Reg#(Bool) mockWrites <- mkReg(False);
+     Reg#(AddressRequest) request <- mkRegU;
+@@ -74,10 +75,10 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
+     `ifndef SYNTHESIS
+     Reg#(File) handle <- mkRegU;
+     `endif
+-    rule reply (pending matches tagged Valid .v &&& !reconfiguring);
+-        responses.put(v); pending <= tagged Invalid;
++    rule reply (pending.notEmpty && !reconfiguring);
++        responses.put(pending.first); pending.deq;
+     endrule
+-    rule start (enabled && !busy && !isValid(pending) && !reconfiguring);
++    rule start (enabled && !busy && pending.notFull && !reconfiguring);
+         let req <- requests.get;
+         request <= req;
+         `ifndef SYNTHESIS
+@@ -94,7 +95,7 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
+             handle <= f;
+             target <= (req.address / bytes) * (zeroExtend((req.bits + 3) / 4) + 1);
+             cursor <= 0; busy <= True; digitIndex <= 0; accumulator <= 0;
+-        end else if (!req.write) pending <= tagged Valid 0;
++        end else if (!req.write) pending.enq(0);
+         `else
+         $fatal(1, "Connect mkReconfigurableIOUnitRDA to memory for synthesis");
+         `endif
+@@ -129,10 +130,10 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
+         if (request.write) $fwrite(handle, "\n");
+         $fclose(handle);
+         busy <= False;
+-        if (!request.write) pending <= tagged Valid accumulator;
++        if (!request.write) pending.enq(accumulator);
+     endrule
+     `endif
+-    method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !isValid(pending));
++    method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !pending.notEmpty);
+         reconfiguring.send; enabled <= isValid(c);
+         fileId <= isValid(c) ? fromMaybe(?, c).file_path_id : -1;
+         `ifndef SYNTHESIS
+@@ -140,6 +141,6 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
+         mockWrites <= mock;
+         `endif
+     endmethod
+-    method Bool idle = !busy && !isValid(pending);
++    method Bool idle = !busy && !pending.notEmpty;
+ endmodule
+ endpackage
+diff --git a/src/SCU/elements/ReconfigurableIOUnit.bsv b/src/SCU/elements/ReconfigurableIOUnit.bsv
+index e4e7715a872097af00ce1f995e7e058ae983ada9..e65bd9e3a743efb4677af7a47b35eda575ec4abb 100644
+--- a/src/SCU/elements/ReconfigurableIOUnit.bsv
++++ b/src/SCU/elements/ReconfigurableIOUnit.bsv
+@@ -248,6 +248,13 @@ module mkReconfigurableIOUnitRDA#(
+  Wire#(Bool) writeGrant <- mkDWire(False);
+  Reg#(UInt#(32)) readCredits <- mkReg(0);
+  Reg#(UInt#(32)) writeCredits <- mkReg(0);
++ // Refill ahead of depletion: the group and system sample demand before the
++ // hub returns a registered grant. Waiting for request_ready and zero credits
++ // serializes this round trip with the next memory request. Four prepaid
++ // requests cover that pipeline without requesting an unbounded balance while
++ // memory or the output is stalled. Late grants may exceed this low watermark;
++ // account_credits retains them, including across stream reconfiguration.
++ UInt#(32) creditLowWatermark = 4;
+  PulseWire readSpent <- mkPulseWire;
+  PulseWire writeSpent <- mkPulseWire;
+  PulseWire reconfiguring <- mkPulseWire;
+@@ -362,8 +369,8 @@ module mkReconfigurableIOUnitRDA#(
+    literalSelected <= isLiteral;
+   endmethod
+   method Bool all_outputs_end_token_dequeued = engine.done && literal.all_outputs_end_token_dequeued;
+-  method Bool offchip_read_credit_wanted = readCredits == 0 && reading && engine.request_ready;
+-  method Bool offchip_write_credit_wanted = writeCredits == 0 && writing && engine.request_ready;
++  method Bool offchip_read_credit_wanted = reading && !engine.done && readCredits < creditLowWatermark;
++  method Bool offchip_write_credit_wanted = writing && !engine.done && writeCredits < creditLowWatermark;
+   method Action offchip_read_credit_grant(Bool g); readGrant <= g; endmethod
+   method Action offchip_write_credit_grant(Bool g); writeGrant <= g; endmethod
+  endinterface
+diff --git a/test/SCU/elements/AddressStreamIndexedPulseTest.bsv b/test/SCU/elements/AddressStreamIndexedPulseTest.bsv
+index 4e040e514eeef29749cef4de572a7fa0f24e6e85..60f75c9620546b2e02eac1454c303801ef331c3d 100644
+--- a/test/SCU/elements/AddressStreamIndexedPulseTest.bsv
++++ b/test/SCU/elements/AddressStreamIndexedPulseTest.bsv
+@@ -80,7 +80,8 @@ module mkAddressStreamIndexedPulseScenario#(Integer scenario)(Empty);
+             action held <= dut.send_data.dataout; endaction
+             delay(3);
+             action
+-                if (dut.send_data.dataout != held || dut.request_ready)
++                // Buffered output stays stable while later reads may issue.
++                if (dut.send_data.dataout != held)
+                     $fatal(1, "FAIL IndexedPulse output changed under backpressure");
+                 ChannelMessage m = unpack(fromMaybe(?, dut.send_data.dataout));
+                 UInt#(9) walkBeat = beat%64;
+diff --git a/test/SCU/elements/AddressStreamTest.bsv b/test/SCU/elements/AddressStreamTest.bsv
+index cde0647da6f21ff20e6a3e3ed4307e7a42b9da5d..8f7019055df3dad6cc9c6a83122dc54cf41d6476 100644
+--- a/test/SCU/elements/AddressStreamTest.bsv
++++ b/test/SCU/elements/AddressStreamTest.bsv
+@@ -43,12 +43,12 @@ module mkAddressStreamTest(Empty);
+                     $fatal(1, "wrong request ", fshow(req));
+             endaction
+             delay(3);
+-            action if(dut.request_ready) $fatal(1,"credit requested with read outstanding"); endaction
++            action if(dut.request_ready != (n < 5)) $fatal(1,"pipelined request readiness disagrees with remaining walk"); endaction
+             dut.response.put(zeroExtend(pack(n + 11)));
+             action held <= dut.send_data.dataout; endaction
+             delay(4);
+             action
+-                if (dut.send_data.dataout != held || dut.done || dut.request_ready) $fatal(1, "backpressure lost output or requested credit");
++                if (dut.send_data.dataout != held || dut.done) $fatal(1, "backpressure lost output");
+                 ChannelMessage m = unpack(fromMaybe(?, dut.send_data.dataout));
+                 case (m.body) matches
+                     tagged Tag_Data {.d, .st, .lt}: begin
+diff --git a/test/SCU/elements/UnifiedIOWrapperTest.bsv b/test/SCU/elements/UnifiedIOWrapperTest.bsv
+index d99867d912e79a8e2f49496265e99cccef677dcc..7a0b489c996abcbf105eba76f001c4f2aca31614 100644
+--- a/test/SCU/elements/UnifiedIOWrapperTest.bsv
++++ b/test/SCU/elements/UnifiedIOWrapperTest.bsv
+@@ -113,17 +113,19 @@ module mkUnifiedIOCreditTest(Empty);
+         dut.control.offchip_read_credit_grant(True);
+         dut.control.offchip_read_credit_grant(True);
+         delay(5);
++        // Demand refills below the watermark even while reserved credits
++        // still permit these requests without additional grants.
+         action
+             let r <- dut.request.get;
+             dut.control.offchip_read_credit_grant(True);
+-            if (r.address != 0 || dut.control.offchip_read_credit_wanted) $fatal(1, "lost reserved grants");
++            if (r.address != 0 || !dut.control.offchip_read_credit_wanted) $fatal(1, "lost reserved grants");
+         endaction
+         dut.response.put(11);
+         outs[0].deq;
+         while (count < 2) seq
+             action
+                 let r <- dut.request.get;
+-                if (r.address != zeroExtend(count+1)*8 || dut.control.offchip_read_credit_wanted)
++                if (r.address != zeroExtend(count+1)*8 || !dut.control.offchip_read_credit_wanted)
+                     $fatal(1, "lost simultaneous grant/consumption");
+             endaction
+             dut.response.put(12);
+-- 
+2.49.0
+

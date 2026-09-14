@@ -1,0 +1,50 @@
+[
+  {
+    "sha": "49059e8713b38306989ec63c930c8ad9902f8515",
+    "filename": "src/sim/__init__.py",
+    "status": "modified",
+    "additions": 7,
+    "deletions": 0,
+    "changes": 7,
+    "blob_url": "https://github.com/stanford-ppl/step_tl/blob/f7313d9e76b419ba1770cb20274121e44d0a224a/src%2Fsim%2F__init__.py",
+    "raw_url": "https://github.com/stanford-ppl/step_tl/raw/f7313d9e76b419ba1770cb20274121e44d0a224a/src%2Fsim%2F__init__.py",
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/src%2Fsim%2F__init__.py?ref=f7313d9e76b419ba1770cb20274121e44d0a224a",
+    "patch": "@@ -40,6 +40,13 @@ def to_pb_elem_to_elem_func(op_fn: map_fn.MapFn) -> func_pb2.ElemtoElemFunc:\n         map_fn_pb = func_pb2.Matmul()\n         map_fn_pb.weight_transposed = op_fn.weight_transposed\n         func_pb.matmul.CopyFrom(map_fn_pb)\n+    elif isinstance(op_fn, map_fn.Silu):\n+        map_fn_pb = func_pb2.Silu()\n+        func_pb.silu.CopyFrom(map_fn_pb)\n+    elif isinstance(op_fn, map_fn.Mul):\n+        map_fn_pb = func_pb2.Mul()\n+        func_pb.mul.CopyFrom(map_fn_pb)\n+\n     else:\n         raise NotImplementedError(\n             f\"Function {op_fn} is not implemented for serialization.\""
+  },
+  {
+    "sha": "fbcf6e0f0c2d9e92411607c97ddca19f5174ee7f",
+    "filename": "step-perf",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2,
+    "blob_url": null,
+    "raw_url": null,
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/step-perf?ref=f7313d9e76b419ba1770cb20274121e44d0a224a",
+    "patch": "@@ -1 +1 @@\n-Subproject commit afed53044b8c1cdd9913e9d2d7ad5b564d99041d\n+Subproject commit fbcf6e0f0c2d9e92411607c97ddca19f5174ee7f"
+  },
+  {
+    "sha": "64f21e99f5f9f5396961fa94811d9345db887b79",
+    "filename": "step_perf_ir",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2,
+    "blob_url": null,
+    "raw_url": null,
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/step_perf_ir?ref=f7313d9e76b419ba1770cb20274121e44d0a224a",
+    "patch": "@@ -1 +1 @@\n-Subproject commit 1600ea820e2f166c29b1f4e849d446ef652c5956\n+Subproject commit 64f21e99f5f9f5396961fa94811d9345db887b79"
+  },
+  {
+    "sha": "300e5452ef51325fb32c72a2860252b774edc286",
+    "filename": "tests/test_input_stationary.py",
+    "status": "modified",
+    "additions": 39,
+    "deletions": 20,
+    "changes": 59,
+    "blob_url": "https://github.com/stanford-ppl/step_tl/blob/f7313d9e76b419ba1770cb20274121e44d0a224a/tests%2Ftest_input_stationary.py",
+    "raw_url": "https://github.com/stanford-ppl/step_tl/raw/f7313d9e76b419ba1770cb20274121e44d0a224a/tests%2Ftest_input_stationary.py",
+    "contents_url": "https://api.github.com/repos/stanford-ppl/step_tl/contents/tests%2Ftest_input_stationary.py?ref=f7313d9e76b419ba1770cb20274121e44d0a224a",
+    "patch": "@@ -407,15 +407,15 @@ def test_incremental_prefill_expert_mnk_mnk():\n \n     # ------------ Gold calculation ------------\n     linear_gate_gold = moe_linear_gold_calc_batched(\n-        input, routing_expert_selection, w_gate_list\n+        input_tensor, expert_indices, w_gate_list\n     )  # [B, N, MLP_HID]\n     act_linear_gate_gold = torch.nn.functional.silu(linear_gate_gold)  # [B, N, MLP_HID]\n     linear_up_gold = moe_linear_gold_calc_batched(\n-        input, routing_expert_selection, w_up_list\n+        input_tensor, expert_indices, w_up_list\n     )  # [B, N, MLP_HID]\n     gold_up = act_linear_gate_gold * linear_up_gold  # [B, N, MLP_HID]\n     linear_down_gold = moe_linear_gold_calc_batched(\n-        gold_up, routing_expert_selection, w_down_list\n+        gold_up, expert_indices, w_down_list\n     )  # [B, N, H]\n     final_gold = linear_down_gold  # [B, N, H]\n \n@@ -425,8 +425,8 @@ def test_incremental_prefill_expert_mnk_mnk():\n         is_multihot=True,\n         tensor=routing_expert_selection,\n     )\n+    # [1, B, N]\n     print(f\"Control stream shape: {control.stream.shape}\")\n-    print(f\"[1, B, N] = {[1, B, N]}\")\n \n     # ===================== Tiling Config =====================\n     gate_up_tile_config = LinearTileConfig(m=1, n=32, k=32)\n@@ -502,7 +502,7 @@ def test_incremental_prefill_expert_mnk_mnk():\n                 tile_row=gate_up_tile_config.k,\n                 tile_col=gate_up_tile_config.n,\n                 par_dispatch=4,\n-            )  # [Di, MLP_HID // 32, H // 32]\n+            )  # [Di, MLP_HID // 32, H // 32] = [2,4,2] x 4\n         )\n \n     REASSEMBLE_RANK = 2\n@@ -513,20 +513,24 @@ def test_incremental_prefill_expert_mnk_mnk():\n         reassemble_rank=REASSEMBLE_RANK,\n         switch_cycles=[1] * EXPERT,\n         write_back_mu=False,\n-    )\n+    )  # [1, B, N, 1, MLP_HID // 32, H // 32] = [1,2,4,1,4,2]\n+    \"\"\"\n+    input: [2,4,2]\n+    ref: [1,2,4]\n+    output: [1,2,4,1,4,2]\n+    \"\"\"\n \n     # Substitute the dynamic dim in the stream as we have a statically known number of selected experts\n     w_gate_reassemble.stream.shape = (\n         w_gate_reassemble.stream.shape[: -(REASSEMBLE_RANK + 1)]\n         + (1,)\n         + w_gate_reassemble.stream.shape[-REASSEMBLE_RANK:]\n-    )\n+    )  # [1, B, N, 1, MLP_HID // 32, H // 32]\n \n     flattened_w_gate_reassemble = Flatten(\n         graph=step_graph, input=w_gate_reassemble, min_rank=1, max_rank=2\n-    )\n+    )  # output: [1,2,4,4,2]\n \n-    \"\"\"\n     w_up_partition = FlatPartition(\n         graph=step_graph,\n         input=control,\n@@ -577,9 +581,9 @@ def test_incremental_prefill_expert_mnk_mnk():\n     flattened_w_up_reassemble = Flatten(\n         graph=step_graph, input=w_up_reassemble, min_rank=1, max_rank=2\n     )\n-    \"\"\"\n-    # # ---------- Computation ----------\n-    # # Linear (Gate)\n+\n+    # ---------- Computation ----------\n+    # Linear (Gate)\n     gate = BinaryMapAccum(\n         graph=step_graph,\n         in1=formatted_input,\n@@ -603,19 +607,22 @@ def test_incremental_prefill_expert_mnk_mnk():\n         compute_bw=ACT_FN_COMPUTE_BW,\n     )\n \n-    output = OffChipStore(\n-        graph=step_graph,\n-        input=silu_gate,\n-        par_dispatch=4,\n-    )\n+    # output = OffChipStore(\n+    #     graph=step_graph,\n+    #     input=gate,  # silu_gate,\n+    #     par_dispatch=4,\n+    # )\n \n-    \"\"\"\n     # Linear (Up)\n     up = BinaryMapAccum(\n         graph=step_graph,\n         in1=formatted_input,\n         in2=flattened_w_up_reassemble,\n         fn=map_fn.Matmul(),\n+        init_fn=init_fn.Zero(\n+            shape=(gate_up_tile_config.m, gate_up_tile_config.n),\n+            dtype=formatted_input.stream.stream_dtype.tile_dtype,\n+        ),\n         rank=1,\n         write_back_mu=False,\n         compute_bw=UP_COMPUTE_BW,\n@@ -699,6 +706,10 @@ def test_incremental_prefill_expert_mnk_mnk():\n         in1=formatted_gate_up,\n         in2=flattened_w_down_reassemble,\n         fn=map_fn.Matmul(),\n+        init_fn=init_fn.Zero(\n+            shape=(down_tile_config.m, down_tile_config.n),\n+            dtype=formatted_gate_up.stream.stream_dtype.tile_dtype,\n+        ),\n         rank=1,\n         write_back_mu=True,\n         compute_bw=DOWN_COMPUTE_BW,\n@@ -710,15 +721,23 @@ def test_incremental_prefill_expert_mnk_mnk():\n         input=down,\n         par_dispatch=4,\n     )\n-    \"\"\"\n \n     # ================ Rewrite passes ================\n     step_graph = infer_broadcast(step_graph)\n \n     # ================ Check whether the shapes match ================\n-    print(f\"Gold (up) shape: {final_gold.shape}\")\n+    print(f\"Gold shape: {final_gold.shape}\")\n     print(f\"Output shape: {output.get_untiled_shape()}\")\n \n     # ================ Print the STeP Graph ================\n     OUTPUT_FILENAME = \"input_stationary\"\n     save_graph_format(step_graph, OUTPUT_FILENAME, [\"png\"])\n+\n+    simulate(\n+        step_graph,\n+        False,  # logging\n+        HBMConfig(64, 8, 2, 2, 1, 14),\n+        \"/home/ginasohn/step_tl/graph.pb\",\n+    )\n+\n+    check_gold_tensor(\"output\", final_gold)"
+  }
+]

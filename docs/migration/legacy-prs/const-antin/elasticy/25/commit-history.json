@@ -1,0 +1,14 @@
+[
+  {
+    "sha": "eb564c2fe6f1d10bccecf01c623e9789d4ce973f",
+    "raw_git_commit": "tree 37a613f98669572c74d59e0dbbe7bb98ea6b4e2c\nparent 7c9e3640fbefcbc0b3b58ef1f5b15ba960a9f6d0\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789016874 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789016874 -0700\n\nReplace meta operator bank with shared bufferless datapath\n"
+  },
+  {
+    "sha": "b57d857df70df0d73d340edd332f24adb5126054",
+    "raw_git_commit": "tree 805dadb0cb93c2ee960c4dd8a43f52e37fdb9ec6\nparent eb564c2fe6f1d10bccecf01c623e9789d4ce973f\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789017988 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789017988 -0700\n\nDocument shared meta wiring, coverage gaps and standalone benchmarks\n"
+  },
+  {
+    "sha": "09ed6111f1890eeb75f281d18f9109c7bf7cb6e0",
+    "raw_git_commit": "tree 3af10312975c3e1001b73880e156ddbf462bc56b\nparent b57d857df70df0d73d340edd332f24adb5126054\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789019833 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789019833 -0700\n\nClose shared meta runtime coverage gaps and fix CU vector semantics\n"
+  }
+]

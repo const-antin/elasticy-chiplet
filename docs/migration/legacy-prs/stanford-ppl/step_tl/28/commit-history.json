@@ -1,0 +1,6 @@
+[
+  {
+    "sha": "ab9abb11938cb1de942747697806d5212ae2f681",
+    "raw_git_commit": "tree fb678f4cd47b26c8b0d8c9d9c43f5d8d9ca832d8\nparent 546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076700 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076700 -0700\n\nAttach Qwen eager-merge MoE to sequence and tensor parallel layers\n"
+  }
+]

@@ -1,0 +1,904 @@
+[
+  {
+    "sha": "7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+    "node_id": "C_kwDOOzeyFNoAKDdiZDYwYjk3NGUxYmNhNDg2MWYxYWEzYjBiNDQ2MDk5YTFmOGY4YTA",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T22:36:21Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T22:36:21Z"
+      },
+      "message": "Document tiered migration to Gina Scan",
+      "tree": {
+        "sha": "52b33431174bf56ece70e3bdc34c3da6d59a3815",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/52b33431174bf56ece70e3bdc34c3da6d59a3815"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "de47b9ff6060bd4f028fe05927e052ae17fc41d9",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/de47b9ff6060bd4f028fe05927e052ae17fc41d9",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/de47b9ff6060bd4f028fe05927e052ae17fc41d9"
+      }
+    ]
+  },
+  {
+    "sha": "14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+    "node_id": "C_kwDOOzeyFNoAKDE0ZTBlZTgzNjAwZjk0NGJhNDQwYTE1ODhhMmVhNGMxYjVkZmMzNDY",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T22:44:04Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T22:44:04Z"
+      },
+      "message": "Expand Scan semantics and lowering design",
+      "tree": {
+        "sha": "3420a91146df8adf46785155d39d492fa7a9b9b7",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/3420a91146df8adf46785155d39d492fa7a9b9b7"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/14e0ee83600f944ba440a1588a2ea4c1b5dfc346/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0"
+      }
+    ]
+  },
+  {
+    "sha": "a3f2184fdc93cd79fc88927d38c911152951bd32",
+    "node_id": "C_kwDOOzeyFNoAKGEzZjIxODRmZGM5M2NkNzlmYzg4OTI3ZDM4YzkxMTE1Mjk1MWJkMzI",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:08:39Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:08:39Z"
+      },
+      "message": "Add Gina Scan frontend and step-perf support",
+      "tree": {
+        "sha": "3a3a6d59958b4d0e4e0f7e8752419219bdac8185",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/3a3a6d59958b4d0e4e0f7e8752419219bdac8185"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/a3f2184fdc93cd79fc88927d38c911152951bd32",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/a3f2184fdc93cd79fc88927d38c911152951bd32",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/a3f2184fdc93cd79fc88927d38c911152951bd32",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/a3f2184fdc93cd79fc88927d38c911152951bd32/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/14e0ee83600f944ba440a1588a2ea4c1b5dfc346"
+      }
+    ]
+  },
+  {
+    "sha": "12c83a274ac00e744ae6b7a28e46110232adec2d",
+    "node_id": "C_kwDOOzeyFNoAKDEyYzgzYTI3NGFjMDBlNzQ0YWU2YjdhMjhlNDYxMTAyMzJhZGVjMmQ",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:08:46Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:08:46Z"
+      },
+      "message": "Run FlashDecode C1 on Gina Scan",
+      "tree": {
+        "sha": "5ff2ab6fa1dd59d211f8ac13436d7f37b281b946",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/5ff2ab6fa1dd59d211f8ac13436d7f37b281b946"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/12c83a274ac00e744ae6b7a28e46110232adec2d",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/12c83a274ac00e744ae6b7a28e46110232adec2d",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/12c83a274ac00e744ae6b7a28e46110232adec2d",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/12c83a274ac00e744ae6b7a28e46110232adec2d/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "a3f2184fdc93cd79fc88927d38c911152951bd32",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/a3f2184fdc93cd79fc88927d38c911152951bd32",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/a3f2184fdc93cd79fc88927d38c911152951bd32"
+      }
+    ]
+  },
+  {
+    "sha": "ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+    "node_id": "C_kwDOOzeyFNoAKGVhNGU3MDIyMDcyM2Q1NmE4NTViNDFmMTJjNDNiNTlmZWRiMWY3YTU",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:17:28Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:17:28Z"
+      },
+      "message": "Fix Gina Scan fanout and validate matrix C1 attention",
+      "tree": {
+        "sha": "83daab3aaf552bc84444c74ffb78fc9055215708",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/83daab3aaf552bc84444c74ffb78fc9055215708"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/ea4e70220723d56a855b41f12c43b59fedb1f7a5/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "12c83a274ac00e744ae6b7a28e46110232adec2d",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/12c83a274ac00e744ae6b7a28e46110232adec2d",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/12c83a274ac00e744ae6b7a28e46110232adec2d"
+      }
+    ]
+  },
+  {
+    "sha": "f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+    "node_id": "C_kwDOOzeyFNoAKGYxYjc1MDI4MTllODdhM2M0ZTQ0ZmEwNjUxOWU3MTRmZmUyMmJlYzM",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:32:09Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:32:09Z"
+      },
+      "message": "Fix full FlashDecode cache addressing and validate ragged C1",
+      "tree": {
+        "sha": "7f1c9030218bbafd3da54dbe2d31a356dfc27f70",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/7f1c9030218bbafd3da54dbe2d31a356dfc27f70"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/f1b7502819e87a3c4e44fa06519e714ffe22bec3/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/ea4e70220723d56a855b41f12c43b59fedb1f7a5"
+      }
+    ]
+  },
+  {
+    "sha": "8d5da08f828848c950601e80d4197a1c0e5d993b",
+    "node_id": "C_kwDOOzeyFNoAKDhkNWRhMDhmODI4ODQ4Yzk1MDYwMWU4MGQ0MTk3YTFjMGU1ZDk5M2I",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:44:45Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-04T23:44:45Z"
+      },
+      "message": "Migrate chunked FlashDecode to explicit Gina Scan lanes",
+      "tree": {
+        "sha": "9120a6ef1a9ec9e8231d228dc4b8e5d2c7a97b2d",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/9120a6ef1a9ec9e8231d228dc4b8e5d2c7a97b2d"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/8d5da08f828848c950601e80d4197a1c0e5d993b",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/8d5da08f828848c950601e80d4197a1c0e5d993b",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/8d5da08f828848c950601e80d4197a1c0e5d993b",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/8d5da08f828848c950601e80d4197a1c0e5d993b/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/f1b7502819e87a3c4e44fa06519e714ffe22bec3"
+      }
+    ]
+  },
+  {
+    "sha": "c449de61c5bc3089412eaf828c4ea665541c35e0",
+    "node_id": "C_kwDOOzeyFNoAKGM0NDlkZTYxYzViYzMwODk0MTJlYWY4MjhjNGVhNjY1NTQxYzM1ZTA",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T17:17:08Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T17:17:08Z"
+      },
+      "message": "Remove obsolete NathanScan and migrate remaining scan fixtures",
+      "tree": {
+        "sha": "ab8b2a5c2918299d01f8c898642c86ea2fd66cac",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/ab8b2a5c2918299d01f8c898642c86ea2fd66cac"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/c449de61c5bc3089412eaf828c4ea665541c35e0",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/c449de61c5bc3089412eaf828c4ea665541c35e0",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/c449de61c5bc3089412eaf828c4ea665541c35e0",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/c449de61c5bc3089412eaf828c4ea665541c35e0/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "8d5da08f828848c950601e80d4197a1c0e5d993b",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/8d5da08f828848c950601e80d4197a1c0e5d993b",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/8d5da08f828848c950601e80d4197a1c0e5d993b"
+      }
+    ]
+  },
+  {
+    "sha": "085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+    "node_id": "C_kwDOOzeyFNoAKDA4NWZiNGZjNGI1Y2YwZWRmMDFkNzMxYjhhOTc1ZDVmZWIyZjA1N2U",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T18:11:26Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T18:11:26Z"
+      },
+      "message": "Replace context routing with independent strided KV readers",
+      "tree": {
+        "sha": "c1bc59269fef8e4af95f1636ccd0e24dbbaa6b42",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/c1bc59269fef8e4af95f1636ccd0e24dbbaa6b42"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "c449de61c5bc3089412eaf828c4ea665541c35e0",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/c449de61c5bc3089412eaf828c4ea665541c35e0",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/c449de61c5bc3089412eaf828c4ea665541c35e0"
+      }
+    ]
+  },
+  {
+    "sha": "52bbadb93b6407f941819b4e35effed3b013bd06",
+    "node_id": "C_kwDOOzeyFNoAKDUyYmJhZGI5M2I2NDA3Zjk0MTgxOWI0ZTM1ZWZmZWQzYjAxM2JkMDY",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T18:25:09Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T18:25:09Z"
+      },
+      "message": "Document C1 C2 C4 decode graphs and elasticy lowering gaps",
+      "tree": {
+        "sha": "1b94b0869ba516191361d8aa09d0649bd25b33da",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/1b94b0869ba516191361d8aa09d0649bd25b33da"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/52bbadb93b6407f941819b4e35effed3b013bd06",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/52bbadb93b6407f941819b4e35effed3b013bd06",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/52bbadb93b6407f941819b4e35effed3b013bd06",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/52bbadb93b6407f941819b4e35effed3b013bd06/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e"
+      }
+    ]
+  },
+  {
+    "sha": "fc349e0804834265476afe0572ec136d842ad4c8",
+    "node_id": "C_kwDOOzeyFNoAKGZjMzQ5ZTA4MDQ4MzQyNjU0NzZhZmUwNTcyZWMxMzZkODQyYWQ0Yzg",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T18:41:07Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-14T18:41:07Z"
+      },
+      "message": "Generate decode metadata locally for each reader and scan",
+      "tree": {
+        "sha": "3a4a1d0de9bb2900c03fa3873b37556424db0436",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/3a4a1d0de9bb2900c03fa3873b37556424db0436"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/fc349e0804834265476afe0572ec136d842ad4c8",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/fc349e0804834265476afe0572ec136d842ad4c8",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/fc349e0804834265476afe0572ec136d842ad4c8",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/fc349e0804834265476afe0572ec136d842ad4c8/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "52bbadb93b6407f941819b4e35effed3b013bd06",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/52bbadb93b6407f941819b4e35effed3b013bd06",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/52bbadb93b6407f941819b4e35effed3b013bd06"
+      }
+    ]
+  }
+]

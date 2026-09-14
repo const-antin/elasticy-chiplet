@@ -1,0 +1,70 @@
+[
+  {
+    "sha": "7fcd7af979d4ff3db60ac8f54b770d852e0421ef",
+    "raw_git_commit": "tree 4855e7f757e8eaf9076209eb5e5431b6147eaf67\nparent e3100232f368b5e93432db48f4ae5c83e6e67e2c\nauthor Gina Sohn <gina7484@gmail.com> 1759162470 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759162470 +0000\n\nupdated to latest ver step_perf_ir\n"
+  },
+  {
+    "sha": "616bf323de9bc352b24004721b696e04c8ecba6d",
+    "raw_git_commit": "tree b181293d930b2c61e403d3eb0beec803bdf142b2\nparent 7fcd7af979d4ff3db60ac8f54b770d852e0421ef\nauthor Gina Sohn <gina7484@gmail.com> 1759168571 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759168571 +0000\n\ndelete dependencies to stepir & fix deserialize to match changes in protobuf schema\n"
+  },
+  {
+    "sha": "7f6de13b6fc3900b02600fbdddf57f24e589387d",
+    "raw_git_commit": "tree 1286d0ea10a718f31938773e7a0ad2261e643e7f\nparent 616bf323de9bc352b24004721b696e04c8ecba6d\nparent 20d468470a5c399f38ad6b63c6e79aa7bf8fe7b8\nauthor Gina Sohn <gina7484@gmail.com> 1759176803 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759176803 +0000\n\nMerge branch 'feature/new-step' into feature/new-step-dynamic\n"
+  },
+  {
+    "sha": "0ec16ff430f78b82b4a54bc4d79c4c48718bba55",
+    "raw_git_commit": "tree 187aff7c70961751dfcf90b2d5798645c2f03e9c\nparent 7f6de13b6fc3900b02600fbdddf57f24e589387d\nauthor Gina Sohn <gina7484@gmail.com> 1759176838 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759176838 +0000\n\nupdate gitignore to include pb\n"
+  },
+  {
+    "sha": "4a268974c89964d750aa3b7d57ec38921541a594",
+    "raw_git_commit": "tree 4aa7a953ff5914511c64e967ac2882b93f4bd413\nparent 0ec16ff430f78b82b4a54bc4d79c4c48718bba55\nauthor Gina Sohn <gina7484@gmail.com> 1759274518 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759274518 +0000\n\npass successfully executed with dynamic tiles for LinearOffchipLoad, SelectGen, Flatten\n"
+  },
+  {
+    "sha": "7a9746d67291a8bf597f497446321c485b38241a",
+    "raw_git_commit": "tree bad6f8f37c933eee0246dbbf8097a0b1e62700f5\nparent 4a268974c89964d750aa3b7d57ec38921541a594\nauthor Gina Sohn <gina7484@gmail.com> 1759357400 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759357400 +0000\n\nAdded ExpandRef and passed test for Map (elementwise) with dynamic tile size\n"
+  },
+  {
+    "sha": "02f1d410e26d7d5542e9d0b198854b64b9e0ecbb",
+    "raw_git_commit": "tree 6196b9d15d0a5d1b4f31d1935e6a06f4adf2c0b9\nparent 7a9746d67291a8bf597f497446321c485b38241a\nauthor Gina Sohn <gina7484@gmail.com> 1759363509 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759363509 +0000\n\nadded downtiling for matmul (still need to debug)\n"
+  },
+  {
+    "sha": "444ebbfd2d642b5013b664f441e9126c4b268d03",
+    "raw_git_commit": "tree ed2ed874c2727727ad905ddeebfc0a066df339bd\nparent 02f1d410e26d7d5542e9d0b198854b64b9e0ecbb\nauthor Gina Sohn <gina7484@gmail.com> 1759378091 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759378091 +0000\n\nFlatPartition and Reshape added\n"
+  },
+  {
+    "sha": "de395dc1026347fc4e9304848eb1f3d1262dad1e",
+    "raw_git_commit": "tree 9b073883ae3683fe9d00af30fe205ab709849ee5\nparent 444ebbfd2d642b5013b664f441e9126c4b268d03\nauthor Gina Sohn <gina7484@gmail.com> 1759378324 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759378324 +0000\n\npromote added\n"
+  },
+  {
+    "sha": "4a7ee3eb37950e21db891ea322311263024b6868",
+    "raw_git_commit": "tree 2bf753d513940373c99fe1f08bcbc976627b6371\nparent de395dc1026347fc4e9304848eb1f3d1262dad1e\nauthor Gina Sohn <gina7484@gmail.com> 1759399061 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1759399061 +0000\n\ndynamic tiling finished\n"
+  },
+  {
+    "sha": "dc0d3198efe3ff69f53eb8e4658a7519e61047bd",
+    "raw_git_commit": "tree db1f0c0b73d98366d4cfe14d94d41e61ca3f3d66\nparent 4a7ee3eb37950e21db891ea322311263024b6868\nauthor Gina Sohn <gina7484@gmail.com> 1761692475 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761692475 +0000\n\nupdated for offchip loads\n"
+  },
+  {
+    "sha": "1137d652d9fd22beefc593aeaea41d6ea7dc0867",
+    "raw_git_commit": "tree 74e93860ebd3f84b5b742ce56cc8e6998a81a115\nparent dc0d3198efe3ff69f53eb8e4658a7519e61047bd\nauthor Gina Sohn <gina7484@gmail.com> 1761784520 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761784520 +0000\n\nupdated off-chip operator for downtiling\n"
+  },
+  {
+    "sha": "68944abf548f83f7ad193cc5152eb5aec93c50f5",
+    "raw_git_commit": "tree 06978e2d71809fb8c96660a665af6bb13d2ea49f\nparent 1137d652d9fd22beefc593aeaea41d6ea7dc0867\nauthor Gina Sohn <gina7484@gmail.com> 1761807025 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761807025 +0000\n\nAdd downtiling for selectgen and metadatagen\n"
+  },
+  {
+    "sha": "09182944b3a17a6b208102ed316af3b694a0d61a",
+    "raw_git_commit": "tree 11bd46a33eba04753bf0f15be8ddbe4669bb9d26\nparent 68944abf548f83f7ad193cc5152eb5aec93c50f5\nauthor Gina Sohn <gina7484@gmail.com> 1761880764 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761880764 +0000\n\nadd tensor shape for selectgen and metadatgen\n"
+  },
+  {
+    "sha": "f57d3de724a8197d1a85f5091d09d1a7822055e6",
+    "raw_git_commit": "tree 538235c0b6874ee5fe248723eb324444e2552b04\nparent 09182944b3a17a6b208102ed316af3b694a0d61a\nparent 0ca1be1b22feacffe3db522383291148764eee2d\nauthor Gina Sohn <gina7484@gmail.com> 1761891024 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761891024 +0000\n\nMerge remote-tracking branch 'origin/feature/packing' into feature/new-step-dynamic\n"
+  },
+  {
+    "sha": "daee3d196e5ed015bba7595fc59ae8648a485bfc",
+    "raw_git_commit": "tree dcb73cf3fc7b5958a8c305b35ead46f33dfce014\nparent f57d3de724a8197d1a85f5091d09d1a7822055e6\nauthor Gina Sohn <gina7484@gmail.com> 1761891039 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761891039 +0000\n\nmerge\n"
+  },
+  {
+    "sha": "4003024bbcbb066e49862788961db8b00e10d15a",
+    "raw_git_commit": "tree 0f27345c87fd1c0bdd4fb32594b4480574bb4152\nparent daee3d196e5ed015bba7595fc59ae8648a485bfc\nauthor Gina Sohn <gina7484@gmail.com> 1761952685 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1761952685 +0000\n\nfix errors other than packed_codegen and reassemble_to_tree\n"
+  }
+]

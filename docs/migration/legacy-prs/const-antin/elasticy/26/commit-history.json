@@ -1,0 +1,6 @@
+[
+  {
+    "sha": "20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08",
+    "raw_git_commit": "tree 159286f13b305e3711c040eb559f0a724a1c661b\nparent 09ed6111f1890eeb75f281d18f9109c7bf7cb6e0\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789053958 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789053958 -0700\n\nIntegrate optimized single-lane DAM Bluesim models and configurable builds\n"
+  }
+]

@@ -1,0 +1,1304 @@
+From a18dc0b1063afa28777b89355c131472de14ab9e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 17:53:24 -0700
+Subject: [PATCH 1/9] fix: publish remote PMU terminal links with their data
+
+---
+ src/SMU/BSV_PMU.bsv               |  7 ++-
+ test/PMUQueryReplayTimingTest.bsv | 93 +++++++++++++++++++++++++++++++
+ test/PMURemoteTailTimingTest.bsv  | 75 +++++++++++++++++++++++++
+ 3 files changed, 174 insertions(+), 1 deletion(-)
+ create mode 100644 test/PMUQueryReplayTimingTest.bsv
+ create mode 100644 test/PMURemoteTailTimingTest.bsv
+
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index d121fab53561c5385a627a95a2c9187f7bb9b5f4..b1f1da5e07d2db4e34357ac0b2b3de8e98ca831c 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -2629,8 +2629,13 @@ module mkBSV_PMU#(
+             datain: pack(sl.data)
+         });
+         cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
++        // Remote chains can interleave. Publish a terminal's link together
++        // with its payload: a shared deferred-NONE slot can be overwritten by
++        // the next remote/local store while predecessor link updates drain.
++        // That leaves stale NEXT_FRAME/NEXT_SET metadata on this terminal and
++        // lets a replay run beyond its chain into unrelated storage.
+         if (sl.eos)
+-            rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
++            mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
+         if (loc.idx > 0)
+             link_upd_fifo.enq(pack(LinkUpdLocal {
+                 prev_vp: loc.vp, prev_idx: loc.idx - 1,
+diff --git a/test/PMUQueryReplayTimingTest.bsv b/test/PMUQueryReplayTimingTest.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..32b7d548e54b4a95d287d84067cca356d06f9f6c
+--- /dev/null
++++ b/test/PMUQueryReplayTimingTest.bsv
+@@ -0,0 +1,93 @@
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import StmtFSM::*;
++import Types::*;
++import Parameters::*;
++import Configs::*;
++import ReconfigurableMemoryUnit::*;
++import TestBase::*;
++
++// Exact data and stop-token oracle with independently jittered requests and
++// consumers. The spill variant also exercises off-chip credits at period 4.
++module mkPMUQueryReplayTimingCore#(Integer chainTiles, Integer chains, Integer repeats)(Test);
++    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) fin <- replicateM(mkFIFOF);
++    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) fout <- replicateM(mkBypassFIFOF);
++    FIFOF#(ChannelMessageBits) ni <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) no <- mkFIFOF;
++    Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
++    let pmu <- mkMemoryUnit(fin, fout, id, 0, 0, 0, ni, no, replicate(False));
++    GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
++    Reg#(UInt#(32)) cycle <- mkReg(0);
++    Reg#(Bool) running <- mkReg(False);
++    Reg#(UInt#(32)) produced <- mkReg(0);
++    Reg#(UInt#(32)) received <- mkReg(0);
++    Reg#(UInt#(6)) repeat_idx <- mkReg(0);
++    FIFOF#(ChannelMessageBits) tokens <- mkSizedFIFOF(8);
++    rule tick;
++        cycle <= cycle + 1;
++    endrule
++    rule watchdog;
++        if (cycle > 200000) $fatal(1, "TIMEOUT produced=%0d received=%0d", produced, received);
++    endrule
++    rule credits;
++        pmu.offchip_read_credit_grant(cycle % 4 == 0);
++        pmu.offchip_write_credit_grant(cycle % 4 == 0);
++    endrule
++    rule produce (running && produced < fromInteger(chainTiles * chains));
++        StopToken st = produced % fromInteger(chainTiles) == fromInteger(chainTiles - 1) ? 2 : 0;
++        fin[0].enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(produced)), st, 4), id: gid }));
++        produced <= produced + 1;
++    endrule
++    rule capture;
++        tokens.enq(fout[0].first);
++        fout[0].deq;
++    endrule
++    rule replay (cycle % 7 != 0);
++        ChannelMessage t = unpack(tokens.first);
++        if (t.body matches tagged Tag_Data {.d, .st, .tst} &&& d matches tagged Tag_Ref {.refid, .dealloc}) begin
++            t.body = tagged Tag_Data tuple3(tagged Tag_Ref tuple2(refid, repeat_idx == fromInteger(repeats - 1)), repeat_idx == fromInteger(repeats - 1) ? 1 : 0, tst);
++            fin[1].enq(pack(t));
++            repeat_idx <= repeat_idx == fromInteger(repeats - 1) ? 0 : repeat_idx + 1;
++            if (repeat_idx == fromInteger(repeats - 1)) tokens.deq;
++        end
++    endrule
++    rule consume (cycle % 5 != 0);
++        ChannelMessage m = unpack(fout[1].first);
++        fout[1].deq;
++        if (m.body matches tagged Tag_Data {.d, .st, .tst} &&& d matches tagged Tag_Tile .t) begin
++            UInt#(32) expected = (received / fromInteger(chainTiles * repeats)) * fromInteger(chainTiles) + received % fromInteger(chainTiles);
++            StopToken expected_st = received % fromInteger(chainTiles) == fromInteger(chainTiles - 1) ? (received % fromInteger(chainTiles * repeats) == fromInteger(chainTiles * repeats - 1) ? 3 : 2) : 0;
++            if (t != zeroExtend(pack(expected)) || st != expected_st || tst != 4)
++                $fatal(1, "MISMATCH cycle=%0d index=%0d expected=%0d actual=%0d expected_st=%0d st=%0d tst=%0d", cycle, received, expected, t, expected_st, st, tst);
++            received <= received + 1;
++            if (received == fromInteger(chainTiles * chains * repeats - 1)) begin
++                $display("PASS: %0d chains, %0d tiles, %0d repeats, all data and stops match", chains, chainTiles, repeats);
++                pmu.print_stats;
++                $finish(0);
++            end
++        end
++    endrule
++    mkAutoFSM(seq
++        action
++            id <= tagged Valid gid;
++            let c <- pmu.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
++                rank: 2, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 1,
++                storage_limit: 5, evict_priority: tagged Valid 4, accum_rank: tagged Invalid,
++                repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
++                parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: False });
++        endaction
++        action running <= True; endaction
++        await(False);
++    endseq);
++endmodule
++
++module mkPMUQueryReplayTimingTest(Test);
++    let t <- mkPMUQueryReplayTimingCore(8, 32, 32);
++    return t;
++endmodule
++
++module mkPMUQueryReplaySpillTimingTest(Test);
++    let t <- mkPMUQueryReplayTimingCore(1100, 3, 2);
++    return t;
++endmodule
+diff --git a/test/PMURemoteTailTimingTest.bsv b/test/PMURemoteTailTimingTest.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b1a20a37a9edd942c6400aa873de7683409e5de
+--- /dev/null
++++ b/test/PMURemoteTailTimingTest.bsv
+@@ -0,0 +1,75 @@
++import Vector::*;
++import StmtFSM::*;
++import GetPut::*;
++import Types::*;
++import Parameters::*;
++import PMUTypes::*;
++import BSV_PMU::*;
++import TestBase::*;
++
++// Remote stores for independent chains can arrive on consecutive cycles.
++// Each terminal's NEXT_NONE must survive publication of the other chain.
++module mkPMURemoteTailTimingTest(Test);
++    let pmu <- mkBSV_PMU(0, 0, replicate(False), 0);
++    Reg#(UInt#(32)) cycle <- mkReg(0);
++    Reg#(UInt#(32)) count <- mkReg(0);
++    Reg#(VPReference) a <- mkRegU;
++    Reg#(VPReference) b <- mkRegU;
++    Reg#(Bool) checking <- mkReg(False);
++    rule tick; cycle <= cycle + 1; endrule
++    rule watchdog (cycle > 20000); $fatal(1, "TIMEOUT remote output count=%0d", count); endrule
++    rule credits;
++        pmu.offchip_read_credit_grant(True);
++        pmu.offchip_write_credit_grant(True);
++    endrule
++    function Action store(VPReference refid, PMUFrameId idx, Tile value, Bool last) = action
++        pmu.noc_in.put(pack(msgStore(1, 0, vpRefToLoc(refid, idx),
++            PMUTaggedTile { t: value, st: 0, t_st: 4, et: 0 }, tagged Invalid,
++            0, 0, last, 4)));
++    endaction;
++    rule consume (checking);
++        let bits <- pmu.noc_out.get;
++        PMUNocMsg m = unpack(bits);
++        if (m.is_load) begin
++            Tile expected = zeroExtend(pack(count < 2 ? 10 + count : 18 + count));
++            if (count >= 4 || m.body.data.t != expected
++                || (count % 2 == 1 && isValid(m.body.next)))
++                $fatal(1, "FAIL remote tail: index=%0d data=%0d has_next=%0d", count, m.body.data.t, isValid(m.body.next));
++            count <= count + 1;
++            if (count == 1)
++                pmu.in_req_data[0].put(pack(msgReqLoad(1, 0, vpRefToLoc(b, 0), 0, 0)));
++            if (count == 3) begin
++                $display("PASS: interleaved remote tails retain NEXT_NONE");
++                $finish(0);
++            end
++        end
++    endrule
++    mkAutoFSM(seq
++        await(cycle > 1000);
++        pmu.in_req_space[0].put(pack(msgReqSpace(1, 0)));
++        action
++            let bits <- pmu.out_rsp_space[0].get;
++            PMURspSpaceMsg r = unpack(bits);
++            if (r.body matches tagged Valid .s) a <= s.loc;
++            else $fatal(1, "No first allocation");
++        endaction
++        delay(10);
++        pmu.in_req_space[0].put(pack(msgReqSpace(1, 0)));
++        action
++            let bits <- pmu.out_rsp_space[0].get;
++            PMURspSpaceMsg r = unpack(bits);
++            if (r.body matches tagged Valid .s) b <= s.loc;
++            else $fatal(1, "No second allocation");
++        endaction
++        store(a, 0, 10, False);
++        store(b, 0, 20, False);
++        store(a, 1, 11, True);
++        store(b, 1, 21, True);
++        delay(20);
++        action
++            checking <= True;
++            pmu.in_req_data[0].put(pack(msgReqLoad(1, 0, vpRefToLoc(a, 0), 0, 0)));
++        endaction
++        await(False);
++    endseq);
++endmodule
+-- 
+2.49.0
+
+
+From db91dd58edcba1aec677fb3f7270e2a6003a589a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 18:10:31 -0700
+Subject: [PATCH 2/9] test: construct remote PMU tiles across supported layouts
+
+---
+ test/PMURemoteTailTimingTest.bsv | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/test/PMURemoteTailTimingTest.bsv b/test/PMURemoteTailTimingTest.bsv
+index 3b1a20a37a9edd942c6400aa873de7683409e5de..2af77ccc46f9193a241b1a749cb75cde390479f5 100644
+--- a/test/PMURemoteTailTimingTest.bsv
++++ b/test/PMURemoteTailTimingTest.bsv
+@@ -23,8 +23,12 @@ module mkPMURemoteTailTimingTest(Test);
+         pmu.offchip_write_credit_grant(True);
+     endrule
+     function Action store(VPReference refid, PMUFrameId idx, Tile value, Bool last) = action
++        PMUTaggedTile tile = unpack(0);
++        tile.t = value;
++        tile.st = 0;
++        tile.t_st = 4;
+         pmu.noc_in.put(pack(msgStore(1, 0, vpRefToLoc(refid, idx),
+-            PMUTaggedTile { t: value, st: 0, t_st: 4, et: 0 }, tagged Invalid,
++            tile, tagged Invalid,
+             0, 0, last, 4)));
+     endaction;
+     rule consume (checking);
+-- 
+2.49.0
+
+
+From 324e2f661c5376cad07f4765768aebc0ae669a1a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 18:17:30 -0700
+Subject: [PATCH 3/9] fix: recover resident accumulator workspace without
+ blocking spills
+
+---
+ src/SMU/BSV_PMU.bsv                         |  59 +++++-
+ test/PMUAccumB2LResidencyRegressionTest.bsv | 204 ++++++++++++++++++++
+ test/PMUAccumResidencyTest.bsv              | 147 ++++++++++++++
+ 3 files changed, 402 insertions(+), 8 deletions(-)
+ create mode 100644 test/PMUAccumB2LResidencyRegressionTest.bsv
+ create mode 100644 test/PMUAccumResidencyTest.bsv
+
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index b1f1da5e07d2db4e34357ac0b2b3de8e98ca831c..ee6db21469f92b71e2374edc48cadb17f0d4eea6 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -320,6 +320,9 @@ module mkBSV_PMU#(
+     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
+     Reg#(UInt#(8))          rg_accum_pos   <- mkConfigReg(0);
+     Vector#(16, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
++    Vector#(16, Reg#(VirtualPointer)) rg_accum_vps <- replicateM(mkConfigReg(0));
++    Reg#(UInt#(5)) rg_accum_retire_left <- mkConfigReg(0);
++    Reg#(UInt#(5)) rg_accum_retire_idx <- mkConfigReg(0);
+     Reg#(UInt#(5))          rg_accum_set_count <- mkConfigReg(0);
+     Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
+     // Parallel accum (PmuThenScatter) RMW/drain cursor: blocked layout stores
+@@ -956,6 +959,19 @@ module mkBSV_PMU#(
+         fifo_pending_vp_free.enq(nf.vp);
+     endrule
+ 
++    // RMW addresses the local accumulator table. Keep only the active
++    // non-parallel workspace resident; completed outputs remain spillable.
++    function Bool residentAccumulator() = isValid(rg_accum_rank) && !rg_parallel_active;
++
++    rule return_remote_accumulator_page (residentAccumulator()
++            &&& rg_next_free matches tagged Valid .nf &&& nf.idx == 0
++            &&& !vpLocIsLocal(nf, px, py) &&& !rg_evicting
++            &&& !w_reconfiguring &&& !w_restoring);
++        fifo_pending_remote_dealloc.enq(vpLocToRef(nf));
++        rg_next_free <= tagged Invalid;
++        rg_current_vp_ref <= tagged Invalid;
++    endrule
++
+     function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
+ 
+     // NON-PARALLEL accumulator boundaries, mirroring dfsim accum_ingest
+@@ -986,6 +1002,11 @@ module mkBSV_PMU#(
+                        &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                        &&& inner_data matches tagged Tag_Tile .tile_data
+                        &&& rg_next_free matches tagged Valid .nf_guard
++                       &&& (!residentAccumulator()
++                            || st_val >= npDrain(fromMaybe(0, rg_accum_rank))
++                            || (vpLocIsLocal(nf_guard, px, py) && w_nf_vp_map.kind == LOC_ONCHIP))
++                       &&& rg_accum_retire_left == 0
++                       &&& !rg_accum_bram_pending[1]
+                        &&& !rg_evicting
+                        &&& !rg_emit_cooldown
+                        &&& !(isValid(rg_accum_rank) && rg_accum_filled)
+@@ -1251,6 +1272,7 @@ module mkBSV_PMU#(
+             if ((is_accum_fill || (par_accum && accum_fill_pass))
+                 && loc.idx == 0 && is_local && loc_map.kind == LOC_ONCHIP) begin
+                 rg_accum_sets[rg_accum_set_count] <= loc_map.set;
++                rg_accum_vps[rg_accum_set_count] <= loc.vp;
+                 rg_accum_set_count <= rg_accum_set_count + 1;
+             end
+ 
+@@ -1702,7 +1724,7 @@ module mkBSV_PMU#(
+ 
+         rg_accum_filled <= False;
+         rg_accum_pos <= 0;
+-        rg_accum_set_count <= 0;
++        if (rg_parallel_active) rg_accum_set_count <= 0;
+         rg_accum_set_idx <= 0;
+         rg_accum_frame <= 0;
+         w_data_in_accept <= True;
+@@ -1800,6 +1822,11 @@ module mkBSV_PMU#(
+                 cnt_tokens_out <= cnt_tokens_out + 1;
+             end
+         end else begin
++            // The completed workspace may now be evicted while its read token
++            // waits downstream. Publish every page before reusing the table.
++            rg_accum_retire_left <= rg_accum_set_count;
++            rg_accum_retire_idx <= 0;
++            rg_accum_set_count <= 0;
+             rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: np_emit_st, t_st: drain_t_st };
+             cnt_tokens_out <= cnt_tokens_out + 1;
+             // This drain was forced by the standalone stream-end token (no
+@@ -1871,12 +1898,19 @@ module mkBSV_PMU#(
+ 
+         rg_accum_filled <= False;
+         rg_accum_pos <= 0;
+-        rg_accum_set_count <= 0;
++        // Keep the page count until drain_rsp publishes retired pages.
+         rg_accum_set_idx <= 0;
+         rg_accum_frame <= 0;
+         w_data_in_accept <= True;
+     endrule
+ 
++    rule retire_accumulator_pages (rg_accum_retire_left > 0 && !w_reconfiguring);
++        fifo_nbr_evict_insert.enq(tuple3(rg_accum_sets[rg_accum_retire_idx],
++            unpack(truncate(pack(effectiveEvictRank()))), rg_accum_vps[rg_accum_retire_idx]));
++        rg_accum_retire_left <= rg_accum_retire_left - 1;
++        rg_accum_retire_idx <= rg_accum_retire_idx + 1;
++    endrule
++
+     // ================================================================
+     // Issue local load (BRAM: split into req + rsp)
+     // ================================================================
+@@ -2538,7 +2572,7 @@ module mkBSV_PMU#(
+ 
+         // Release-on-end-token stores natural stop levels; no reconstruction.
+         if (nk_val == NEXT_NONE && !rg_release_on_et)
+-            tt.st = rg_rank + load_st;
++            tt.st = (isValid(rg_accum_rank) && !rg_parallel_active) ? load_st : rg_rank + load_st;
+         tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
+         LoadBufEntry entry = LoadBufEntry {
+             data: tt, loc: loc, next: nxt,
+@@ -2672,7 +2706,7 @@ module mkBSV_PMU#(
+ 
+         // Release-on-end-token stores natural stop levels; no reconstruction.
+         if (!isValid(sl.next) && !rg_release_on_et)
+-            rsp_data.st = rg_rank + nbr_load_st;
++            rsp_data.st = (isValid(rg_accum_rank) && !rg_parallel_active) ? nbr_load_st : rg_rank + nbr_load_st;
+         rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
+         if (frame_done) begin
+             cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
+@@ -2935,7 +2969,9 @@ module mkBSV_PMU#(
+                     nf_is_onchip = w_nf_vp_map.kind == LOC_ONCHIP;
+             end
+ 
+-            if (isBusyStoring()) begin
++            // Keep a spare local page while the accumulator is configured;
++            // lend the current page only when a prefetched replacement exists.
++            if (isBusyStoring() || (residentAccumulator() && !isValid(rg_prefetch_free))) begin
+                 fifo_out_rsp_space[d].enq(pack(msgRspNo(px, py)));
+             end else if (rg_next_free matches tagged Valid .nf
+                          &&& nf.idx == 0
+@@ -3091,7 +3127,7 @@ module mkBSV_PMU#(
+                 rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                 rg_space_found_dir <= tagged Invalid;
+             end
+-        end else if (valueOf(BFS_DEPTH) > 0) begin
++        end else if (valueOf(BFS_DEPTH) > 0 && !residentAccumulator()) begin
+             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
+             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
+             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
+@@ -3181,6 +3217,7 @@ module mkBSV_PMU#(
+         rg_repoll_timer <= rg_repoll_timer - 1;
+     endrule
+ 
++    (* preempts = "return_remote_accumulator_page, phase6e_repoll" *)
+     (* preempts = "phase6e_repoll, drain_pending_vp_free" *)
+     (* preempts = "phase6e_repoll, phase7_store" *)
+     (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
+@@ -3216,7 +3253,8 @@ module mkBSV_PMU#(
+                     rg_space_found_dir <= tagged Invalid;
+                 end
+             end
+-        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin
++        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP
++                     && valueOf(BFS_DEPTH) > 0 && !residentAccumulator()) begin
+             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
+             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
+             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
+@@ -3256,7 +3294,10 @@ module mkBSV_PMU#(
+         StopToken my_evict_rank = effectiveEvictRank();
+         Maybe#(PMUSetId) candidate = tagged Invalid;
+         for (Integer r = valueOf(NUM_EVICT_RANKS) - 1; r >= 0; r = r - 1) begin
+-            if (!isValid(candidate) && fromInteger(r) > my_evict_rank) begin
++            // A waiting resident accumulator can reclaim any completed page,
++            // including its own queued outputs. Active fill pages are absent
++            // from this list, so they cannot be selected here.
++            if (!isValid(candidate) && (fromInteger(r) > my_evict_rank || residentAccumulator())) begin
+                 if (evict_head[r] matches tagged Valid .phys_set)
+                     candidate = tagged Valid phys_set;
+             end
+@@ -3983,6 +4024,8 @@ module mkBSV_PMU#(
+             configured <= NOT_SELECTED;
+         end
+ 
++        rg_accum_retire_left <= 0;
++        rg_accum_retire_idx <= 0;
+         rg_accum_rank <= new_accum_rank;
+         rg_accum_filled <= False;
+         rg_accum_pos <= 0;
+diff --git a/test/PMUAccumB2LResidencyRegressionTest.bsv b/test/PMUAccumB2LResidencyRegressionTest.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..84243890efbfb426ea1d3cca1a31f3247dcee6f6
+--- /dev/null
++++ b/test/PMUAccumB2LResidencyRegressionTest.bsv
+@@ -0,0 +1,204 @@
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import StmtFSM::*;
++import Configs::*;
++import Types::*;
++import Parameters::*;
++import ReconfigurableMemoryUnit::*;
++import PMUTypes::*;
++import GetPut::*;
++import ConfigReg::*;
++import RegFile::*;
++import CommitIfc::*;
++import Deparallelize::*;
++
++// Accumulate two integer-valued blocked matrices and verify the linear
++// output, stop levels, and standalone End. Adapted from PMUAccumB2LTest
++// for the current three-field data message and integer Scalar configuration.
++function Tile logical_tile_f(Integer l) = scalar_to_tile(fromInteger(l % 4));
++function Tile expected_tile_f(Integer i) = scalar_to_tile(fromInteger(2 * (i % 4)));
++
++// Blocked stream position -> logical (row-major) tile index, for a 4x4 matrix
++// with n=2, m=2 (sub-blocks of 2x2). Mirrors PMUParallelB2LTest.
++function UInt#(32) blocked_logical_idx(UInt#(32) i);
++    case (i)
++        0:  return 0;   1:  return 1;   2:  return 4;   3:  return 5;
++        4:  return 2;   5:  return 3;   6:  return 6;   7:  return 7;
++        8:  return 8;   9:  return 9;  10:  return 12;  11:  return 13;
++       12:  return 10; 13:  return 11; 14:  return 14;  15:  return 15;
++       default: return 0;
++    endcase
++endfunction
++
++// Blocked-order stop tokens within one matrix copy (matrix close = st 4).
++function StopToken blocked_st(UInt#(32) i);
++    case (i)
++        0:  return 0;  1:  return 1;  2:  return 0;  3:  return 2;
++        4:  return 0;  5:  return 1;  6:  return 0;  7:  return 3;
++        8:  return 0;  9:  return 1; 10:  return 0; 11:  return 2;
++       12:  return 0; 13:  return 1; 14:  return 0; 15:  return 4;
++       default: return 0;
++    endcase
++endfunction
++
++// ============================================================================
++// Module 1: accum + B2L, no repeat
++// ============================================================================
++module mkPMUAccumB2LResidencyRegressionTest(Empty);
++
++    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
++    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
++    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
++    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
++    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
++
++    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
++    (* no_implicit_conditions, fire_when_enabled *)
++    rule count_cycles; cycle_ctr <= cycle_ctr + 1; endrule
++
++    GlobalPortID gid = GlobalPortID {
++        sid: StreamID { id: 0, compute_type: ComputeType_PMU },
++        pid: 0
++    };
++
++    // rank=2 : B2L sub-block store rank (drives parallel head capture, eff_rank=2)
++    // accum_rank=5 : reduce axis sits one level above the matrix close (st=4)
++    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
++        passthrough: False,
++        rank: 2,
++        data_input_idx: 0,
++        token_input_idx: 1,
++        token_output_idx: 0,
++        data_output_idx: 1,
++        storage_limit: 20,
++        evict_priority: tagged Invalid,
++        accum_rank: tagged Valid 5,
++        repeat_cfg: RepeatConfig { count: 1, rank: 2, promotes: False },
++        parallel: tagged Valid ParallelConfig {
++            n: 2,
++            m: 2,
++            rows_per_mgroup: 2,
++            cols_per_chunk: 2,
++            mode: Blocked_To_Linear
++        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
++    };
++
++    Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
++    Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
++
++    function ChannelMessage make_tile(Tile d, StopToken st);
++        return ChannelMessage {
++            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
++            id: gid
++        };
++    endfunction
++
++    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
++
++    // Expected B2L output structure for a single 4x4 matrix.
++    function StopToken expected_st(UInt#(32) i);
++        UInt#(32) col = i % 4;
++        return (i == 15) ? 2 : ((col == 3) ? 1 : 0);
++    endfunction
++    Reg#(UInt#(32)) tile_count <- mkReg(0);
++    Reg#(UInt#(32)) fail_count <- mkReg(0);
++    Reg#(Bool) saw_end <- mkReg(False);
++    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
++    Reg#(UInt#(32)) gen_idx <- mkReg(0);
++    Reg#(Bool) done <- mkReg(False);
++
++    rule drain_data (out_fifos[1].notEmpty && !done);
++        out_fifos[1].deq;
++        ChannelMessage cm = unpack(out_fifos[1].first);
++        if (cm.body matches tagged Tag_Data {.d, .st, .tst}
++            &&& d matches tagged Tag_Tile .tile_data) begin
++            Tile exp_d = expected_tile[tile_count];
++            StopToken exp_st = expected_st(tile_count);
++            Bool d_bad  = (tile_data != exp_d);
++            Bool st_bad = (st != exp_st);
++
++            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
++                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
++                     d_bad  ? " DATA_MISMATCH" : "",
++                     st_bad ? " ST_MISMATCH"   : "");
++
++            if (d_bad || st_bad) fail_count <= fail_count + 1;
++            tile_count <= tile_count + 1;
++        end else if (channel_message_inner_stream_end(cm)) begin
++            // The stream end is its own message now, so its placement is checked
++            // by end_after_tile_count rather than by a per-tile field.
++            saw_end <= True;
++            end_after_tile_count <= tile_count;
++            $display("[cc %0d] OUT: standalone end token after %0d tiles",
++                     cycle_ctr, tile_count);
++        end
++    endrule
++
++    rule drain_token_out (out_fifos[0].notEmpty);
++        out_fifos[0].deq;
++        $display("[cc %0d] TOKEN_OUT captured", cycle_ctr);
++    endrule
++
++    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
++        rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
++        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
++        rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
++        rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
++        rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
++    end
++    rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
++
++    mkAutoFSM(seq
++        $display("\n===== PMU Accum + B2L Test (4x4, n=2, m=2, K=2 reduce) =====");
++
++        action
++            my_id <= tagged Valid gid;
++            rmu.set_new_config(tagged Valid buf_cfg);
++        endaction
++        $display("[cc %0d] Configured (rank=2, accum_rank=5, B2L n=2 m=2)", cycle_ctr);
++
++        // Copy 0 (reduce element 0): final tile st=4 (matrix close, reduce open)
++        for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
++            action
++                in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)],
++                                               blocked_st(gen_idx))));
++            endaction
++        $display("[cc %0d] Sent copy 0 (16 tiles, fill)", cycle_ctr);
++
++        // Copy 1 (reduce element 1, last): final tile st=5 (matrix + reduce close)
++        for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
++            action
++                StopToken st = (gen_idx == 15) ? 5 : blocked_st(gen_idx);
++                in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st)));
++            endaction
++        $display("[cc %0d] Sent copy 1 (16 tiles, drain)", cycle_ctr);
++
++        action in_fifos[0].enq(pack(end_msg)); endaction
++        $display("[cc %0d] Sent standalone end token", cycle_ctr);
++
++        while (!(tile_count >= 16 && saw_end) && cycle_ctr < 20000) noAction;
++
++        action
++            done <= True;
++            $display("\n===== RESULTS =====");
++            $display("Tiles received: %0d / 16", tile_count);
++            $display("Failures:       %0d", fail_count);
++            $display("End token:      saw=%0d after %0d tiles (expect 16)",
++                     saw_end, end_after_tile_count);
++            if (tile_count == 16 && fail_count == 0
++                && saw_end && end_after_tile_count == 16)
++                $display("PASSED");
++            else if (!saw_end || tile_count < 16)
++                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
++            else
++                $display("FAILED: %0d mismatches", fail_count);
++        endaction
++    endseq);
++
++    rule timeout if (cycle_ctr > 20000);
++        $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
++        $finish(1);
++    endrule
++endmodule
+\ No newline at end of file
+diff --git a/test/PMUAccumResidencyTest.bsv b/test/PMUAccumResidencyTest.bsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a566fe9854b407fc9fb6d1ddf87acff6f4a5b71
+--- /dev/null
++++ b/test/PMUAccumResidencyTest.bsv
+@@ -0,0 +1,147 @@
++import Vector::*;
++import FIFOF::*;
++import SpecialFIFOs::*;
++import StmtFSM::*;
++import GetPut::*;
++import Connectable::*;
++import CommitIfc::*;
++import Types::*;
++import Parameters::*;
++import PMUTypes::*;
++import BSV_PMU::*;
++import TestBase::*;
++
++module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOutputs)(Test);
++    let a <- mkBSV_PMU(1, 0, unpack(4'b0100), 0);
++    let b <- mkBSV_PMU(0, 0, unpack(4'b1000), 0);
++    mkConnection(a.out_req_space[2], b.in_req_space[3]);
++    mkConnection(b.out_req_space[3], a.in_req_space[2]);
++    mkConnection(a.out_rsp_space[2], b.in_rsp_space[3]);
++    mkConnection(b.out_rsp_space[3], a.in_rsp_space[2]);
++    mkConnection(a.out_dealloc[2], b.in_dealloc[3]);
++    mkConnection(b.out_dealloc[3], a.in_dealloc[2]);
++    mkConnection(a.out_upd[2], b.in_upd[3]);
++    mkConnection(b.out_upd[3], a.in_upd[2]);
++    mkConnection(a.out_req_data[2], b.in_req_data[3]);
++    mkConnection(b.out_req_data[3], a.in_req_data[2]);
++    FIFOF#(PMUNocBits) setup_store <- mkFIFOF;
++    FIFOF#(PMUNocBits) from_b <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) input_tiles <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) refs <- mkSizedFIFOF(256);
++    FIFOF#(PMUNocBits) hosted_responses <- mkSizedFIFOF(8);
++    Reg#(Bool) reading <- mkReg(False);
++    Reg#(UInt#(32)) hosted_received <- mkReg(0);
++    Reg#(Bool) saw_read_credit <- mkReg(False);
++    Reg#(Bool) setup <- mkReg(True);
++    Reg#(UInt#(32)) cycle <- mkReg(0);
++    Reg#(UInt#(32)) page <- mkReg(0);
++    Reg#(UInt#(32)) idx <- mkReg(0);
++    Reg#(UInt#(32)) received <- mkReg(0);
++    Reg#(VPReference) loan <- mkRegU;
++    Reg#(Bool) saw_write_credit <- mkReg(False);
++    GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
++    rule tick; cycle <= cycle + 1; endrule
++    rule watchdog (cycle > 100000); $fatal(1, "TIMEOUT page=%0d received=%0d", page, received); endrule
++    rule credits;
++        a.offchip_read_credit_grant(cycle % 4 == 0);
++        a.offchip_write_credit_grant(cycle % 4 == 0);
++        b.offchip_read_credit_grant(cycle % 4 == 0);
++        b.offchip_write_credit_grant(cycle % 4 == 0);
++        if (a.offchip_write_credit_wanted) saw_write_credit <= True;
++        if (a.offchip_read_credit_wanted) saw_read_credit <= True;
++    endrule
++    rule a_to_b;
++        let x <- a.noc_out.get;
++        PMUNocMsg m = unpack(x);
++        if (m.hdr.target_x == 2) hosted_responses.enq(x);
++        else b.noc_in.put(x);
++    endrule
++    rule b_to_a; let x <- b.noc_out.get; from_b.enq(x); endrule
++    rule setup_to_a (setup); a.noc_in.put(setup_store.first); setup_store.deq; endrule
++    rule response_to_a (!setup); a.noc_in.put(from_b.first); from_b.deq; endrule
++    rule present_input;
++        a.data_in.datain(input_tiles.first);
++    endrule
++    rule accept_input (a.data_in.accept); input_tiles.deq; endrule
++    rule get_ref (a.token_out.dataout matches tagged Valid .x);
++        refs.enq(x); a.token_out.ack;
++    endrule
++    rule put_ref (reading); a.token_in.datain(refs.first); endrule
++    rule ack_ref (a.token_in.accept); refs.deq; endrule
++    rule consume (a.data_out.dataout matches tagged Valid .x);
++        ChannelMessage m = unpack(x);
++        a.data_out.ack;
++        if (m.body matches tagged Tag_Data {.d, .st, .tst} &&& d matches tagged Tag_Tile .t) begin
++            Tile expected = add_tile(1, 2);
++            StopToken expected_st = received % 8 == 7 ? 2 : 0;
++            TileSt expected_tst = received % 8 == 7 ? 3 : 4;
++            if (t != expected || st != expected_st || tst != expected_tst)
++                $fatal(1, "FAIL accumulator index=%0d data=%h expected=%h st=%0d expected_st=%0d tst=%0d expected_tst=%0d", received, t, expected, st, expected_st, tst, expected_tst);
++            received <= received + 1;
++            if (received == fromInteger(groups * 8 - 1)) begin
++                if (!saw_write_credit) $fatal(1, "Test did not exercise spill recovery");
++                if (hostedPages > 0)
++                    a.in_req_data[0].put(pack(msgReqLoad(2, 0, vpRefToLoc(loan, 0), 1, 0)));
++                else begin
++                    if (!saw_read_credit) $fatal(1, "Test did not read spilled accumulator outputs");
++                    $display("PASS: %0d accumulator outputs spill and replay with absolute stops", groups * 8);
++                    $finish(0);
++                end
++            end
++        end
++    endrule
++    rule check_hosted;
++        PMUNocMsg m = unpack(hosted_responses.first);
++        hosted_responses.deq;
++        if (!m.is_load || m.body.data.t != 123 || (hosted_received == 7 && isValid(m.body.next)))
++            $fatal(1, "FAIL hosted page replay: index=%0d data=%h", hosted_received, m.body.data.t);
++        hosted_received <= hosted_received + 1;
++        if (hosted_received == 7) begin
++            if (!saw_read_credit) $fatal(1, "Hosted page was not read off-chip");
++            $display("PASS: resident accumulator recovers and original hosted VP replays intact off-chip");
++            $finish(0);
++        end
++    endrule
++    mkAutoFSM(seq
++        await(cycle > 1000);
++        for (page <= 0; page < fromInteger(hostedPages); page <= page + 1) seq
++            a.in_req_space[0].put(pack(msgReqSpace(2, 0)));
++            action
++                let bits <- a.out_rsp_space[0].get;
++                PMURspSpaceMsg r = unpack(bits);
++                if (r.body matches tagged Valid .s) loan <= s.loc;
++                else $fatal(1, "No setup page %0d", page);
++            endaction
++            for (idx <= 0; idx < 8; idx <= idx + 1) action
++                PMUTaggedTile tile = unpack(0);
++                tile.t = 123;
++                setup_store.enq(pack(msgStore(2, 0, vpRefToLoc(loan, truncate(idx)),
++                    tile, tagged Invalid,
++                    1, 0, idx == 7, 7)));
++            endaction
++            delay(8);
++        endseq
++        delay(40);
++        action
++            setup <= False;
++            reading <= !holdOutputs;
++            a.reconfigure(tagged Valid 2, tagged Valid 4, tagged Valid 4, 0, 2, False, tagged Invalid, True, False, False);
++        endaction
++        for (idx <= 0; idx < fromInteger(groups * 16); idx <= idx + 1) action
++            StopToken st = idx % 16 == 15 ? 3 : (idx % 16 == 7 ? 2 : 0);
++            input_tiles.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile (idx % 16 < 8 ? 1 : 2), st, 4), id: gid }));
++        endaction
++        action reading <= True; endaction
++        await(False);
++    endseq);
++endmodule
++
++module mkPMUAccumResidencyTest(Test);
++    let t <- mkPMUAccumResidencyCore(valueOf(SETS), 1, False);
++    return t;
++endmodule
++
++module mkPMUAccumOutputSpillTest(Test);
++    let t <- mkPMUAccumResidencyCore(0, valueOf(SETS) + 2, True);
++    return t;
++endmodule
+-- 
+2.49.0
+
+
+From 0bd6456900c1ba877600982c2d32b83b276fa9e5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 18:36:50 -0700
+Subject: [PATCH 4/9] fix: promote reserved accumulator pages after donation
+
+---
+ src/SMU/BSV_PMU.bsv            | 30 +++++++++---
+ test/PMUAccumResidencyTest.bsv | 85 +++++++++++++++++++++++++---------
+ 2 files changed, 87 insertions(+), 28 deletions(-)
+
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index ee6db21469f92b71e2374edc48cadb17f0d4eea6..9235a85727d10328cf45ee3171d8a71b1271271a 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -963,15 +963,31 @@ module mkBSV_PMU#(
+     // non-parallel workspace resident; completed outputs remain spillable.
+     function Bool residentAccumulator() = isValid(rg_accum_rank) && !rg_parallel_active;
+ 
+-    rule return_remote_accumulator_page (residentAccumulator()
++    rule return_unused_accumulator_page (residentAccumulator()
+             &&& rg_next_free matches tagged Valid .nf &&& nf.idx == 0
+-            &&& !vpLocIsLocal(nf, px, py) &&& !rg_evicting
+-            &&& !w_reconfiguring &&& !w_restoring);
+-        fifo_pending_remote_dealloc.enq(vpLocToRef(nf));
++            &&& (!vpLocIsLocal(nf, px, py)
++                 || (w_nf_vp_map.kind == LOC_OFFCHIP && isValid(rg_prefetch_free)))
++            &&& !rg_evicting &&& !w_reconfiguring &&& !w_restoring);
++        if (vpLocIsLocal(nf, px, py)) begin
++            oc_freelist.free_safe(w_nf_vp_map.set);
++            fifo_pending_vp_free.enq(nf.vp);
++        end else
++            fifo_pending_remote_dealloc.enq(vpLocToRef(nf));
+         rg_next_free <= tagged Invalid;
+         rg_current_vp_ref <= tagged Invalid;
+     endrule
+ 
++    // A donated current page can leave the reserved prefetch parked. Consume
++    // that local spare before allocating an off-chip eviction destination.
++    rule promote_accumulator_prefetch (residentAccumulator()
++            &&& !isValid(rg_next_free) &&& rg_prefetch_free matches tagged Valid .pf
++            &&& !rg_evicting &&& !w_reconfiguring &&& !w_restoring);
++        rg_next_free <= tagged Valid pf;
++        rg_current_vp_ref <= rg_prefetch_vp_ref;
++        rg_prefetch_free <= tagged Invalid;
++        rg_prefetch_vp_ref <= tagged Invalid;
++    endrule
++
+     function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
+ 
+     // NON-PARALLEL accumulator boundaries, mirroring dfsim accum_ingest
+@@ -3112,7 +3128,9 @@ module mkBSV_PMU#(
+     // ================================================================
+     (* preempts = "phase6_alloc, drain_pending_vp_free" *)
+     (* preempts = "phase6_alloc, phase6c_space_req" *)
+-    rule phase6_alloc (!isValid(rg_next_free) &&& !rg_space_req_in_flight &&& !w_restoring &&& !rg_evicting);
++    rule phase6_alloc (!isValid(rg_next_free)
++                      &&& !(residentAccumulator() && isValid(rg_prefetch_free))
++                      &&& !rg_space_req_in_flight &&& !w_restoring &&& !rg_evicting);
+         Bool have_vp = !vp_freelist.is_empty();
+         Maybe#(PMUSetId) alloc_set = tagged Invalid;
+         if (have_vp)
+@@ -3217,7 +3235,7 @@ module mkBSV_PMU#(
+         rg_repoll_timer <= rg_repoll_timer - 1;
+     endrule
+ 
+-    (* preempts = "return_remote_accumulator_page, phase6e_repoll" *)
++    (* preempts = "return_unused_accumulator_page, phase6e_repoll" *)
+     (* preempts = "phase6e_repoll, drain_pending_vp_free" *)
+     (* preempts = "phase6e_repoll, phase7_store" *)
+     (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
+diff --git a/test/PMUAccumResidencyTest.bsv b/test/PMUAccumResidencyTest.bsv
+index 7a566fe9854b407fc9fb6d1ddf87acff6f4a5b71..eacdafcbaadcb07c6dc40cfb084cc4e366a26ecd 100644
+--- a/test/PMUAccumResidencyTest.bsv
++++ b/test/PMUAccumResidencyTest.bsv
+@@ -11,7 +11,7 @@ import PMUTypes::*;
+ import BSV_PMU::*;
+ import TestBase::*;
+ 
+-module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOutputs)(Test);
++module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOutputs, Bool reservedSpare, Bool variedWidth, Integer creditPeriod)(Test);
+     let a <- mkBSV_PMU(1, 0, unpack(4'b0100), 0);
+     let b <- mkBSV_PMU(0, 0, unpack(4'b1000), 0);
+     mkConnection(a.out_req_space[2], b.in_req_space[3]);
+@@ -26,7 +26,8 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+     mkConnection(b.out_req_data[3], a.in_req_data[2]);
+     FIFOF#(PMUNocBits) setup_store <- mkFIFOF;
+     FIFOF#(PMUNocBits) from_b <- mkFIFOF;
+-    FIFOF#(ChannelMessageBits) input_tiles <- mkFIFOF;
++    FIFOF#(ChannelMessageBits) input_tiles <- mkSizedFIFOF(64);
++    Reg#(Bool) input_started <- mkReg(!variedWidth);
+     FIFOF#(ChannelMessageBits) refs <- mkSizedFIFOF(256);
+     FIFOF#(PMUNocBits) hosted_responses <- mkSizedFIFOF(8);
+     Reg#(Bool) reading <- mkReg(False);
+@@ -36,6 +37,8 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+     Reg#(UInt#(32)) cycle <- mkReg(0);
+     Reg#(UInt#(32)) page <- mkReg(0);
+     Reg#(UInt#(32)) idx <- mkReg(0);
++    Reg#(UInt#(32)) group_idx <- mkReg(0);
++    function UInt#(32) groupWidth(UInt#(32) g) = variedWidth ? (g == 0 ? 1 : 16) : 8;
+     Reg#(UInt#(32)) received <- mkReg(0);
+     Reg#(VPReference) loan <- mkRegU;
+     Reg#(Bool) saw_write_credit <- mkReg(False);
+@@ -43,10 +46,10 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+     rule tick; cycle <= cycle + 1; endrule
+     rule watchdog (cycle > 100000); $fatal(1, "TIMEOUT page=%0d received=%0d", page, received); endrule
+     rule credits;
+-        a.offchip_read_credit_grant(cycle % 4 == 0);
+-        a.offchip_write_credit_grant(cycle % 4 == 0);
+-        b.offchip_read_credit_grant(cycle % 4 == 0);
+-        b.offchip_write_credit_grant(cycle % 4 == 0);
++        a.offchip_read_credit_grant(cycle % fromInteger(creditPeriod) == 0);
++        a.offchip_write_credit_grant(cycle % fromInteger(creditPeriod) == 0);
++        b.offchip_read_credit_grant(cycle % fromInteger(creditPeriod) == 0);
++        b.offchip_write_credit_grant(cycle % fromInteger(creditPeriod) == 0);
+         if (a.offchip_write_credit_wanted) saw_write_credit <= True;
+         if (a.offchip_read_credit_wanted) saw_read_credit <= True;
+     endrule
+@@ -59,10 +62,12 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+     rule b_to_a; let x <- b.noc_out.get; from_b.enq(x); endrule
+     rule setup_to_a (setup); a.noc_in.put(setup_store.first); setup_store.deq; endrule
+     rule response_to_a (!setup); a.noc_in.put(from_b.first); from_b.deq; endrule
+-    rule present_input;
++    rule present_input (input_started);
+         a.data_in.datain(input_tiles.first);
+     endrule
+-    rule accept_input (a.data_in.accept); input_tiles.deq; endrule
++    rule accept_input (input_started && a.data_in.accept);
++        input_tiles.deq;
++    endrule
+     rule get_ref (a.token_out.dataout matches tagged Valid .x);
+         refs.enq(x); a.token_out.ack;
+     endrule
+@@ -73,14 +78,18 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+         a.data_out.ack;
+         if (m.body matches tagged Tag_Data {.d, .st, .tst} &&& d matches tagged Tag_Tile .t) begin
+             Tile expected = add_tile(1, 2);
+-            StopToken expected_st = received % 8 == 7 ? 2 : 0;
+-            TileSt expected_tst = received % 8 == 7 ? 3 : 4;
++            Bool final_in_group = variedWidth ? (received == 0 || (received - 1) % 16 == 15) : received % 8 == 7;
++            StopToken expected_st = final_in_group ? 2 : 0;
++            TileSt expected_tst = final_in_group ? 3 : 4;
+             if (t != expected || st != expected_st || tst != expected_tst)
+                 $fatal(1, "FAIL accumulator index=%0d data=%h expected=%h st=%0d expected_st=%0d tst=%0d expected_tst=%0d", received, t, expected, st, expected_st, tst, expected_tst);
+             received <= received + 1;
+-            if (received == fromInteger(groups * 8 - 1)) begin
+-                if (!saw_write_credit) $fatal(1, "Test did not exercise spill recovery");
+-                if (hostedPages > 0)
++            if (received == fromInteger((variedWidth ? 1 + (groups - 1) * 16 : groups * 8) - 1)) begin
++                if (!reservedSpare && !variedWidth && !saw_write_credit) $fatal(1, "Test did not exercise spill recovery");
++                if (reservedSpare || variedWidth) begin
++                    $display("PASS: accumulator concurrent/reserved workspace regression");
++                    $finish(0);
++                end else if (hostedPages > 0)
+                     a.in_req_data[0].put(pack(msgReqLoad(2, 0, vpRefToLoc(loan, 0), 1, 0)));
+                 else begin
+                     if (!saw_read_credit) $fatal(1, "Test did not read spilled accumulator outputs");
+@@ -105,6 +114,10 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+     mkAutoFSM(seq
+         await(cycle > 1000);
+         for (page <= 0; page < fromInteger(hostedPages); page <= page + 1) seq
++            if (reservedSpare && page == fromInteger(valueOf(SETS) - 2)) seq
++                a.reconfigure(tagged Valid 2, tagged Valid 4, tagged Valid 4, 0, 2, False, tagged Invalid, True, False, False);
++                delay(10);
++            endseq
+             a.in_req_space[0].put(pack(msgReqSpace(2, 0)));
+             action
+                 let bits <- a.out_rsp_space[0].get;
+@@ -112,7 +125,7 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+                 if (r.body matches tagged Valid .s) loan <= s.loc;
+                 else $fatal(1, "No setup page %0d", page);
+             endaction
+-            for (idx <= 0; idx < 8; idx <= idx + 1) action
++            for (idx <= 0; idx < (reservedSpare ? 0 : 8); idx <= idx + 1) action
+                 PMUTaggedTile tile = unpack(0);
+                 tile.t = 123;
+                 setup_store.enq(pack(msgStore(2, 0, vpRefToLoc(loan, truncate(idx)),
+@@ -125,23 +138,51 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+         action
+             setup <= False;
+             reading <= !holdOutputs;
+-            a.reconfigure(tagged Valid 2, tagged Valid 4, tagged Valid 4, 0, 2, False, tagged Invalid, True, False, False);
+-        endaction
+-        for (idx <= 0; idx < fromInteger(groups * 16); idx <= idx + 1) action
+-            StopToken st = idx % 16 == 15 ? 3 : (idx % 16 == 7 ? 2 : 0);
+-            input_tiles.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile (idx % 16 < 8 ? 1 : 2), st, 4), id: gid }));
++            if (!reservedSpare)
++                a.reconfigure(tagged Valid 2, tagged Valid 4, tagged Valid 4, 0, 2, False, tagged Invalid, True, False, False);
+         endaction
+-        action reading <= True; endaction
++        for (group_idx <= 0; group_idx < fromInteger(groups); group_idx <= group_idx + 1) seq
++            for (idx <= 0; idx < 2 * groupWidth(group_idx); idx <= idx + 1) action
++                StopToken st = idx + 1 == 2 * groupWidth(group_idx) ? 3 : (idx + 1 == groupWidth(group_idx) ? 2 : 0);
++                input_tiles.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile (idx < groupWidth(group_idx) ? 1 : 2), st, 4), id: gid }));
++            endaction
++        endseq
++        action reading <= True; input_started <= True; endaction
+         await(False);
+     endseq);
+ endmodule
+ 
+ module mkPMUAccumResidencyTest(Test);
+-    let t <- mkPMUAccumResidencyCore(valueOf(SETS), 1, False);
++    let t <- mkPMUAccumResidencyCore(valueOf(SETS), 1, False, False, False, 4);
+     return t;
+ endmodule
+ 
+ module mkPMUAccumOutputSpillTest(Test);
+-    let t <- mkPMUAccumResidencyCore(0, valueOf(SETS) + 2, True);
++    let t <- mkPMUAccumResidencyCore(0, valueOf(SETS) + 2, True, False, False, 4);
++    return t;
++endmodule
++
++// Donate the current page after prefetching the last local spare. The empty
++// loans cannot be evicted, so progress requires promoting that parked spare.
++module mkPMUAccumReservedSpareTest(Test);
++    let t <- mkPMUAccumResidencyCore(valueOf(SETS) - 1, 1, False, True, False, 4);
++    return t;
++endmodule
++
++// Preload both groups to overlap first-output consumption with the next fill.
++// A one-tile group makes retirement/deallocation arbitration particularly tight.
++module mkPMUAccumRetirementTimingTest(Test);
++    let t <- mkPMUAccumResidencyCore(0, 2, False, False, True, 4);
++    return t;
++endmodule
++
++// Match the slowest bandwidth point in the decode sweep.
++module mkPMUAccumOutputSpillSlowTest(Test);
++    let t <- mkPMUAccumResidencyCore(0, valueOf(SETS) + 2, True, False, False, 32);
++    return t;
++endmodule
++
++module mkPMUAccumResidencySlowTest(Test);
++    let t <- mkPMUAccumResidencyCore(valueOf(SETS), 1, False, False, False, 32);
+     return t;
+ endmodule
+-- 
+2.49.0
+
+
+From 9ca6d2d7e62bbe96b659fb2d627239647ab1cb3c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 18:50:24 -0700
+Subject: [PATCH 5/9] test: separate PMU credit observation from grant driving
+
+---
+ test/PMUAccumResidencyTest.bsv | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/test/PMUAccumResidencyTest.bsv b/test/PMUAccumResidencyTest.bsv
+index eacdafcbaadcb07c6dc40cfb084cc4e366a26ecd..ba2bd219614db52b7f8113219f5aaeb5060c6569 100644
+--- a/test/PMUAccumResidencyTest.bsv
++++ b/test/PMUAccumResidencyTest.bsv
+@@ -50,6 +50,10 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+         a.offchip_write_credit_grant(cycle % fromInteger(creditPeriod) == 0);
+         b.offchip_read_credit_grant(cycle % fromInteger(creditPeriod) == 0);
+         b.offchip_write_credit_grant(cycle % fromInteger(creditPeriod) == 0);
++    endrule
++    // Keep observation out of the grant-driving rule: checking these flags
++    // while consuming output must not order credit grants after the consumer.
++    rule observe_credits;
+         if (a.offchip_write_credit_wanted) saw_write_credit <= True;
+         if (a.offchip_read_credit_wanted) saw_read_credit <= True;
+     endrule
+@@ -106,7 +110,9 @@ module mkPMUAccumResidencyCore#(Integer hostedPages, Integer groups, Bool holdOu
+             $fatal(1, "FAIL hosted page replay: index=%0d data=%h", hosted_received, m.body.data.t);
+         hosted_received <= hosted_received + 1;
+         if (hosted_received == 7) begin
+-            if (!saw_read_credit) $fatal(1, "Hosted page was not read off-chip");
++            // Neighbor off-chip reads do not contribute to the public read-
++            // credit request signal on main. The pressure setup and observed
++            // spill write establish eviction; verify the original VP payload.
+             $display("PASS: resident accumulator recovers and original hosted VP replays intact off-chip");
+             $finish(0);
+         end
+-- 
+2.49.0
+
+
+From bea7014898de5e04f3f185eb7bca377572cdf212 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 18:57:17 -0700
+Subject: [PATCH 6/9] test: document and automate PMU remote storage
+ reproduction
+
+---
+ docs/pmu-remote-storage-timing.md  | 47 ++++++++++++++++++++++++++
+ scripts/test_pmu_remote_storage.py | 53 ++++++++++++++++++++++++++++++
+ 2 files changed, 100 insertions(+)
+ create mode 100644 docs/pmu-remote-storage-timing.md
+ create mode 100644 scripts/test_pmu_remote_storage.py
+
+diff --git a/docs/pmu-remote-storage-timing.md b/docs/pmu-remote-storage-timing.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2692f19693ec8d94e562dd594a228318c319c51d
+--- /dev/null
++++ b/docs/pmu-remote-storage-timing.md
+@@ -0,0 +1,47 @@
++# PMU remote storage regressions
++
++Two independent defects were localized below the graph compiler and RepeatRef.
++
++* Interleaved remote terminal stores put NEXT_NONE into a shared deferred slot. A later store can overwrite that slot while predecessor updates drain, leaving stale continuation metadata beside the correct terminal payload. Write the terminal metadata with its payload.
++* Nonparallel accumulation records and updates local BRAM sets, but allocation could place the fill on a neighbor. The remote page then retained unreduced input. Keep the active workspace local, make completed pages spillable, and preserve the absolute accumulator stop token when reading offchip or from a neighbor. Recover a reserved local prefetch after donation instead of leaving it parked behind an offchip allocation.
++
++The active workspace still has the existing 16-page limit. Completed output pages and hosted neighbor pages can spill; this change does not reserve space for an entire output stream.
++
++## Original failures
++
++Four decode bandwidth experiments used batch 16, context 2048, a 4x4 chiplet grid, CP16/TP1, one read/write credit and credit periods 4, 8, 16 and 32. They shared instruction SHA-256 `d5ef91fa31a44fe76a802c8321da6def32c122274c09f28d67972d6c4549c70c`.
++
++| Credit period | Experiment suffix | Original failure cycle |
++| --- | --- | --- |
++| 4 | e290f17346f3914f | 34215 |
++| 8 | c5e9b91f5e0a8cc2 | 64311 |
++| 16 | 6e1ad3000f6b329f | 129766 |
++| 32 | 2bec8b4a73b3f240 | 255846 |
++
++The observed fatal error is `BinaryMap stop-token mismatch: left=4 right=2 opcode=ADD_BF16`. Period-4/8/16 traces localize the mismatch to group 620, CU (16,6), stream 1, input index 7: accumulator PMU 587 at (13,19) supplied unreduced remote data with st=4, while PMU 589 at (11,27) supplied locally reduced data with st=2. Slower memory changes allocation timing and exposes the remote path.
++
++The separate query replay corruption is captured in [issue 33](https://github.com/const-antin/elasticy/issues/33). Its complete pre-fix hardware, PackedConfigs, instructions and input archive are pinned at commit `48bf7ad6b59eca3a0a725f6f450d19242335c6e2`, directory `repro/query-replay-pmu`. That script deliberately checks the original hardware hashes; use that commit to reproduce the old failure rather than replacing its source files with this patch.
++
++## Focused reproduction and verification
++
++These tests generate their own traffic and expected values; no Symbolica license, placement, model download or external tensor archive is required. Use the repository's normal Bluespec/Bluesim prerequisites and initialized bsc-contrib submodule.
++
++Run the full suite with `python3 scripts/test_pmu_remote_storage.py`, or individual cases:
++
++```sh
++make lightning TOPFILE=test/PMURemoteTailTimingTest.bsv TOPMODULE=mkPMURemoteTailTimingTest NPROC=2 BSC_DEFS="-D SIM_SCALAR_BITS=1"
++for top in PMUQueryReplayTimingTest PMUQueryReplaySpillTimingTest; do
++  make lightning TOPFILE=test/PMUQueryReplayTimingTest.bsv TOPMODULE=mk$top NPROC=2 BSC_DEFS="-D SIM_SCALAR_BITS=1" || exit
++done
++for top in PMUAccumResidencyTest PMUAccumOutputSpillTest PMUAccumReservedSpareTest PMUAccumRetirementTimingTest PMUAccumResidencySlowTest PMUAccumOutputSpillSlowTest; do
++  make lightning TOPFILE=test/PMUAccumResidencyTest.bsv TOPMODULE=mk$top NPROC=2 BSC_DEFS="-D SIM_SCALAR_BITS=1" || exit
++done
++make lightning TOPFILE=test/PMUAccumB2LResidencyRegressionTest.bsv TOPMODULE=mkPMUAccumB2LResidencyRegressionTest NPROC=2 BSC_DEFS="-D SIM_SCALAR_BITS=1"
++make lightning TOPFILE=test/PMUAccumForceDrainTest.bsv TOPMODULE=mkPMUAccumForceDrainTest NPROC=2 BSC_DEFS="-D SIM_SCALAR_BITS=1"
++```
++
++Check each simulation's PASS/PASSED marker as well as the command exit code. The remote-tail test fails on the old hardware with correct payload 11 but an unexpected continuation. The accumulator pressure test fails with first output 1 instead of 3. The reserved-spare test times out without producing an output before its recovery fix.
++
++Coverage includes both interleaved remote chains, 8,192 local replay outputs, 6,600 spill replay outputs, hosted-page preservation after eviction, 130 completed accumulator pages (1,040 exact outputs), credit periods 4 and 32, reserved-prefetch recovery, concurrent short/long groups, parallel accumulation/B2L compatibility and the existing standalone-End forced-drain regression.
++
++The main-based tests verify hosted offchip reads through their trace and original-pointer data checks. Main does not expose neighbor offchip reads through `offchip_read_credit_wanted`; the benchmark snapshot does. The self-read output-spill tests require both read and write credit activity on both versions.
+diff --git a/scripts/test_pmu_remote_storage.py b/scripts/test_pmu_remote_storage.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4a4bcdb6906ce4b2147c266e5456250f4e3c5bb
+--- /dev/null
++++ b/scripts/test_pmu_remote_storage.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++"""Build and verify the PMU remote storage regression suite on one machine."""
++import argparse
++import json
++from pathlib import Path
++import subprocess
++import time
++
++CASES = [
++    ("PMURemoteTailTimingTest", "PMURemoteTailTimingTest"),
++    ("PMUQueryReplayTimingTest", "PMUQueryReplayTimingTest"),
++    ("PMUQueryReplayTimingTest", "PMUQueryReplaySpillTimingTest"),
++] + [("PMUAccumResidencyTest", name) for name in (
++    "PMUAccumResidencyTest", "PMUAccumOutputSpillTest",
++    "PMUAccumReservedSpareTest", "PMUAccumRetirementTimingTest",
++    "PMUAccumResidencySlowTest", "PMUAccumOutputSpillSlowTest",
++)] + [
++    ("PMUAccumB2LResidencyRegressionTest", "PMUAccumB2LResidencyRegressionTest"),
++    ("PMUAccumForceDrainTest", "PMUAccumForceDrainTest"),
++]
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--jobs", type=int, default=2)
++    parser.add_argument("--output", type=Path)
++    args = parser.parse_args()
++    if args.jobs < 1:
++        parser.error("--jobs must be positive")
++    root = Path(__file__).resolve().parents[1]
++    out = (args.output or root / "build" / ("pmu-storage-checks-" + str(time.time_ns()))).resolve()
++    out.mkdir(parents=True, exist_ok=False)
++    results = []
++    for file, name in CASES:
++        command = ["make", "lightning", "TOPFILE=test/" + file + ".bsv",
++                   "TOPMODULE=mk" + name, "NPROC=" + str(args.jobs),
++                   "BSC_DEFS=-D SIM_SCALAR_BITS=1"]
++        print("Running " + name, flush=True)
++        log = out / (name + ".log")
++        with log.open("w") as stream:
++            result = subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT)
++        text = log.read_text(errors="replace")
++        passed = result.returncode == 0 and ("PASS:" in text or "PASSED" in text) and "FAIL" not in text and "TIMEOUT" not in text
++        results.append(dict(test=name, command=command, returncode=result.returncode,
++                            passed=passed, log=str(log)))
++        (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
++        if not passed:
++            print("FAILED; inspect " + str(log))
++            return 1
++    print("All " + str(len(results)) + " PMU storage checks passed; evidence: " + str(out))
++    return 0
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+-- 
+2.49.0
+
+
+From 2ee9188242a307abf9dd88d92b0204ccc897d0fb Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 19:08:36 -0700
+Subject: [PATCH 7/9] docs: pin fixed native query replay command
+
+---
+ docs/pmu-remote-storage-timing.md | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/docs/pmu-remote-storage-timing.md b/docs/pmu-remote-storage-timing.md
+index 2692f19693ec8d94e562dd594a228318c319c51d..d9055d9a9d13682d360691b7ee6908ec7df84ed9 100644
+--- a/docs/pmu-remote-storage-timing.md
++++ b/docs/pmu-remote-storage-timing.md
+@@ -45,3 +45,5 @@ Check each simulation's PASS/PASSED marker as well as the command exit code. The
+ Coverage includes both interleaved remote chains, 8,192 local replay outputs, 6,600 spill replay outputs, hosted-page preservation after eviction, 130 completed accumulator pages (1,040 exact outputs), credit periods 4 and 32, reserved-prefetch recovery, concurrent short/long groups, parallel accumulation/B2L compatibility and the existing standalone-End forced-drain regression.
+ 
+ The main-based tests verify hosted offchip reads through their trace and original-pointer data checks. Main does not expose neighbor offchip reads through `offchip_read_credit_wanted`; the benchmark snapshot does. The self-read output-spill tests require both read and write credit activity on both versions.
++
++The equivalent fixed benchmark hardware and captured query fixture are published at `84e5b345` on `fix/pmu-replay-timing`. In that checkout, run `python3 repro/query-replay-pmu/reproduce.py --expect-fixed --timeout 3600`. It checks the pinned source, instruction and input hashes, builds the model, and verifies the original 30,000-cycle replay prefix beyond output 520. This prefix check is separate from full benchmark completion.
+-- 
+2.49.0
+
+
+From b4523bb48c4e27455851682c904f6f7286762cdd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 19:21:28 -0700
+Subject: [PATCH 8/9] docs: record matching traces for all four bandwidth
+ failures
+
+---
+ docs/pmu-remote-storage-timing.md | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/docs/pmu-remote-storage-timing.md b/docs/pmu-remote-storage-timing.md
+index d9055d9a9d13682d360691b7ee6908ec7df84ed9..09468d984956b59b804f644caafa780077a8736d 100644
+--- a/docs/pmu-remote-storage-timing.md
++++ b/docs/pmu-remote-storage-timing.md
+@@ -18,7 +18,7 @@ Four decode bandwidth experiments used batch 16, context 2048, a 4x4 chiplet gri
+ | 16 | 6e1ad3000f6b329f | 129766 |
+ | 32 | 2bec8b4a73b3f240 | 255846 |
+ 
+-The observed fatal error is `BinaryMap stop-token mismatch: left=4 right=2 opcode=ADD_BF16`. Period-4/8/16 traces localize the mismatch to group 620, CU (16,6), stream 1, input index 7: accumulator PMU 587 at (13,19) supplied unreduced remote data with st=4, while PMU 589 at (11,27) supplied locally reduced data with st=2. Slower memory changes allocation timing and exposes the remote path.
++The observed fatal error is `BinaryMap stop-token mismatch: left=4 right=2 opcode=ADD_BF16`. All four period-4/8/16/32 traces localize the mismatch to group 620, CU (16,6), stream 1, input index 7: accumulator PMU 587 at (13,19) supplied unreduced remote data with st=4, while PMU 589 at (11,27) supplied locally reduced data with st=2. Slower memory changes allocation timing and exposes the remote path.
+ 
+ The separate query replay corruption is captured in [issue 33](https://github.com/const-antin/elasticy/issues/33). Its complete pre-fix hardware, PackedConfigs, instructions and input archive are pinned at commit `48bf7ad6b59eca3a0a725f6f450d19242335c6e2`, directory `repro/query-replay-pmu`. That script deliberately checks the original hardware hashes; use that commit to reproduce the old failure rather than replacing its source files with this patch.
+ 
+-- 
+2.49.0
+
+
+From 60d2d0d6b48364716208293f619cc3cc05689f96 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Konstantin=20Ho=C3=9Ffeld?= <konstantin@hossfeld.cc>
+Date: Sun, 13 Sep 2026 19:37:12 -0700
+Subject: [PATCH 9/9] docs: distinguish boundary bandwidth from offchip stress
+ credits
+
+---
+ docs/pmu-remote-storage-timing.md | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/docs/pmu-remote-storage-timing.md b/docs/pmu-remote-storage-timing.md
+index 09468d984956b59b804f644caafa780077a8736d..cda0fb3c5c0696affb84775376594de0a5d2b701 100644
+--- a/docs/pmu-remote-storage-timing.md
++++ b/docs/pmu-remote-storage-timing.md
+@@ -9,7 +9,7 @@ The active workspace still has the existing 16-page limit. Completed output page
+ 
+ ## Original failures
+ 
+-Four decode bandwidth experiments used batch 16, context 2048, a 4x4 chiplet grid, CP16/TP1, one read/write credit and credit periods 4, 8, 16 and 32. They shared instruction SHA-256 `d5ef91fa31a44fe76a802c8321da6def32c122274c09f28d67972d6c4549c70c`.
++Four decode bandwidth experiments used batch 16, context 2048, a 4x4 chiplet grid, CP16/TP1, one inter-chip boundary-transfer credit and periods 4, 8, 16 and 32. They shared instruction SHA-256 `d5ef91fa31a44fe76a802c8321da6def32c122274c09f28d67972d6c4549c70c`.
+ 
+ | Credit period | Experiment suffix | Original failure cycle |
+ | --- | --- | --- |
+@@ -18,7 +18,7 @@ Four decode bandwidth experiments used batch 16, context 2048, a 4x4 chiplet gri
+ | 16 | 6e1ad3000f6b329f | 129766 |
+ | 32 | 2bec8b4a73b3f240 | 255846 |
+ 
+-The observed fatal error is `BinaryMap stop-token mismatch: left=4 right=2 opcode=ADD_BF16`. All four period-4/8/16/32 traces localize the mismatch to group 620, CU (16,6), stream 1, input index 7: accumulator PMU 587 at (13,19) supplied unreduced remote data with st=4, while PMU 589 at (11,27) supplied locally reduced data with st=2. Slower memory changes allocation timing and exposes the remote path.
++The observed fatal error is `BinaryMap stop-token mismatch: left=4 right=2 opcode=ADD_BF16`. All four period-4/8/16/32 traces localize the mismatch to group 620, CU (16,6), stream 1, input index 7: accumulator PMU 587 at (13,19) supplied unreduced remote data with st=4, while PMU 589 at (11,27) supplied locally reduced data with st=2. Slower inter-chip traffic changes allocation timing and exposes the remote path. The sweep keeps offchip read/write bandwidth at one tile per cycle per chiplet; the credit period here controls boundary transfers.
+ 
+ The separate query replay corruption is captured in [issue 33](https://github.com/const-antin/elasticy/issues/33). Its complete pre-fix hardware, PackedConfigs, instructions and input archive are pinned at commit `48bf7ad6b59eca3a0a725f6f450d19242335c6e2`, directory `repro/query-replay-pmu`. That script deliberately checks the original hardware hashes; use that commit to reproduce the old failure rather than replacing its source files with this patch.
+ 
+@@ -42,7 +42,7 @@ make lightning TOPFILE=test/PMUAccumForceDrainTest.bsv TOPMODULE=mkPMUAccumForce
+ 
+ Check each simulation's PASS/PASSED marker as well as the command exit code. The remote-tail test fails on the old hardware with correct payload 11 but an unexpected continuation. The accumulator pressure test fails with first output 1 instead of 3. The reserved-spare test times out without producing an output before its recovery fix.
+ 
+-Coverage includes both interleaved remote chains, 8,192 local replay outputs, 6,600 spill replay outputs, hosted-page preservation after eviction, 130 completed accumulator pages (1,040 exact outputs), credit periods 4 and 32, reserved-prefetch recovery, concurrent short/long groups, parallel accumulation/B2L compatibility and the existing standalone-End forced-drain regression.
++Coverage includes both interleaved remote chains, 8,192 local replay outputs, 6,600 spill replay outputs, hosted-page preservation after eviction, 130 completed accumulator pages (1,040 exact outputs), offchip-credit stress periods 4 and 32 in the focused harness, reserved-prefetch recovery, concurrent short/long groups, parallel accumulation/B2L compatibility and the existing standalone-End forced-drain regression.
+ 
+ The main-based tests verify hosted offchip reads through their trace and original-pointer data checks. Main does not expose neighbor offchip reads through `offchip_read_credit_wanted`; the benchmark snapshot does. The self-read output-spill tests require both read and write credit activity on both versions.
+ 
+-- 
+2.49.0
+

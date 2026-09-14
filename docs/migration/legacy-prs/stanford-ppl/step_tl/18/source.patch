@@ -1,0 +1,606 @@
+From 1dbcb53beec981b545a6321d483a2850794e14e1 Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Sun, 22 Jun 2025 01:33:17 +0000
+Subject: [PATCH] Add ws-v2
+
+---
+ src/step_py/functions/map_fn.py        |  17 +-
+ src/step_py/ops.py                     | 147 +++++++++-
+ tests_zgh/test_weight_stationary_v2.py | 368 +++++++++++++++++++++++++
+ 3 files changed, 522 insertions(+), 10 deletions(-)
+ create mode 100644 tests_zgh/test_weight_stationary_v2.py
+
+diff --git a/src/step_py/functions/map_fn.py b/src/step_py/functions/map_fn.py
+index bfa18dab0ca02ad7b55682d4ea3526981d6cdb13..af0fda14a1eff19e8c219bed07314ac7b11b0e8b 100644
+--- a/src/step_py/functions/map_fn.py
++++ b/src/step_py/functions/map_fn.py
+@@ -118,7 +118,7 @@ class Add(MapFn):
+         tile_a, tile_b = input_tp[0], input_tp[1]
+ 
+         if not (isinstance(tile_a, Tile) and isinstance(tile_b, Tile)):
+-            raise TypeError("Both inputs to Mul must be of type Tile.")
++            raise TypeError("Both inputs to Add must be of type Tile.")
+ 
+         # Check if the shapes are broadcastable for element-wise multiplication
+         tile_a_0, tile_a_1 = tile_a.shape
+@@ -162,3 +162,18 @@ class Silu(MapFn):
+         return Tile(
+             tile_dtype=in_tile.tile_dtype, shape=in_tile.shape
+         )  # SiLU does not change the shape
++
++class RetileRow(MapFn):
++    def __init__(self):
++        super().__init__()
++
++    def apply(self, input_tp: Tuple) -> Tile:
++        in_tile, accum_tile = input_tp[0], input_tp[1]
++
++        if not (isinstance(in_tile, Tile) and isinstance(accum_tile, Tile)):
++            raise TypeError("Both inputs must be of type Tile.")
++        assert in_tile.shape[1] == accum_tile.shape[1]
++        return Tile(
++            tile_dtype=in_tile.tile_dtype,
++            shape=(in_tile.shape[0] + accum_tile.shape[0], accum_tile.shape[1]),
++        )
+\ No newline at end of file
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index c23b62ccb25cb3f533b8b454d74577de97382c2b..27634be84ba7bd615fad94c1722f85d31b112b3b 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -1,5 +1,5 @@
+ from abc import ABC, abstractmethod
+-from dataclasses import dataclass
++from sympy import ceiling
+ import torch
+ from typing import List, Tuple, Union
+ from step_py.functions.init_fn import InitFn
+@@ -8,7 +8,6 @@ from step_py.datatype import Buffer, Stream, Tile, Select, Float16, Float32
+ from networkx import MultiDiGraph
+ import sympy
+ 
+-
+ def get_stream(input: Union["StepOps", Tuple["StepOps", int]]) -> Stream:
+     if isinstance(input, StepOps):
+         return input.stream
+@@ -423,7 +422,7 @@ class BinaryMap(StepOps):
+ 
+         assert (
+             in1_stream.shape == in2_stream.shape
+-        ), "Input streams must have the same shape."
++        ), f"Input streams must have the same shape: {in1_stream.shape} != {in2_stream.shape}"
+ 
+         self._stream = Stream(
+             stream_dtype=self.fn.apply(
+@@ -1219,14 +1218,9 @@ class Accum(StepOps):
+ 
+         in_stream: Stream = get_stream(input)
+         assert accum_rank > 0, "Accum rank must be greater than 0."
+-        out_dtype = self.fn.apply((in_stream.stream_dtype, output_stream_dtype))
+-        accum_dtype = self.init_fn.apply()
+-        assert (
+-            out_dtype == accum_dtype
+-        ), f"Output stream dtype {out_dtype} must match the accumulated dtype {accum_dtype}."
+ 
+         self._stream = Stream(
+-            stream_dtype=out_dtype,
++            stream_dtype=output_stream_dtype,
+             shape=in_stream.shape[: -self.accum_rank],
+         )
+ 
+@@ -1351,3 +1345,138 @@ class Flatten(StepOps):
+         if get_stream(self.input) != get_stream(new_input):
+             raise ValueError("The shape of the input stream shouldn't change")
+         self._input = new_input
++
++class Reshape(StepOps):
++    _input: Union[StepOps, Tuple[StepOps, int]]
++    chunk_size: int
++    reshape_rank: int
++    _stream: Stream
++
++    def __init__(
++        self,
++        graph: MultiDiGraph,
++        input: Union[StepOps, Tuple[StepOps, int]],
++        chunk_size: int,
++        reshape_rank: int
++    ):
++        super().__init__()
++        self._input = input
++        self.chunk_size = chunk_size
++        self.reshape_rank = reshape_rank
++        in_stream: Stream = get_stream(input)
++        assert reshape_rank >= 0 and reshape_rank <= in_stream.rank, f"Reshape rank must be between 0 and {in_stream.rank}."
++        rank_pos = in_stream.rank - reshape_rank
++        self._stream = Stream(
++            stream_dtype=in_stream.stream_dtype,
++            shape=in_stream.shape[:rank_pos] + (ceiling(in_stream.shape[rank_pos] / chunk_size), chunk_size) + in_stream.shape[(rank_pos + 1):]
++        )
++
++        input_node = input if isinstance(input, StepOps) else input[0]
++        graph.add_edge(input_node, self)
++
++    @property
++    def stream(self) -> Stream:
++        """The stream of the operation."""
++        return self._stream
++
++    @property
++    def stream_list(self) -> List[Stream]:
++        return [self._stream]
++
++    @property
++    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
++        return self._input
++
++    @property
++    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
++        return [self._input]
++
++    def stream_idx(self, idx: int) -> Stream:
++        raise NotImplementedError(
++            "Shouldn't be called for nodes that only have a single output stream"
++        )
++
++    def __str__(self):
++        cls = self.__class__.__name__
++        return f"{cls}_{self.instance_id}"
++
++    def replace_input(
++        self,
++        org_input: Union["StepOps", Tuple["StepOps", int]],
++        new_input: Union["StepOps", Tuple["StepOps", int]],
++    ):
++        if get_stream(self.input) != get_stream(new_input):
++            raise ValueError("The shape of the input stream shouldn't change")
++        self._input = new_input
++
++
++class RetileStreamify(StepOps):
++    _input: Union[StepOps, Tuple[StepOps, int]]
++    split_row: bool
++    _stream: Stream
++
++    def __init__(
++        self,
++        graph: MultiDiGraph,
++        input: Union[StepOps, Tuple[StepOps, int]],
++        split_row: bool
++    ):
++        super().__init__()
++        self._input = input
++        self.split_row = split_row
++        in_stream: Stream = get_stream(input)
++        if split_row:
++            output_stream_shape = in_stream.shape[:-1] + (in_stream.shape[-1] * in_stream.stream_dtype.shape[0],)
++            output_stream_dtype = Tile(
++                shape=(1, in_stream.stream_dtype.shape[1]),
++                tile_dtype=in_stream.stream_dtype.tile_dtype,
++            )
++        else:
++            output_stream_shape = in_stream.shape[:-1] + (in_stream.shape[-1] * in_stream.stream_dtype.shape[1],)
++            output_stream_dtype = Tile(
++                shape=(in_stream.stream_dtype.shape[0], 1),
++                tile_dtype=in_stream.stream_dtype.tile_dtype,
++            )
++
++        self._stream = Stream(
++            stream_dtype=output_stream_dtype,
++            shape=output_stream_shape,
++        )
++        input_node = input if isinstance(input, StepOps) else input[0]
++        graph.add_edge(input_node, self)
++
++
++    @property
++    def stream(self) -> Stream:
++        """The stream of the operation."""
++        return self._stream
++
++    @property
++    def stream_list(self) -> List[Stream]:
++        return [self._stream]
++
++    @property
++    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
++        return self._input
++
++    @property
++    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
++        return [self._input]
++
++    def stream_idx(self, idx: int) -> Stream:
++        raise NotImplementedError(
++            "Shouldn't be called for nodes that only have a single output stream"
++        )
++
++    def __str__(self):
++        cls = self.__class__.__name__
++        return f"{cls}_{self.instance_id}"
++
++    def replace_input(
++        self,
++        org_input: Union["StepOps", Tuple["StepOps", int]],
++        new_input: Union["StepOps", Tuple["StepOps", int]],
++    ):
++        if get_stream(self.input) != get_stream(new_input):
++            raise ValueError("The shape of the input stream shouldn't change")
++        self._input = new_input
+diff --git a/tests_zgh/test_weight_stationary_v2.py b/tests_zgh/test_weight_stationary_v2.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c7cd74fe066b157f0dc3e451940de82842d8b69
+--- /dev/null
++++ b/tests_zgh/test_weight_stationary_v2.py
+@@ -0,0 +1,368 @@
++import torch
++from networkx import MultiDiGraph
++from step_py.functions import map_fn, init_fn
++from step_py.ops import *
++from step_py.utility_ops import *
++from rewrite.broadcast import infer_broadcast
++from utils.draw_graph import save_graph_format
++
++
++def pytorch_ref(
++    expert_ups, expert_downs, expert_gates, input_tensor, indices, weights, E, N, D
++) -> OffChipStore:
++    output_tensor = torch.zeros(N, D)
++    counts = torch.bincount(indices.flatten(), minlength=E).tolist()
++    for i in range(E):
++        if counts[i] == 0:
++            continue
++        idx, top = torch.where(indices == i)
++        output_tensor[idx] += weights[idx, top, None] * (
++            (
++                (input_tensor[idx] @ expert_ups[i])
++                * torch.nn.functional.silu(input_tensor[idx] @ expert_gates[i])
++            )
++            @ expert_downs[i]
++        )
++    return output_tensor
++
++def step_impl(
++    expert_ups,
++    expert_downs,
++    expert_gates,
++    input_tensor,
++    indices,
++    weights,
++    n_activated,
++    E,
++    N,
++    D,
++    F,
++    tile_F,
++    tile_N
++):
++    step_graph: MultiDiGraph = MultiDiGraph()
++    offchip_par_dispatch = 4
++
++    # Stage 1: Load the parameters and input tensors
++    up_loads = [
++        OffChipLoad(
++            underlying=expert_ups[i],
++            stride=(1,),
++            out_shape_tiled=(F // tile_F,),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=offchip_par_dispatch,
++        )
++        for i in range(E)
++    ]  # [1, F // tile_F]
++
++    down_loads = [
++        OffChipLoad(
++            underlying=expert_downs[i],
++            stride=(1,),
++            out_shape_tiled=(F // tile_F,),
++            tile_row=tile_F,
++            tile_col=D,
++            par_dispatch=offchip_par_dispatch,
++        )
++        for i in range(E)
++    ]  # [1, F // tile_F]
++
++    gate_loads = [
++        OffChipLoad(
++            underlying=expert_gates[i],
++            stride=(1,),
++            out_shape_tiled=(F // tile_F,),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=offchip_par_dispatch,
++        )
++        for i in range(E)
++    ]  # [1, F // tile_F]
++
++    input_load = OffChipLoad(
++        underlying=input_tensor,
++        stride=(1,),
++        out_shape_tiled=(N,),
++        tile_row=1,
++        tile_col=D,
++        par_dispatch=offchip_par_dispatch,
++    )  # [1, N]
++
++    # Stage 2: Generate the selection stream
++    expert_selection_one_hot = torch.nn.functional.one_hot(indices, E)
++    weight_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_selection_one_hot
++    ) # [1, N, n_activated]
++    expert_selection_multi_hot = expert_selection_one_hot.sum(dim=-2)
++    feature_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_selection_multi_hot,
++    )  # [1, N]
++
++    # Stage 3: Load the weights
++    weights_load = OffChipLoad(
++        underlying=weights,
++        stride=(n_activated, 1),
++        out_shape_tiled=(N, n_activated),
++        tile_row=1,
++        tile_col=1,
++        par_dispatch=offchip_par_dispatch,
++    )  # [1, N, n_activated]
++
++    # Stage 4: Partition the input feature stream
++    unchunked_expert_feature_streams = FlatPartition(
++        step_graph,
++        input_load,  # [1, N]
++        feature_select_gen,  # [1, N]
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(E)],
++        write_back_mu=False,
++        num_consumers=E,
++    )  # [Dyn]
++
++    expert_feature_streams = [
++        Accum(
++            step_graph,
++            Reshape(
++                step_graph,
++                (unchunked_expert_feature_streams, i),
++                tile_N,
++                0
++            ),
++            Tile(tile_dtype=Float32(), shape=(tile_N, D)),
++            map_fn.RetileRow(),
++            init_fn.Empty(shape=(0, D), dtype=Float32()),
++            1,
++            False,
++            1024,
++        ) 
++        for i in range(E)
++    ] # [Dyn // tile_N] of tile_N x D
++
++    # Stage 5: Repeat input features
++    repeated_feature_streams = [
++        RepeatStatic(
++            step_graph,
++            expert_feature_streams[i],
++            repeat_factor=F // tile_F,
++        )
++        for i in range(E)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 6: Repeat up parameters
++    deranked_up_loads = [
++        Bufferize(step_graph, stream, 1) for stream in up_loads
++    ]  # [1,]
++    ready_up_loads = [
++        DynStreamify(
++            step_graph,
++            deranked_up_loads[i],  # [1,] of [F // tile_F]
++            expert_feature_streams[i],  # [Dyn // tile_N,]
++            0,
++            1,
++        )
++        for i in range(E)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 7: Compute the up features
++    up_feature_streams = [
++        BinaryMap(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            False,
++            1024,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 8: Repeat gate parameters
++    deranked_gate_loads = [
++        Bufferize(step_graph, stream, 1) for stream in gate_loads
++    ]  # [1,]
++    ready_gate_loads = [
++        DynStreamify(
++            step_graph,
++            deranked_gate_loads[i],  # [1,]
++            expert_feature_streams[i],  # [Dyn // tile_N,]
++            0,
++            1,
++        )
++        for i in range(E)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 9: Compute the gate features
++    gate_feature_streams = [
++        UnaryMap(
++            step_graph,
++            BinaryMap(
++                step_graph,
++                feature,
++                weight,
++                map_fn.Matmul(weight_transposed=False),
++                False,
++                1024,
++            ),
++            map_fn.Silu(),
++            False,
++            1024,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 10: Compute the projected features
++    projected_feature_streams = [
++        BinaryMap(step_graph, up_feature, gate_feature, map_fn.Mul(), False, 1024)
++        for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 11: Repeat down parameters
++    deranked_down_loads = [
++        Bufferize(step_graph, stream, 1) for stream in down_loads
++    ]  # [1,]
++    ready_down_loads = [
++        DynStreamify(
++            step_graph,
++            deranked_down_loads[i],  # [1,]
++            expert_feature_streams[i],  # [Dyn // tile_N,]
++            0,
++            1,
++        )
++        for i in range(E)
++    ]  # [Dyn // tile_N, F // tile_F]
++
++    # Stage 12: Compute the down features
++    chunked_down_feature_streams = [
++        BinaryMapAccum(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            init_fn.Zero(shape=(tile_N, D), dtype=Float32()),
++            1,
++            False,
++            1024,
++        )
++        for feature, weight in zip(projected_feature_streams, ready_down_loads)
++    ]  # [Dyn // tile_N]
++
++    down_feature_streams = [
++        RetileStreamify(
++            step_graph,
++            chunked_down_feature_streams[i],  # [Dyn // tile_N]
++            True
++        )
++        for i in range(E)
++    ] # [Dyn]
++
++    # Stage 13: Partition the scalar weights
++    expert_weight_streams = FlatPartition(
++        step_graph,
++        weights_load,
++        weight_select_gen,
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(E)],
++        write_back_mu=False,
++        num_consumers=E,
++    )  # [Dyn]
++
++    # Post Stage 13: Align the dynamic shapes with down_feature_streams
++    # [Genghan] How to deal with padded shapes in reshape?
++    # Otherwise, Input streams must have the same shape: (4*ceiling(SelectGen_26_0/4),) != (SelectGen_26_0,)
++    for i in range(E):
++        expert_weight_streams._stream[i].shape = unchunked_expert_feature_streams._stream[i].shape
++        down_feature_streams[i]._stream.shape = unchunked_expert_feature_streams._stream[i].shape
++
++    # Stage 14: Compute the weighted features
++    weighted_feature_streams = [
++        BinaryMap(
++            step_graph,
++            down_feature_streams[i],
++            (expert_weight_streams, i),
++            map_fn.Mul(),
++            False,
++            1024,
++        )
++        for i in range(E)
++    ]  # [Dyn]
++
++    # Stage 15: Reassemble the weighted features
++    reassembled_stream = FlatReassemble(
++        step_graph,
++        weighted_feature_streams,  # [Dyn]
++        feature_select_gen,  # [1, N]
++        reassemble_rank=0,
++        switch_cycles=[1 for _ in range(E)],
++        write_back_mu=False,
++    )  # [1, N, Ragged]
++
++    # Stage 16: Accumulate the reassembled features
++    accumed_stream = Accum(
++        step_graph,
++        reassembled_stream,  # [1, N, Ragged]
++        Tile(tile_dtype=Float32(), shape=(1, D)),
++        map_fn.Add(),
++        init_fn.Zero(shape=(1, D), dtype=Float32()),
++        1,
++        False,
++        1024,
++    )  # [1, N]
++
++    # Stage 17: Store the output
++    output = OffChipStore(
++        step_graph,
++        accumed_stream,
++        par_dispatch=offchip_par_dispatch,
++        store_file_name="output",
++    )  # [1, N]
++
++    step_graph = infer_broadcast(step_graph)
++    OUTPUT_FILENAME = "moe_weight_stationary"
++    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++    return output
++
++def test_expert():
++    # N, D, F, E = 3, 8, 6, 5
++    N, D, F, E = 16, 64, 128, 8
++    tile_N = 4
++    tile_F = 16
++    n_activated = 2
++    weights = torch.randn(N, E).softmax(dim=-1)
++    selected_weights, indices = torch.topk(weights, n_activated, dim=-1)
++    input_tensor = torch.randn(N, D)
++    expert_ups = [torch.randn(D, F) for _ in range(E)]
++    expert_downs = [torch.randn(F, D) for _ in range(E)]
++    expert_gates = [torch.randn(D, F) for _ in range(E)]
++    gold = pytorch_ref(
++        expert_ups,
++        expert_downs,
++        expert_gates,
++        input_tensor,
++        indices,
++        selected_weights,
++        E,
++        N,
++        D,
++    )
++    output = step_impl(
++        expert_ups,
++        expert_downs,
++        expert_gates,
++        input_tensor,
++        indices,
++        selected_weights,
++        n_activated,
++        E,
++        N,
++        D,
++        F,
++        tile_F,
++        tile_N
++    )
++    print(f"Gold shape: {gold.shape}")
++    print(f"Output shape: {output.get_untiled_shape()}")
++
++test_expert()
+\ No newline at end of file
+-- 
+2.49.0
+

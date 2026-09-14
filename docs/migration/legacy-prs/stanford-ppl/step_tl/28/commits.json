@@ -1,0 +1,84 @@
+[
+  {
+    "sha": "ab9abb11938cb1de942747697806d5212ae2f681",
+    "node_id": "C_kwDOOzeyFNoAKGFiOWFiYjExOTM4Y2IxZGU5NDI3NDc2OTc4MDZkNTIxMmFlMmY2ODE",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-10T21:45:00Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-10T21:45:00Z"
+      },
+      "message": "Attach Qwen eager-merge MoE to sequence and tensor parallel layers",
+      "tree": {
+        "sha": "fb678f4cd47b26c8b0d8c9d9c43f5d8d9ca832d8",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/fb678f4cd47b26c8b0d8c9d9c43f5d8d9ca832d8"
+      },
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/ab9abb11938cb1de942747697806d5212ae2f681",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/ab9abb11938cb1de942747697806d5212ae2f681",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/ab9abb11938cb1de942747697806d5212ae2f681",
+    "comments_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/ab9abb11938cb1de942747697806d5212ae2f681/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/546e5d0da3fb5a1e5929b0a013ef97df8efd5cb7"
+      }
+    ]
+  }
+]

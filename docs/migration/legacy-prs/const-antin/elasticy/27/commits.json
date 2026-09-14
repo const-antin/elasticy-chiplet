@@ -1,0 +1,412 @@
+[
+  {
+    "sha": "550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+    "node_id": "C_kwDOPKac79oAKDU1MGVjZDA0ZTliZjZiMDM4ODYxMzBiZDI1YmUzZWQ5MzllN2ZhMDg",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T16:58:01Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T16:58:01Z"
+      },
+      "message": "fix: support MoE instruction counts without decoder wraparound",
+      "tree": {
+        "sha": "4b28c271a1917b272fc924555081e15012c13ba9",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/4b28c271a1917b272fc924555081e15012c13ba9"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+    "html_url": "https://github.com/const-antin/elasticy/commit/550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/550ecd04e9bf6b03886130bd25be3ed939e7fa08/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "8741d0e6e042866235c2b4a23b541d7a32d86f0a",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/8741d0e6e042866235c2b4a23b541d7a32d86f0a",
+        "html_url": "https://github.com/const-antin/elasticy/commit/8741d0e6e042866235c2b4a23b541d7a32d86f0a"
+      }
+    ]
+  },
+  {
+    "sha": "1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+    "node_id": "C_kwDOPKac79oAKDFmMzUwZGYwYWMzNWQ4OWEzZTU2MDU2YTdmY2Y0ZjRiYmQzYTQ0MmE",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T17:02:02Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T17:02:02Z"
+      },
+      "message": "fix: close PMU streams after a late input End",
+      "tree": {
+        "sha": "3bfabd525a7c411556a283f8ad5d080e33d25a16",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/3bfabd525a7c411556a283f8ad5d080e33d25a16"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+    "html_url": "https://github.com/const-antin/elasticy/commit/1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/550ecd04e9bf6b03886130bd25be3ed939e7fa08",
+        "html_url": "https://github.com/const-antin/elasticy/commit/550ecd04e9bf6b03886130bd25be3ed939e7fa08"
+      }
+    ]
+  },
+  {
+    "sha": "d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+    "node_id": "C_kwDOPKac79oAKGQyYmZlYTEyZTJmYTY4MGNkYmYxNDBkY2EwNDlmYzkxYmVmODFjYzE",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T17:12:30Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T17:12:30Z"
+      },
+      "message": "fix: preserve expert-group boundaries through nested reassembly",
+      "tree": {
+        "sha": "114a6c251369d51bc75a92e7f4dcd507bbeab396",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/114a6c251369d51bc75a92e7f4dcd507bbeab396"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+    "html_url": "https://github.com/const-antin/elasticy/commit/d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/d2bfea12e2fa680cdbf140dca049fc91bef81cc1/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a",
+        "html_url": "https://github.com/const-antin/elasticy/commit/1f350df0ac35d89a3e56056a7fcf4f4bbd3a442a"
+      }
+    ]
+  },
+  {
+    "sha": "912b13225413c2dd8898503b926b03e3808c6a0e",
+    "node_id": "C_kwDOPKac79oAKDkxMmIxMzIyNTQxM2MyZGQ4ODk4NTAzYjkyNmIwM2UzODA4YzZhMGU",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T17:22:23Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T17:25:57Z"
+      },
+      "message": "test: cover MoE selector and IO handshake regressions",
+      "tree": {
+        "sha": "b87c5db013463b8a1ca973b1a6f16afd545b0740",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/b87c5db013463b8a1ca973b1a6f16afd545b0740"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/912b13225413c2dd8898503b926b03e3808c6a0e",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/912b13225413c2dd8898503b926b03e3808c6a0e",
+    "html_url": "https://github.com/const-antin/elasticy/commit/912b13225413c2dd8898503b926b03e3808c6a0e",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/912b13225413c2dd8898503b926b03e3808c6a0e/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/d2bfea12e2fa680cdbf140dca049fc91bef81cc1",
+        "html_url": "https://github.com/const-antin/elasticy/commit/d2bfea12e2fa680cdbf140dca049fc91bef81cc1"
+      }
+    ]
+  },
+  {
+    "sha": "7515ce007f72b43c310801a04e2550df968c114a",
+    "node_id": "C_kwDOPKac79oAKDc1MTVjZTAwN2Y3MmI0M2MzMTA4MDFhMDRlMjU1MGRmOTY4YzExNGE",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T18:01:22Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-11T18:01:22Z"
+      },
+      "message": "fix: preserve indexed address stream boundaries",
+      "tree": {
+        "sha": "57a1a7fd00027db33f373892fd4dafccb11417fe",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/57a1a7fd00027db33f373892fd4dafccb11417fe"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/7515ce007f72b43c310801a04e2550df968c114a",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/7515ce007f72b43c310801a04e2550df968c114a",
+    "html_url": "https://github.com/const-antin/elasticy/commit/7515ce007f72b43c310801a04e2550df968c114a",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/7515ce007f72b43c310801a04e2550df968c114a/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "912b13225413c2dd8898503b926b03e3808c6a0e",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/912b13225413c2dd8898503b926b03e3808c6a0e",
+        "html_url": "https://github.com/const-antin/elasticy/commit/912b13225413c2dd8898503b926b03e3808c6a0e"
+      }
+    ]
+  }
+]

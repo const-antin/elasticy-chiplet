@@ -1,0 +1,122 @@
+[
+  {
+    "sha": "25e7cc298c5b6a99551eac383bb19e71b36665ba",
+    "raw_git_commit": "tree de8dc0765398241d27326cc6a893689b785933a0\nparent fce69c92df3c8679d5be55306ed0a97cc57ddd70\nauthor Gina Sohn <gina7484@gmail.com> 1758218203 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1758218203 +0000\n\nupdate the unpacking\n"
+  },
+  {
+    "sha": "99efbe62acda7d93a487bea2e133e3bce61a1cd3",
+    "raw_git_commit": "tree 490a50c131dd5600b8e89f309fd435b9a11ae06e\nparent 25e7cc298c5b6a99551eac383bb19e71b36665ba\nauthor Gina Sohn <gina7484@gmail.com> 1758218349 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1758218349 +0000\n\nroll back to the set up used for the paper simulation\n"
+  },
+  {
+    "sha": "7fba8646d328ad9104145c15058e8436bab33e6a",
+    "raw_git_commit": "tree 59740ab6951263189d59308efbfabf24cf9634e8\nparent 99efbe62acda7d93a487bea2e133e3bce61a1cd3\nauthor Gina Sohn <gina7484@gmail.com> 1765961313 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1765961313 +0000\n\nwip - adding full layer impl\n"
+  },
+  {
+    "sha": "e99c9e68dad24436d7466e85e046f10b7afb19ae",
+    "raw_git_commit": "tree 4d309a75d9d5f1f4903b198d1297b1f189e6abdf\nparent 7fba8646d328ad9104145c15058e8436bab33e6a\nauthor Gina Sohn <gina7484@gmail.com> 1765968701 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1765968701 +0000\n\nupdated for chunked retile streamify\n"
+  },
+  {
+    "sha": "fd3e6a8ec2266fd1cc477e33b9c15ebe4a10ebd8",
+    "raw_git_commit": "tree c8c2bcaf801a33e7d197d075072d2feb2f686fcf\nparent e99c9e68dad24436d7466e85e046f10b7afb19ae\nauthor Gina Sohn <gina7484@gmail.com> 1765969181 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1765969181 +0000\n\ntodos\n"
+  },
+  {
+    "sha": "664858d2bce9b7890b838cc5c301b2d1aae63749",
+    "raw_git_commit": "tree 23b79a5f4c2385b7069818b8bbb7e1abefc3f904\nparent fd3e6a8ec2266fd1cc477e33b9c15ebe4a10ebd8\nparent 7664a90121abd699f6c3063e22cdda0bd886d123\nauthor Gina Sohn <gina7484@gmail.com> 1765999313 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1765999313 +0000\n\nMerge branch 'hwsim' into end-to-end-layer\n"
+  },
+  {
+    "sha": "3b097eae46ef01abe6be4016a1083c1240b88e05",
+    "raw_git_commit": "tree e1d881b293b557358b7f8d5ea9c488b8238d99f1\nparent 664858d2bce9b7890b838cc5c301b2d1aae63749\nauthor Gina Sohn <gina7484@gmail.com> 1766010039 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766010039 +0000\n\nadded qkv gen\n"
+  },
+  {
+    "sha": "b3ace5d4d654851c251264f766e6493abd8c9854",
+    "raw_git_commit": "tree 435e99a37a167e5c49123a8482f9c7fc5954738a\nparent 3b097eae46ef01abe6be4016a1083c1240b88e05\nauthor Gina Sohn <gina7484@gmail.com> 1766010682 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766010682 +0000\n\nqkv generation and conversion for attention\n"
+  },
+  {
+    "sha": "7ac9edac023ee0169ffd4349731bdcff1e38497a",
+    "raw_git_commit": "tree ea89f4832fb5922b6183b3a10d02c8301ffc921a\nparent b3ace5d4d654851c251264f766e6493abd8c9854\nauthor Gina Sohn <gina7484@gmail.com> 1766108976 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766108976 +0000\n\nattention to moe conversion passed\n"
+  },
+  {
+    "sha": "807d78537353f06fc25499adf68e1ebf9ad1f398",
+    "raw_git_commit": "tree 59783199c70e824889b1c519f39dffc79b073472\nparent 7ac9edac023ee0169ffd4349731bdcff1e38497a\nauthor Gina Sohn <gina7484@gmail.com> 1766146563 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766146563 +0000\n\nqkv with dynamic par attention\n"
+  },
+  {
+    "sha": "c87173aa0fe1f9b1ac496c03d587464bea157a60",
+    "raw_git_commit": "tree 34bdf73b07da32a782da0884664637b6f2062fa2\nparent 807d78537353f06fc25499adf68e1ebf9ad1f398\nauthor Gina Sohn <gina7484@gmail.com> 1766302223 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766302223 +0000\n\nend-to-end for dynamic case before moe\n"
+  },
+  {
+    "sha": "bf0ffd78423b98d161854b3850659df5a7b083ef",
+    "raw_git_commit": "tree 57406f2b44a9dd3ae30c5b46a8da4f475e40ede3\nparent c87173aa0fe1f9b1ac496c03d587464bea157a60\nauthor Gina Sohn <gina7484@gmail.com> 1766396763 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766396763 +0000\n\nupdate for moe\n"
+  },
+  {
+    "sha": "04d679e02082115057232634c4693f55deb5c9fc",
+    "raw_git_commit": "tree a45cd5ef0b5876870d483f2d435b9900b1e81eeb\nparent bf0ffd78423b98d161854b3850659df5a7b083ef\nauthor Gina Sohn <gina7484@gmail.com> 1766399002 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766399002 +0000\n\nadd azure trace\n"
+  },
+  {
+    "sha": "69b9ab953db1328a179476124f67b2b58e4f61ab",
+    "raw_git_commit": "tree f6d36fdfa5081a2529668fe1e2f585aa62156c31\nparent 04d679e02082115057232634c4693f55deb5c9fc\nauthor Gina Sohn <gina7484@gmail.com> 1766399116 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766399116 +0000\n\nadd expert routing data\n"
+  },
+  {
+    "sha": "ade70291b4b2207f6f8ff793db2dd7f041ac504b",
+    "raw_git_commit": "tree 30d1da45d17bbed19f8cc5dd64a34df82b1befdf\nparent 69b9ab953db1328a179476124f67b2b58e4f61ab\nauthor Gina Sohn <gina7484@gmail.com> 1766442923 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766442923 -0800\n\nadd static baseline for attention\n"
+  },
+  {
+    "sha": "9a5de6014e467c2f9a37cb6d3ec07c1e445e7a19",
+    "raw_git_commit": "tree a412ba548ef503ff25f8ccd03135628df880e12e\nparent ade70291b4b2207f6f8ff793db2dd7f041ac504b\nauthor Gina Sohn <gina7484@gmail.com> 1766452041 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766452041 -0800\n\nrefactored and static and dynamic attention done\n"
+  },
+  {
+    "sha": "cd60d89e9ee358c8aea19238c6f7723fe9af7e96",
+    "raw_git_commit": "tree ef9019c663fcfc8724fdeb734cecc6137e5ceac2\nparent 9a5de6014e467c2f9a37cb6d3ec07c1e445e7a19\nauthor Gina Sohn <gina7484@gmail.com> 1766460812 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766460812 -0800\n\nfix typo and add assertions\n"
+  },
+  {
+    "sha": "1b06afc7462e17b15c81dfed5fada6908ac42a82",
+    "raw_git_commit": "tree ac15d43c6fadf8fb64b4f66647bc912bfa12f8bb\nparent cd60d89e9ee358c8aea19238c6f7723fe9af7e96\nauthor Gina Sohn <gina7484@gmail.com> 1766460862 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766460862 -0800\n\ndyamic mixtral and qwen done\n"
+  },
+  {
+    "sha": "2beec3df0adeed2d839001b4551ed4984e27946d",
+    "raw_git_commit": "tree 1cdbedac980080f240bf7c24ab8f64ffe8e9248e\nparent 1b06afc7462e17b15c81dfed5fada6908ac42a82\nauthor Gina Sohn <gina7484@gmail.com> 1766464458 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766464458 -0800\n\nstatic baseline added\n"
+  },
+  {
+    "sha": "ac950ac7ff37490890ee9c85eb1a05160c20aca3",
+    "raw_git_commit": "tree a6ca0e85c7d9f78c64dcf2851e81deaf3d72eaa1\nparent 2beec3df0adeed2d839001b4551ed4984e27946d\nauthor Gina Sohn <gina7484@gmail.com> 1766472266 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766472266 -0800\n\nadd residual add\n"
+  },
+  {
+    "sha": "0da1b7153149700308be45b17774432a40fbbe8d",
+    "raw_git_commit": "tree 3b8134e12dd00403c08561dd8692689b7f753112\nparent ac950ac7ff37490890ee9c85eb1a05160c20aca3\nauthor Gina Sohn <gina7484@gmail.com> 1766648695 -0800\ncommitter Gina Sohn <gina7484@gmail.com> 1766648695 -0800\n\nupdate partition for better debugging\n"
+  },
+  {
+    "sha": "c5c8576f5431eec27564351151497279d956af0c",
+    "raw_git_commit": "tree 28d21ba2fd3e05148eb1373b043abbb0e94d47f2\nparent 0da1b7153149700308be45b17774432a40fbbe8d\nauthor Gina Sohn <gina7484@gmail.com> 1766670872 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766670872 +0000\n\nupdated for static tile moe memory calc\n"
+  },
+  {
+    "sha": "0b9817bc6887d8741fd0b485827db9c58c668f59",
+    "raw_git_commit": "tree c2ddfcfab6f8752e3a0618f27b7ec1d4258c41b4\nparent c5c8576f5431eec27564351151497279d956af0c\nauthor Gina Sohn <gina7484@gmail.com> 1766670890 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766670890 +0000\n\nstatic updated\n"
+  },
+  {
+    "sha": "c5d2a2a19080ee24668a22ae569df484f83bc7a2",
+    "raw_git_commit": "tree c05191e75862a50ef9c994ab9ec9211139b8936e\nparent 0b9817bc6887d8741fd0b485827db9c58c668f59\nauthor Gina Sohn <gina7484@gmail.com> 1766725066 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766725066 +0000\n\nupdated for time multiplexing dyn tile metric calc (moe)\n"
+  },
+  {
+    "sha": "6a34f7cd48d1b1c6fb8ec4dffc6cca32f4ac3c9d",
+    "raw_git_commit": "tree 9a9584ba370f0007dc49d1767bfb1ff81973f6d1\nparent c5d2a2a19080ee24668a22ae569df484f83bc7a2\nauthor Gina Sohn <gina7484@gmail.com> 1766756492 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1766756492 +0000\n\nend to end with metric\n"
+  },
+  {
+    "sha": "904681b55c4e005aea6e5cbc3b3234005e346b3c",
+    "raw_git_commit": "tree e5f2257503902495b526927fd1d7a823a1b553d9\nparent 6a34f7cd48d1b1c6fb8ec4dffc6cca32f4ac3c9d\nauthor Gina Sohn <gina7484@gmail.com> 1767270149 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1767270149 +0000\n\nadd newly generated ones\n"
+  },
+  {
+    "sha": "7f7b5ee3260526f44b1a56931e22aa8a6c932557",
+    "raw_git_commit": "tree b9f69ffcec020395d56ca0749149120e0a335e8b\nparent 904681b55c4e005aea6e5cbc3b3234005e346b3c\nauthor Gina Sohn <gina7484@gmail.com> 1767316112 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1767316112 +0000\n\nadd time to execute\n"
+  },
+  {
+    "sha": "68b542d97fe18636c55282912aff14eacae68f2c",
+    "raw_git_commit": "tree af7af17904e1490579c92856c8f0d091a563f935\nparent 7f7b5ee3260526f44b1a56931e22aa8a6c932557\nauthor Gina Sohn <gina7484@gmail.com> 1767934015 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1767934015 +0000\n\nfix color scheme and document results for end to end\n"
+  },
+  {
+    "sha": "6c95073ea809b815f36bfc152c39acd0f3e567cc",
+    "raw_git_commit": "tree ffefec5ef1250da06d76c4b7a774b841fb9bec6f\nparent 68b542d97fe18636c55282912aff14eacae68f2c\nauthor Gina Sohn <gina7484@gmail.com> 1767988945 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1767988945 +0000\n\nprev end to end\n"
+  },
+  {
+    "sha": "a721df63d10533470a014de896290dc68c9eda53",
+    "raw_git_commit": "tree d14092a5a4fffe02dcf9e64eb4e119aeac62e65f\nparent 6c95073ea809b815f36bfc152c39acd0f3e567cc\nauthor Gina Sohn <gina7484@gmail.com> 1768037657 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1768037657 +0000\n\nupdate new dyn par\n"
+  }
+]

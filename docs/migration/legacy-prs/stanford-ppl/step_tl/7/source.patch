@@ -1,0 +1,453 @@
+From daa4f5db5c7014cf67e3cdd07aa346d3f9d39af9 Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 17:05:21 +0000
+Subject: [PATCH 1/4] Some bug in infer_broadcast
+
+---
+ src/rewrite/broadcast.py                |  2 +-
+ src/step_py/functions/map_fn.py         |  2 +-
+ src/step_py/ops.py                      | 18 ++++++++++--------
+ tests_zgh/test_weight_stationary_zgh.py | 15 ++++++++++-----
+ 4 files changed, 22 insertions(+), 15 deletions(-)
+
+diff --git a/src/rewrite/broadcast.py b/src/rewrite/broadcast.py
+index a5a856dbf135d9b688684abc69eacbd2917fc66e..d4df47a4b6542a0ce041a6c68f4ca6ffbf0dcdf6 100644
+--- a/src/rewrite/broadcast.py
++++ b/src/rewrite/broadcast.py
+@@ -28,7 +28,7 @@ def infer_broadcast(graph: nx.MultiDiGraph) -> nx.MultiDiGraph:
+             if node.num_consumers < len(dst_node_list):
+                 # This means there is broadcast happening in some of the output streams
+ 
+-                regrouped_dst_node_list = [[] for _ in node.num_consumers]
++                regrouped_dst_node_list = [[] for _ in range(node.num_consumers)]
+                 for dst_node in dst_node_list:
+                     _, idx = dst_node.input
+                     regrouped_dst_node_list[idx].append(dst_node)
+diff --git a/src/step_py/functions/map_fn.py b/src/step_py/functions/map_fn.py
+index a93a58ccf29e705be0d844a761427636c0cd088b..da4dc4c88f0134cc66c40702fd68b9fcfe0c978d 100644
+--- a/src/step_py/functions/map_fn.py
++++ b/src/step_py/functions/map_fn.py
+@@ -137,7 +137,7 @@ class Add(MapFn):
+ 
+     def apply(self, input_tp: Tuple) -> Tile:
+         if len(input_tp) != 2:
+-            raise ValueError("Mul requires exactly two input types.")
++            raise ValueError("All requires exactly two input types.")
+ 
+         tile_a, tile_b = input_tp[0], input_tp[1]
+ 
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 84b5ed9fb2118d074fef596b3cf40f22ce09ef58..441d6815e364ee97b447d0c03f309c7e32c7e7cb 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -3,7 +3,7 @@ from dataclasses import dataclass
+ import torch
+ from typing import List, Tuple, Union
+ from step_py.functions.map_fn import MapFn
+-from step_py.datatype import Buffer, Stream, Tile, Float16, Float32
++from step_py.datatype import Buffer, Stream, Tile, Select, Float16, Float32
+ from networkx import MultiDiGraph
+ import sympy
+ 
+@@ -965,9 +965,13 @@ class FlatPartition(StepOps):
+         self.switch_cycles = switch_cycles
+         self.write_back_mu = write_back_mu
+ 
++        input_node = input if isinstance(input, StepOps) else input[0]
++        control_node = control if isinstance(control, StepOps) else control[0]
++        graph.add_edge(input_node, self)
++        graph.add_edge(control_node, self)
++
+         in_stream: Stream = get_stream(input)
+-        control_stream: Stream = get_stream(control)
+-        new_names = sympy.symbols(f"{str(self)}_0:{num_consumers}")
++        new_names = sympy.symbols(f"{str(control_node)}_0:{num_consumers}")
+         self._stream = [
+             Stream(
+                 stream_dtype=in_stream.stream_dtype,
+@@ -977,10 +981,7 @@ class FlatPartition(StepOps):
+             for i in range(num_consumers)
+         ]
+ 
+-        input_node = input if isinstance(input, StepOps) else input[0]
+-        control_node = control if isinstance(control, StepOps) else control[0]
+-        graph.add_edge(input_node, self)
+-        graph.add_edge(control_node, self)
++
+ 
+     @property
+     def stream(self) -> Stream:
+@@ -1269,6 +1270,7 @@ class Accum(StepOps):
+         self,
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
++        output_stream_dtype: Union[Tile, Buffer, Select],
+         fn: MapFn,
+         accum_rank: int,
+         write_back_mu: bool,
+@@ -1285,7 +1287,7 @@ class Accum(StepOps):
+         in_stream: Stream = get_stream(input)
+         assert accum_rank > 0, "Accum rank must be greater than 0."
+         self._stream = Stream(
+-            stream_dtype=self.fn.apply((in_stream.stream_dtype,)),
++            stream_dtype=self.fn.apply((in_stream.stream_dtype, output_stream_dtype)),
+             shape=in_stream.shape[: -self.accum_rank],
+         )
+ 
+diff --git a/tests_zgh/test_weight_stationary_zgh.py b/tests_zgh/test_weight_stationary_zgh.py
+index 37b5fc9c54dc043fbd49a571aa38abf965650d5b..98ddc9c61a89fcee4253fe8971f0e940fef4769b 100644
+--- a/tests_zgh/test_weight_stationary_zgh.py
++++ b/tests_zgh/test_weight_stationary_zgh.py
+@@ -219,7 +219,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+             step_graph,
+             feature,
+             weight,
+-            map_fn.Matmul(weight_transposed=True),
++            map_fn.Matmul(weight_transposed=False),
+             1,
+             False,
+             1024
+@@ -254,21 +254,26 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+     # Stage 15: Reassemble the weighted features
+     reassembled_stream = FlatReassemble(
+         step_graph,
+-        weighted_feature_streams,
++        weighted_feature_streams, # [Dyn]
++        select_gen, # [1, N]
+         in_stream_rank=0,
+         switch_cycles=[1 for _ in range(E)],
+         write_back_mu=False,
+-    ) # [Dyn, Ragged]
++    ) # [1, N, Ragged]
+ 
+     # Stage 16: Accumulate the reassembled features
+     accumed_stream = Accum(
+         step_graph,
+-        reassembled_stream,
++        reassembled_stream, # [1, N]
++        Tile(
++            tile_dtype=Float32(),
++            shape=(1, D)
++        ), 
+         map_fn.Add(),
+         1,
+         False,
+         1024
+-    ) # [Dyn]
++    ) # [1, N]
+ 
+     # Stage 17: Store the output
+     output = OffChipStore(
+-- 
+2.49.0
+
+
+From 4b91b3c733d9309a8c5929a6a7b5eff7ea2bb76b Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 17:15:50 +0000
+Subject: [PATCH 2/4] Add shape debug
+
+---
+ src/step_py/ops.py                      | 18 ++++++++++++++----
+ tests_zgh/test_weight_stationary_zgh.py |  6 +++---
+ 2 files changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 441d6815e364ee97b447d0c03f309c7e32c7e7cb..62af4c1c1b06321b9323ac73c54cccf73f362e3c 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -102,6 +102,8 @@ class OffChipLoad(StepOps):
+         self.tile_col = tile_col
+         self.par_dispatch = par_dispatch
+ 
++        print(f"Load tensor shape tiled: {self.tensor_shape_tiled}")
++
+         if underlying.dtype == torch.float32:
+             self.n_byte = 4
+ 
+@@ -112,6 +114,7 @@ class OffChipLoad(StepOps):
+             self._stream = Stream(
+                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
+             )
++            print(f"Load stream shape: {self._stream.shape}")
+         elif underlying.dtype == torch.float16:
+             self.n_byte = 2
+ 
+@@ -661,6 +664,9 @@ class OffChipStore(StepOps):
+         self.store_file_name = store_file_name
+         self.par_dispatch = par_dispatch
+ 
++        print(f"Store tensor shape tiled: {self.tensor_shape_tiled}")
++        print(f"Store stream shape: {input.stream.shape}")
++
+         input_node = input if isinstance(input, StepOps) else input[0]
+         graph.add_edge(input_node, self)
+ 
+@@ -687,10 +693,14 @@ class OffChipStore(StepOps):
+ 
+     def get_untiled_shape(self) -> Tuple[int, ...]:
+         """Get the un-tiled shape of the tensor."""
+-        return self.tensor_shape_tiled[:-2] + (
+-            self.tensor_shape_tiled[-2] * self.tile_row,
+-            self.tensor_shape_tiled[-1] * self.tile_col,
+-        )
++        if len(self.tensor_shape_tiled) == 1:
++            return (self.tensor_shape_tiled[-1] * self.tile_row,
++                    self.tile_col)
++        else:
++            return self.tensor_shape_tiled[:-2] + (
++                self.tensor_shape_tiled[-2] * self.tile_row,
++                self.tensor_shape_tiled[-1] * self.tile_col,
++            )
+ 
+     def __str__(self):
+         cls = self.__class__.__name__
+diff --git a/tests_zgh/test_weight_stationary_zgh.py b/tests_zgh/test_weight_stationary_zgh.py
+index 98ddc9c61a89fcee4253fe8971f0e940fef4769b..cb6a91676c31e63a3f1d0a6cd8fb1df6f6f67f36 100644
+--- a/tests_zgh/test_weight_stationary_zgh.py
++++ b/tests_zgh/test_weight_stationary_zgh.py
+@@ -50,7 +50,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+     gate_loads = [
+         OffChipLoad(
+             underlying=expert_gates[i],
+-            stride=(1),
++            stride=(1,),
+             out_shape_tiled=(F // tile_F,),
+             tile_row=D,
+             tile_col=tile_F,
+@@ -264,7 +264,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+     # Stage 16: Accumulate the reassembled features
+     accumed_stream = Accum(
+         step_graph,
+-        reassembled_stream, # [1, N]
++        reassembled_stream, # [1, N, Ragged]
+         Tile(
+             tile_dtype=Float32(),
+             shape=(1, D)
+@@ -283,7 +283,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+         store_file_name="output"
+     ) # [1, N]
+ 
+-    step_graph = infer_broadcast(step_graph)
++    # step_graph = infer_broadcast(step_graph)
+     OUTPUT_FILENAME = "moe_weight_stationary"
+     save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
+     return output
+-- 
+2.49.0
+
+
+From 39b4e6d99809e207c4068c7b27eaac35bd71ba5f Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 17:16:22 +0000
+Subject: [PATCH 3/4] Remove extra debug printing
+
+---
+ src/step_py/ops.py | 6 ------
+ 1 file changed, 6 deletions(-)
+
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 62af4c1c1b06321b9323ac73c54cccf73f362e3c..59ca3212acd4753e0eafa1a40341234127d448ad 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -102,8 +102,6 @@ class OffChipLoad(StepOps):
+         self.tile_col = tile_col
+         self.par_dispatch = par_dispatch
+ 
+-        print(f"Load tensor shape tiled: {self.tensor_shape_tiled}")
+-
+         if underlying.dtype == torch.float32:
+             self.n_byte = 4
+ 
+@@ -114,7 +112,6 @@ class OffChipLoad(StepOps):
+             self._stream = Stream(
+                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
+             )
+-            print(f"Load stream shape: {self._stream.shape}")
+         elif underlying.dtype == torch.float16:
+             self.n_byte = 2
+ 
+@@ -664,9 +661,6 @@ class OffChipStore(StepOps):
+         self.store_file_name = store_file_name
+         self.par_dispatch = par_dispatch
+ 
+-        print(f"Store tensor shape tiled: {self.tensor_shape_tiled}")
+-        print(f"Store stream shape: {input.stream.shape}")
+-
+         input_node = input if isinstance(input, StepOps) else input[0]
+         graph.add_edge(input_node, self)
+ 
+-- 
+2.49.0
+
+
+From e172f932b0f707a6b440d2c7377c5fd8d654f690 Mon Sep 17 00:00:00 2001
+From: zhang677 <zgh23@stanford.edu>
+Date: Wed, 11 Jun 2025 18:18:55 +0000
+Subject: [PATCH 4/4] Update flatten signature
+
+---
+ src/rewrite/broadcast.py                |  2 +-
+ src/step_py/ops.py                      | 53 ++++++++++++-------------
+ tests/test_expert.py                    |  6 +--
+ tests_zgh/test_weight_stationary_zgh.py |  2 +-
+ 4 files changed, 31 insertions(+), 32 deletions(-)
+
+diff --git a/src/rewrite/broadcast.py b/src/rewrite/broadcast.py
+index d4df47a4b6542a0ce041a6c68f4ca6ffbf0dcdf6..0d75aa416e620e26a21cf43ab3cbe10dd48484ef 100644
+--- a/src/rewrite/broadcast.py
++++ b/src/rewrite/broadcast.py
+@@ -27,7 +27,7 @@ def infer_broadcast(graph: nx.MultiDiGraph) -> nx.MultiDiGraph:
+         if isinstance(node, FlatPartition):
+             if node.num_consumers < len(dst_node_list):
+                 # This means there is broadcast happening in some of the output streams
+-
++                # [TODO] Fix this for BinaryMap and DynStreamify
+                 regrouped_dst_node_list = [[] for _ in range(node.num_consumers)]
+                 for dst_node in dst_node_list:
+                     _, idx = dst_node.input
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index 59ca3212acd4753e0eafa1a40341234127d448ad..16ca10614d657043b0c12167e7bf60eafd69f29e 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -975,6 +975,7 @@ class FlatPartition(StepOps):
+         graph.add_edge(control_node, self)
+ 
+         in_stream: Stream = get_stream(input)
++        # [Genghan] A trick: StepOps should use the same control_node to align the outermost dimension
+         new_names = sympy.symbols(f"{str(control_node)}_0:{num_consumers}")
+         self._stream = [
+             Stream(
+@@ -985,8 +986,6 @@ class FlatPartition(StepOps):
+             for i in range(num_consumers)
+         ]
+ 
+-
+-
+     @property
+     def stream(self) -> Stream:
+         raise NotImplementedError(
+@@ -1336,51 +1335,51 @@ class Accum(StepOps):
+ 
+ class Flatten(StepOps):
+     _input: Union[StepOps, Tuple[StepOps, int]]
+-    flatten_dims: Tuple[int, ...]
++    min_rank: int
++    max_rank: int
+     _stream: Stream
+ 
+     def __init__(
+         self,
+         graph: MultiDiGraph,
+         input: Union[StepOps, Tuple[StepOps, int]],
+-        flatten_dims: Tuple[int, ...],
++        min_rank: int,
++        max_rank: int
+     ):
+         super().__init__()
+         self._input = input
+-        self.flatten_dims = flatten_dims
++        self.min_rank = min_rank
++        self.max_rank = max_rank
+ 
+         input_stream: Stream = get_stream(input)
+         self._stream = Stream(
+             stream_dtype=input_stream.stream_dtype,
+             shape=tuple(
+-                self._compute_flattened_shape(input_stream.shape, flatten_dims)
++                self._compute_flattened_shape(input_stream.shape, min_rank, max_rank)
+             ),
+         )
+ 
+         input_node = input if isinstance(input, StepOps) else input[0]
+         graph.add_edge(input_node, self)
+ 
+-    def _compute_flattened_shape(self, original_shape, flatten_dims):
+-        shape = list(original_shape)
+-        n = len(shape)
+-
+-        # Determine which adjacent pairs of dimensions to merge
+-        merge_pairs = []
+-        for i in flatten_dims:
+-            idx1 = n - i - 1  # First dimension to merge
+-            idx2 = n - i  # Second dimension to merge
+-            if 0 <= idx1 < n and 0 <= idx2 < n:
+-                merge_pairs.append((idx1, idx2))
+-
+-        # Sort by the first index to process consistently
+-        merge_pairs.sort()
+-
+-        # Apply merges from right to left to avoid index shifting issues
+-        for idx1, idx2 in reversed(merge_pairs):
+-            new_dim = shape[idx1] * shape[idx2]
+-            shape = shape[:idx1] + [new_dim] + shape[idx2 + 1 :]
+-
+-        return shape
++    def _compute_flattened_shape(self, shape, min_rank, max_rank):
++        # Convert ranks to indices (rank 0 = rightmost = highest index)
++        min_index = len(shape) - 1 - max_rank  # Note: max_rank gives min_index
++        max_index = len(shape) - 1 - min_rank  # Note: min_rank gives max_index
++        
++        # Validate indices
++        if min_index < 0 or max_index >= len(shape) or min_index > max_index:
++            raise ValueError("Invalid rank range")
++        
++        # Calculate merged dimension
++        merged_dim = 1
++        for i in range(min_index, max_index + 1):
++            merged_dim *= shape[i]
++        
++        # Build new shape
++        new_shape = shape[:min_index] + (merged_dim,) + shape[max_index + 1:]
++        
++        return new_shape
+ 
+     @property
+     def stream(self) -> Stream:
+diff --git a/tests/test_expert.py b/tests/test_expert.py
+index e87a4e806000ddc592473389581b607ce9f2c9af..6b4659485a5df36435d37e81c9de141a0acd5d39 100644
+--- a/tests/test_expert.py
++++ b/tests/test_expert.py
+@@ -385,7 +385,7 @@ def test_weight_routing():
+     )
+ 
+     flattened_w_gate_reassemble = Flatten(
+-        graph=step_graph, input=w_gate_reassemble, flatten_dims=(2,)
++        graph=step_graph, input=w_gate_reassemble, min_rank=1, max_rank=2
+     )
+ 
+     w_up_partition = FlatPartition(
+@@ -434,7 +434,7 @@ def test_weight_routing():
+     )
+ 
+     flattened_w_up_reassemble = Flatten(
+-        graph=step_graph, input=w_up_reassemble, flatten_dims=(2,)
++        graph=step_graph, input=w_up_reassemble, min_rank=1, max_rank=2
+     )
+ 
+     # # ---------- Computation ----------
+@@ -535,7 +535,7 @@ def test_weight_routing():
+     )
+ 
+     flattened_w_down_reassemble = Flatten(
+-        graph=step_graph, input=w_down_reassemble, flatten_dims=(2,)
++        graph=step_graph, input=w_down_reassemble, min_rank=1, max_rank=2
+     )
+ 
+     # ---------- Computation ----------
+diff --git a/tests_zgh/test_weight_stationary_zgh.py b/tests_zgh/test_weight_stationary_zgh.py
+index cb6a91676c31e63a3f1d0a6cd8fb1df6f6f67f36..6efaa682bb6f2e0f9a78a1687c81d7e2187c9f08 100644
+--- a/tests_zgh/test_weight_stationary_zgh.py
++++ b/tests_zgh/test_weight_stationary_zgh.py
+@@ -283,7 +283,7 @@ def step_impl(expert_ups, expert_downs, expert_gates, input_tensor, indices, wei
+         store_file_name="output"
+     ) # [1, N]
+ 
+-    # step_graph = infer_broadcast(step_graph)
++    step_graph = infer_broadcast(step_graph)
+     OUTPUT_FILENAME = "moe_weight_stationary"
+     save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
+     return output
+-- 
+2.49.0
+

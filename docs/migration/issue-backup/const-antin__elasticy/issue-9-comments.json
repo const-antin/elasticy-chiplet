@@ -1,0 +1,49 @@
+[
+  {
+    "url": "https://api.github.com/repos/const-antin/elasticy/issues/comments/5270867066",
+    "html_url": "https://github.com/const-antin/elasticy/issues/9#issuecomment-5270867066",
+    "issue_url": "https://api.github.com/repos/const-antin/elasticy/issues/9",
+    "id": 5270867066,
+    "node_id": "IC_kwDOPKac788AAAABOisMeg",
+    "user": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "created_at": "2026-08-12T18:14:50Z",
+    "updated_at": "2026-08-12T18:14:50Z",
+    "body": "Fixed as proposed in option (a) \u2014 SelectConfig.init_data is now a Scalar (16 bits) instead of a full Tile (256 bits), broadcast across the tile at emission time via the existing scalar_to_tile helper.\n\nWent with scalar-width rather than a narrower 2-bit encoding: the codebase already has a real use case (a running max/min scan seeded with \u00b11e30, an \"infinity\" sentinel) that needs more than {0, -1, +1}, so the fix preserves full scalar range instead of restricting it.\n\nVerified end-to-end on real Bluesim (5 targeted unit tests + full-fabric runs of the tc=3 baseline, tc=1024, and a real-matmul cascade \u2014 zero deadlocks) and with a new hwsim regression test confirming a real -1e30 seed survives to a correctly bf16-encoded 16-bit literal, not just zero.\n\nelasticy: const-antin/elasticy@b23372b (scan branch)\nhwsim: stanford-ppl/hwsim@d3e42d9 (scan branch)\n\nNot yet merged to main \u2014 sitting on scan per the current workflow, to be merged later.",
+    "author_association": "COLLABORATOR",
+    "pin": null,
+    "reactions": {
+      "url": "https://api.github.com/repos/const-antin/elasticy/issues/comments/5270867066/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": null
+  }
+]

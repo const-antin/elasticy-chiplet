@@ -1,0 +1,49 @@
+[
+  {
+    "url": "https://api.github.com/repos/const-antin/elasticy/issues/comments/5137178978",
+    "html_url": "https://github.com/const-antin/elasticy/issues/8#issuecomment-5137178978",
+    "issue_url": "https://api.github.com/repos/const-antin/elasticy/issues/8",
+    "id": 5137178978,
+    "node_id": "IC_kwDOPKac788AAAABMjMhYg",
+    "user": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "created_at": "2026-07-30T23:06:36Z",
+    "updated_at": "2026-07-30T23:06:36Z",
+    "body": "Implemented in 80f2009 / b236d98 (plus a related storage-accounting race fix in c3a0381).\n\n**How to use it:** configure the bufferize with the sentinel rank -- the maximum representable value of the StopToken field (`rank: 15` / `maxBound`, see `isReleaseOnEndTokenRank` in `src/SCU/Configs.bsv`). No new config field: the sentinel rank alone selects the mode, so the compiler just emits `rank: 15` for a phase-boundary bufferize.\n\n**Semantics** (bufferize(r=inf), exactly as requested):\n- The unit buffers the entire input stream, ignoring all stop-token boundaries; tiles keep their natural stop levels through the buffer.\n- Nothing is released (no data, no ref token) until the end token arrives on the data input.\n- On the end token, one ref token is emitted and the whole stream drains bit-identically to the input (stop levels and end token preserved), on all three read paths (on-chip, off-chip spill, neighbor).\n- After the dealloc'ing read the unit rearms, so back-to-back streams work.\n\nCurrently plain bufferize only -- not combined with accum/parallel/repeat/passthrough.\n\n**Testing:** new `test/PMUReleaseOnEndTokenTest.bsv` (run with `make TOPFILE=test/PMUReleaseOnEndTokenTest.bsv TOPMODULE=mkPMUReleaseOnEndTokenTest b_all`) checks the blocking property (23 of 24 tiles delivered, 2000-cycle settle window, zero output), exact in-order release with per-tile st/et compare, and a second back-to-back stream -- twice over a stream that spans multiple storage sets. Full PMU regression (11 PMUAccumB2LTest modules + passthrough) passes with no scheduler warnings.",
+    "author_association": "COLLABORATOR",
+    "pin": null,
+    "reactions": {
+      "url": "https://api.github.com/repos/const-antin/elasticy/issues/comments/5137178978/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": null
+  }
+]

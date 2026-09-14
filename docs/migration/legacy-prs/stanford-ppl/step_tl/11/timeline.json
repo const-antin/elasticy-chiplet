@@ -1,0 +1,287 @@
+[
+  {
+    "sha": "2e2a04c816428b66fead015ddc76d537db39aed3",
+    "node_id": "C_kwDOOzeyFNoAKDJlMmEwNGM4MTY0MjhiNjZmZWFkMDE1ZGRjNzZkNTM3ZGIzOWFlZDM",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/2e2a04c816428b66fead015ddc76d537db39aed3",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/2e2a04c816428b66fead015ddc76d537db39aed3",
+    "author": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-11T22:26:20Z"
+    },
+    "committer": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-11T22:26:20Z"
+    },
+    "tree": {
+      "sha": "a5fc55e4a585d0cc7c1021866ab3d35da18c56c2",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/a5fc55e4a585d0cc7c1021866ab3d35da18c56c2"
+    },
+    "message": "update the step-perf to the branch used for debugging",
+    "parents": [
+      {
+        "sha": "f02365e6da7006f5f12dcbea1709f618243c5c4a",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/f02365e6da7006f5f12dcbea1709f618243c5c4a",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/f02365e6da7006f5f12dcbea1709f618243c5c4a"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "3265d1b9c8ee117ee6033a26a2684796cadd800b",
+    "node_id": "C_kwDOOzeyFNoAKDMyNjVkMWI5YzhlZTExN2VlNjAzM2EyNmEyNjg0Nzk2Y2FkZDgwMGI",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/3265d1b9c8ee117ee6033a26a2684796cadd800b",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/3265d1b9c8ee117ee6033a26a2684796cadd800b",
+    "author": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-11T23:43:28Z"
+    },
+    "committer": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-11T23:43:28Z"
+    },
+    "tree": {
+      "sha": "d05eae7d3e1bd4fdf61f7055c5d9cfac7dce85c8",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/d05eae7d3e1bd4fdf61f7055c5d9cfac7dce85c8"
+    },
+    "message": "add gold calculation logic for sparse linear and add per expert weights",
+    "parents": [
+      {
+        "sha": "2e2a04c816428b66fead015ddc76d537db39aed3",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/2e2a04c816428b66fead015ddc76d537db39aed3",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/2e2a04c816428b66fead015ddc76d537db39aed3"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "2d944595ef94a6c4f8a21eab332d145aaf0e57e8",
+    "node_id": "C_kwDOOzeyFNoAKDJkOTQ0NTk1ZWY5NGE2YzRmOGEyMWVhYjMzMmQxNDVhYWYwZTU3ZTg",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/2d944595ef94a6c4f8a21eab332d145aaf0e57e8",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/2d944595ef94a6c4f8a21eab332d145aaf0e57e8",
+    "author": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:33:28Z"
+    },
+    "committer": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:33:28Z"
+    },
+    "tree": {
+      "sha": "ea7d046c1d33e85a91cb6cb3ad9c13308e020029",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/ea7d046c1d33e85a91cb6cb3ad9c13308e020029"
+    },
+    "message": "update field name of flatreassemble and add serialization",
+    "parents": [
+      {
+        "sha": "3265d1b9c8ee117ee6033a26a2684796cadd800b",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/3265d1b9c8ee117ee6033a26a2684796cadd800b",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/3265d1b9c8ee117ee6033a26a2684796cadd800b"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "6a8915abd342f549b6c5e654eb5f8dbfb714bec5",
+    "node_id": "C_kwDOOzeyFNoAKDZhODkxNWFiZDM0MmY1NDliNmM1ZTY1NGViNWY4ZGJmYjcxNGJlYzU",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/6a8915abd342f549b6c5e654eb5f8dbfb714bec5",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/6a8915abd342f549b6c5e654eb5f8dbfb714bec5",
+    "author": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:39:24Z"
+    },
+    "committer": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:39:24Z"
+    },
+    "tree": {
+      "sha": "095c883a1dd02dad0ca3710b8e0a0d040c3efb87",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/095c883a1dd02dad0ca3710b8e0a0d040c3efb87"
+    },
+    "message": "add serialization - deserialization for flatreassemble",
+    "parents": [
+      {
+        "sha": "2d944595ef94a6c4f8a21eab332d145aaf0e57e8",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/2d944595ef94a6c4f8a21eab332d145aaf0e57e8",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/2d944595ef94a6c4f8a21eab332d145aaf0e57e8"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "6fe0c7f9ec70ee48667bb69e6a155980c86f473e",
+    "node_id": "C_kwDOOzeyFNoAKDZmZTBjN2Y5ZWM3MGVlNDg2NjdiYjY5ZTZhMTU1OTgwYzg2ZjQ3M2U",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/6fe0c7f9ec70ee48667bb69e6a155980c86f473e",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/6fe0c7f9ec70ee48667bb69e6a155980c86f473e",
+    "author": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:41:51Z"
+    },
+    "committer": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:41:51Z"
+    },
+    "tree": {
+      "sha": "eb521a0512be9b574dea5d1e18b64823025701b9",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/eb521a0512be9b574dea5d1e18b64823025701b9"
+    },
+    "message": "update step-perf to the main branch with udpates",
+    "parents": [
+      {
+        "sha": "6a8915abd342f549b6c5e654eb5f8dbfb714bec5",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/6a8915abd342f549b6c5e654eb5f8dbfb714bec5",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/6a8915abd342f549b6c5e654eb5f8dbfb714bec5"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "2eb19b0efa3d5529396a2d4444cf66c577508329",
+    "node_id": "C_kwDOOzeyFNoAKDJlYjE5YjBlZmEzZDU1MjkzOTZhMmQ0NDQ0Y2Y2NmM1Nzc1MDgzMjk",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/2eb19b0efa3d5529396a2d4444cf66c577508329",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/2eb19b0efa3d5529396a2d4444cf66c577508329",
+    "author": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:43:55Z"
+    },
+    "committer": {
+      "name": "Gina Sohn",
+      "email": "gina7484@gmail.com",
+      "date": "2025-06-12T14:43:55Z"
+    },
+    "tree": {
+      "sha": "b742f68f2a811098046d26d3d09db35215dcdde5",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/b742f68f2a811098046d26d3d09db35215dcdde5"
+    },
+    "message": "Merge remote-tracking branch 'origin/main' into gina",
+    "parents": [
+      {
+        "sha": "6fe0c7f9ec70ee48667bb69e6a155980c86f473e",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/6fe0c7f9ec70ee48667bb69e6a155980c86f473e",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/6fe0c7f9ec70ee48667bb69e6a155980c86f473e"
+      },
+      {
+        "sha": "3624289308bfa9888b1121d3ca2d20e06b3c8910",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/3624289308bfa9888b1121d3ca2d20e06b3c8910",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/3624289308bfa9888b1121d3ca2d20e06b3c8910"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "id": 18117349896,
+    "node_id": "ME_lADOOzeyFM67MYjfzwAAAAQ34NII",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/issues/events/18117349896",
+    "actor": {
+      "login": "gina7484",
+      "id": 46814676,
+      "node_id": "MDQ6VXNlcjQ2ODE0Njc2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/46814676?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/gina7484",
+      "html_url": "https://github.com/gina7484",
+      "followers_url": "https://api.github.com/users/gina7484/followers",
+      "following_url": "https://api.github.com/users/gina7484/following{/other_user}",
+      "gists_url": "https://api.github.com/users/gina7484/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/gina7484/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/gina7484/subscriptions",
+      "organizations_url": "https://api.github.com/users/gina7484/orgs",
+      "repos_url": "https://api.github.com/users/gina7484/repos",
+      "events_url": "https://api.github.com/users/gina7484/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/gina7484/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "merged",
+    "commit_id": "08866304804bccc3889c18d1a17e448e6ee56ca7",
+    "commit_url": "https://api.github.com/repos/stanford-ppl/step_tl/commits/08866304804bccc3889c18d1a17e448e6ee56ca7",
+    "created_at": "2025-06-12T14:44:56Z",
+    "performed_via_github_app": null
+  },
+  {
+    "id": 18117349923,
+    "node_id": "CE_lADOOzeyFM67MYjfzwAAAAQ34NIj",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/issues/events/18117349923",
+    "actor": {
+      "login": "gina7484",
+      "id": 46814676,
+      "node_id": "MDQ6VXNlcjQ2ODE0Njc2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/46814676?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/gina7484",
+      "html_url": "https://github.com/gina7484",
+      "followers_url": "https://api.github.com/users/gina7484/followers",
+      "following_url": "https://api.github.com/users/gina7484/following{/other_user}",
+      "gists_url": "https://api.github.com/users/gina7484/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/gina7484/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/gina7484/subscriptions",
+      "organizations_url": "https://api.github.com/users/gina7484/orgs",
+      "repos_url": "https://api.github.com/users/gina7484/repos",
+      "events_url": "https://api.github.com/users/gina7484/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/gina7484/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "closed",
+    "commit_id": null,
+    "commit_url": null,
+    "created_at": "2025-06-12T14:44:56Z",
+    "state_reason": null,
+    "intent": null,
+    "performed_via_github_app": null
+  }
+]

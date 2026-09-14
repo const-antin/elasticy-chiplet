@@ -1,0 +1,84 @@
+[
+  {
+    "sha": "04432912f5326a14c65fe268f23df9aafcdda04a",
+    "node_id": "C_kwDOPKac79oAKDA0NDMyOTEyZjUzMjZhMTRjNjVmZTI2OGYyM2RmOWFhZmNkZGEwNGE",
+    "commit": {
+      "author": {
+        "name": "nsobotka",
+        "email": "90986529+nsobotka@users.noreply.github.com",
+        "date": "2026-08-17T04:20:43Z"
+      },
+      "committer": {
+        "name": "nsobotka",
+        "email": "90986529+nsobotka@users.noreply.github.com",
+        "date": "2026-08-17T04:20:43Z"
+      },
+      "message": "Fix deadlock watchdog false positive from sparse activity sampling\n\nThe deadlock watchdog in mkModernHeteroSystemTest sampled only 4 fixed\nphysical tiles (unit-index-0 of each compute type) plus the scheduler\ninjection corner. A fresh placement that never happens to route any\nlive stream through those specific 4 tiles goes dark to the watchdog\nfor its whole steady-state run even while the rest of the fabric is\ngenuinely still making progress -- confirmed on a tc=1024 run of the\nflash attention cascade: raising the threshold from 5000 to 5,000,000\non the exact same instructions.hex let it finish cleanly at cycle\n27241 with no code changes otherwise.\n\nNow every unit/port of every type (IO/CU/MMU/PMU) is watched, with\nactivity still defined as the port's value changing since last cycle\n(not mere presence, so a flit parked at a blocked port still correctly\nreads as inactive).\n\nFixes #12. Cherry-picked from 426b750 (integration branch), minus the\ntc=1024 test fixtures that depend on other in-flight work.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>",
+      "tree": {
+        "sha": "ae50d7ec497a7d74f9d1e7311ff93800301322cf",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/ae50d7ec497a7d74f9d1e7311ff93800301322cf"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/04432912f5326a14c65fe268f23df9aafcdda04a",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/04432912f5326a14c65fe268f23df9aafcdda04a",
+    "html_url": "https://github.com/const-antin/elasticy/commit/04432912f5326a14c65fe268f23df9aafcdda04a",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/04432912f5326a14c65fe268f23df9aafcdda04a/comments",
+    "author": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "c1273cb1a22b81d64574ff172d85f59dff1606b0",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/c1273cb1a22b81d64574ff172d85f59dff1606b0",
+        "html_url": "https://github.com/const-antin/elasticy/commit/c1273cb1a22b81d64574ff172d85f59dff1606b0"
+      }
+    ]
+  }
+]

@@ -1,19 +1,18 @@
-# Pull-request disposition for local consolidation
+# Pull-request migration
 
-No PR has been published, commented on, closed, or transferred.
+The selected consolidated implementation is published on main. Original PRs retain their native authorship, timestamps and historical conversations at their original URLs. The [portable archive](legacy-prs/README.md) contains all 52 source PR records, descriptions, comments, events, complete commit histories and patches, captured before migration closures. New draft PRs have new GitHub creation dates and are authored by the migrating account.
 
-The user-selected source combination supersedes automatically merging every open feature. Historical reviews stay at their original GitHub URLs. The following are candidates for separate follow-up branches, not changes to add indiscriminately to the selected baseline.
+| Original PRs | Replacement | Base |
+| --- | --- | --- |
+| [const-antin/elasticy#30](https://github.com/const-antin/elasticy/pull/30) | [#41](https://github.com/const-antin/elasticy-integrated/pull/41) | `migration/pr-elasticy-30-base` |
+| [const-antin/elasticy#31](https://github.com/const-antin/elasticy/pull/31) | [#42](https://github.com/const-antin/elasticy-integrated/pull/42) | `migration/pr-elasticy-31-base` |
+| [const-antin/elasticy#34](https://github.com/const-antin/elasticy/pull/34) | [#43](https://github.com/const-antin/elasticy-integrated/pull/43) | `migration/pr-elasticy-34-base` |
+| [stanford-ppl/step_tl#26](https://github.com/stanford-ppl/step_tl/pull/26) | [#44](https://github.com/const-antin/elasticy-integrated/pull/44) | `migration/pr-step_tl-26-base` |
+| [const-antin/elasticy#28](https://github.com/const-antin/elasticy/pull/28), [const-antin/elasticy-compiler#10](https://github.com/const-antin/elasticy-compiler/pull/10), [prior integrated#16](https://github.com/const-antin/elasticy-integrated/pull/16) | [#45](https://github.com/const-antin/elasticy-integrated/pull/45) | `migration/pr-ragged-memory-base` |
+| [const-antin/elasticy#29](https://github.com/const-antin/elasticy/pull/29), [const-antin/elasticy-compiler#11](https://github.com/const-antin/elasticy-compiler/pull/11), [prior integrated#17](https://github.com/const-antin/elasticy-integrated/pull/17) | [#46](https://github.com/const-antin/elasticy-integrated/pull/46) | `main` |
 
-| Source | Candidate target | Local disposition |
-|---|---|---|
-| elasticy #26 | integrated #12 | Existing DAM effort; check patch coverage against chosen DAM baseline before reopening work. |
-| elasticy #28 | integrated #16 | Ragged metadata feature remains separate from baseline consolidation. |
-| elasticy #29 | integrated #17 | Unary-sequence feature remains separate from baseline consolidation. |
-| elasticy #30 | New follow-up if still needed | Throughput changes require comparison against verified PMU behavior. |
-| elasticy #31 | None in this baseline | Virtual accumulator explicitly excluded by verified PMU source. |
-| elasticy #34 | Remote-chain portion already in verified source | Do not bring its accumulator-residency policy into the selected baseline. |
-| step_tl #26 | Draft follow-up | Preserve selected verified frontend e7ebd6aa; do not add unfinished Scan migration automatically. |
+RTL#26 and compiler#5/#6 are already incorporated into the selected baseline. Target#10/#11/#12 heads are ancestors of consolidated main. Target#8 remains untouched.
 
-Target #8, #10, #11, #12, #16 and #17 already retain their native PR identity. Port their branches individually after the consolidated baseline is validated, preserving each original dependency/base. Do not repoint every PR to main.
+Five drafts use historical review bases and must be reconciled onto main before merging. They preserve exact original proposed changes without replacing verified PMU behavior. Virtual accumulation and residency remain excluded from main. Unary #46 is based on main and passed 41 distinct Rust tests, two Python validators and compiler-to-BSV hardware checks; no fresh full production workload benchmark is claimed.
 
-GitHub inventory: 8 open RTL issues, 1 open compiler issue, 2 RTL discussions, and 3 frontend releases. The target already has 4 open issues and 1 discussion. Counts are a snapshot, not a backup. Wiki cloning returned repository-not-found for all three enabled private wikis; page availability/authentication needs verification before claiming a wiki migration.
+See [detailed reconciliation requirements](portable-pr-plan.md), [commit mappings](portable-branches.json), and [published PR identifiers](published-drafts.json).

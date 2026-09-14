@@ -1,0 +1,435 @@
+From bfdd48f62fdf3f66f5a753e769164e7de46c8722 Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Thu, 12 Jun 2025 19:03:19 +0000
+Subject: [PATCH 1/3] add init_func and unarymap, accum with serialization
+
+---
+ src/sim/__init__.py              | 72 ++++++++++++++++++++++++++++----
+ src/step_py/functions/init_fn.py | 30 +++++++++++++
+ src/step_py/ops.py               | 16 ++++++-
+ step-perf                        |  2 +-
+ step_perf_ir                     |  2 +-
+ tests/test_input_stationary.py   | 18 +++++++-
+ 6 files changed, 127 insertions(+), 13 deletions(-)
+ create mode 100644 src/step_py/functions/init_fn.py
+
+diff --git a/src/sim/__init__.py b/src/sim/__init__.py
+index aaa35ac..6945828 100644
+--- a/src/sim/__init__.py
++++ b/src/sim/__init__.py
+@@ -2,7 +2,7 @@
+ from typing import List, Tuple
+ from step_py.ops import *
+ from step_py.utility_ops import *
+-from step_py.functions import map_fn
++from step_py.functions import map_fn, init_fn
+ from proto import datatype_pb2, func_pb2, graph_pb2, ops_pb2
+ from step_py.datatype import *
+ import numpy as np
+@@ -47,6 +47,18 @@ def to_pb_elem_to_elem_func(op_fn: map_fn.MapFn) -> func_pb2.ElemtoElemFunc:
+     return func_pb
+ 
+ 
++def to_pb_init_func(op_fn: init_fn.InitFn) -> func_pb2.InitFunc:
++    func_pb = func_pb2.InitFunc()
++    if isinstance(op_fn, init_fn.Zero):
++        func_pb.zero.CopyFrom(func_pb2.Zero())
++    else:
++        raise NotImplementedError(
++            f"Function {op_fn} is not implemented for serialization."
++        )
++
++    return func_pb
++
++
+ def to_pb_datatype(dtype: Union[Tile, Buffer, Select]) -> datatype_pb2.DataType:
+     if isinstance(dtype, Tile):
+         if isinstance(dtype.tile_dtype, Float32):
+@@ -198,14 +210,28 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+             else:
+                 binarymap_pb.input_id2 = op.in2.instance_id
+ 
+-            func_pb = func_pb2.ElemtoElemFunc()
+-            if isinstance(op.fn, map_fn.Matmul):
+-                map_fn_pb = func_pb2.Matmul()
+-                map_fn_pb.weight_transpose = op.fn.weight_transposed
+-                func_pb.matmul.CopyFrom(map_fn_pb)
++            binarymap_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
++
++            binarymap_pb.compute_bw = op.compute_bw
++            binarymap_pb.write_back_mu = op.write_back_mu
++
++            binarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
++
++            operator.binarymap.CopyFrom(binarymap_pb)
++        elif isinstance(op, UnaryMap):
++            binarymap_pb = ops_pb2.UnaryMap()
++
++            if isinstance(op.input, Tuple):
++                input_node, idx = op.innput
++                binarymap_pb.stream_idx = idx
++                binarymap_pb.input_id = input_node.instance_id
++                binarymap_pb.dtype_a.CopyFrom(
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
++                )
+             else:
+-                raise NotImplementedError(
+-                    f"Function {op.fn} is not implemented for serialization."
++                binarymap_pb.input_id = op.input.instance_id
++                binarymap_pb.dtype_a.CopyFrom(
++                    to_pb_datatype(op.input.stream.stream_dtype)
+                 )
+ 
+             binarymap_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
+@@ -215,7 +241,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+ 
+             binarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+-            operator.binarymap.CopyFrom(binarymap_pb)
++            operator.unarymap.CopyFrom(binarymap_pb)
+         elif isinstance(op, Bufferize):
+             bufferize_pb = ops_pb2.Bufferize()
+ 
+@@ -299,6 +325,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+                 binarymapaccum_pb.input_id2 = op.in2.instance_id
+ 
+             binarymapaccum_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
++            binarymapaccum_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
+             binarymapaccum_pb.tile_row = op.accum_tile_row
+             binarymapaccum_pb.tile_col = op.accum_tile_col
+             binarymapaccum_pb.rank = op.rank
+@@ -308,6 +335,33 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+             binarymapaccum_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+ 
+             operator.binarymap_accum.CopyFrom(binarymapaccum_pb)
++        elif isinstance(op, Accum):
++            accum_pb = ops_pb2.Accum()
++
++            if isinstance(op.input, Tuple):
++                input_node, idx = op.input
++                accum_pb.stream_idx = idx
++                accum_pb.input_id = input_node.instance_id
++                accum_pb.dtype_a.CopyFrom(
++                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
++                )
++            else:
++                accum_pb.input_id = op.input.instance_id
++                accum_pb.dtype_a.CopyFrom(to_pb_datatype(op.input.stream.stream_dtype))
++
++            accum_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
++            accum_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
++
++            accum_row, accum_col = op.init_fn.apply().shape
++            accum_pb.tile_row = accum_row
++            accum_pb.tile_col = accum_col
++            accum_pb.rank = op.accum_rank
++            accum_pb.compute_bw = op.compute_bw
++            accum_pb.write_back_mu = op.write_back_mu
++
++            accum_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
++
++            operator.accum.CopyFrom(accum_pb)
+         elif isinstance(op, RepeatStatic):
+             repeatstatic_pb = ops_pb2.RepeatStatic()
+ 
+diff --git a/src/step_py/functions/init_fn.py b/src/step_py/functions/init_fn.py
+new file mode 100644
+index 0000000..5cc4995
+--- /dev/null
++++ b/src/step_py/functions/init_fn.py
+@@ -0,0 +1,30 @@
++from abc import ABC, abstractmethod
++from typing import Tuple, Union
++from dataclasses import dataclass
++from step_py.datatype import ElementTP, Tile, MultiHot, Index, Buffer
++
++
++class InitFn(ABC):
++    """
++    The parent class for functions that will be used in higher-order function operators.
++
++    The apply function specifies the input type and the output type of the function.
++    The functional behavior is identified through its name and additional arguments.
++    """
++
++    @abstractmethod
++    def apply(self) -> Tile:
++        pass
++
++
++@dataclass
++class Zero(InitFn):
++    """
++    A function that initializes a Tile with zeros.
++    """
++
++    shape: Tuple[int, int]
++    dtype: ElementTP
++
++    def apply(self) -> Tile:
++        return Tile(shape=self.shape, tile_dtype=self.dtype)
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index a453e7f..f057d6c 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -2,6 +2,7 @@
+ from dataclasses import dataclass
+ import torch
+ from typing import List, Tuple, Union
++from step_py.functions.init_fn import InitFn
+ from step_py.functions.map_fn import MapFn
+ from step_py.datatype import Buffer, Stream, Tile, Select, Float16, Float32
+ from networkx import MultiDiGraph
+@@ -483,6 +484,7 @@ class BinaryMapAccum(StepOps):
+     in1: Union[StepOps, Tuple[StepOps, int]]
+     in2: Union[StepOps, Tuple[StepOps, int]]
+     fn: MapFn
++    init_fn: InitFn
+     accum_tile_row: int
+     accum_tile_col: int
+     rank: int
+@@ -497,6 +499,7 @@ def __init__(
+         in1: Union[StepOps, Tuple[StepOps, int]],
+         in2: Union[StepOps, Tuple[StepOps, int]],
+         fn: MapFn,
++        init_fn: InitFn,
+         rank: int,
+         write_back_mu: bool,
+         compute_bw: int,
+@@ -507,6 +510,7 @@ def __init__(
+         self.in1 = in1
+         self.in2 = in2
+         self.fn = fn
++        self.init_fn = init_fn
+         self.rank = rank
+         self.write_back_mu = write_back_mu
+         self.compute_bw = compute_bw
+@@ -1188,9 +1192,11 @@ def replace_input(
+             raise ValueError("The shape of the input stream shouldn't change")
+         self._input = new_input
+ 
++
+ class Accum(StepOps):
+     _input: Union[StepOps, Tuple[StepOps, int]]
+     fn: MapFn
++    init_fn: InitFn
+     accum_rank: int
+     write_back_mu: bool
+     compute_bw: int
+@@ -1202,6 +1208,7 @@ def __init__(
+         input: Union[StepOps, Tuple[StepOps, int]],
+         output_stream_dtype: Union[Tile, Buffer, Select],
+         fn: MapFn,
++        init_fn: InitFn,
+         accum_rank: int,
+         write_back_mu: bool,
+         compute_bw: int,
+@@ -1210,14 +1217,21 @@ def __init__(
+ 
+         self._input = input
+         self.fn = fn
++        self.init_fn = init_fn
+         self.accum_rank = accum_rank
+         self.write_back_mu = write_back_mu
+         self.compute_bw = compute_bw
+ 
+         in_stream: Stream = get_stream(input)
+         assert accum_rank > 0, "Accum rank must be greater than 0."
++        out_dtype = self.fn.apply((in_stream.stream_dtype, output_stream_dtype))
++        accum_dtype = self.init_fn.apply()
++        assert (
++            out_dtype == accum_dtype
++        ), f"Output stream dtype {out_dtype} must match the accumulated dtype {accum_dtype}."
++
+         self._stream = Stream(
+-            stream_dtype=self.fn.apply((in_stream.stream_dtype, output_stream_dtype)),
++            stream_dtype=out_dtype,
+             shape=in_stream.shape[: -self.accum_rank],
+         )
+ 
+diff --git a/step-perf b/step-perf
+index 814dec0..1170f55 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit 814dec0b6940d34b8005925ee6da17916054d76d
++Subproject commit 1170f55c4b6729d281a76c393f9f6b823cb63430
+diff --git a/step_perf_ir b/step_perf_ir
+index e55dad3..3d0c2bd 160000
+--- a/step_perf_ir
++++ b/step_perf_ir
+@@ -1 +1 @@
+-Subproject commit e55dad38655bdef80258d0650806ea96b3611fad
++Subproject commit 3d0c2bd1ee600a3624803420c23feac4a3a61830
+diff --git a/tests/test_input_stationary.py b/tests/test_input_stationary.py
+index fd27f2d..3ef5832 100644
+--- a/tests/test_input_stationary.py
++++ b/tests/test_input_stationary.py
+@@ -5,7 +5,7 @@
+ from step_py.ops import *
+ import numpy as np
+ from sim import simulate, HBMConfig
+-from step_py.functions import map_fn
++from step_py.functions import map_fn, init_fn
+ from utils.gold_checking import check_gold_tensor
+ from utils.draw_graph import save_graph_format
+ from rewrite.broadcast import infer_broadcast
+@@ -232,6 +232,10 @@ def test_prefill_expert_mnk_mnk():
+         in1=formatted_input,
+         in2=flattened_w_gate_reassemble,
+         fn=map_fn.Matmul(),
++        init_fn=init_fn.Zero(
++            shape=(gate_up_tile_config.m, gate_up_tile_config.n),
++            dtype=formatted_input.stream.stream_dtype.tile_dtype,
++        ),
+         rank=1,
+         write_back_mu=False,
+         compute_bw=GATE_COMPUTE_BW,
+@@ -252,6 +256,10 @@ def test_prefill_expert_mnk_mnk():
+         in1=formatted_input,
+         in2=flattened_w_up_reassemble,
+         fn=map_fn.Matmul(),
++        init_fn=init_fn.Zero(
++            shape=(gate_up_tile_config.m, gate_up_tile_config.n),
++            dtype=formatted_input.stream.stream_dtype.tile_dtype,
++        ),
+         rank=1,
+         write_back_mu=False,
+         compute_bw=UP_COMPUTE_BW,
+@@ -333,6 +341,10 @@ def test_prefill_expert_mnk_mnk():
+         in1=formatted_gate_up,
+         in2=flattened_w_down_reassemble,
+         fn=map_fn.Matmul(),
++        init_fn=init_fn.Zero(
++            shape=(down_tile_config.m, down_tile_config.n),
++            dtype=formatted_gate_up.stream.stream_dtype.tile_dtype,
++        ),
+         rank=1,
+         write_back_mu=True,
+         compute_bw=DOWN_COMPUTE_BW,
+@@ -573,6 +585,10 @@ def test_incremental_prefill_expert_mnk_mnk():
+         in1=formatted_input,
+         in2=flattened_w_gate_reassemble,
+         fn=map_fn.Matmul(),
++        init_fn=init_fn.Zero(
++            shape=(gate_up_tile_config.m, gate_up_tile_config.n),
++            dtype=formatted_input.stream.stream_dtype.tile_dtype,
++        ),
+         rank=1,
+         write_back_mu=False,
+         compute_bw=GATE_COMPUTE_BW,
+
+From 1682986031aa36a83fca1072939c0d6060bc6b6c Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Thu, 12 Jun 2025 20:40:28 +0000
+Subject: [PATCH 2/3] update the step-perf with the accum and unarymap
+
+---
+ step-perf | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/step-perf b/step-perf
+index 1170f55..33a5522 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit 1170f55c4b6729d281a76c393f9f6b823cb63430
++Subproject commit 33a552260995f841d33a334f530ab1fa7547f96d
+
+From ecde86134b50ec01db65451c0a35fd6e6d5b86af Mon Sep 17 00:00:00 2001
+From: Gina Sohn <gina7484@gmail.com>
+Date: Thu, 12 Jun 2025 21:31:02 +0000
+Subject: [PATCH 3/3] Add empty init
+
+---
+ src/sim/__init__.py              |  4 ++--
+ src/step_py/functions/init_fn.py | 15 +++++++++++++--
+ src/step_py/ops.py               |  5 -----
+ step_perf_ir                     |  2 +-
+ 4 files changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/src/sim/__init__.py b/src/sim/__init__.py
+index 6945828..1a2bdcd 100644
+--- a/src/sim/__init__.py
++++ b/src/sim/__init__.py
+@@ -326,8 +326,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+ 
+             binarymapaccum_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
+             binarymapaccum_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
+-            binarymapaccum_pb.tile_row = op.accum_tile_row
+-            binarymapaccum_pb.tile_col = op.accum_tile_col
++            binarymapaccum_pb.tile_row = op.init_fn.apply().shape[0]
++            binarymapaccum_pb.tile_col = op.init_fn.apply().shape[1]
+             binarymapaccum_pb.rank = op.rank
+             binarymapaccum_pb.compute_bw = op.compute_bw
+             binarymapaccum_pb.write_back_mu = op.write_back_mu
+diff --git a/src/step_py/functions/init_fn.py b/src/step_py/functions/init_fn.py
+index 5cc4995..8d5f104 100644
+--- a/src/step_py/functions/init_fn.py
++++ b/src/step_py/functions/init_fn.py
+@@ -4,6 +4,7 @@
+ from step_py.datatype import ElementTP, Tile, MultiHot, Index, Buffer
+ 
+ 
++@dataclass
+ class InitFn(ABC):
+     """
+     The parent class for functions that will be used in higher-order function operators.
+@@ -12,6 +13,9 @@ class InitFn(ABC):
+     The functional behavior is identified through its name and additional arguments.
+     """
+ 
++    shape: Tuple[int, int]
++    dtype: ElementTP
++
+     @abstractmethod
+     def apply(self) -> Tile:
+         pass
+@@ -23,8 +27,15 @@ class Zero(InitFn):
+     A function that initializes a Tile with zeros.
+     """
+ 
+-    shape: Tuple[int, int]
+-    dtype: ElementTP
++    def apply(self) -> Tile:
++        return Tile(shape=self.shape, tile_dtype=self.dtype)
++
++
++@dataclass
++class Empty(InitFn):
++    """
++    A function that initializes a Tile with zeros.
++    """
+ 
+     def apply(self) -> Tile:
+         return Tile(shape=self.shape, tile_dtype=self.dtype)
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index f057d6c..c23b62c 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -485,8 +485,6 @@ class BinaryMapAccum(StepOps):
+     in2: Union[StepOps, Tuple[StepOps, int]]
+     fn: MapFn
+     init_fn: InitFn
+-    accum_tile_row: int
+-    accum_tile_col: int
+     rank: int
+     write_back_mu: bool  # whether the consumer is a bufferize or not
+     compute_bw: int
+@@ -530,9 +528,6 @@ def __init__(
+             shape=self.in1.stream.shape[: -self.rank],
+         )
+ 
+-        self.accum_tile_row = self._stream.stream_dtype.shape[-2]
+-        self.accum_tile_col = self._stream.stream_dtype.shape[-1]
+-
+         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
+         input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
+ 
+diff --git a/step_perf_ir b/step_perf_ir
+index 3d0c2bd..f45bb37 160000
+--- a/step_perf_ir
++++ b/step_perf_ir
+@@ -1 +1 @@
+-Subproject commit 3d0c2bd1ee600a3624803420c23feac4a3a61830
++Subproject commit f45bb373b7e95a3d10328994fc8a8d926831b87c

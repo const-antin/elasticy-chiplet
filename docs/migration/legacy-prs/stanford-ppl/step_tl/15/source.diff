@@ -1,0 +1,301 @@
+diff --git a/src/sim/__init__.py b/src/sim/__init__.py
+index 271c59796b1ef2388ad334209ebc66f9e1559bc4..485cde65d69eebb6a867313042982c3e02953ab3 100644
+--- a/src/sim/__init__.py
++++ b/src/sim/__init__.py
+@@ -368,7 +368,6 @@ def serialize(graph: MultiDiGraph, protobuf_file: str):
+         elif isinstance(op, RepeatStatic):
+             repeatstatic_pb = ops_pb2.RepeatStatic()
+ 
+-            repeatstatic_pb.input_id = op.input.instance_id
+             if isinstance(op.input, Tuple):
+                 input_node, idx = op.input
+                 repeatstatic_pb.stream_idx = idx
+diff --git a/src/step_py/kernels/linear.py b/src/step_py/kernels/linear.py
+index 3a505abc980046e1a95d1ae89a7ce6891802981e..146015209869906025509d09a7aea38f5963302d 100644
+--- a/src/step_py/kernels/linear.py
++++ b/src/step_py/kernels/linear.py
+@@ -6,7 +6,7 @@ from networkx import MultiDiGraph
+ import torch
+ 
+ from step_py.datatype import Stream
+-from step_py.functions import map_fn
++from step_py.functions import map_fn, init_fn
+ from step_py.ops import *
+ from step_py.utility_ops import *
+ 
+@@ -85,13 +85,17 @@ def Linear(
+ 
+     # ================= Computation =================
+     result = BinaryMapAccum(
+-        step_graph,
+-        formatted_input,
+-        formatted_weight,
+-        map_fn.Matmul(),
+-        1,
+-        write_back_mu,
+-        comp_bw,
++        graph=step_graph,
++        in1=formatted_input,
++        in2=formatted_weight,
++        fn=map_fn.Matmul(),
++        init_fn=init_fn.Zero(
++            shape=(tile_config.m, tile_config.n),
++            dtype=Float32(),
++        ),
++        rank=1,
++        write_back_mu=write_back_mu,
++        compute_bw=comp_bw,
+     )
+ 
+     return result
+diff --git a/step-perf b/step-perf
+index ee560456a712109c48edb0271e55f8f3fdf9a31c..afed53044b8c1cdd9913e9d2d7ad5b564d99041d 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit ee560456a712109c48edb0271e55f8f3fdf9a31c
++Subproject commit afed53044b8c1cdd9913e9d2d7ad5b564d99041d
+diff --git a/tests_zgh/test_weight_stationary_v1.py b/tests_zgh/test_weight_stationary_v1.py
+index 2b42fc1a49b4af6ac245b6fd785f0c139a68a1c2..35d91655c8783c01cf1cf215fc02dcd2e38bfc69 100644
+--- a/tests_zgh/test_weight_stationary_v1.py
++++ b/tests_zgh/test_weight_stationary_v1.py
+@@ -42,9 +42,6 @@ def step_impl(
+     step_graph: MultiDiGraph = MultiDiGraph()
+     offchip_par_dispatch = 4
+ 
+-    step_graph: MultiDiGraph = MultiDiGraph()
+-    offchip_par_dispatch = 4
+-
+     # Stage 1: Load the parameters and input tensors
+     up_loads = [
+         OffChipLoad(
+diff --git a/tests_zgh/test_ws_debug.py b/tests_zgh/test_ws_debug.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8e14609ce946227f51b3766c8a139b7a93a112b
+--- /dev/null
++++ b/tests_zgh/test_ws_debug.py
+@@ -0,0 +1,223 @@
++import torch
++from networkx import MultiDiGraph
++from step_py.functions import map_fn, init_fn
++from step_py.ops import *
++from step_py.utility_ops import *
++from rewrite.broadcast import infer_broadcast
++from utils.draw_graph import save_graph_format
++from sim import simulate, HBMConfig
++
++def step_impl(
++    expert_ups,
++    expert_downs,
++    input_tensor,
++    indices,
++    n_activated,
++    E,
++    N,
++    D,
++    F,
++    tile_F,
++):
++    step_graph: MultiDiGraph = MultiDiGraph()
++    offchip_par_dispatch = 4
++    COMPUTE_BW = 8
++    # Stage 1: Load the parameters and input tensors
++    up_loads = [
++        OffChipLoad(
++            underlying=expert_ups[i],
++            stride=(1,),
++            out_shape_tiled=(F // tile_F,),
++            tile_row=D,
++            tile_col=tile_F,
++            par_dispatch=offchip_par_dispatch,
++        )
++        for i in range(E)
++    ]  # [1, F // tile_F]
++
++    down_loads = [
++        OffChipLoad(
++            underlying=expert_downs[i],
++            stride=(1,),
++            out_shape_tiled=(F // tile_F,),
++            tile_row=tile_F,
++            tile_col=D,
++            par_dispatch=offchip_par_dispatch,
++        )
++        for i in range(E)
++    ]  # [1, F // tile_F]
++
++    input_load = OffChipLoad(
++        underlying=input_tensor,
++        stride=(1,),
++        out_shape_tiled=(N,),
++        tile_row=1,
++        tile_col=D,
++        par_dispatch=offchip_par_dispatch,
++    )  # [1, N]
++
++    # Stage 2: Generate the selection stream
++    expert_selection_one_hot = torch.nn.functional.one_hot(indices, E)
++    expert_selection_multi_hot = expert_selection_one_hot.sum(dim=-2)
++    feature_select_gen = SelectGen(
++        is_multihot=True,
++        tensor=expert_selection_multi_hot,
++    )  # [1, N]
++
++    # Stage 3: Load the weights
++
++    # Stage 4: Partition the input feature stream
++    expert_feature_streams = FlatPartition(
++        step_graph,
++        input_load,  # [1, N]
++        feature_select_gen,  # [1, N]
++        partition_rank=0,
++        switch_cycles=[1 for _ in range(E)],
++        write_back_mu=False,
++        num_consumers=E,
++    )  # [Dyn]
++
++    # Stage 5: Repeat input features
++    repeated_feature_streams = [
++        RepeatStatic(
++            step_graph,
++            (expert_feature_streams, i),
++            repeat_factor=F // tile_F,
++        )
++        for i in range(E)
++    ]  # [Dyn, F // tile_F]
++
++    # Stage 6: Repeat up parameters
++    deranked_up_loads = [
++        Bufferize(step_graph, stream, 1) for stream in up_loads
++    ]  # [1,]
++    ready_up_loads = [
++        DynStreamify(
++            step_graph,
++            deranked_up_loads[i],  # [1,] of [F // tile_F]
++            (expert_feature_streams, i),  # [Dyn,]
++            0,
++            1,
++        )
++        for i in range(E)
++    ]  # [Dyn, F // tile_F]
++
++    # Stage 7: Compute the up features
++    up_feature_streams = [
++        BinaryMap(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            False,
++            COMPUTE_BW,
++        )
++        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
++    ]  # [Dyn, F // tile_F]
++
++    # Stage 8: Repeat gate parameters
++
++    # Stage 9: Compute the gate features
++
++    # Stage 10: Compute the projected features
++
++    # Stage 11: Repeat down parameters
++    deranked_down_loads = [
++        Bufferize(step_graph, stream, 1) for stream in down_loads
++    ]  # [1,]
++    ready_down_loads = [
++        DynStreamify(
++            step_graph,
++            deranked_down_loads[i],  # [1,]
++            (expert_feature_streams, i),  # [Dyn,]
++            0,
++            1,
++        )
++        for i in range(E)
++    ]  # [Dyn, F // tile_F]
++
++    # Stage 12: Compute the down features
++    projected_feature_streams = up_feature_streams
++    down_feature_streams = [
++        BinaryMapAccum(
++            step_graph,
++            feature,
++            weight,
++            map_fn.Matmul(weight_transposed=False),
++            init_fn.Zero(shape=(1, D), dtype=Float32()),
++            1,
++            False,
++            COMPUTE_BW,
++        )
++        for feature, weight in zip(projected_feature_streams, ready_down_loads)
++    ]  # [Dyn]
++
++    # Stage 13: Partition the scalar weights
++
++    # Post Stage 13: Align the dynamic shapes with down_feature_streams
++
++    # Stage 14: Compute the weighted features
++
++    # Stage 15: Reassemble the weighted features
++    weighted_feature_streams = down_feature_streams
++    reassembled_stream = FlatReassemble(
++        step_graph,
++        weighted_feature_streams,  # [Dyn]
++        feature_select_gen,  # [1, N]
++        reassemble_rank=0,
++        switch_cycles=[1 for _ in range(E)],
++        write_back_mu=False,
++    )  # [1, N, Ragged]
++
++    # Stage 16: Accumulate the reassembled features
++
++    # Stage 17: Store the output
++    accumed_stream = reassembled_stream
++    accumed_stream._stream.shape =  accumed_stream._stream.shape[:-1] + (n_activated,)
++    print(f"Final shape: {accumed_stream._stream.shape}")
++    output = OffChipStore(
++        step_graph,
++        accumed_stream,
++        par_dispatch=offchip_par_dispatch,
++        store_file_name="output",
++    )  # [1, N, Ragged]
++    
++    step_graph = infer_broadcast(step_graph)
++    OUTPUT_FILENAME = "moe_weight_stationary_debug"
++    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
++    
++    simulate(
++        step_graph,
++        False,  # logging
++        HBMConfig(64, 8, 2, 2, 1, 14),
++        "/home/zgh23/step_tl/graph.pb",
++    )
++    
++    return output
++
++def test_expert():
++    # N, D, F, E = 3, 8, 6, 5
++    # tile_F = 3
++    N, D, F, E = 19, 64, 128, 8
++    tile_F = 16
++    n_activated = 2
++    weights = torch.randn(N, E).softmax(dim=-1)
++    _, indices = torch.topk(weights, n_activated, dim=-1)
++    input_tensor = torch.randn(N, D)
++    expert_ups = [torch.randn(D, F) for _ in range(E)]
++    expert_downs = [torch.randn(F, D) for _ in range(E)]
++    output = step_impl(
++        expert_ups,
++        expert_downs,
++        input_tensor,
++        indices,
++        n_activated,
++        E,
++        N,
++        D,
++        F,
++        tile_F,
++    )
++    print(f"Output shape: {output.get_untiled_shape()}")
++
++test_expert()
+\ No newline at end of file

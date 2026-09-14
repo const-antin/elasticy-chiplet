@@ -1,0 +1,84 @@
+[
+  {
+    "sha": "20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08",
+    "node_id": "C_kwDOPKac79oAKDIwZTM5NzY4ZDBhZGM3YmNhYmJjYjFlYzZmMGVmZGQ5ZWVmMGNjMDg",
+    "commit": {
+      "author": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-10T15:25:58Z"
+      },
+      "committer": {
+        "name": "Konstantin Ho\u00dffeld",
+        "email": "konstantin@hossfeld.cc",
+        "date": "2026-09-10T15:25:58Z"
+      },
+      "message": "Integrate optimized single-lane DAM Bluesim models and configurable builds",
+      "tree": {
+        "sha": "159286f13b305e3711c040eb559f0a724a1c661b",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/159286f13b305e3711c040eb559f0a724a1c661b"
+      },
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/const-antin/elasticy/commits/20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08",
+    "html_url": "https://github.com/const-antin/elasticy/commit/20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08",
+    "comments_url": "https://api.github.com/repos/const-antin/elasticy/commits/20e39768d0adc7bcabbcb1ec6f0efdd9eef0cc08/comments",
+    "author": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "09ed6111f1890eeb75f281d18f9109c7bf7cb6e0",
+        "url": "https://api.github.com/repos/const-antin/elasticy/commits/09ed6111f1890eeb75f281d18f9109c7bf7cb6e0",
+        "html_url": "https://github.com/const-antin/elasticy/commit/09ed6111f1890eeb75f281d18f9109c7bf7cb6e0"
+      }
+    ]
+  }
+]

@@ -1,0 +1,541 @@
+[
+  {
+    "sha": "7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+    "node_id": "C_kwDOOzeyFNoAKDdiZDYwYjk3NGUxYmNhNDg2MWYxYWEzYjBiNDQ2MDk5YTFmOGY4YTA",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T22:36:21Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T22:36:21Z"
+    },
+    "tree": {
+      "sha": "52b33431174bf56ece70e3bdc34c3da6d59a3815",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/52b33431174bf56ece70e3bdc34c3da6d59a3815"
+    },
+    "message": "Document tiered migration to Gina Scan",
+    "parents": [
+      {
+        "sha": "de47b9ff6060bd4f028fe05927e052ae17fc41d9",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/de47b9ff6060bd4f028fe05927e052ae17fc41d9",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/de47b9ff6060bd4f028fe05927e052ae17fc41d9"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+    "node_id": "C_kwDOOzeyFNoAKDE0ZTBlZTgzNjAwZjk0NGJhNDQwYTE1ODhhMmVhNGMxYjVkZmMzNDY",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T22:44:04Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T22:44:04Z"
+    },
+    "tree": {
+      "sha": "3420a91146df8adf46785155d39d492fa7a9b9b7",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/3420a91146df8adf46785155d39d492fa7a9b9b7"
+    },
+    "message": "Expand Scan semantics and lowering design",
+    "parents": [
+      {
+        "sha": "7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/7bd60b974e1bca4861f1aa3b0b446099a1f8f8a0"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "a3f2184fdc93cd79fc88927d38c911152951bd32",
+    "node_id": "C_kwDOOzeyFNoAKGEzZjIxODRmZGM5M2NkNzlmYzg4OTI3ZDM4YzkxMTE1Mjk1MWJkMzI",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/a3f2184fdc93cd79fc88927d38c911152951bd32",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/a3f2184fdc93cd79fc88927d38c911152951bd32",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:08:39Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:08:39Z"
+    },
+    "tree": {
+      "sha": "3a3a6d59958b4d0e4e0f7e8752419219bdac8185",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/3a3a6d59958b4d0e4e0f7e8752419219bdac8185"
+    },
+    "message": "Add Gina Scan frontend and step-perf support",
+    "parents": [
+      {
+        "sha": "14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/14e0ee83600f944ba440a1588a2ea4c1b5dfc346",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/14e0ee83600f944ba440a1588a2ea4c1b5dfc346"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "12c83a274ac00e744ae6b7a28e46110232adec2d",
+    "node_id": "C_kwDOOzeyFNoAKDEyYzgzYTI3NGFjMDBlNzQ0YWU2YjdhMjhlNDYxMTAyMzJhZGVjMmQ",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/12c83a274ac00e744ae6b7a28e46110232adec2d",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/12c83a274ac00e744ae6b7a28e46110232adec2d",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:08:46Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:08:46Z"
+    },
+    "tree": {
+      "sha": "5ff2ab6fa1dd59d211f8ac13436d7f37b281b946",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/5ff2ab6fa1dd59d211f8ac13436d7f37b281b946"
+    },
+    "message": "Run FlashDecode C1 on Gina Scan",
+    "parents": [
+      {
+        "sha": "a3f2184fdc93cd79fc88927d38c911152951bd32",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/a3f2184fdc93cd79fc88927d38c911152951bd32",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/a3f2184fdc93cd79fc88927d38c911152951bd32"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+    "node_id": "C_kwDOOzeyFNoAKGVhNGU3MDIyMDcyM2Q1NmE4NTViNDFmMTJjNDNiNTlmZWRiMWY3YTU",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:17:28Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:17:28Z"
+    },
+    "tree": {
+      "sha": "83daab3aaf552bc84444c74ffb78fc9055215708",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/83daab3aaf552bc84444c74ffb78fc9055215708"
+    },
+    "message": "Fix Gina Scan fanout and validate matrix C1 attention",
+    "parents": [
+      {
+        "sha": "12c83a274ac00e744ae6b7a28e46110232adec2d",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/12c83a274ac00e744ae6b7a28e46110232adec2d",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/12c83a274ac00e744ae6b7a28e46110232adec2d"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+    "node_id": "C_kwDOOzeyFNoAKGYxYjc1MDI4MTllODdhM2M0ZTQ0ZmEwNjUxOWU3MTRmZmUyMmJlYzM",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:32:09Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:32:09Z"
+    },
+    "tree": {
+      "sha": "7f1c9030218bbafd3da54dbe2d31a356dfc27f70",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/7f1c9030218bbafd3da54dbe2d31a356dfc27f70"
+    },
+    "message": "Fix full FlashDecode cache addressing and validate ragged C1",
+    "parents": [
+      {
+        "sha": "ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/ea4e70220723d56a855b41f12c43b59fedb1f7a5",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/ea4e70220723d56a855b41f12c43b59fedb1f7a5"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "8d5da08f828848c950601e80d4197a1c0e5d993b",
+    "node_id": "C_kwDOOzeyFNoAKDhkNWRhMDhmODI4ODQ4Yzk1MDYwMWU4MGQ0MTk3YTFjMGU1ZDk5M2I",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/8d5da08f828848c950601e80d4197a1c0e5d993b",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/8d5da08f828848c950601e80d4197a1c0e5d993b",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:44:45Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-04T23:44:45Z"
+    },
+    "tree": {
+      "sha": "9120a6ef1a9ec9e8231d228dc4b8e5d2c7a97b2d",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/9120a6ef1a9ec9e8231d228dc4b8e5d2c7a97b2d"
+    },
+    "message": "Migrate chunked FlashDecode to explicit Gina Scan lanes",
+    "parents": [
+      {
+        "sha": "f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/f1b7502819e87a3c4e44fa06519e714ffe22bec3",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/f1b7502819e87a3c4e44fa06519e714ffe22bec3"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "id": 30938172036,
+    "node_id": "RRE_lADOOzeyFM8AAAABQKNf688AAAAHNA8KhA",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/issues/events/30938172036",
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "review_requested",
+    "commit_id": null,
+    "commit_url": null,
+    "created_at": "2026-09-10T23:45:20Z",
+    "review_requester": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "requested_reviewer": {
+      "login": "nsobotka",
+      "id": 90986529,
+      "node_id": "MDQ6VXNlcjkwOTg2NTI5",
+      "avatar_url": "https://avatars.githubusercontent.com/u/90986529?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/nsobotka",
+      "html_url": "https://github.com/nsobotka",
+      "followers_url": "https://api.github.com/users/nsobotka/followers",
+      "following_url": "https://api.github.com/users/nsobotka/following{/other_user}",
+      "gists_url": "https://api.github.com/users/nsobotka/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/nsobotka/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/nsobotka/subscriptions",
+      "organizations_url": "https://api.github.com/users/nsobotka/orgs",
+      "repos_url": "https://api.github.com/users/nsobotka/repos",
+      "events_url": "https://api.github.com/users/nsobotka/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/nsobotka/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "performed_via_github_app": null
+  },
+  {
+    "sha": "c449de61c5bc3089412eaf828c4ea665541c35e0",
+    "node_id": "C_kwDOOzeyFNoAKGM0NDlkZTYxYzViYzMwODk0MTJlYWY4MjhjNGVhNjY1NTQxYzM1ZTA",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/c449de61c5bc3089412eaf828c4ea665541c35e0",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/c449de61c5bc3089412eaf828c4ea665541c35e0",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T17:17:08Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T17:17:08Z"
+    },
+    "tree": {
+      "sha": "ab8b2a5c2918299d01f8c898642c86ea2fd66cac",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/ab8b2a5c2918299d01f8c898642c86ea2fd66cac"
+    },
+    "message": "Remove obsolete NathanScan and migrate remaining scan fixtures",
+    "parents": [
+      {
+        "sha": "8d5da08f828848c950601e80d4197a1c0e5d993b",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/8d5da08f828848c950601e80d4197a1c0e5d993b",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/8d5da08f828848c950601e80d4197a1c0e5d993b"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "id": 31119086127,
+    "node_id": "RTE_lADOOzeyFM8AAAABQKNf688AAAAHPteSLw",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/issues/events/31119086127",
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "renamed",
+    "commit_id": null,
+    "commit_url": null,
+    "created_at": "2026-09-14T17:37:29Z",
+    "rename": {
+      "from": "Migrate FlashDecode from Nathan's bespoke operators to Gina Scan and Accum(Last)",
+      "to": "Migrate FlashDecode to general Scan and remove NathanScan"
+    },
+    "performed_via_github_app": null
+  },
+  {
+    "sha": "085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+    "node_id": "C_kwDOOzeyFNoAKDA4NWZiNGZjNGI1Y2YwZWRmMDFkNzMxYjhhOTc1ZDVmZWIyZjA1N2U",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T18:11:26Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T18:11:26Z"
+    },
+    "tree": {
+      "sha": "c1bc59269fef8e4af95f1636ccd0e24dbbaa6b42",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/c1bc59269fef8e4af95f1636ccd0e24dbbaa6b42"
+    },
+    "message": "Replace context routing with independent strided KV readers",
+    "parents": [
+      {
+        "sha": "c449de61c5bc3089412eaf828c4ea665541c35e0",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/c449de61c5bc3089412eaf828c4ea665541c35e0",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/c449de61c5bc3089412eaf828c4ea665541c35e0"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "id": 31120980557,
+    "node_id": "RTE_lADOOzeyFM8AAAABQKNf688AAAAHPvR6TQ",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/issues/events/31120980557",
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "renamed",
+    "commit_id": null,
+    "commit_url": null,
+    "created_at": "2026-09-14T18:12:45Z",
+    "rename": {
+      "from": "Migrate FlashDecode to general Scan and remove NathanScan",
+      "to": "Migrate FlashDecode to general Scan with independent KV readers"
+    },
+    "performed_via_github_app": null
+  },
+  {
+    "sha": "52bbadb93b6407f941819b4e35effed3b013bd06",
+    "node_id": "C_kwDOOzeyFNoAKDUyYmJhZGI5M2I2NDA3Zjk0MTgxOWI0ZTM1ZWZmZWQzYjAxM2JkMDY",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/52bbadb93b6407f941819b4e35effed3b013bd06",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/52bbadb93b6407f941819b4e35effed3b013bd06",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T18:25:09Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T18:25:09Z"
+    },
+    "tree": {
+      "sha": "1b94b0869ba516191361d8aa09d0649bd25b33da",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/1b94b0869ba516191361d8aa09d0649bd25b33da"
+    },
+    "message": "Document C1 C2 C4 decode graphs and elasticy lowering gaps",
+    "parents": [
+      {
+        "sha": "085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/085fb4fc4b5cf0edf01d731b8a975d5feb2f057e"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "fc349e0804834265476afe0572ec136d842ad4c8",
+    "node_id": "C_kwDOOzeyFNoAKGZjMzQ5ZTA4MDQ4MzQyNjU0NzZhZmUwNTcyZWMxMzZkODQyYWQ0Yzg",
+    "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/fc349e0804834265476afe0572ec136d842ad4c8",
+    "html_url": "https://github.com/stanford-ppl/step_tl/commit/fc349e0804834265476afe0572ec136d842ad4c8",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T18:41:07Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-09-14T18:41:07Z"
+    },
+    "tree": {
+      "sha": "3a4a1d0de9bb2900c03fa3873b37556424db0436",
+      "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/trees/3a4a1d0de9bb2900c03fa3873b37556424db0436"
+    },
+    "message": "Generate decode metadata locally for each reader and scan",
+    "parents": [
+      {
+        "sha": "52bbadb93b6407f941819b4e35effed3b013bd06",
+        "url": "https://api.github.com/repos/stanford-ppl/step_tl/git/commits/52bbadb93b6407f941819b4e35effed3b013bd06",
+        "html_url": "https://github.com/stanford-ppl/step_tl/commit/52bbadb93b6407f941819b4e35effed3b013bd06"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  }
+]

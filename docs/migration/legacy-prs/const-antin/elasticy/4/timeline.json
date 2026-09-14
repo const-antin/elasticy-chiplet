@@ -1,0 +1,503 @@
+[
+  {
+    "sha": "e173cbec19c1734fef15a125ff405699a03d4d0d",
+    "node_id": "C_kwDOPKac79oAKGUxNzNjYmVjMTljMTczNGZlZjE1YTEyNWZmNDA1Njk5YTAzZDRkMGQ",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/e173cbec19c1734fef15a125ff405699a03d4d0d",
+    "html_url": "https://github.com/const-antin/elasticy/commit/e173cbec19c1734fef15a125ff405699a03d4d0d",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-06-19T18:06:05Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-06-19T18:06:05Z"
+    },
+    "tree": {
+      "sha": "52a711d8a58bad791c8833af4f386b57a8ca86d4",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/52a711d8a58bad791c8833af4f386b57a8ca86d4"
+    },
+    "message": "Route handshake requests/responses over the VC interconnect\n\nMove connection-setup control traffic off the dedicated top-level\nrequest/response networks and onto the fabric:\n\n- Add requester_port to the request/response types and a new Tag_Response\n  ChannelMessageBody arm so location responses can travel as fabric packets.\n- Mark Tag_Request/Tag_Response as credit-exempt in the interconnect.\n- Add mkHandshakeFabricBridge: per-(unit,port) bridge that injects each\n  output handshake's request to the scheduler corner (0,0) and each input\n  handshake's location response to the requester, intercepts incoming\n  Tag_Response and dispatches by requester_port, and carries data\n  transparently. Control packets take priority over data to avoid HOL.\n- ModernHeteroSystem: drop the old req/resp networks, wire units through the\n  bridges, and eject scheduler requests from all VCs at (0,0).\n- Hoist shared PublicOutputHandshake/GetPortResponse interfaces into\n  HandshakeTypes so the bridge can wire every group uniformly.\n\nAdd HandshakeFabricBridgeTest covering request injection, response\ninjection, response dispatch, and bidirectional data passthrough, plus the\nOverlap program test.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>",
+    "parents": [
+      {
+        "sha": "3445c5f0d588c2217f9935cf7724bc25a8d0a477",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/3445c5f0d588c2217f9935cf7724bc25a8d0a477",
+        "html_url": "https://github.com/const-antin/elasticy/commit/3445c5f0d588c2217f9935cf7724bc25a8d0a477"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "89603efefb80745fb95f017ffa49b57d0bdb0cd0",
+    "node_id": "C_kwDOPKac79oAKDg5NjAzZWZlZmI4MDc0NWZiOTVmMDE3ZmZhNDliNTdkMGJkYjBjZDA",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/89603efefb80745fb95f017ffa49b57d0bdb0cd0",
+    "html_url": "https://github.com/const-antin/elasticy/commit/89603efefb80745fb95f017ffa49b57d0bdb0cd0",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-06-19T19:13:25Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-06-19T19:13:25Z"
+    },
+    "tree": {
+      "sha": "a7439880388e8b91f5fd827d9f82dd960015360d",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/a7439880388e8b91f5fd827d9f82dd960015360d"
+    },
+    "message": "Embed target location in configs so scheduler no longer stores it\n\nAdd a TargetLoc (gpid + location) target type and carry the target's\nphysical location from the requester's config into the Tag_Request. The\nscheduler now routes and schedules using the request-supplied location and\nthe placements sid->location RegFile is removed. The target's response is\ndemoted to a readiness-only ack; output handshakes route data to their\nconfig-provided target location.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>",
+    "parents": [
+      {
+        "sha": "e173cbec19c1734fef15a125ff405699a03d4d0d",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/e173cbec19c1734fef15a125ff405699a03d4d0d",
+        "html_url": "https://github.com/const-antin/elasticy/commit/e173cbec19c1734fef15a125ff405699a03d4d0d"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "3e86c6870702411db1c52635c808b0f07e4aa687",
+    "node_id": "C_kwDOPKac79oAKDNlODZjNjg3MDcwMjQxMWRiMWM1MjYzNWM4MDhiMGYwN2U0YWE2ODc",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/3e86c6870702411db1c52635c808b0f07e4aa687",
+    "html_url": "https://github.com/const-antin/elasticy/commit/3e86c6870702411db1c52635c808b0f07e4aa687",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-06-19T20:33:25Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-06-19T20:33:25Z"
+    },
+    "tree": {
+      "sha": "a49b29af8ec04d371eeca1bd046b37885a25b28e",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/a49b29af8ec04d371eeca1bd046b37885a25b28e"
+    },
+    "message": "Add multi-chip simulation support and cross-chip example\n\nMake mkModernHeteroSystem an offset-aware chip tile and add mkMultiChipSystem\nthat wires a CHIPS_X x CHIPS_Y grid of tiles together with credit-based\ncross-chip FIFOs on all four edges. Requests are now routed to the owning\nchip's scheduler corner (computed from the absolute target_location) instead\nof a hardcoded (0,0).\n\nAdds a two-step example (OverlapMultiChip program generator +\nmkMultiChipSystemTest runner) mirroring the single-chip Overlap flow, updates\nvalidate_program.py to the GRID_N=2 multi-chip layout, and documents the\nworkflow in MultichipExample.md.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>",
+    "parents": [
+      {
+        "sha": "89603efefb80745fb95f017ffa49b57d0bdb0cd0",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/89603efefb80745fb95f017ffa49b57d0bdb0cd0",
+        "html_url": "https://github.com/const-antin/elasticy/commit/89603efefb80745fb95f017ffa49b57d0bdb0cd0"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "12a64c58e4594b1a83dd0a677f3c249884d74598",
+    "node_id": "C_kwDOPKac79oAKDEyYTY0YzU4ZTQ1OTRiMWE4M2RkMGE2NzdmM2MyNDk4ODRkNzQ1OTg",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/12a64c58e4594b1a83dd0a677f3c249884d74598",
+    "html_url": "https://github.com/const-antin/elasticy/commit/12a64c58e4594b1a83dd0a677f3c249884d74598",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T21:56:04Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T21:56:04Z"
+    },
+    "tree": {
+      "sha": "7017522f91b1744a6cf49df8283770393639c8f6",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/7017522f91b1744a6cf49df8283770393639c8f6"
+    },
+    "message": "Merge multichip request/response improvements (3e86c68) as basis for decoupling request/response ports\n\nBrings in:\n- e173cbe Route handshake requests/responses over the VC interconnect\n- 89603ef Embed target location in configs so scheduler no longer stores it\n- 3e86c68 Add multi-chip simulation support and cross-chip example\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "3974032147dc5d1bb29231e936fe78b3bcd15dbc",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/3974032147dc5d1bb29231e936fe78b3bcd15dbc",
+        "html_url": "https://github.com/const-antin/elasticy/commit/3974032147dc5d1bb29231e936fe78b3bcd15dbc"
+      },
+      {
+        "sha": "3e86c6870702411db1c52635c808b0f07e4aa687",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/3e86c6870702411db1c52635c808b0f07e4aa687",
+        "html_url": "https://github.com/const-antin/elasticy/commit/3e86c6870702411db1c52635c808b0f07e4aa687"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "1f5616b3082e3ca822a99c25f82e8e7f01cd5dbd",
+    "node_id": "C_kwDOPKac79oAKDFmNTYxNmIzMDgyZTNjYTgyMmE5OWMyNWY4MmU4ZTdmMDFjZDVkYmQ",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/1f5616b3082e3ca822a99c25f82e8e7f01cd5dbd",
+    "html_url": "https://github.com/const-antin/elasticy/commit/1f5616b3082e3ca822a99c25f82e8e7f01cd5dbd",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T22:26:32Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T22:26:32Z"
+    },
+    "tree": {
+      "sha": "0a7ba31f6a5c51b1cc9e371c319b1f754f149af0",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/0a7ba31f6a5c51b1cc9e371c319b1f754f149af0"
+    },
+    "message": "Design spec: decouple request/response (and data) ports in VC interconnect\n\nProducer output port i can feed any consumer input port j independently, by\nsplitting the VC's conflated role: VC = source output port i (owns credits +\nmesh buffer), new eject_port = target input port j (governs destination\nejection). Restriction lives only in the interconnect hardware and\nvalidate_program.py check_ports; BSV control/data logic is already port-agnostic.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "12a64c58e4594b1a83dd0a677f3c249884d74598",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/12a64c58e4594b1a83dd0a677f3c249884d74598",
+        "html_url": "https://github.com/const-antin/elasticy/commit/12a64c58e4594b1a83dd0a677f3c249884d74598"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "e0d7ab7ccb75d132865452b6e0ccb0a84f0b17c1",
+    "node_id": "C_kwDOPKac79oAKGUwZDdhYjdjY2I3NWQxMzI4NjU0NTJiNmUwY2NiMGE4NGYwYjE3YzE",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/e0d7ab7ccb75d132865452b6e0ccb0a84f0b17c1",
+    "html_url": "https://github.com/const-antin/elasticy/commit/e0d7ab7ccb75d132865452b6e0ccb0a84f0b17c1",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T22:39:14Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T22:39:14Z"
+    },
+    "tree": {
+      "sha": "6c20be158d733eb57e6d71c13bc16010024ae9fd",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/6c20be158d733eb57e6d71c13bc16010024ae9fd"
+    },
+    "message": "Implementation plan: decouple request/response (and data) ports in VC interconnect\n\nFour tasks: (1) add eject_port field to VCFlit + stamp it (behavior-preserving),\n(2) rewrite mkVCRouter4 ext-ejection to select by eject_port (+ focused\ndecouple/credit tests), (3) remove validator check_ports restriction,\n(4) full j==i regression. Deferred: end-to-end j!=i full-program test.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "1f5616b3082e3ca822a99c25f82e8e7f01cd5dbd",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/1f5616b3082e3ca822a99c25f82e8e7f01cd5dbd",
+        "html_url": "https://github.com/const-antin/elasticy/commit/1f5616b3082e3ca822a99c25f82e8e7f01cd5dbd"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "6cec8235669211634a18f25f7e034a889770979a",
+    "node_id": "C_kwDOPKac79oAKDZjZWM4MjM1NjY5MjExNjM0YTE4ZjI1ZjdlMDM0YTg4OTc3MDk3OWE",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/6cec8235669211634a18f25f7e034a889770979a",
+    "html_url": "https://github.com/const-antin/elasticy/commit/6cec8235669211634a18f25f7e034a889770979a",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T23:07:45Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T23:07:45Z"
+    },
+    "tree": {
+      "sha": "61a322a8ce0722e903682983f98c36c1d1b9ada0",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/61a322a8ce0722e903682983f98c36c1d1b9ada0"
+    },
+    "message": "Add eject_port field to VCFlit and stamp it (behavior-preserving)\n\nVCFlit gains eject_port (destination input port j = target gpid.pid),\nstamped from the ChannelMessage at data injection and from the data flit's\nvc on returning credits. Ejection still keyed on vc, so behavior is\nidentical while j==i for all existing programs.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "e0d7ab7ccb75d132865452b6e0ccb0a84f0b17c1",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/e0d7ab7ccb75d132865452b6e0ccb0a84f0b17c1",
+        "html_url": "https://github.com/const-antin/elasticy/commit/e0d7ab7ccb75d132865452b6e0ccb0a84f0b17c1"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "21b39308d910e7deedc4a8320d4bad66d03263a5",
+    "node_id": "C_kwDOPKac79oAKDIxYjM5MzA4ZDkxMGU3ZGVlZGM0YTgzMjBkNGJhZDY2ZDAzMjYzYTU",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/21b39308d910e7deedc4a8320d4bad66d03263a5",
+    "html_url": "https://github.com/const-antin/elasticy/commit/21b39308d910e7deedc4a8320d4bad66d03263a5",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T23:21:26Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-15T23:21:26Z"
+    },
+    "tree": {
+      "sha": "8afff65a7cef51e3099b8b24c166d960969027c7",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/8afff65a7cef51e3099b8b24c166d960969027c7"
+    },
+    "message": "Complete eject_port field addition across interconnect tests\n\nAdd eject_port to bare VCFlit literals in SwitchBox tests (matching vc,\nbehavior-preserving), and unbreak the pre-existing stale .ctr reads in\nVCInterconnectTest.bsv (carry the sentinel in id.sid.id instead).\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "6cec8235669211634a18f25f7e034a889770979a",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/6cec8235669211634a18f25f7e034a889770979a",
+        "html_url": "https://github.com/const-antin/elasticy/commit/6cec8235669211634a18f25f7e034a889770979a"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "07471ab81ba639ae93ee7b02f1a2dd2efbc1a568",
+    "node_id": "C_kwDOPKac79oAKDA3NDcxYWI4MWJhNjM5YWU5M2VlN2IwMmYxYTJkZDJlZmJjMWE1Njg",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/07471ab81ba639ae93ee7b02f1a2dd2efbc1a568",
+    "html_url": "https://github.com/const-antin/elasticy/commit/07471ab81ba639ae93ee7b02f1a2dd2efbc1a568",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T00:21:07Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T00:21:07Z"
+    },
+    "tree": {
+      "sha": "c138120df5a4d9614ee25deefa4fa68120a5d16b",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/c138120df5a4d9614ee25deefa4fa68120a5d16b"
+    },
+    "message": "Plan fix: make Task 2 decouple test bounded/non-blocking\n\nThe RED case (pre-rewrite) ejects the flit on the wrong port, so a blocking\ndst_p0.first hangs the sim forever (looks like a stall). Rewrite the test to\ndrain both dest ports in free-running rules with a cycle budget, so RED fails\ncleanly and fast. Add guidance to run sims under a timeout.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "21b39308d910e7deedc4a8320d4bad66d03263a5",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/21b39308d910e7deedc4a8320d4bad66d03263a5",
+        "html_url": "https://github.com/const-antin/elasticy/commit/21b39308d910e7deedc4a8320d4bad66d03263a5"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "a1082fb463943e879bc6ffcf0911d0b80899f359",
+    "node_id": "C_kwDOPKac79oAKGExMDgyZmI0NjM5NDNlODc5YmM2ZmZjZjA5MTFkMGI4MDg5OWYzNTk",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/a1082fb463943e879bc6ffcf0911d0b80899f359",
+    "html_url": "https://github.com/const-antin/elasticy/commit/a1082fb463943e879bc6ffcf0911d0b80899f359",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T05:22:53Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T05:22:53Z"
+    },
+    "tree": {
+      "sha": "10577ba89b2183fbd691b0b8e6178bc40f41f47f",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/10577ba89b2183fbd691b0b8e6178bc40f41f47f"
+    },
+    "message": "Eject flits by eject_port in mkVCRouter4 (decouple source/dest ports)\n\nroute_to_ext_j now selects flits with eject_port==j across all VC buffers\n(was: VC-j only), for both data and credit routers. A producer output port i\ncan now feed any consumer input port j; credits still return to source port i.\nBehavior-preserving when j==i.\n\nImplemented by an opus subagent; the subagent crashed on the slow build before\ncommitting, so verification was completed and committed by the controller:\n- RED (rewrite stashed): decouple test fails, flit ejects on dest port 1 (trace confirmed).\n- GREEN: VCEjectPortDecoupleTest PASSED.\n- Credit: VCEjectPortCreditTest PASSED (16/16 delivered on a decoupled connection).\n- Regression: mkVCSimpleRoutingTest PASSED, mkVCInterconnectThroughputTest exit 0.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "07471ab81ba639ae93ee7b02f1a2dd2efbc1a568",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/07471ab81ba639ae93ee7b02f1a2dd2efbc1a568",
+        "html_url": "https://github.com/const-antin/elasticy/commit/07471ab81ba639ae93ee7b02f1a2dd2efbc1a568"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "3dc2906d3766b637ccb88f9f86bb4b049365f347",
+    "node_id": "C_kwDOPKac79oAKDNkYzI5MDZkMzc2NmI2MzdjY2I4OGY5Zjg2YmI0YjA0OTM2NWYzNDc",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/3dc2906d3766b637ccb88f9f86bb4b049365f347",
+    "html_url": "https://github.com/const-antin/elasticy/commit/3dc2906d3766b637ccb88f9f86bb4b049365f347",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T05:39:59Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T05:39:59Z"
+    },
+    "tree": {
+      "sha": "7e335b4f25f9c5344772cca3de8e5350a80dc6b7",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/7e335b4f25f9c5344772cca3de8e5350a80dc6b7"
+    },
+    "message": "Remove check_ports: allow target pid != source output-port index\n\nThe interconnect now delivers a flit to the target input port j = gpid.pid\nindependent of the source output port i, so the compiler no longer needs\ntargets[i].pid == i. The dataflow check (check_unit_inputs) already seeds a\nconsumer's fed port from the target pid, so unfed ports are still caught.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "a1082fb463943e879bc6ffcf0911d0b80899f359",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/a1082fb463943e879bc6ffcf0911d0b80899f359",
+        "html_url": "https://github.com/const-antin/elasticy/commit/a1082fb463943e879bc6ffcf0911d0b80899f359"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "sha": "72a87671fe58f18dabf54c6439b4252b67164602",
+    "node_id": "C_kwDOPKac79oAKDcyYTg3NjcxZmU1OGYxOGRhYmY1NGM2NDM5YjQyNTJiNjcxNjQ2MDI",
+    "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/72a87671fe58f18dabf54c6439b4252b67164602",
+    "html_url": "https://github.com/const-antin/elasticy/commit/72a87671fe58f18dabf54c6439b4252b67164602",
+    "author": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T15:54:41Z"
+    },
+    "committer": {
+      "name": "Konstantin Ho\u00dffeld",
+      "email": "konstantin@hossfeld.cc",
+      "date": "2026-07-16T15:54:41Z"
+    },
+    "tree": {
+      "sha": "23abde68b2e2c6268d7f495c718a74d144a34999",
+      "url": "https://api.github.com/repos/const-antin/elasticy/git/trees/23abde68b2e2c6268d7f495c718a74d144a34999"
+    },
+    "message": "Update MultiVC/MultiDirection interconnect tests to pid-based ejection\n\nThese two tests injected on distinct SOURCE ports with pid=0 and relied on the\nremoved VC=source-port ejection contract (all traffic now ejects at pid's port,\nso they hung waiting on ports that never fill). Add pid-aware make_msg_pid/\nmake_data_pid helpers and set each stream's pid = its intended destination port.\nThey now pass as valid j==i concurrent multi-stream routing regressions:\n- VCMultiVCTest: 5 on VC0 + 5 on VC1 (two streams -> ports 0,1).\n- VCMultiDirectionTest: 4 streams from 4 nodes -> ports 0-3, 10 flits each.\n\nCo-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>",
+    "parents": [
+      {
+        "sha": "3dc2906d3766b637ccb88f9f86bb4b049365f347",
+        "url": "https://api.github.com/repos/const-antin/elasticy/git/commits/3dc2906d3766b637ccb88f9f86bb4b049365f347",
+        "html_url": "https://github.com/const-antin/elasticy/commit/3dc2906d3766b637ccb88f9f86bb4b049365f347"
+      }
+    ],
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    },
+    "event": "committed"
+  },
+  {
+    "id": 28081055430,
+    "node_id": "ME_lADOPKac788AAAABJEuuAc8AAAAGicLmxg",
+    "url": "https://api.github.com/repos/const-antin/elasticy/issues/events/28081055430",
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "merged",
+    "commit_id": "098379f26e8e7878b174ed5a13f93ed3c8430ea7",
+    "commit_url": "https://api.github.com/repos/const-antin/elasticy/commits/098379f26e8e7878b174ed5a13f93ed3c8430ea7",
+    "created_at": "2026-07-16T16:33:12Z",
+    "performed_via_github_app": null
+  },
+  {
+    "id": 28081055479,
+    "node_id": "CE_lADOPKac788AAAABJEuuAc8AAAAGicLm9w",
+    "url": "https://api.github.com/repos/const-antin/elasticy/issues/events/28081055479",
+    "actor": {
+      "login": "const-antin",
+      "id": 55327006,
+      "node_id": "MDQ6VXNlcjU1MzI3MDA2",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55327006?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/const-antin",
+      "html_url": "https://github.com/const-antin",
+      "followers_url": "https://api.github.com/users/const-antin/followers",
+      "following_url": "https://api.github.com/users/const-antin/following{/other_user}",
+      "gists_url": "https://api.github.com/users/const-antin/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/const-antin/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/const-antin/subscriptions",
+      "organizations_url": "https://api.github.com/users/const-antin/orgs",
+      "repos_url": "https://api.github.com/users/const-antin/repos",
+      "events_url": "https://api.github.com/users/const-antin/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/const-antin/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "event": "closed",
+    "commit_id": null,
+    "commit_url": null,
+    "created_at": "2026-07-16T16:33:12Z",
+    "state_reason": null,
+    "intent": null,
+    "performed_via_github_app": null
+  }
+]

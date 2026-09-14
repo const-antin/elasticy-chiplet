@@ -1,0 +1,3077 @@
+diff --git a/end_to_end/attention/flashattn.py b/end_to_end/attention/flashattn.py
+index eaaaa34..6ee10ea 100644
+--- a/end_to_end/attention/flashattn.py
++++ b/end_to_end/attention/flashattn.py
+@@ -6,6 +6,13 @@
+ from step_py.functions import accum_fn, map_accum_fn, map_fn, init_fn
+ import os
+ 
++from end_to_end.attention.kv_cache_tp import (
++    balanced_add,
++    reassemble_column_outputs,
++    shard_cache_tensor,
++    shard_stream_columns,
++    validate_cache_tp_degree,
++)
+ from step_py.ops import *
+ from step_py.utility_ops import *
+ 
+@@ -2461,6 +2468,8 @@ def build_flashattn_graph_unpar(
+     valid_tokens_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+     mask_steps_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+     n_invalid_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
++    k_cache_tp_degree: int = 1,
++    v_cache_tp_degree: int = 1,
+ ) -> Tuple[Union[StepOps, Tuple[StepOps, int]], StepOps]:
+     """
+     Dimensions:
+@@ -2522,16 +2531,32 @@ def build_flashattn_graph_unpar(
+     - output:   [DynB, 1] (tile: [num_kv_heads * query_per_kvhead,D])
+     """
+ 
+-    idx_len_counter = count(start=0)
+-    seq_len_counter = count(start=0)
+-    offset_counter = count(start=0)
+-    # print(next(counter))  # 0
+-    # print(next(counter))  # 1
++    k_width = validate_cache_tp_degree(
++        model_config.head_dim, k_cache_tp_degree, "K cache"
++    )
++    v_width = validate_cache_tp_degree(
++        model_config.head_dim, v_cache_tp_degree, "V cache"
++    )
++    if online_softmax and (k_cache_tp_degree != 1 or v_cache_tp_degree != 1):
++        raise NotImplementedError(
++            "KV cache TP is not yet supported with online_softmax=True"
++        )
+ 
+-    # idx/seq_len each need a copy repeated by num_kv_heads for the K and V
+-    # CacheReadAddrGen calls; seq_len additionally needs it for the K and V
+-    # FilterLastTile calls. Repeat once and reuse the result (infer_broadcast
+-    # will fan it out) instead of repeating separately per consumer.
++    query_shards = shard_stream_columns(
++        step_graph, query, k_cache_tp_degree, group_id_attn
++    )
++    key_shards = shard_stream_columns(
++        step_graph, key, k_cache_tp_degree, group_id_kcache
++    )
++    value_shards = shard_stream_columns(
++        step_graph, value, v_cache_tp_degree, group_id_vcache
++    )
++    k_cache_shards = shard_cache_tensor(k_cache_underlying, k_cache_tp_degree)
++    v_cache_shards = shard_cache_tensor(v_cache_underlying, v_cache_tp_degree)
++
++    # idx/seq_len each need copies for every cache shard. Repeat once and let
++    # infer_broadcast fan the shared controls out while retaining a direct
++    # CacheReadAddrGen -> RandomOffChipLoad pair for every shard.
+     idx_repeated = RepeatStatic(
+         step_graph,
+         idx_metadata,
+@@ -2545,411 +2570,220 @@ def build_flashattn_graph_unpar(
+         group_id=group_id_load,
+     )
+ 
+-    # ------------ Stage 1: Load K cache------------
+-    # input shape (idx): [DynB] (tile: [1,1])
+-    # input shape (seq_len): [DynB] (tile: [1,1])
++    cache_read_shape = None
+ 
+-    # input shape (idx): [DynB, num_kv_heads] (tile: [1,1])
+-    # input shape (seq_len): [DynB,num_kv_heads] (tile: [1,1])
+-
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
+-    k_cache_load_addr = CacheReadAddrGen(
+-        graph=step_graph,
+-        idx=idx_repeated,
+-        seq_len=seq_len_repeated,
+-        row_offset=cache_row_offset_tiled,
+-        group_id=group_id_kcache,
+-    )
+-
+-    # input shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    k_cache = RandomOffChipLoad(
+-        graph=step_graph,
+-        underlying=k_cache_underlying,
+-        raddr=k_cache_load_addr,
+-        tile_row=tile_N,
+-        tile_col=model_config.head_dim,
+-        base_addr_byte=0,
+-        par_dispatch=par_dispatch,
+-        mock_bf16=mock_bf16,
+-        group_id=group_id_kcache,
+-    )
++    def _build_cache_shard(
++        cache_underlying,
++        live_input,
++        tile_col,
++        transposed,
++        append_fn,
++        group_id,
++    ):
++        nonlocal cache_read_shape
+ 
+-    # ------------ Stage 2: Append the new key to the last tile ------------
+-    # input shape: [DynB, num_kv_heads] (tile: [1,1])
+-    # output shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
+-    control_for_partition_key = FilterLastTile(
+-        graph=step_graph,
+-        input=seq_len_repeated,
+-        group_id=group_id_kcache,
+-    )
++        cache_load_addr = CacheReadAddrGen(
++            graph=step_graph,
++            idx=idx_repeated,
++            seq_len=seq_len_repeated,
++            row_offset=cache_row_offset_tiled,
++            group_id=group_id,
++        )
++        if cache_read_shape is None:
++            cache_read_shape = cache_load_addr.stream.shape
++        else:
++            cache_load_addr.stream.shape = cache_read_shape
+ 
+-    # replace the dyn dim in the control stream based on the info we already know
+-    control_for_partition_key.stream.shape = control_for_partition_key.stream.shape[
+-        :-1
+-    ] + (k_cache.stream.shape[-1],)
++        cache = RandomOffChipLoad(
++            graph=step_graph,
++            underlying=cache_underlying,
++            raddr=cache_load_addr,
++            tile_row=tile_N,
++            tile_col=tile_col,
++            base_addr_byte=0,
++            par_dispatch=par_dispatch,
++            mock_bf16=mock_bf16,
++            transposed=transposed,
++            group_id=group_id,
++        )
+ 
+-    # input shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    # control shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
+-    # output shape: [DynB * num_kv_heads] (tile: [tileN,D])
+-    #               [DynB * num_kv_heads * (DynN - 1)] (tile: [tileN,D])
+-    partition_key = FlatPartition(
+-        graph=step_graph,
+-        input=k_cache,
+-        control=control_for_partition_key,
+-        partition_rank=0,
+-        switch_cycles=[1] * 2,
+-        write_back_mu=False,
+-        num_consumers=2,
+-        group_id=group_id_kcache,
+-    )
++        control_for_partition = FilterLastTile(
++            graph=step_graph,
++            input=seq_len_repeated,
++            group_id=group_id,
++        )
++        control_for_partition.stream.shape = (
++            control_for_partition.stream.shape[:-1] + (cache.stream.shape[-1],)
++        )
+ 
+-    # partition_key: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # offset_metadata: [DynB * num_kv_heads] (tile: [1,1])
+-    # output: [DynB * num_kv_heads] (tile: [tileN,D])
+-    set_offset_k = BinaryMap(
+-        graph=step_graph,
+-        in1=(partition_key, 0),
+-        in2=Flatten(
+-            step_graph,
+-            RepeatStatic(
+-                step_graph,
+-                offset_metadata,
+-                repeat_factor=model_config.num_kv_heads,
+-                group_id=group_id_kcache,
+-            ),
+-            min_rank=0,
+-            max_rank=1,
+-            group_id=group_id_kcache,
+-        ),
+-        fn=map_fn.SetOffset(),
+-        write_back_mu=False,
+-        compute_bw=0,
+-        group_id=group_id_kcache,
+-    )
++        partition = FlatPartition(
++            graph=step_graph,
++            input=cache,
++            control=control_for_partition,
++            partition_rank=0,
++            switch_cycles=[1] * 2,
++            write_back_mu=False,
++            num_consumers=2,
++            group_id=group_id,
++        )
+ 
+-    # key: [DynB,num_kv_heads]    (tile: [1,D])
+-    # set_offset_k: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # output: [DynB * num_kv_heads] (tile: [tileN,D])
+-    append_k = Broadcast(
+-        graph=step_graph,
+-        input=BinaryMap(
++        set_offset = BinaryMap(
+             graph=step_graph,
+-            in1=set_offset_k,
++            in1=(partition, 0),
+             in2=Flatten(
+-                graph=step_graph,
+-                input=key,
++                step_graph,
++                RepeatStatic(
++                    step_graph,
++                    offset_metadata,
++                    repeat_factor=model_config.num_kv_heads,
++                    group_id=group_id,
++                ),
+                 min_rank=0,
+                 max_rank=1,
+-                group_id=group_id_kcache,
++                group_id=group_id,
+             ),
+-            fn=map_fn.RowWiseAppend(),
++            fn=map_fn.SetOffset(),
+             write_back_mu=False,
+             compute_bw=0,
+-            group_id=group_id_kcache,
+-        ),
+-        num_consumers=2,
+-        group_id=group_id_kcache,
+-    )
+-
+-    # input 1: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # input 2: [DynB * num_kv_heads * (DynN - 1)] (tile: [tileN,D])
+-    # control shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
+-    # output shape: [DynB, num_kv_heads, DynN, new_dyn_dim] (tile: [tileN,D])
+-    appended_k_cache = FlatReassemble(
+-        graph=step_graph,
+-        inputs=[(append_k, 0), (partition_key, 1)],
+-        control=control_for_partition_key,
+-        reassemble_rank=0,
+-        switch_cycles=[1] * 2,
+-        write_back_mu=False,
+-        group_id=group_id_kcache,
+-    )
+-
+-    # Replace the dyn dim in the output of reassemble as we know all the elements
+-    # in the control stream is one hot.
+-    appended_k_cache.stream.shape = appended_k_cache.stream.shape[:-1] + (1,)
++            group_id=group_id,
++        )
+ 
+-    # input shape: [DynB, num_kv_heads, DynN, 1] (tile: [tileN,D])
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    formatted_k_cache = Flatten(
+-        graph=step_graph,
+-        input=appended_k_cache,
+-        min_rank=0,
+-        max_rank=1,
+-        group_id=group_id_kcache,
+-    )
++        append = Broadcast(
++            graph=step_graph,
++            input=BinaryMap(
++                graph=step_graph,
++                in1=set_offset,
++                in2=Flatten(
++                    graph=step_graph,
++                    input=live_input,
++                    min_rank=0,
++                    max_rank=1,
++                    group_id=group_id,
++                ),
++                fn=append_fn,
++                write_back_mu=False,
++                compute_bw=0,
++                group_id=group_id,
++            ),
++            num_consumers=2,
++            group_id=group_id,
++        )
+ 
+-    # ------------ Stage 3: Wrte back the last tile with the new key and value appended to the KV cache ------------
+-    # input: [DynB] (tile: [1,1])
+-    # output: [DynB, num_kv_heads] (tile: [1,1])
+-    k_cache_write_back_addr = RepeatStatic(
+-        step_graph,
+-        BinaryMap(
++        appended_cache = FlatReassemble(
+             graph=step_graph,
+-            in1=idx_metadata,
+-            in2=seq_len_metadata,
+-            fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
++            inputs=[(append, 0), (partition, 1)],
++            control=control_for_partition,
++            reassemble_rank=0,
++            switch_cycles=[1] * 2,
+             write_back_mu=False,
+-            compute_bw=0,
+-            group_id=group_id_kcache,
+-        ),
+-        repeat_factor=model_config.num_kv_heads,
+-        group_id=group_id_kcache,
+-    )
+-
+-    # input: [DynB * num_kv_heads] (tile: [tileN,D])
+-    k_cache_to_write_back = Broadcast(
+-        graph=step_graph,
+-        input=(append_k, 1),
+-        num_consumers=1,
+-        group_id=group_id_kcache,
+-    )
+-
+-    channel_dict[k_cache_to_write_back.instance_id] = cache_write_back_fifo_depth
+-
+-    # wdata: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # waddr: [DynB * num_kv_heads] (tile: [1,1])
+-    k_cache_write_back = RandomOffChipStore(
+-        graph=step_graph,
+-        underlying=k_cache_underlying,
+-        waddr=k_cache_write_back_addr,
+-        wdata=(k_cache_to_write_back, 0),
+-        tile_row=tile_N,
+-        tile_col=model_config.head_dim,
+-        base_addr_byte=0,
+-        buffer_depth=cache_write_back_fifo_depth,
+-        par_dispatch=par_dispatch,
+-        mock_bf16=mock_bf16,
+-        has_done_stream=False,
+-        group_id=group_id_kcache,
+-    )
+-
+-    # _sink_k_cache_write_done = ConsumerContext(
+-    #     graph=step_graph, input=k_cache_write_back
+-    # )
+-
+-    # ------------ Stage 4: Load V cache------------
+-    # input shape (idx): [DynB] (tile: [1,1])
+-    # input shape (seq_len): [DynB] (tile: [1,1])
+-
+-    # input shape (idx): [DynB, num_kv_heads] (tile: [1,1])
+-    # input shape (seq_len): [DynB,num_kv_heads] (tile: [1,1])
+-
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
+-    v_cache_load_addr = CacheReadAddrGen(
+-        graph=step_graph,
+-        idx=idx_repeated,
+-        seq_len=seq_len_repeated,
+-        row_offset=cache_row_offset_tiled,
+-        group_id=group_id_vcache,
+-    )
+-    v_cache_load_addr.stream.shape = k_cache_load_addr.stream.shape
+-
+-    # input shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
+-    # transposed=True: the "x V" matmul (Stage 10) needs V natively as
+-    # [head_dim, tile_N] to be weight_transposed=True-compatible with the
+-    # target hardware (no non-transposed matmul hardware exists) - this
+-    # delivers the tile pre-swapped without touching v_cache_underlying's
+-    # addressing (tile_row/tile_col stay in their canonical roles).
+-    v_cache = RandomOffChipLoad(
+-        graph=step_graph,
+-        underlying=v_cache_underlying,
+-        raddr=v_cache_load_addr,
+-        tile_row=tile_N,
+-        tile_col=model_config.head_dim,
+-        base_addr_byte=0,
+-        par_dispatch=par_dispatch,
+-        mock_bf16=mock_bf16,
+-        transposed=True,
+-        group_id=group_id_vcache,
+-    )
+-
+-    # ------------ Stage 5: Append the new value to the last tile ------------
+-    # input shape:  [DynB, num_kv_heads] (tile: [1,1])
+-    # output shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
+-    control_for_partition_value = FilterLastTile(
+-        graph=step_graph,
+-        input=seq_len_repeated,
+-        group_id=group_id_vcache,
+-    )
+-
+-    # replace the dyn dim in the control stream based on the info we already know
+-    control_for_partition_value.stream.shape = control_for_partition_value.stream.shape[
+-        :-1
+-    ] + (v_cache.stream.shape[-1],)
+-
+-    # input shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    # control shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
+-    # output shape: [DynB * num_kv_heads] (tile: [tileN,D])
+-    #               [DynB * num_kv_heads * (DynN - 1)] (tile: [tileN,D])
+-    partition_value = FlatPartition(
+-        graph=step_graph,
+-        input=v_cache,
+-        control=control_for_partition_value,
+-        partition_rank=0,
+-        switch_cycles=[1] * 2,
+-        write_back_mu=False,
+-        num_consumers=2,
+-        group_id=group_id_vcache,
+-    )
++            group_id=group_id,
++        )
++        appended_cache.stream.shape = appended_cache.stream.shape[:-1] + (1,)
+ 
+-    # partition_key: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # offset_metadata: [DynB * num_kv_heads] (tile: [1,1])
+-    # output: [DynB * num_kv_heads] (tile: [tileN,D])
+-    set_offset_v = BinaryMap(
+-        graph=step_graph,
+-        in1=(partition_value, 0),
+-        in2=Flatten(
+-            step_graph,
+-            RepeatStatic(
+-                step_graph,
+-                offset_metadata,
+-                repeat_factor=model_config.num_kv_heads,
+-                group_id=group_id_vcache,
+-            ),
++        formatted_cache = Flatten(
++            graph=step_graph,
++            input=appended_cache,
+             min_rank=0,
+             max_rank=1,
+-            group_id=group_id_vcache,
+-        ),
+-        fn=map_fn.SetOffset(),
+-        write_back_mu=False,
+-        compute_bw=0,
+-        group_id=group_id_vcache,
+-    )
++            group_id=group_id,
++        )
+ 
+-    # key: [DynB,num_kv_heads]    (tile: [1,D])
+-    # set_offset_k: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # output: [DynB * num_kv_heads] (tile: [tileN,D])
+-    append_v = Broadcast(
+-        graph=step_graph,
+-        input=BinaryMap(
+-            graph=step_graph,
+-            in1=set_offset_v,
+-            # ColWiseAppend expects this in the same natural (1,D) row shape
+-            # as RowWiseAppend's rhs - it transposes internally into the
+-            # (D,1) column needed for the now-transposed [D,tileN] V cache.
+-            in2=Flatten(
++        cache_write_back_addr = RepeatStatic(
++            step_graph,
++            BinaryMap(
+                 graph=step_graph,
+-                input=value,
+-                min_rank=0,
+-                max_rank=1,
+-                group_id=group_id_vcache,
++                in1=idx_metadata,
++                in2=seq_len_metadata,
++                fn=map_fn.CacheWriteAddrGen(
++                    row_offset=cache_row_offset_tiled
++                ),
++                write_back_mu=False,
++                compute_bw=0,
++                group_id=group_id,
+             ),
+-            fn=map_fn.ColWiseAppend(),
+-            write_back_mu=False,
+-            compute_bw=0,
+-            group_id=group_id_vcache,
+-        ),
+-        num_consumers=2,
+-        group_id=group_id_vcache,
+-    )
+-
+-    # input 1: [DynB * num_kv_heads] (tile: [tileN,D])
+-    # input 2: [DynB * num_kv_heads * (DynN - 1)] (tile: [tileN,D])
+-    # control shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
+-    # output shape: [DynB, num_kv_heads, DynN, new_dyn_dim] (tile: [tileN,D])
+-    appended_v_cache = FlatReassemble(
+-        graph=step_graph,
+-        inputs=[(append_v, 0), (partition_value, 1)],
+-        control=control_for_partition_value,
+-        reassemble_rank=0,
+-        switch_cycles=[1] * 2,
+-        write_back_mu=False,
+-        group_id=group_id_vcache,
+-    )
+-
+-    # Replace the dyn dim in the output of reassemble as we know all the elements
+-    # in the control stream is one hot.
+-    appended_v_cache.stream.shape = appended_v_cache.stream.shape[:-1] + (1,)
+-
+-    # input shape: [DynB, num_kv_heads, DynN, 1] (tile: [tileN,D])
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    formatted_v_cache = Flatten(
+-        graph=step_graph,
+-        input=appended_v_cache,
+-        min_rank=0,
+-        max_rank=1,
+-        group_id=group_id_vcache,
+-    )
++            repeat_factor=model_config.num_kv_heads,
++            group_id=group_id,
++        )
+ 
+-    # ------------ Stage 6: Wrte back the last tile with the new value appended to the KV cache ------------
+-    # input: [DynB] (tile: [1,1])
+-    # output: [DynB, num_kv_heads] (tile: [1,1])
+-    v_cache_write_back_addr = RepeatStatic(
+-        step_graph,
+-        BinaryMap(
++        cache_to_write_back = Broadcast(
+             graph=step_graph,
+-            in1=idx_metadata,
+-            in2=seq_len_metadata,
+-            fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
+-            write_back_mu=False,
+-            compute_bw=0,
+-            group_id=group_id_vcache,
+-        ),
+-        repeat_factor=model_config.num_kv_heads,
+-        group_id=group_id_vcache,
+-    )
++            input=(append, 1),
++            num_consumers=1,
++            group_id=group_id,
++        )
++        channel_dict[cache_to_write_back.instance_id] = (
++            cache_write_back_fifo_depth
++        )
+ 
+-    # input: [DynB * num_kv_heads] (tile: [tileN,D])
+-    v_cache_to_write_back = Broadcast(
+-        graph=step_graph,
+-        input=(append_v, 1),
+-        num_consumers=1,
+-        group_id=group_id_vcache,
+-    )
++        RandomOffChipStore(
++            graph=step_graph,
++            underlying=cache_underlying,
++            waddr=cache_write_back_addr,
++            wdata=(cache_to_write_back, 0),
++            tile_row=tile_N,
++            tile_col=tile_col,
++            base_addr_byte=0,
++            buffer_depth=cache_write_back_fifo_depth,
++            par_dispatch=par_dispatch,
++            mock_bf16=mock_bf16,
++            has_done_stream=False,
++            transposed=transposed,
++            group_id=group_id,
++        )
+ 
+-    channel_dict[v_cache_to_write_back.instance_id] = cache_write_back_fifo_depth
++        return cache, formatted_cache
+ 
+-    # wdata: [DynB * num_kv_heads] (tile: [D,tileN])
+-    # waddr: [DynB * num_kv_heads] (tile: [1,1])
+-    # transposed=True mirrors Stage 4's load: wdata arrives natively as
+-    # [D,tileN] (the ColWiseAppend output), and this transposes it back to
+-    # canonical [tileN,D] byte order before writing into v_cache_underlying.
+-    v_cache_write_back = RandomOffChipStore(
+-        graph=step_graph,
+-        underlying=v_cache_underlying,
+-        waddr=v_cache_write_back_addr,
+-        wdata=(v_cache_to_write_back, 0),
+-        tile_row=tile_N,
+-        tile_col=model_config.head_dim,
+-        base_addr_byte=0,
+-        buffer_depth=cache_write_back_fifo_depth,
+-        par_dispatch=par_dispatch,
+-        mock_bf16=mock_bf16,
+-        has_done_stream=False,
+-        transposed=True,
+-        group_id=group_id_vcache,
+-    )
+-
+-    # _sink_v_cache_write_done = ConsumerContext(
+-    #     graph=step_graph, input=v_cache_write_back
+-    # )
++    k_cache_paths = [
++        _build_cache_shard(
++            cache_underlying=cache_shard,
++            live_input=key_shard,
++            tile_col=k_width,
++            transposed=False,
++            append_fn=map_fn.RowWiseAppend(),
++            group_id=group_id_kcache,
++        )
++        for cache_shard, key_shard in zip(k_cache_shards, key_shards)
++    ]
++    v_cache_paths = [
++        _build_cache_shard(
++            cache_underlying=cache_shard,
++            live_input=value_shard,
++            tile_col=v_width,
++            transposed=True,
++            append_fn=map_fn.ColWiseAppend(),
++            group_id=group_id_vcache,
++        )
++        for cache_shard, value_shard in zip(v_cache_shards, value_shards)
++    ]
+ 
+-    # ------------ Stage 7: Format query ------------
+-    # input shape:  [DynB, num_kv_heads]    (tile: [query_per_kvhead,D])
+-    # ref shape:    [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [query_per_kvhead,D])
+-    expanded_query = RepeatRef(
+-        graph=step_graph,
+-        input=query,
+-        ref=formatted_k_cache,
+-        group_id=group_id_attn,
+-    )
++    k_cache_streams = [cache for cache, _ in k_cache_paths]
++    formatted_k_shards = [formatted for _, formatted in k_cache_paths]
++    formatted_v_shards = [formatted for _, formatted in v_cache_paths]
++    k_cache = k_cache_streams[0]
++    formatted_v_cache = formatted_v_shards[0]
+ 
+-    # ------------ Stage 8: QKT ------------
+-    # input1 shape: [DynB, num_kv_heads, DynN] (tile: [query_per_kvhead,D])
+-    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+-    # output shape: [DynB, num_kv_heads, DynN] (tile: [query_per_kvhead,tileN])
+-    qkt = BinaryMap(
+-        graph=step_graph,
+-        in1=expanded_query,
+-        in2=formatted_k_cache,
+-        fn=map_fn.Matmul(weight_transposed=True),
+-        write_back_mu=False,
+-        compute_bw=compute_bw["matmul"],
+-        group_id=group_id_attn,
++    partial_qk = [
++        BinaryMap(
++            graph=step_graph,
++            in1=RepeatRef(
++                step_graph,
++                query_shard,
++                ref=k_shard,
++                group_id=group_id_attn,
++            ),
++            in2=k_shard,
++            fn=map_fn.Matmul(weight_transposed=True),
++            write_back_mu=False,
++            compute_bw=compute_bw["matmul"],
++            group_id=group_id_attn,
++        )
++        for query_shard, k_shard in zip(query_shards, formatted_k_shards)
++    ]
++    qkt = balanced_add(
++        step_graph,
++        partial_qk,
++        compute_bw["matmul"],
++        group_id_attn,
+     )
+ 
+     # Stages 9-11 have two implementations. The default is the original
+@@ -3087,25 +2921,41 @@ def build_flashattn_graph_unpar(
+     )
+ 
+     # ------------ Stage 10: x V ------------
+-    # input1 shape: [DynB, num_kv_heads, DynN]  (tile: [query_per_kvhead,tileN])
+-    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
+-    # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+-    # weight_transposed=True: formatted_v_cache is natively [D,tileN] (see
+-    # Stage 4/5), matching what the target hardware's weight-stationary
+-    # matmul (MatmulT-only) requires - same convention as Stage 8's Q@K^T.
+-    mult_v = BinaryMapAccum(
+-        graph=step_graph,
+-        in1=exp,
+-        in2=formatted_v_cache,
+-        fn=map_accum_fn.Matmul(weight_transposed=True),
+-        init_fn=init_fn.Zero(
+-            shape=(model_config.query_per_kvhead, model_config.head_dim),
+-            dtype=Float32(),
+-        ),
+-        rank=1,
+-        write_back_mu=False,
+-        compute_bw=compute_bw["multv"],
+-        group_id=group_id_attn,
++    # Each V shard consumes the same skinny probability tile and accumulates
++    # only its output columns. Reassemble those columns after the GEMVs.
++    if v_cache_tp_degree == 1:
++        exp_inputs = [exp]
++    else:
++        exp_broadcast = Broadcast(
++            graph=step_graph,
++            input=exp,
++            num_consumers=v_cache_tp_degree,
++            group_id=group_id_attn,
++        )
++        exp_inputs = [
++            (exp_broadcast, shard_idx)
++            for shard_idx in range(v_cache_tp_degree)
++        ]
++
++    mult_v_shards = [
++        BinaryMapAccum(
++            graph=step_graph,
++            in1=probabilities,
++            in2=v_shard,
++            fn=map_accum_fn.Matmul(weight_transposed=True),
++            init_fn=init_fn.Zero(
++                shape=(model_config.query_per_kvhead, v_width),
++                dtype=Float32(),
++            ),
++            rank=1,
++            write_back_mu=False,
++            compute_bw=compute_bw["multv"],
++            group_id=group_id_attn,
++        )
++        for probabilities, v_shard in zip(exp_inputs, formatted_v_shards)
++    ]
++    mult_v = reassemble_column_outputs(
++        step_graph, mult_v_shards, group_id_attn
+     )
+ 
+     # ------------ Stage 11: Softmax ------------
+@@ -3139,13 +2989,28 @@ def build_flashattn_graph_unpar(
+         group_id=group_id_attn,
+     )
+ 
++    denominator = intra_tile_rowsum
++    if v_cache_tp_degree > 1:
++        denominator = Flatten(
++            graph=step_graph,
++            input=RepeatStatic(
++                graph=step_graph,
++                input=intra_tile_rowsum,
++                repeat_factor=v_cache_tp_degree,
++                group_id=group_id_attn,
++            ),
++            min_rank=0,
++            max_rank=1,
++            group_id=group_id_attn,
++        )
++
+     # input1 shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+     # input2 shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,1])
+     # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+     softmax = BinaryMap(
+         graph=step_graph,
+         in1=mult_v,
+-        in2=intra_tile_rowsum,
++        in2=denominator,
+         fn=map_fn.Div(),
+         write_back_mu=True,
+         compute_bw=compute_bw["softmax_div"],
+diff --git a/end_to_end/attention/static_parallel.py b/end_to_end/attention/static_parallel.py
+index f1002f5..7a6f2f5 100644
+--- a/end_to_end/attention/static_parallel.py
++++ b/end_to_end/attention/static_parallel.py
+@@ -252,6 +252,8 @@ def build_static(
+     # Route 3 (ELASTICY_LMASK): per-request count of padded-but-INVALID KV
+     # slots. Used only in the epilogue, to subtract n_invalid*exp(-m) from l.
+     n_invalid: Optional[torch.Tensor] = None,
++    k_cache_tp_degree: int = 1,
++    v_cache_tp_degree: int = 1,
+ ) -> Union[StepOps, Tuple[StepOps, int]]:
+     """`online_softmax` forwards to `build_flashattn_graph_unpar`: False keeps
+     the single-shot softmax, True swaps in the FlashAttention online-softmax
+@@ -262,7 +264,10 @@ def build_static(
+     (`seq_len / C`; the caller pads `seq_len` to a multiple of C first so
+     the division is exact). It rides the same MetadataGen/Flatten path as
+     `seq_len` and becomes the scans' trip count inside the online-softmax
+-    tail; `seq_len` itself keeps driving the (padded) KV cache walks."""
++    tail; `seq_len` itself keeps driving the (padded) KV cache walks.
++
++    `k_cache_tp_degree` and `v_cache_tp_degree` independently shard the K
++    and V cache columns; they are separate from batch/QKV parallelism."""
+     B = idx.shape[0]
+     query_per_kvhead = model_config.query_per_kvhead
+     head_dim = model_config.head_dim
+@@ -464,6 +469,8 @@ def build_static(
+         valid_tokens_metadata=partition_valid_tokens,
+         mask_steps_metadata=partition_mask_steps,
+         n_invalid_metadata=partition_n_invalid,
++        k_cache_tp_degree=k_cache_tp_degree,
++        v_cache_tp_degree=v_cache_tp_degree,
+     )
+ 
+     return output_stream
+diff --git a/end_to_end/dynamic_combined_elasticy.py b/end_to_end/dynamic_combined_elasticy.py
+index 8ddf384..444eaf5 100644
+--- a/end_to_end/dynamic_combined_elasticy.py
++++ b/end_to_end/dynamic_combined_elasticy.py
+@@ -162,8 +162,14 @@ def get_attention_memory_metric(
+ def run_dynamic_layer(
+     model_name: str, scale_seq=1, is_small=False, online_softmax=False, tile_seq_len=32,
+     model_config_override=None,
++    include_moe=False, moe_regions=None, moe_tile_f=None, moe_round_n=16,
++    build_only=False,
+ ) -> tuple[MultiDiGraph, ResultDict]:
+-    """`online_softmax` selects the attention tail: False keeps the single-shot
++    """`include_moe` attaches eager-merge routed experts and Qwen's shared expert.
++    `moe_regions`, `moe_tile_f`, and `moe_round_n` control expert time sharing.
++    `build_only` skips visualization and simulation for run_flow graph exports.
++
++    `online_softmax` selects the attention tail: False keeps the single-shot
+     softmax this layer has always used, True swaps in the FlashAttention
+     online-softmax cascade (see `attention/flashattn.py`).
+ 
+@@ -181,6 +187,7 @@ def run_dynamic_layer(
+     Div([1,head_dim], [1,1]), and head_dim=16 fits one sub-tile, so no adapter
+     is ever inserted. Hence the default stays 32 for it."""
+     from pathlib import Path
++    from end_to_end.moe.elasticy import attach_eager_moe, moe_parameters
+ 
+     seed = 5
+     torch.manual_seed(seed)
+@@ -375,6 +382,10 @@ def run_dynamic_layer(
+     round_N = 8
+     tile_F = 48
+ 
++    if include_moe:
++        n_par_region, tile_F, round_N = moe_parameters(
++            model_config, moe_regions, moe_tile_f, moe_round_n)
++
+     expert_per_region = model_config.n_routed_experts // n_par_region
+ 
+     base_flops = 1024  # unit flop for 128 case (no time sharing)
+@@ -479,6 +490,14 @@ def run_dynamic_layer(
+         torch.randn(actual_batch_size, model_config.n_activated_experts), dim=-1
+     )  # [B, n_activated_experts]
+ 
++    if include_moe and model_name == "qwen1_5b":
++        # Qwen1.5-MoE has norm_topk_prob=false: normalize over all 60
++        # experts, then retain top-4 probabilities without renormalizing.
++        # Routing IDs remain the measured/synthetic fixture used above.
++        expert_weights = torch.softmax(
++            torch.randn(actual_batch_size, model_config.n_routed_experts), dim=-1
++        ).topk(model_config.n_activated_experts, dim=-1).values
++
+     sim_config["expert_counts"] = expert_counts.tolist()
+ 
+     # ---------------- Expert Weights ----------------------
+@@ -506,6 +525,16 @@ def run_dynamic_layer(
+         linear_down.weight.T.detach().clone().contiguous()
+         for linear_down in linear_down_list
+     ]
++    shared_weights = None
++    if include_moe and model_name == "qwen1_5b":
++        # HF Linear weights are [out,in]; STeP consumes their transpose.
++        # Preserve the checkpoint's 5632/1408 shared/routed width ratio.
++        shared_dim = 4 * model_config.moe_inter_dim
++        shared_weights = tuple(torch.randn(rows, cols) * 0.02 for rows, cols in (
++            (model_config.dim, shared_dim), (model_config.dim, shared_dim),
++            (shared_dim, model_config.dim), (model_config.dim, 1)))
++        for weight in w_gate_list + w_up_list + w_down_list:
++            weight.normal_(mean=0.0, std=0.02)
+     # ------------------------------------------------------
+ 
+     for kv_length_var, batch_list in batch_list_b64.items():
+@@ -864,85 +893,38 @@ def run_dynamic_layer(
+                 group_id=POST_ATTENTION_LAYERNORM,
+             )[0]
+ 
++            layer_output = post_attention_layer_norm
++            if include_moe:
++                layer_output = attach_eager_moe(
++                    step_graph, post_attention_layer_norm, res_add_0_src,
++                    expert_multihot, expert_onehot, expert_weights,
++                    w_gate_list, w_up_list, w_down_list, model_config, sim_config,
++                    n_par_region=n_par_region, tile_F=tile_F, round_N=round_N,
++                    shared_weights=shared_weights,
++                )
++
++            output_group = 14 if include_moe else POST_ATTENTION_LAYERNORM
+             _ = OffChipStore(
+                 step_graph,
+                 Reshape(
+                     step_graph,
+                     Reshape(
+                         step_graph,
+-                        post_attention_layer_norm,
++                        layer_output,
+                         par_factor,
+                         0,
+                         False,
+-                        group_id=POST_ATTENTION_LAYERNORM,
++                        group_id=output_group,
+                     ),
+                     1,
+-                    1,
++                    0 if include_moe else 1,
+                     True,
+-                    group_id=POST_ATTENTION_LAYERNORM,
++                    group_id=output_group,
+                 ),
+                 4,
+-                group_id=POST_ATTENTION_LAYERNORM,
+-            )
+-            # _ = PrinterContext(step_graph, res_add_0)
+-
+-            """
+-            # [RMS Norm => MoE]
+-            # in:  [par_factor] (tile: [tile_b,HID])
+-            # out: [B] (tile: [1,HID])
+-            #   => [1,B] (tile: [1,HID])
+-            prepare_moe = ReshapePadStream(
+-                graph=step_graph,
+-                input=RetileStreamify(
+-                    graph=step_graph, input=post_attention_layer_norm, split_row=True
+-                ),
+-                chunk_size=batch,
+-                reshape_rank=0,
+-                write_back_mu=False,
+-                pad_fn=init_fn.Zero(
+-                    shape=(1, model_config.hidden_dim), dtype=Float32()
+-                ),
+-                have_pad_stream=False,
++                group_id=output_group,
+             )
+ 
+-            # Calculate the metrics so far
+-            get_attention_memory_metric(result_dict, step_graph)
+-            result_dict["attention_metric"]["flops"] = attention_flops(
+-                model_config, num_token_list
+-            )
+-            attention_alloc_compute(result_dict, step_graph)
+-
+-            # Call the function to build the graph for the MoE part & residual add
+-            # & Calculate the metric for the MoE part
+-
+-            # input1 (prepare_moe): [1,B] (tile: [1,HID])
+-            # input2 (res_add_0):   [par_factor] (tile: [tile_b,HID])
+-            # output: [1,B] (tile: [1,HID])
+-            moe_output = build_and_calculate_dyn_moe_metric(
+-                step_graph,
+-                prepare_moe,
+-                res_add_0,
+-                expert_multihot,
+-                expert_onehot,
+-                expert_weights,
+-                w_gate_list,
+-                w_up_list,
+-                w_down_list,
+-                model_config,
+-                sim_config,
+-                batch,
+-                round_N,
+-                tile_F,
+-                n_par_region,
+-                result_dict,
+-            )
+-
+-            _ = ConsumerContext(
+-                graph=step_graph,
+-                input=moe_output,
+-            )
+-
+-            """
+             # The gating network has to be in here, but to preserve the
+             # expert routing data, we replace it with a SelectGen node for now.
+             # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
+@@ -987,6 +969,10 @@ def run_dynamic_layer(
+ 
+             step_graph = infer_broadcast(step_graph)
+ 
++            if build_only:
++                result_dict["cycles"] = None
++                continue
++
+             OUTPUT_FILENAME = "qkv_gen_attention"
+             save_graph_format(
+                 step_graph,
+diff --git a/end_to_end/dynamic_combined_elasticy_seq_tp.py b/end_to_end/dynamic_combined_elasticy_seq_tp.py
+new file mode 100644
+index 0000000..81b3039
+--- /dev/null
++++ b/end_to_end/dynamic_combined_elasticy_seq_tp.py
+@@ -0,0 +1,22 @@
++"""Separate dynamic layer variant with explicit sequence-block KV parallelism.
++
++Set sequence_tp_degree, k_cache_tp_degree and v_cache_tp_degree independently
++of projection parallelism. This uses the default unstabilized softmax and preserves
++the baseline's treatment of unused positions inside the final logical tile;
++online softmax and extra masking modes are not supported.
++"""
++
++from functools import partial
++
++from end_to_end.attention.sequence_tp import build_static_sequence_tp
++from end_to_end.dynamic_combined_elasticy_tp import run_dynamic_layer as _run_dynamic_layer
++
++
++def run_dynamic_layer(model_name, *, sequence_tp_degree: int = 2,
++                      k_cache_tp_degree: int = 1, v_cache_tp_degree: int = 1, **kwargs):
++    """Partition sequence blocks and optionally each block's K/V columns."""
++    return _run_dynamic_layer(
++        model_name=model_name,
++        **dict(kwargs, k_cache_tp_degree=k_cache_tp_degree, v_cache_tp_degree=v_cache_tp_degree),
++        attention_builder=partial(build_static_sequence_tp, sequence_tp_degree=sequence_tp_degree),
++    )
+diff --git a/end_to_end/dynamic_combined_elasticy_tp.py b/end_to_end/dynamic_combined_elasticy_tp.py
+index a5805a1..2ccec74 100644
+--- a/end_to_end/dynamic_combined_elasticy_tp.py
++++ b/end_to_end/dynamic_combined_elasticy_tp.py
+@@ -137,8 +137,7 @@ def get_attention_memory_metric(
+         else:
+             raise ValueError(f"Node {node} in the graph is not a StepOps")
+ 
+-    # ============= Off-chip memory traffic ==============
+-    print(f"total_off_chip_traffic: {total_off_chip_traffic}")
++    # ============= Off-chip memory traffic =======    print(f"total_off_chip_traffic: {total_off_chip_traffic}")
+     free_symbols = sorted(total_off_chip_traffic.free_symbols, key=str)
+ 
+     sub_dict = {
+@@ -154,16 +153,24 @@ def get_attention_memory_metric(
+         "off_chip_traffic_byte_equation"
+     ] = total_off_chip_traffic_equation
+ 
+-    # ============== On-chip memory requirement ==============
+-    print(f"total_on_chip_requirement: {total_on_chip_requirement}")
++    # ============== On-chip memory requirement =======    print(f"total_on_chip_requirement: {total_on_chip_requirement}")
+     result_dict["attention_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
+ 
+ 
+ def run_dynamic_layer(
+     model_name: str, scale_seq=1, is_small=False, online_softmax=False, tile_seq_len=32,
+     model_config_override=None,
++    include_moe=False, moe_regions=None, moe_tile_f=None, moe_round_n=16,
++    build_only=False,
++    k_cache_tp_degree: int = 1,
++    v_cache_tp_degree: int = 1,
++    attention_builder=None,
+ ) -> tuple[MultiDiGraph, ResultDict]:
+-    """`online_softmax` selects the attention tail: False keeps the single-shot
++    """`include_moe` attaches eager-merge routed experts and Qwen's shared expert.
++    `moe_regions`, `moe_tile_f`, and `moe_round_n` control expert time sharing.
++    `build_only` skips visualization and simulation for run_flow graph exports.
++
++    `online_softmax` selects the attention tail: False keeps the single-shot
+     softmax this layer has always used, True swaps in the FlashAttention
+     online-softmax cascade (see `attention/flashattn.py`).
+ 
+@@ -179,8 +186,12 @@ def run_dynamic_layer(
+ 
+     The single-shot path is unaffected: its only broadcast is
+     Div([1,head_dim], [1,1]), and head_dim=16 fits one sub-tile, so no adapter
+-    is ever inserted. Hence the default stays 32 for it."""
++    is ever inserted. Hence the default stays 32 for it.
++
++    `k_cache_tp_degree` and `v_cache_tp_degree` independently shard cache
++    columns and do not change this layer's existing batch/QKV parallelism."""
+     from pathlib import Path
++    from end_to_end.moe.elasticy import attach_eager_moe, moe_parameters
+ 
+     seed = 5
+     torch.manual_seed(seed)
+@@ -375,6 +386,10 @@ def run_dynamic_layer(
+     round_N = 8
+     tile_F = 48
+ 
++    if include_moe:
++        n_par_region, tile_F, round_N = moe_parameters(
++            model_config, moe_regions, moe_tile_f, moe_round_n)
++
+     expert_per_region = model_config.n_routed_experts // n_par_region
+ 
+     base_flops = 1024  # unit flop for 128 case (no time sharing)
+@@ -479,6 +494,14 @@ def run_dynamic_layer(
+         torch.randn(actual_batch_size, model_config.n_activated_experts), dim=-1
+     )  # [B, n_activated_experts]
+ 
++    if include_moe and model_name == "qwen1_5b":
++        # Qwen1.5-MoE has norm_topk_prob=false: normalize over all 60
++        # experts, then retain top-4 probabilities without renormalizing.
++        # Routing IDs remain the measured/synthetic fixture used above.
++        expert_weights = torch.softmax(
++            torch.randn(actual_batch_size, model_config.n_routed_experts), dim=-1
++        ).topk(model_config.n_activated_experts, dim=-1).values
++
+     sim_config["expert_counts"] = expert_counts.tolist()
+ 
+     # ---------------- Expert Weights ----------------------
+@@ -506,6 +529,16 @@ def run_dynamic_layer(
+         linear_down.weight.T.detach().clone().contiguous()
+         for linear_down in linear_down_list
+     ]
++    shared_weights = None
++    if include_moe and model_name == "qwen1_5b":
++        # HF Linear weights are [out,in]; STeP consumes their transpose.
++        # Preserve the checkpoint's 5632/1408 shared/routed width ratio.
++        shared_dim = 4 * model_config.moe_inter_dim
++        shared_weights = tuple(torch.randn(rows, cols) * 0.02 for rows, cols in (
++            (model_config.dim, shared_dim), (model_config.dim, shared_dim),
++            (shared_dim, model_config.dim), (model_config.dim, 1)))
++        for weight in w_gate_list + w_up_list + w_down_list:
++            weight.normal_(mean=0.0, std=0.02)
+     # ------------------------------------------------------
+ 
+     for kv_length_var, batch_list in batch_list_b64.items():
+@@ -741,7 +774,9 @@ def run_dynamic_layer(
+             #      (idx) 4 x [16] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+             #      (seq_len) 4 x [16] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+             #      (offset) 4 x [16] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+-            par_atten_output = build_static(
++            # A separate sequence-TP example can reuse the layer plumbing
++            # without changing the default within-head TP attention builder.
++            par_atten_output = (build_static if attention_builder is None else attention_builder)(
+                 step_graph=step_graph,
+                 model_config=model_config,
+                 query=merged_q,
+@@ -804,6 +839,8 @@ def run_dynamic_layer(
+                     if os.environ.get("ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE", "1") != "0"
+                     else None
+                 ),
++                k_cache_tp_degree=k_cache_tp_degree,
++                v_cache_tp_degree=v_cache_tp_degree,
+             )
+ 
+             # [Reshape & o_proj]
+@@ -866,85 +903,38 @@ def run_dynamic_layer(
+                 group_id=POST_ATTENTION_LAYERNORM,
+             )[0]
+ 
++            layer_output = post_attention_layer_norm
++            if include_moe:
++                layer_output = attach_eager_moe(
++                    step_graph, post_attention_layer_norm, res_add_0_src,
++                    expert_multihot, expert_onehot, expert_weights,
++                    w_gate_list, w_up_list, w_down_list, model_config, sim_config,
++                    n_par_region=n_par_region, tile_F=tile_F, round_N=round_N,
++                    shared_weights=shared_weights,
++                )
++
++            output_group = 14 if include_moe else POST_ATTENTION_LAYERNORM
+             _ = OffChipStore(
+                 step_graph,
+                 Reshape(
+                     step_graph,
+                     Reshape(
+                         step_graph,
+-                        post_attention_layer_norm,
++                        layer_output,
+                         par_factor,
+                         0,
+                         False,
+-                        group_id=POST_ATTENTION_LAYERNORM,
++                        group_id=output_group,
+                     ),
+                     1,
+-                    1,
++                    0 if include_moe else 1,
+                     True,
+-                    group_id=POST_ATTENTION_LAYERNORM,
++                    group_id=output_group,
+                 ),
+                 4,
+-                group_id=POST_ATTENTION_LAYERNORM,
+-            )
+-            # _ = PrinterContext(step_graph, res_add_0)
+-
+-            """
+-            # [RMS Norm => MoE]
+-            # in:  [par_factor] (tile: [tile_b,HID])
+-            # out: [B] (tile: [1,HID])
+-            #   => [1,B] (tile: [1,HID])
+-            prepare_moe = ReshapePadStream(
+-                graph=step_graph,
+-                input=RetileStreamify(
+-                    graph=step_graph, input=post_attention_layer_norm, split_row=True
+-                ),
+-                chunk_size=batch,
+-                reshape_rank=0,
+-                write_back_mu=False,
+-                pad_fn=init_fn.Zero(
+-                    shape=(1, model_config.hidden_dim), dtype=Float32()
+-                ),
+-                have_pad_stream=False,
++                group_id=output_group,
+             )
+ 
+-            # Calculate the metrics so far
+-            get_attention_memory_metric(result_dict, step_graph)
+-            result_dict["attention_metric"]["flops"] = attention_flops(
+-                model_config, num_token_list
+-            )
+-            attention_alloc_compute(result_dict, step_graph)
+-
+-            # Call the function to build the graph for the MoE part & residual add
+-            # & Calculate the metric for the MoE part
+-
+-            # input1 (prepare_moe): [1,B] (tile: [1,HID])
+-            # input2 (res_add_0):   [par_factor] (tile: [tile_b,HID])
+-            # output: [1,B] (tile: [1,HID])
+-            moe_output = build_and_calculate_dyn_moe_metric(
+-                step_graph,
+-                prepare_moe,
+-                res_add_0,
+-                expert_multihot,
+-                expert_onehot,
+-                expert_weights,
+-                w_gate_list,
+-                w_up_list,
+-                w_down_list,
+-                model_config,
+-                sim_config,
+-                batch,
+-                round_N,
+-                tile_F,
+-                n_par_region,
+-                result_dict,
+-            )
+-
+-            _ = ConsumerContext(
+-                graph=step_graph,
+-                input=moe_output,
+-            )
+-
+-            """
+             # The gating network has to be in here, but to preserve the
+             # expert routing data, we replace it with a SelectGen node for now.
+             # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
+@@ -989,6 +979,10 @@ def run_dynamic_layer(
+ 
+             step_graph = infer_broadcast(step_graph)
+ 
++            if build_only:
++                result_dict["cycles"] = None
++                continue
++
+             OUTPUT_FILENAME = "qkv_gen_attention"
+             save_graph_format(
+                 step_graph,
+diff --git a/end_to_end/moe/dynamic_timemultiplex.py b/end_to_end/moe/dynamic_timemultiplex.py
+index f066eef..963d461 100644
+--- a/end_to_end/moe/dynamic_timemultiplex.py
++++ b/end_to_end/moe/dynamic_timemultiplex.py
+@@ -42,9 +42,10 @@
+     EagerMerge,
+     Flatten,
+     Reshape,
++    get_stream,
+ )
+ from step_py.ops import LinearOffChipLoad as OffChipLoad
+-from step_py.utility_ops import SelectGen, ExpertAddrGen
++from step_py.utility_ops import SelectGen, ExpertAddrGen, ConsumerContext, MetadataGen
+ from step_py.functions import map_fn, init_fn, accum_fn, map_accum_fn
+ from step_py.datatype import Float32, Tile, DynTile
+ 
+@@ -71,9 +72,11 @@ def build_dyn_tile_timemultiplex_graph(
+     round_N: int,  # M
+     tile_F: int,  # Gate & Up (K), Down (N)
+     n_par_region: int,
++    fixed_tiles: bool = False,
+ ) -> Tuple[Union[StepOps, Tuple[StepOps, int]], int, int, int, List[StepOps]]:
+     """
+-    Constructs the STeP graph
++    Constructs the STeP graph. `fixed_tiles` uses bounded round_N-row tiles
++    for hwsim while retaining dynamic routing and eager expert time sharing.
+     """
+     op_list = []
+ 
+@@ -87,6 +90,17 @@ def build_dyn_tile_timemultiplex_graph(
+     F = model_config.moe_inter_dim
+     D = model_config.dim
+ 
++    if fixed_tiles:
++        # Hardware GEMMs consume transposed weights directly. Store each
++        # expert in that layout so push_transpose need not rewrite random
++        # address readers (which that pass does not support).
++        def transpose_bank(bank, rows, cols):
++            return bank.reshape(expert_per_region, rows, cols).transpose(1, 2).reshape(
++                expert_per_region * cols, rows).contiguous()
++        w_gate_list = [transpose_bank(w, D, F) for w in w_gate_list]
++        w_up_list = [transpose_bank(w, D, F) for w in w_up_list]
++        w_down_list = [transpose_bank(w, F, D) for w in w_down_list]
++
+     # ------------ Stage 1: Load input tensor ------------
+     # - tensor shape: [B, D]
+     # - stream shape: [1, B] (tile: [1, D])
+@@ -144,27 +158,26 @@ def build_dyn_tile_timemultiplex_graph(
+     reshape_ops = []
+     round_to_16 = []
+     for i in range(model_config.n_routed_experts):
+-        reshape_op = Reshape(
+-            step_graph,
+-            (unchunked_expert_feature_streams, i),
+-            round_N,
+-            0,
+-            write_back_mu=False,
+-            add_outer_dim=True,
+-            pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
+-        )
++        if fixed_tiles:
++            reshape_op = ReshapePadStream(
++                step_graph, (unchunked_expert_feature_streams, i), round_N, 0,
++                write_back_mu=False,
++                pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
++                have_pad_stream=False,
++            )
++            round_to_16.append(reshape_op)
++        else:
++            reshape_op = Reshape(
++                step_graph, (unchunked_expert_feature_streams, i), round_N, 0,
++                write_back_mu=False, add_outer_dim=True,
++                pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
++            )
++            flatten_op = Flatten(step_graph, reshape_op, min_rank=0, max_rank=1)
++            round_to_16.append(flatten_op)
++            op_list.append(flatten_op)
+         reshape_ops.append(reshape_op)
+         op_list.append(reshape_op)
+ 
+-        flatten_op = Flatten(
+-            step_graph,
+-            reshape_op,
+-            min_rank=0,
+-            max_rank=1,
+-        )
+-        round_to_16.append(flatten_op)
+-        op_list.append(flatten_op)
+-
+     # In this case, we don't need to specify the outermost 1 is a dynamic dim
+     # as it gets flattened with the dyn dim
+ 
+@@ -175,9 +188,9 @@ def build_dyn_tile_timemultiplex_graph(
+         Accum(
+             step_graph,
+             stream_i,
+-            DynTile(
++            (Tile(Float32(), (round_N, D)) if fixed_tiles else DynTile(
+                 tile_dtype=Float32(), shape=(stream_i.stream.shape[1], D)
+-            ),  # output type
++            )),  # output type
+             accum_fn.RetileRow(),
+             init_fn.Empty(shape=(0, D), dtype=Float32()),
+             1,
+@@ -219,15 +232,58 @@ def build_dyn_tile_timemultiplex_graph(
+     # 5.3: Generate addresses for expert loading
+     # - input stream shape:   [Σdyn_1]                 x n_par_region (dtype: Multihot)
+     # - output stream shape:  [Σdyn_1, F // tile_F, 1] x n_par_region (dtype: u64)
+-    expert_addr_gen = [
+-        ExpertAddrGen(
+-            graph=step_graph,
+-            input=merged_feature_streams[i].select_tuple(),
+-            num_tile_per_expert=F // tile_F,
+-            expert_addr_base=0,
+-        )
+-        for i in range(n_par_region)
+-    ]
++    if fixed_tiles:
++        # hwsim has no ExpertAddrGen lowering. Feed each expert's address
++        # sequence through the SAME eager selection, so arbitrary merge order
++        # still chooses the correct bank. Counts come from the routing fixture.
++        expert_addr_gen = []
++        counts = expert_multihot.sum(dim=0).tolist()
++        for region in range(n_par_region):
++            address_streams = []
++            for local_expert in range(expert_per_region):
++                expert = region * expert_per_region + local_expert
++                chunks = (int(counts[expert]) + round_N - 1) // round_N
++                addresses = torch.arange(F // tile_F, dtype=torch.int64)
++                addresses = addresses + local_expert * (F // tile_F)
++                metadata = MetadataGen(addresses.repeat(max(1, chunks), 1).to(torch.uint64))
++                if chunks:
++                    flattened = Flatten(step_graph, metadata, 1, 2)
++                    op_list.append(flattened)
++                else:
++                    # Hardware readers cannot have zero-length images. Drain
++                    # one dummy address group into a sink to produce an empty
++                    # stream with real stop tokens for the inactive expert.
++                    discard = SelectGen(is_multihot=True, tensor=torch.tensor([[0, 1]]), n=2)
++                    partition = FlatPartition(
++                        step_graph, metadata, discard, partition_rank=1,
++                        switch_cycles=[1, 1], write_back_mu=False, num_consumers=2)
++                    sink = ConsumerContext(step_graph, (partition, 1))
++                    flattened = (partition, 0)
++                    get_stream(flattened).shape = (0, F // tile_F)
++                    op_list.extend([discard, partition, sink])
++                address_streams.append(flattened)
++                op_list.append(metadata)
++            addresses = FlatReassemble(
++                step_graph, address_streams, merged_feature_streams[region].select_tuple(),
++                reassemble_rank=1, switch_cycles=[1] * expert_per_region,
++                write_back_mu=False)
++            # EagerMerge always chooses exactly one input: remove the
++            # singleton selection dimension introduced by FlatReassemble.
++            flat_addresses = Flatten(step_graph, addresses, 1, 2)
++            flat_addresses.stream.shape = get_stream(merged_feature_streams[region].select_tuple()).shape + (F // tile_F,)
++            ready = RepeatStatic(step_graph, flat_addresses, 1)
++            op_list.extend([addresses, flat_addresses])
++            expert_addr_gen.append(ready)
++    else:
++        expert_addr_gen = [
++            ExpertAddrGen(
++                graph=step_graph,
++                input=merged_feature_streams[i].select_tuple(),
++                num_tile_per_expert=F // tile_F,
++                expert_addr_base=0,
++            )
++            for i in range(n_par_region)
++        ]
+     op_list.extend(expert_addr_gen)
+ 
+     # ------------ Stage 6: Load up parameters ------------
+@@ -239,8 +295,8 @@ def build_dyn_tile_timemultiplex_graph(
+             graph=step_graph,
+             raddr=expert_addr_gen[i],
+             underlying=w_up_list[i],
+-            tile_row=D,
+-            tile_col=tile_F,
++            tile_row=tile_F if fixed_tiles else D,
++            tile_col=D if fixed_tiles else tile_F,
+             base_addr_byte=0,
+             par_dispatch=sim_config["par_dispatch"],
+             mock_bf16=sim_config["mock_bf16"],
+@@ -273,7 +329,7 @@ def build_dyn_tile_timemultiplex_graph(
+             step_graph,
+             feature,
+             weight,
+-            map_fn.DynMatmul(weight_transposed=False),
++            (map_fn.Matmul if fixed_tiles else map_fn.DynMatmul)(weight_transposed=fixed_tiles),
+             False,
+             sim_config["up_compute_bw"],
+         )
+@@ -291,8 +347,8 @@ def build_dyn_tile_timemultiplex_graph(
+             graph=step_graph,
+             raddr=expert_addr_gen[i],
+             underlying=w_gate_list[i],
+-            tile_row=D,
+-            tile_col=tile_F,
++            tile_row=tile_F if fixed_tiles else D,
++            tile_col=D if fixed_tiles else tile_F,
+             base_addr_byte=0,
+             par_dispatch=sim_config["par_dispatch"],
+             mock_bf16=sim_config["mock_bf16"],
+@@ -324,7 +380,7 @@ def build_dyn_tile_timemultiplex_graph(
+             step_graph,
+             feature,
+             weight,
+-            map_fn.DynMatmul(weight_transposed=False),
++            (map_fn.Matmul if fixed_tiles else map_fn.DynMatmul)(weight_transposed=fixed_tiles),
+             False,
+             sim_config["gate_compute_bw"],
+         )
+@@ -380,8 +436,8 @@ def build_dyn_tile_timemultiplex_graph(
+             graph=step_graph,
+             raddr=expert_addr_gen[i],
+             underlying=w_down_list[i],
+-            tile_row=tile_F,
+-            tile_col=D,
++            tile_row=D if fixed_tiles else tile_F,
++            tile_col=tile_F if fixed_tiles else D,
+             base_addr_byte=0,
+             par_dispatch=sim_config["par_dispatch"],
+             mock_bf16=sim_config["mock_bf16"],
+@@ -414,8 +470,9 @@ def build_dyn_tile_timemultiplex_graph(
+             step_graph,
+             feature,
+             weight,
+-            map_accum_fn.DynMatmul(weight_transposed=False),
+-            init_fn.Empty(shape=(0, D), dtype=Float32()),
++            (map_accum_fn.Matmul if fixed_tiles else map_accum_fn.DynMatmul)(weight_transposed=fixed_tiles),
++            (init_fn.Zero(shape=(round_N, D), dtype=Float32()) if fixed_tiles
++             else init_fn.Empty(shape=(0, D), dtype=Float32())),
+             1,
+             False,
+             sim_config["down_compute_bw"],
+@@ -462,15 +519,20 @@ def build_dyn_tile_timemultiplex_graph(
+     # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
+     # - input stream shape:  [dyn_1] (tile: [Dyn, D])
+     # - output stream shape: [dyn_1] (tile: [1, D])
+-    down_feature_streams = [
+-        RetileStreamify(
+-            graph=step_graph,
+-            input=(per_expert_results[i // expert_per_region], i % expert_per_region),
+-            split_row=True,
+-            filter_mask=True,
+-        )
+-        for i in range(model_config.n_routed_experts)
+-    ]
++    down_feature_streams = []
++    for i in range(model_config.n_routed_experts):
++        source = (per_expert_results[i // expert_per_region], i % expert_per_region)
++        if fixed_tiles:
++            # Preserve the logical-tile boundary through hardware row splitting,
++            # including streams that contain only a single expert chunk.
++            source = Reshape(step_graph, source, 1, 0, False)
++            op_list.append(source)
++        rows = RetileStreamify(step_graph, source, split_row=True,
++                               filter_mask=not fixed_tiles)
++        if fixed_tiles:
++            op_list.append(rows)
++            rows = Flatten(step_graph, rows, 0, 1)
++        down_feature_streams.append(rows)
+     op_list.extend(down_feature_streams)
+ 
+     # Replace the Dyndim with the actual value
+@@ -478,7 +540,8 @@ def build_dyn_tile_timemultiplex_graph(
+         unchunked_expert_feature_streams.stream_list, down_feature_streams
+     ):
+         dyn_i = partitioned_stream.shape[0]
+-        retiled_stream.stream.shape = (dyn_i,)
++        if not fixed_tiles:
++            retiled_stream.stream.shape = (dyn_i,)
+ 
+     # ------------ Stage 13: Partition the scalar weights ------------
+     # - input stream shape:   [1, B, n_activated experts] (tile: [1, 1])
+@@ -497,6 +560,23 @@ def build_dyn_tile_timemultiplex_graph(
+     )
+     op_list.append(expert_weight_streams)
+ 
++    scalar_weights = [(expert_weight_streams, i) for i in range(model_config.n_routed_experts)]
++    if fixed_tiles:
++        # The backend has no implicit valid-row mask on fixed tiles. Pad the
++        # matching scalar weights with zeros and drain all padded expert rows.
++        scalar_weights = []
++        for i in range(model_config.n_routed_experts):
++            padded = ReshapePadStream(
++                step_graph, (expert_weight_streams, i), round_N, 0,
++                write_back_mu=False,
++                pad_fn=init_fn.Zero(shape=(1, 1), dtype=Float32()),
++                have_pad_stream=False)
++            flat = Flatten(step_graph, padded, 0, 1)
++            op_list.extend([padded, flat])
++            # The feature and scalar partitions have the same routing counts.
++            down_feature_streams[i].stream.shape = flat.stream.shape
++            scalar_weights.append(flat)
++
+     # ------------ Stage 14: Compute the weighted features ------------
+     # - input1 stream shape:   [Dyn] (tile: [1, 1])
+     # - input2 stream shape:   [Dyn] (tile: [1, D])
+@@ -504,7 +584,7 @@ def build_dyn_tile_timemultiplex_graph(
+     weighted_feature_streams = [
+         BinaryMap(
+             step_graph,
+-            (expert_weight_streams, i),
++            scalar_weights[i],
+             down_feature_streams[i],
+             map_fn.Mul(),
+             False,
+@@ -519,15 +599,31 @@ def build_dyn_tile_timemultiplex_graph(
+ 
+     # ------------ Stage 15: Reassemble the weighted features ------------
+     # Reassemble
++    reassemble_selection = expert_multihot
++    extra_rows = 0
++    if fixed_tiles:
++        counts = expert_multihot.sum(dim=0)
++        padding = (-counts) % round_N
++        extra_rows = int(padding.max())
++        extra = (torch.arange(extra_rows)[:, None] < padding[None, :]).to(expert_multihot.dtype)
++        reassemble_selection = torch.cat([expert_multihot, extra], dim=0)
+     feature_select_gen_reassemble = SelectGen(
+-        is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
++        is_multihot=True, tensor=reassemble_selection, n=model_config.n_routed_experts
+     )
+     op_list.append(feature_select_gen_reassemble)
++    reassemble_control = feature_select_gen_reassemble
++    if fixed_tiles:
++        # Scalar selectors have no physical tile axes in hwsim. Explicit
++        # singleton axes align their stop ranks with tensor reassembly; they
++        # are removed after the expert sum, preserving the logical output.
++        for _ in range(2):
++            reassemble_control = RepeatStatic(step_graph, reassemble_control, 1)
++            op_list.append(reassemble_control)
+ 
+     reassembled_stream = FlatReassemble(
+         step_graph,
+         weighted_feature_streams,  # [Dyn] # type: ignore (Cannot infer type of weighted_feature_streams properly)
+-        feature_select_gen_reassemble,  # [1, B]
++        reassemble_control,  # [1, B] plus scalar/tensor boundary axes
+         reassemble_rank=0,
+         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
+         write_back_mu=False,
+@@ -546,19 +642,39 @@ def build_dyn_tile_timemultiplex_graph(
+         sim_config["accum_compute_bw"],
+     )  # [1, B] (tile: [1, D])
+     op_list.append(accumed_stream)
++    if fixed_tiles:
++        accumed_stream = Flatten(step_graph, accumed_stream, 0, 2)
++        op_list.append(accumed_stream)
+ 
+     allocated_comp_flops += sim_config["accum_compute_bw"]
+ 
+     # [1,64] (tile: [1,HID])
+     # [64]
+     # [4,16] (tile: [1,HID])
+-    flatten_accumed = Flatten(step_graph, accumed_stream, 0, 1)
+-    op_list.append(flatten_accumed)
+-
++    if fixed_tiles and extra_rows:
++        selection = torch.zeros(batch + extra_rows, 2, dtype=torch.int64)
++        selection[:batch, 0] = 1
++        selection[batch:, 1] = 1
++        select_valid = SelectGen(is_multihot=True, tensor=selection, n=2)
++        trimmed = FlatPartition(
++            step_graph, accumed_stream, select_valid, partition_rank=0,
++            switch_cycles=[1, 1], write_back_mu=False, num_consumers=2)
++        sink_padding = ConsumerContext(step_graph, (trimmed, 1))
++        # This selection keeps exactly the original batch in original order.
++        get_stream((trimmed, 0)).shape = (batch,)
++        flatten_accumed = (trimmed, 0)
++        op_list.extend([select_valid, trimmed, sink_padding])
++    else:
++        flatten_accumed = Flatten(step_graph, accumed_stream, 0, 1)
++    if isinstance(flatten_accumed, StepOps):
++        op_list.append(flatten_accumed)
++
++    # Match the caller's residual tiling (the combined layers use B / par_factor).
++    output_tile_rows = get_stream(input_for_res_add).stream_dtype.shape[0]
+     reshape_moe_output = ReshapePadStream(
+         graph=step_graph,
+         input=flatten_accumed,
+-        chunk_size=16,
++        chunk_size=output_tile_rows,
+         reshape_rank=0,
+         write_back_mu=False,
+         pad_fn=init_fn.Zero(shape=(1, model_config.hidden_dim), dtype=Float32()),
+@@ -569,7 +685,7 @@ def build_dyn_tile_timemultiplex_graph(
+     pack_output = Accum(
+         graph=step_graph,
+         input=reshape_moe_output,
+-        output_stream_dtype=Tile(Float32(), (16, model_config.hidden_dim)),
++        output_stream_dtype=Tile(Float32(), (output_tile_rows, model_config.hidden_dim)),
+         fn=accum_fn.RetileRow(),
+         init_fn=init_fn.Empty(shape=(0, model_config.hidden_dim), dtype=Float32()),
+         accum_rank=1,
+diff --git a/end_to_end/moe/elasticy.py b/end_to_end/moe/elasticy.py
+new file mode 100644
+index 0000000..9fff356
+--- /dev/null
++++ b/end_to_end/moe/elasticy.py
+@@ -0,0 +1,109 @@
++"""Attach the eager-merge, time-multiplexed expert implementation to a layer.
++
++Weights use STeP's input-by-output layout, i.e. transposed from PyTorch Linear.
++Routing is supplied as a fixture, as in the existing end-to-end programs.
++"""
++import math
++
++import torch
++
++from end_to_end.moe.dynamic_timemultiplex import build_dyn_tile_timemultiplex_graph
++from step_py.datatype import Float32
++from step_py.functions import init_fn, map_fn
++from step_py.ops import (BinaryMap, Flatten, LinearOffChipLoad, RepeatStatic, Reshape,
++                         ReshapePadStream, RetileStreamify, UnaryMap, get_stream)
++
++
++def moe_parameters(config, n_par_region=None, tile_F=None, round_N=16):
++    """Prefer four shared regions and hardware-aligned, at-most-128-wide tiles."""
++    experts, width = config.n_routed_experts, config.moe_inter_dim
++    if n_par_region is None:
++        n_par_region = max(n for n in range(1, min(4, experts) + 1) if experts % n == 0)
++    if tile_F is None:
++        candidates = [n for n in range(16, min(128, width) + 1, 16) if width % n == 0]
++        tile_F = max(candidates) if candidates else math.gcd(width, 128)
++    for name, value in (("n_par_region", n_par_region), ("tile_F", tile_F), ("round_N", round_N)):
++        if type(value) is not int or value <= 0:
++            raise ValueError(f"{name} must be a positive integer")
++    if experts % n_par_region or width % tile_F:
++        raise ValueError("MoE regions must divide expert count and tile_F must divide expert width")
++    return n_par_region, tile_F, round_N
++
++
++def attach_eager_moe(graph, normalized, residual, expert_multihot, expert_onehot,
++                     expert_weights, w_gate, w_up, w_down, config, sim_config,
++                     *, n_par_region=None, tile_F=None, round_N=16, group_id=14,
++                     shared_weights=None):
++    """Return routed experts + optional Qwen shared expert + original residual.
++
++    Each region's random readers address a contiguous bank of whole experts.
++    Concatenating input-by-output matrices along rows gives ExpertAddrGen's
++    expert-major, then intermediate-tile address order for all three matrices.
++    """
++    n_par_region, tile_F, round_N = moe_parameters(config, n_par_region, tile_F, round_N)
++    batch = expert_weights.shape[0]
++    before = set(graph)
++    per_region = config.n_routed_experts // n_par_region
++
++    def pack(weights, shape):
++        if len(weights) != config.n_routed_experts or any(tuple(w.shape) != shape for w in weights):
++            raise ValueError(f"Expected {config.n_routed_experts} expert matrices of shape {shape}")
++        return [torch.cat(weights[i:i + per_region], dim=0).contiguous()
++                for i in range(0, len(weights), per_region)]
++
++    gate = pack(w_gate, (config.dim, config.moe_inter_dim))
++    up = pack(w_up, (config.dim, config.moe_inter_dim))
++    down = pack(w_down, (config.moe_inter_dim, config.dim))
++    if shared_weights is not None:
++        shared = build_shared_expert(graph, normalized, shared_weights, sim_config, group_id)
++        residual = BinaryMap(graph, residual, shared, map_fn.Add(), False,
++                             sim_config["compute_bw"]["exp"], group_id=group_id)
++    # Give the hardware row-streamifier an explicit logical-tile boundary.
++    # Remove the singleton again after splitting rows, preserving token order.
++    tokenized = RetileStreamify(
++        graph, Reshape(graph, normalized, 1, 0, False), split_row=True)
++    tokenized = Flatten(graph, tokenized, 0, 1)
++    prepared = ReshapePadStream(
++        graph, tokenized,
++        chunk_size=batch, reshape_rank=0, write_back_mu=False,
++        pad_fn=init_fn.Zero(shape=(1, config.hidden_dim), dtype=Float32()),
++        have_pad_stream=False)
++    output, _, _, _, _ = build_dyn_tile_timemultiplex_graph(
++        graph, prepared, residual, expert_multihot, expert_onehot, expert_weights,
++        gate, up, down, config, sim_config, batch, round_N, tile_F, n_par_region,
++        fixed_tiles=True)
++    for node in set(graph) - before:
++        node.group_id = group_id
++    return output
++
++
++def build_shared_expert(graph, input_stream, weights, sim_config, group_id):
++    """Qwen's always-active SwiGLU expert, weighted by sigmoid(x @ shared_gate)."""
++    gate, up, down, router = weights
++    count = int(math.prod(get_stream(input_stream).shape))
++    bw = sim_config["compute_bw"]["exp"]
++
++    def linear(source, weight):
++        # Hardware consumes transposed GEMM weights. Store that layout before
++        # repeating it so lowering need not push a transpose through RepeatStatic.
++        weight = weight.T.contiguous()
++        load = LinearOffChipLoad(
++            underlying=weight, stride=(1, 1), out_shape_tiled=(1, 1),
++            tile_row=weight.shape[0], tile_col=weight.shape[1],
++            par_dispatch=sim_config["par_dispatch"], mock_bf16=sim_config["mock_bf16"],
++            group_id=group_id)
++        load = Flatten(graph, load, 0, 2, group_id=group_id)
++        if count > 1:
++            load = Flatten(graph, RepeatStatic(graph, load, count), 0, 1)
++        return BinaryMap(graph, source, load, map_fn.Matmul(weight_transposed=True),
++                         False, bw, group_id=group_id)
++
++    activated = UnaryMap(graph, linear(input_stream, gate), map_fn.Silu(), False, bw)
++    hidden = BinaryMap(graph, activated, linear(input_stream, up), map_fn.Mul(), False, bw)
++    output = linear(hidden, down)
++    logits = linear(input_stream, router)
++    neg = UnaryMap(graph, logits, map_fn.MulImmediate(-1.0), False, bw)
++    exp = UnaryMap(graph, neg, map_fn.Exp(), False, bw)
++    denominator = UnaryMap(graph, exp, map_fn.AddImmediate(1.0), False, bw)
++    # Dividing by 1 + exp(-logits) applies sigmoid without a new operator.
++    return BinaryMap(graph, output, denominator, map_fn.Div(), False, bw)
+diff --git a/src/step_py/ops.py b/src/step_py/ops.py
+index d3f1322..df70d04 100644
+--- a/src/step_py/ops.py
++++ b/src/step_py/ops.py
+@@ -2237,35 +2237,48 @@ def __init__(
+         self.write_back_mu = write_back_mu
+ 
+         in_stream: Stream = get_stream(input)
+-        assert (
+-            parallelize_rank == in_stream.rank
+-        ), "Parallelize rank must be the same as the rank of the input stream"
+-
+-        if isinstance(in_stream.shape[0], DynDim):
+-            # As the cases for use, we sum all the parallel regions, we simply do a truediv
++        if parallelize_rank == 0 and in_stream.rank > 0:
++            innermost = in_stream.shape[-1]
++            if isinstance(innermost, DynDim) or innermost % num_consumers != 0:
++                raise ValueError(
++                    "innermost stream extent must be static and divisible by num_consumers"
++                )
+             self._stream = [
+                 Stream(
+                     stream_dtype=in_stream.stream_dtype,
+-                    shape=(in_stream.shape[0] / num_consumers,) + in_stream.shape[1:],
++                    shape=in_stream.shape[:-1] + (innermost // num_consumers,),
+                 )
+                 for i in range(num_consumers)
+             ]
+-
+-        else:
+-            if in_stream.shape[0] % (num_consumers) != 0:
+-                raise NotImplementedError(
+-                    "The symbolic shape for (in_stream.shape[0] % (num_consumers) != 0) is not supported yet "
+-                )
+-            else:
++        elif parallelize_rank == in_stream.rank:
++            if isinstance(in_stream.shape[0], DynDim):
++                # As the cases for use, we sum all the parallel regions, we simply do a truediv
+                 self._stream = [
+                     Stream(
+                         stream_dtype=in_stream.stream_dtype,
+-                        shape=(in_stream.shape[0] // num_consumers,)
++                        shape=(in_stream.shape[0] / num_consumers,)
+                         + in_stream.shape[1:],
+                     )
+                     for i in range(num_consumers)
+                 ]
+ 
++            else:
++                if in_stream.shape[0] % (num_consumers) != 0:
++                    raise NotImplementedError(
++                        "The symbolic shape for (in_stream.shape[0] % (num_consumers) != 0) is not supported yet "
++                    )
++                else:
++                    self._stream = [
++                        Stream(
++                            stream_dtype=in_stream.stream_dtype,
++                            shape=(in_stream.shape[0] // num_consumers,)
++                            + in_stream.shape[1:],
++                        )
++                        for i in range(num_consumers)
++                    ]
++        else:
++            raise ValueError("Parallelize supports rank 0 or the full input stream rank")
++
+         input_node = input if isinstance(input, StepOps) else input[0]
+         graph.add_edge(input_node, self)
+ 
+@@ -2363,10 +2376,25 @@ def __init__(
+ 
+         in_streams: List[Stream] = [get_stream(input) for input in inputs]
+ 
+-        self._stream = Stream(
+-            stream_dtype=in_streams[0].stream_dtype,
+-            shape=(in_streams[0].shape[0] * len(in_streams),) + in_streams[0].shape[1:],
+-        )
++        if not all(stream == in_streams[0] for stream in in_streams[1:]):
++            raise ValueError("StaticReassemble inputs must share the same stream shape and dtype")
++
++        if merge_rank == 0:
++            innermost = in_streams[0].shape[-1]
++            if isinstance(innermost, DynDim):
++                raise ValueError("rank-zero reassembly requires a static innermost extent")
++            self._stream = Stream(
++                stream_dtype=in_streams[0].stream_dtype,
++                shape=in_streams[0].shape[:-1] + (innermost * len(in_streams),),
++            )
++        else:
++            self._stream = Stream(
++                stream_dtype=in_streams[0].stream_dtype,
++                shape=(
++                    in_streams[0].shape[0] * len(in_streams),
++                )
++                + in_streams[0].shape[1:],
++            )
+ 
+         for input_node in inputs:
+             node = input_node if isinstance(input_node, StepOps) else input_node[0]
+diff --git a/step-perf b/step-perf
+index de97bd0..1217993 160000
+--- a/step-perf
++++ b/step-perf
+@@ -1 +1 @@
+-Subproject commit de97bd06720e1b76d510b85ef92fc2a2f8363a92
++Subproject commit 121799324462ebd7ea372aa44ca157e8f9abafdf
+diff --git a/tests/test_kv_cache_tp.py b/tests/test_kv_cache_tp.py
+new file mode 100644
+index 0000000..3b07968
+--- /dev/null
++++ b/tests/test_kv_cache_tp.py
+@@ -0,0 +1,1193 @@
++import dataclasses
++import inspect
++
++import pytest
++import torch
++from networkx import MultiDiGraph
++
++from end_to_end import dynamic_combined_elasticy_tp
++from end_to_end.attention import static_parallel
++from end_to_end.attention.flashattn import build_flashattn_graph_unpar
++from end_to_end.attention.kv_cache_tp import (
++    balanced_add,
++    reassemble_column_outputs,
++    shard_cache_tensor,
++    shard_stream_columns,
++    validate_cache_tp_degree,
++)
++from end_to_end.model_configs import SmallerQwen30B
++from rewrite.broadcast import infer_broadcast
++from step_py.datatype import Float32, Stream, Tile, Uint64
++from step_py.dyndim import DynDim
++from step_py.functions import accum_fn, map_accum_fn, map_fn
++from step_py.ops import (
++    Accum,
++    BinaryMap,
++    BinaryMapAccum,
++    Broadcast,
++    FlatPartition,
++    FlatReassemble,
++    Flatten,
++    MockStreamOp,
++    Parallelize,
++    RandomOffChipLoad,
++    RandomOffChipStore,
++    ReshapePadStream,
++    RepeatRef,
++    RepeatStatic,
++    RetileStreamify,
++    StaticReassemble,
++    UnaryMap,
++    get_stream,
++)
++from step_py.utility_ops import CacheReadAddrGen
++
++
++K_GROUP = 71
++V_GROUP = 72
++ATTN_GROUP = 73
++
++
++def test_dynamic_cache_tp_api_forwards_independent_k_and_v_degrees(monkeypatch):
++    """Static attention forwards cache TP degrees independently to its builder."""
++    for api in (
++        static_parallel.build_static,
++        dynamic_combined_elasticy_tp.run_dynamic_layer,
++    ):
++        signature = inspect.signature(api)
++        assert signature.parameters["k_cache_tp_degree"].default == 1
++        assert signature.parameters["v_cache_tp_degree"].default == 1
++
++    batch = 2
++    model_config = dataclasses.replace(
++        SmallerQwen30B(),
++        hidden_dim=256,
++        head_dim=32,
++    )
++    qkv_shape = (1, batch, model_config.num_kv_heads)
++    query = MockStreamOp(
++        Stream(
++            Tile(
++                Float32(),
++                (model_config.query_per_kvhead, model_config.head_dim),
++            ),
++            qkv_shape,
++        )
++    )
++    key_and_value_stream = Stream(
++        Tile(Float32(), (1, model_config.head_dim)),
++        qkv_shape,
++    )
++    cache = torch.zeros(
++        batch * 16 * model_config.num_kv_heads,
++        model_config.head_dim,
++    )
++    captured = {}
++
++    def capture_flashattn_builder(**kwargs):
++        captured.update(kwargs)
++        return None, "attention-output"
++
++    monkeypatch.setattr(
++        static_parallel,
++        "build_flashattn_graph_unpar",
++        capture_flashattn_builder,
++    )
++
++    output = static_parallel.build_static(
++        step_graph=MultiDiGraph(),
++        model_config=model_config,
++        query=query,
++        key=MockStreamOp(key_and_value_stream),
++        value=MockStreamOp(key_and_value_stream),
++        k_cache=cache,
++        v_cache=cache,
++        idx=torch.arange(batch, dtype=torch.int64).to(torch.uint64),
++        seq_len=torch.ones(batch, dtype=torch.uint64),
++        offset=torch.zeros(batch, dtype=torch.uint64),
++        metadata_fifo_depth=1,
++        cache_write_back_fifo_depth=1,
++        cache_row_offset_tiled=1,
++        tile_N=16,
++        compute_bw={},
++        k_cache_tp_degree=2,
++        v_cache_tp_degree=1,
++    )
++
++    assert output == "attention-output"
++    assert captured["k_cache_tp_degree"] == 2
++    assert captured["v_cache_tp_degree"] == 1
++
++
++def test_run_dynamic_layer_forwards_independent_cache_tp_degrees(monkeypatch):
++    """The dynamic layer preserves distinct K and V cache TP degrees."""
++    captured = {}
++
++    class StaticBuilderCalled(Exception):
++        pass
++
++    def capture_static_builder(**kwargs):
++        captured.update(kwargs)
++        raise StaticBuilderCalled
++
++    monkeypatch.setenv("ELASTICY_BATCH", "32")
++    monkeypatch.setenv("ELASTICY_UNIFORM_TOKENS", "16")
++    monkeypatch.setattr(
++        dynamic_combined_elasticy_tp,
++        "build_static",
++        capture_static_builder,
++    )
++
++    with pytest.raises(StaticBuilderCalled):
++        dynamic_combined_elasticy_tp.run_dynamic_layer(
++            model_name="qwen1_5b",
++            is_small=True,
++            online_softmax=True,
++            tile_seq_len=16,
++            k_cache_tp_degree=2,
++            v_cache_tp_degree=1,
++        )
++
++    assert captured["k_cache_tp_degree"] == 2
++    assert captured["v_cache_tp_degree"] == 1
++
++
++def _producer(input_ref):
++    return input_ref[0] if isinstance(input_ref, tuple) else input_ref
++
++
++def _assert_input_edge(graph, input_ref, consumer):
++    assert graph.has_edge(_producer(input_ref), consumer)
++
++
++def _assert_backend_safe_column_shard(graph, shard):
++    """Trace a restored shard back through a rank-zero, rank-zero-input split."""
++    current = shard
++    reshape_count = 0
++    while isinstance(current, ReshapePadStream):
++        assert current.have_pad_stream is False
++        _assert_input_edge(graph, current.input, current)
++        current = current.input
++        reshape_count += 1
++
++    assert reshape_count > 0
++    assert isinstance(current, tuple)
++    split, shard_idx = current
++    assert isinstance(split, Parallelize)
++    assert split.parallelize_rank == 0
++    flattened = split.input
++    assert isinstance(flattened, Flatten)
++    assert get_stream(flattened).rank == 0
++    assert isinstance(flattened.input, RetileStreamify)
++    _assert_input_edge(graph, flattened.input, flattened)
++    _assert_input_edge(graph, flattened, split)
++    return split, shard_idx
++
++
++def _assert_backend_safe_column_reassembly(graph, restored, sources):
++    """Trace restored columns through a rank-zero merge with rank-zero inputs."""
++    current = restored
++    reshape_count = 0
++    while isinstance(current, ReshapePadStream):
++        assert current.have_pad_stream is False
++        _assert_input_edge(graph, current.input, current)
++        current = current.input
++        reshape_count += 1
++
++    assert reshape_count > 0
++    assert isinstance(current, StaticReassemble)
++    assert current.merge_rank == 0
++    assert len(current.input_list) == len(sources)
++    for flattened, source in zip(current.input_list, sources):
++        assert isinstance(flattened, Flatten)
++        assert flattened.input is source
++        assert get_stream(flattened).rank == 0
++        _assert_input_edge(graph, source, flattened)
++        _assert_input_edge(graph, flattened, current)
++    return current
++
++
++def _assert_cache_read_append_write_route(graph, formatted_cache, append_type):
++    assert isinstance(formatted_cache, Flatten)
++    reassemble = formatted_cache.input
++    assert isinstance(reassemble, FlatReassemble)
++    _assert_input_edge(graph, reassemble, formatted_cache)
++
++    append_ref, remainder_ref, _ = reassemble.input_list
++    assert isinstance(append_ref, tuple) and append_ref[1] == 0
++    assert isinstance(remainder_ref, tuple) and remainder_ref[1] == 1
++    append_broadcast = append_ref[0]
++    partition = remainder_ref[0]
++    assert isinstance(append_broadcast, Broadcast)
++    assert isinstance(partition, FlatPartition)
++    assert graph.has_edge(append_broadcast, reassemble)
++    assert graph.has_edge(partition, reassemble)
++
++    append = append_broadcast.input
++    assert isinstance(append, BinaryMap)
++    assert isinstance(append.fn, append_type)
++    assert append_broadcast.num_consumers == 2
++    _assert_input_edge(graph, append, append_broadcast)
++
++    set_offset = append.in1
++    live_flatten = append.in2
++    assert isinstance(set_offset, BinaryMap)
++    assert isinstance(set_offset.fn, map_fn.SetOffset)
++    assert set_offset.in1 == (partition, 0)
++    assert isinstance(live_flatten, Flatten)
++    _assert_input_edge(graph, set_offset, append)
++    _assert_input_edge(graph, live_flatten, append)
++
++    cache_load = partition.input_list[0]
++    assert isinstance(cache_load, RandomOffChipLoad)
++    assert isinstance(cache_load.raddr, CacheReadAddrGen)
++    _assert_input_edge(graph, cache_load.raddr, cache_load)
++    _assert_input_edge(graph, cache_load, partition)
++    _assert_input_edge(graph, (partition, 0), set_offset)
++
++    stores = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipStore)
++        and node.underlying is cache_load.underlying
++    ]
++    assert len(stores) == 1
++    store = stores[0]
++
++    assert isinstance(store.wdata, tuple) and store.wdata[1] == 0
++    write_data_broadcast = store.wdata[0]
++    assert isinstance(write_data_broadcast, Broadcast)
++    assert write_data_broadcast.input == (append_broadcast, 1)
++    assert graph.has_edge(append_broadcast, write_data_broadcast)
++    _assert_input_edge(graph, store.wdata, store)
++
++    assert isinstance(store.waddr, RepeatStatic)
++    write_address = store.waddr.input
++    assert isinstance(write_address, BinaryMap)
++    assert isinstance(write_address.fn, map_fn.CacheWriteAddrGen)
++    _assert_input_edge(graph, write_address, store.waddr)
++    _assert_input_edge(graph, store.waddr, store)
++
++    return cache_load, live_flatten, store
++
++
++def _default_attention_inputs():
++    batch = 2
++    max_tokens = 32
++    model_config = dataclasses.replace(
++        SmallerQwen30B(),
++        hidden_dim=256,
++        head_dim=32,
++    )
++    stream_shape = (batch, model_config.num_kv_heads)
++    metadata_stream = Stream(Tile(Uint64(), (1, 1)), (batch,))
++    cache_rows = batch * max_tokens * model_config.num_kv_heads
++    k_cache = torch.arange(cache_rows * model_config.head_dim, dtype=torch.float32)
++    k_cache = k_cache.reshape(cache_rows, model_config.head_dim)
++    v_cache = (k_cache + 10_000).contiguous()
++    graph = MultiDiGraph()
++
++    return graph, {
++        "par_region_idx": 0,
++        "step_graph": graph,
++        "model_config": model_config,
++        "query": MockStreamOp(
++            Stream(
++                Tile(
++                    Float32(),
++                    (model_config.query_per_kvhead, model_config.head_dim),
++                ),
++                stream_shape,
++            )
++        ),
++        "key": MockStreamOp(
++            Stream(Tile(Float32(), (1, model_config.head_dim)), stream_shape)
++        ),
++        "value": MockStreamOp(
++            Stream(Tile(Float32(), (1, model_config.head_dim)), stream_shape)
++        ),
++        "k_cache_underlying": k_cache,
++        "v_cache_underlying": v_cache,
++        "idx_metadata": MockStreamOp(metadata_stream),
++        "seq_len_metadata": MockStreamOp(metadata_stream),
++        "offset_metadata": MockStreamOp(metadata_stream),
++        "cache_row_offset_tiled": max_tokens // 16,
++        "tile_N": 16,
++        "cache_write_back_fifo_depth": 8,
++        "par_dispatch": 1,
++        "mock_bf16": False,
++        "compute_bw": {
++            "exp": 32,
++            "softmax_div": 32,
++            "intra_tile_rowsum": 32,
++            "tile_wise_rowsum": 32,
++            "multv": 32,
++            "matmul": 32,
++        },
++        "channel_dict": {},
++        "group_id_load": 70,
++        "group_id_kcache": K_GROUP,
++        "group_id_vcache": V_GROUP,
++        "group_id_attn": ATTN_GROUP,
++    }
++
++
++def _build_default_attention(k_degree, v_degree):
++    graph, kwargs = _default_attention_inputs()
++    k_cache_stream, output = build_flashattn_graph_unpar(
++        **kwargs,
++        k_cache_tp_degree=k_degree,
++        v_cache_tp_degree=v_degree,
++    )
++    return (
++        infer_broadcast(graph),
++        k_cache_stream,
++        output,
++        kwargs["model_config"],
++        kwargs["k_cache_underlying"],
++        kwargs["v_cache_underlying"],
++    )
++
++
++def test_rank_zero_parallelize_and_reassemble_innermost_axis():
++    graph = MultiDiGraph()
++    source = MockStreamOp(Stream(Tile(Float32(), (1, 16)), (3, 8)))
++
++    split = Parallelize(
++        graph=graph,
++        input=source,
++        parallelize_rank=0,
++        num_consumers=2,
++    )
++
++    assert [get_stream((split, i)).shape for i in range(2)] == [(3, 4), (3, 4)]
++
++    merged = StaticReassemble(graph, [(split, 0), (split, 1)], merge_rank=0)
++    assert get_stream(merged).shape == (3, 8)
++    assert get_stream(merged).stream_dtype == source.stream.stream_dtype
++
++
++def test_rank_zero_parallelize_requires_divisible_innermost_extent():
++    graph = MultiDiGraph()
++    source = MockStreamOp(Stream(Tile(Float32(), (1, 16)), (3, 7)))
++
++    with pytest.raises(ValueError, match="innermost stream extent"):
++        Parallelize(graph, source, parallelize_rank=0, num_consumers=2)
++
++
++def test_rank_zero_parallelize_preserves_legacy_one_dimensional_dynamic_extent():
++    graph = MultiDiGraph()
++    extent = DynDim("n")
++    source = MockStreamOp(Stream(Tile(Float32(), (1, 16)), (extent,)))
++
++    split = Parallelize(graph, source, parallelize_rank=0, num_consumers=2)
++
++    assert get_stream((split, 0)).shape == (extent / 2,)
++
++
++@pytest.mark.parametrize("bad", [True, 0, -1, 5])
++def test_validate_cache_tp_degree_rejects_bad_values(bad):
++    with pytest.raises(ValueError):
++        validate_cache_tp_degree(64, bad, "K")
++
++
++def test_validate_cache_tp_degree_checks_width_and_hardware_tile():
++    assert validate_cache_tp_degree(32, 2, "K") == 16
++    with pytest.raises(ValueError, match="divide head_dim"):
++        validate_cache_tp_degree(64, 3, "K")
++    with pytest.raises(ValueError, match="multiple of 16"):
++        validate_cache_tp_degree(32, 4, "K")
++
++
++def test_shard_stream_columns_is_noop_at_one_and_backend_safe_above_one():
++    for stream_shape in ((3, 4), (2, 3, 4)):
++        graph = MultiDiGraph()
++        source = MockStreamOp(Stream(Tile(Float32(), (2, 32)), stream_shape))
++        assert shard_stream_columns(graph, source, 1) == [source]
++        assert len(graph) == 0
++
++        shards = shard_stream_columns(graph, source, 2)
++
++        assert [get_stream(x).shape for x in shards] == [stream_shape, stream_shape]
++        assert [get_stream(x).stream_dtype.shape for x in shards] == [
++            (2, 16),
++            (2, 16),
++        ]
++        split_and_indices = [
++            _assert_backend_safe_column_shard(graph, shard) for shard in shards
++        ]
++        assert split_and_indices[0][0] is split_and_indices[1][0]
++        assert {item[1] for item in split_and_indices} == {0, 1}
++
++
++def test_shard_stream_columns_rejects_boolean_degree_before_noop():
++    graph = MultiDiGraph()
++    source = MockStreamOp(Stream(Tile(Float32(), (2, 32)), (3, 4)))
++
++    with pytest.raises(ValueError):
++        shard_stream_columns(graph, source, True)
++
++
++def test_shard_stream_columns_validates_tile_width_before_degree_one_noop():
++    graph = MultiDiGraph()
++    source = MockStreamOp(Stream(Tile(Float32(), (2, 24)), (3, 4)))
++
++    with pytest.raises(ValueError, match="multiple of 16"):
++        shard_stream_columns(graph, source, 1)
++
++    assert len(graph) == 0
++
++
++def test_shard_cache_tensor_returns_contiguous_ordered_final_axis_chunks():
++    tensor = torch.arange(2 * 3 * 64, dtype=torch.float32).reshape(2, 3, 64)
++
++    shards = shard_cache_tensor(tensor, 4)
++
++    assert [shard.is_contiguous() for shard in shards] == [True, True, True, True]
++    assert [shard.shape for shard in shards] == [(2, 3, 16)] * 4
++    torch.testing.assert_close(shards[0], tensor[..., 0:16])
++    torch.testing.assert_close(shards[1], tensor[..., 16:32])
++    torch.testing.assert_close(shards[2], tensor[..., 32:48])
++    torch.testing.assert_close(shards[3], tensor[..., 48:64])
++
++
++def test_shard_cache_tensor_makes_degree_one_noncontiguous_input_contiguous():
++    tensor = (
++        torch.arange(2 * 3 * 32, dtype=torch.float32)
++        .reshape(2, 3, 32)
++        .transpose(0, 1)
++    )
++
++    shard = shard_cache_tensor(tensor, 1)[0]
++
++    assert not tensor.is_contiguous()
++    assert shard.shape == tensor.shape
++    assert shard.is_contiguous()
++    torch.testing.assert_close(shard, tensor)
++
++
++def test_reassemble_column_outputs_restores_rank_zero_stream_and_tile_width():
++    graph = MultiDiGraph()
++    source = MockStreamOp(Stream(Tile(Float32(), (2, 32)), (3, 4)))
++
++    shards = shard_stream_columns(graph, source, degree=2)
++    merged = reassemble_column_outputs(graph, shards, group_id=7)
++
++    assert get_stream(merged).shape == (3, 8)
++    assert get_stream(merged).stream_dtype.shape == (2, 16)
++    assert isinstance(merged, ReshapePadStream)
++    reassembly = _assert_backend_safe_column_reassembly(graph, merged, shards)
++    assert reassembly.group_id == 7
++
++
++def test_reassemble_column_outputs_and_balanced_add_preserve_single_input():
++    graph = MultiDiGraph()
++    source = MockStreamOp(Stream(Tile(Float32(), (2, 16)), (3, 4)))
++
++    assert reassemble_column_outputs(graph, [source], group_id=7) is source
++    assert balanced_add(graph, [source], compute_bw=64, group_id=7) is source
++    assert not any(isinstance(node, (BinaryMap, StaticReassemble)) for node in graph)
++
++
++def test_balanced_add_reduces_adjacent_pairs():
++    graph = MultiDiGraph()
++    sources = [
++        MockStreamOp(Stream(Tile(Float32(), (2, 16)), (3, 4))) for _ in range(4)
++    ]
++
++    result = balanced_add(graph, sources, compute_bw=64, group_id=7)
++
++    adders = [node for node in graph if isinstance(node, BinaryMap)]
++    assert len(adders) == 3
++    assert adders[0].input_list == sources[:2]
++    assert adders[1].input_list == sources[2:]
++    assert adders[2].input_list == adders[:2]
++    assert result is adders[2]
++    assert all(node.group_id == 7 and node.compute_bw == 64 for node in adders)
++
++
++def test_default_attention_shards_cache_io_qk_and_pv_paths_independently():
++    graph, k_cache_stream, output, model_config, k_cache, v_cache = (
++        _build_default_attention(k_degree=2, v_degree=2)
++    )
++
++    k_loads = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipLoad) and node.group_id == K_GROUP
++    ]
++    v_loads = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipLoad) and node.group_id == V_GROUP
++    ]
++    k_stores = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipStore) and node.group_id == K_GROUP
++    ]
++    v_stores = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipStore) and node.group_id == V_GROUP
++    ]
++
++    assert len(k_loads) == len(k_stores) == 2
++    assert len(v_loads) == len(v_stores) == 2
++    assert {node.stream.stream_dtype.shape for node in k_loads} == {(16, 16)}
++    assert {node.stream.stream_dtype.shape for node in v_loads} == {(16, 16)}
++    assert all(node.tile_col == 16 for node in k_loads + v_loads)
++    assert all(node.tile_col == 16 for node in k_stores + v_stores)
++    assert not any(node.transposed for node in k_loads + k_stores)
++    assert all(node.transposed for node in v_loads + v_stores)
++    assert [node.underlying.shape[-1] for node in k_loads + v_loads] == [16] * 4
++    torch.testing.assert_close(k_loads[0].underlying, k_cache[..., :16])
++    torch.testing.assert_close(k_loads[1].underlying, k_cache[..., 16:])
++    torch.testing.assert_close(v_loads[0].underlying, v_cache[..., :16])
++    torch.testing.assert_close(v_loads[1].underlying, v_cache[..., 16:])
++    assert all(node.underlying.is_contiguous() for node in k_loads + v_loads)
++    assert all(
++        store.underlying is load.underlying
++        for store, load in zip(k_stores + v_stores, k_loads + v_loads)
++    )
++    assert k_cache_stream is k_loads[0]
++
++    for load in k_loads + v_loads:
++        assert isinstance(load.raddr, CacheReadAddrGen)
++        assert graph.has_edge(load.raddr, load)
++
++    column_reassembles = [
++        node
++        for node in graph
++        if isinstance(node, StaticReassemble) and node.merge_rank == 0
++    ]
++    assert len(column_reassembles) == 1
++
++    qk_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Matmul)
++    ]
++    qk_reductions = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Add)
++    ]
++    assert len(qk_maps) == 2
++    assert len(qk_reductions) == 1
++    assert qk_reductions[0].input_list == qk_maps
++    assert all(graph.has_edge(node, qk_reductions[0]) for node in qk_maps)
++
++    pv_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMapAccum)
++        and isinstance(node.fn, map_accum_fn.Matmul)
++    ]
++    assert len(pv_maps) == 2
++    probability_broadcasts = {node.in1[0] for node in pv_maps}
++    assert len(probability_broadcasts) == 1
++    probability_broadcast = probability_broadcasts.pop()
++    assert isinstance(probability_broadcast, Broadcast)
++    assert probability_broadcast.num_consumers == 2
++    assert {node.in1[1] for node in pv_maps} == {0, 1}
++    restored_columns = output.in1
++    assert isinstance(restored_columns, ReshapePadStream)
++    assert (
++        _assert_backend_safe_column_reassembly(graph, restored_columns, pv_maps)
++        is column_reassembles[0]
++    )
++
++    assert get_stream(output).shape == (2, model_config.num_kv_heads * 2)
++    assert get_stream(output).stream_dtype.shape == (
++        model_config.query_per_kvhead,
++        16,
++    )
++
++
++def test_default_attention_degree_one_keeps_legacy_attention_route():
++    graph, k_cache_stream, output, model_config, _, _ = _build_default_attention(
++        k_degree=1, v_degree=1
++    )
++
++    qk_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Matmul)
++    ]
++    pv_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMapAccum)
++        and isinstance(node.fn, map_accum_fn.Matmul)
++    ]
++    exps = [
++        node
++        for node in graph
++        if isinstance(node, UnaryMap) and isinstance(node.fn, map_fn.Exp)
++    ]
++    tile_sums = [
++        node
++        for node in graph
++        if isinstance(node, Accum) and isinstance(node.fn, accum_fn.Add)
++    ]
++    row_sums = [
++        node
++        for node in graph
++        if isinstance(node, UnaryMap) and isinstance(node.fn, map_fn.RowWiseSum)
++    ]
++    assert len(qk_maps) == len(pv_maps) == len(exps) == 1
++    assert len(tile_sums) == len(row_sums) == 1
++    qk = qk_maps[0]
++    pv = pv_maps[0]
++    exp = exps[0]
++    tile_sum = tile_sums[0]
++    row_sum = row_sums[0]
++
++    repeat_query = qk.in1
++    assert isinstance(repeat_query, RepeatRef)
++    assert qk.fn.weight_transposed is True
++    assert isinstance(qk.in2, tuple)
++    assert isinstance(repeat_query.ref, tuple)
++    k_fanout = qk.in2[0]
++    assert isinstance(k_fanout, Broadcast)
++    assert repeat_query.ref[0] is k_fanout
++    assert {repeat_query.ref[1], qk.in2[1]} == {0, 1}
++    _assert_input_edge(graph, repeat_query.input_list[0], repeat_query)
++    _assert_input_edge(graph, repeat_query.ref, repeat_query)
++    _assert_input_edge(graph, repeat_query, qk)
++    _assert_input_edge(graph, qk.in2, qk)
++
++    assert exp.input is qk
++    _assert_input_edge(graph, qk, exp)
++    exp_fanouts = [
++        node
++        for node in graph
++        if isinstance(node, Broadcast) and node.input is exp
++    ]
++    assert len(exp_fanouts) == 1
++    exp_fanout = exp_fanouts[0]
++    assert isinstance(pv.in1, tuple) and pv.in1[0] is exp_fanout
++    assert isinstance(tile_sum.input, tuple) and tile_sum.input[0] is exp_fanout
++    assert {pv.in1[1], tile_sum.input[1]} == {0, 1}
++    assert pv.fn.weight_transposed is True
++    _assert_input_edge(graph, exp, exp_fanout)
++    _assert_input_edge(graph, pv.in1, pv)
++    _assert_input_edge(graph, tile_sum.input, tile_sum)
++
++    assert row_sum.input is tile_sum
++    _assert_input_edge(graph, tile_sum, row_sum)
++    assert output.in1 is pv
++    assert output.in2 is row_sum
++    assert isinstance(output.fn, map_fn.Div)
++    _assert_input_edge(graph, pv, output)
++    _assert_input_edge(graph, row_sum, output)
++
++    assert isinstance(k_cache_stream, RandomOffChipLoad)
++    assert not any(
++        isinstance(node, Parallelize) and node.parallelize_rank == 0
++        for node in graph
++    )
++    assert not any(
++        isinstance(node, StaticReassemble) and node.merge_rank == 0
++        for node in graph
++    )
++    assert not any(
++        isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Add)
++        for node in graph
++    )
++    assert not any(isinstance(node, RetileStreamify) for node in graph)
++    assert get_stream(output).shape == (2, model_config.num_kv_heads)
++    assert get_stream(output).stream_dtype.shape == (
++        model_config.query_per_kvhead,
++        model_config.head_dim,
++    )
++
++
++def test_default_attention_degree_one_keeps_legacy_cache_routes():
++    graph, k_cache_stream, _, _, k_cache, v_cache = _build_default_attention(
++        k_degree=1, v_degree=1
++    )
++
++    qk = next(
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Matmul)
++    )
++    pv = next(
++        node
++        for node in graph
++        if isinstance(node, BinaryMapAccum)
++        and isinstance(node.fn, map_accum_fn.Matmul)
++    )
++    formatted_k = qk.in2[0].input
++    formatted_v = pv.in2
++
++    k_load, live_k, k_store = _assert_cache_read_append_write_route(
++        graph, formatted_k, map_fn.RowWiseAppend
++    )
++    v_load, live_v, v_store = _assert_cache_read_append_write_route(
++        graph, formatted_v, map_fn.ColWiseAppend
++    )
++
++    assert k_cache_stream is k_load
++    torch.testing.assert_close(k_load.underlying, k_cache)
++    torch.testing.assert_close(k_store.underlying, k_cache)
++    torch.testing.assert_close(v_load.underlying, v_cache)
++    torch.testing.assert_close(v_store.underlying, v_cache)
++    assert k_load.transposed is k_store.transposed is False
++    assert v_load.transposed is v_store.transposed is True
++    assert not isinstance(live_k.input, tuple)
++    assert not isinstance(live_v.input, tuple)
++    _assert_input_edge(graph, live_k.input, live_k)
++    _assert_input_edge(graph, live_v.input, live_v)
++
++
++@pytest.mark.parametrize(
++    "k_degree,v_degree,expected_output_shape,expected_tile",
++    [
++        (2, 1, (2, 2), (4, 32)),
++        (1, 2, (2, 4), (4, 16)),
++    ],
++    ids=("k2-v1", "k1-v2"),
++)
++def test_default_attention_mixed_tp_degrees_build_independent_graph_paths(
++    k_degree,
++    v_degree,
++    expected_output_shape,
++    expected_tile,
++):
++    graph, _, output, _, k_cache, v_cache = _build_default_attention(
++        k_degree, v_degree
++    )
++
++    k_loads = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipLoad) and not node.transposed
++    ]
++    v_loads = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipLoad) and node.transposed
++    ]
++    k_stores = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipStore) and not node.transposed
++    ]
++    v_stores = [
++        node
++        for node in graph
++        if isinstance(node, RandomOffChipStore) and node.transposed
++    ]
++    qk_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Matmul)
++    ]
++    qk_reductions = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Add)
++    ]
++    pv_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMapAccum)
++        and isinstance(node.fn, map_accum_fn.Matmul)
++    ]
++    column_reassembles = [
++        node
++        for node in graph
++        if isinstance(node, StaticReassemble) and node.merge_rank == 0
++    ]
++    rank_zero_splits = [
++        node
++        for node in graph
++        if isinstance(node, Parallelize) and node.parallelize_rank == 0
++    ]
++    column_retiles = [node for node in graph if isinstance(node, RetileStreamify)]
++
++    assert len(k_loads) == len(k_stores) == k_degree
++    assert len(v_loads) == len(v_stores) == v_degree
++    assert {node.tile_col for node in k_loads + k_stores} == {32 // k_degree}
++    assert {node.tile_col for node in v_loads + v_stores} == {32 // v_degree}
++    assert {node.stream.stream_dtype.shape for node in k_loads} == {
++        (16, 32 // k_degree)
++    }
++    assert {node.stream.stream_dtype.shape for node in v_loads} == {
++        (32 // v_degree, 16)
++    }
++    assert len(qk_maps) == k_degree
++    assert len(qk_reductions) == k_degree - 1
++    assert len(pv_maps) == v_degree
++    assert len(column_reassembles) == int(v_degree > 1)
++    expected_splits = 2 * int(k_degree > 1) + int(v_degree > 1)
++    assert len(rank_zero_splits) == expected_splits
++    assert len(column_retiles) == expected_splits
++
++    qk_by_shard = {}
++    query_split = None
++    key_split = None
++    key_shard_indices = set()
++    for qk in qk_maps:
++        assert qk.fn.weight_transposed is True
++        repeat_query = qk.in1
++        assert isinstance(repeat_query, RepeatRef)
++        query_ref = repeat_query.input_list[0]
++
++        assert isinstance(repeat_query.ref, tuple)
++        assert isinstance(qk.in2, tuple)
++        k_fanout = repeat_query.ref[0]
++        assert isinstance(k_fanout, Broadcast)
++        assert qk.in2[0] is k_fanout
++        assert {repeat_query.ref[1], qk.in2[1]} == {0, 1}
++        formatted_k = k_fanout.input
++        k_load, live_key, _ = _assert_cache_read_append_write_route(
++            graph, formatted_k, map_fn.RowWiseAppend
++        )
++
++        if k_degree > 1:
++            this_query_split, query_idx = _assert_backend_safe_column_shard(
++                graph, query_ref
++            )
++            this_key_split, key_idx = _assert_backend_safe_column_shard(
++                graph, live_key.input
++            )
++            assert query_idx == key_idx
++            key_shard_indices.add(key_idx)
++            if query_split is None:
++                query_split = this_query_split
++                key_split = this_key_split
++            else:
++                assert this_query_split is query_split
++                assert this_key_split is key_split
++        else:
++            assert not isinstance(query_ref, tuple)
++            assert not isinstance(live_key.input, tuple)
++            query_idx = 0
++
++        assert query_idx not in qk_by_shard
++        qk_by_shard[query_idx] = qk
++        expected_k = k_cache[
++            ..., query_idx * (32 // k_degree) : (query_idx + 1) * (32 // k_degree)
++        ]
++        torch.testing.assert_close(k_load.underlying, expected_k)
++        _assert_input_edge(graph, query_ref, repeat_query)
++        _assert_input_edge(graph, live_key.input, live_key)
++        _assert_input_edge(graph, repeat_query.ref, repeat_query)
++        _assert_input_edge(graph, formatted_k, k_fanout)
++        _assert_input_edge(graph, repeat_query, qk)
++        _assert_input_edge(graph, qk.in2, qk)
++
++    assert set(qk_by_shard) == set(range(k_degree))
++    if k_degree > 1:
++        assert query_split is not key_split
++        assert key_shard_indices == set(range(k_degree))
++        assert len(qk_reductions) == 1
++        score_source = qk_reductions[0]
++        assert set(score_source.input_list) == set(qk_by_shard.values())
++        for qk in qk_maps:
++            _assert_input_edge(graph, qk, score_source)
++    else:
++        assert not qk_reductions
++        score_source = qk_by_shard[0]
++
++    exps = [
++        node
++        for node in graph
++        if isinstance(node, UnaryMap) and isinstance(node.fn, map_fn.Exp)
++    ]
++    assert len(exps) == 1
++    exp = exps[0]
++    assert exp.input is score_source
++    _assert_input_edge(graph, score_source, exp)
++
++    exp_fanouts = [
++        node
++        for node in graph
++        if isinstance(node, Broadcast) and node.input is exp
++    ]
++    assert len(exp_fanouts) == 1
++    exp_fanout = exp_fanouts[0]
++    _assert_input_edge(graph, exp, exp_fanout)
++
++    tile_sums = [
++        node
++        for node in graph
++        if isinstance(node, Accum) and isinstance(node.fn, accum_fn.Add)
++    ]
++    assert len(tile_sums) == 1
++    tile_sum = tile_sums[0]
++    assert isinstance(tile_sum.input, tuple)
++    assert tile_sum.input[0] is exp_fanout
++    _assert_input_edge(graph, tile_sum.input, tile_sum)
++
++    probability_sources = {_producer(pv.in1) for pv in pv_maps}
++    assert len(probability_sources) == 1
++    probability_source = probability_sources.pop()
++    assert isinstance(probability_source, Broadcast)
++    if v_degree > 1:
++        assert probability_source is not exp_fanout
++        assert isinstance(probability_source.input, tuple)
++        assert probability_source.input[0] is exp_fanout
++        assert probability_source.input[1] != tile_sum.input[1]
++        assert probability_source.num_consumers == v_degree
++        assert {pv.in1[1] for pv in pv_maps} == set(range(v_degree))
++        _assert_input_edge(graph, probability_source.input, probability_source)
++    else:
++        assert probability_source is exp_fanout
++        assert {pv_maps[0].in1[1], tile_sum.input[1]} == {0, 1}
++    assert {
++        node
++        for node in graph.successors(probability_source)
++        if isinstance(node, BinaryMapAccum)
++        and isinstance(node.fn, map_accum_fn.Matmul)
++    } == set(pv_maps)
++
++    pv_by_shard = {}
++    value_split = None
++    for pv in pv_maps:
++        assert pv.fn.weight_transposed is True
++        assert isinstance(pv.in1, tuple)
++        formatted_v = pv.in2
++        v_load, live_value, _ = _assert_cache_read_append_write_route(
++            graph, formatted_v, map_fn.ColWiseAppend
++        )
++        if v_degree > 1:
++            this_value_split, value_idx = _assert_backend_safe_column_shard(
++                graph, live_value.input
++            )
++            if value_split is None:
++                value_split = this_value_split
++            else:
++                assert this_value_split is value_split
++            assert pv.in1[1] == value_idx
++        else:
++            assert not isinstance(live_value.input, tuple)
++            value_idx = 0
++
++        assert value_idx not in pv_by_shard
++        pv_by_shard[value_idx] = pv
++        expected_v = v_cache[
++            ..., value_idx * (32 // v_degree) : (value_idx + 1) * (32 // v_degree)
++        ]
++        torch.testing.assert_close(v_load.underlying, expected_v)
++        _assert_input_edge(graph, pv.in1, pv)
++        _assert_input_edge(graph, live_value.input, live_value)
++        _assert_input_edge(graph, formatted_v, pv)
++
++    assert set(pv_by_shard) == set(range(v_degree))
++    assert isinstance(output, BinaryMap)
++    assert isinstance(output.fn, map_fn.Div)
++    if v_degree > 1:
++        assert len(column_reassembles) == 1
++        column_reassembly = column_reassembles[0]
++        ordered_pv = [pv_by_shard[shard_idx] for shard_idx in range(v_degree)]
++        restored_columns = output.in1
++        assert isinstance(restored_columns, ReshapePadStream)
++        assert (
++            _assert_backend_safe_column_reassembly(
++                graph, restored_columns, ordered_pv
++            )
++            is column_reassembly
++        )
++        _assert_input_edge(graph, restored_columns, output)
++    else:
++        assert not column_reassembles
++        assert output.in1 is pv_by_shard[0]
++        _assert_input_edge(graph, pv_by_shard[0], output)
++
++    assert get_stream(output).shape == expected_output_shape
++    assert get_stream(output).stream_dtype.shape == expected_tile
++
++
++def test_default_attention_orders_sharded_softmax_and_shares_cache_metadata():
++    graph, _, output, _, _, _ = _build_default_attention(2, 2)
++
++    cache_addresses = [node for node in graph if isinstance(node, CacheReadAddrGen)]
++    assert len(cache_addresses) == 4
++    first_dynamic_dim = cache_addresses[0].stream.shape[-1]
++    assert all(
++        address.stream.shape[-1] is first_dynamic_dim for address in cache_addresses
++    )
++
++    assert all(isinstance(address.idx, tuple) for address in cache_addresses)
++    assert all(isinstance(address.seq_len, tuple) for address in cache_addresses)
++    idx_broadcast = cache_addresses[0].idx[0]
++    seq_len_broadcast = cache_addresses[0].seq_len[0]
++    assert isinstance(idx_broadcast, Broadcast)
++    assert isinstance(seq_len_broadcast, Broadcast)
++    assert idx_broadcast.num_consumers == 4
++    assert seq_len_broadcast.num_consumers == 8
++    assert all(address.idx[0] is idx_broadcast for address in cache_addresses)
++    assert all(
++        address.seq_len[0] is seq_len_broadcast for address in cache_addresses
++    )
++    assert len({address.idx[1] for address in cache_addresses}) == 4
++    assert len({address.seq_len[1] for address in cache_addresses}) == 4
++    assert isinstance(idx_broadcast.input, RepeatStatic)
++    assert isinstance(seq_len_broadcast.input, RepeatStatic)
++
++    qk_reduction = next(
++        node
++        for node in graph
++        if isinstance(node, BinaryMap) and isinstance(node.fn, map_fn.Add)
++    )
++    exp = next(
++        node
++        for node in graph
++        if isinstance(node, UnaryMap) and isinstance(node.fn, map_fn.Exp)
++    )
++    assert exp.input is qk_reduction
++    assert graph.has_edge(qk_reduction, exp)
++
++    column_reassembly = next(
++        node
++        for node in graph
++        if isinstance(node, StaticReassemble) and node.merge_rank == 0
++    )
++    assert isinstance(output, BinaryMap)
++    assert isinstance(output.fn, map_fn.Div)
++    restored_columns = output.in1
++    assert isinstance(restored_columns, ReshapePadStream)
++    pv_maps = [
++        node
++        for node in graph
++        if isinstance(node, BinaryMapAccum)
++        and isinstance(node.fn, map_accum_fn.Matmul)
++    ]
++    assert (
++        _assert_backend_safe_column_reassembly(graph, restored_columns, pv_maps)
++        is column_reassembly
++    )
++    assert graph.has_edge(restored_columns, output)
++
++    denominator_flatten = output.in2
++    assert isinstance(denominator_flatten, Flatten)
++    assert (denominator_flatten.min_rank, denominator_flatten.max_rank) == (0, 1)
++    denominator_repeat = denominator_flatten.input
++    assert isinstance(denominator_repeat, RepeatStatic)
++    assert denominator_repeat.repeat_factor == 2
++    denominator_rowsum = denominator_repeat.input
++    assert isinstance(denominator_rowsum, UnaryMap)
++    assert isinstance(denominator_rowsum.fn, map_fn.RowWiseSum)
++    assert graph.has_edge(denominator_rowsum, denominator_repeat)
++    assert graph.has_edge(denominator_repeat, denominator_flatten)
++    assert graph.has_edge(denominator_flatten, output)
++    assert get_stream(denominator_repeat).shape == (2, 2, 2)
++    assert get_stream(denominator_flatten).shape == (2, 4)
++    assert get_stream(denominator_flatten).shape == get_stream(restored_columns).shape
++
++
++def test_default_attention_cache_stores_follow_matching_live_and_backing_shards():
++    graph, _, _, _, k_cache, v_cache = _build_default_attention(2, 2)
++
++    cache_addresses = [node for node in graph if isinstance(node, CacheReadAddrGen)]
++    assert {address.row_offset for address in cache_addresses} == {2}
++
++    for group_id, cache, append_type, transposed in (
++        (K_GROUP, k_cache, map_fn.RowWiseAppend, False),
++        (V_GROUP, v_cache, map_fn.ColWiseAppend, True),
++    ):
++        live_split = next(
++            node
++            for node in graph
++            if isinstance(node, Parallelize)
++            and node.parallelize_rank == 0
++            and node.group_id == group_id
++        )
++        stores = [
++            node
++            for node in graph
++            if isinstance(node, RandomOffChipStore) and node.group_id == group_id
++        ]
++        live_shard_indices = set()
++
++        for store in stores:
++            assert store.transposed is transposed
++            assert isinstance(store.waddr, RepeatStatic)
++            write_address = store.waddr.input
++            assert isinstance(write_address, BinaryMap)
++            assert isinstance(write_address.fn, map_fn.CacheWriteAddrGen)
++            assert write_address.fn.row_offset == 2
++            assert graph.has_edge(write_address, store.waddr)
++            assert graph.has_edge(store.waddr, store)
++
++            assert isinstance(store.wdata, tuple) and store.wdata[1] == 0
++            write_data_broadcast = store.wdata[0]
++            assert isinstance(write_data_broadcast, Broadcast)
++            assert isinstance(write_data_broadcast.input, tuple)
++            append_broadcast, append_output_idx = write_data_broadcast.input
++            assert append_output_idx == 1
++            assert isinstance(append_broadcast, Broadcast)
++            assert append_broadcast.num_consumers == 2
++            append = append_broadcast.input
++            assert isinstance(append, BinaryMap)
++            assert isinstance(append.fn, append_type)
++            live_flatten = append.in2
++            assert isinstance(live_flatten, Flatten)
++            shard_split, shard_idx = _assert_backend_safe_column_shard(
++                graph, live_flatten.input
++            )
++            assert shard_split is live_split
++            live_shard_indices.add(shard_idx)
++
++            expected_backing = cache[..., shard_idx * 16 : (shard_idx + 1) * 16]
++            torch.testing.assert_close(store.underlying, expected_backing)
++            _assert_input_edge(graph, live_flatten.input, live_flatten)
++            assert graph.has_edge(live_flatten, append)
++            assert graph.has_edge(append, append_broadcast)
++            assert graph.has_edge(append_broadcast, write_data_broadcast)
++            assert graph.has_edge(write_data_broadcast, store)
++
++        assert live_shard_indices == {0, 1}
++
++
++@pytest.mark.parametrize("k_degree,v_degree", [(2, 1), (1, 2), (2, 2)])
++def test_default_attention_rejects_cache_tp_with_online_softmax(
++    k_degree, v_degree
++):
++    graph, kwargs = _default_attention_inputs()
++    with pytest.raises(
++        NotImplementedError,
++        match="KV cache TP is not yet supported with online_softmax=True",
++    ):
++        build_flashattn_graph_unpar(
++            **kwargs,
++            online_softmax=True,
++            k_cache_tp_degree=k_degree,
++            v_cache_tp_degree=v_degree,
++        )
++    assert len(graph) == 0
++
++
++@pytest.mark.parametrize(
++    "k_degree,v_degree",
++    [(1, 1), (2, 1), (1, 2), (2, 2)],
++)
++def test_attention_cache_tp_matches_unsharded_numerical_decomposition(
++    k_degree, v_degree
++):
++    generator = torch.Generator().manual_seed(20260904)
++    query = torch.randn(2, 3, 32, generator=generator)
++    key = torch.randn(2, 7, 32, generator=generator)
++    value = torch.randn(2, 7, 32, generator=generator)
++
++    full_scores = query @ key.transpose(-1, -2)
++    partial_scores = sum(
++        query_shard @ key_shard.transpose(-1, -2)
++        for query_shard, key_shard in zip(
++            query.chunk(k_degree, -1), key.chunk(k_degree, -1)
++        )
++    )
++    torch.testing.assert_close(partial_scores, full_scores)
++
++    probabilities = torch.softmax(full_scores, dim=-1)
++    full_output = probabilities @ value
++    sharded_output = torch.cat(
++        [probabilities @ value_shard for value_shard in value.chunk(v_degree, -1)],
++        dim=-1,
++    )
++    torch.testing.assert_close(sharded_output, full_output)
+diff --git a/tests/test_sequence_tp.py b/tests/test_sequence_tp.py
+index 2b8325e..07ed49c 100644
+--- a/tests/test_sequence_tp.py
++++ b/tests/test_sequence_tp.py
+@@ -111,6 +111,24 @@ def test_invalid_column_degree_adds_no_nodes(name):
+     assert not kwargs['step_graph']
+ 
+ 
++@pytest.mark.parametrize('k_degree,v_degree', [(1, 1), (2, 4)])
++def test_separate_dynamic_runner_selects_sequence_attention(monkeypatch, k_degree, v_degree):
++    from end_to_end import dynamic_combined_elasticy_seq_tp as runner
++    captured = {}
++
++    def capture(**kwargs):
++        captured.update(kwargs)
++        return MultiDiGraph(), {}
++
++    monkeypatch.setattr(runner, '_run_dynamic_layer', capture)
++    runner.run_dynamic_layer(model_name='qwen1_5b', is_small=True, sequence_tp_degree=4,
++                             k_cache_tp_degree=k_degree, v_cache_tp_degree=v_degree)
++    assert captured['attention_builder'].func is build_static_sequence_tp
++    assert captured['attention_builder'].keywords['sequence_tp_degree'] == 4
++    assert captured['k_cache_tp_degree'] == k_degree
++    assert captured['v_cache_tp_degree'] == v_degree
++
++
+ def _functional_case(directory, degree, heads=1, query_per_head=1, k_degree=1, v_degree=1, chiplet_domain=None):
+     """Real STeP execution, not a second Python implementation of the builder."""
+     import numpy as np

@@ -1,0 +1,14 @@
+[
+  {
+    "sha": "969558ed6fd26101b5054a6e12d8bdfcbdc98e6f",
+    "raw_git_commit": "tree 46863503e4ad879b60ef70a0e7d0f182f748f139\nparent cc56dd34429020378c45a6d2ed5497060c8046dc\nauthor Gina Sohn <gina7484@gmail.com> 1749603872 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1749603872 +0000\n\nprefill input stationary without partition, reassemble shape matching\n"
+  },
+  {
+    "sha": "0012d1b6ca15ae304fe8ceab83e014085f3f11ab",
+    "raw_git_commit": "tree d5c70be50bf21668bfaed7d5d6d8159922119b6c\nparent 969558ed6fd26101b5054a6e12d8bdfcbdc98e6f\nparent 6d9ffa594cf9c4da04cc1b784009b2477de1936d\nauthor Gina Sohn <gina7484@gmail.com> 1749624858 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1749624858 +0000\n\nMerge remote-tracking branch 'origin' into gina\n"
+  },
+  {
+    "sha": "29d8c3604b67114b7b29c754f4426ef9f9313c99",
+    "raw_git_commit": "tree adbbbbe79af281f6b593d5802315d1317a13a80f\nparent 0012d1b6ca15ae304fe8ceab83e014085f3f11ab\nauthor Gina Sohn <gina7484@gmail.com> 1749629341 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1749629341 +0000\n\nAdd flatten and initial version for input-stationary (shapes checked)\n"
+  }
+]

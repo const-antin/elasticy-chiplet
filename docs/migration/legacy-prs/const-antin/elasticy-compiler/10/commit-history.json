@@ -1,0 +1,22 @@
+[
+  {
+    "sha": "4f2d0ef2b8757d56ccda42a887b345c1d6141949",
+    "raw_git_commit": "tree 0ebd6357fde414edd705d6a93a59b1874ce71362\nparent 697b85e106cbf7c2ea74135458497ffc65e1fbe9\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789149882 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789149882 -0700\n\nStream ragged extents from a separate memory region\n"
+  },
+  {
+    "sha": "f80ac3b05b41ad9d4cf993d6aa77636e0eaf4a51",
+    "raw_git_commit": "tree 8a91ea2544e8760a654c44c70e06ebbf731a4582\nparent 4f2d0ef2b8757d56ccda42a887b345c1d6141949\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789153480 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789153480 -0700\n\nFuse KV metadata readers into BSV address streams\n"
+  },
+  {
+    "sha": "afc533cd3ab059e3ba0011008ff15ccfd12abccc",
+    "raw_git_commit": "tree c950b6bfc7c76b1273c61a6d5d271d82314fc9c6\nparent f80ac3b05b41ad9d4cf993d6aa77636e0eaf4a51\nparent 61451e0d1c7cf94fc3f0d238c2850577c5ac3157\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789160942 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789160942 -0700\n\nMerge current MoE compiler fixes into ragged memory branch\n"
+  },
+  {
+    "sha": "d741b847a63385db8eb192c560dd8b2c82148779",
+    "raw_git_commit": "tree c950b6bfc7c76b1273c61a6d5d271d82314fc9c6\nparent afc533cd3ab059e3ba0011008ff15ccfd12abccc\nparent abbc771870abefc99af50067a68728e886485097\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789161555 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789161555 -0700\n\nMerge commit 'abbc771870abefc99af50067a68728e886485097' into codex/ragged-memory\n"
+  },
+  {
+    "sha": "b33c5c5ba89176451079fa98c718223a2c558f5d",
+    "raw_git_commit": "tree bf437d9a8b2e0486732201f5a0b8cd60603eb53e\nparent d741b847a63385db8eb192c560dd8b2c82148779\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789161555 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789161555 -0700\n\nExport actual before and after KV memory graphs for review\n"
+  }
+]

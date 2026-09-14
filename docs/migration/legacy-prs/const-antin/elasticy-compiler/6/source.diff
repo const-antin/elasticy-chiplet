@@ -1,0 +1,1469 @@
+diff --git a/src/hwsim/elasticy/configs.rs b/src/hwsim/elasticy/configs.rs
+index 6b23cce1037cac8f0e469c61e4a1d23de73a602f..324b7c9001c081dfc8575c90f2cf70fce4917e98 100644
+--- a/src/hwsim/elasticy/configs.rs
++++ b/src/hwsim/elasticy/configs.rs
+@@ -592,16 +592,20 @@ frag_struct!(BinaryMapConfig {
+ /// `ReconfigurableComputeUnitConfig`.
+ #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+ pub enum ReconfigurableComputeUnitConfig {
++    AccumRetile(AccumRetileConfig),
++    TiledRetileStreamify(TiledRetileStreamifyConfig),
+     AccumBigTile(AccumulateBigTileConfig),
+     Accum(AccumulateConfig),
+     UnaryMap(UnaryMapConfig),
+     BinaryMap(BinaryMapConfig),
+ }
+ frag_enum_variants!(ReconfigurableComputeUnitConfig {
+-    AccumBigTile(AccumulateBigTileConfig) = 0,
+-    Accum(AccumulateConfig) = 1,
+-    UnaryMap(UnaryMapConfig) = 2,
+-    BinaryMap(BinaryMapConfig) = 3,
++    AccumRetile(AccumRetileConfig) = 0,
++    TiledRetileStreamify(TiledRetileStreamifyConfig) = 3,
++    AccumBigTile(AccumulateBigTileConfig) = 4,
++    Accum(AccumulateConfig) = 5,
++    UnaryMap(UnaryMapConfig) = 6,
++    BinaryMap(BinaryMapConfig) = 7,
+ });
+ 
+ /// `BroadcastConfig`. `output_idx[i] = Some(phys)` enables output lane `i`.
+@@ -1002,8 +1006,6 @@ pub enum ReconfigurableMetaUnitConfig {
+     PromoteOuter(PromoteOuterConfig),
+     Reassemble(ReassembleConfig),
+     ParallelSync(ParallelSyncConfig),
+-    TiledRetileStreamify(TiledRetileStreamifyConfig),
+-    AccumRetile(AccumRetileConfig),
+     Threshold(ThresholdConfig),
+     Reshape(ReshapeConfig),
+     TiledReshape(TiledReshapeConfig),
+@@ -1028,8 +1030,6 @@ frag_enum_variants!(ReconfigurableMetaUnitConfig {
+     PromoteOuter(PromoteOuterConfig) = 12,
+     Reassemble(ReassembleConfig) = 13,
+     ParallelSync(ParallelSyncConfig) = 18,
+-    TiledRetileStreamify(TiledRetileStreamifyConfig) = 17,
+-    AccumRetile(AccumRetileConfig) = 9,
+     Threshold(ThresholdConfig) = 20,
+     Reshape(ReshapeConfig) = 15,
+     TiledReshape(TiledReshapeConfig) = 16,
+diff --git a/src/hwsim/elasticy/elements/meta.rs b/src/hwsim/elasticy/elements/meta.rs
+index c52b2eb3bbc20f9729b919b5313ba3c2995629cf..0a1e0384d95453cc22b40aaf1c68b150e8854cab 100644
+--- a/src/hwsim/elasticy/elements/meta.rs
++++ b/src/hwsim/elasticy/elements/meta.rs
+@@ -128,14 +128,8 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
+             c.input_idx.iter().for_each(|&i| mark(i));
+             c.output_idx.iter().for_each(|&i| mark(i));
+         }
+-        Cfg::TiledRetileStreamify(c) => {
+-            mark(c.input_idx);
+-            mark(c.output_idx);
+-        }
+-        Cfg::AccumRetile(c) => {
+-            mark(c.input_idx);
+-            mark(c.output_idx);
+-        }
++
++
+         Cfg::Threshold(c) => {
+             mark(c.input_idx);
+             mark(c.data_output_idx);
+@@ -187,8 +181,6 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
+ /// struct so `MetaUnit::new()` takes one extra parameter instead of ~15 —
+ /// see `docs/superpowers/specs/2026-06-30-missing-meta-units-design.md`.
+ pub struct MetaUnitExtra {
+-    pub accum_retile_acc: [Rc<Reg<Tile>>; NUM_THREADS],
+-    pub accum_retile_col: [Rc<Reg<u8>>; NUM_THREADS],
+     pub partition_held_sel: [Rc<Reg<Option<u128>>>; NUM_THREADS],
+     pub reshape_counter: [Rc<Reg<u16>>; NUM_THREADS],
+     pub reshape_is_padding: [Rc<Reg<bool>>; NUM_THREADS],
+@@ -199,7 +191,6 @@ pub struct MetaUnitExtra {
+     pub tr_row: [Rc<Reg<u8>>; NUM_THREADS],
+     pub tr_col: [Rc<Reg<u8>>; NUM_THREADS],
+     pub tr_started_padding: [Rc<Reg<bool>>; NUM_THREADS],
+-    pub trs_col_idx: [Rc<Reg<u8>>; NUM_THREADS],
+     /// `(tile, st, t_st)` of the most recently routed flit per lane.
+     #[allow(clippy::type_complexity)]
+     pub par_held: [[Rc<Reg<Option<(Tile, u8, u8)>>>; NUM_PORTS]; NUM_THREADS],
+@@ -258,8 +249,6 @@ pub struct MetaUnitExtra {
+ impl MetaUnitExtra {
+     pub fn new(sim: &mut Simulation) -> Self {
+         MetaUnitExtra {
+-            accum_retile_acc: sim.reg_bank::<Tile, NUM_THREADS>(Tile::zero()),
+-            accum_retile_col: sim.reg_bank::<u8, NUM_THREADS>(0),
+             partition_held_sel: sim.reg_bank::<Option<u128>, NUM_THREADS>(None),
+             reshape_counter: sim.reg_bank::<u16, NUM_THREADS>(0),
+             reshape_is_padding: sim.reg_bank::<bool, NUM_THREADS>(false),
+@@ -270,7 +259,6 @@ impl MetaUnitExtra {
+             tr_row: sim.reg_bank::<u8, NUM_THREADS>(0),
+             tr_col: sim.reg_bank::<u8, NUM_THREADS>(0),
+             tr_started_padding: sim.reg_bank::<bool, NUM_THREADS>(false),
+-            trs_col_idx: sim.reg_bank::<u8, NUM_THREADS>(0),
+             par_held: std::array::from_fn(|_| {
+                 sim.reg_bank::<Option<(Tile, u8, u8)>, NUM_PORTS>(None)
+             }),
+@@ -294,8 +282,6 @@ impl MetaUnitExtra {
+ 
+     fn reset(&self) {
+         for t in 0..NUM_THREADS {
+-            self.accum_retile_acc[t].force(Tile::zero());
+-            self.accum_retile_col[t].force(0);
+             self.partition_held_sel[t].force(None);
+             self.reshape_counter[t].force(0);
+             self.reshape_is_padding[t].force(false);
+@@ -306,7 +292,6 @@ impl MetaUnitExtra {
+             self.tr_row[t].force(0);
+             self.tr_col[t].force(0);
+             self.tr_started_padding[t].force(false);
+-            self.trs_col_idx[t].force(0);
+             for p in 0..NUM_PORTS {
+                 self.par_held[t][p].force(None);
+             }
+@@ -903,81 +888,8 @@ impl Module for MetaUnit {
+                     self.inputs[c.input_idx[1]].deq_index(ib);
+                 }
+             }
+-            Cfg::TiledRetileStreamify(c) => {
+-                let out_ok = self.outputs[c.output_idx].not_full();
+-                let pick = self.pick_single(c.input_idx, |_t, m| {
+-                    out_ok && matches!(&m.body, ChannelMessageBody::Inner((Data::Tile(_), _, _, _)))
+-                });
+-                let (t, idx, buf) = match pick {
+-                    Some(v) => v,
+-                    None => return,
+-                };
+-                let msg = &buf[idx];
+-                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
+-                    let col = self.extra.trs_col_idx[t].read();
+-                    let extracted = Tile::from_scalar(tile.vals[col as usize]);
+-                    let (out_st, next_col) = if *end == 1 || *st >= 2 {
+-                        (*st, 0u8)
+-                    } else if *st == 1 {
+-                        (st.wrapping_add(1), (col + 1) % (TILE_SIZE as u8))
+-                    } else {
+-                        (*st, col)
+-                    };
+-                    self.note_end(t, *end);
+-                    self.outputs[c.output_idx].enq(
+-                        ChannelMessage::inner(Data::Tile(extracted), out_st, *end, *t_st, msg.id)
+-                            .with_thread(t),
+-                    );
+-                    self.mark_started(t);
+-                    self.extra.trs_col_idx[t].write(next_col);
+-                    self.inputs[c.input_idx].deq_index(idx);
+-                }
+-            }
+-            Cfg::AccumRetile(c) => {
+-                let out_ok = self.outputs[c.output_idx].not_full();
+-                let pick = self.pick_single(c.input_idx, |t, m| {
+-                    if let ChannelMessageBody::Inner((Data::Tile(_), st, _, _)) = &m.body {
+-                        let col = self.extra.accum_retile_col[t].read();
+-                        let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
+-                        !is_last || out_ok
+-                    } else {
+-                        false
+-                    }
+-                });
+-                let (t, idx, buf) = match pick {
+-                    Some(v) => v,
+-                    None => return,
+-                };
+-                let msg = &buf[idx];
+-                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
+-                    let col = self.extra.accum_retile_col[t].read();
+-                    let mut acc = self.extra.accum_retile_acc[t].read();
+-                    for row in 0..TILE_SIZE {
+-                        acc.vals[row * TILE_SIZE + col as usize] = tile.vals[row * TILE_SIZE];
+-                    }
+-                    let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
+-                    self.mark_started(t);
+-                    if is_last {
+-                        self.note_end(t, *end);
+-                        self.outputs[c.output_idx].enq(
+-                            ChannelMessage::inner(
+-                                Data::Tile(acc),
+-                                st.wrapping_sub(c.rank),
+-                                *end,
+-                                *t_st,
+-                                msg.id,
+-                            )
+-                            .with_thread(t),
+-                        );
+-                        self.extra.accum_retile_acc[t].write(Tile::zero());
+-                        self.extra.accum_retile_col[t].write(0);
+-                    } else {
+-                        self.extra.accum_retile_acc[t].write(acc);
+-                        self.extra.accum_retile_col[t].write(col + 1);
+-                    }
+-                    self.inputs[c.input_idx].deq_index(idx);
+-                }
+-            }
++
++
+             Cfg::Threshold(c) => {
+                 let data_out = &self.outputs[c.data_output_idx];
+                 let pred_out = &self.outputs[c.pred_output_idx];
+diff --git a/src/hwsim/elasticy/elements/scalar.rs b/src/hwsim/elasticy/elements/scalar.rs
+index 69d0d862a5c5893b5aec0320cb70fa022acef99e..eae65e350e435004a44e88474dd6014054025d31 100644
+--- a/src/hwsim/elasticy/elements/scalar.rs
++++ b/src/hwsim/elasticy/elements/scalar.rs
+@@ -1,6 +1,6 @@
+ //! `ReconfigurableScalarUnit` (`src/SCU/elements/ReconfigurableScalarUnit.bsv`).
+ //!
+-//! Element-wise compute element: selects one of UnaryMap / BinaryMap / Accum and
++//! Element-wise compute element: selects map, accumulator, or retile operations and
+ //! routes its logical ports to the physical input/output FIFO vectors. End-token
+ //! completion is tracked so the group can detect "done".
+ //!
+@@ -10,13 +10,32 @@
+ //! services that thread's head-most message using that thread's register bank.
+ 
+ use super::super::configs::{compute_binary, compute_unary, ReconfigurableComputeUnitConfig};
+-use super::super::params::{NUM_PORTS, NUM_THREADS};
++use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE, TILE_SIZE_SQUARE};
+ use super::super::threading::head_per_thread;
+ use super::super::types::{ChannelMessage, ChannelMessageBody, Data, GlobalPortID, Tile};
+ use bsv_runtime::{Availability, Fifo, Module, Reg, RoundRobin, SchedulerPolicy, ThreadId};
+ use std::cell::RefCell;
+ use std::rc::Rc;
+ 
++// Emit the selected row/column as a row vector, zero-padding the rest of
++// the physical tile. Generic dimensions also test nontrivial physical widths
++// when the high-level simulator is configured with TILE_SIZE=1.
++fn extract_retiled_vector<const W: usize, const N: usize>(input: &[i64; N], index: usize, split_row: bool) -> [i64; N] {
++    assert_eq!(N, W * W);
++    assert!(index < W);
++    let mut output = [0; N];
++    for element in 0..W {
++        output[element] = input[if split_row { index * W + element } else { element * W + index }];
++    }
++    output
++}
++
++fn pack_retiled_vector<const W: usize, const N: usize>(acc: &mut [i64; N], input: &[i64; N], index: usize) {
++    assert_eq!(N, W * W);
++    assert!(index < W);
++    acc[index * W..(index + 1) * W].copy_from_slice(&input[..W]);
++}
++
+ /// Physical ports the currently-selected operator actually claims, as either
+ /// an input or an output -- see `super::super::elements::meta::claimed_ports`'s doc
+ /// for why every other port needs generic passthrough instead of stalling,
+@@ -29,6 +48,9 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
+         }
+     };
+     match cfg {
++        ReconfigurableComputeUnitConfig::AccumRetile(c) => { mark(c.input_idx); mark(c.output_idx); }
++        ReconfigurableComputeUnitConfig::TiledRetileStreamify(c) => { mark(c.input_idx); mark(c.output_idx); }
++
+         ReconfigurableComputeUnitConfig::UnaryMap(c) => {
+             mark(c.input_idx);
+             mark(c.output_idx);
+@@ -54,6 +76,8 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
+ pub struct ScalarUnit {
+     cfg: RefCell<Option<ReconfigurableComputeUnitConfig>>,
+     acc: [Rc<Reg<Option<Tile>>>; NUM_THREADS],
++    /// Retile position; gather payload shares `acc` with arithmetic accumulation.
++    column: [Rc<Reg<u8>>; NUM_THREADS],
+     /// True once the configured operator's end token has been emitted, per thread.
+     end_seen: [Rc<Reg<bool>>; NUM_THREADS],
+     /// True once a thread has been serviced at least once. A thread that never
+@@ -68,6 +92,7 @@ pub struct ScalarUnit {
+ impl ScalarUnit {
+     pub fn new(
+         acc: [Rc<Reg<Option<Tile>>>; NUM_THREADS],
++        column: [Rc<Reg<u8>>; NUM_THREADS],
+         end_seen: [Rc<Reg<bool>>; NUM_THREADS],
+         inputs: Vec<Rc<Fifo<ChannelMessage>>>,
+         outputs: Vec<Rc<Fifo<ChannelMessage>>>,
+@@ -76,6 +101,7 @@ impl ScalarUnit {
+         ScalarUnit {
+             cfg: RefCell::new(None),
+             acc,
++            column,
+             end_seen,
+             started: RefCell::new([false; NUM_THREADS]),
+             inputs,
+@@ -93,10 +119,14 @@ impl ScalarUnit {
+     }
+ 
+     pub fn reconfigure(&self, cfg: Option<ReconfigurableComputeUnitConfig>) {
++        if let Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(c)) = &cfg {
++            assert!(!c.filter_mask, "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
++        }
+         let selected = cfg.is_some();
+         *self.cfg.borrow_mut() = cfg;
+         for t in 0..NUM_THREADS {
+             self.acc[t].force(None);
++            self.column[t].force(0);
+             // NOT_SELECTED elements are "done" by definition (nothing to drain).
+             self.end_seen[t].force(!selected);
+         }
+@@ -124,6 +154,57 @@ impl ScalarUnit {
+     /// Whether a configured output lane can accept a value.
+     ///
+     /// An out-of-range index means the port is **unconnected**:
++    #[test]
++    fn retile_and_extraction_agree_on_physical_vector_layout() {
++        let mut packed = [0; 16];
++        let first = [1,2,3,4,0,0,0,0,0,0,0,0,0,0,0,0];
++        let second = [9,10,11,12,0,0,0,0,0,0,0,0,0,0,0,0];
++        pack_retiled_vector::<4,16>(&mut packed, &first, 0);
++        pack_retiled_vector::<4,16>(&mut packed, &second, 1);
++        assert_eq!(packed, [1,2,3,4,9,10,11,12,0,0,0,0,0,0,0,0]);
++        assert_eq!(extract_retiled_vector::<4,16>(&packed, 0, true), first);
++        assert_eq!(extract_retiled_vector::<4,16>(&packed, 1, true), second);
++        assert_eq!(extract_retiled_vector::<4,16>(&packed, 2, false), [3,11,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
++    }
++
++    #[test]
++    fn extraction_keeps_the_entire_selected_vector() {
++        let tile = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
++        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, true), [5,6,7,8,0,0,0,0,0,0,0,0,0,0,0,0]);
++        assert_eq!(extract_retiled_vector::<4,16>(&tile, 1, false), [2,6,10,14,0,0,0,0,0,0,0,0,0,0,0,0]);
++        assert_eq!(extract_retiled_vector::<4,16>(&tile, 3, true), [13,14,15,16,0,0,0,0,0,0,0,0,0,0,0,0]);
++    }
++
++    #[test]
++    fn retile_capacity_closure_saturates_stop_rank() {
++        use crate::hwsim::elasticy::configs::AccumRetileConfig;
++        let mut sim = Simulation::new();
++        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let unit = Rc::new(ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs.clone(), outputs.clone(), gid()));
++        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {input_idx: 0, output_idx: 1, rank: 3})));
++        sim.add_module(unit);
++        for _ in 0..TILE_SIZE {
++            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(3)), 0, 0, 2, gid()));
++            inputs[0].commit(); sim.run(3);
++        }
++        match &outputs[1].first().body {
++            ChannelMessageBody::Inner((_, st, _, _)) => assert_eq!(*st, 0, "physical closure must not wrap the logical stop rank"),
++            other => panic!("unexpected {other:?}"),
++        }
++    }
++
++    #[test]
++    #[should_panic(expected = "masked retile extraction is not supported")]
++    fn masked_extraction_configuration_is_rejected() {
++        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
++        let mut sim = Simulation::new();
++        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let unit = ScalarUnit::new(sim.reg_bank::<Option<Tile>, NUM_THREADS>(None), sim.reg_bank::<u8, NUM_THREADS>(0), sim.reg_bank::<bool, NUM_THREADS>(false), inputs, outputs, gid());
++        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {input_idx:0,output_idx:1,filter_mask:true,split_row:false})));
++    }
++
+     /// `codegen_config` emits `reserved_neighbor_port` (== `NUM_PORTS`) for a
+     /// channel nothing consumes, which is what the graph's final sink looks
+     /// like. Such a port never backpressures -- the value is simply dropped
+@@ -132,6 +213,26 @@ impl ScalarUnit {
+         self.outputs.get(idx).map(|o| o.not_full()).unwrap_or(true)
+     }
+ 
++    fn pick_single(
++        &self,
++        in_idx: usize,
++        runnable: impl Fn(ThreadId, &ChannelMessage) -> bool,
++    ) -> Option<(ThreadId, usize, Vec<ChannelMessage>)> {
++        let buf = self.inputs[in_idx].buffered();
++        let head = head_per_thread(&buf);
++        let mut avail = Availability::none();
++        for t in 0..NUM_THREADS {
++            if let Some(i) = head[t] {
++                if runnable(t, &buf[i]) {
++                    avail.set(t);
++                }
++            }
++        }
++        let t = self.policy.select(&avail)?;
++        let idx = head[t].expect("selected thread has a head message");
++        Some((t, idx, buf))
++    }
++
+     fn emit(&self, t: ThreadId, out_idx: usize, msg: ChannelMessage) {
+         if let ChannelMessageBody::Inner((_, _, end, _)) = &msg.body {
+             if *end == 1 {
+@@ -178,6 +279,79 @@ impl Module for ScalarUnit {
+             None => return,
+         };
+         match cfg {
++            ReconfigurableComputeUnitConfig::TiledRetileStreamify(c) => {
++                let out_ok = self.out_ready(c.output_idx);
++                let pick = self.pick_single(c.input_idx, |_t, m| {
++                    out_ok && matches!(&m.body, ChannelMessageBody::Inner((Data::Tile(_), _, _, _)))
++                });
++                let (t, idx, buf) = match pick {
++                    Some(v) => v,
++                    None => return,
++                };
++                let msg = &buf[idx];
++                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
++                    let col = self.column[t].read();
++                    let extracted = Tile { vals: extract_retiled_vector::<TILE_SIZE, TILE_SIZE_SQUARE>(&tile.vals, col as usize, c.split_row) };
++                    let (out_st, next_col) = if *end == 1 || *st >= 2 {
++                        (*st, 0u8)
++                    } else if *st == 1 {
++                        (st.wrapping_add(1), (col + 1) % (TILE_SIZE as u8))
++                    } else {
++                        (*st, col)
++                    };
++
++                    self.emit(t, c.output_idx,
++                        ChannelMessage::inner(Data::Tile(extracted), out_st, *end, *t_st, msg.id)
++                            .with_thread(t),
++                    );
++                    self.mark_started(t);
++                    self.column[t].write(next_col);
++                    self.inputs[c.input_idx].deq_index(idx);
++                }
++            }
++            ReconfigurableComputeUnitConfig::AccumRetile(c) => {
++                let out_ok = self.out_ready(c.output_idx);
++                let pick = self.pick_single(c.input_idx, |t, m| {
++                    if let ChannelMessageBody::Inner((Data::Tile(_), st, _, _)) = &m.body {
++                        let col = self.column[t].read();
++                        let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
++                        !is_last || out_ok
++                    } else {
++                        false
++                    }
++                });
++                let (t, idx, buf) = match pick {
++                    Some(v) => v,
++                    None => return,
++                };
++                let msg = &buf[idx];
++                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
++                    let col = self.column[t].read();
++                    let mut acc = self.acc[t].read().unwrap_or_else(Tile::zero);
++                    pack_retiled_vector::<TILE_SIZE, TILE_SIZE_SQUARE>(&mut acc.vals, &tile.vals, col as usize);
++                    let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
++                    self.mark_started(t);
++                    if is_last {
++                        self.emit(t, c.output_idx,
++                            ChannelMessage::inner(
++                                Data::Tile(acc),
++                                st.saturating_sub(c.rank),
++                                *end,
++                                *t_st,
++                                msg.id,
++                            )
++                            .with_thread(t),
++                        );
++                        self.acc[t].write(None);
++                        self.column[t].write(0);
++                    } else {
++                        self.acc[t].write(Some(acc));
++                        self.column[t].write(col + 1);
++                    }
++                    self.inputs[c.input_idx].deq_index(idx);
++                }
++            }
++
+             ReconfigurableComputeUnitConfig::UnaryMap(c) => {
+                 let inp = &self.inputs[c.input_idx];
+                 let out_ready = self.out_ready(c.output_idx);
+@@ -344,6 +518,7 @@ mod tests {
+         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+         let unit = Rc::new(ScalarUnit::new(
+             std::array::from_fn(|_| sim.reg::<Option<Tile>>(None)),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
+             std::array::from_fn(|_| sim.reg(false)),
+             inputs.clone(),
+             outputs.clone(),
+@@ -375,4 +550,90 @@ mod tests {
+             "no physical port should carry the discarded result"
+         );
+     }
++    #[test]
++    fn accum_retile_compute_packs_vectors_and_resets() {
++        use crate::hwsim::elasticy::configs::AccumRetileConfig;
++        let mut sim = Simulation::new();
++        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let unit = Rc::new(ScalarUnit::new(
++            sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
++            sim.reg_bank::<bool, NUM_THREADS>(false),
++            inputs.clone(), outputs.clone(), gid(),
++        ));
++        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
++            input_idx: 0, output_idx: 1, rank: 1,
++        })));
++        sim.add_module(unit.clone());
++        for col in 0..TILE_SIZE {
++            let end = u8::from(col + 1 == TILE_SIZE);
++            let st = end;
++            let value = (7 + col) as i64;
++            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(value)), st, end, 2, gid()));
++            inputs[0].commit();
++            sim.run(3);
++            if end == 0 { assert!(!outputs[1].not_empty()); }
++        }
++        match &outputs[1].first().body {
++            ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) => {
++                for row in 0..TILE_SIZE {
++                    for col in 0..TILE_SIZE {
++                        assert_eq!(tile.vals[row * TILE_SIZE + col], (7 + row) as i64);
++                    }
++                }
++                assert_eq!((*st, *end, *t_st), (0, 1, 2));
++            }
++            other => panic!("unexpected output: {other:?}"),
++        }
++        assert!(unit.all_outputs_end_token_dequeued());
++        // Reconfiguration clears the shared accumulator and column index.
++        outputs[1].deq(); outputs[1].commit();
++        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
++            input_idx: 0, output_idx: 1, rank: 1,
++        })));
++        inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(3)), 1, 1, 0, gid()));
++        inputs[0].commit(); sim.run(3);
++        match &outputs[1].first().body {
++            ChannelMessageBody::Inner((Data::Tile(tile), _, _, _)) => {
++                assert!(tile.vals[..TILE_SIZE].iter().all(|v| *v == 3));
++                assert!(tile.vals[TILE_SIZE..].iter().all(|v| *v == 0));
++            }
++            other => panic!("unexpected output: {other:?}"),
++        }
++    }
++
++    #[test]
++    fn retile_streamify_compute_extracts_and_advances_column() {
++        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
++        let mut sim = Simulation::new();
++        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
++        let unit = Rc::new(ScalarUnit::new(
++            sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
++            sim.reg_bank::<bool, NUM_THREADS>(false),
++            inputs.clone(), outputs.clone(), gid(),
++        ));
++        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {
++            input_idx: 0, output_idx: 1, filter_mask: false, split_row: true,
++        })));
++        sim.add_module(unit.clone());
++        let mut tile = Tile::zero();
++        for (i, value) in tile.vals.iter_mut().enumerate() { *value = (7 + i) as i64; }
++        for (end, expected, expected_st) in [(0, 7, 2), (1, if TILE_SIZE > 1 { 8 } else { 7 }, 1)] {
++            inputs[0].enq(ChannelMessage::inner(Data::Tile(tile.clone()), 1, end, 3, gid()));
++            inputs[0].commit(); sim.run(3);
++            match &outputs[1].first().body {
++                ChannelMessageBody::Inner((Data::Tile(out), st, out_end, t_st)) => {
++                    assert!(out.vals.iter().all(|v| *v == expected));
++                    assert_eq!((*st, *out_end, *t_st), (expected_st, end, 3));
++                }
++                other => panic!("unexpected output: {other:?}"),
++            }
++            outputs[1].deq(); outputs[1].commit();
++        }
++        assert!(unit.all_outputs_end_token_dequeued());
++    }
++
+ }
+diff --git a/src/hwsim/elasticy/fabric_builder.rs b/src/hwsim/elasticy/fabric_builder.rs
+index dca54a802093252abcd8b4478fe626e97d7bd214..e48ada568338e88e95d39cd2673df18a7bb27677 100644
+--- a/src/hwsim/elasticy/fabric_builder.rs
++++ b/src/hwsim/elasticy/fabric_builder.rs
+@@ -157,13 +157,7 @@ pub fn string_to_opcode(tok: &str) -> Opcode {
+ /// Converts a MetaCfg enum to rustsim ReconfigurableMetaUnitConfig (Mu).
+ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
+     match cfg {
+-        MetaCfg::AccumRetile { rank, input_idx, output_idx } => {
+-            ReconfigurableMetaUnitConfig::AccumRetile(AccumRetileConfig {
+-                input_idx: *input_idx as usize,
+-                output_idx: *output_idx as usize,
+-                rank: (*rank as u8).min(255),
+-            })
+-        }
++
+         MetaCfg::Broadcast { input_idx, output_idx } => {
+             let mut out_array: [Option<usize>; NUM_PORTS] = [None; NUM_PORTS];
+             for (i, opt_idx) in output_idx.iter().enumerate() {
+@@ -265,14 +259,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
+                 pad_value: *pad_value,
+             })
+         }
+-        MetaCfg::RetileStreamify { filter_mask, split_row, input_idx, output_idx } => {
+-            ReconfigurableMetaUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {
+-                input_idx: *input_idx as usize,
+-                output_idx: *output_idx as usize,
+-                filter_mask: *filter_mask,
+-                split_row: *split_row,
+-            })
+-        }
++
+         MetaCfg::FlatMapCounter { input_idx, output_idx } => {
+             // FlatMapCounter doesn't have a corresponding variant in ReconfigurableMetaUnitConfig
+             // Skip by using Counter as fallback
+@@ -463,8 +450,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
+                 input_idx: *input_idx as usize,
+             })
+         }
+-        // FilterLastTile/StepParallelize/StepDeparallelize/RowWiseAppend/
+-        // ColWiseAppend are BSV-only meta-units (see codegen_config::MetaCfg
++        // FilterLastTile/StepParallelize/StepDeparallelize are BSV-only meta-units (see codegen_config::MetaCfg
+         // docs / packed_codegen.rs emit_meta_union); rustsim's
+         // ReconfigurableMetaUnitConfig has no corresponding variant yet, so
+         // fall back to a no-op Counter like the other BSV-only meta types
+@@ -472,8 +458,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
+         MetaCfg::FilterLastTile { input_idx: _, output_idx: _ }
+         | MetaCfg::StepParallelize { .. }
+         | MetaCfg::StepDeparallelize { .. }
+-        | MetaCfg::RowWiseAppend { .. }
+-        | MetaCfg::ColWiseAppend { .. } => {
++        => {
+             panic!("Units are BSV-only and have no corresponding rustsim variant yet")
+         }
+     }
+@@ -482,6 +467,25 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
+ /// Converts a ComputeCfg enum to rustsim ReconfigurableComputeUnitConfig (Cu).
+ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitConfig {
+     match cfg {
++        ComputeCfg::AccumRetile { rank, input_idx, output_idx } => {
++            ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
++                input_idx: *input_idx as usize,
++                output_idx: *output_idx as usize,
++                rank: (*rank as u8).min(255),
++            })
++        }
++        ComputeCfg::RetileStreamify { filter_mask, split_row, input_idx, output_idx } => {
++            ReconfigurableComputeUnitConfig::TiledRetileStreamify(TiledRetileStreamifyConfig {
++                input_idx: *input_idx as usize,
++                output_idx: *output_idx as usize,
++                filter_mask: *filter_mask,
++                split_row: *split_row,
++            })
++        }
++        ComputeCfg::RowWiseAppend { .. } | ComputeCfg::ColWiseAppend { .. } => {
++            panic!("Rust fabric simulation does not implement append compute units: {cfg:?}");
++        }
++
+         ComputeCfg::UnaryMap { opc_tok, input_idx, output_idx, constant: _ } => {
+             ReconfigurableComputeUnitConfig::UnaryMap(UnaryMapConfig {
+                 opc: string_to_opcode(opc_tok),
+diff --git a/src/hwsim/elasticy/groups/compute_direct.rs b/src/hwsim/elasticy/groups/compute_direct.rs
+index d16863b481a551094511b6b27c2d58536759c323..0caa900475ce6142ad4485193d1c4e5dab4b090c 100644
+--- a/src/hwsim/elasticy/groups/compute_direct.rs
++++ b/src/hwsim/elasticy/groups/compute_direct.rs
+@@ -115,6 +115,7 @@ impl ComputeDirect {
+         };
+         let cu1 = Rc::new(ScalarUnit::new(
+             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
+             sim.reg_bank::<bool, NUM_THREADS>(true),
+             layers[0].clone(),
+             layers[1].clone(),
+@@ -122,6 +123,7 @@ impl ComputeDirect {
+         ));
+         let cu2 = Rc::new(ScalarUnit::new(
+             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
+             sim.reg_bank::<bool, NUM_THREADS>(true),
+             layers[1].clone(),
+             layers[2].clone(),
+diff --git a/src/hwsim/elasticy/groups/matmul_0pre_0post.rs b/src/hwsim/elasticy/groups/matmul_0pre_0post.rs
+index d0c657bca1934e14937de3dcf40837b034661621..d62a3912e661d463cdfcf8273d65bcbd28a8daff 100644
+--- a/src/hwsim/elasticy/groups/matmul_0pre_0post.rs
++++ b/src/hwsim/elasticy/groups/matmul_0pre_0post.rs
+@@ -108,6 +108,7 @@ impl Matmul0Pre0Post {
+         ));
+         let cu1 = Rc::new(ScalarUnit::new(
+             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
+             sim.reg_bank::<bool, NUM_THREADS>(true),
+             layers[1].clone(),
+             layers[2].clone(),
+diff --git a/src/hwsim/elasticy/groups/meta_chain_3.rs b/src/hwsim/elasticy/groups/meta_chain_3.rs
+index 6a93c47fe6fb3ce177a2ebdc45aea1ca9de8d49e..dad049b62d4b0f30812b7627fd26bc92a76175f3 100644
+--- a/src/hwsim/elasticy/groups/meta_chain_3.rs
++++ b/src/hwsim/elasticy/groups/meta_chain_3.rs
+@@ -235,7 +235,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn accum_retile_then_reshape_chain_through_a_real_group() {
++    fn flatten_then_reshape_chain_through_a_real_group() {
+         let mut sim = Simulation::new();
+         let group = MetaChain3::build(&mut sim);
+         let sid = StreamID {
+@@ -245,7 +245,7 @@ mod tests {
+         group.set_config(MetaChain3Config {
+             id: sid,
+             targets: [None; NUM_PORTS],
+-            mu1: Some(Mu::AccumRetile(crate::hwsim::elasticy::configs::AccumRetileConfig {
++            mu1: Some(Mu::Flatten(crate::hwsim::elasticy::configs::FlattenConfig {
+                 input_idx: 0,
+                 output_idx: 0,
+                 rank: 1,
+@@ -276,7 +276,7 @@ mod tests {
+         let ok = sim.run_until(50, || g.is_done());
+         assert!(
+             ok,
+-            "AccumRetile -> Reshape chain should complete through a real 3-stage group"
++            "Flatten -> Reshape chain should complete through a real 3-stage group"
+         );
+         let log = group.printer_log.borrow();
+         assert_eq!(log.len(), 1, "the single element should reach the printer");
+diff --git a/src/hwsim/elasticy/groups/pmu_3meta_compute.rs b/src/hwsim/elasticy/groups/pmu_3meta_compute.rs
+index c6bd83198bcec56d8ef364f831c7e19826bf5c8b..9b0ec0d3d4b8f16fc87fb8998702398ab27002e5 100644
+--- a/src/hwsim/elasticy/groups/pmu_3meta_compute.rs
++++ b/src/hwsim/elasticy/groups/pmu_3meta_compute.rs
+@@ -145,6 +145,7 @@ impl Pmu3MetaCompute {
+         let mu3 = mk_meta(layers[3].clone(), layers[4].clone());
+         let cu1 = Rc::new(ScalarUnit::new(
+             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
++            sim.reg_bank::<u8, NUM_THREADS>(0),
+             sim.reg_bank::<bool, NUM_THREADS>(true),
+             layers[4].clone(),
+             layers[5].clone(),
+diff --git a/src/hwsim/passes/codegen_config.rs b/src/hwsim/passes/codegen_config.rs
+index 55ab6dee9616efdb5a82f6ec7f45bead478227d2..fc18a6c6fe86aed8feca819487217dc57e0566ca 100644
+--- a/src/hwsim/passes/codegen_config.rs
++++ b/src/hwsim/passes/codegen_config.rs
+@@ -41,7 +41,6 @@ pub fn scalar_to_bf16_bits(s: &Scalar) -> u16 {
+ // -------------------- Meta CFG --------------------
+ #[derive(Clone, Debug)]
+ pub enum MetaCfg {
+-    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
+     Broadcast   { input_idx: i32, output_idx: Vec<Option<u32>> },
+     Flatten     { input_idx: i32, output_idx: i32, rank: u32 },
+     Partition   { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, hold_rank: u32, min_sel_idx: i32 },
+@@ -61,7 +60,6 @@ pub enum MetaCfg {
+     },
+     RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
+     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
+-    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
+     FlatMapCounter{ input_idx: i32, output_idx: i32 },
+     Concatenate { input_idx: Vec<Option<u32>>, output_idx: i32, rank: u32 },
+     Enumerate   { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
+@@ -104,8 +102,6 @@ pub enum MetaCfg {
+     // These are for debugging in hardware, don't exist in STEP
+     Counter{ input_idx: Option<i32>, output_idx: i32, max: u32 },
+     Printer{ input_idx: i32 },
+-    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
+-    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
+ }
+ 
+ /// True if `rs` is the RepeatStatic that closes some Bufferize's PMU token loop
+@@ -347,43 +343,7 @@ pub fn collect_meta_cfg_for_group(
+             });
+             continue;
+         }
+-        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
+-            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+-            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
+-            m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
+-            continue;
+-        }
+-        if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
+-            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+-            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
+-            m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
+-            continue;
+-        }
+-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
+-            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+-            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
+-            m.insert(
+-                id,
+-                MetaCfg::AccumRetile {
+-                    rank: ar.rank as u32,
+-                    input_idx: ii as i32,
+-                    output_idx: oo as i32,
+-                },
+-            );
+-            continue;
+-        }
+-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
+-            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+-            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
+-            m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
+-            continue;
+-        }
+-        if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
+-            let ii = *in_lane.get(&bar.get_inputs()[0]).expect("port missing") as u32;
+-            let oo = *ch_k.get(&bar.get_outputs()[1]).expect("port missing") as u32;
+-            m.insert(id, MetaCfg::AccumRetile{ rank: bar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
+-            continue;
+-        }
++
+         if let Some(cc) = n.as_any().downcast_ref::<nodes::Concatenate>() {
+             let ins = cc.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
+             let oo = *ch_k.get(&cc.get_outputs()[0]).expect("port missing") as i32;
+@@ -550,42 +510,8 @@ pub fn collect_meta_cfg_for_group(
+             m.insert(id, MetaCfg::FilterLastTile{ input_idx: ii, output_idx: oo });
+             continue;
+         }
+-        if let Some(rw) = n.as_any().downcast_ref::<nodes::RowWiseAppend>() {
+-            let ti = *in_lane.get(&rw.tensor).expect("port missing") as i32;
+-            let vi = *in_lane.get(&rw.vector).expect("port missing") as i32;
+-            let xi = *in_lane.get(&rw.index).expect("port missing") as i32;
+-            let oo = *ch_k.get(&rw.output).expect("port missing") as i32;
+-            // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
+-            // row boundaries), NOT a tile extent -- the downtiler derives it from the
+-            // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
+-            // emit the hardware tile size (16) into a `UInt#(4)` field.
+-            let row_rank = rw.row_rank as u32;
+-            assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
+-            m.insert(id, MetaCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
+-            continue;
+-        }
+-        if let Some(cw) = n.as_any().downcast_ref::<nodes::ColWiseAppend>() {
+-            let ti = *in_lane.get(&cw.tensor).expect("port missing") as i32;
+-            let vi = *in_lane.get(&cw.vector).expect("port missing") as i32;
+-            let xi = *in_lane.get(&cw.index).expect("port missing") as i32;
+-            let oo = *ch_k.get(&cw.output).expect("port missing") as i32;
+-            // `num_cols` is the tile-GRID column count ("a column recurs every num_cols
+-            // elements of the row-major tensor stream"), not the physical per-tile width
+-            // that post-downtile `tile_size` carries. The downtiler records the grid in
+-            // `logical_tile_size = [grid_rows, grid_cols]`.
+-            let grid = cw.logical_tile_size.as_ref().unwrap_or_else(|| panic!(
+-                "ColWiseAppend node {} has no logical_tile_size; packed codegen needs the \
+-                 static tile-grid [rows, cols] to emit num_cols (set by \
+-                 Downtiler::visit_col_wise_append)", cw.id));
+-            let num_cols = match &grid[1] {
+-                SymTileDim::Static(v) => *v as u32,
+-                other => panic!(
+-                    "ColWiseAppend node {} tile-grid column count is dynamic ({}); packed \
+-                     codegen needs a static num_cols", cw.id, other),
+-            };
+-            m.insert(id, MetaCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
+-            continue;
+-        }
++
++
+         if let Some(sp) = n.as_any().downcast_ref::<nodes::StepParallelize>() {
+             let ii = *in_lane.get(&sp.input).expect("port missing") as i32;
+             let outs = sp.outputs.iter().map(|ch| ch_k.get(ch).cloned()).collect();
+@@ -871,6 +797,11 @@ pub fn collect_io_cfg_for_group(
+ // -------------------- Compute CFG --------------------
+ #[derive(Clone, Debug)]
+ pub enum ComputeCfg {
++    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
++    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
++    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
++    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
++
+     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
+     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
+     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
+@@ -977,6 +908,72 @@ pub fn collect_compute_cfg_for_group(
+         let n  = &nodes[idx];
+         let id = n.get_id();
+ 
++        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
++            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
++            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
++            m.insert(
++                id,
++                ComputeCfg::AccumRetile {
++                    rank: ar.rank as u32,
++                    input_idx: ii as i32,
++                    output_idx: oo as i32,
++                },
++            );
++            continue;
++        }
++        if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
++            assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
++            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
++            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
++            m.insert(id, ComputeCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
++            continue;
++        }
++        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
++            assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
++            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
++            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
++            m.insert(id, ComputeCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
++            continue;
++        }
++        if let Some(rw) = n.as_any().downcast_ref::<nodes::RowWiseAppend>() {
++            let ti = *in_lane.get(&rw.tensor).expect("port missing") as i32;
++            let vi = *in_lane.get(&rw.vector).expect("port missing") as i32;
++            let xi = *in_lane.get(&rw.index).expect("port missing") as i32;
++            let oo = *ch_k.get(&rw.output).expect("port missing") as i32;
++            // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
++            // row boundaries), NOT a tile extent -- the downtiler derives it from the
++            // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
++            // emit the hardware tile size (16) into a `UInt#(4)` field.
++            let row_rank = rw.row_rank as u32;
++            assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
++            m.insert(id, ComputeCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
++            continue;
++        }
++        if let Some(cw) = n.as_any().downcast_ref::<nodes::ColWiseAppend>() {
++            let ti = *in_lane.get(&cw.tensor).expect("port missing") as i32;
++            let vi = *in_lane.get(&cw.vector).expect("port missing") as i32;
++            let xi = *in_lane.get(&cw.index).expect("port missing") as i32;
++            let oo = *ch_k.get(&cw.output).expect("port missing") as i32;
++            // `num_cols` is the tile-GRID column count ("a column recurs every num_cols
++            // elements of the row-major tensor stream"), not the physical per-tile width
++            // that post-downtile `tile_size` carries. The downtiler records the grid in
++            // `logical_tile_size = [grid_rows, grid_cols]`.
++            let grid = cw.logical_tile_size.as_ref().unwrap_or_else(|| panic!(
++                "ColWiseAppend node {} has no logical_tile_size; packed codegen needs the \
++                 static tile-grid [rows, cols] to emit num_cols (set by \
++                 Downtiler::visit_col_wise_append)", cw.id));
++            let num_cols = match &grid[1] {
++                SymTileDim::Static(v) => *v as u32,
++                other => panic!(
++                    "ColWiseAppend node {} tile-grid column count is dynamic ({}); packed \
++                     codegen needs a static num_cols", cw.id, other),
++            };
++            m.insert(id, ComputeCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
++            continue;
++        }
++        if n.as_any().is::<nodes::BigAccumRetile>() {
++            panic!("BigAccumRetile requires a PMU-backed compute implementation; cannot emit AccumRetile");
++        }
+         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
+             if map_is_matmul(u) { continue; }
+             let opc = opcode_tok(&u.func.operations[0].0).to_string();
+@@ -1390,6 +1387,28 @@ pub fn collect_mmu_cfg_for_group(
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    #[should_panic(expected = "masked retile extraction is not supported")]
++    fn masked_retile_extraction_is_rejected_before_emission() {
++        let input = ChannelID::new();
++        let output = ChannelID::new();
++        let mask = ChannelID::new();
++        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::TiledRetileStreamify::new(input, output, false, 16, Some(mask)))];
++        collect_compute_cfg_for_group(&nodes, &[0], &HashMap::from([(output, 3)]), &HashMap::from([(input, 0), (mask, 1)]));
++    }
++
++    #[test]
++    #[should_panic(expected = "requires a PMU-backed compute implementation")]
++    fn big_accum_retile_cannot_silently_use_simple_gather() {
++        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::BigAccumRetile::new(
++            ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new(),
++            2, 16, nodes::AccumRetileAxis::Col,
++        ))];
++        let lanes = HashMap::new();
++        assert!(collect_meta_cfg_for_group(&nodes, &[0], &lanes, &lanes).is_empty());
++        collect_compute_cfg_for_group(&nodes, &[0], &lanes, &lanes);
++    }
++
+     /// A release-on-end-token barrier (rank == the `StopToken` sentinel) must
+     /// not be storage-limited. The RMU gates tile input on
+     /// `rank_count_r <= storage_limit` and only credits `rank_count_r` on a tile
+@@ -1448,7 +1467,7 @@ mod tests {
+     }
+ 
+     /// `[tensor, vector, index]` on input lanes 0/1/2 and the output on lane 0, the
+-    /// wiring both append operators get from `ReconfigurableMetaUnit.bsv`.
++    /// wiring both append operators get from `ReconfigurableScalarUnit.bsv`.
+     fn append_lane_maps(
+         tensor: ChannelID,
+         vector: ChannelID,
+@@ -1486,14 +1505,14 @@ mod tests {
+ 
+         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(rw)];
+-        let m = collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
++        let m = collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+ 
+         match m.get(&id) {
+-            Some(MetaCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank }) => {
++            Some(ComputeCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank }) => {
+                 assert_eq!((*tensor_idx, *vector_idx, *index_idx, *output_idx), (0, 1, 2, 0));
+                 assert_eq!(*row_rank, 1);
+             }
+-            other => panic!("expected a RowWiseAppend MetaCfg, got {other:?}"),
++            other => panic!("expected a RowWiseAppend ComputeCfg, got {other:?}"),
+         }
+     }
+ 
+@@ -1510,7 +1529,7 @@ mod tests {
+ 
+         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(rw)];
+-        collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
++        collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+     }
+ 
+     #[test]
+@@ -1527,14 +1546,14 @@ mod tests {
+ 
+         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
+-        let m = collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
++        let m = collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+ 
+         match m.get(&id) {
+-            Some(MetaCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols }) => {
++            Some(ComputeCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols }) => {
+                 assert_eq!((*tensor_idx, *vector_idx, *index_idx, *output_idx), (0, 1, 2, 0));
+                 assert_eq!(*num_cols, 4);
+             }
+-            other => panic!("expected a ColWiseAppend MetaCfg, got {other:?}"),
++            other => panic!("expected a ColWiseAppend ComputeCfg, got {other:?}"),
+         }
+     }
+ 
+@@ -1550,6 +1569,6 @@ mod tests {
+ 
+         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
+-        collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
++        collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+     }
+ }
+diff --git a/src/hwsim/passes/convert_to_dynamic_bluespec_pass.rs b/src/hwsim/passes/convert_to_dynamic_bluespec_pass.rs
+index ef87a9fc56b48761cf4b01d8197e3d964d1f34c5..8bb6e7e0ca6c33ae131a57d71f088e1a463eba6d 100644
+--- a/src/hwsim/passes/convert_to_dynamic_bluespec_pass.rs
++++ b/src/hwsim/passes/convert_to_dynamic_bluespec_pass.rs
+@@ -8,7 +8,6 @@ use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visito
+ 
+ #[derive(Clone, Debug)]
+ pub enum MetaCfg {
+-    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
+     Broadcast { input_idx: i32, output_idx: Vec<Option<u32>> },
+     Flatten { input_idx: i32, output_idx: i32, rank: u32 },
+     Partition { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, min_sel_idx: i32 },
+@@ -17,11 +16,15 @@ pub enum MetaCfg {
+     sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32> },
+     RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
+     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
+-    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
+ }
+ 
+ #[derive(Clone, Debug)]
+ pub enum ComputeCfg {
++    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
++    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
++    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
++    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
++
+     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32 },
+     BinaryMap { opc_tok: String, input_idx: [i32; 2], output_idx: i32 },
+     Accum    { opc_tok: String, rank: u32, init_scalar_zero: bool, input_idx: i32, output_idx: i32 },
+@@ -164,52 +167,6 @@ pub fn collect_meta_cfg_for_group(
+             continue;
+         }
+ 
+-        // RetileStreamify
+-        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
+-            let ii = *group_local_in.get(&rs.get_inputs()[0]).unwrap_or(&0);
+-            let oo = *group_local_out.get(&rs.get_outputs()[0]).unwrap_or(&0);
+-            m.insert(id, MetaCfg::RetileStreamify{
+-                filter_mask: rs.filter_mask.is_some(),
+-                split_row: rs.split_row,
+-                input_idx: ii as i32,
+-                output_idx: oo as i32
+-            });
+-            continue;
+-        }
+-
+-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
+-            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
+-            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
+-            m.insert(id, MetaCfg::AccumRetile {
+-                rank: ar.rank as u32,
+-                input_idx: ii as i32,
+-                output_idx: oo as i32,
+-            });
+-            continue;
+-        }
+-
+-        // AccumBigTile uses the same meta tag as hardware AccumRetile gather.
+-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
+-            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
+-            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
+-            m.insert(id, MetaCfg::AccumRetile{
+-                rank: ar.rank as u32,
+-                input_idx: ii as i32,
+-                output_idx: oo as i32
+-            });
+-            continue;
+-        }
+-
+-        if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
+-            let ii = *group_local_in.get(&bar.get_inputs()[0]).unwrap_or(&0);
+-            let oo = *group_local_out.get(&bar.get_outputs()[1]).unwrap_or(&0);
+-            m.insert(id, MetaCfg::AccumRetile{
+-                rank: bar.rank as u32,
+-                input_idx: ii as i32,
+-                output_idx: oo as i32
+-            });
+-            continue;
+-        }
+     }
+     m
+ }
+@@ -222,6 +179,22 @@ pub fn collect_compute_cfg_for_group(
+ ) -> HashMap<usize, ComputeCfg> {
+     let want: std::collections::HashSet<_> = node_ids.iter().cloned().collect();
+     let mut m = HashMap::new();
++    // Reuse the packed collector's port checks and tile-grid/rank validation.
++    let migrated: Vec<usize> = nodes.iter().enumerate().filter_map(|(idx, n)| {
++        (want.contains(&n.get_id()) && (n.as_any().is::<nodes::AccumRetile>() || n.as_any().is::<nodes::RetileStreamify>() || n.as_any().is::<nodes::TiledRetileStreamify>() || n.as_any().is::<nodes::RowWiseAppend>() || n.as_any().is::<nodes::ColWiseAppend>() || n.as_any().is::<nodes::BigAccumRetile>())).then_some(idx)
++    }).collect();
++    for (id, cfg) in super::codegen_config::collect_compute_cfg_for_group(nodes, &migrated, out_idx, in_idx) {
++        use super::codegen_config::ComputeCfg as Shared;
++        let cfg = match cfg {
++            Shared::AccumRetile { rank, input_idx, output_idx } => ComputeCfg::AccumRetile { rank, input_idx, output_idx },
++            Shared::RetileStreamify { filter_mask, split_row, input_idx, output_idx } => ComputeCfg::RetileStreamify { filter_mask, split_row, input_idx, output_idx },
++            Shared::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank } => ComputeCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank },
++            Shared::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols } => ComputeCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols },
++            _ => unreachable!("migration collector only receives migrated nodes"),
++        };
++        m.insert(id, cfg);
++    }
++
+ 
+     for n in nodes {
+         let id = n.get_id();
+@@ -342,28 +315,6 @@ impl ConvertPackedToDynamicBluespecPass {
+         );
+     }
+ 
+-    // fn is_meta(n: &Box<dyn Node>) -> bool {
+-    //     n.as_any().downcast_ref::<nodes::RepeatStatic>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::Broadcast>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::Flatten>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::Partition>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::Promote>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
+-    // }
+-    // fn is_compute(n: &Box<dyn Node>) -> bool {
+-    //     n.as_any().downcast_ref::<nodes::Map>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::Accum>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
+-    // }
+-    // fn is_io(n: &Box<dyn Node>) -> bool {
+-    //     n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
+-    //     || n.as_any().downcast_ref::<nodes::DynOffChipLoad>().is_some()
+-    // }
+-
+     pub fn emit_typedef_for_template(&self, template_name: &str, node_types: &[NodeType]) -> String {
+         let mut config_fields = Vec::new();
+         let mut state_fields = Vec::new();
+@@ -470,11 +421,6 @@ impl ConvertPackedToDynamicBluespecPass {
+     fn emit_meta_union(&self, meta: &MetaCfg, stream_id: usize) -> String {
+         let sid = Self::bsv_u32(stream_id as u32);
+         match meta {
+-            MetaCfg::AccumRetile{rank,input_idx,output_idx} =>
+-                format!(
+-                "tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ id: {}, rank: {}, input_idx: {}, output_idx: {} }})",
+-                sid, Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)
+-                ),
+             MetaCfg::Broadcast{input_idx,output_idx} => {
+                 let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>());
+                 format!(
+@@ -522,17 +468,24 @@ impl ConvertPackedToDynamicBluespecPass {
+                 Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)
+                 )
+                 }
+-            MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
+-                format!(
+-                "tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ id: {}, filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})",
+-                sid, Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)
+-                ),
+         }
+     }
+ 
+     fn emit_compute_union(&self, c: &ComputeCfg, stream_id: usize) -> String {
+         let sid = Self::bsv_u32(stream_id as u32);
+         match c {
++        ComputeCfg::AccumRetile{rank,input_idx,output_idx} =>
++            format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
++        ComputeCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
++            format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
++        ComputeCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
++            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
++                Self::bsv_i32(*tensor_idx), Self::bsv_i32(*vector_idx), Self::bsv_i32(*index_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*row_rank)),
++        ComputeCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
++            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
++                Self::bsv_i32(*tensor_idx), Self::bsv_i32(*vector_idx), Self::bsv_i32(*index_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*num_cols)),
++
++
+             ComputeCfg::UnaryMap { opc_tok, input_idx, output_idx } => format!(
+                 "tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ \
+                 opc: {tok}, id: {sid}, input_idx: {ii}, output_idx: {oo} }})",
+diff --git a/src/hwsim/passes/nodetype.rs b/src/hwsim/passes/nodetype.rs
+index 000ee2e8c71ed7247392970f4f5ffb9795b26b41..0e01c7df63657695e2b31ff1a2446d166a8c52f3 100644
+--- a/src/hwsim/passes/nodetype.rs
++++ b/src/hwsim/passes/nodetype.rs
+@@ -117,7 +117,7 @@ impl NodeVisitor for NodeTypeVisitor {
+     }
+ 
+     fn visit_accum_retile(&mut self, _node: &nodes::AccumRetile) -> Box<dyn Any> {
+-        Box::new(NodeType::Meta)
++        Box::new(NodeType::ElementWise)
+     }
+ 
+     fn visit_big_accum_retile(&mut self, _node: &nodes::BigAccumRetile) -> Box<dyn Any> {
+@@ -241,14 +241,14 @@ impl NodeVisitor for NodeTypeVisitor {
+     }
+ 
+     fn visit_retile_streamify(&mut self, _node: &nodes::RetileStreamify) -> Box<dyn Any> {
+-        Box::new(NodeType::Meta)
++        Box::new(NodeType::ElementWise)
+     }
+ 
+     fn visit_tiled_retile_streamify(
+         &mut self,
+         _node: &nodes::TiledRetileStreamify,
+     ) -> Box<dyn Any> {
+-        Box::new(NodeType::Meta)
++        Box::new(NodeType::ElementWise)
+     }
+ 
+     fn visit_reshape(&mut self, _node: &nodes::Reshape) -> Box<dyn Any> {
+@@ -331,11 +331,11 @@ impl NodeVisitor for NodeTypeVisitor {
+     }
+ 
+     fn visit_row_wise_append(&mut self, _node: &nodes::RowWiseAppend) -> Box<dyn Any> {
+-        Box::new(NodeType::Meta)
++        Box::new(NodeType::ElementWise)
+     }
+ 
+     fn visit_col_wise_append(&mut self, _node: &nodes::ColWiseAppend) -> Box<dyn Any> {
+-        Box::new(NodeType::Meta)
++        Box::new(NodeType::ElementWise)
+     }
+ 
+     fn visit_filter_last_tile(&mut self, _node: &nodes::FilterLastTile) -> Box<dyn Any> {
+@@ -430,7 +430,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn row_wise_append_is_meta() {
++    fn row_wise_append_is_compute() {
+         let node = nodes::RowWiseAppend::new(
+             ChannelID::new(),
+             ChannelID::new(),
+@@ -438,11 +438,11 @@ mod tests {
+             ChannelID::new(),
+         );
+         let result = NodeTypeVisitor {}.visit_row_wise_append(&node);
+-        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
++        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::ElementWise);
+     }
+ 
+     #[test]
+-    fn col_wise_append_is_meta() {
++    fn col_wise_append_is_compute() {
+         let node = nodes::ColWiseAppend::new(
+             ChannelID::new(),
+             ChannelID::new(),
+@@ -450,6 +450,6 @@ mod tests {
+             ChannelID::new(),
+         );
+         let result = NodeTypeVisitor {}.visit_col_wise_append(&node);
+-        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
++        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::ElementWise);
+     }
+ }
+diff --git a/src/hwsim/passes/packed_codegen.rs b/src/hwsim/passes/packed_codegen.rs
+index 2530b748f5c67d1f0f0e6fa40ec44084de2ad330..04bc09b795f198d6a8804a0810665a3f3573ef77 100644
+--- a/src/hwsim/passes/packed_codegen.rs
++++ b/src/hwsim/passes/packed_codegen.rs
+@@ -97,8 +97,7 @@ fn bsv_ragged(flags: &[bool]) -> String {
+ 
+ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
+     let cfg = match meta {
+-        MetaCfg::AccumRetile{rank,input_idx,output_idx} =>
+-            format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
++
+         MetaCfg::Broadcast{input_idx,output_idx} => {
+             let lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+             format!("tagged Valid (tagged Tag_Broadcast BroadcastConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid) }})", bsv_i32(*input_idx), lst)
+@@ -153,8 +152,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
+             format!("tagged Valid (tagged Tag_TiledReshape TiledReshapeConfig {{ chunk_size: {}, num_cols: {}, num_rows: {}, pad_value: {}, input_idx: {}, output_idx: {} }})",
+                 bsv_i32(*chunk_size), bsv_i32(*num_cols), bsv_i32(*num_rows), pad, bsv_i32(*input_idx), bsv_i32(*output_idx))
+         }
+-        MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
+-            format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", bsv_bool(*filter_mask), bsv_bool(*split_row), bsv_i32(*input_idx), bsv_i32(*output_idx)),
++
+         MetaCfg::FlatMapCounter{input_idx, output_idx} => {
+             format!("tagged Valid (tagged Tag_FlatMapCounter FlatMapCounterConfig {{ input_idx: {}, output_idx: {} }})",
+                 bsv_i32(*input_idx), bsv_i32(*output_idx))
+@@ -270,12 +268,8 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
+         MetaCfg::FilterLastTile{input_idx, output_idx} =>
+             format!("tagged Valid (tagged Tag_FilterLastTile FilterLastTileConfig {{ input_idx: {}, output_idx: {} }})",
+                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
+-        MetaCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
+-            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
+-                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*row_rank)),
+-        MetaCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
+-            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
+-                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
++
++
+         MetaCfg::StepParallelize{input_idx, output_idx, par_factor, rank, switch_cycles} => {
+             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+             let sc_lst = bsv_list(&switch_cycles.iter().map(|&v| format!("fromInteger({})", v)).collect::<Vec<_>>());
+@@ -296,6 +290,17 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
+ 
+ fn emit_compute_union(c: &ComputeCfg) -> String {
+     match c {
++        ComputeCfg::AccumRetile{rank,input_idx,output_idx} =>
++            format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
++        ComputeCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
++            format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", bsv_bool(*filter_mask), bsv_bool(*split_row), bsv_i32(*input_idx), bsv_i32(*output_idx)),
++        ComputeCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
++            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
++                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*row_rank)),
++        ComputeCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
++            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
++                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
++
+         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
+             format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
+         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1,skip_stop_token_check} => {
+@@ -483,8 +488,6 @@ impl ConvertPackedToDynamicBluespecPass {
+         || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
+         || n.as_any().downcast_ref::<nodes::EagerMerge>().is_some()
+         || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some()
+-        || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
+-        || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
+         || n.as_any().downcast_ref::<nodes::FlatmapCounter>().is_some()
+         || n.as_any().downcast_ref::<nodes::Counter>().is_some()
+         || n.as_any().downcast_ref::<nodes::Printer>().is_some()
+@@ -507,13 +510,9 @@ impl ConvertPackedToDynamicBluespecPass {
+         || n.as_any().downcast_ref::<nodes::Reshape>().is_some()
+         || n.as_any().downcast_ref::<nodes::Repeat>().is_some()
+         || n.as_any().downcast_ref::<nodes::RepeatRef>().is_some()
+-        || n.as_any().downcast_ref::<nodes::AccumRetile>().is_some()
+-        || n.as_any().downcast_ref::<nodes::BigAccumRetile>().is_some()
+         || n.as_any().downcast_ref::<nodes::FilterLastTile>().is_some()
+         || n.as_any().downcast_ref::<nodes::StepParallelize>().is_some()
+         || n.as_any().downcast_ref::<nodes::StepDeparallelize>().is_some()
+-        || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
+-        || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
+         || n.as_any().downcast_ref::<nodes::TakeLast>().is_some()
+     }
+     fn is_compute(n:&Box<dyn Node>)->bool{
+@@ -522,6 +521,13 @@ impl ConvertPackedToDynamicBluespecPass {
+         }
+         n.as_any().downcast_ref::<nodes::Accum>().is_some()
+             || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
++            || n.as_any().is::<nodes::AccumRetile>()
++            || n.as_any().is::<nodes::RetileStreamify>()
++            || n.as_any().is::<nodes::TiledRetileStreamify>()
++            || n.as_any().is::<nodes::RowWiseAppend>()
++            || n.as_any().is::<nodes::ColWiseAppend>()
++            || n.as_any().is::<nodes::BigAccumRetile>()
++
+     }
+     fn is_io(n:&Box<dyn Node>)->bool{
+         n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
+@@ -1045,6 +1051,75 @@ endpackage
+ mod tests {
+     use super::*;
+ 
++    /// Run via elasticy/res/test_generated_meta_cu.sh. Emits the complete package,
++    /// including placement, routes and serializer, from graph nodes rather than
++    /// constructing config strings in the BSV regression.
++    #[test]
++    #[ignore = "cross-repository BSV integration fixture; use test_generated_meta_cu.sh"]
++    fn emit_shared_meta_cu_integration_graph() {
++        let dir = std::env::var("HWSIM_GENERATED_META_CU_DIR")
++            .expect("set HWSIM_GENERATED_META_CU_DIR to the integration build directory");
++        let channels: Vec<_> = (0..10).map(|_| ChannelID::new()).collect();
++        let mut row = nodes::RowWiseAppend::new(channels[2], channels[5], channels[6], channels[3]);
++        row.row_rank = 1;
++        let mut col = nodes::ColWiseAppend::new(channels[3], channels[7], channels[8], channels[4]);
++        col.logical_tile_size = Some([SymTileDim::Static(16), SymTileDim::Static(16)]);
++        let nodes: Vec<Box<dyn Node>> = vec![
++            Box::new(nodes::Counter::new(None, channels[0], 16)),
++            Box::new(nodes::AccumRetile::new(channels[0], channels[1], 1, 16, nodes::AccumRetileAxis::Col)),
++            Box::new(nodes::RetileStreamify::new(channels[1], channels[2], true, None)),
++            Box::new(row), Box::new(col),
++            Box::new(nodes::Counter::new(None, channels[5], 1)),
++            Box::new(nodes::Counter::new(None, channels[6], 1)),
++            Box::new(nodes::Counter::new(None, channels[7], 1)),
++            Box::new(nodes::Counter::new(None, channels[8], 1)),
++            Box::new(nodes::TiledRetileStreamify::new(channels[4], channels[9], false, 16, None)),
++            Box::new(nodes::Printer::new(channels[9])),
++        ];
++        let groups = (0..nodes.len()).map(|i| ("COMPUTE_DIRECT".to_owned(), vec![i],
++            vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta])).collect();
++        let placement = (0..nodes.len()).map(|i| (i, (0, 0))).collect();
++        let mut pass = ConvertPackedToDynamicBluespecPass::new(16, dir.clone());
++        pass.convert_to_bluespec(&nodes, &groups, &placement);
++        let emitted = std::fs::read_to_string(format!("{dir}/PackedConfigs.bsv")).unwrap();
++        for tag in ["Tag_Counter", "Tag_AccumRetile", "Tag_RetileStreamify", "Tag_RowWiseAppend", "Tag_ColWiseAppend"] {
++            assert!(emitted.contains(tag), "missing {tag}");
++        }
++    }
++
++    #[test]
++    fn migrated_payload_operators_only_emit_compute_configs() {
++        use super::super::packed_packing::node_to_nodetype;
++        let input = ChannelID::new();
++        let vector = ChannelID::new();
++        let index = ChannelID::new();
++        let output = ChannelID::new();
++        let mut col = nodes::ColWiseAppend::new(input, vector, index, output);
++        col.logical_tile_size = Some([SymTileDim::Static(2), SymTileDim::Static(3)]);
++        let nodes: Vec<Box<dyn Node>> = vec![
++            Box::new(nodes::AccumRetile::new(input, output, 2, 16, nodes::AccumRetileAxis::Col)),
++            Box::new(nodes::RetileStreamify::new(input, output, true, None)),
++            Box::new(nodes::TiledRetileStreamify::new(input, output, false, 16, None)),
++            Box::new(nodes::RowWiseAppend::new(input, vector, index, output)),
++            Box::new(col),
++        ];
++        let ch_k = HashMap::from([(output, 3)]);
++        let in_lane = HashMap::from([(input, 0), (vector, 1), (index, 2)]);
++        let indices: Vec<_> = (0..nodes.len()).collect();
++        assert!(collect_meta_cfg_for_group(&nodes, &indices, &ch_k, &in_lane).is_empty());
++        let cfgs = collect_compute_cfg_for_group(&nodes, &indices, &ch_k, &in_lane);
++        assert_eq!(cfgs.len(), nodes.len());
++        let tags = ["Tag_AccumRetile", "Tag_RetileStreamify", "Tag_RetileStreamify", "Tag_RowWiseAppend", "Tag_ColWiseAppend"];
++        for (node, tag) in nodes.iter().zip(tags) {
++            assert_eq!(node_to_nodetype(node), NodeType::ElementWise);
++            assert!(ConvertPackedToDynamicBluespecPass::is_compute(node));
++            assert!(!ConvertPackedToDynamicBluespecPass::is_meta(node));
++            let emitted = emit_compute_union(&cfgs[&node.get_id()]);
++            assert!(emitted.contains(tag), "{emitted}");
++            assert!(emitted.contains("output_idx: 3"), "{emitted}");
++        }
++    }
++
+     /// GH#3: the optional index port must emit `tagged Invalid` when absent,
+     /// so every existing Scan's generated config is unchanged in meaning and
+     /// the meta unit routes no second output.
+@@ -1157,27 +1232,27 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn emit_row_wise_append_meta() {
+-        let (cfg, out_bool) = emit_meta_union(&MetaCfg::RowWiseAppend {
++    fn emit_row_wise_append_compute() {
++        let cfg = emit_compute_union(&ComputeCfg::RowWiseAppend {
+             tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1,
+         });
+         assert_eq!(
+             cfg,
+             "tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1 })"
+         );
+-        assert!(!out_bool);
++
+     }
+ 
+     #[test]
+-    fn emit_col_wise_append_meta() {
+-        let (cfg, out_bool) = emit_meta_union(&MetaCfg::ColWiseAppend {
++    fn emit_col_wise_append_compute() {
++        let cfg = emit_compute_union(&ComputeCfg::ColWiseAppend {
+             tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3,
+         });
+         assert_eq!(
+             cfg,
+             "tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3 })"
+         );
+-        assert!(!out_bool);
++
+     }
+ 
+     #[test]
