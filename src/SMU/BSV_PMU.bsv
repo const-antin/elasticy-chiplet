@@ -2736,8 +2736,12 @@ module mkBSV_PMU#(
             datain: pack(sl.data)
         });
         cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
+        // Independent remote chains can interleave while predecessor updates
+        // drain. A shared deferred-NONE slot can lose one chain's terminal to
+        // another store, leaving a stale successor beside the correct payload.
+        // Publish the terminal atomically with its data, using the split banks.
         if (sl.eos)
-            rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
+            writeNextKind(onAddr(loc_map.set, loc.idx), NEXT_NONE);
         if (loc.idx > 0)
             link_upd_fifo.enq(pack(LinkUpdLocal {
                 prev_vp: loc.vp, prev_idx: loc.idx - 1,
