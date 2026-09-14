@@ -1,0 +1,133 @@
+//! A PMU followed by a four-way fanout uses all four output lanes. An internal
+//! token loop must not create a fifth lane or force ensure_port_safe to split it.
+use super::*;
+use crate::hwsim::graph::{nodes, tile::SymTileDim};
+use crate::hwsim::passes::codegen_config::{
+    collect_meta_cfg_for_group, collect_pmu_cfg_for_group,
+    DISABLED_PMU_TOKEN_PORT, PMUCfg,
+};
+use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
+
+fn fixture(repeats: u8, folded: bool, passthrough: bool) -> (NodeVec, PackedGroups, Vec<ChannelID>) {
+    let input = ChannelID::new();
+    let data = ChannelID::new();
+    let token_out = ChannelID::new();
+    let token_in = if folded { ChannelID::new() } else { token_out };
+    let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+    let mut pmu = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+        vec![input], vec![token_out], vec![token_in], vec![data],
+        1, vec![], false, None, nodes::next_id(), tile.clone(),
+    );
+    pmu.self_loop_repeat = if folded { 0 } else { repeats };
+    pmu.passthrough = passthrough;
+    let outputs: Vec<_> = (0..4).map(|_| ChannelID::new()).collect();
+    let mut graph: NodeVec = vec![
+        Box::new(pmu),
+        Box::new(nodes::Rotate::new_with_tile_size(data, outputs.clone(), None, tile.clone())),
+        Box::new(nodes::AddressReader::new_with_tile_size(input, 0, tile.clone(),
+            vec![SymTileDim::Static(1), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1), SymTileDim::Static(1)],
+            false, crate::hwsim::scalar::Scalar::FP32(0.0))),
+    ];
+    let mut ids = vec![0, 1];
+    if folded {
+        ids.push(graph.len());
+        graph.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+            token_out, repeats as usize, token_in, tile,
+        )));
+    }
+    let pmu_template = hardware_groups().into_iter()
+        .find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+    let meta_template = hardware_groups().into_iter()
+        .find(|t| t.name == "IO_3META").unwrap();
+    let mut groups = vec![
+        (pmu_template.name, ids, pmu_template.types),
+        (meta_template.name.clone(), vec![2], meta_template.types.clone()),
+    ];
+    for output in outputs {
+        let id = graph.len();
+        graph.push(Box::new(nodes::Printer::new(output)));
+        groups.push((meta_template.name.clone(), vec![id], meta_template.types.clone()));
+    }
+    (graph, groups, vec![token_out, token_in])
+}
+
+#[test]
+fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
+    for (repeats, folded) in [(1, false), (3, false), (1, true), (3, true)] {
+        let (graph, groups, tokens) = fixture(repeats, folded, false);
+        let ctx = build_packing_ctx(&graph);
+        let fp = footprint_for_pack(&ctx, &groups[0].1);
+        assert_eq!((fp.in_ports, fp.out_ports), (1, 4));
+        assert_eq!(max_liveness_for_pack(&ctx, &groups[0].1), 4);
+        assert!(pack_ports_ok(&ctx, &groups[0].1, 4));
+        let safe = ensure_port_safe(&graph, groups.clone());
+        assert_eq!(safe, groups, "internal feedback must not force a split");
+
+        let ports = port_assignment::assign_ports(&graph, &groups, 4);
+        for ch in &tokens {
+            assert!(!ports.ch_to_port.contains_key(ch));
+            assert!(!ports.ch_to_dst.contains_key(ch));
+        }
+        let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
+        let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane, 0);
+        let PMUCfg::Bufferize { token_input_idx, token_output_idx, repeat_count, repeat_promotes, .. } =
+            &cfgs[&graph[0].get_id()];
+        assert_eq!((*token_input_idx, *token_output_idx), (DISABLED_PMU_TOKEN_PORT, DISABLED_PMU_TOKEN_PORT));
+        assert_eq!(*repeat_count, repeats);
+        assert!(*repeat_promotes);
+        if folded {
+            let meta = collect_meta_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane);
+            assert!(!meta.contains_key(&graph[3].get_id()), "folded repeat must not be emitted twice");
+        }
+
+        // Exercise the actual BSV target emitter, including same-group loops.
+        let dir = std::env::temp_dir().join(format!("hwsim-internal-pmu-{}-{repeats}-{folded}", std::process::id()));
+        let mut codegen = ConvertPackedToDynamicBluespecPass::new(16, dir.to_string_lossy().into_owned());
+        let placement = (0..groups.len()).map(|g| (g, (0, g))).collect();
+        codegen.convert_to_bluespec(&graph, &groups, &placement);
+        let bsv = std::fs::read_to_string(dir.join("PackedConfigs.bsv")).unwrap();
+        assert!(bsv.contains("token_input_idx: 0 /* internal PMU token loop; no physical port */"));
+        assert!(bsv.contains("token_output_idx: 0 /* internal PMU token loop; no physical port */"));
+        let routes: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("bluesim_channel_map.json")).unwrap(),
+        ).unwrap();
+        for ch in &tokens {
+            assert!(!routes.to_string().contains(&format!("{:?}", ch)), "internal token must have no mesh route");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn external_pmu_feedback_still_consumes_ports() {
+    // repeat=0 is the physical token round trip; passthrough also disables
+    // internal replay in hardware even if a repeat count is present in the IR.
+    for (repeats, folded, passthrough) in [(0, false, false), (3, false, true), (0, true, false)] {
+        let (graph, groups, _) = fixture(repeats, folded, passthrough);
+        assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
+        let ctx = build_packing_ctx(&graph);
+        assert_eq!(footprint_for_pack(&ctx, &groups[0].1).out_ports, 5);
+        assert!(!pack_ports_ok(&ctx, &groups[0].1, 4));
+        // With five lanes, the external token gets both an input and an output.
+        let ports = port_assignment::assign_ports(&graph, &groups, 5);
+        let b = graph[0].as_any().downcast_ref::<nodes::Bufferize>().unwrap();
+        assert!(ports.ch_to_port.contains_key(&b.token_outputs[0]));
+        assert!(ports.ch_to_dst.contains_key(&b.token_requests[0]));
+    }
+}
+
+#[test]
+fn repeat_in_another_group_is_not_internal() {
+    let (graph, mut groups, tokens) = fixture(3, true, false);
+    let repeat_id = groups[0].1.pop().unwrap();
+    let template = hardware_groups().into_iter().find(|t| t.name == "IO_3META").unwrap();
+    groups.push((template.name, vec![repeat_id], template.types));
+    assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
+    let ports = port_assignment::assign_ports(&graph, &groups, 5);
+    for ch in tokens {
+        assert!(ports.ch_to_port.contains_key(&ch));
+        assert!(ports.ch_to_dst.contains_key(&ch));
+    }
+}

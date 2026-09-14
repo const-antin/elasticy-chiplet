@@ -196,7 +196,8 @@ impl Module for MemoryUnit {
                 *self.started.borrow_mut() = true;
             }
         }
-        if let Some(token_in) = self.port(&self.inputs, cfg.token_input_idx) {
+        let internal_tokens = cfg.self_loop_repeat > 0;
+        if let Some(token_in) = self.port(&self.inputs, cfg.token_input_idx).filter(|_| !internal_tokens) {
             if token_in.not_empty() && self.pmu_token_in.not_full() {
                 self.pmu_token_in.enq(token_in.first());
                 token_in.deq();
@@ -210,6 +211,14 @@ impl Module for MemoryUnit {
         // own module).
         self.pmu.eval();
 
+        // The PMU performs the repetitions itself, but still needs its stored
+        // reference returned once. Mirror the BSV wrapper's internal capture:
+        // no physical input/output FIFO or routing target is involved.
+        if internal_tokens && self.pmu_token_out.not_empty() && self.pmu_token_in.not_full() {
+            self.pmu_token_in.enq(self.pmu_token_out.first());
+            self.pmu_token_out.deq();
+        }
+
         // Egress: PMU's fixed ports -> group-physical output ports. A stream
         // whose port is unconnected is *discarded* rather than left to back up
         // -- nothing in the graph consumes it, and holding it would deadlock the
@@ -219,6 +228,9 @@ impl Module for MemoryUnit {
             (&self.pmu_data_out, cfg.data_output_idx),
             (&self.pmu_token_out, cfg.token_output_idx),
         ] {
+            if internal_tokens && Rc::ptr_eq(src, &self.pmu_token_out) {
+                continue;
+            }
             if !src.not_empty() {
                 continue;
             }
@@ -249,9 +261,8 @@ impl Module for MemoryUnit {
         // stage short of the consumer that actually wants it.
         for i in 0..NUM_PORTS {
             if i == cfg.data_input_idx
-                || i == cfg.token_input_idx
                 || i == cfg.data_output_idx
-                || i == cfg.token_output_idx
+                || (!internal_tokens && (i == cfg.token_input_idx || i == cfg.token_output_idx))
             {
                 continue;
             }
@@ -363,6 +374,53 @@ mod tests {
             "no physical port should carry the discarded token stream"
         );
         assert_eq!(mu.stored_streams(), 1, "the store still ran");
+    }
+
+    #[test]
+    fn internal_pmu_loop_replays_without_claiming_physical_token_lanes() {
+        for token_idx in [usize::MAX, 1] {
+            let mut sim = Simulation::new();
+            let (mu, inputs, outputs) = build(&mut sim);
+            let mut c = cfg();
+            c.self_loop_repeat = 3;
+            c.self_loop_promotes = true;
+            c.token_input_idx = token_idx;
+            c.token_output_idx = token_idx;
+            mu.reconfigure(Some(c));
+
+            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(7)), 1, 1, 0, gid()));
+            inputs[0].commit();
+            let bypass: Vec<_> = (1..NUM_PORTS).map(|i| {
+                ChannelMessage::inner(Data::Ref((100 + i as u64, true)), 2, 1, 3, gid())
+            }).collect();
+            for i in 1..NUM_PORTS {
+                inputs[i].enq(bypass[i - 1].clone());
+                inputs[i].commit();
+            }
+            let mut data = Vec::new();
+            for cycle in 0..60 {
+                sim.run(1);
+                // Backpressure on the replay output must not steal or corrupt
+                // the unrelated same-stream references on reclaimed lanes.
+                if cycle % 3 == 0 && outputs[0].not_empty() {
+                    data.push(outputs[0].first());
+                    outputs[0].deq();
+                    outputs[0].commit();
+                }
+            }
+            let expected: Vec<_> = (0..3).map(|r| {
+                ChannelMessage::inner(Data::Tile(Tile::from_scalar(7)), if r == 2 { 2 } else { 1 },
+                    if r == 2 { 1 } else { 0 }, 0, gid())
+            }).collect();
+            assert_eq!(data, expected, "exact replay payloads, stops and one end");
+            assert_eq!(mu.stored_streams(), 0);
+            assert!(mu.all_outputs_end_token_dequeued());
+            for i in 1..NUM_PORTS {
+                assert!(outputs[i].not_empty());
+                assert_eq!(outputs[i].first(), bypass[i - 1]);
+                assert!(!inputs[i].not_empty());
+            }
+        }
     }
 
     #[test]

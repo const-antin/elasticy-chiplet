@@ -4,6 +4,7 @@ use dam::channel::ChannelID;
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::nodetype::NodeType;
 use crate::hwsim::passes::packed_packing::node_to_nodetype;
+use crate::hwsim::passes::codegen_config::internal_pmu_token_channels;
 
 /// Reorders a group's `node_ids` to match its ACTUAL fixed physical
 /// pipeline stage sequence, per `nts` (the group's canonical role-type
@@ -165,6 +166,7 @@ fn lane_requests_for_group(
     ch_consumer: &HashMap<ChannelID, usize>,
 ) -> Vec<LaneReq> {
     let mut reqs = Vec::new();
+    let internal_tokens = internal_pmu_token_channels(nodes, order);
     if order.is_empty() {
         return reqs;
     }
@@ -179,6 +181,7 @@ fn lane_requests_for_group(
 
         // Outgoing edges: internal forward, backedge, or cross-group out.
         for ch in nodes[nid].get_outputs() {
+            if internal_tokens.contains(&ch) { continue; }
             let Some(&cidx) = ch_consumer.get(&ch) else { continue; }; // sink output
             let Some(&cgid) = node_to_group.get(&cidx) else { continue; };
             if cgid == gid {
@@ -201,6 +204,7 @@ fn lane_requests_for_group(
         // edges (internal/backedge) are already emitted from their producer's
         // output side above, so skip them to avoid double counting.
         for ch in nodes[nid].get_inputs() {
+            if internal_tokens.contains(&ch) { continue; }
             let Some(&pidx) = ch_producer.get(&ch) else { continue; }; // external source
             if node_to_group.get(&pidx).copied() == Some(gid) {
                 continue;
@@ -381,9 +385,13 @@ pub fn assign_ports(
     {
         let mut deg_out = vec![0usize; groups.len()];
         let mut deg_in = vec![0usize; groups.len()];
+        let internal_tokens: std::collections::HashSet<_> = groups.iter()
+            .flat_map(|(_, ids, _)| internal_pmu_token_channels(nodes, ids))
+            .collect();
         for (pidx, n) in nodes.iter().enumerate() {
             let Some(&pgid) = node_to_group.get(&pidx) else { continue; };
             for ch in n.get_outputs() {
+                if internal_tokens.contains(&ch) { continue; }
                 let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
                 let Some(&cgid) = node_to_group.get(&cidx) else { continue; };
                 if pgid != cgid {

@@ -1,5 +1,5 @@
 {
-  "status": "local reconciliation in progress; not published",
+  "status": "local source consolidation validated; not published",
   "parent": {
     "repository": "const-antin/elasticy-integrated",
     "branch": "codex/dam-backend-integration",
@@ -17,7 +17,8 @@
       "repository": "const-antin/elasticy-compiler",
       "base_branch": "wip/pnr-passes-and-diagnostics",
       "base_commit": "697b85e106cbf7c2ea74135458497ffc65e1fbe9",
-      "pmu_memory_commit": "4986d7d71f24643818e61a2ff551d93ce7bb038f"
+      "pmu_memory_commit": "4986d7d71f24643818e61a2ff551d93ce7bb038f",
+      "indexed_reference_compatibility_commit": "61451e0d1c7cf94fc3f0d238c2850577c5ac3157"
     },
     "step_tl": {
       "repository": "stanford-ppl/step_tl",
@@ -32,6 +33,7 @@
     "step_tl/step_perf_ir",
     "step_tl/step-perf"
   ],
-  "history": "Original baseline commits imported as merge parents, without rewriting or squashing.",
-  "remote_actions": "No pushes, PR comments/closures, issue/discussion transfers, or archival."
+  "history": "Original baseline and verified source commits retained as merge ancestors without rewriting or squashing; selected changes reconciled in the consolidation tree.",
+  "remote_actions": "No pushes, PR comments/closures, issue/discussion transfers, or archival.",
+  "configuration_abi": "IndexedPulse and scalar_metadata require regenerating packed configurations and instructions."
 }

@@ -31,7 +31,12 @@ for arg in "$@"; do
     esac
 done
 
-REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+if [ -d "$REPO_ROOT/elasticy/src" ] && [ ! -e "$REPO_ROOT/elasticy/.git" ]; then
+    echo "This legacy updater requires separate component repositories." >&2
+    echo "For monorepo dependencies, run $REPO_ROOT/scripts/bootstrap.sh." >&2
+    exit 2
+fi
 
 # path|tracking-branch, parents listed before children.
 # '-' means SHA-only: no branch fallback, error if the SHA is unreachable.

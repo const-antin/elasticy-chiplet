@@ -1266,18 +1266,19 @@ frag_struct!(AwRandomConfig {
     scale_col
 });
 
-/// `SelectGenCfg` — streams a pre-loaded table of selector codes, one per
-/// cycle; the last entry's stop token is 4 (others 3), matching BSV's fixed
-/// (not loop-derived) `SelectGen` stop-token scheme. The table is embedded
-/// directly in the config (see [`ArLinearConfig`]'s `ragged_extents` doc for
-/// why) rather than loaded into a shared per-stream-id regfile
-/// (`NUM_SELECTGEN_STREAM_IDS`/`SELECTGEN_ENTRIES`/`SELECTGEN_CHUNK_BITS`).
+/// `SelectGenCfg` streams a pre-loaded table in row-major shape order.
+/// Zero dimensions are padding; stop tokens count the trailing active axes
+/// closed by each entry, matching the unified BSV reader.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SelectGenConfig {
     pub output_idx: usize,
+    pub tensor_shape: Vec<u32>,
     pub table: Vec<Scalar>,
+    /// Numeric metadata and selector masks share the hardware's u128 reader.
+    /// The Rust model keeps their payload types distinct for consumers.
+    pub is_meta: bool,
 }
-frag_struct!(SelectGenConfig { output_idx, table });
+frag_struct!(SelectGenConfig { output_idx, tensor_shape, table, is_meta });
 
 
 /// `AR_ConstCfg` — rustsim's real (non-placeholder) model of the real BSV
@@ -1424,6 +1425,8 @@ mod fragment_codec_tests {
             io1: Some(ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
                 output_idx: 0,
                 table: vec![1, 2, 3],
+                tensor_shape: vec![3, 1, 1],
+                is_meta: false,
             })),
             mu1: Some(ReconfigurableMetaUnitConfig::Printer(PrinterConfig {
                 input_idx: 0,

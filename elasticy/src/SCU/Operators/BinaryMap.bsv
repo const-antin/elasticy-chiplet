@@ -55,9 +55,9 @@ module mkBinaryMap#(
 
             if (!tokens_from_input_1 && !skip_stop_token_check) begin
                 if (st1 != st2) begin
-                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
-                    `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
-                    `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
+                    $display("ERROR: BinaryMap received inputs with different stop tokens");
+                    $display("Input 1: ", fshow(input_messages[0]));
+                    $display("Input 2: ", fshow(input_messages[1]));
                     $fatal(-1);
                 end
             end
@@ -65,7 +65,11 @@ module mkBinaryMap#(
             if (data1 matches tagged Tag_Tile .tile1 &&& data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 let out_st = tokens_from_input_1 ? st2 : st1;
-                let out_t_st = tokens_from_input_1 ? t_st2 : t_st1;
+                // Select marks the final scan iteration on its loop-carried input.
+                // Preserve that logical boundary while taking physical st from
+                // the streamed operand. Side-stream zips still use input 0 only.
+                let t_st_max = (t_st1 > t_st2) ? t_st1 : t_st2;
+                let out_t_st = tokens_from_input_1 ? t_st_max : t_st1;
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile out, out_st, out_t_st),
                     id: input_messages[0].id

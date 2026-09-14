@@ -47,6 +47,75 @@ pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) 
 mod kv_cache_metadata_tests {
     use super::*;
 
+    #[test]
+    fn data_repeat_ref_rewrites_replayed_logical_boundaries() {
+        let input = ChannelID::new();
+        let reference = ChannelID::new();
+        let output = ChannelID::new();
+        let tile = [Static(16), Static(16)];
+        let reader = nodes::AddressReader::new_with_tile_size(input, 0, tile.clone(),
+            vec![Static(1), Static(1), Static(1)],
+            vec![Static(0), Static(1), Static(1)],
+            vec![Static(1), Static(1), Static(1)], false, Scalar::FP32(0.0));
+        let count = nodes::AddressReader::new_with_tile_size(reference, 1, tile.clone(),
+            vec![Static(1), Static(3), Static(1), Static(1)],
+            vec![Static(0), Static(1), Static(1), Static(1)],
+            vec![Static(1), Static(3), Static(1), Static(1)], false, Scalar::FP32(0.0));
+        let repeat = nodes::RepeatRef::new_with_tile_size(input, reference, output, 0, tile);
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(count), Box::new(repeat)];
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let repeat = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::RepeatRef>())
+            .expect("lowered reference replay");
+        let replay = lowered.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>())
+            .find(|n| n.token_outputs.contains(&repeat.input)).expect("data RepeatRef must be buffered");
+        assert!(replay.token_promotes_t_st_level,
+            "retaining the stored boundary marks every replay as a final Scan tile");
+        assert_eq!(replay.rank, 2);
+    }
+
+    #[test]
+    fn metadata_counter_does_not_skip_scan_lowering() {
+        let data = ChannelID::new();
+        let ctr = ChannelID::new();
+        let output = ChannelID::new();
+        let prior = ChannelID::new();
+        let tile = [Static(1), Static(1)];
+        let fold = TypelessFunction {
+            operations: vec![(Operation::Add(BaseOp::Variable(0, ValueType::Float),
+                BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2, n_outputs: 1,
+        };
+        let mut scan = nodes::Scan::new_with_loop_fields(data, ctr, output, prior,
+            fold, Some(nodes::SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
+            4, None, None, true, Some(tile.clone()));
+        scan.meta.out_shape = Some(vec![Static(1), Static(4)]);
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::SelectGen::new_with_tile_size(data, 90, tile.clone(), vec![Static(1), Static(4)], true)),
+            Box::new(nodes::SelectGen::new_with_tile_size(ctr, 91, tile, vec![Static(1)], true)),
+            Box::new(scan),
+        ];
+        let control = compute_select_channels(&graph);
+        assert!(!control.contains(&output));
+        assert!(!control.contains(&prior));
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::Scan>()));
+        assert_eq!(lowered.iter().filter(|n| n.as_any().is::<nodes::Select>()).count(), 1);
+    }
+
+    #[test]
+    fn mixed_scalar_tensor_map_is_not_a_selector_stream() {
+        let scalar = ChannelID::new();
+        let tensor = ChannelID::new();
+        let output = ChannelID::new();
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::SelectGen::new(scalar, 90, true)),
+            Box::new(nodes::Map::new(vec![scalar, tensor], output, TypelessFunction {
+                operations: vec![], n_inputs: 2, n_outputs: 1,
+            })),
+        ];
+        assert!(!compute_select_channels(&graph).contains(&output));
+    }
+
     fn metadata_driven_reader() -> (Vec<Box<dyn Node>>, ChannelID) {
         let idx = ChannelID::new();
         let seq_len = ChannelID::new();
@@ -958,6 +1027,10 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                     }
                 }
             }
+        } else if consumer.as_any().downcast_ref::<nodes::Scan>().is_some() {
+            // A scalar trip count controls the recurrence; it does not turn
+            // the recurrence's data outputs into selector/control streams.
+            continue;
         } else if consumer.as_any().downcast_ref::<nodes::Partition>().is_some() {
             // Partition consumes select at `sel` — stop propagation.
             continue;
@@ -992,6 +1065,11 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                 }
             }
         } else {
+            // Mixed scalar/tensor operators produce tensor data. Wait until
+            // every input is classified before propagating scalar control.
+            if !consumer.get_inputs().iter().all(|input| sel_chs.contains(input)) {
+                continue;
+            }
             for out_ch in consumer.get_outputs() {
                 if sel_chs.insert(out_ch) {
                     queue.push(out_ch);
@@ -1171,7 +1249,8 @@ impl<'a> Downtiler<'a> {
 
         for n in graph.iter() {
             let must_downtile =
-                n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
+                n.as_any().downcast_ref::<nodes::Scan>().is_some()
+                || n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
                 || n.as_any().downcast_ref::<nodes::InlineOuterEnd>().is_some()
                 || n.as_any().downcast_ref::<nodes::Partition>().is_some()
                 || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
@@ -4015,6 +4094,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         next_id(), cropped.clone(),
                     );
                     buf.evict_priority = Some(buf.rank as u8 + 2);
+                    // Replaying data adds a logical loop: suppress the stored
+                    // tile boundary until the reference deallocates it.
+                    buf.token_promotes_t_st_level = true;
                     let rpt = nodes::RepeatRef::new_with_tile_size(
                         buf_to_rpt, par_node.count, rpt_to_buf,
                         par_node.rank, cropped.clone(),
@@ -4031,6 +4113,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         next_id(), cropped.clone(),
                     );
                     buf.evict_priority = Some(buf.rank as u8 + 2);
+                    // Replaying data adds a logical loop: suppress the stored
+                    // tile boundary until the reference deallocates it.
+                    buf.token_promotes_t_st_level = true;
                     let rpt = nodes::RepeatRef::new_with_tile_size(
                         buf_to_rpt, par_node.count, rpt_to_buf,
                         par_node.rank + 2, cropped.clone(),

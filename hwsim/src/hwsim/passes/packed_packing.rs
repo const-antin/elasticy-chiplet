@@ -6,9 +6,14 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
+use crate::hwsim::passes::codegen_config::internal_pmu_token_channels;
 use crate::{hwsim::{graph::nodes::Node, passes::fabric::{node_type_to_tile_type, TileType}, passes::nodetype::{NodeType, NodeTypeVisitor}, passes::port_assignment}, simple_step_perf_parser::{NodeVec, PackedGroups}};
 
 pub const MAX_PORTS: u32 = 4;
+
+#[cfg(test)]
+#[path = "pmu_internal_ports_tests.rs"]
+mod pmu_internal_ports_tests;
 
 fn compatible_chiplet_owners<'a>(nodes: &[Box<dyn Node>], ids: impl IntoIterator<Item = &'a usize>) -> bool {
     let mut owners = ids.into_iter().map(|&id| nodes[id].get_meta().chiplet_placement);
@@ -318,6 +323,7 @@ pub fn build_packing_ctx<'a>(graph: &'a Vec<Box<dyn Node>>) -> GraphPackingCtx<'
 }
 
 fn footprint_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> PortFootprint {
+    let internal_tokens = internal_pmu_token_channels(ctx.graph, pack_nodes_in_order);
     let mut in_edges = HashSet::<ChannelID>::new();
     let mut out_edges = HashSet::<ChannelID>::new();
 
@@ -328,6 +334,7 @@ fn footprint_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> P
 
     for &nid in pack_nodes_in_order {
         for ch in ctx.graph[nid].get_outputs() {
+            if internal_tokens.contains(&ch) { continue; }
             if let Some(&cidx) = ctx.channel_consumers.get(&ch) {
                 if let Some(&cpos) = idx_to_pos.get(&cidx) {
                     let ppos = idx_to_pos[&nid];
@@ -345,6 +352,7 @@ fn footprint_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> P
 
     for &nid in pack_nodes_in_order {
         for ch in ctx.graph[nid].get_inputs() {
+            if internal_tokens.contains(&ch) { continue; }
             if let Some(&pidx) = ctx.channel_producers.get(&ch) {
                 if let Some(&ppos) = idx_to_pos.get(&pidx) {
                     let cpos = idx_to_pos[&nid];
@@ -368,6 +376,7 @@ fn footprint_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> P
 /// and can reuse ports after a value is consumed, so the constraint is
 /// max liveness, not total unique channels.
 fn max_liveness_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> usize {
+    let internal_tokens = internal_pmu_token_channels(ctx.graph, pack_nodes_in_order);
     let pos_of: HashMap<usize, usize> = pack_nodes_in_order
         .iter()
         .enumerate()
@@ -379,6 +388,7 @@ fn max_liveness_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -
     let mut live = HashSet::<ChannelID>::new();
     for &nid in pack_nodes_in_order {
         for ch in ctx.graph[nid].get_inputs() {
+            if internal_tokens.contains(&ch) { continue; }
             let is_forward_internal = ctx.channel_producers.get(&ch).map_or(false, |&pidx| {
                 match (pos_of.get(&pidx), pos_of.get(&nid)) {
                     (Some(&ppos), Some(&cpos)) => ppos < cpos,
@@ -398,6 +408,7 @@ fn max_liveness_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -
             live.remove(&ch);
         }
         for ch in ctx.graph[nid].get_outputs() {
+            if internal_tokens.contains(&ch) { continue; }
             live.insert(ch);
         }
         max_live = max_live.max(live.len());

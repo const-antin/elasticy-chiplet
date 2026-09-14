@@ -4,7 +4,8 @@ The packed BSV generator emits `Tag_AddressStream` for Linear, Dynamic,
 Random, KV and SelectGen readers and all writers. Compile-time literal sources
 retain `Tag_AR_Const`; their value is now independent of the hardware Tile width.
 The BSV collector is separate from the Rust simulator's legacy IOCfg collector.
-Simulator execution and its config ABI are unchanged.
+Rust simulation retains its IOCfg representation, including explicit numeric-metadata
+payload identity and shape-derived source boundaries.
 
 ## Units and stream shape
 
@@ -35,7 +36,10 @@ Its base and per-head stride retain their independently specified byte units.
 
 The RandomOffChipLoad parser still constructs AddressReaderRef for the Rust
 simulator. BSV-only origin/base fields retain its address semantics, including
-through KV fusion; actual LinearOffChipLoadRef nodes emit Pulse starts.
+through KV fusion. Indexed reference readers emit IndexedPulse starts, which
+use the incoming payload as an address index while preserving the triggering
+stream boundary at trigger_rank. Ordinary random readers retain Address starts;
+actual LinearOffChipLoadRef nodes emit Pulse starts.
 
 All shape/stride/ragged vectors are right-aligned and padded with inactive
 leading axes to hardware rank 8. Existing graph singleton axes are retained.
@@ -50,6 +54,10 @@ Scalar SelectGen/MetadataGen keeps exactly its graph shape. A normal tensor
 source gains its physical subtile axes. Those added axes have ZERO strides:
 one logical file word is reused for all its physical beats, so expansion
 does not require extra file entries or a fixed stop-token policy.
+SelectGen and MetadataGen set scalar_metadata=True: their st follows the full
+source shape, including its invocation axis, while t_st remains zero. Tensor
+readers and writers set scalar_metadata=False. This explicit field distinguishes
+control streams even when their beat widths coincide with tensor payloads.
 
 The downtiler slices the final axis after any transpose and multiplies that
 axis's stride by parallel_factor. The lane's byte base is therefore

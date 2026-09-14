@@ -1679,8 +1679,22 @@ fn parse_to_nodes_graph_inner(
                 };
 
 
-                let ts_tiled = load.tensor_shape_tiled.clone();
-                let os_tiled = load.out_shape_tiled.clone();
+                let mut ts_tiled = load.tensor_shape_tiled.clone();
+                let mut os_tiled = load.out_shape_tiled.clone();
+                let mut stride_tiled = load.stride.clone();
+                // Source streams include invocation axes that are absent from
+                // the underlying tensor walk. Preserve singleton invocations in
+                // the hardware walk too: otherwise its final stop token is one
+                // level below the shape used by Flatten and RepeatRef lowering.
+                let stream_shape = dim_shapes_to_sym(&operation.out_stream_shape);
+                let outer_dims = stream_shape.len().saturating_sub(os_tiled.len());
+                if outer_dims > 0 {
+                    assert!(stream_shape[..outer_dims].iter().all(|d| *d == SymTileDim::Static(1)),
+                        "linear reader {} has non-singleton invocation axes", operation.id);
+                    ts_tiled.splice(0..0, std::iter::repeat(1).take(outer_dims));
+                    os_tiled.splice(0..0, std::iter::repeat(1).take(outer_dims));
+                    stride_tiled.splice(0..0, std::iter::repeat(0).take(outer_dims));
+                }
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
@@ -1695,7 +1709,7 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    load.stride
+                    stride_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
@@ -2195,10 +2209,11 @@ fn parse_to_nodes_graph_inner(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&select_gen.dtype),
-                    select_gen
-                        .tensor_shape_tiled
-                        .iter()
-                        .map(|&dim| SymTileDim::Static(dim as usize))
+                    // The frontend source has one outer invocation axis; the
+                    // protobuf stores only the underlying tensor axes.
+                    std::iter::once(SymTileDim::Static(1))
+                        .chain(select_gen.tensor_shape_tiled.iter()
+                            .map(|&dim| SymTileDim::Static(dim as usize)))
                         .collect::<Vec<_>>(),
                         false
                 )))
@@ -2210,10 +2225,11 @@ fn parse_to_nodes_graph_inner(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&metadata_gen.dtype),
-                    metadata_gen
-                        .tensor_shape_tiled
-                        .iter()
-                        .map(|&dim| SymTileDim::Static(dim as usize))
+                    // The frontend source has one outer invocation axis; the
+                    // protobuf stores only the underlying tensor axes.
+                    std::iter::once(SymTileDim::Static(1))
+                        .chain(metadata_gen.tensor_shape_tiled.iter()
+                            .map(|&dim| SymTileDim::Static(dim as usize)))
                         .collect::<Vec<_>>(),
                         true
                 )))
@@ -2440,13 +2456,21 @@ fn parse_to_nodes_graph_inner(
                     reassemble.switch_cycles.iter().map(|&c| c as usize).collect()
                 };
 
+                let merged_body = ChannelID::new();
                 nodes.push(Box::new(StepDeparallelize::new_with_tile_size(
                     input_channels,
-                    output_channel,
+                    merged_body,
                     reassemble.merge_rank as usize, // rank
                     switch_cycles,
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                     None,
+                )));
+                // StepDeparallelize deliberately clips all outer stop levels.
+                // StaticReassemble reconstructs a complete frontend stream, so
+                // restore its final outer boundary after both lanes have ended.
+                nodes.push(Box::new(PromoteOuter::new_with_tile_size(
+                    vec![merged_body], output_channel,
+                    [SymTileDim::Static(1), SymTileDim::Static(1)],
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile)) => {
@@ -6707,6 +6731,116 @@ mod test {
             consumed.contains(&ix.unwrap()),
             "the surviving index edge must be the one the consumer reads"
         );
+    }
+
+    #[test]
+    fn static_reassemble_restores_merged_stream_boundary() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(1)),
+            col_size: Some(f32::ColSize::ColStatic(1)),
+        })) });
+        let source = |id| Operation { id, parallel_factor: 1,
+            op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+                tensor_shape_tiled: vec![2], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+            })), ..Default::default() };
+        let graph = ProgramGraph { name: "reassemble_boundary".into(), phases: vec![], operators: vec![
+            source(0), source(1),
+            Operation { id: 2, parallel_factor: 1,
+                out_stream_shape: vec![DimShape { r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(4)) }],
+                op_type: Some(OpType::StaticReassemble(step_perf_ir_proto::StaticReassemble {
+                    input_id_list: vec![0, 1], input_stream_idx_list: vec![0, 0],
+                    merge_rank: 0, switch_cycles: vec![1, 1], input_dtype: dtype.clone(),
+                    write_back_mu: false,
+                })), ..Default::default() },
+            Operation { id: 3, parallel_factor: 1,
+                op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                    input_id: 2, stream_idx: Some(0), tensor_shape_tiled: vec![4],
+                    tile_row: 1, tile_col: 1, dtype, par_dispatch: 1, store_path: None,
+                })), ..Default::default() },
+        ] };
+        let nodes = parse_to_nodes_graph(&graph);
+        let merge = nodes.iter().find_map(|n| n.as_any().downcast_ref::<StepDeparallelize>()).unwrap();
+        let outer = nodes.iter().find_map(|n| n.as_any().downcast_ref::<PromoteOuter>()).unwrap();
+        let writer = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AddressWriter>()).unwrap();
+        assert_eq!(merge.rank, 0); // clipping semantics stay unchanged
+        assert_eq!(outer.get_inputs(), merge.get_outputs());
+        assert_eq!(writer.get_inputs(), outer.get_outputs());
+        assert_eq!(outer.get_meta().out_shape, Some(vec![SymTileDim::Static(4)]));
+    }
+
+    #[test]
+    fn linear_reader_preserves_singleton_invocation_boundary() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(16)),
+            col_size: Some(f32::ColSize::ColStatic(16)),
+        })) });
+        // The tensor has five axes; the source stream has a sixth invocation
+        // axis. A downstream Flatten(rank=5) must remove that invocation,
+        // not the batch boundary. Singleton axes must survive even though
+        // adding them leaves the number of tiles and addresses unchanged.
+        for with_invocation in [false, true] {
+            let mut shape = vec![16, 1, 1, 1, 1];
+            if with_invocation { shape.insert(0, 1); }
+            let graph = ProgramGraph { name: "linear_invocation".into(), phases: vec![], operators: vec![
+                Operation { id: 0, parallel_factor: 1,
+                    out_stream_shape: shape.iter().map(|&d| DimShape {
+                        r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(d)),
+                    }).collect(),
+                    op_type: Some(OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
+                        tensor_shape_tiled: vec![16, 1, 1, 1, 1],
+                        out_shape_tiled: vec![16, 1, 1, 1, 1],
+                        stride: vec![1, 1, 1, 16, 1], tile_row: 16, tile_col: 16,
+                        dtype: dtype.clone(), ..Default::default()
+                    })), ..Default::default() },
+                Operation { id: 1, parallel_factor: 1,
+                    op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                        input_id: 0, stream_idx: Some(0), tensor_shape_tiled: shape.clone(),
+                        tile_row: 16, tile_col: 16, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
+                    })), ..Default::default() },
+            ] };
+            let nodes = parse_to_nodes_graph(&graph);
+            let reader = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AddressReader>()).unwrap();
+            let expected: Vec<_> = shape.iter().map(|&d| SymTileDim::Static(d as usize)).collect();
+            assert_eq!(reader.out_shape_tiled, expected);
+            assert_eq!(reader.tensor_shape_tiled, expected);
+            assert_eq!(reader.stride_tiled.len(), expected.len());
+            if with_invocation { assert_eq!(reader.stride_tiled[0], SymTileDim::Static(0)); }
+        }
+    }
+
+    #[test]
+    fn unified_reader_keeps_source_invocation_axis() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(1)),
+            col_size: Some(f32::ColSize::ColStatic(1)),
+        })) });
+        for is_meta in [false, true] {
+            let source = if is_meta {
+                OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+                    tensor_shape_tiled: vec![2, 3], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+                })
+            } else {
+                OpType::SelectGen(step_perf_ir_proto::SelectGen {
+                    tensor_shape_tiled: vec![2, 3], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+                    is_multihot: false,
+                })
+            };
+            let graph = ProgramGraph { name: "reader_shape".into(), phases: vec![], operators: vec![
+                Operation { id: 0, op_type: Some(source), parallel_factor: 1, ..Default::default() },
+                Operation { id: 1, parallel_factor: 1,
+                    op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                        input_id: 0, stream_idx: Some(0), tensor_shape_tiled: vec![1, 2, 3],
+                        tile_row: 1, tile_col: 1, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
+                    })), ..Default::default() },
+            ] };
+            let nodes = parse_to_nodes_graph(&graph);
+            let reader = nodes.iter().find_map(|n| n.as_any().downcast_ref::<SelectGen>()).unwrap();
+            assert_eq!(reader.is_meta, is_meta);
+            assert_eq!(reader.tensor_shape_tiled, Some(vec![SymTileDim::Static(1), SymTileDim::Static(2), SymTileDim::Static(3)]));
+        }
     }
 
     #[test]

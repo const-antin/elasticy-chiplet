@@ -19,6 +19,16 @@ const MAX_PORTS: u32 = 4;
 // -------------------- BSV HELPERS FOR CODEGEN --------------------
 
 fn bsv_i32(x: i32) -> String { format!("{}", x) }
+fn bsv_pmu_token_port(x: i32) -> String {
+    if x == DISABLED_PMU_TOKEN_PORT {
+        // Internal replay ignores the physical token indices in the RMU.
+        // All two-bit values are valid lanes, so an out-of-range value would
+        // truncate. Use a legal placeholder, never a fabricated extra port.
+        "0 /* internal PMU token loop; no physical port */".to_string()
+    } else {
+        bsv_i32(x)
+    }
+}
 fn bsv_bf16(x: f32) -> String {
     let bits = x.to_bits();
     // handle NaN/Inf somewhat sanely: if FP32 exponent all 1s, map to BF16 inf/NaN by truncation
@@ -166,8 +176,11 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
                 bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
         }
+        // Preserve BF16 bits on the 16-bit datapath; the narrow integer timing
+        // model intentionally keeps only the low Scalar-width bits. A sized
+        // literal directly assigned to Scalar rejects the 4-bit timing build.
         MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts, index_output_idx} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {} }})",
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: unpack(truncate(16'h{:04x})), init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {} }})",
                 bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
                 init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32), bsv_u32((*num_contexts).max(1) as u32),
                 bsv_maybe_u32(index_output_idx.map(|v| v as u32)))
@@ -318,9 +331,9 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
                 .unwrap_or_else(|| "genWith(addressStreamDefaultExtent)".into());
             let rank = c.write_advance_rank.map(|r| format!("tagged Valid {r}"))
                 .unwrap_or_else(|| "tagged Invalid".into());
-            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, ragged: {}, ragged_extents: {}, write_advance_rank: {} }})",
+            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, scalar_metadata: {}, ragged: {}, ragged_extents: {}, write_advance_rank: {} }})",
                 c.direction, c.start, pad(c.shape.iter().map(|d| d.to_string()).collect(), "0"),
-                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file,
+                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file, bsv_bool(c.scalar_metadata),
                 pad(c.ragged.iter().map(|&r| bsv_bool(r)).collect(), "False"), extents, rank),
              c.start == "tagged Self" && c.direction.starts_with("tagged Read"))
         }
@@ -351,8 +364,8 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),
-                to  = bsv_i32(*token_output_idx),
-                ti  = bsv_i32(*token_input_idx),
+                to  = bsv_pmu_token_port(*token_output_idx),
+                ti  = bsv_pmu_token_port(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
                 // HWSIM_MIN_STORAGE_LIMIT raises every Bufferize's
                 // storage_limit to at least N. Diagnostic for the
@@ -498,6 +511,10 @@ impl ConvertPackedToDynamicBluespecPass {
         groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
         placement: &HashMap<usize, (usize, usize)>,
     ) {
+        for node in nodes {
+            assert!(!node.as_any().is::<nodes::Scan>(),
+                "PackedConfigs.bsv: Scan {} was not lowered into hardware operators", node.get_id());
+        }
         // Every group arrives already tagged with a canonical hardware tile
         // template name/type-composition (see `packed_packing::hardware_groups()`,
         // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
@@ -838,9 +855,11 @@ impl ConvertPackedToDynamicBluespecPass {
                 }
             }
             let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); MAX_PORTS as usize];
+            let internal_tokens = internal_pmu_token_channels(nodes, node_ids);
 
             for &pidx in node_ids {
                 for ch in nodes[pidx].get_outputs() {
+                    if internal_tokens.contains(&ch) { continue; }
                     // only edges that actually have a consumer can be routed
                     let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
 
@@ -997,6 +1016,43 @@ endpackage
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "was not lowered into hardware operators")]
+    fn rejects_unlowered_scan_instead_of_omitting_its_compute_slot() {
+        use super::*;
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(nodes::Scan::new(
+            ChannelID::new(), ChannelID::new(),
+            crate::hwsim::graph::function::TypelessFunction {
+                operations: vec![], n_inputs: 2, n_outputs: 1,
+            }, None, 4,
+        ))];
+        let mut codegen = ConvertPackedToDynamicBluespecPass::new(16, ".".into());
+        codegen.convert_to_bluespec(&graph, &vec![], &HashMap::new());
+    }
+
+    #[test]
+    fn scalar_metadata_and_selector_masks_share_unified_codegen() {
+        for is_meta in [false, true] {
+            let output = ChannelID::new();
+            let node = nodes::SelectGen::new_with_tile_size(output, 99,
+                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                vec![SymTileDim::Static(32)], is_meta);
+            let nodes: Vec<Box<dyn Node>> = vec![Box::new(node)];
+            let lanes = HashMap::from([(output, 2)]);
+            let cfgs = collect_io_cfg_for_group(&nodes, &[0], &lanes,
+                &HashMap::new(), &HashMap::new(), 0);
+            assert!(matches!(&cfgs[&nodes[0].get_id()], IOCfg::SG { is_meta: m, output_idx: 2, .. } if *m == is_meta));
+            let bsv_cfgs = super::super::bsv_address_stream::collect(&nodes, &[0], &lanes,
+                &HashMap::new(), &HashMap::new(), 0, 16);
+            let (bsv, is_source) = emit_io_union(&bsv_cfgs[&nodes[0].get_id()]);
+            assert!(is_source);
+            assert!(bsv.contains("Tag_AddressStream AddressStreamCfg"));
+            assert!(bsv.contains(if is_meta { "bits_per_beat: 32" } else { "bits_per_beat: 128" }));
+            assert!(bsv.contains("scalar_metadata: True"));
+            assert!(bsv.contains("file_path_id: 99"));
+        }
+    }
+
     use super::*;
     use crate::hwsim::graph::tile::SymTileDim;
 
@@ -1362,7 +1418,7 @@ module mkUnifiedAddressFixture(Empty);
             action
                 ChannelMessage m = unpack(fromMaybe(?, selectorCore.send_data.dataout));
                 StopToken expectedSt = readBeat == 11 ? 4 : (readBeat == 5 ? 3 : (readBeat % 3 == 2 ? 1 : 0));
-                TileSt expectedLt = readBeat < 6 ? 1 : 2;
+                TileSt expectedLt = 0;
                 case(m.body) matches
                     tagged Tag_Data {.d, .st, .lt}: begin
                         if(d != tagged Tag_Tile zeroExtend(pack(readBeat+100)) || st != expectedSt || lt != expectedLt)

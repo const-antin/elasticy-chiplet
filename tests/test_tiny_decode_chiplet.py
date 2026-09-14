@@ -16,14 +16,18 @@ def test_decode_preserves_original_execution_contexts_separately_from_owners():
     assert {n.group_id for n in graph} == {7, 8, 9, 12}
     sources = [n for n in graph if isinstance(n, LinearOffChipLoad)]
     assert len(sources) == 3
-    assert all(n.group_id == 7 and n.chiplet_placement is None for n in sources)
+    assert all(n.group_id == 7 and n.chiplet_placement.domain == 0 for n in sources)
+    # Verified frontend e7ebd6aa places Q at owner zero and live K/V beside
+    # their final-lane writeback. Execution groups remain independent.
+    assert [n.chiplet_placement.shard for n in sources] == [0, 2, 2]
     shard_ops = [n for n in graph if isinstance(n, (RandomOffChipLoad, RandomOffChipStore, BinaryMapAccum))
                  or isinstance(n, BinaryMap) and isinstance(n.fn, map_fn.Matmul)]
     assert shard_ops and all(n.group_id == 8 for n in shard_ops)
     assert {n.chiplet_placement.shard for n in shard_ops} == {0, 1, 2, 3}
     divisions = [n for n in graph if isinstance(n, BinaryMap) and isinstance(n.fn, map_fn.Div)]
     assert len(divisions) == 2
-    assert all(n.group_id == 12 and n.chiplet_placement is None for n in divisions)
+    assert all(n.group_id == 12 and n.chiplet_placement.domain == 0 for n in divisions)
+    assert [n.chiplet_placement.shard for n in divisions] == [0, 1]
     stores = [n for n in graph if isinstance(n, OffChipStore)]
     assert len(stores) == 1
     assert stores[0].group_id == stores[0].input.group_id == 9
@@ -58,8 +62,12 @@ def test_tiny_decode_numerics_and_ownership(tmp_path, monkeypatch):
     assert len(owned) < len(graph)
     assert {n.chiplet_placement.domain for n in owned} == {0}
     assert {n.chiplet_placement.shard for n in owned} == {0, 1, 2, 3}
-    shared = [n for n in graph if isinstance(n, (LinearOffChipLoad, OffChipStore, StaticReassemble))]
-    assert shared and all(n.chiplet_placement is None for n in shared)
+    sources = [n for n in graph if isinstance(n, LinearOffChipLoad)]
+    assert [n.chiplet_placement.shard for n in sources] == [0, 2, 2]
+    reassembly = [n for n in graph if isinstance(n, StaticReassemble)]
+    assert reassembly and all(n.chiplet_placement.shard == 0 for n in reassembly)
+    stores = [n for n in graph if isinstance(n, OffChipStore)]
+    assert stores and all(n.chiplet_placement is None for n in stores)
     assert all(n.parallel_factor == 1 for n in graph)
     mmus = [n for n in graph if isinstance(n, BinaryMapAccum) or
             (isinstance(n, BinaryMap) and isinstance(n.fn, map_fn.Matmul))]

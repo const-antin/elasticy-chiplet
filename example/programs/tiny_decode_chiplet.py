@@ -1,7 +1,9 @@
 """Default decode attention with explicit sequence/K/V degree-two ownership.
 
 Four logical owners each pair their QK and PV GEMVs. Physical chip locations are
-selected by the compiler's placer; shared distribution/reductions/output float.
+selected by the compiler's placer. The verified frontend places Q and final
+reassembly at owner zero, live K/V beside final-lane writeback, and normalization
+at its column owner; output storage remains unassigned.
 Execution contexts follow the dynamic layer's input, attention, merge and output
 stages. They are independent of shard ownership and feed phased PnR.
 """
