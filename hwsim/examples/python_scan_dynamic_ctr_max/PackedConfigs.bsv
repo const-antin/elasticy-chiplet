@@ -1,0 +1,118 @@
+package PackedConfigs;
+import Reconfigurable_Any::*;
+import SerDesInstruction::*;
+import Types::*; import Parameters::*; import Configs::*; import Operation::*;
+import Vector::*; import List::*; import StmtFSM::*;
+function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
+  provisos (Bits#(t, _));
+
+  function Vector#(n, t) fill(Integer i, List#(t) lst, Vector#(n, t) acc);
+    Vector#(n, t) out;
+    if (i >= valueOf(n)) begin
+      out = acc;
+    end else begin
+      case (lst) matches
+        tagged Nil: begin
+          out = acc;
+        end
+        default: begin
+          let h    = List::head(lst);
+          let rest = List::tail(lst);
+          Vector#(n, t) tmp = acc;
+          tmp[i] = h;
+          out = fill(i + 1, rest, tmp);
+        end
+      endcase
+    end
+    return out;
+  endfunction
+
+  return fill(0, xs, replicate(pad));
+endfunction
+
+
+// Group Configurations
+ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(1, Cons(4, Cons(1, Nil)))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False), ragged_file_path_id: -1}),
+    mu1: tagged Invalid /* no meta node in group */,
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    id: StreamID{ id:0, compute_type: ComputeType_IO },
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(2) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: True,
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(0) },
+    order_index: 0
+ };
+ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
+    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000004, count: 1 }),
+    mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
+    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
+    mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
+    id: StreamID{ id:1, compute_type: ComputeType_IO },
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(2) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(0), y: fromInteger(5) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: True,
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(3) },
+    order_index: 0
+ };
+ReconfigurableCOMPUTE_DIRECT_Config config_2 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: ADD_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: True, skip_stop_token_check: True }),
+    cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
+    id: StreamID{ id:0, compute_type: ComputeType_CU },
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(0), y: fromInteger(3) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(0) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(2) },
+    order_index: 0
+ };
+ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
+    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Nil))), 0), file_path_id: 3}),
+    mu1: tagged Invalid /* no meta node in group */,
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    id: StreamID{ id:2, compute_type: ComputeType_IO },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) },
+    order_index: 0
+ };
+ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
+    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Nil))), 0), file_path_id: 4}),
+    mu1: tagged Invalid /* no meta node in group */,
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    id: StreamID{ id:3, compute_type: ComputeType_IO },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(5) },
+    order_index: 0
+ };
+
+(* synthesize *)
+module mkPackedConfigsSmoke(Empty);
+  InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
+  Reg#(UInt#(32)) idx <- mkReg(0);
+  function UInt#(32) divB(UInt#(32) x); return x / 16; endfunction
+  function UInt#(32) modB(UInt#(32) x); return x % 16; endfunction
+  mkAutoFSM(seq
+    while (idx < 5)
+      action
+        let b = divB(idx);
+        let j = modB(idx);
+        case (b)
+  0: case (j)
+  0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
+  1: encoder.writeInstruction(tagged Tag_IO_3META config_1);
+  2: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_2);
+  3: encoder.writeInstruction(tagged Tag_IO_3META config_3);
+  4: encoder.writeInstruction(tagged Tag_IO_3META config_4);
+  default: noAction;
+  endcase
+        default: noAction;
+        endcase
+        idx <= idx + 1;
+      endaction
+    action encoder.close(); endaction
+    action $display("PackedConfigs: touched all configs (0..5)"); $finish(0); endaction
+  endseq);
+endmodule
+endpackage

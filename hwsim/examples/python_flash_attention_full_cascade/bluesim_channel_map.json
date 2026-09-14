@@ -1,0 +1,211 @@
+{
+  "edges": [
+    {
+      "dst_sid": 0,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 1,
+      "corr_key": "3:0",
+      "channel_id": "ChannelID { id: 3140 }",
+      "src_gid": 0,
+      "dst_gid": 5
+    },
+    {
+      "dst_sid": 2,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 0,
+      "corr_key": "3:1",
+      "channel_id": "ChannelID { id: 3141 }",
+      "src_gid": 0,
+      "dst_gid": 7
+    },
+    {
+      "dst_sid": 0,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3147 }",
+      "src_gid": 1,
+      "dst_gid": 5
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 0,
+      "corr_key": "5:1",
+      "channel_id": "ChannelID { id: 3143 }",
+      "src_gid": 1,
+      "dst_gid": 6
+    },
+    {
+      "dst_sid": 3,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 1,
+      "corr_key": "1:0",
+      "channel_id": "ChannelID { id: 3137 }",
+      "src_gid": 2,
+      "dst_gid": 8
+    },
+    {
+      "dst_sid": 4,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3165 }",
+      "src_gid": 3,
+      "dst_gid": 9
+    },
+    {
+      "dst_sid": 5,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": "15:1",
+      "channel_id": "ChannelID { id: 3161 }",
+      "src_gid": 3,
+      "dst_gid": 11
+    },
+    {
+      "dst_sid": 5,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3173 }",
+      "src_gid": 4,
+      "dst_gid": 10
+    },
+    {
+      "dst_sid": 6,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": "16:1",
+      "channel_id": "ChannelID { id: 3169 }",
+      "src_gid": 4,
+      "dst_gid": 12
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3146 }",
+      "src_gid": 5,
+      "dst_gid": 1
+    },
+    {
+      "dst_sid": 0,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 0,
+      "corr_key": "5:0",
+      "channel_id": "ChannelID { id: 3142 }",
+      "src_gid": 5,
+      "dst_gid": 14
+    },
+    {
+      "dst_sid": 4,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 1,
+      "corr_key": "9:0",
+      "channel_id": "ChannelID { id: 3155 }",
+      "src_gid": 6,
+      "dst_gid": 9
+    },
+    {
+      "dst_sid": 5,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 1,
+      "corr_key": "9:1",
+      "channel_id": "ChannelID { id: 3156 }",
+      "src_gid": 6,
+      "dst_gid": 10
+    },
+    {
+      "dst_sid": 4,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 2,
+      "corr_key": "12:0",
+      "channel_id": "ChannelID { id: 3157 }",
+      "src_gid": 7,
+      "dst_gid": 9
+    },
+    {
+      "dst_sid": 3,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 0,
+      "corr_key": "12:1",
+      "channel_id": "ChannelID { id: 3158 }",
+      "src_gid": 7,
+      "dst_gid": 8
+    },
+    {
+      "dst_sid": 5,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 2,
+      "corr_key": "13:0",
+      "channel_id": "ChannelID { id: 3159 }",
+      "src_gid": 8,
+      "dst_gid": 10
+    },
+    {
+      "dst_sid": 3,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3164 }",
+      "src_gid": 9,
+      "dst_gid": 3
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 0,
+      "corr_key": "15:0",
+      "channel_id": "ChannelID { id: 3160 }",
+      "src_gid": 9,
+      "dst_gid": 15
+    },
+    {
+      "dst_sid": 4,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3172 }",
+      "src_gid": 10,
+      "dst_gid": 4
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 1,
+      "corr_key": "16:0",
+      "channel_id": "ChannelID { id: 3168 }",
+      "src_gid": 10,
+      "dst_gid": 15
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 1,
+      "corr_key": "6:0",
+      "channel_id": "ChannelID { id: 3149 }",
+      "src_gid": 14,
+      "dst_gid": 6
+    },
+    {
+      "dst_sid": 2,
+      "dst_ct": "ComputeType_CU",
+      "dst_pid": 1,
+      "corr_key": "6:1",
+      "channel_id": "ChannelID { id: 3150 }",
+      "src_gid": 14,
+      "dst_gid": 7
+    },
+    {
+      "dst_sid": 7,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": "19:0",
+      "channel_id": "ChannelID { id: 3178 }",
+      "src_gid": 15,
+      "dst_gid": 13
+    }
+  ]
+}

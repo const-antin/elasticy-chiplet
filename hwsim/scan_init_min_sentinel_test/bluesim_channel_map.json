@@ -1,0 +1,49 @@
+{
+  "edges": [
+    {
+      "dst_sid": 0,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 2,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3706 }",
+      "src_gid": 0,
+      "dst_gid": 2
+    },
+    {
+      "dst_sid": 0,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 1,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3713 }",
+      "src_gid": 1,
+      "dst_gid": 2
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3709 }",
+      "src_gid": 1,
+      "dst_gid": 3
+    },
+    {
+      "dst_sid": 1,
+      "dst_ct": "ComputeType_IO",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3712 }",
+      "src_gid": 2,
+      "dst_gid": 1
+    },
+    {
+      "dst_sid": 0,
+      "dst_ct": "ComputeType_PMU",
+      "dst_pid": 0,
+      "corr_key": null,
+      "channel_id": "ChannelID { id: 3714 }",
+      "src_gid": 2,
+      "dst_gid": 2
+    }
+  ]
+}

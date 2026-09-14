@@ -1,0 +1,22 @@
+/target
+**/*.rs.bk
+*.dot
+*.svg
+Cargo.lock
+.DS_Store
+/venv
+/gen_bsv
+*.pb
+*.txt
+__pycache__/
+*.pyc
+
+# Generated artifacts (placement/packing visualizations, sim logs, result dumps,
+# LaTeX intermediates, archives). NOT *.hex -- example .hex sidecars under
+# examples/ are AddressReader/MoE input data that code and tests load.
+*.pdf
+*.csv
+*.log
+*.zip
+*.aux
+.worktrees/
