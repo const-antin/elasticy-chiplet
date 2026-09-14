@@ -1,0 +1,205 @@
+package Reconfigurable_Any;
+import Parameters::*;
+import Vector::*;
+import Configs::*;
+
+// Centralized configuration structs for all reconfigurable groups
+typedef struct {
+    Maybe#(ReconfigurableIOUnitConfig) io1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu3;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu3;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Maybe#(ReconfigurableMemoryUnitConfig) pmu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu3;
+    Maybe#(ReconfigurableComputeUnitConfig) cu1;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurablePMU_3META_COMPUTE_Config deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Maybe#(ReconfigurableMatmulUnitConfig) mmu1;
+    Maybe#(ReconfigurableComputeUnitConfig) cu1;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Maybe#(ReconfigurableComputeUnitConfig) cu1;
+    Maybe#(ReconfigurableComputeUnitConfig) cu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);
+
+
+typedef union tagged {
+  ReconfigurableIO_3META_Config Tag_IO_3META;
+  ReconfigurableMETA_CHAIN_3_Config Tag_META_CHAIN_3;
+  ReconfigurablePMU_3META_COMPUTE_Config Tag_PMU_3META_COMPUTE;
+  ReconfigurableMATMUL_0PRE_0POST_Config Tag_MATMUL_0PRE_0POST;
+  ReconfigurableCOMPUTE_DIRECT_Config Tag_COMPUTE_DIRECT;
+} AnyGroupConfig deriving (Bits, FShow, Eq);
+
+typedef AnyGroupConfig Reconfigurable_Any_Config;
+
+typeclass ToReconfigurableAnyConfig#(type t);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(t x);
+endtypeclass
+
+instance HasStreamID#(AnyGroupConfig);
+    function StreamID getStreamID(AnyGroupConfig x);
+        case (x) matches
+            tagged Tag_IO_3META .cfg: return cfg.id;
+            tagged Tag_META_CHAIN_3 .cfg: return cfg.id;
+            tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.id;
+            tagged Tag_MATMUL_0PRE_0POST .cfg: return cfg.id;
+            tagged Tag_COMPUTE_DIRECT .cfg: return cfg.id;
+        endcase
+    endfunction
+endinstance
+
+instance HasPlacement#(AnyGroupConfig);
+    function Maybe#(Location) getPlacement(AnyGroupConfig x);
+        case (x) matches
+            tagged Tag_IO_3META .cfg: return cfg.placement;
+            tagged Tag_META_CHAIN_3 .cfg: return cfg.placement;
+            tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.placement;
+            tagged Tag_MATMUL_0PRE_0POST .cfg: return cfg.placement;
+            tagged Tag_COMPUTE_DIRECT .cfg: return cfg.placement;
+        endcase
+    endfunction
+endinstance
+
+instance HasStreamID#(ReconfigurableMETA_CHAIN_3_Config);
+    function StreamID getStreamID(ReconfigurableMETA_CHAIN_3_Config x) = x.id;
+endinstance
+
+instance HasStreamID#(ReconfigurableIO_3META_Config);
+    function StreamID getStreamID(ReconfigurableIO_3META_Config x) = x.id;
+endinstance
+
+instance HasStreamID#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function StreamID getStreamID(ReconfigurablePMU_3META_COMPUTE_Config x) = x.id;
+endinstance
+
+instance HasStreamID#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function StreamID getStreamID(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.id;
+endinstance
+
+instance HasPlacement#(ReconfigurableMETA_CHAIN_3_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableMETA_CHAIN_3_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurableIO_3META_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableIO_3META_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function Maybe#(Location) getPlacement(ReconfigurablePMU_3META_COMPUTE_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableCOMPUTE_DIRECT_Config x) = x.placement;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableIO_3META_Config);
+    function OrderIndex getOrderIndex(ReconfigurableIO_3META_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableMETA_CHAIN_3_Config);
+    function OrderIndex getOrderIndex(ReconfigurableMETA_CHAIN_3_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function OrderIndex getOrderIndex(ReconfigurablePMU_3META_COMPUTE_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function OrderIndex getOrderIndex(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function OrderIndex getOrderIndex(ReconfigurableCOMPUTE_DIRECT_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(AnyGroupConfig);
+    function OrderIndex getOrderIndex(AnyGroupConfig x);
+        case (x) matches
+            tagged Tag_IO_3META .cfg: return cfg.order_index;
+            tagged Tag_META_CHAIN_3 .cfg: return cfg.order_index;
+            tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.order_index;
+            tagged Tag_MATMUL_0PRE_0POST .cfg: return cfg.order_index;
+            tagged Tag_COMPUTE_DIRECT .cfg: return cfg.order_index;
+        endcase
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableMETA_CHAIN_3_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableMETA_CHAIN_3_Config x);
+        return tagged Tag_META_CHAIN_3 x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableIO_3META_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableIO_3META_Config x);
+        return tagged Tag_IO_3META x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurablePMU_3META_COMPUTE_Config x);
+        return tagged Tag_PMU_3META_COMPUTE x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableMATMUL_0PRE_0POST_Config x);
+        return tagged Tag_MATMUL_0PRE_0POST x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableCOMPUTE_DIRECT_Config x);
+        return tagged Tag_COMPUTE_DIRECT x;
+    endfunction
+endinstance
+
+instance HasStreamID#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function StreamID getStreamID(ReconfigurableCOMPUTE_DIRECT_Config x) = x.id;
+endinstance 
+
+endpackage

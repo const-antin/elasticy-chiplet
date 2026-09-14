@@ -1,0 +1,240 @@
+import Vector::*;
+import Types::*;
+import Parameters::*;
+import FIFOF::*;
+import CommitIfc::*;
+import Configs::*;
+import FShow::*;
+
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RESHAPE 0
+
+`define DEBUG_RESHAPE_DISPLAY(args) (`DEBUG_RESHAPE != 0 ? $display args : noAction)
+
+// ============================================================================
+// Non-Tiled Reshape
+// ============================================================================
+//
+// split_dim == 0: Splits the innermost dimension into chunks of chunk_size.
+//   - Val elements are counted; a stop token (level 1) is inserted at each
+//     chunk boundary.
+//   - When a stop token arrives before the chunk is full, the remaining
+//     positions are padded with pad_value and the stop is promoted by one level.
+//
+// split_dim > 0: Counts stop tokens at level >= split_dim. When chunk_size
+//   stops have been seen, the triggering stop is promoted by one level.
+
+interface Reshape_IFC;
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+
+    interface RecvCommit#(ChannelMessageBits) recv;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
+endinterface
+
+(* synthesize *)
+module mkReshape#(
+    Bit#(4) stage_position
+    ) (Reshape_IFC);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    PulseWire reconfiguring <- mkPulseWireOR;
+
+    // Config
+    Reg#(UInt#(8)) split_dim <- mkRegU;
+    Reg#(UInt#(16)) chunk_size <- mkRegU;
+    Reg#(Maybe#(Scalar)) pad_value <- mkRegU;
+
+    // State
+    Reg#(UInt#(16)) counter <- mkRegU;
+    Reg#(Bool) is_padding <- mkRegU;
+    Reg#(UInt#(16)) pad_remaining <- mkRegU;
+    Reg#(StopToken) held_stop <- mkRegU;
+
+    // Next-state wires
+    RWire#(UInt#(16)) next_counter <- mkRWire();
+    RWire#(Bool) next_is_padding <- mkRWire();
+    RWire#(UInt#(16)) next_pad_remaining <- mkRWire();
+    RWire#(StopToken) next_held_stop <- mkRWire();
+    RWire#(Bool) next_dequeue_input <- mkRWire();
+
+    Wire#(Bool) input_used <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+
+    Wire#(ChannelMessage) input_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+
+    rule compute if (configured == CONFIGURED &&& !reconfiguring &&&
+                     input_message.body matches tagged Tag_Data {.inner_data, .st, .t_st});
+        if (split_dim == 0) begin
+            if (is_padding) begin
+                // Emit pad values until the chunk is filled
+                if (pad_value matches tagged Valid .pv) begin
+                    Data pad_data = tagged Tag_Tile scalar_to_tile(pv);
+                    if (pad_remaining == 1) begin
+                        // Last pad: attach the promoted stop and preserved end token
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(pad_data, held_stop, 0),
+                            id: input_message.id
+                        };
+                        next_dequeue_input.wset(True);
+                        next_is_padding.wset(False);
+                        next_pad_remaining.wset(0);
+                    end else begin
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(pad_data, 0, 0),
+                            id: input_message.id
+                        };
+                        next_pad_remaining.wset(pad_remaining - 1);
+                    end
+                end
+            end else begin
+                let new_counter = counter + 1;
+
+                if (st == 0) begin
+                    // Val(x): count and insert chunk-boundary stop when full
+                    if (new_counter == chunk_size) begin
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(inner_data, 1, t_st),
+                            id: input_message.id
+                        };
+                        next_counter.wset(0);
+                    end else begin
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(inner_data, 0, t_st),
+                            id: input_message.id
+                        };
+                        next_counter.wset(new_counter);
+                    end
+                    next_dequeue_input.wset(True);
+                end else begin
+                    // ValStop(x, st) or end-of-stream: count, promote or pad
+                    if (new_counter == chunk_size) begin
+                        // Chunk exactly full: promote the stop by one level
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(inner_data, st + 1, t_st),
+                            id: input_message.id
+                        };
+                        next_counter.wset(0);
+                        next_dequeue_input.wset(True);
+                    end else begin
+                        // Chunk not full: strip stop, output data, then pad
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(inner_data, 0, t_st),
+                            id: input_message.id
+                        };
+                        next_is_padding.wset(True);
+                        next_pad_remaining.wset(chunk_size - new_counter);
+                        next_held_stop.wset(st + 1);
+                        next_counter.wset(0);
+                        // Input held (not consumed) until padding completes
+                    end
+                end
+            end
+        end else begin
+            // split_dim > 0: count stops at or above split_dim, promote at chunk boundary
+            if (st == 0) begin
+                output_message <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Data tuple3(inner_data, 0, t_st),
+                    id: input_message.id
+                };
+            end else begin
+                StopToken split_dim_st = unpack(resize(pack(split_dim)));
+                if (st >= split_dim_st) begin
+                    let new_counter = counter + 1;
+                    if (new_counter == chunk_size) begin
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(inner_data, st + 1, t_st),
+                            id: input_message.id
+                        };
+                        next_counter.wset(0);
+                    end else begin
+                        output_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(inner_data, st, t_st),
+                            id: input_message.id
+                        };
+                        next_counter.wset(new_counter);
+                    end
+                end else begin
+                    output_message <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Data tuple3(inner_data, st, t_st),
+                        id: input_message.id
+                    };
+                end
+            end
+            next_dequeue_input.wset(True);
+        end
+    endrule
+
+    rule forward_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
+                               input_message.body matches tagged Tag_EndToken);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: input_message.id
+        };
+    endrule
+
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+        reconfiguring.send();
+
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Reshape .x) begin
+            split_dim <= x.split_dim;
+            chunk_size <= x.chunk_size;
+            pad_value <= x.pad_value;
+            counter <= 0;
+            is_padding <= False;
+            pad_remaining <= 0;
+            held_stop <= 0;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end
+    endmethod
+
+
+
+
+    interface RecvCommit recv;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
+        endmethod
+
+        method Bool accept();
+            return input_used;
+        endmethod
+    endinterface
+
+    interface SendCommit send;
+        method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                input_used <= True;
+            end else if (next_dequeue_input.wget() matches tagged Valid .v) begin
+                input_used <= v;
+            end
+            if (next_counter.wget() matches tagged Valid .v) begin
+                counter <= v;
+            end
+            if (next_is_padding.wget() matches tagged Valid .v) begin
+                is_padding <= v;
+            end
+            if (next_pad_remaining.wget() matches tagged Valid .v) begin
+                pad_remaining <= v;
+            end
+            if (next_held_stop.wget() matches tagged Valid .v) begin
+                held_stop <= v;
+            end
+        endmethod
+
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
+        endmethod
+    endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
+endmodule

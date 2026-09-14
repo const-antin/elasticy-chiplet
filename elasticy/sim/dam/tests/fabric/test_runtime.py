@@ -1,0 +1,98 @@
+"""End-to-end DAM epoch tests with process-isolated protocol-v3 peers."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+
+
+class RuntimeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        subprocess.run(['cargo', 'build', '--offline', '--manifest-path', str(ROOT / 'runtime/Cargo.toml')],
+                       check=True, capture_output=True, timeout=120)
+
+    def run_case(self, mode, grid_n=1, nx=2, ny=2, credits=1, period=1, max_cycles=80):
+        with tempfile.TemporaryDirectory(prefix='fabric-runtime-') as temporary:
+            directory = Path(temporary)
+            model = directory / 'node'
+            shutil.copy2(HERE / 'fake_node.py', model)
+            model.chmod(0o755)
+            width, height = 2 * grid_n + 1, 2 * grid_n + 2
+            (directory / 'model.json').write_text(json.dumps(dict(grid_n=grid_n, width=width,
+                height=height, lanes=4*(width+height), data_words=34, config_words=64, protocol_version=3)))
+            instructions = directory / 'instructions.hex'
+            instructions.write_text('00000000\n')
+            run_dir = directory / 'run'
+            config = dict(grid_n=grid_n, grid_x=nx, grid_y=ny, model=str(model),
+                          instructions=str(instructions), data_dir=str(directory), run_dir=str(run_dir),
+                          max_cycles=max_cycles, epoch_cycles=16, quiet_cycles=8, credits=credits, period=period)
+            config_path = directory / 'config.json'
+            config_path.write_text(json.dumps(config))
+            result = subprocess.run([ROOT / 'runtime/target/debug/elasticy-dam', 'fabric', config_path],
+                                    capture_output=True, text=True, timeout=15,
+                                    env=dict(os.environ, FABRIC_FAKE_MODE=mode, DAM_NODE_TIMEOUT_SECS='3'))
+            logs = [path.read_text() for path in run_dir.glob('chip_*.log')]
+            pids = [int(pid) for log in logs for pid in re.findall(r'FAKE_NODE_PID=(\d+)', log)]
+            self.assertEqual(len(pids), nx*ny, result.stderr)
+            for pid in pids:
+                with self.assertRaises(ProcessLookupError, msg=f'leaked worker {pid}'):
+                    os.kill(pid, 0)
+            if mode == 'success' or (mode == 'traffic' and credits > 0):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads((run_dir / 'report.json').read_text())
+                self.assertEqual(report['grid_n'], grid_n)
+                self.assertEqual(report['start_cycle'], max(9, 8*nx*ny+1))
+                if mode == 'success':
+                    self.assertEqual(report['global_done_cycle'], report['start_cycle']+1)
+                else:
+                    self.assertEqual(report['boundary_transfers'], 40)
+                    self.assertEqual(report['nodes'][1]['received'], 40)
+                    self.assertGreater(report['nodes'][0]['full_port_cycles'], 0)
+                    self.assertGreater(report['execution_cycles'], 40 * period)
+                    self.assertIn('FAKE_NODE_RECEIVED=40', ''.join(logs))
+                self.assertEqual(report['simulated_cycles'] % 16, 0)
+                self.assertGreaterEqual(report['observed_quiet_cycles'], 8)
+                self.assertEqual(len(report['nodes']), nx*ny)
+                self.assertIn('Chiplet test complete', (run_dir / 'completion.log').read_text())
+            else:
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((run_dir / 'completion.log').exists())
+                self.assertFalse((run_dir / 'report.json').exists())
+                if mode == 'never_done' or (mode == 'traffic' and credits == 0):
+                    self.assertIn(f'did not complete within {max_cycles} cycles', result.stderr)
+                if mode == 'fail_one':
+                    self.assertIn('FAKE_NODE_FAILURE', ''.join(logs))
+                if mode == 'error_log':
+                    self.assertIn('intentional hardware error', result.stderr)
+
+    def test_stops_collectively_after_quiet_epoch(self):
+        self.run_case('success')
+
+    def test_more_than_64_lanes_in_actual_dam_contexts(self):
+        self.run_case('success', grid_n=4, nx=2, ny=1)
+
+    def test_bandwidth_drains_actual_depth20_channels_in_order(self):
+        self.run_case('traffic', nx=2, ny=1, period=4, max_cycles=400)
+
+    def test_zero_bandwidth_does_not_claim_queued_traffic_complete(self):
+        self.run_case('traffic', nx=2, ny=1, credits=0)
+
+    def test_cycle_cap_is_failure(self):
+        self.run_case('never_done')
+
+    def test_failed_peer_does_not_deadlock_epoch_or_leak_processes(self):
+        self.run_case('fail_one')
+
+    def test_successful_exit_does_not_hide_hardware_error(self):
+        self.run_case('error_log')
+
+
+if __name__ == '__main__':
+    unittest.main()

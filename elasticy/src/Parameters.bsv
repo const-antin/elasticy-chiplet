@@ -1,0 +1,210 @@
+#define TILE_SIZE_C   16
+#define SETS_C        128
+#define FRPS_C        8
+`ifndef SIM_SCALAR_BITS
+`define SIM_SCALAR_BITS 4
+`endif
+#define SCALAR_C `SIM_SCALAR_BITS
+#define STOP_TOKEN_C  4
+#define OFFCHIP_FRPS_C  8
+#define OFFCHIP_SETS_C  512
+#define BFS_DEPTH_C     2
+#define OFFCHIP_LATENCY_C  4
+typedef TILE_SIZE_C TILE_SIZE;
+typedef FRPS_C FRAMES_PER_SET;
+typedef SETS_C SETS;
+`ifdef CHIPLET_SYSTEM
+`ifndef CHIPLET_GRID_N
+`define CHIPLET_GRID_N 1
+`endif
+typedef `CHIPLET_GRID_N GRID_N;
+`else
+typedef 4 GRID_N;
+`endif
+typedef GRID_N NUM_PMUS_X;
+typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
+
+// Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
+// Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
+// absolute coordinate grid (see mkMultiChipSystem).
+`ifdef CHIPLET_SYSTEM
+`ifndef CHIPLET_GRID_X
+`define CHIPLET_GRID_X 2
+`endif
+`ifndef CHIPLET_GRID_Y
+`define CHIPLET_GRID_Y 2
+`endif
+typedef `CHIPLET_GRID_X CHIPS_X;
+typedef `CHIPLET_GRID_Y CHIPS_Y;
+`else
+typedef 1 CHIPS_X;
+typedef 1 CHIPS_Y;
+`endif
+typedef TMul#(CHIPS_X, CHIPS_Y) NUM_CHIPS;
+
+typedef Int#(SCALAR_C) Scalar;
+typedef UInt#(STOP_TOKEN_C) StopToken;
+// Logical tile stop token (t_st): closes logical-tile levels, unaffected by
+// physical churn (downtiling, scatter, lane merges). Same width as StopToken.
+typedef UInt#(STOP_TOKEN_C) TileSt;
+
+typedef 256 ReconfigFragmentBits;
+
+typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
+typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+typedef Bit#(128) Selector;
+
+typedef 128 NUM_PCU_INSTRUCTIONS;
+typedef 128 NUM_PMU_INSTRUCTIONS;
+
+// Maximum parallel-head fan-out a single PMU can hold open (ParallelConfig's
+// `n`, or `rows_per_mgroup` for Linear_To_Blocked). The PMU keeps this many
+// VPStorageLoc cursors live per parallel Bufferize, so it is a real
+// structural limit, not a validator constant -- `res/validate_program.py`
+// rejects configs above it. Raised 8 -> 32 so the full Qwen1_5b decode layer
+// fits: its QKV Bufferizes need n=16 and one MoE Bufferize needs n=32
+// (num_kv_heads=16, hidden_dim=2048). Costs 3 registers x (32-8) entries.
+typedef 32 MAX_PARALLEL_HEADS;
+
+typedef 1 NUM_SCALAR_PCUS_X;
+typedef 1 NUM_SCALAR_PCUS_Y; 
+
+typedef 1 NUM_IO_X; 
+typedef 1 NUM_IO_Y; 
+
+typedef 1 NUM_MMUS_X; 
+typedef 1 NUM_MMUS_Y; 
+
+typedef 1 NUM_META_X;
+typedef 1 NUM_META_Y;
+
+typedef 4 NUM_INPUTS_PER_STAGE;
+typedef 4 NUM_OUTPUTS_PER_STAGE;
+typedef 4 NUM_INPUTS_PER_PMU;
+typedef 4 NUM_OUTPUTS_PER_PMU;
+
+typedef 4 NUM_SYSTEM_OUTPUTS;
+typedef 4 NUM_SYSTEM_INPUTS;
+
+/// PCU Configuration
+typedef 4 NUM_INPUTS_PER_PCU;
+typedef 4 NUM_OUTPUTS_PER_PCU;
+
+typedef TMax#(NUM_INPUTS_PER_PCU, TMax#(NUM_OUTPUTS_PER_PCU, TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU))) NUM_PORTS;
+
+typedef 4 NUM_STAGES;
+
+
+typedef TMax#(1, TLog#(FRAMES_PER_SET)) FRAMES_PER_SET_LOG;
+typedef UInt#(FRAMES_PER_SET_LOG) FRAME_INDEX;
+typedef UInt#(16) StorageFrame;
+typedef TLog#(SETS) SETS_LOG;
+typedef UInt#(SETS_LOG) SET_INDEX;
+typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
+typedef Bit#(TLog#(MAX_ENTRIES)) TokID;
+
+// The ramulator context does not return requests in order. Therefore, we need a reorder buffer
+// 
+
+typedef 4096 RAMULATOR_BITS_PER_REQUEST; // Assuming 8 stacks, HBM2, DDR and Burst-Size 2
+typedef 64 RAMULATOR_REORDER_WINDOW_SIZE;
+typedef 0 RAMULATOR_PRINT_BUBBLES; // 0: no printing, 1: print bubbles
+
+typedef 1 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
+typedef 1 PRINT_ENQUEUE; // 0: dont print every enqueue, 1: print every enqueue of each operation
+
+typedef 1 USE_RAMULATOR;
+
+// PORTID 
+typedef UInt#(
+    TLog#(
+        TMax#(
+            TMax#(
+                TMax#(NUM_INPUTS_PER_PCU, NUM_OUTPUTS_PER_PCU), 
+                TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU)
+            ),
+            TMax#(
+                NUM_SYSTEM_OUTPUTS, 
+                NUM_SYSTEM_INPUTS)
+        )
+    )
+) PortID;
+
+typedef enum {
+    ComputeType_IO, 
+    ComputeType_PMU, 
+    ComputeType_MMU, 
+    ComputeType_CU,
+    ComputeType_MU,
+    ComputeType_Stats
+} ComputeType deriving (Bits, Eq, FShow);
+
+// StreamID 
+typedef struct {
+    UInt#(16) id;
+    ComputeType compute_type;
+} StreamID deriving (Bits, FShow, Eq);
+
+
+typedef struct {
+    StreamID instruction_idx;
+    PortID port_idx;
+} Instruction_Ptr deriving (Bits, FShow, Eq);
+
+typedef struct {
+    StreamID sid;
+    PortID pid;
+} GlobalPortID deriving (Bits, Eq, FShow);
+
+typedef UInt#(TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) CoordType;
+
+typedef struct {
+    CoordType x;
+    CoordType y;
+} Coords deriving(Bits, Eq, FShow);
+
+// IO
+typedef struct {
+    Int#(TAdd#(TLog#(SETS), 1)) set;
+    // Bool is_off_chip;
+    StorageFrame frame;
+    Coords coords;
+} StorageAddr deriving(Bits, Eq, FShow);
+
+// Interconnect Parameters (must cover grid-derived coordinates; see ModernHeteroSystem layout)
+// Widened to give headroom for multi-chip absolute coordinates (CHIPS_X/CHIPS_Y tiles
+// offset into one grid): a coordinate may be as large as CHIPS_* * (per-chip extent).
+typedef 64 IC_MAX_WIDTH;
+typedef 64 IC_MAX_HEIGHT;
+
+typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
+typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
+
+typedef struct {
+    XLoc x;
+    YLoc y;
+} Location deriving (Bits, Eq, FShow);
+
+// A connection target: the destination GlobalPortID plus its physical location.
+// The location is filled in at compile time so the scheduler no longer needs to
+// store a sid->location table.
+typedef struct {
+    GlobalPortID gpid;
+    Location location;
+} TargetLoc deriving (Bits, Eq, FShow);
+
+`ifdef CHIPLET_SYSTEM
+`ifndef CHIPLET_STREAM_SLOTS
+`define CHIPLET_STREAM_SLOTS 10
+`endif
+typedef `CHIPLET_STREAM_SLOTS MAX_STREAM_IDS_PER_TYPE;
+`else
+typedef 105 MAX_STREAM_IDS_PER_TYPE;
+`endif
+
+typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
+typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
+typedef BFS_DEPTH_C       BFS_DEPTH;
+typedef OFFCHIP_LATENCY_C OFFCHIP_LATENCY;
+
+typedef Bit#(1) EndToken;

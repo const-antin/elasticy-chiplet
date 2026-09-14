@@ -1,0 +1,421 @@
+import Vector::*;
+import FIFOF::*;
+import GetPut::*;
+import Types::*;
+import Parameters::*;
+import Configs::*;
+import CommitIfc::*;
+import AddressStream::*;
+import AddressStreamFile::*;
+typedef NUM_PORTS NUM_INPUTS;
+typedef NUM_PORTS NUM_OUTPUTS;
+
+interface AR_Const;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkAR_Const#(Bit#(4) stage_position)(AR_Const);
+ Reg#(Tile) value <- mkReg(0);
+ Reg#(UInt#(16)) left <- mkReg(0);
+ Reg#(Bool) ended <- mkReg(True);
+ Reg#(GlobalPortID) id <- mkRegU;
+ PulseWire reconfiguring <- mkPulseWire;
+ interface SendCommit send_data;
+  method Maybe#(ChannelMessageBits) dataout();
+   Maybe#(ChannelMessageBits) m = tagged Invalid;
+   if (!ended && !reconfiguring) m = tagged Valid pack(ChannelMessage {
+    body: left == 0 ? tagged Tag_EndToken : tagged Tag_Data tuple3(tagged Tag_Tile value, 0, 0), id: id});
+   return m;
+  endmethod
+  method Action ack();
+   if (left != 0) left <= left - 1; else ended <= True;
+  endmethod
+ endinterface
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  reconfiguring.send;
+  if (cfg matches tagged Valid .c &&& c matches tagged Tag_AR_Const .x) begin
+   value <= x.value; left <= x.count; ended <= False;
+   id <= GlobalPortID {sid: sid, pid: x.output_idx};
+  end else begin left <= 0; ended <= True; end
+ endmethod
+ method Bool all_outputs_end_token_dequeued = ended;
+endmodule
+
+// Legacy constructors contain only configuration/interface adaptation.
+module mkFileAddressStream(AddressStream);
+ let engine <- mkAddressStream;
+ let memory <- mkAddressStreamFile(engine.request, engine.response);
+ method Action set_config(Maybe#(AddressStreamCfg) cfg, StreamID sid);
+  engine.set_config(cfg, sid); memory.configure(cfg);
+ endmethod
+ interface recv_control0 = engine.recv_control0;
+ interface recv_control1 = engine.recv_control1;
+ interface recv_data = engine.recv_data;
+ interface send_data = engine.send_data;
+ method Bool done = engine.done && memory.idle;
+ method Bool request_ready = engine.request_ready && memory.idle;
+ interface request = engine.request;
+ interface response = engine.response;
+endmodule
+
+interface AR_Linear;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkAR_Linear#(Bit#(4) stage_position)(AR_Linear);
+ let engine <- mkFileAddressStream;
+ interface send_data = engine.send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_AR_Linear .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, sid);
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface AR_Dynamic;
+ interface RecvCommit#(ChannelMessageBits) recv_pulse;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkAR_Dynamic#(Bit#(4) stage_position)(AR_Dynamic);
+ let engine <- mkFileAddressStream;
+ interface recv_pulse = engine.recv_control0;
+ interface send_data = engine.send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_AR_Dynamic .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, sid);
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface AR_Random;
+ interface RecvCommit#(ChannelMessageBits) recv_addr;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkAR_Random#(Bit#(4) stage_position)(AR_Random);
+ let engine <- mkFileAddressStream;
+ interface recv_addr = engine.recv_control0;
+ interface send_data = engine.send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_AR_Random .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, sid);
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface KvCacheReadUnit;
+ interface RecvCommit#(ChannelMessageBits) recv_idx;
+ interface RecvCommit#(ChannelMessageBits) recv_seq_len;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkKvCacheRead#(Bit#(4) stage_position)(KvCacheReadUnit);
+ let engine <- mkFileAddressStream;
+ interface recv_idx = engine.recv_control0;
+ interface recv_seq_len = engine.recv_control1;
+ interface send_data = engine.send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_KVRead .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, sid);
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface AW_Linear;
+ interface RecvCommit#(ChannelMessageBits) recv_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkAW_Linear#(Bit#(4) stage_position)(AW_Linear);
+ let engine <- mkFileAddressStream;
+ interface recv_data = engine.recv_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_AW_Linear .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, StreamID {id: 0, compute_type: ComputeType_IO});
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface AW_Random;
+ interface RecvCommit#(ChannelMessageBits) recv_addr;
+ interface RecvCommit#(ChannelMessageBits) recv_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkAW_Random#(Bit#(4) stage_position)(AW_Random);
+ let engine <- mkFileAddressStream;
+ interface recv_addr = engine.recv_control0;
+ interface recv_data = engine.recv_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_AW_Random .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, StreamID {id: 0, compute_type: ComputeType_IO});
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface KvCacheWriteUnit;
+ interface RecvCommit#(ChannelMessageBits) recv_idx;
+ interface RecvCommit#(ChannelMessageBits) recv_seq_len;
+ interface RecvCommit#(ChannelMessageBits) recv_wdata;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkKvCacheWrite#(Bit#(4) stage_position)(KvCacheWriteUnit);
+ let engine <- mkFileAddressStream;
+ interface recv_idx = engine.recv_control0;
+ interface recv_seq_len = engine.recv_control1;
+ interface recv_wdata = engine.recv_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_KVWrite .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, StreamID {id: 0, compute_type: ComputeType_IO});
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface SelectGen;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkSelectGen#(Bit#(4) stage_position)(SelectGen);
+ let engine <- mkFileAddressStream;
+ interface send = engine.send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_SelectGen .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, sid);
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface MetaDataGen;
+ interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+endinterface
+module mkMetaDataGen#(Bit#(4) stage_position)(MetaDataGen);
+ let engine <- mkFileAddressStream;
+ interface send = engine.send_data;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) c = tagged Invalid;
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_MetaDataGen .*) c <- resolveAddressStreamConfig(v);
+  engine.set_config(c, sid);
+ endmethod
+ method Bool all_outputs_end_token_dequeued = engine.done;
+endmodule
+
+interface ReconfigurableIOUnit_IFC;
+ interface Get#(AddressRequest) request;
+ interface Put#(Tile) response;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+ method Bool all_outputs_end_token_dequeued();
+ method Bool offchip_read_credit_wanted();
+ method Bool offchip_write_credit_wanted();
+ method Action offchip_read_credit_grant(Bool grant);
+ method Action offchip_write_credit_grant(Bool grant);
+endinterface
+interface ReconfigurableIOUnitRDA;
+ interface ReconfigurableIOUnit_IFC control;
+ interface Get#(AddressRequest) request;
+ interface Put#(Tile) response;
+endinterface
+
+module mkReconfigurableIOUnitRDA#(
+ Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs,
+ Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs,
+ Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id)(ReconfigurableIOUnitRDA);
+ let engine <- mkAddressStream;
+ let literal <- mkAR_Const(id);
+ Reg#(Bool) reading <- mkReg(False);
+ Reg#(Bool) writing <- mkReg(False);
+ Reg#(Bool) literalSelected <- mkReg(False);
+ Reg#(Vector#(NUM_PORTS, Maybe#(PortID))) inputSelector <- mkReg(replicate(tagged Invalid));
+ Reg#(Maybe#(PortID)) outputSelector <- mkReg(tagged Invalid);
+ Wire#(Bool) readGrant <- mkDWire(False);
+ Wire#(Bool) writeGrant <- mkDWire(False);
+ Reg#(UInt#(32)) readCredits <- mkReg(0);
+ Reg#(UInt#(32)) writeCredits <- mkReg(0);
+ PulseWire readSpent <- mkPulseWire;
+ PulseWire writeSpent <- mkPulseWire;
+ PulseWire reconfiguring <- mkPulseWire;
+ Vector#(NUM_PORTS, PulseWire) bypass <- replicateM(mkPulseWire);
+
+ // Registered arbitration may deliver additional grants after demand falls.
+ // Preserve every grant, including one arriving on the consumption cycle.
+ // Credits belong to this physical port and survive stream reconfiguration.
+ rule account_credits;
+  UInt#(33) r = zeroExtend(readCredits) + (readGrant ? 1 : 0) - (readSpent ? 1 : 0);
+  UInt#(33) w = zeroExtend(writeCredits) + (writeGrant ? 1 : 0) - (writeSpent ? 1 : 0);
+  if (r > zeroExtend(UInt#(32)'(maxBound)) || w > zeroExtend(UInt#(32)'(maxBound)))
+   $fatal(1, "IO credit accounting overflow/underflow");
+  readCredits <= truncate(r); writeCredits <= truncate(w);
+ endrule
+
+ function Bool claimed(Integer p, ChannelMessage m);
+  Bool claimable = case (m.body) matches
+   tagged Tag_Data .*: True;
+   tagged Tag_EndToken: True;
+   default: False;
+  endcase;
+  Bool selected = False;
+  for (Integer l=0; l<valueOf(NUM_PORTS); l=l+1)
+   if (inputSelector[l] matches tagged Valid .i &&& i == fromInteger(p)) selected = True;
+  return selected && claimable && isValid(my_id) && m.id.sid == fromMaybe(?, my_id).sid;
+ endfunction
+
+ // Independent physical-lane rules avoid guards from empty unrelated FIFOs.
+ for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1) begin
+  Wire#(Maybe#(ChannelMessageBits)) passInput <- mkDWire(tagged Invalid);
+  rule classify (!reconfiguring && inputs[p].notEmpty);
+   ChannelMessage m = unpack(inputs[p].first);
+   if (!claimed(p, m)) passInput <= tagged Valid inputs[p].first;
+  endrule
+  rule control0 (!reconfiguring && inputSelector[0] == tagged Valid fromInteger(p) && claimed(p, unpack(inputs[p].first)));
+   engine.recv_control0.datain(inputs[p].first);
+  endrule
+  rule control1 (!reconfiguring && inputSelector[1] == tagged Valid fromInteger(p) && claimed(p, unpack(inputs[p].first)));
+   engine.recv_control1.datain(inputs[p].first);
+  endrule
+  rule write_data (!reconfiguring && inputSelector[2] == tagged Valid fromInteger(p) && claimed(p, unpack(inputs[p].first)));
+   engine.recv_data.datain(inputs[p].first);
+  endrule
+  rule passthrough (!reconfiguring && isValid(passInput) && outputs[p].notFull);
+   if (passInput matches tagged Valid .pass) begin
+    outputs[p].enq(pass); bypass[p].send;
+   end
+  endrule
+  rule output_lane (!reconfiguring && !isValid(passInput) && outputSelector == tagged Valid fromInteger(p) && outputs[p].notFull &&
+                    (literalSelected ? isValid(literal.send_data.dataout) : isValid(engine.send_data.dataout)));
+    if (literalSelected) begin
+     if (literal.send_data.dataout matches tagged Valid .m) begin
+      outputs[p].enq(m); literal.send_data.ack;
+     end
+    end else if (engine.send_data.dataout matches tagged Valid .m) begin
+     outputs[p].enq(m); engine.send_data.ack;
+    end
+  endrule
+  rule dequeue (!reconfiguring && inputs[p].notEmpty);
+   Bool take = bypass[p];
+   if (inputSelector[0] == tagged Valid fromInteger(p) && engine.recv_control0.accept) take = True;
+   if (inputSelector[1] == tagged Valid fromInteger(p) && engine.recv_control1.accept) take = True;
+   if (inputSelector[2] == tagged Valid fromInteger(p) && engine.recv_data.accept) take = True;
+   if (take) inputs[p].deq;
+  endrule
+ end
+
+ interface Get request;
+  // Credit is charged on requests, never a second time on their responses.
+  method ActionValue#(AddressRequest) get if ((reading && readCredits != 0) || (writing && writeCredits != 0));
+   let r <- engine.request.get;
+   if (r.write) writeSpent.send; else readSpent.send;
+   return r;
+  endmethod
+ endinterface
+ interface response = engine.response;
+ interface ReconfigurableIOUnit_IFC control;
+  interface Get request;
+   method ActionValue#(AddressRequest) get if ((reading && readCredits != 0) || (writing && writeCredits != 0));
+    let r <- engine.request.get;
+    if (r.write) writeSpent.send; else readSpent.send;
+    return r;
+   endmethod
+  endinterface
+  interface response = engine.response;
+  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+   reconfiguring.send;
+   Maybe#(AddressStreamCfg) normalized = tagged Invalid;
+   Bool isLiteral = False;
+   Vector#(NUM_PORTS, Maybe#(PortID)) ins = replicate(tagged Invalid);
+   Maybe#(PortID) out = tagged Invalid;
+   if (cfg matches tagged Valid .c) begin
+    normalized = normalizeAddressStreamCfg(c);
+    case (c) matches
+     tagged Tag_AR_Const .*: isLiteral = True;
+     default: begin end
+    endcase
+    if (normalized matches tagged Valid .n) begin
+     match {.ii, .oo} = decodeIOUnitIndices(tagged Tag_AddressStream n); ins = ii; out = oo[0];
+    end else if (isLiteral) begin
+     match {.ii, .oo} = decodeIOUnitIndices(c); out = oo[0];
+    end else $fatal(1, "Unsupported address stream configuration");
+   end
+   for (Integer a=0; a<valueOf(NUM_PORTS); a=a+1)
+    for (Integer b=a+1; b<valueOf(NUM_PORTS); b=b+1)
+     if (isValid(ins[a]) && ins[a] == ins[b]) $fatal(1, "Address stream input ports must be distinct");
+   engine.set_config(normalized, sid); literal.set_new_config(cfg, sid);
+   inputSelector <= ins; outputSelector <= out;
+   reading <= isValid(normalized) && addressStreamReads(fromMaybe(?, normalized));
+   writing <= isValid(normalized) && !addressStreamReads(fromMaybe(?, normalized));
+   literalSelected <= isLiteral;
+  endmethod
+  method Bool all_outputs_end_token_dequeued = engine.done && literal.all_outputs_end_token_dequeued;
+  method Bool offchip_read_credit_wanted = readCredits == 0 && reading && engine.request_ready;
+  method Bool offchip_write_credit_wanted = writeCredits == 0 && writing && engine.request_ready;
+  method Action offchip_read_credit_grant(Bool g); readGrant <= g; endmethod
+  method Action offchip_write_credit_grant(Bool g); writeGrant <= g; endmethod
+ endinterface
+endmodule
+
+// File simulation adapter. Connect the RDA constructor directly for hardware.
+module mkReconfigurableIOUnit#(
+ Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs,
+ Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs,
+ Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id)(ReconfigurableIOUnit_IFC);
+ let unit <- mkReconfigurableIOUnitRDA(inputs, outputs, my_id, id);
+ `ifdef SYNTHESIS
+ `define ADDRESS_STREAM_EXTERNAL_MEMORY
+ `endif
+ `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
+ let memory <- mkAddressStreamFile(unit.request, unit.response);
+ `endif
+ interface request = unit.request;
+ interface response = unit.response;
+ method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  Maybe#(AddressStreamCfg) normalized = tagged Invalid;
+  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
+  if (cfg matches tagged Valid .c) normalized <- resolveAddressStreamConfig(c);
+  memory.configure(normalized);
+  Maybe#(ReconfigurableIOUnitConfig) resolved = cfg;
+  if (normalized matches tagged Valid .n) resolved = tagged Valid tagged Tag_AddressStream n;
+  unit.control.set_new_config(resolved, sid);
+  `else
+  unit.control.set_new_config(cfg, sid);
+  `endif
+ endmethod
+ method Bool all_outputs_end_token_dequeued();
+  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
+  return unit.control.all_outputs_end_token_dequeued && memory.idle;
+  `else
+  return unit.control.all_outputs_end_token_dequeued;
+  `endif
+ endmethod
+ method Bool offchip_read_credit_wanted();
+  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
+  return unit.control.offchip_read_credit_wanted && memory.idle;
+  `else
+  return unit.control.offchip_read_credit_wanted;
+  `endif
+ endmethod
+ method Bool offchip_write_credit_wanted();
+  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
+  return unit.control.offchip_write_credit_wanted && memory.idle;
+  `else
+  return unit.control.offchip_write_credit_wanted;
+  `endif
+ endmethod
+ method Action offchip_read_credit_grant(Bool g); unit.control.offchip_read_credit_grant(g); endmethod
+ method Action offchip_write_credit_grant(Bool g); unit.control.offchip_write_credit_grant(g); endmethod
+endmodule

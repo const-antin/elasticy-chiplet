@@ -1,0 +1,89 @@
+---
+description: Pre-implementation checklist and BSV coding pitfalls
+alwaysApply: true
+---
+
+# Pre-Implementation Checklist
+
+Review this before writing or editing any code.
+
+## BSV Language Pitfalls
+
+- **Single-expression functions for multi-branch returns**: BSV does not allow `return` in the middle of a function body (error P0030). If a function needs conditional logic, use a single-expression style with `=` and ternary operators, or assign to a local variable and `return` it as the very last statement.
+
+```bsv
+// BAD - will error P0030
+function Bool foo(Bool x);
+    if (x) return True;
+    return False;
+endfunction
+
+// GOOD - single expression
+function Bool foo(Bool x) = x ? True : False;
+
+// GOOD - single return at end
+function Bool foo(Bool x);
+    Bool result = x ? True : False;
+    return result;
+endfunction
+```
+
+- **`return` forbidden in value methods during Verilog compilation**: BSV's Verilog backend (error P0044) forbids `return` inside value method bodies. Use the single-expression `=` form instead.
+
+```bsv
+// BAD — P0044 when compiling to Verilog
+method Bool is_active();
+    return a || b;
+endmethod
+
+// GOOD — expression form, works everywhere
+method Bool is_active() = a || b;
+```
+
+- **Rule attribute forward references**: `(* preempts = "A, B" *)` and similar attributes MUST only reference rules that are already defined above. BSV does NOT allow forward references in rule attributes (error G0054). Always attach the attribute to whichever rule appears **later** in the file.
+
+```bsv
+// BAD — rule_later is not yet defined (G0054)
+(* preempts = "rule_later, rule_early" *)
+rule rule_early;
+  ...
+endrule
+
+rule rule_later;
+  ...
+endrule
+
+// GOOD — attribute before the later rule
+rule rule_early;
+  ...
+endrule
+
+(* preempts = "rule_later, rule_early" *)
+rule rule_later;
+  ...
+endrule
+```
+
+## CommitIfc — Do Not Re-Investigate
+
+The `CommitIfc` handshake protocol is well-understood. **Do not search for, re-read, or re-analyze CommitIfc, CommitToFIFO.bsv, HandshakeOutput.bsv, or mkConnection on SendCommit/RecvCommit** unless the user explicitly asks you to.
+
+Quick reference (all you need):
+- `SendCommit#(t)`: `dataout()` returns `Maybe#(t)`; `ack()` commits transfer.
+- `RecvCommit#(t)`: `datain(t)` presents data; `accept()` returns `Bool` to acknowledge.
+- `mkConnection(SendCommit, RecvCommit)` generates `RL_connectData` (wire data) and `RL_connectCommitAck` (wire ack). These may be inlined by BSC and not appear in `.sched` files.
+- `mkRecvCommitToFIFOF` / `mkFIFOFToSendCommit` (in `CommitToFIFO.bsv`) are wire-based adapters with no internal buffering.
+- `mkOutputHandshake` (in `HandshakeOutput.bsv`) is a synthesized state machine wrapper; 1/CC combinational flow in steady state.
+- `mkCommitLink` (in `Reconfigurable_MATMUL_0PRE_0POST.bsv`) is an explicit alternative to `mkConnection` with separate `connectData`/`connectAck` rules.
+
+## PMU Domain Knowledge
+
+- **`storage_limit`** in `BufferizeConfig` is the number of **streams** (not sets, not tiles) that can be stored in a PMU simultaneously. Each stream can be of any length.
+
+## Process Management
+
+- **Never run long-running compilations or simulations without user permission.** BSV compilations for large designs and hardware simulations can run for minutes to hours. Always ask before launching them. If unsure whether something is long-running, ask.
+- **Never wait on simulations to finish.** Simulations may run indefinitely. If a simulation is running past the expected failure point, assume it is correct and move on.
+- **Always use `timeout` when launching simulations.** The sandbox does not have access to `kill`, so a runaway process cannot be stopped. Wrap every simulation with `timeout <duration>` (e.g. `timeout 600 ./sim_smoke_test`). Choose a duration that's generous but bounded. If unsure what timeout to use, ask.
+- **Always record PIDs.** When starting any background process, note its PID in your response so the user can kill it manually if needed.
+- **NEVER run `rm -rf build`, `make clean`, or any command that deletes build artifacts without explicit user permission.** The user manages compilations themselves. Only make source code changes; the user will compile.

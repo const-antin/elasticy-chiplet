@@ -1,0 +1,124 @@
+use anyhow::{ensure, Result};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Geometry {
+    pub width: usize,
+    pub height: usize,
+    pub lanes: usize,
+}
+impl Geometry {
+    pub fn new(grid_n: usize, nx: usize, ny: usize) -> Result<Self> {
+        ensure!((1..=31).contains(&grid_n), "GRID_N must be 1..31");
+        let width = 2 * grid_n + 1;
+        let height = 2 * grid_n + 2;
+        ensure!(
+            nx > 0 && ny > 0 && nx <= 64 / width && ny <= 64 / height,
+            "mesh exceeds 64x64 hardware coordinates"
+        );
+        Ok(Self {
+            width,
+            height,
+            lanes: 4 * (width + height),
+        })
+    }
+    pub fn data_lanes(self) -> usize {
+        self.lanes / 2
+    }
+    pub fn side_ports(self) -> usize {
+        self.width.max(self.height)
+    }
+    /// Side order N/E/S/W, matching production bandwidth settings.
+    pub fn side_port(self, lane: usize) -> (usize, usize) {
+        assert!(lane < self.data_lanes());
+        if lane < self.height {
+            (3, lane)
+        } else if lane < 2 * self.height {
+            (1, lane - self.height)
+        } else if lane < 2 * self.height + self.width {
+            (0, lane - 2 * self.height)
+        } else {
+            (2, lane - 2 * self.height - self.width)
+        }
+    }
+}
+
+/// Directed (source chip, source lane, destination chip, destination lane).
+pub fn links(g: Geometry, nx: usize, ny: usize) -> Vec<(usize, usize, usize, usize)> {
+    let mut result = Vec::new();
+    for y in 0..ny {
+        for x in 0..nx {
+            let a = y * nx + x;
+            for base in [0, g.data_lanes()] {
+                if x + 1 < nx {
+                    for p in 0..g.height {
+                        result.push((a, base + g.height + p, a + 1, base + p));
+                        result.push((a + 1, base + p, a, base + g.height + p));
+                    }
+                }
+                if y + 1 < ny {
+                    for p in 0..g.width {
+                        result.push((
+                            a,
+                            base + 2 * g.height + g.width + p,
+                            a + nx,
+                            base + 2 * g.height + p,
+                        ));
+                        result.push((
+                            a + nx,
+                            base + 2 * g.height + p,
+                            a,
+                            base + 2 * g.height + g.width + p,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    #[test]
+    fn geometry_beyond_u64_and_unique_complete_links() {
+        for n in [1, 2, 3, 4] {
+            let g = Geometry::new(n, 2, 2).unwrap();
+            let mesh = links(g, 2, 2);
+            assert_eq!(mesh.len(), 2 * g.lanes);
+            assert_eq!(
+                mesh.iter()
+                    .map(|&(a, p, _, _)| (a, p))
+                    .collect::<HashSet<_>>()
+                    .len(),
+                mesh.len()
+            );
+            assert_eq!(
+                mesh.iter()
+                    .map(|&(_, _, b, p)| (b, p))
+                    .collect::<HashSet<_>>()
+                    .len(),
+                mesh.len()
+            );
+            for &(a, p, b, q) in &mesh {
+                assert!(mesh.contains(&(b, q, a, p)));
+            }
+        }
+        assert_eq!(Geometry::new(2, 2, 2).unwrap().lanes, 44);
+        assert!(Geometry::new(1, 22, 2).is_err());
+        assert!(Geometry::new(0, 2, 2).is_err());
+    }
+    #[test]
+    fn single_lane_side_mapping_and_channel_count() {
+        let g = Geometry::new(2, 8, 8).unwrap();
+        assert_eq!(g.lanes, 44);
+        assert_eq!(g.side_ports(), 6);
+        assert_eq!(links(g, 8, 8).len(), 2464);
+        assert_eq!(g.side_port(0), (3, 0));
+        assert_eq!(g.side_port(6), (1, 0));
+        assert_eq!(g.side_port(12), (0, 0));
+        assert_eq!(g.side_port(17), (2, 0));
+        assert_eq!(g.side_port(21), (2, 4));
+    }
+}

@@ -1,0 +1,341 @@
+digraph G {
+  0 [label="AddressReader { output: Channe
+lID { id: 0 }, id: 0, tensor_s
+hape_tiled: [Static(3), Static
+(1)], out_shape_tiled: [Static
+(3)], tile_size: Some([Static(
+4), Static(4)]) } shape=[Stati
+c(1),Static(3)]"];
+  1 [label="Literal { value: Tile { data: 
+[[U32(3)]] }, output: ChannelI
+D { id: 8 }, id: 4, meta: Node
+Meta { context: Some(0), place
+ment_group: Some(1), out_shape
+: None, merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(4), St
+atic(4)]) }"];
+  2 [label="AddressReader { output: Channe
+lID { id: 19 }, id: 14, tensor
+_shape_tiled: [Static(3), Stat
+ic(1)], out_shape_tiled: [Stat
+ic(3)], tile_size: Some([Stati
+c(4), Static(4)]) } shape=[Sta
+tic(1),Static(3)]"];
+  3 [label="Literal { value: Tile { data: 
+[[U32(3)]] }, output: ChannelI
+D { id: 25 }, id: 16, meta: No
+deMeta { context: Some(0), pla
+cement_group: Some(3), out_sha
+pe: None, merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: Some([Static(4), 
+Static(4)]) }"];
+  4 [label="Literal { value: Tile { data: 
+[[U32(3)]] }, output: ChannelI
+D { id: 28 }, id: 18, meta: No
+deMeta { context: Some(0), pla
+cement_group: Some(4), out_sha
+pe: None, merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: Some([Static(4), 
+Static(4)]) }"];
+  5 [label="Broadcast { input: ChannelID {
+ id: 0 }, outputs: [ChannelID 
+{ id: 1 }, ChannelID { id: 2 }
+], id: 1, meta: NodeMeta { con
+text: Some(0), placement_group
+: Some(5), out_shape: Some([St
+atic(1), Static(3)]), merge_is
+olated_region: false, parallel
+_factor: 1 }, tile_size: Some(
+[Static(4), Static(4)]) } shap
+e=[Static(1),Static(3)]"];
+  6 [label="Scan { input: ChannelID { id: 
+1 }, output: ChannelID { id: 6
+ }, scan_fn: TypelessFunction 
+{ operations: [(Max(Variable(0
+, Float), Variable(1, Float)),
+ [0])], n_inputs: 2, n_outputs
+: 1 }, init: None, rank: 3, id
+: 5, meta: NodeMeta { context:
+ Some(0), placement_group: Som
+e(6), out_shape: Some([Static(
+1), Static(3)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(4), Static(4)]), input2: No
+ne, ctr: Some(ChannelID { id: 
+8 }), scan_fn2: None, inclusiv
+e: true, output_prior: Some(Ch
+annelID { id: 7 }), loop_init:
+ Some(SelectInit { tile: Tile 
+{ data: [[FP32(0.0)]] }, st: 1
+, t_st: 0 }) } shape=[Static(1
+),Static(3)]"];
+  7 [label="Broadcast { input: ChannelID {
+ id: 6 }, outputs: [ChannelID 
+{ id: 9 }, ChannelID { id: 10 
+}], id: 6, meta: NodeMeta { co
+ntext: Some(0), placement_grou
+p: Some(7), out_shape: Some([S
+tatic(1), Static(3)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(4), Static(4)]) } sha
+pe=[Static(1),Static(3)]"];
+  8 [label="Map { inputs: [ChannelID { id:
+ 7 }, ChannelID { id: 9 }], ou
+tput: ChannelID { id: 11 }, fu
+nc: TypelessFunction { operati
+ons: [(Sub(Variable(0, Float),
+ Variable(1, Float)), [0])], n
+_inputs: 2, n_outputs: 1 }, id
+: 7, meta: NodeMeta { context:
+ Some(0), placement_group: Som
+e(8), out_shape: Some([Static(
+1), Static(3)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(4), Static(4)]), st_from_in
+put: None } shape=[Static(1),S
+tatic(3)]"];
+  9 [label="Map { inputs: [ChannelID { id:
+ 2 }, ChannelID { id: 10 }], o
+utput: ChannelID { id: 15 }, f
+unc: TypelessFunction { operat
+ions: [(Sub(Variable(0, Float)
+, Variable(1, Float)), [0])], 
+n_inputs: 2, n_outputs: 1 }, i
+d: 10, meta: NodeMeta { contex
+t: Some(0), placement_group: S
+ome(9), out_shape: Some([Stati
+c(1), Static(3)]), merge_isola
+ted_region: false, parallel_fa
+ctor: 1 }, tile_size: Some([St
+atic(4), Static(4)]), st_from_
+input: None } shape=[Static(1)
+,Static(3)]"];
+  10 [label="Map { inputs: [ChannelID { id:
+ 11 }], output: ChannelID { id
+: 12 }, func: TypelessFunction
+ { operations: [(Exp(Variable(
+0, Float)), [0])], n_inputs: 1
+, n_outputs: 1 }, id: 8, meta:
+ NodeMeta { context: Some(0), 
+placement_group: Some(10), out
+_shape: Some([Static(1), Stati
+c(3)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(4), St
+atic(4)]), st_from_input: None
+ } shape=[Static(1),Static(3)]"];
+  11 [label="Map { inputs: [ChannelID { id:
+ 15 }], output: ChannelID { id
+: 16 }, func: TypelessFunction
+ { operations: [(Exp(Variable(
+0, Float)), [0])], n_inputs: 1
+, n_outputs: 1 }, id: 11, meta
+: NodeMeta { context: Some(0),
+ placement_group: Some(11), ou
+t_shape: Some([Static(1), Stat
+ic(3)]), merge_isolated_region
+: false, parallel_factor: 1 },
+ tile_size: Some([Static(4), S
+tatic(4)]), st_from_input: Non
+e } shape=[Static(1),Static(3)
+]"];
+  12 [label="Broadcast { input: ChannelID {
+ id: 12 }, outputs: [ChannelID
+ { id: 13 }, ChannelID { id: 1
+4 }], id: 9, meta: NodeMeta { 
+context: Some(0), placement_gr
+oup: Some(12), out_shape: Some
+([Static(1), Static(3)]), merg
+e_isolated_region: false, para
+llel_factor: 1 }, tile_size: S
+ome([Static(4), Static(4)]) } 
+shape=[Static(1),Static(3)]"];
+  13 [label="Broadcast { input: ChannelID {
+ id: 16 }, outputs: [ChannelID
+ { id: 17 }, ChannelID { id: 1
+8 }], id: 12, meta: NodeMeta {
+ context: Some(0), placement_g
+roup: Some(13), out_shape: Som
+e([Static(1), Static(3)]), mer
+ge_isolated_region: false, par
+allel_factor: 1 }, tile_size: 
+Some([Static(4), Static(4)]) }
+ shape=[Static(1),Static(3)]"];
+  14 [label="Map { inputs: [ChannelID { id:
+ 18 }, ChannelID { id: 19 }], 
+output: ChannelID { id: 20 }, 
+func: TypelessFunction { opera
+tions: [(Mul(Variable(0, Float
+), Variable(1, Float)), [0])],
+ n_inputs: 2, n_outputs: 1 }, 
+id: 13, meta: NodeMeta { conte
+xt: Some(0), placement_group: 
+Some(14), out_shape: Some([Sta
+tic(1), Static(3)]), merge_iso
+lated_region: false, parallel_
+factor: 1 }, tile_size: Some([
+Static(4), Static(4)]), st_fro
+m_input: None } shape=[Static(
+1),Static(3)]"];
+  15 [label="Scan { input: ChannelID { id: 
+13 }, output: ChannelID { id: 
+23 }, scan_fn: TypelessFunctio
+n { operations: [(Mul(Variable
+(0, Float), Variable(1, Float)
+), [0])], n_inputs: 2, n_outpu
+ts: 1 }, init: None, rank: 3, 
+id: 17, meta: NodeMeta { conte
+xt: Some(0), placement_group: 
+Some(15), out_shape: Some([Sta
+tic(1), Static(3)]), merge_iso
+lated_region: false, parallel_
+factor: 1 }, tile_size: Some([
+Static(4), Static(4)]), input2
+: Some(ChannelID { id: 17 }), 
+ctr: Some(ChannelID { id: 25 }
+), scan_fn2: Some(TypelessFunc
+tion { operations: [(Add(Varia
+ble(0, Float), Variable(1, Flo
+at)), [0])], n_inputs: 2, n_ou
+tputs: 1 }), inclusive: true, 
+output_prior: Some(ChannelID {
+ id: 24 }), loop_init: Some(Se
+lectInit { tile: Tile { data: 
+[[FP32(0.0)]] }, st: 1, t_st: 
+0 }) } shape=[Static(1),Static
+(3)]"];
+  16 [label="Scan { input: ChannelID { id: 
+14 }, output: ChannelID { id: 
+26 }, scan_fn: TypelessFunctio
+n { operations: [(Mul(Variable
+(0, Float), Variable(1, Float)
+), [0])], n_inputs: 2, n_outpu
+ts: 1 }, init: None, rank: 3, 
+id: 19, meta: NodeMeta { conte
+xt: Some(0), placement_group: 
+Some(16), out_shape: Some([Sta
+tic(1), Static(3)]), merge_iso
+lated_region: false, parallel_
+factor: 1 }, tile_size: Some([
+Static(4), Static(4)]), input2
+: Some(ChannelID { id: 20 }), 
+ctr: Some(ChannelID { id: 28 }
+), scan_fn2: Some(TypelessFunc
+tion { operations: [(Add(Varia
+ble(0, Float), Variable(1, Flo
+at)), [0])], n_inputs: 2, n_ou
+tputs: 1 }), inclusive: true, 
+output_prior: Some(ChannelID {
+ id: 27 }), loop_init: Some(Se
+lectInit { tile: Tile { data: 
+[[FP32(0.0)]] }, st: 1, t_st: 
+0 }) } shape=[Static(1),Static
+(3)]"];
+  17 [label="TakeLast { input: ChannelID { 
+id: 23 }, output: ChannelID { 
+id: 29 }, id: 20, meta: NodeMe
+ta { context: Some(0), placeme
+nt_group: Some(17), out_shape:
+ Some([Static(1), Static(1)]),
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(4), Static(4)
+]) } shape=[Static(1),Static(1
+)]"];
+  18 [label="AddressWriter { input: Channel
+ID { id: 24 }, id: 24, meta: N
+odeMeta { context: Some(0), pl
+acement_group: Some(18), out_s
+hape: Some([Static(3)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, file_path_id:
+ 21, tile_size: Some([Static(4
+), Static(4)]), tensor_shape_t
+iled: [Static(3)], dtype: FP32
+(0.0), par_offset: 0 } shape=[
+Static(3)]"];
+  19 [label="TakeLast { input: ChannelID { 
+id: 26 }, output: ChannelID { 
+id: 30 }, id: 21, meta: NodeMe
+ta { context: Some(0), placeme
+nt_group: Some(19), out_shape:
+ Some([Static(1), Static(1)]),
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(4), Static(4)
+]) } shape=[Static(1),Static(1
+)]"];
+  20 [label="AddressWriter { input: Channel
+ID { id: 27 }, id: 25, meta: N
+odeMeta { context: Some(0), pl
+acement_group: Some(20), out_s
+hape: Some([Static(3)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, file_path_id:
+ 22, tile_size: Some([Static(4
+), Static(4)]), tensor_shape_t
+iled: [Static(3)], dtype: FP32
+(0.0), par_offset: 0 } shape=[
+Static(3)]"];
+  21 [label="Map { inputs: [ChannelID { id:
+ 30 }, ChannelID { id: 29 }], 
+output: ChannelID { id: 31 }, 
+func: TypelessFunction { opera
+tions: [(Div(Variable(0, Float
+), Variable(1, Float)), [0])],
+ n_inputs: 2, n_outputs: 1 }, 
+id: 22, meta: NodeMeta { conte
+xt: Some(0), placement_group: 
+Some(21), out_shape: Some([Sta
+tic(1), Static(1)]), merge_iso
+lated_region: false, parallel_
+factor: 1 }, tile_size: Some([
+Static(4), Static(4)]), st_fro
+m_input: None } shape=[Static(
+1),Static(1)]"];
+  22 [label="AddressWriter { input: Channel
+ID { id: 31 }, id: 23, meta: N
+odeMeta { context: Some(0), pl
+acement_group: Some(22), out_s
+hape: Some([Static(1)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, file_path_id:
+ 20, tile_size: Some([Static(4
+), Static(4)]), tensor_shape_t
+iled: [Static(1)], dtype: FP32
+(0.0), par_offset: 0 } shape=[
+Static(1)]"];
+  14 -> 16 [label="Channel(20)";]
+  15 -> 17 [label="Channel(23)";]
+  5 -> 6 [label="Channel(1)";]
+  13 -> 14 [label="Channel(18)";]
+  15 -> 18 [label="Channel(24)";]
+  19 -> 21 [label="Channel(30)";]
+  6 -> 7 [label="Channel(6)";]
+  8 -> 10 [label="Channel(11)";]
+  21 -> 22 [label="Channel(31)";]
+  6 -> 8 [label="Channel(7)";]
+  0 -> 5 [label="Channel(0)";]
+  5 -> 9 [label="Channel(2)";]
+  12 -> 15 [label="Channel(13)";]
+  3 -> 15 [label="Channel(25)";]
+  7 -> 9 [label="Channel(10)";]
+  9 -> 11 [label="Channel(15)";]
+  2 -> 14 [label="Channel(19)";]
+  7 -> 8 [label="Channel(9)";]
+  13 -> 15 [label="Channel(17)";]
+  16 -> 20 [label="Channel(27)";]
+  17 -> 21 [label="Channel(29)";]
+  16 -> 19 [label="Channel(26)";]
+  1 -> 6 [label="Channel(8)";]
+  4 -> 16 [label="Channel(28)";]
+  10 -> 12 [label="Channel(12)";]
+  11 -> 13 [label="Channel(16)";]
+  12 -> 16 [label="Channel(14)";]
+}

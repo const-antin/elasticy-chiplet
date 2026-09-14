@@ -1,0 +1,4019 @@
+package BSV_PMU;
+
+import Vector::*;
+import FIFOF::*;
+import SpecialFIFOs::*;
+import GetPut::*;
+import Connectable::*;
+import CommitIfc::*;
+import RegFile::*;
+import BRAM::*;
+import DirectBRAM2Port::*;
+import ConfigReg::*;
+import Parameters::*;
+import Types::*;
+import PMUTypes::*;
+import PMUFreeList::*;
+import VPFreeList::*;
+import Configs::*;
+
+`include "DebugFlags.bsv"
+
+`define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
+`define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
+
+interface BSV_PMU_IFC;
+    interface RecvCommit#(ChannelMessageBits) data_in;
+    interface RecvCommit#(ChannelMessageBits) token_in;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) token_out;
+
+    interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) out_req_space;
+    interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) out_rsp_space;
+    interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  out_dealloc;
+    interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  out_req_data;
+
+    interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) in_req_space;
+    interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) in_rsp_space;
+    interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  in_dealloc;
+    interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  in_req_data;
+
+    interface Get#(PMUNocBits) noc_out;
+    interface Put#(PMUNocBits) noc_in;
+
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
+    method Action set_default();
+    method Bool is_active();
+    method Action print_stats();
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
+
+endinterface
+
+typedef 2 FIFO_CAP;
+
+typedef TMul#(OFFCHIP_SETS, OFFCHIP_FRPS) OC_TOTAL_ENTRIES;
+typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
+
+typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
+typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
+
+function PMUFrameId frpsMaxIdx(LocKind k);
+    return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS) - 1)
+                              : fromInteger(valueOf(FRAMES_PER_SET) - 1);
+endfunction
+
+function Bit#(OC_ADDR_W) ocAddr(PMUSetId s, PMUFrameId idx);
+    UInt#(32) wide = extend(s) * fromInteger(valueOf(OFFCHIP_FRPS)) + extend(idx);
+    return truncate(pack(wide));
+endfunction
+
+function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
+    UInt#(32) wide = extend(s) * fromInteger(valueOf(FRAMES_PER_SET)) + extend(idx);
+    return truncate(pack(wide));
+endfunction
+
+function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
+    PMUReqDataMsg m = unpack(raw);
+    return m.hdr.target_x != mx || m.hdr.target_y != my;
+endfunction
+
+function TileSt satSubTileSt(TileSt a, TileSt b);
+    return (a > b) ? a - b : 0;
+endfunction
+
+// dfsim buffer.rs materialize_drains: when the token loop promotes a logical
+// level, drained tiles at/above the buffer's logical floor (rank - 2) are
+// lifted to rank + token_st - 2 (dealloc pass) / rank - 2 (replay pass).
+function TileSt drainTileSt(Bool promotes, Bool dealloc, StopToken rank, StopToken token_st, TileSt t_st_in);
+    TileSt rank_t = unpack(pack(rank));
+    TileSt tok_t  = unpack(pack(token_st));
+    TileSt thr    = satSubTileSt(rank_t, 2);
+    TileSt result = t_st_in;
+    if (promotes && dealloc && t_st_in >= thr)
+        result = satSubTileSt(rank_t + tok_t, 2);
+    else if (promotes && t_st_in >= thr)
+        result = thr;
+    return result;
+endfunction
+
+typedef TAdd#(TLog#(FRAMES_PER_SET), 1) LB_CNT_W;
+
+module mkCRegSizedFIFOF(FIFOF#(t))
+    provisos (Bits#(t, tsz));
+    Integer n = valueOf(FRAMES_PER_SET);
+    RegFile#(Bit#(TLog#(FRAMES_PER_SET)), t) storage <- mkRegFileFull;
+    Reg#(Bit#(TLog#(FRAMES_PER_SET))) rHead <- mkReg(0);
+    Reg#(Bit#(TLog#(FRAMES_PER_SET))) rTail <- mkReg(0);
+    Reg#(UInt#(LB_CNT_W)) cnt <- mkReg(0);
+    PulseWire pwEnq <- mkPulseWire;
+    PulseWire pwDeq <- mkPulseWire;
+
+    rule updateCnt if (pwEnq || pwDeq);
+        UInt#(LB_CNT_W) next = cnt;
+        if (pwEnq) next = next + 1;
+        if (pwDeq) next = next - 1;
+        cnt <= next;
+    endrule
+
+    method Bool notFull  = (cnt < fromInteger(n));
+    method Bool notEmpty = (cnt > 0);
+
+    method t first if (cnt > 0);
+        return storage.sub(rHead);
+    endmethod
+
+    method Action enq(t x) if (cnt < fromInteger(n));
+        storage.upd(rTail, x);
+        rTail <= rTail + 1;
+        pwEnq.send();
+    endmethod
+
+    method Action deq if (cnt > 0);
+        rHead <= rHead + 1;
+        pwDeq.send();
+    endmethod
+
+    method Action clear;
+        rHead <= 0; rTail <= 0; cnt <= 0;
+    endmethod
+endmodule
+
+module mkBSV_PMU#(
+        PMUCoord px,
+        PMUCoord py,
+        Vector#(NUM_DIRS, Bool) neighbors,
+        Bit#(4) stage_position)(BSV_PMU_IFC);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+
+    Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
+    // Page whose read phase8 last issued. On-chip local reads self-chain across
+    // pages (phase8 follows mem_np itself), so by the time do_ack sees the last
+    // frame the successor is already on its way; re-arming it there would request
+    // the same page twice. Plain Reg on purpose: a CReg/wire here would order
+    // do_ack against phase8 in both directions and BSC would drop a rule.
+    Reg#(Maybe#(VPStorageLoc)) rg_last_issued_page     <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPStorageLoc)) rg_next_neighbor_load   <- mkConfigReg(tagged Invalid);
+    Reg#(Bit#(TLog#(NUM_DIRS))) rg_neighbor_load_dir    <- mkConfigReg(0);
+    Reg#(Maybe#(VPStorageLoc)) rg_oc_nbr_loc           <- mkConfigReg(tagged Invalid);
+    Reg#(PMUCoord)              rg_oc_nbr_ox            <- mkConfigReg(0);
+    Reg#(PMUCoord)              rg_oc_nbr_oy            <- mkConfigReg(0);
+    Reg#(Maybe#(TokenOut))      rg_pending_token_out[2] <- mkCReg(2, tagged Invalid);
+    Reg#(Maybe#(TokenOut))      rg_par_pending_token    <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPStorageLoc)) rg_next_free            <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPStorageLoc)) rg_prefetch_free        <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPReference))  rg_prefetch_vp_ref      <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPReference))  rg_head                 <- mkConfigReg(tagged Invalid);
+    Reg#(Bool)                  rg_space_req_in_flight  <- mkConfigReg(False);
+    Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
+
+    Reg#(Maybe#(VPReference))  rg_current_vp_ref       <- mkConfigReg(tagged Invalid);
+
+    // Internal repeat: eliminates token round-trip for repeat_count
+    Reg#(UInt#(8)) rg_internal_repeat_max <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_internal_repeat_ctr <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_loads_initiated <- mkConfigReg(0);
+    Reg#(VPStorageLoc) rg_repeat_base <- mkRegU;
+    Reg#(StopToken) rg_repeat_st <- mkConfigReg(0);
+    Reg#(Bool) rg_repeat_dealloc <- mkConfigReg(False);
+    Reg#(StopToken) rg_repeat_rank <- mkConfigReg(0);
+    Reg#(Bool) rg_repeat_promotes <- mkConfigReg(False);
+
+    // t_st (logical tile stop) behavior flags, mirroring dfsim BufferNode
+    Reg#(Bool) rg_accum_reduces_t_st <- mkConfigReg(False);
+    Reg#(Bool) rg_token_promotes_t_st <- mkConfigReg(False);
+
+    // Passthrough (cut-through streaming) mode. When set, the PMU self-drains stored
+    // streams to data_out without an external read token, ignoring stop-token/rank/
+    // repeat/parallel/accum transforms; only end-token semantics are preserved.
+    // The store side appends every tile to one continuous linked list (no per-chunk
+    // emit); the read side self-triggers from rg_head and follows the list, stalling
+    // on the not-yet-linked tail (NEXT_NONE while rg_pt_end_stored is False) and
+    // terminating only once the end-token tile has been stored (rg_pt_end_stored).
+    Reg#(Bool) rg_passthrough <- mkConfigReg(False);
+    // True once a self-triggered passthrough read is in flight (prevents re-trigger).
+    Reg#(Bool) rg_pt_reading <- mkReg(False);
+    // True once the end-token tile of the current passthrough stream has been stored,
+    // so a NEXT_NONE link marks the real end rather than a still-growing tail.
+    Reg#(Bool) rg_pt_end_stored <- mkReg(False);
+
+    // Blocking bufferize (GH issue #8): buffer the whole input stream as ONE
+    // chunk and release it only when the data-input end token arrives
+    // (bufferize(r=inf)). Selected by the sentinel rank (rank == maxBound,
+    // see isReleaseOnEndTokenRank in Configs.bsv); derived in reconfigure.
+    // Tiles keep their natural stop levels through the buffer; the rank plays
+    // no role in chunking or terminator reconstruction.
+    Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
+
+    // ================================================================
+    // End-token transport (new ChannelMessageBody)
+    // ================================================================
+    // The end token is no longer a field on the last data/token beat: it arrives
+    // as its own Tag_EndToken message AFTER the last element. So the PMU latches
+    // "this input stream has closed" when that beat lands, and re-emits its own
+    // standalone Tag_EndToken on each output after that output's final real beat.
+    Reg#(Bool) rg_data_stream_closed  <- mkConfigReg(False);
+    Reg#(Bool) rg_token_stream_closed <- mkConfigReg(False);
+    // Snapshot of rg_last_written taken on the data-side end-token beat, i.e. the
+    // location of the final stored tile. The read side needs this to tell the last
+    // read of the LAST chunk from the last read of every other chunk: `dealloc`
+    // marks both, and the per-tile et bit used to do that narrowing.
+    Reg#(Maybe#(VPStorageLoc)) rg_et_last_loc <- mkConfigReg(tagged Invalid);
+    // Location of the most recent store, tracked separately from rg_last_written
+    // because the emit path clears that one. When a chunk closes in band (max-rank
+    // stop token) the trailing end-token beat arrives AFTER rg_last_written has
+    // already been invalidated, so snapshotting it there would lose the location
+    // and the outgoing end token would never be emitted.
+    Reg#(Maybe#(VPStorageLoc)) rg_last_stored_loc <- mkConfigReg(tagged Invalid);
+    // One-shot pending outgoing end tokens, presented as an extra beat by
+    // data_out / token_out once that port's final real message has been acked.
+    Reg#(Bool) rg_data_et_pending[2]  <- mkCReg(2, False);
+    Reg#(Bool) rg_token_et_pending[2] <- mkCReg(2, False);
+    // Release-on-end-token closes its single chunk on EITHER a max-rank stop token
+    // (in band, straight out of processStopToken -- with rank == maxBound the
+    // natural st >= rank test IS st == maxBound) OR the trailing end token.
+    // Latched so a stream carrying both signals releases exactly once.
+    Reg#(Bool) rg_release_closed <- mkConfigReg(False);
+    // Enough of the last store to close the chunk from the end-token beat, which
+    // carries no tile of its own. Release-on-end-token is plain-bufferize only
+    // (no accum/parallel/repeat/passthrough -- see Configs.bsv), so only the
+    // non-parallel non-accum emit path ever needs this.
+    Reg#(StopToken) rg_last_store_st   <- mkConfigReg(0);
+    Reg#(TileSt)    rg_last_store_t_st <- mkConfigReg(0);
+
+    // Parallel read/write state
+    Reg#(Bool) rg_parallel_active <- mkConfigReg(False);
+    Reg#(UInt#(8)) rg_parallel_n <- mkConfigReg(1);
+    Reg#(UInt#(8)) rg_parallel_m <- mkConfigReg(1);
+    Reg#(UInt#(8)) rg_par_rows_per_mgroup <- mkConfigReg(1);
+    Reg#(UInt#(8)) rg_par_cols_per_chunk <- mkConfigReg(1);
+    Reg#(Bool) rg_parallel_linear_to_blocked <- mkConfigReg(True);
+    Vector#(64, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
+    Reg#(UInt#(7)) rg_all_row_head_count <- mkConfigReg(0);
+    Reg#(UInt#(4)) rg_par_head_in_mgroup <- mkConfigReg(0);
+    Reg#(Vector#(8, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
+    // One matrix (m m-groups) fully stored, awaiting read drain. While set,
+    // phase7_store is gated off so input backpressures: this keeps the read's
+    // head-table footprint (vr_all_row_heads, 64 entries) and the monotonic read
+    // index bounded to a single matrix regardless of total stream length.
+    Reg#(Bool) rg_par_matrix_buffered <- mkConfigReg(False);
+    // Read state captured at the start of the current repeat SECTION (the unit
+    // delimited by st >= rg_repeat_rank). On a section boundary with repeats
+    // remaining, the read replays from this snapshot. Snapshotted whenever a new
+    // section begins.
+    Reg#(Vector#(8, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(UInt#(8)) rg_sect_start_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_sect_start_mgroup <- mkConfigReg(0);
+    // True when the next sub-block read begins a fresh repeat section; consumed
+    // (and the section-start snapshot taken) when that sub-block is launched.
+    Reg#(Bool) rg_par_new_section <- mkConfigReg(True);
+    // Latched matrix-boundary metadata for the matrix in flight, captured ONCE at
+    // store time from the final m-group's emitted token (phase7_store, when
+    // rg_parallel_mgroup_idx+1 >= rg_parallel_m). The store sees the input stream
+    // in order, so this token's stop level (se.new_st) carries the matrix's
+    // outer-dimension boundary and its et carries the stream end. Sourcing both
+    // from the store (rather than the read trigger) makes them immune to every
+    // read-side synthetic path that would otherwise drive st/et = 0: matrix-level
+    // (rank>=4) replays, m-group self-issue (rank-3 multi-m-group transitions),
+    // and chunk self-loops. Re-summed onto / stamped on the matrix terminator of
+    // the last repeat. Both reset per matrix when the read drains it.
+    Reg#(EndToken) rg_par_matrix_et <- mkConfigReg(0);
+    // Reduced outer-dimension stop level for the matrix terminator (se.new_st of
+    // the final m-group's store token). outer_boost = max(0, this - eff_rank).
+    Reg#(StopToken) rg_par_matrix_head_st <- mkConfigReg(0);
+
+    // Parallel read FSM state
+    Reg#(UInt#(8)) rg_pr_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_pr_row_in_mgroup <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_pr_tile_in_chunk <- mkConfigReg(0);
+    Reg#(Bool) rg_pr_reading <- mkConfigReg(False);
+    Reg#(UInt#(8)) rg_pr_read_mgroup_idx <- mkConfigReg(0);
+    Reg#(Vector#(8, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(Bool) rg_pr_need_row_switch <- mkConfigReg(False);
+    Reg#(VPStorageLoc) rg_pr_saved_cursor <- mkConfigReg(unpack(0));
+    Reg#(UInt#(8)) rg_pr_saved_tile_in_chunk <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_pr_saved_row_in_mgroup <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_pr_saved_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_pr_saved_mgroup_idx <- mkConfigReg(0);
+    Reg#(Bool) rg_pr_saved_reading <- mkConfigReg(False);
+    // (The matrix outer-dimension stop level and stream end token are now latched
+    // once at store time into rg_par_matrix_head_st / rg_par_matrix_et, so the old
+    // read-side per-m-group capture registers are gone.)
+
+    // Token lookahead: accept next token while current stream is being read
+    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
+    Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
+    Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
+
+    Reg#(StopToken) rg_rank  <- mkConfigReg(1);
+    Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
+    Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
+    Reg#(UInt#(8))          rg_accum_pos   <- mkConfigReg(0);
+    Vector#(16, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
+    Reg#(UInt#(5))          rg_accum_set_count <- mkConfigReg(0);
+    Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
+    // Parallel accum (PmuThenScatter) RMW/drain cursor: blocked layout stores
+    // each sub-block in its own set (set_complete fires at se.emit), so the
+    // non-parallel `pos >> log(FRAMES_PER_SET)` addressing does not apply. Walk
+    // (set_idx, frame) in lockstep with how the fill stored the matrix: frame++
+    // per tile, and at each sub-block boundary (or set overflow) set_idx++ /
+    // frame=0. rg_accum_reducing holds the parallel read off until the drain has
+    // written the fully-reduced data (otherwise the read races the in-place sum).
+    Reg#(UInt#(5))          rg_accum_set_idx <- mkConfigReg(0);
+    Reg#(PMUFrameId)        rg_accum_frame   <- mkConfigReg(0);
+    Reg#(Bool)              rg_accum_reducing <- mkConfigReg(False);
+    // True while RMW'd partial results sit below the drain threshold with no drain
+    // yet. The trailing end token flushes them (force_drain_accum_on_close); the
+    // old code detected this from an et bit on the triggering tile.
+    Reg#(Bool)              rg_accum_dirty <- mkConfigReg(False);
+    // After a parallel-accum drain the reduced matrix lives across all m m-groups
+    // in vr_all_row_heads. The fill suppresses per-m-group store tokens (it would
+    // need m token slots, but only ~2 exist), so the read cannot lean on the
+    // store to advance m-groups. Instead the drain emits ONE trigger token and
+    // this flag tells do_ack to self-issue the next m-group head (same path as a
+    // rank-4 replay) until the matrix is fully drained. Generalizes accum+B2L to
+    // arbitrary m.
+    Reg#(Bool)              rg_par_accum_read <- mkConfigReg(False);
+
+    // On-chip tile data: BRAM (1-cycle read latency)
+    BRAM_Configure bram_cfg = defaultValue;
+    bram_cfg.memorySize = valueOf(ON_TOTAL_ENTRIES);
+    bram_cfg.latency    = 1;
+    BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
+
+    // On-chip metadata: RegFile (combinational reads)
+    RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
+    RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
+    PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
+
+    // Off-chip storage: all BRAM
+    BRAM_Configure oc_bram_cfg = defaultValue;
+    oc_bram_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
+    BRAM2Port#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_bram <- mkBRAM2Server(oc_bram_cfg);
+
+    BRAM_Configure oc_nk_cfg = defaultValue;
+    oc_nk_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
+    oc_nk_cfg.latency = 1;
+    BRAM2Port#(Bit#(OC_ADDR_W), NextKind) oc_nk_bram <- mkBRAM2Server(oc_nk_cfg);
+
+    BRAM_Configure oc_np_cfg = defaultValue;
+    oc_np_cfg.memorySize = valueOf(OFFCHIP_SETS);
+    oc_np_cfg.latency = 1;
+    BRAM2Port#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np_bram <- mkBRAM2Server(oc_np_cfg);
+    PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
+
+    // VP layer: 3 shadow RegFiles (store+eviction, load+neighbor, link+dealloc)
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
+
+    // Cached v2p results to reduce read ports
+    Reg#(VPMapping) rg_oc_nbr_cached_map     <- mkRegU;
+    Reg#(VPMapping) rg_nbr_saved_map          <- mkRegU;
+    Reg#(VPMapping) rg_prefetch_free_map      <- mkReg(unpack(0));
+
+    Reg#(Bool) rg_v2p_inited <- mkReg(False);
+    Reg#(Bit#(VP_SZ)) rg_v2p_init_idx <- mkReg(0);
+
+    Reg#(Bool) rg_ec_inited <- mkReg(False);
+    Reg#(Bit#(SETS_LOG)) rg_ec_init_idx <- mkReg(0);
+
+    VPFreeListIfc#(TOTAL_VP_SPACE) vp_freelist <- mkPMUVPFreeList;
+
+    Wire#(Maybe#(Tuple2#(Bit#(VP_SZ), Maybe#(VPMapping)))) w_v2p_write_req <- mkDWire(tagged Invalid);
+
+    function Action v2p_write(Bit#(VP_SZ) addr, Maybe#(VPMapping) val);
+        action
+            w_v2p_write_req <= tagged Valid tuple2(addr, val);
+        endaction
+    endfunction
+
+    // Eviction tracking: single RegFile (merged ec_A/ec_B)
+    RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_A <- mkRegFileFull;
+
+    Wire#(Maybe#(Tuple2#(Bit#(SETS_LOG), EvictListEntry))) w_ec_write_req <- mkDWire(tagged Invalid);
+
+    function Bit#(SETS_LOG) ec_idx(PMUSetId s) = truncate(pack(s));
+
+    function Action ec_write(PMUSetId idx, EvictListEntry val);
+        action
+            w_ec_write_req <= tagged Valid tuple2(ec_idx(idx), val);
+        endaction
+    endfunction
+
+    function EvictListEntry ec_read_A(PMUSetId idx) = ec_A.sub(ec_idx(idx));
+    Vector#(NUM_EVICT_RANKS, Reg#(Maybe#(PMUSetId))) evict_head <- replicateM(mkReg(tagged Invalid));
+    FIFOF#(EcPatchBits) fifo_ec_patch <- mkSizedFIFOF(4);
+    Reg#(Maybe#(EcPatchBits)) rg_ec_patch_overflow <- mkReg(tagged Invalid);
+    FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(2);
+    FIFOF#(Tuple3#(PMUSetId, EvictRank, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(2);
+
+    // Eviction state machine
+    Reg#(Bool)           rg_evicting       <- mkReg(False);
+    Reg#(PMUSetId)       rg_evict_src_set  <- mkReg(0);
+    Reg#(PMUSetId)       rg_evict_dst_set  <- mkReg(0);
+    Reg#(VirtualPointer) rg_evict_vp       <- mkReg(0);
+    Reg#(VirtualPointer) rg_evict_nf_vp    <- mkReg(0);
+    Reg#(PMUFrameId)     rg_evict_idx      <- mkReg(0);
+    Reg#(UInt#(4))       rg_evict_phase    <- mkReg(0);
+
+    UInt#(4) evict_max_phase = fromInteger(valueOf(FRAMES_PER_SET) - 1);
+
+    // BRAM read pipeline registers -- load path
+    Reg#(Bool)                  rg_load_bram_pending[2] <- mkCReg(2, False);
+    Reg#(NextKind)              rg_load_saved_nk     <- mkRegU;
+    Reg#(Maybe#(VPStorageLoc))  rg_load_saved_nxt    <- mkRegU;
+    Reg#(VPStorageLoc)          rg_load_saved_loc    <- mkRegU;
+    Reg#(Bool)                  rg_load_saved_dealloc <- mkRegU;
+    Reg#(StopToken)             rg_load_saved_st     <- mkRegU;
+
+    // BRAM read pipeline registers -- eviction path
+    Reg#(Bool)     rg_evict_bram_pending <- mkReg(False);
+    Reg#(NextKind) rg_evict_saved_nk     <- mkRegU;
+
+    // BRAM read pipeline registers -- neighbor load path
+    Reg#(Bool)                  rg_nbr_bram_pending  <- mkReg(False);
+    Reg#(NextKind)              rg_nbr_saved_nk      <- mkRegU;
+    Reg#(VPStorageLoc)          rg_nbr_saved_loc     <- mkRegU;
+    Reg#(PMUReqDataMsg)         rg_nbr_saved_msg     <- mkRegU;
+    Reg#(Bit#(2))               rg_nbr_saved_dir     <- mkRegU;
+
+    // BRAM read pipeline registers -- accumulation RMW path
+    Reg#(Bool)              rg_accum_bram_pending[2] <- mkCReg(2, False);
+    Reg#(Bit#(ON_ADDR_W))  rg_accum_bram_addr[2]    <- mkCRegU(2);
+    Reg#(Tile)              rg_accum_incoming_tile[2] <- mkCRegU(2);
+    Reg#(StopToken)         rg_accum_saved_st     <- mkRegU;
+    Reg#(TileSt)            rg_accum_saved_t_st   <- mkRegU;
+    Reg#(EndToken)          rg_accum_saved_et     <- mkRegU;
+    Reg#(Bool)              rg_accum_is_drain[2]     <- mkCReg(2, False);
+
+    // Emit cooldown and pending nk_none
+    Reg#(Maybe#(Bit#(ON_ADDR_W))) rg_pending_nk_none_on[2] <- mkCReg(2, tagged Invalid);
+    Reg#(Maybe#(Bit#(OC_ADDR_W))) rg_pending_nk_none_oc[2] <- mkCReg(2, tagged Invalid);
+
+    // GH #2 (second wedge): a deferred nk-NONE is only safe while its frame
+    // is the chain tail. The pending register is normally refreshed by the
+    // next store of the SAME kind (on-/off-chip) before it drains, but a
+    // cross-kind successor (e.g. next page allocated off-chip because the
+    // on-chip quota is full) refreshes only the other register, leaving a
+    // stale pending that later drains ON TOP of the successor's NEXT_SET
+    // patch and severs the VP chain mid-chunk (reader falls off the end;
+    // the chunk's remaining tiles are stored but unreachable). Whenever a
+    // NEXT_SET/NEXT_FRAME patch is applied to a frame, cancel any pending
+    // NONE aimed at that same frame.
+    // (Read and write the same CReg port: the drain rules that use port 0
+    // statically conflict with every caller, so port 1's start-of-rule view
+    // equals port 0's here, and mixed-port access within one rule is not
+    // composable in parallel.)
+    function Action cancelPendingNkNoneOn(Bit#(ON_ADDR_W) a) = action
+        if (rg_pending_nk_none_on[1] matches tagged Valid .pa &&& pa == a) begin
+            rg_pending_nk_none_on[1] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_CANCEL_ON addr=%0d", $time, px, py, a));
+        end
+    endaction;
+    function Action cancelPendingNkNoneOc(Bit#(OC_ADDR_W) a) = action
+        if (rg_pending_nk_none_oc[1] matches tagged Valid .pa &&& pa == a) begin
+            rg_pending_nk_none_oc[1] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_CANCEL_OC addr=%0d", $time, px, py, a));
+        end
+    endaction;
+    Reg#(Bool) rg_emit_cooldown <- mkConfigReg(False);
+
+    // Asserted the cycle an accumulator writeback (RMW read-modify-write) commits
+    // to portA, so a same-cycle accum read is deferred and never sees stale data.
+    PulseWire w_accum_wb     <- mkPulseWire;
+
+    PulseWire w_restoring    <- mkPulseWire;
+    Wire#(Bool) w_reconfiguring <- mkDWire(False);
+
+    Reg#(Bool)          oc_read_active   <- mkConfigReg(False);
+    Reg#(UInt#(8))      oc_read_lat_rem  <- mkReg(0);
+
+    Reg#(Bool) rg_oc_rd_want_snap <- mkConfigReg(False);
+    Reg#(Bool) rg_oc_wr_want_snap <- mkConfigReg(False);
+
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
+
+    FIFOF#(LoadBufEntryBits) load_buf <- mkCRegSizedFIFOF;
+
+    FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(4);
+
+    Vector#(NUM_DIRS, FIFOF#(PMUReqSpaceBits)) fifo_in_req_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) fifo_in_rsp_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUDeallocBits))  fifo_in_dealloc    <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUUpdBits))      fifo_in_upd        <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUReqDataBits))  fifo_in_req_data   <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+
+    Vector#(NUM_DIRS, FIFOF#(PMUReqSpaceBits)) fifo_out_req_space <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) fifo_out_rsp_space <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUDeallocBits))  fifo_out_dealloc   <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUUpdBits))      fifo_out_upd       <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUReqDataBits))  fifo_out_req_data  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+
+    FIFOF#(PMUNocBits) noc_in_fifo  <- mkSizedFIFOF(valueOf(FIFO_CAP));
+    FIFOF#(PMUNocBits) noc_out_fifo <- mkSizedFIFOF(valueOf(FIFO_CAP));
+
+    FIFOF#(VPReference) fifo_pending_remote_dealloc <- mkFIFOF;
+    FIFOF#(VPReference) fifo_ack_remote_dealloc    <- mkFIFOF;
+
+    FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(2);
+    FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(2);
+    FIFOF#(VirtualPointer)                   fifo_staged_dealloc       <- mkPipelineFIFOF;
+
+    // ================================================================
+    // Performance counters (read by print_stats / $display only)
+    // ================================================================
+    Reg#(UInt#(16)) cnt_tiles_stored_onchip    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_sent_neighbor     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_recv_neighbor     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_loaded      <- mkReg(0);
+
+    Reg#(UInt#(16)) cnt_lines_written     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_lines_read        <- mkReg(0);
+    Reg#(UInt#(16)) cnt_local_lines_written   <- mkReg(0);
+    Reg#(UInt#(16)) cnt_local_lines_read      <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_lines_written <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_lines_read    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_tiles_written <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_tiles_read    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_neighbor_lines_written <- mkReg(0);
+    Reg#(UInt#(16)) cnt_neighbor_lines_read    <- mkReg(0);
+
+    Reg#(UInt#(16)) cnt_sets_allocated    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_sets_freed        <- mkReg(0);
+    Reg#(UInt#(16)) cnt_oc_sets_allocated <- mkReg(0);
+    Reg#(UInt#(16)) cnt_oc_sets_freed     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_oc_sets_freed_repoll <- mkReg(0);
+    Reg#(UInt#(16)) cnt_evictions              <- mkReg(0);
+    Reg#(UInt#(16)) cnt_evicted_tiles_written  <- mkReg(0);
+
+    Reg#(UInt#(16)) cnt_tokens_in         <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tokens_out        <- mkReg(0);
+    Reg#(UInt#(16)) cnt_data_out          <- mkReg(0);
+    Reg#(UInt#(16)) cnt_total_cycles      <- mkReg(0);
+    Reg#(UInt#(16)) cnt_peak_onchip_sets  <- mkReg(0);
+    Reg#(UInt#(16)) cnt_peak_offchip_sets <- mkReg(0);
+    Reg#(UInt#(16)) cnt_vp_stall_cycles   <- mkReg(0);
+
+    rule count_cycles if (`PMU_PERF_COUNTERS_DISPLAY != 0);
+        cnt_total_cycles <= cnt_total_cycles + 1;
+        UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+        UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+        if (onchip_in_use > cnt_peak_onchip_sets)
+            cnt_peak_onchip_sets <= onchip_in_use;
+        if (offchip_in_use > cnt_peak_offchip_sets)
+            cnt_peak_offchip_sets <= offchip_in_use;
+        // Post-mortem snapshot. The watchdog kills the sim after 5000 idle
+        // cycles, so a 4096-cycle period guarantees at least one full state dump
+        // lands inside the dead window -- the last one printed IS the wedge
+        // state. Every field here is something that can block the read or write
+        // path; dumping them all beats guessing which one to probe next (GH #2).
+        if (`DEBUG_PMU_STATS != 0 && pack(cnt_total_cycles)[11:0] == 0) begin
+            $display("PMU_SNAP[%0d,%0d] cc=%0d onchip=%0d/%0d oc_tiles_w=%0d oc_tiles_r=%0d evicted=%0d",
+                     px, py, cnt_total_cycles, onchip_in_use, valueOf(SETS),
+                     cnt_offchip_tiles_written, cnt_offchip_tiles_read, cnt_evicted_tiles_written);
+            $display("  load_state: next_pending=%0d next_deq=%0d tiles_loaded=%0d data_out=%0d",
+                     isValid(rg_next_pending_load), isValid(rg_next_to_dequeue),
+                     cnt_tiles_loaded, cnt_data_out);
+            // Occupancy alone cannot say whose data fills a unit: sets and VPs
+            // are shared between its own stream and pages it hosts for
+            // neighbours, and serving a hosted page back to its owner never
+            // touches tiles_loaded. Sample the ownership split too, or a unit
+            // busy serving neighbours is indistinguishable from one that has
+            // swallowed its own stream and stalled (GH #2).
+            $display("  traffic: own_on=%0d own_oc=%0d spilled_to_nbr=%0d hosted_for_nbr=%0d nbr_lines_served=%0d",
+                     cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                     cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
+                     cnt_neighbor_lines_read);
+            // Only scheduling-neutral reads here: plain Regs and ConfigRegs.
+            // Reading a CReg port or a FIFO's notEmpty/notFull from this rule
+            // orders it against the pipeline in both directions and BSC drops
+            // phase8_issue_load_rsp (G0021), which silently kills every load.
+            $display("  rd_block: oc_active=%0d lat=%0d nbram=%0d ebram=%0d evicting=%0d nbr_load=%0d dir=%0d oc_nbr=%0d",
+                     pack(oc_read_active), oc_read_lat_rem,
+                     pack(rg_nbr_bram_pending), pack(rg_evict_bram_pending),
+                     pack(rg_evicting), pack(isValid(rg_next_neighbor_load)),
+                     rg_neighbor_load_dir, pack(isValid(rg_oc_nbr_loc)));
+            if (rg_next_to_dequeue matches tagged Valid .q)
+                $display("  deq_want: vp=%0d idx=%0d owner=(%0d,%0d) dealloc=%0d st=%0d",
+                         q.vp, q.idx, q.x, q.y, pack(q.dealloc), q.st);
+            if (rg_next_pending_load matches tagged Valid .p)
+                $display("  pend_load: vp=%0d idx=%0d owner=(%0d,%0d)", p.vp, p.idx, p.x, p.y);
+            if (rg_last_issued_page matches tagged Valid .li)
+                $display("  last_issued: vp=%0d idx=%0d owner=(%0d,%0d)", li.vp, li.idx, li.x, li.y);
+            $display("  alloc: setfree=%0d vpfree=%0d next_free=%0d space_inflight=%0d",
+                     freelist.num_free(), vp_freelist.num_free(),
+                     pack(isValid(rg_next_free)), pack(rg_space_req_in_flight));
+        end
+    endrule
+
+    rule detect_vp_exhaustion if (`PMU_PERF_COUNTERS_DISPLAY != 0
+                                  && !isValid(rg_next_free)
+                                  && vp_freelist.is_empty());
+        cnt_vp_stall_cycles <= cnt_vp_stall_cycles + 1;
+        if (`DEBUG_PMU_WATCH != 0 && pack(cnt_vp_stall_cycles)[7:0] == 0)
+            $display("[%0t] WARNING PMU[%0d,%0d] VP EXHAUSTION: stalled %0d cycles, oc_free=%0d",
+                     $time, px, py, cnt_vp_stall_cycles, oc_freelist.num_free());
+    endrule
+
+    // ================================================================
+    // Fatal: the unit has nowhere left to put incoming data.
+    //
+    // Running at 100% is normal -- a rank-N buffer holds an entire stream until
+    // its rank-N close arrives and the reader drains it in one go. What is not
+    // recoverable is holding every local page (on-chip AND off-chip), having no
+    // neighbor willing to host a spill, and reading nothing back: from there the
+    // unit can neither store nor free, and the fabric wedges. Left undetected
+    // this surfaces only when the interconnect watchdog trips millions of cycles
+    // later, naming no culprit -- GH #2 burned a 24h run to identify by hand the
+    // one PMU that had run dry. Report it where it happens instead.
+    // ================================================================
+    Integer oom_stall_cycles = 20000;
+    Reg#(UInt#(32)) rg_oom_ctr         <- mkReg(0);
+    Reg#(UInt#(16)) rg_oom_last_loaded <- mkReg(0);
+
+    rule detect_storage_exhausted (configured == CONFIGURED);
+        Bool no_space = !isValid(rg_next_free)
+                     && vp_freelist.is_empty()
+                     && freelist.is_empty()
+                     && oc_freelist.is_empty();
+        // A slow consumer can legitimately pin a buffer at full for a long
+        // stretch, so only a window in which nothing at all is read back counts
+        // as terminal.
+        Bool draining = (cnt_tiles_loaded != rg_oom_last_loaded);
+        if (draining) rg_oom_last_loaded <= cnt_tiles_loaded;
+
+        if (no_space && !draining) begin
+            rg_oom_ctr <= rg_oom_ctr + 1;
+            if (rg_oom_ctr == fromInteger(oom_stall_cycles)) begin
+                UInt#(16) oom_onchip_used  = fromInteger(valueOf(SETS))
+                                           - extend(freelist.num_free());
+                UInt#(16) oom_offchip_used = fromInteger(valueOf(OFFCHIP_SETS))
+                                           - extend(oc_freelist.num_free());
+                $display("");
+                $display("[%0t] PMU[%0d,%0d] FATAL: OUT OF STORAGE", $time, px, py);
+                $display("  Held every on-chip set, every off-chip page and every virtual page");
+                $display("  for %0d cycles, with no neighbor granting a spill and no tile read back.",
+                         oom_stall_cycles);
+                $display("  buffer rank           : %0d", rg_rank);
+                $display("  on-chip sets used     : %0d / %0d",
+                         oom_onchip_used, valueOf(SETS));
+                $display("  off-chip pages used   : %0d / %0d",
+                         oom_offchip_used, valueOf(OFFCHIP_SETS));
+                $display("  virtual pages free    : %0d", vp_freelist.num_free());
+                $display("  tiles served to reader: %0d", cnt_tiles_loaded);
+                // Split by ownership: a unit can be full of its own stream or of
+                // pages it is hosting for neighbours that spilled onto it, and
+                // the two mean very different things. Occupancy alone cannot
+                // tell them apart (GH #2: the wedged unit looked like it had
+                // swallowed 5x its stream, which this breakdown would settle).
+                $display("  tiles stored, own      : %0d on-chip + %0d off-chip (off-chip read back: %0d)",
+                         cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                         cnt_offchip_tiles_read);
+                $display("  tiles spilled to nbrs  : %0d", cnt_tiles_sent_neighbor);
+                $display("  tiles hosted for nbrs  : %0d", cnt_tiles_recv_neighbor);
+                $display("  This unit is holding more than the fabric can store. If it has served");
+                $display("  no tiles at all, suspect its rank: a rank-N buffer releases nothing");
+                $display("  until a stop token of level N closes, so if its producer closes groups");
+                $display("  below N it will hoard every group instead of draining one at a time");
+                $display("  (GH #2: rank 4 fed by a producer closing at st=3).");
+                $finish(1);
+            end
+        end else
+            rg_oom_ctr <= 0;
+    endrule
+
+
+    Reg#(UInt#(8)) rg_space_resps_pending     <- mkReg(0);
+    Reg#(Bool)     rg_got_space_yes           <- mkConfigReg(False);
+    Reg#(Maybe#(Bit#(2))) rg_space_found_dir  <- mkConfigReg(tagged Invalid);
+    Reg#(UInt#(8)) rg_repoll_timer            <- mkConfigReg(0);
+
+    Wire#(Maybe#(ChannelMessage)) w_data_in_msg   <- mkDWire(tagged Invalid);
+    Wire#(Bool)                   w_data_in_accept <- mkDWire(False);
+
+    Wire#(Maybe#(ChannelMessage)) w_token_in_msg   <- mkDWire(tagged Invalid);
+    Wire#(Bool)                   w_token_in_accept <- mkDWire(False);
+
+    function Bool isBusyStoring();
+        Bool data_pending = isValid(w_data_in_msg);
+        Bool partial = False;
+        if (rg_next_free matches tagged Valid .nf &&& nf.idx != 0)
+            partial = True;
+        return data_pending || partial;
+    endfunction
+
+    // ================================================================
+    // VP shadow RegFile initialization
+    // ================================================================
+    rule init_v2p (!rg_v2p_inited);
+        let idx = rg_v2p_init_idx;
+        v2p_A.upd(idx, tagged Invalid);
+        v2p_B.upd(idx, tagged Invalid);
+        v2p_C.upd(idx, tagged Invalid);
+        if (idx == fromInteger(valueOf(TOTAL_VP_SPACE) - 1))
+            rg_v2p_inited <= True;
+        rg_v2p_init_idx <= idx + 1;
+    endrule
+
+    rule apply_v2p_write (rg_v2p_inited &&& w_v2p_write_req matches tagged Valid .wr);
+        v2p_A.upd(tpl_1(wr), tpl_2(wr));
+        v2p_B.upd(tpl_1(wr), tpl_2(wr));
+        v2p_C.upd(tpl_1(wr), tpl_2(wr));
+    endrule
+
+    EvictListEntry ec_default = EvictListEntry {
+        vp: 0, rank: 0, next_set: tagged Invalid, prev_set: tagged Invalid
+    };
+
+    rule init_ec (!rg_ec_inited);
+        let idx = rg_ec_init_idx;
+        ec_A.upd(idx, ec_default);
+        if (idx == fromInteger(valueOf(SETS) - 1))
+            rg_ec_inited <= True;
+        rg_ec_init_idx <= idx + 1;
+    endrule
+
+    rule apply_ec_write (rg_ec_inited &&& w_ec_write_req matches tagged Valid .wr);
+        ec_A.upd(tpl_1(wr), tpl_2(wr));
+    endrule
+
+    // ================================================================
+    // VP resolution helpers (per-copy)
+    // ================================================================
+    function Maybe#(VPMapping) v2p_read_A(VirtualPointer vp) = v2p_A.sub(pack(vp));
+    function Maybe#(VPMapping) v2p_read_B(VirtualPointer vp) = v2p_B.sub(pack(vp));
+    function Maybe#(VPMapping) v2p_read_C(VirtualPointer vp) = v2p_C.sub(pack(vp));
+
+    function VPMapping resolveA(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_A(vp));
+    function VPMapping resolveB(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_B(vp));
+
+    // Shared VP resolution wires
+    VPMapping w_nf_vp_map = resolveA(fromMaybe(unpack(0), rg_next_free).vp);
+    VPMapping w_lw_vp_map = resolveA(fromMaybe(unpack(0), rg_last_written).vp);
+    VPMapping w_pending_load_vp_map = resolveB(fromMaybe(unpack(0), rg_next_pending_load).vp);
+
+    // ================================================================
+    // Apply buffered reconfiguration
+    // ================================================================
+    // ================================================================
+    // Apply link updates
+    // ================================================================
+    rule apply_link_update (link_upd_fifo.notEmpty);
+        LinkUpdLocal u = unpack(link_upd_fifo.first);
+        link_upd_fifo.deq;
+        let prev_entry = v2p_read_C(u.prev_vp);
+        if (!isValid(prev_entry))
+            $fatal(1, "PMU[%0d,%0d] apply_link_update: unmapped VP %0d", px, py, u.prev_vp);
+        VPMapping prev_map = fromMaybe(unpack(0), prev_entry);
+        if (prev_map.kind == LOC_OFFCHIP) begin
+            // A pending NONE for this frame must not outlive the patch
+            // (same clobber hazard as the local store path, GH #2).
+            cancelPendingNkNoneOc(ocAddr(prev_map.set, u.prev_idx));
+            oc_nk_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: ocAddr(prev_map.set, u.prev_idx), datain: u.kind
+            });
+            if (u.kind == NEXT_SET)
+                oc_np_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: truncate(pack(prev_map.set)), datain: u.next_ref
+                });
+        end else begin
+            cancelPendingNkNoneOn(onAddr(prev_map.set, u.prev_idx));
+            mem_nk.upd(onAddr(prev_map.set, u.prev_idx), u.kind);
+
+            if (u.kind == NEXT_SET) begin
+                mem_np.upd(truncate(pack(prev_map.set)), u.next_ref);
+            end
+        end
+    endrule
+
+    rule drain_emit_nk_none (rg_emit_cooldown);
+        if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
+            mem_nk.upd(addr, NEXT_NONE);
+            rg_pending_nk_none_on[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_EMIT_ON addr=%0d", $time, px, py, addr));
+        end
+        if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
+            oc_nk_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: addr, datain: NEXT_NONE
+            });
+            rg_pending_nk_none_oc[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_EMIT_OC addr=%0d", $time, px, py, addr));
+        end
+        rg_emit_cooldown <= False;
+    endrule
+
+    (* preempts = "drain_emit_nk_none, apply_link_update" *)
+    (* preempts = "apply_link_update, apply_pending_nk_none" *)
+    rule apply_pending_nk_none (!rg_emit_cooldown
+                                && (isValid(rg_pending_nk_none_on[0]) || isValid(rg_pending_nk_none_oc[0])));
+        if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
+            mem_nk.upd(addr, NEXT_NONE);
+            rg_pending_nk_none_on[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_APPLY_ON addr=%0d", $time, px, py, addr));
+        end
+        if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
+            oc_nk_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: addr, datain: NEXT_NONE
+            });
+            rg_pending_nk_none_oc[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_APPLY_OC addr=%0d", $time, px, py, addr));
+        end
+    endrule
+
+    // ================================================================
+    // Drain overflow register into patch FIFO (from start_eviction's 2nd patch)
+    // ================================================================
+    rule drain_ec_patch_overflow (rg_ec_patch_overflow matches tagged Valid .bits);
+        fifo_ec_patch.enq(bits);
+        rg_ec_patch_overflow <= tagged Invalid;
+    endrule
+
+    // ================================================================
+    // Apply deferred evict_chain field patches (prev_set and/or next_set)
+    // ================================================================
+    rule apply_ec_patch (fifo_ec_patch.notEmpty);
+        EcPatch patch = unpack(fifo_ec_patch.first);
+        fifo_ec_patch.deq;
+        EvictListEntry entry = ec_read_A(patch.target);
+        ec_write(patch.target, EvictListEntry {
+            vp: entry.vp, rank: entry.rank,
+            next_set: isValid(patch.new_next_set) ? fromMaybe(?, patch.new_next_set) : entry.next_set,
+            prev_set: isValid(patch.new_prev_set) ? fromMaybe(?, patch.new_prev_set) : entry.prev_set
+        });
+    endrule
+
+    // rule full_fifo_evict_print;
+    //     $display("PMU[%0d,%0d] fifo_evict_remove: %0d", px, py, !fifo_evict_remove.notFull);
+    // endrule
+
+    // ================================================================
+    // Eagerly unlink a freed on-chip set from the eviction chain
+    // ================================================================
+    (* preempts = "apply_evict_remove, apply_ec_patch" *)
+    (* preempts = "apply_evict_remove, drain_ec_patch_overflow" *)
+    rule apply_evict_remove (fifo_evict_remove.notEmpty);
+        PMUSetId s = fifo_evict_remove.first;
+        fifo_evict_remove.deq;
+        EvictListEntry entry = ec_read_A(s);
+
+        if (!isValid(entry.prev_set))
+            evict_head[entry.rank] <= entry.next_set;
+        else begin
+            PMUSetId prev = fromMaybe(?, entry.prev_set);
+            EvictListEntry prev_entry = ec_read_A(prev);
+            ec_write(prev, EvictListEntry {
+                vp: prev_entry.vp, rank: prev_entry.rank,
+                next_set: entry.next_set, prev_set: prev_entry.prev_set
+            });
+        end
+
+        if (entry.next_set matches tagged Valid .nxt)
+            fifo_ec_patch.enq(pack(EcPatch {
+                target: nxt,
+                new_prev_set: tagged Valid entry.prev_set,
+                new_next_set: tagged Invalid
+            }));
+    endrule
+
+    // ================================================================
+    // Insert neighbor-stored sets into eviction chain (deferred)
+    // ================================================================
+    (* preempts = "apply_evict_remove, apply_nbr_evict_insert" *)
+    (* preempts = "apply_nbr_evict_insert, apply_ec_patch" *)
+    (* preempts = "apply_nbr_evict_insert, drain_ec_patch_overflow" *)
+    rule apply_nbr_evict_insert (fifo_nbr_evict_insert.notEmpty);
+        let tup = fifo_nbr_evict_insert.first;
+        fifo_nbr_evict_insert.deq;
+        PMUSetId phys_set = tpl_1(tup);
+        StopToken evict_rank = unpack(extend(pack(tpl_2(tup))));
+        VirtualPointer vp = tpl_3(tup);
+        if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
+            ec_write(phys_set, EvictListEntry {
+                vp: vp,
+                rank: evict_rank,
+                next_set: evict_head[evict_rank],
+                prev_set: tagged Invalid
+            });
+            if (evict_head[evict_rank] matches tagged Valid .old_head)
+                fifo_ec_patch.enq(pack(EcPatch {
+                    target: old_head,
+                    new_prev_set: tagged Valid (tagged Valid phys_set),
+                    new_next_set: tagged Invalid
+                }));
+            evict_head[evict_rank] <= tagged Valid phys_set;
+        end
+    endrule
+
+    // ================================================================
+    // Free pending VPs
+    // ================================================================
+    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty);
+                            //    &&& (!isValid(rg_next_free) ||
+                            //         fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
+        VirtualPointer vp = fifo_pending_vp_free.first;
+        // $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
+        vp_freelist.free_safe(vp);
+        v2p_write(pack(vp), tagged Invalid);
+        fifo_pending_vp_free.deq;
+    endrule
+
+    // rule display_vp_free (fifo_pending_vp_free.notEmpty);
+    //     $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
+    // endrule
+
+    // If we allocated off-chip but local on-chip space is now available, swap back
+    rule phase6b_prefer_onchip (rg_next_free matches tagged Valid .nf
+                                &&& nf.idx == 0
+                                &&& vpLocIsLocal(nf, px, py)
+                                &&& w_nf_vp_map.kind == LOC_OFFCHIP
+                                &&& !freelist.is_empty()
+                                &&& !isValid(rg_next_to_dequeue));
+        VPMapping nf_map = w_nf_vp_map;
+        `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP->ONCHIP: returning unused offchip set=%0d",
+                 $time, px, py, nf_map.set));
+        oc_freelist.free_safe(nf_map.set);
+        rg_next_free <= tagged Invalid;
+        rg_current_vp_ref <= tagged Invalid;
+        // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(prefer_onchip): vp=%0d", $time, px, py, nf.vp);
+        fifo_pending_vp_free.enq(nf.vp);
+    endrule
+
+    function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
+
+    // NON-PARALLEL accumulator boundaries, mirroring dfsim accum_ingest
+    // (buffer.rs): the CONFIGURED accum_rank is one above the stop-token
+    // levels being compared. drain_at = max(ar-1, 1) (finalize + emit
+    // st-1), subpiece_at = drain_at-1 (rewind the RMW cursor). The same
+    // config value feeds both dfsim and this PMU (downtiler emits it
+    // once), so the thresholds MUST match dfsim's or the two simulators
+    // fold different levels: with the old drain-at-ar convention an
+    // op_accum PMU (rank=2, accum_rank=4) never saw its st=3 group
+    // closes and RMW-collapsed the whole stream into one group (GH
+    // batch regression: elasticy wrote 4 tiles where dfsim wrote 16).
+    // Scoped to the non-parallel path; parallel (PmuThenScatter) accum
+    // uses `ar` directly for its drain threshold.
+    function StopToken npDrain(StopToken ar) = (ar >= 2) ? (ar - 1) : 1; // dfsim drain_at
+    function StopToken npSub(StopToken ar)   = (ar >= 3) ? (ar - 2) : 0; // dfsim subpiece_at
+
+    // ================================================================
+    // Store tile
+    // ================================================================
+    (* preempts = "phase7_store, phase6b_prefer_onchip" *)
+    (* preempts = "phase7_store, apply_evict_remove" *)
+    (* preempts = "phase7_store, apply_nbr_evict_insert" *)
+    (* preempts = "phase7_store, apply_ec_patch" *)
+    (* preempts = "phase7_store, drain_ec_patch_overflow" *)
+    (* preempts = "phase7_store, apply_pending_nk_none" *)
+    rule phase7_store (w_data_in_msg matches tagged Valid .cm
+                       &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                       &&& inner_data matches tagged Tag_Tile .tile_data
+                       &&& rg_next_free matches tagged Valid .nf_guard
+                       &&& !rg_evicting
+                       &&& !rg_emit_cooldown
+                       &&& !(isValid(rg_accum_rank) && rg_accum_filled)
+                       &&& !(rg_parallel_active && rg_par_matrix_buffered)
+                       &&& !w_reconfiguring &&& !w_restoring);
+        Tile store_tile = tile_data;
+
+        Bool accum_active    = isValid(rg_accum_rank);
+        StopToken accum_ar   = fromMaybe(0, rg_accum_rank);
+        Bool accum_fill_pass = accum_active && !rg_accum_filled;
+        Bool par_accum       = accum_active && rg_parallel_active;
+        // Parallel (PmuThenScatter) accum: the fill pass must run through the
+        // normal head-capture/store path so vr_all_row_heads is populated for the
+        // B2L read, and fill "completes" only at the matrix terminator (not at
+        // every sub-block). So is_accum_fill -- which selects the dedicated
+        // fill-complete branch and the pos-based RMW addressing -- is restricted
+        // to the non-parallel path. Parallel fill-pass set recording and the
+        // matrix-terminator -> rg_accum_filled transition are handled explicitly.
+        Bool is_accum_fill = accum_fill_pass && !rg_parallel_active && st_val < npDrain(accum_ar);
+        // Matrix terminator of the fill copy: the level just below the reduce
+        // axis (accum_rank). For parallel accum this is where the fill completes.
+        Bool par_accum_matrix_term = par_accum && accum_fill_pass
+                                     && st_val + 1 >= fromMaybe(0, rg_accum_rank);
+
+        // Singleton accumulation group: a reduced dimension with a single
+        // sub-piece whose terminator closes the accum dim directly
+        // (st_val >= accum_rank). The fill never "completes" (rg_accum_filled
+        // stays False, since that requires a sub-piece boundary with
+        // st < accum_rank), so the reducing drain rule
+        // (phase7_accum_drain_req, guarded on rg_accum_filled) never fires and
+        // the terminator falls through to this plain store/emit path. dfsim's
+        // accum_ingest collapses such groups unconditionally; mirror its
+        // reduction here so the singleton level is actually removed: apply the
+        // same stop-token transform as phase7_accum_drain_{req,rsp}
+        // (st -> st - accum_rank + 2; and, when the accumulator collapses a
+        // logical dim, t_st -> t_st - 1). Without this the singleton level
+        // survives downstream (observed [1,2,16,1,2,2] not reduced to
+        // [1,2,16,2,2], which then mismatches a BinaryMap operand and $fatals).
+        // Singleton accumulation group: a reduced axis with a single sub-piece
+        // whose terminator closes the accum dim directly (st_val >= accum_rank).
+        // The fill never "completes" (rg_accum_filled stays False), so the
+        // reducing drain (phase7_accum_drain_req) never fires and the terminator
+        // falls through this plain store/emit path. Collapse the reduced level
+        // here so a size-1 axis reduces just like a size>1 one: reduce the rank
+        // by one (st -> st_val - 1) and, when this accumulator collapses a
+        // logical dim, t_st -> t_st - 1.
+        // Non-parallel singleton uses the oracle drain boundary (max(ar-1,1));
+        // the parallel (PmuThenScatter) path keeps its drain-at-rank threshold so
+        // its B2L fill st=2 (matrix close) is NOT mistaken for a singleton close.
+        Bool singleton_accum_term =
+            isValid(rg_accum_rank) && !rg_accum_filled
+            && st_val >= (rg_parallel_active ? accum_ar : npDrain(accum_ar));
+        StopToken store_st = singleton_accum_term
+                                ? (st_val - 1)
+                                : st_val;
+        TileSt store_t_st = (singleton_accum_term && rg_accum_reduces_t_st)
+                                ? satSubTileSt(t_st_val, 1)
+                                : t_st_val;
+
+        VPStorageLoc loc = nf_guard;
+        PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, t_st: store_t_st, et: 0 };
+        // Parallel PMUs must capture a head at the reblock head-unit boundary,
+        // not at the configured bufferize rank: a row (st>=1) for linear->blocked
+        // and a sub-block (st>=2) for blocked->linear. Using the configured rank
+        // (e.g. 3) under-captures heads and the strided read deadlocks.
+        StopToken eff_rank = rg_parallel_active
+                                 ? (rg_parallel_linear_to_blocked ? 1 : 2)
+                                 : (accum_active ? npSub(accum_ar) : rg_rank);
+        StopEval se = processStopToken(store_st, eff_rank);
+        // Release-on-end-token (GH #8): the whole stream is one chunk. Tiles keep
+        // their natural stop levels; the chunk closes on EITHER trigger. Keep the
+        // emit that processStopToken just computed -- with eff_rank == maxBound it
+        // is exactly the "st == maxBound" max-rank arm -- and let the trailing
+        // Tag_EndToken beat supply the other arm (phase7_close_on_end_token).
+        // Overwriting se wholesale here used to discard the max-rank arm.
+        if (rg_release_on_et)
+            se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
+        tt.st = se.new_st;
+        // Singleton reduce group: collapse exactly one level on the terminator
+        // (oracle out_st = in_st - 1), independent of eff_rank's re-reduction.
+        if (singleton_accum_term) tt.st = (st_val >= 1) ? (st_val - 1) : 0;
+
+        // Passthrough appends one continuous linked list: never "emit" a chunk (so the
+        // stream is not chopped into per-rank sub-streams and never gates on the token
+        // slot). set_complete then follows only the natural set-full boundary below.
+        Bool emit_now = se.emit && !rg_passthrough;
+
+        Bool token_blocked = emit_now && !is_accum_fill && isValid(rg_pending_token_out[0]);
+        Bool is_local = vpLocIsLocal(loc, px, py);
+        VPMapping loc_map = is_local ? w_nf_vp_map
+                                     : VPMapping { kind: LOC_ONCHIP, set: 0 };
+
+        Bool need_remote_upd = False;
+        Bool remote_upd_ok = True;
+        if (rg_last_written matches tagged Valid .pv) begin
+            Bool new_set = loc.idx == 0;
+            Bool pv_local = vpLocIsLocal(pv, px, py);
+            if (new_set && !pv_local) begin
+                need_remote_upd = True;
+                let udir = routingDirection(px, py, pv.x, pv.y);
+                if (udir matches tagged Valid .udd)
+                    remote_upd_ok = fifo_out_upd[pack(udd)].notFull;
+                else
+                    remote_upd_ok = False;
+            end
+        end
+
+        Bool updated_mem = False;
+
+        if (!token_blocked && remote_upd_ok && is_local) begin
+            if (loc_map.kind == LOC_ONCHIP) begin
+                mem_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx),
+                    datain: pack(tt)
+                });
+                rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
+
+                if (loc.idx > 0) begin
+                    mem_nk.upd(onAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
+                end else if (rg_last_written matches tagged Valid .lw) begin
+                    if (vpLocIsLocal(lw, px, py)) begin
+                        VPMapping lw_map = w_lw_vp_map;
+                        if (lw_map.kind == LOC_ONCHIP) begin
+                            mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                            mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                            `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->on: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                     $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
+                        end else begin
+                            // Off-chip predecessor of an on-chip page: this
+                            // store refreshes only the ON-chip pending, so a
+                            // stale OFF-chip pending for lw's frame must be
+                            // cancelled or it clobbers this NEXT_SET later.
+                            cancelPendingNkNoneOc(ocAddr(lw_map.set, lw.idx));
+                            oc_nk_bram.portA.request.put(BRAMRequest {
+                                write: True, responseOnWrite: False,
+                                address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
+                            });
+                            oc_np_bram.portA.request.put(BRAMRequest {
+                                write: True, responseOnWrite: False,
+                                address: truncate(pack(lw_map.set)), datain: vpLocToRef(loc)
+                            });
+                        end
+                    end else begin
+                        let udir = routingDirection(px, py, lw.x, lw.y);
+                        if (udir matches tagged Valid .udd)
+                            fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
+                    end
+                end
+
+                updated_mem = True;
+            end else begin
+                if (oc_wr_grant_w) begin
+                    oc_bram.portA.request.put(BRAMRequest {
+                        write: True, responseOnWrite: False,
+                        address: ocAddr(loc_map.set, loc.idx), datain: tt
+                    });
+                    rg_pending_nk_none_oc[1] <= tagged Valid ocAddr(loc_map.set, loc.idx);
+
+                    if (loc.idx > 0) begin
+                        oc_nk_bram.portA.request.put(BRAMRequest {
+                            write: True, responseOnWrite: False,
+                            address: ocAddr(loc_map.set, loc.idx - 1), datain: NEXT_FRAME
+                        });
+                    end else if (rg_last_written matches tagged Valid .lw) begin
+                        if (vpLocIsLocal(lw, px, py)) begin
+                            VPMapping lw_map = w_lw_vp_map;
+                            if (lw_map.kind == LOC_ONCHIP) begin
+                                // On-chip predecessor of an OFF-chip page:
+                                // this is the on->off quota-full transition.
+                                // This store refreshes only the OFF-chip
+                                // pending; cancel the stale ON-chip pending
+                                // for lw's frame or its deferred NONE later
+                                // clobbers this NEXT_SET (GH #2 wedge #2).
+                                cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
+                                mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                                mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                                `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->oc: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                         $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
+                            end else begin
+                                oc_nk_bram.portA.request.put(BRAMRequest {
+                                    write: True, responseOnWrite: False,
+                                    address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
+                                });
+                                oc_np_bram.portA.request.put(BRAMRequest {
+                                    write: True, responseOnWrite: False,
+                                    address: truncate(pack(lw_map.set)), datain: vpLocToRef(loc)
+                                });
+                            end
+                        end else begin
+                            let udir = routingDirection(px, py, lw.x, lw.y);
+                            if (udir matches tagged Valid .udd)
+                                fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
+                        end
+                    end
+
+                    updated_mem = True;
+                end
+            end
+        end else if (!token_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
+            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, effectiveEvictRank())));
+            if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
+                if (vpLocIsLocal(lw, px, py)) begin
+                    VPMapping lw_map = w_lw_vp_map;
+                    if (lw_map.kind == LOC_ONCHIP) begin
+                        // Remote successor: no local pending is refreshed at
+                        // all, so cancel a stale one of either kind.
+                        cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
+                        mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                        mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                        `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->remote: prev vp=%0d idx=%0d set=%0d -> next vp=%0d owner=(%0d,%0d)",
+                                 $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp, loc.x, loc.y));
+                    end else begin
+                        cancelPendingNkNoneOc(ocAddr(lw_map.set, lw.idx));
+                        oc_nk_bram.portA.request.put(BRAMRequest {
+                            write: True, responseOnWrite: False,
+                            address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
+                        });
+                        oc_np_bram.portA.request.put(BRAMRequest {
+                            write: True, responseOnWrite: False,
+                            address: truncate(pack(lw_map.set)), datain: vpLocToRef(loc)
+                        });
+                    end
+                end else begin
+                    let udir = routingDirection(px, py, lw.x, lw.y);
+                    if (udir matches tagged Valid .udd)
+                        fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
+                end
+            end
+            updated_mem = True;
+        end
+
+        if (updated_mem) begin
+            w_data_in_accept <= True;
+            rg_last_stored_loc <= tagged Valid loc;
+
+            `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_DBG: st=%0d store_st=%0d emit_now=%0d is_accum_fill=%0d accum_filled=%0d pos=%0d singleton=%0d data=%h",
+                     $time, px, py, st_val, store_st, emit_now, is_accum_fill, rg_accum_filled, rg_accum_pos, singleton_accum_term, tile_data));
+
+            if (is_local) begin
+                if (loc_map.kind == LOC_ONCHIP)
+                    cnt_tiles_stored_onchip <= cnt_tiles_stored_onchip + 1;
+                else
+                    cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
+            end else
+                cnt_tiles_sent_neighbor <= cnt_tiles_sent_neighbor + 1;
+
+            PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
+            Bool set_complete = emit_now || loc.idx >= max_idx;
+
+            // Passthrough: rg_pt_end_stored is now set by the trailing Tag_EndToken
+            // beat (phase7_accept_data_end_token) rather than by the end-token tile,
+            // since no tile carries the end token any more.
+
+            // Latch what the end-token beat needs to close a release-on-end-token
+            // chunk: it has no tile of its own to derive the token's levels from.
+            rg_last_store_st   <= se.new_st;
+            rg_last_store_t_st <= store_t_st;
+
+            // A tile arriving after the previous stream closed begins a NEW stream:
+            // retire that stream's end-token latches. rg_et_last_loc especially --
+            // a recycled VP could otherwise make isFinalDataBeat fire early.
+            if (rg_data_stream_closed) begin
+                rg_data_stream_closed <= False;
+                rg_et_last_loc        <= tagged Invalid;
+                rg_release_closed     <= False;
+            end
+
+            // Record each sub-block's set so the RMW/drain passes can find the
+            // stored frames. Non-parallel uses is_accum_fill; parallel records
+            // across the whole fill copy (is_accum_fill is forced False above).
+            if ((is_accum_fill || (par_accum && accum_fill_pass))
+                && loc.idx == 0 && is_local && loc_map.kind == LOC_ONCHIP) begin
+                rg_accum_sets[rg_accum_set_count] <= loc_map.set;
+                rg_accum_set_count <= rg_accum_set_count + 1;
+            end
+
+            // Hold the parallel B2L read off until the reduced data is fully
+            // written (cleared in phase7_accum_drain_rsp). Set on every fill
+            // tile of the copy; the m-group head tokens emitted during fill
+            // buffer in the token slot / RMU self-loop until then.
+            if (par_accum && accum_fill_pass)
+                rg_accum_reducing <= True;
+
+            if (emit_now && is_accum_fill) begin
+                `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FILL COMPLETE, pos: %0d", $time, px, py, rg_accum_pos));
+                rg_accum_head <= fromMaybe(vpLocToRef(loc), rg_head);
+                rg_accum_filled <= True;
+                rg_accum_pos <= 0;
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free <= tagged Valid pf;
+                    rg_current_vp_ref <= rg_prefetch_vp_ref;
+                    rg_prefetch_free <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else
+                    rg_next_free <= tagged Invalid;
+                rg_head <= tagged Invalid;
+                rg_last_written <= tagged Invalid;
+                rg_emit_cooldown <= True;
+                cnt_lines_written <= cnt_lines_written + 1;
+                if (is_local && loc_map.kind == LOC_ONCHIP)
+                    cnt_local_lines_written <= cnt_local_lines_written + 1;
+                else if (is_local && loc_map.kind == LOC_OFFCHIP)
+                    cnt_offchip_lines_written <= cnt_offchip_lines_written + 1;
+                else
+                    cnt_neighbor_lines_written <= cnt_neighbor_lines_written + 1;
+            end else if (emit_now && !is_accum_fill) begin
+                `PMU_L1(("[%0t] PMU[%0d,%0d] EMITTING, se.new_st: %0d", $time, px, py, se.new_st));
+                VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
+
+                if (rg_parallel_active) begin
+                    vr_all_row_heads[rg_all_row_head_count] <= vpRefToLoc(tok_head, 0);
+                    rg_all_row_head_count <= rg_all_row_head_count + 1;
+                    // Parallel (PmuThenScatter) accum fill completes only at the
+                    // matrix terminator (level just below accum_rank). Latch
+                    // rg_accum_filled and reset the RMW/drain cursor so copy 1
+                    // sums onto sub-block 0 frame 0. Heads for the whole matrix
+                    // were captured across this fill copy's se.emit events.
+                    if (par_accum_matrix_term) begin
+                        `PMU_L1(("[%0t] PMU[%0d,%0d] PAR ACCUM FILL COMPLETE (matrix term st=%0d)",
+                                 $time, px, py, st_val));
+                        rg_accum_filled  <= True;
+                        rg_accum_head    <= tok_head;
+                        rg_accum_set_idx <= 0;
+                        rg_accum_frame   <= 0;
+                    end
+                    UInt#(4) next_in_mg = rg_par_head_in_mgroup + 1;
+                    UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                               ? rg_par_rows_per_mgroup
+                                               : rg_parallel_n;
+                    if (extend(next_in_mg) == heads_per_mg) begin
+                        rg_par_head_in_mgroup <= 0;
+                        // Parallel-accum fill suppresses the per-m-group store
+                        // token: the reduced result is read back only after the
+                        // drain, and the read self-advances m-groups from
+                        // vr_all_row_heads (rg_par_accum_read). Emitting m tokens
+                        // here would need m parking slots (only ~2 exist) and would
+                        // deadlock for m > 2. Pure parallel (non-accum) still emits.
+                        if (!par_accum) begin
+                            rg_pending_token_out[0] <= tagged Valid TokenOut {
+                                head: tok_head, st: se.new_st, t_st: store_t_st, et: 0 };
+                            cnt_tokens_out <= cnt_tokens_out + 1;
+                        end
+                        rg_parallel_mgroup_idx <= rg_parallel_mgroup_idx + 1;
+                        // One matrix fully stored: stop accepting input until the
+                        // read drains it (then do_ack resets the counters/table).
+                        // Latch this final m-group token's outer stop level and
+                        // stream end token so the read terminator re-sums/stamps
+                        // them on every repeat, regardless of how the read side
+                        // re-drives m-groups (external token, self-issue, replay).
+                        if (rg_parallel_mgroup_idx + 1 >= rg_parallel_m) begin
+                            rg_par_matrix_buffered <= True;
+                            rg_par_matrix_head_st <= se.new_st;
+                            rg_par_matrix_et <= rg_data_stream_closed ? 1 : 0;
+                        end
+                        `PMU_L1(("[%0t] PMU[%0d,%0d] PAR: m-group %0d complete, emitting first ref",
+                                 $time, px, py, rg_parallel_mgroup_idx));
+                    end else begin
+                        rg_par_head_in_mgroup <= next_in_mg;
+                    end
+                end else begin
+                    // dfsim finalize_chunk: the Ref carries the chunk's own
+                    // logical level (last tile's t_st) — reduced for a
+                    // singleton accumulation terminator (see store_t_st above).
+                    //
+                    // Token st convention: a PLAIN bufferize emits the
+                    // rank-relative chunk-close level (se.new_st = st - rank);
+                    // the read re-adds rg_rank (phase8_issue_load_rsp). A
+                    // NON-PARALLEL ACCUM terminator token instead carries the
+                    // ABSOLUTE reduced level: the drain path emits
+                    // np_emit_st = saved_st - 1 (phase7_accum_drain_rsp) and
+                    // the read consumes it as-is. A singleton accum terminator
+                    // closing through THIS store path must follow the same
+                    // absolute convention (tt.st = st_val - 1, set above) --
+                    // emitting se.new_st here made the read stamp the
+                    // terminator at (st - 1) - rank instead of (st - 1)
+                    // (GH #7 residual: lane buffer final st=3 instead of 5).
+                    rg_pending_token_out[0] <= tagged Valid TokenOut {
+                        head: tok_head,
+                        st: singleton_accum_term ? tt.st : se.new_st,
+                        t_st: store_t_st, et: 0 };
+                    cnt_tokens_out <= cnt_tokens_out + 1;
+                end
+
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free <= tagged Valid pf;
+                    rg_current_vp_ref <= rg_prefetch_vp_ref;
+                    rg_prefetch_free <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else
+                    rg_next_free <= tagged Invalid;
+                rg_head <= tagged Invalid;
+                rg_last_written <= tagged Invalid;
+                rg_emit_cooldown <= True;
+                cnt_lines_written <= cnt_lines_written + 1;
+                if (is_local && loc_map.kind == LOC_ONCHIP)
+                    cnt_local_lines_written <= cnt_local_lines_written + 1;
+                else if (is_local && loc_map.kind == LOC_OFFCHIP)
+                    cnt_offchip_lines_written <= cnt_offchip_lines_written + 1;
+                else
+                    cnt_neighbor_lines_written <= cnt_neighbor_lines_written + 1;
+            end else begin
+                rg_last_written <= tagged Valid loc;
+                if (!isValid(rg_head))
+                    rg_head <= tagged Valid vpLocToRef(loc);
+                if (is_accum_fill)
+                    rg_accum_pos <= rg_accum_pos + 1;
+                if (loc.idx >= max_idx) begin
+                    if (rg_prefetch_free matches tagged Valid .pf) begin
+                        rg_next_free <= tagged Valid pf;
+                        rg_current_vp_ref <= rg_prefetch_vp_ref;
+                        rg_prefetch_free <= tagged Invalid;
+                        rg_prefetch_vp_ref <= tagged Invalid;
+                    end else
+                        rg_next_free <= tagged Invalid;
+                    cnt_lines_written <= cnt_lines_written + 1;
+                    if (is_local && loc_map.kind == LOC_ONCHIP)
+                        cnt_local_lines_written <= cnt_local_lines_written + 1;
+                    else if (is_local && loc_map.kind == LOC_OFFCHIP)
+                        cnt_offchip_lines_written <= cnt_offchip_lines_written + 1;
+                    else
+                        cnt_neighbor_lines_written <= cnt_neighbor_lines_written + 1;
+                end else
+                    rg_next_free <= tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+            end
+
+            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill) begin
+                StopToken evict_rank = effectiveEvictRank();
+                if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
+                    ec_write(loc_map.set, EvictListEntry {
+                        vp: loc.vp,
+                        rank: evict_rank,
+                        next_set: evict_head[evict_rank],
+                        prev_set: tagged Invalid
+                    });
+                    if (evict_head[evict_rank] matches tagged Valid .old_head)
+                        fifo_ec_patch.enq(pack(EcPatch {
+                            target: old_head,
+                            new_prev_set: tagged Valid (tagged Valid loc_map.set),
+                            new_next_set: tagged Invalid
+                        }));
+                    evict_head[evict_rank] <= tagged Valid loc_map.set;
+                end
+            end
+        end
+    endrule
+
+    // ================================================================
+    // Accumulate RMW: read-modify-write on stored tiles (subsequent groups)
+    // Uses portB for read, portA for write-back so req+rsp can pipeline
+    // to achieve 1 tile/cycle throughput (vs 0.5 with single port).
+    // ================================================================
+    (* preempts = "phase7_accum_rmw_req, phase7_store" *)
+    (* preempts = "phase7_accum_rmw_req, phase6b_prefer_onchip" *)
+    rule phase7_accum_rmw_req (w_data_in_msg matches tagged Valid .cm
+                           &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                           &&& inner_data matches tagged Tag_Tile .tile_data
+                           &&& rg_accum_rank matches tagged Valid .ar
+                           &&& rg_accum_filled
+                           &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
+                           // No tile carries an end token any more, so a sub-drain
+                           // tile is always accumulated here; the forced flush
+                           // (buffer.rs force_drain_accum_on_close) is triggered by
+                           // the trailing Tag_EndToken beat instead, in
+                           // phase7_accum_force_drain_on_end.
+                           &&& !rg_evicting
+                           &&& !rg_accum_bram_pending[1]
+                           // All RMWs of a reduce group hit the SAME accumulator
+                           // frame. Issuing a portB read the same cycle the previous
+                           // tile's portA writeback commits returns the stale value
+                           // and silently drops one addend (visible only when input
+                           // pacing packs two RMWs into adjacent cycles). Block the
+                           // read in the exact cycle a writeback fires.
+                           &&& !w_accum_wb
+                           &&& !w_reconfiguring &&& !w_restoring);
+        // Parallel (blocked) layout walks (set_idx, frame); non-parallel keeps
+        // the contiguous pos-based addressing. Non-parallel uses the oracle
+        // sub-piece boundary (max(ar-2,0)) for the cursor rewind, not rg_rank.
+        StopToken eff_rank = rg_parallel_active
+                                 ? (rg_parallel_linear_to_blocked ? 1 : 2)
+                                 : npSub(ar);
+        UInt#(5) set_idx = rg_parallel_active ? rg_accum_set_idx
+                                              : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame
+                                                  : truncate(rg_accum_pos);
+        PMUSetId phys_set = rg_accum_sets[set_idx];
+        Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+
+        mem_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: addr, datain: ?
+        });
+
+        rg_accum_bram_addr[1]    <= addr;
+        rg_accum_incoming_tile[1] <= tile_data;
+        rg_accum_bram_pending[1] <= True;
+        rg_accum_is_drain[1]     <= False;
+        rg_accum_dirty           <= True;
+        // Accum tiles never reach phase7_store, so latch t_st here too: an
+        // end-token-forced drain has no tile of its own to inherit it from.
+        rg_last_store_t_st       <= t_st_val;
+
+        StopEval se = processStopToken(st_val, eff_rank);
+        if (rg_parallel_active) begin
+            // Advance set at sub-block boundary or frame overflow; else frame++.
+            if (se.emit || frame_idx >= frpsMaxIdx(LOC_ONCHIP)) begin
+                rg_accum_set_idx <= set_idx + 1;
+                rg_accum_frame   <= 0;
+            end else
+                rg_accum_frame <= frame_idx + 1;
+        end else begin
+            if (se.emit)
+                rg_accum_pos <= 0;
+            else
+                rg_accum_pos <= rg_accum_pos + 1;
+        end
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM RMW REQ pos=%0d set=%0d frame=%0d st=%0d",
+                 $time, px, py, rg_accum_pos, phys_set, frame_idx, st_val));
+        w_data_in_accept <= True;
+    endrule
+
+    (* preempts = "phase7_accum_rmw_rsp, phase7_store" *)
+    rule phase7_accum_rmw_rsp (rg_accum_bram_pending[0] &&& !rg_accum_is_drain[0]);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile old_tt = unpack(raw);
+        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+        mem_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: rg_accum_bram_addr[0],
+            datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et })
+        });
+        rg_accum_bram_pending[0] <= False;
+        // Signal the writeback so a same-cycle accum read (which would see the
+        // stale pre-update value) is deferred one cycle. See phase7_accum_rmw_req.
+        w_accum_wb.send();
+    endrule
+
+    // ================================================================
+    // Accumulate drain: final RMW + token emission
+    // Uses portB for read, portA for write-back (same as RMW above).
+    // ================================================================
+    (* preempts = "phase7_accum_drain_req, phase7_store" *)
+    (* preempts = "phase7_accum_drain_req, phase6b_prefer_onchip" *)
+    (* preempts = "phase7_accum_drain_req, apply_pending_nk_none" *)
+    rule phase7_accum_drain_req (w_data_in_msg matches tagged Valid .cm
+                             &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                             &&& inner_data matches tagged Tag_Tile .tile_data
+                             &&& rg_accum_rank matches tagged Valid .ar
+                             &&& rg_accum_filled
+                             // Drain on the stop-token trigger. The end-token arm
+                             // (buffer.rs force_drain_accum_on_close) now lives in
+                             // phase7_accum_force_drain_on_end, because the end
+                             // token no longer rides a data tile.
+                             &&& st_val >= (rg_parallel_active ? ar : npDrain(ar))
+                             &&& !rg_evicting
+                             &&& !rg_emit_cooldown
+                             // Parallel-accum fill suppresses per-m-group tokens,
+                             // so the slot is free here and the drain_rsp emits the
+                             // single read trigger into it. Don't gate on the slot
+                             // for the parallel path (non-parallel still emits its
+                             // drain token from that slot, so it keeps the guard).
+                             &&& (rg_parallel_active || !isValid(rg_pending_token_out[0]))
+                             &&& !rg_accum_bram_pending[1]
+                             // Same read-during-write hazard as phase7_accum_rmw_req:
+                             // the drain reads the accumulator frame the final RMW
+                             // just wrote back. Block in the cycle a writeback fires.
+                             &&& !w_accum_wb
+                             &&& !w_reconfiguring &&& !w_restoring);
+        UInt#(5) set_idx = rg_parallel_active ? rg_accum_set_idx
+                                              : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame
+                                                  : truncate(rg_accum_pos);
+        PMUSetId phys_set = rg_accum_sets[set_idx];
+        Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+
+        mem_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: addr, datain: ?
+        });
+
+        rg_accum_bram_addr[1]     <= addr;
+        rg_accum_incoming_tile[1] <= tile_data;
+        // Forced (end-token) drain: the trigger tile sits BELOW the drain
+        // threshold, so substitute the virtual trigger buffer.rs uses
+        // (st = drain threshold + 1); the drain response's np_emit_st =
+        // saved_st - 1 then lands on npDrain(ar) = ar, matching dfsim's
+        // force_drain_accum_on_close (last.st = accum_rank_df - 1).
+        StopToken np_thresh = npDrain(ar);
+        Bool forced = !rg_parallel_active && st_val < np_thresh;
+        rg_accum_saved_st      <= forced ? (np_thresh + 1) : st_val;
+        rg_accum_saved_t_st    <= t_st_val;
+        rg_accum_saved_et      <= rg_data_stream_closed ? 1 : 0;
+        rg_accum_bram_pending[1] <= True;
+        rg_accum_is_drain[1]      <= True;
+        rg_accum_dirty            <= False;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN REQ pos=%0d st=%0d",
+                 $time, px, py, rg_accum_pos, st_val));
+
+        rg_accum_filled <= False;
+        rg_accum_pos <= 0;
+        rg_accum_set_count <= 0;
+        rg_accum_set_idx <= 0;
+        rg_accum_frame <= 0;
+        w_data_in_accept <= True;
+    endrule
+
+    (* preempts = "phase7_accum_drain_rsp, phase7_store" *)
+    rule phase7_accum_drain_rsp (rg_accum_bram_pending[0] &&& rg_accum_is_drain[0]);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile old_tt = unpack(raw);
+        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+
+        StopToken drain_st = rg_accum_saved_st - fromMaybe(0, rg_accum_rank) + 2;
+        StopEval se = processStopToken(drain_st, rg_rank);
+        // Non-parallel accumulator collapses EXACTLY the reduced level and passes
+        // everything above through (oracle: out_st = in_st - 1). The parallel
+        // path keeps its drain_st-based outer_boost transform below.
+        StopToken np_emit_st = (rg_accum_saved_st >= 1) ? (rg_accum_saved_st - 1) : 0;
+        // dfsim accum_ingest: drained tile inherits the trigger's t_st,
+        // decremented when the accumulator collapses a logical dim.
+        TileSt drain_t_st = rg_accum_reduces_t_st ? satSubTileSt(rg_accum_saved_t_st, 1) : rg_accum_saved_t_st;
+        // Parallel B2L: keep the stored blocked stop token (like the RMW path and
+        // a non-accum B2L store) so the strided read sees an identical layout;
+        // the read engine derives output stop tokens from position. Non-parallel
+        // accum collapses the reduced level into the stored st (se.new_st).
+        StopToken store_back_st = rg_parallel_active ? old_tt.st : np_emit_st;
+        mem_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: rg_accum_bram_addr[0],
+            datain: pack(PMUTaggedTile { t: new_t, st: store_back_st, t_st: drain_t_st, et: rg_accum_saved_et })
+        });
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN RSP drain_st=%0d emit_st=%0d par=%0d",
+                 $time, px, py, drain_st, se.new_st, rg_parallel_active));
+
+        if (rg_parallel_active) begin
+            rg_accum_reducing <= False;
+            // The reduced sub-block this drain just wrote back (portA above) is
+            // always committed. But the B2L READ must be triggered only ONCE the
+            // WHOLE output matrix is buffered, not on every drain.
+            //
+            // When the reduce axis sits well above the matrix close (e.g.
+            // accum_rank=5 with a deep per-copy structure) rg_accum_filled is set
+            // once per matrix, so there is exactly ONE drain per matrix and that
+            // drain is the matrix close. But when the reduce axis sits just above
+            // the B2L matrix close (config_10: accum_rank=3, matrix close st=2)
+            // rg_accum_filled is set per SUB-BLOCK, so there are m*n drains per
+            // matrix (8 for config_10). Triggering the read on the first drain
+            // starts the strided read before the remaining sub-blocks' heads are
+            // captured -> the read reads an incomplete matrix and the PMU wedges.
+            //
+            // rg_par_matrix_buffered is set during the fill of the matrix's LAST
+            // m-group (all heads captured). The matrix-closing drain runs after
+            // that fill, so gating the trigger on rg_par_matrix_buffered fires it
+            // exactly once -- on the final drain -- for both the single-drain and
+            // per-sub-block cases. Intermediate sub-block drains fall through with
+            // only their BRAM write-back.
+            if (rg_par_matrix_buffered) begin
+                // Stream end token rides on the reduce-axis terminator (copy
+                // K-1's last tile), not the fill copy, so override the
+                // fill-latched rg_par_matrix_et with the drain's.
+                rg_par_matrix_et  <= pack(rg_accum_saved_et);
+                // Latch the matrix-close stop level for the read terminator,
+                // using the SAME head-relative convention the (non-accum) store
+                // path uses: head_st = matrix_close_st - eff_rank, where the
+                // matrix close seen by the retile is the ACCUMULATOR'S OUTPUT
+                // terminator np_emit_st = saved_st - 1 (buffer.rs accum_ingest
+                // collapses exactly one level: out_st = in_st - 1). The read
+                // then emits tt.st = 2 + (head_st - eff_rank) = np_emit_st - 2
+                // for B2L -- identical to buffer.rs's PmuThenScatter chain,
+                // where the scatter strips 3 levels and re-adds 1 at the block
+                // tail (terminator = accum_out - 2). Verified against the dfsim
+                // trace of the parallelized tiny_linear (GH issue #7): input
+                // matrix close st=9 -> accum out 8 -> B2L terminator 6.
+                // (The previous code latched drain_st = saved_st - accum_rank
+                // + 2 directly, making the terminator re-carry ALL outer input
+                // levels: st=8 here, st=4 in the two-stage repro -- so the
+                // downstream accumulator never saw its st=2 sub-piece boundary
+                // and passed data through unreduced.)
+                StopToken par_eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
+                rg_par_matrix_head_st <= (np_emit_st >= par_eff_rank)
+                                             ? np_emit_st - par_eff_rank : 0;
+                rg_par_accum_read <= True;
+                // The parallel accum read spans n_chunks*m sub-blocks, each driven
+                // by a ref that loops back (for repeat=0 configs this goes through
+                // the interconnect via the RMU "direct" path). The stream end token
+                // must ride the ref that drives the FINAL sub-block, NOT this initial
+                // trigger: marking the first ref makes the RMU/output handshake tear
+                // down to Idle once the first sub-block's data drains, before the
+                // rest of the matrix is read -- dropping the remaining data and the
+                // data end token (which rides the final data tile, see
+                // phase8_issue_load_rsp). The final sub-block's driving ref is marked
+                // with et below (chunk-advance / m-group-advance). Only when the
+                // whole matrix is a single sub-block (m==1 and one chunk) is this
+                // trigger itself the final ref.
+                UInt#(8) trig_n_chunks = rg_parallel_linear_to_blocked
+                                             ? rg_parallel_n : rg_par_rows_per_mgroup;
+                Bool trig_is_only_subblk = (rg_parallel_m <= 1) && (trig_n_chunks <= 1);
+                rg_pending_token_out[0] <= tagged Valid TokenOut {
+                    head: vpLocToRef(vr_all_row_heads[0]), st: 0, t_st: 0,
+                    et: (trig_is_only_subblk ? pack(rg_accum_saved_et) : 0) };
+                cnt_tokens_out <= cnt_tokens_out + 1;
+            end
+        end else begin
+            rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: np_emit_st, t_st: drain_t_st, et: pack(rg_accum_saved_et) };
+            cnt_tokens_out <= cnt_tokens_out + 1;
+        end
+        rg_emit_cooldown <= True;
+        rg_accum_bram_pending[0] <= False;
+    endrule
+
+    // ================================================================
+    // Issue local load (BRAM: split into req + rsp)
+    // ================================================================
+
+    Wire#(Bool) start_offchip_latency <- mkDWire(False);
+    // Re-arms the off-chip latency countdown when a set read CONTINUES to its
+    // next frame (nk == NEXT_FRAME). Without this, only the FIRST frame of an
+    // off-chip set is ever delivered: the two start sites above/below are
+    // guarded by !oc_read_active, and phase9_offchip_bram_issue only fires at
+    // lat_rem == 1, so after the first response lat_rem parks at 0 with
+    // oc_read_active still True and the reader wedges forever (GH issue #2:
+    // the AccumBigTile scratch PMU froze mid-echo the moment its backlog
+    // spilled past the 1024-tile on-chip capacity).
+    PulseWire pw_ofc_chain_next_frame <- mkPulseWire;
+
+    (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
+    (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
+    rule phase8_issue_load_req (isValid(rg_next_pending_load)
+                            &&& !rg_load_bram_pending[1]
+                            &&& !rg_accum_bram_pending[1]
+                            &&& !rg_nbr_bram_pending
+                            &&& !rg_evict_bram_pending
+                            &&& load_buf.notFull
+                            &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
+
+        VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
+        Bool is_local = vpLocIsLocal(loc, px, py);
+        rg_last_issued_page <= tagged Valid loc;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ISSUE: vp=%0d idx=%0d owner=(%0d,%0d) local=%0d",
+                 $time, px, py, loc.vp, loc.idx, loc.x, loc.y, pack(is_local)));
+        VPMapping loc_map = is_local ? w_pending_load_vp_map
+                                     : VPMapping { kind: LOC_ONCHIP, set: 0 };
+
+        if (is_local && loc_map.kind == LOC_ONCHIP) begin
+            NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
+            // Passthrough tail guard: never read the current tail frame
+            // (rg_last_written) while the stream is still growing -- its NextKind is
+            // written by a deferred update and would race the concurrent store. Only
+            // once the end-token tile is stored AND the tail's link has settled to
+            // NEXT_NONE do we read the final frame (which terminates the read). All
+            // non-tail frames are already fully linked (a later frame linked them), so
+            // reading them is race-free.
+            Bool pt_is_tail = rg_passthrough
+                && (!isValid(rg_last_written)
+                    || (rg_last_written.Valid.x == loc.x
+                        && rg_last_written.Valid.y == loc.y
+                        && rg_last_written.Valid.vp == loc.vp
+                        && rg_last_written.Valid.idx == loc.idx));
+            Bool pt_stall = pt_is_tail && !(rg_pt_end_stored && nk_val == NEXT_NONE);
+            if (nk_val != NEXT_PENDING && !pt_stall) begin
+                mem_bram.portB.request.put(BRAMRequest {
+                    write: False, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx), datain: ?
+                });
+                rg_load_bram_pending[1] <= True;
+                rg_load_saved_nk <= nk_val;
+                rg_load_saved_loc <= loc;
+                rg_pr_saved_tile_in_chunk <= rg_pr_tile_in_chunk;
+                rg_pr_saved_row_in_mgroup <= rg_pr_row_in_mgroup;
+                rg_pr_saved_chunk_col <= rg_pr_chunk_col;
+                rg_pr_saved_mgroup_idx <= rg_pr_read_mgroup_idx;
+                rg_pr_saved_reading <= rg_pr_reading;
+
+                Bool req_load_dealloc;
+                StopToken req_load_st;
+                if (rg_pr_reading) begin
+                    // Free storage incrementally AS the parallel read drains:
+                    // a row's frames live in one set, so once a read reaches the
+                    // row's last frame (nk != NEXT_FRAME -> end-of-set/stream) on
+                    // the LAST repeat (earlier repeats must keep the data for
+                    // replay), mark dealloc so do_ack frees that set. Deferring
+                    // the dealloc to only the very last element of the matrix
+                    // (the previous behavior) leaves every other row resident,
+                    // which under one-matrix-at-a-time backpressure wedges the
+                    // store waiting for space that is never reclaimed.
+                    Bool last_rpt_pr = (rg_internal_repeat_max == 0)
+                                       || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
+                    Bool row_set_ends = (nk_val != NEXT_FRAME);
+                    req_load_dealloc = last_rpt_pr && row_set_ends;
+                    req_load_st = 0;
+                end else if (rg_internal_repeat_max > 0) begin
+                    Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
+                    req_load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+                    req_load_st = is_last_repeat_load ? rg_repeat_st : 0;
+                end else begin
+                    req_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+                    req_load_st = rg_next_to_dequeue.Valid.st;
+                end
+                rg_load_saved_dealloc <= req_load_dealloc;
+                rg_load_saved_st <= req_load_st;
+
+                Maybe#(VPStorageLoc) nxt = tagged Invalid;
+                if (nk_val == NEXT_FRAME)
+                    nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+                else if (nk_val == NEXT_SET) begin
+                    VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
+                    nxt = tagged Valid vpRefToLoc(np_ref, 0);
+                end
+                if (rg_pr_reading) begin
+                    UInt#(8) next_tile = rg_pr_tile_in_chunk + 1;
+                    Bool row_done = (next_tile == rg_par_cols_per_chunk);
+                    rg_pr_tile_in_chunk <= row_done ? 0 : next_tile;
+                    UInt#(8) max_heads = rg_parallel_linear_to_blocked
+                                             ? rg_par_rows_per_mgroup
+                                             : rg_parallel_n;
+
+                    if (row_done) begin
+                        Vector#(8, VPStorageLoc) upd_heads = rg_parallel_heads;
+                        if (nxt matches tagged Valid .nloc)
+                            upd_heads[rg_pr_row_in_mgroup] = nloc;
+                        rg_parallel_heads <= upd_heads;
+
+                        UInt#(8) next_row = rg_pr_row_in_mgroup + 1;
+                        if (next_row == max_heads) begin
+                            rg_pr_row_in_mgroup <= 0;
+                            rg_next_pending_load <= tagged Invalid;
+                            rg_load_saved_nxt <= tagged Invalid;
+                            cnt_local_lines_read <= cnt_local_lines_read + 1;
+                            cnt_lines_read <= cnt_lines_read + 1;
+                    end else begin
+                        rg_pr_row_in_mgroup <= next_row;
+                        VPStorageLoc next_head = rg_parallel_heads[next_row];
+                        rg_next_pending_load <= tagged Valid next_head;
+                        rg_load_saved_nxt <= tagged Valid loc;
+                    end
+                    end else begin
+                        rg_load_saved_nxt <= nxt;
+                        if (nxt matches tagged Valid .nloc
+                                     &&& nloc.vp == loc.vp)
+                            rg_next_pending_load <= nxt;
+                        else begin
+                            rg_next_pending_load <= tagged Invalid;
+                            cnt_local_lines_read <= cnt_local_lines_read + 1;
+                            cnt_lines_read <= cnt_lines_read + 1;
+                        end
+                    end
+                end else begin
+                    rg_load_saved_nxt <= nxt;
+                    if (nxt matches tagged Valid .nloc
+                        &&& nloc.vp == loc.vp) begin
+                        rg_next_pending_load <= nxt;
+                    end else if (!isValid(nxt) && rg_internal_repeat_max > 0
+                                 && rg_loads_initiated < rg_internal_repeat_max) begin
+                        rg_next_pending_load <= tagged Valid rg_repeat_base;
+                        rg_loads_initiated <= rg_loads_initiated + 1;
+                        cnt_local_lines_read <= cnt_local_lines_read + 1;
+                        cnt_lines_read <= cnt_lines_read + 1;
+                    end else begin
+                        rg_next_pending_load <= tagged Invalid;
+                        cnt_local_lines_read <= cnt_local_lines_read + 1;
+                        cnt_lines_read <= cnt_lines_read + 1;
+                    end
+                end
+            end
+        end else if (is_local && loc_map.kind == LOC_OFFCHIP) begin
+            if (oc_rd_grant_w && !oc_read_active) begin
+                oc_read_active <= True;
+                start_offchip_latency <= True;
+            end
+        end else begin
+            let dir = routingDirection(px, py, loc.x, loc.y);
+            if (dir matches tagged Valid .dd) begin
+                if (fifo_out_req_data[pack(dd)].notFull) begin
+                    fifo_out_req_data[pack(dd)].enq(pack(
+                        msgReqLoad(px, py, loc, loc.x, loc.y)));
+                    rg_next_pending_load <= tagged Invalid;
+                end
+            end
+        end
+    endrule
+
+    (* preempts = "phase8_issue_load_rsp, phase7_accum_rmw_rsp" *)
+    (* preempts = "phase8_issue_load_rsp, phase7_accum_drain_rsp" *)
+    rule phase8_issue_load_rsp (rg_load_bram_pending[0] &&& load_buf.notFull);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
+        VPStorageLoc loc = rg_load_saved_loc;
+        NextKind nk_val = rg_load_saved_nk;
+        Maybe#(VPStorageLoc) nxt = rg_load_saved_nxt;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] LOAD RSP: vp=%0d idx=%0d tile=%h st=%0d nk=%0d",
+                 $time, px, py, loc.vp, loc.idx, tt.t, tt.st, nk_val));
+        cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+
+        Bool load_dealloc = rg_load_saved_dealloc;
+        StopToken load_st = rg_load_saved_st;
+
+        if (rg_pr_saved_reading) begin
+            UInt#(8) max_heads = rg_parallel_linear_to_blocked
+                                     ? rg_par_rows_per_mgroup
+                                     : rg_parallel_n;
+            Bool is_last_tile_in_chunk =
+                (rg_pr_saved_tile_in_chunk + 1 == rg_par_cols_per_chunk);
+            Bool is_last_head = (rg_pr_saved_row_in_mgroup + 1 == max_heads);
+
+            Bool is_last_cc = (rg_pr_saved_chunk_col + 1 ==
+                               (rg_parallel_linear_to_blocked ? rg_parallel_n
+                                                              : rg_par_rows_per_mgroup));
+            // The m-group index increments globally across every block (matrix)
+            // in the stream and is used as-is for head addressing. "Last m-group"
+            // must be evaluated PER BLOCK, otherwise it only ever fires for the
+            // first block and every subsequent matrix loses its terminator
+            // (observed: block 0 ends st=4, later blocks max out at st=3, the
+            // stream-end token never appears, and the consumer deadlocks).
+            UInt#(8) mg_in_block = (rg_parallel_m == 0)
+                                       ? rg_pr_saved_mgroup_idx
+                                       : (rg_pr_saved_mgroup_idx % rg_parallel_m);
+            Bool is_last_mg = (mg_in_block + 1 == rg_parallel_m);
+
+            // Re-sum the outer-dimension stop token onto the block terminator.
+            // The reblock's internal terminator (st=4 for L2B, st=2 for B2L)
+            // already represents the matrix boundary. The matrix-boundary head
+            // carries that same boundary at level == eff_rank, plus one extra
+            // level for every outer dimension that also closes here. So the
+            // additional outer levels to re-sum are head_st - eff_rank (a pure
+            // matrix boundary contributes 0; the stream end and higher outer
+            // boundaries contribute 1, 2, ...). eff_rank is the parallel
+            // head-capture rank (1 for L2B, 2 for B2L), matching phase7_store.
+            StopToken eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
+            // Outer boost is sourced from the store-latched matrix outer level so
+            // it survives every read-side synthetic re-drive (replay/self-issue),
+            // which would otherwise present st=0 for the terminator's m-group.
+            StopToken outer_boost = (rg_par_matrix_head_st >= eff_rank)
+                                        ? (rg_par_matrix_head_st - eff_rank) : 0;
+
+            if (rg_parallel_linear_to_blocked) begin
+                if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
+                    tt.st = 4 + outer_boost;
+                else if (is_last_tile_in_chunk && is_last_head && is_last_cc)
+                    tt.st = 3;
+                else if (is_last_tile_in_chunk && is_last_head)
+                    tt.st = 2;
+                else if (is_last_tile_in_chunk)
+                    tt.st = 1;
+                else
+                    tt.st = 0;
+            end else begin
+                // Blocked-to-linear: row-major output, matrix terminator is
+                // st=2 (st=1 = end of row). Same per-block + outer re-summing
+                // logic as L2B: is_last_mg is block-relative and the outer
+                // boundary level is re-added on the matrix terminator.
+                if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
+                    tt.st = 2 + outer_boost;
+                else if (is_last_tile_in_chunk && is_last_head)
+                    tt.st = 1;
+                else
+                    tt.st = 0;
+            end
+
+            Bool is_terminator =
+                is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg;
+            Bool is_last_repeat = (rg_internal_repeat_max == 0)
+                || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
+
+            // Repeat-promote: a section terminator (the tile carrying
+            // st >= rg_repeat_rank; every interior tile of a section has
+            // st < rg_repeat_rank) is FLATTENED down to exactly rg_repeat_rank
+            // on every non-final pass -- even if its natural (no-repeat)
+            // value is higher, e.g. this section also closes an outer
+            // dimension (matrix boundary, outer_boost) -- because that outer
+            // closure hasn't really happened yet; the section is about to
+            // repeat. Only on the section's OWN FINAL pass does the
+            // terminator show its true natural value + 1, the +1
+            // representing the repeat dimension itself now also closing on
+            // top of whatever outer levels the natural value already
+            // represents. Mirrors elasticy-rust-sim's smu.rs
+            // (parallel_l2b_repeat_promote_rank3_splits_intramatrix_sections),
+            // itself verified byte-for-byte against hwsim-df's dfsim
+            // reference for this exact PMU0 production config.
+            if (rg_repeat_promotes && tt.st >= rg_repeat_rank) begin
+                if (is_last_repeat)
+                    tt.st = tt.st + 1;
+                else
+                    tt.st = rg_repeat_rank;
+            end
+
+            // Stamp the data-path end token on the true final tile of the
+            // stream: the matrix terminator (all is_last_* true), on the last
+            // repeat. Use the latched stream et (rg_par_matrix_et) because
+            // matrix-level replays re-drive m-groups with et=0. Every other
+            // parallel tile is forced to et=0, overriding any stored et that
+            // landed on a permuted tile when the data was stored.
+            tt.et = (is_terminator && is_last_repeat) ? rg_par_matrix_et : 0;
+        end else begin
+            if (nk_val == NEXT_NONE && !rg_release_on_et) begin
+                // A non-parallel accumulator's drain token already carries the
+                // FINAL reduced terminator (saved_st-1, oracle out_st = in_st-1),
+                // which can be below the bufferize rank. Emit it directly. A plain
+                // bufferize set's terminator instead sits at the bufferize rank,
+                // so re-add rg_rank to the token-relative stop level.
+                // Release-on-end-token stores every tile (terminator included)
+                // with its natural stop level, so no reconstruction is needed
+                // there: the stored st is emitted as-is.
+                tt.st = (isValid(rg_accum_rank) && !rg_parallel_active)
+                            ? load_st
+                            : (rg_rank + load_st);
+            end
+            // Parallel reads forward the stored t_st unchanged; otherwise
+            // apply the dfsim drain promotion.
+            tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
+        end
+
+        LoadBufEntry entry = LoadBufEntry {
+            data: tt, loc: loc, next: nxt,
+            dealloc: load_dealloc,
+            par_read: rg_pr_saved_reading
+        };
+        load_buf.enq(pack(entry));
+        rg_load_bram_pending[0] <= False;
+    endrule
+
+    rule handle_ofc_latency (start_offchip_latency || pw_ofc_chain_next_frame
+                             || oc_read_lat_rem > 0);
+        if (start_offchip_latency || pw_ofc_chain_next_frame) begin
+            oc_read_lat_rem <= fromInteger(valueOf(OFFCHIP_LATENCY));
+        end else if (oc_read_lat_rem > 0) begin
+            oc_read_lat_rem <= oc_read_lat_rem - 1;
+        end
+    endrule
+
+    // ================================================================
+    // Accept token
+    // ================================================================
+    // Non-parallel repeat uses the restart rule + token gating below. Parallel
+    // (section) repeat instead replays through the normal token path (do_ack
+    // re-emits the section-start ref), so it must NOT gate accept_token; exclude
+    // it here.
+    Bool repeat_in_progress = (rg_internal_repeat_max > 0
+                               && rg_internal_repeat_ctr > 0
+                               && rg_internal_repeat_ctr < rg_internal_repeat_max
+                               && !rg_parallel_active);
+
+    rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
+                                         && repeat_in_progress
+                                         && !rg_parallel_active
+                                         && rg_loads_initiated <= rg_internal_repeat_ctr
+                                         && !w_reconfiguring);
+        Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
+        rg_next_to_dequeue <= tagged Valid PMUReadReq {
+            x: rg_repeat_base.x, y: rg_repeat_base.y,
+            vp: rg_repeat_base.vp, idx: 0,
+            dealloc: is_last ? rg_repeat_dealloc : False,
+            st: rg_repeat_st
+        };
+        rg_next_pending_load <= tagged Valid rg_repeat_base;
+        rg_loads_initiated <= rg_loads_initiated + 1;
+    endrule
+
+    // Parallel section repeats are driven through the normal token path: when a
+    // section boundary with repeats remaining is hit, do_ack restores the read
+    // cursor to the section start and re-emits the section-start ref (self-loop),
+    // which the accept-token rules below consume to replay the section.
+
+    rule phase8_accept_token (!isValid(rg_next_to_dequeue)
+                              && !repeat_in_progress
+                              && !rg_pr_reading
+                              && !rg_accum_reducing
+                              && !rg_passthrough
+                              &&& w_token_in_msg matches tagged Valid .cm
+                              &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+                              &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
+        VPReference head_ref = unpack(truncate(addr));
+        `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
+                 $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc));
+        VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+
+        if (rg_parallel_active) begin
+            UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                        ? rg_par_rows_per_mgroup
+                                        : rg_parallel_n;
+            UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
+            UInt#(7) base = truncate(base_wide);
+
+            Vector#(8, VPStorageLoc) heads;
+            if (rg_pr_chunk_col == 0) begin
+                heads = replicate(?);
+                for (Integer i = 0; i < 8; i = i + 1)
+                    if (fromInteger(i) < heads_per_mg)
+                        heads[i] = vr_all_row_heads[base + fromInteger(i)];
+                rg_parallel_heads <= heads;
+            end else begin
+                heads = rg_parallel_heads;
+            end
+
+            VPStorageLoc first_head = heads[0];
+            rg_next_pending_load <= tagged Valid first_head;
+            rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                x: first_head.x, y: first_head.y, vp: first_head.vp, idx: 0,
+                dealloc: False, st: 0
+            };
+            rg_pr_reading <= True;
+            rg_pr_row_in_mgroup <= 0;
+            rg_pr_tile_in_chunk <= 0;
+            rg_pr_need_row_switch <= False;
+            rg_pr_saved_heads <= heads;
+            // Snapshot the start of a fresh repeat section so it can be replayed.
+            if (rg_par_new_section) begin
+                rg_sect_start_heads <= heads;
+                rg_sect_start_chunk_col <= rg_pr_chunk_col;
+                rg_sect_start_mgroup <= rg_pr_read_mgroup_idx;
+                rg_par_new_section <= False;
+            end
+            // (Matrix outer stop level and stream end token are latched at store
+            // time into rg_par_matrix_head_st / rg_par_matrix_et; the read side
+            // no longer captures them, so synthetic re-drives cannot zero them.)
+            `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: starting m-group %0d, chunk_col %0d",
+                     $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
+        end else begin
+            rg_next_pending_load <= tagged Valid head_loc;
+            Bool effective_dealloc = dealloc;
+            if (rg_internal_repeat_max > 1) begin
+                rg_repeat_base <= head_loc;
+                rg_repeat_st <= st_val;
+                rg_repeat_dealloc <= dealloc;
+                rg_loads_initiated <= 1;
+                effective_dealloc = False;
+            end
+            rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+                dealloc: effective_dealloc, st: st_val
+            };
+        end
+        w_token_in_accept <= True;
+        cnt_tokens_in <= cnt_tokens_in + 1;
+    endrule
+
+    (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
+    rule phase8_accept_token_lookahead (
+            (isValid(rg_next_to_dequeue) || repeat_in_progress)
+            && !isValid(rg_token_lookahead_loc)
+            && !rg_accum_reducing
+            && !rg_passthrough
+            &&& w_token_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+            &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
+            &&& !w_reconfiguring
+            &&& configured == CONFIGURED);
+        VPReference head_ref = unpack(truncate(addr));
+        VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+        rg_token_lookahead_loc <= tagged Valid head_loc;
+        rg_token_lookahead_st <= st_val;
+        rg_token_lookahead_dealloc <= dealloc;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                 $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
+        w_token_in_accept <= True;
+        cnt_tokens_in <= cnt_tokens_in + 1;
+    endrule
+
+    // ================================================================
+    // End-token beats
+    // ================================================================
+    // The end token arrives as its own Tag_EndToken message trailing the last data
+    // element. These rules are what keeps the channel from wedging: every other
+    // input rule matches Tag_Data + (Tag_Tile|Tag_Ref), and w_data_in_accept /
+    // w_token_in_accept are only ever asserted inside those, so an unmatched body
+    // would sit in the DWire forever -- and also pin isBusyStoring() at True.
+
+    // Does the trailing end token still have to flush an accumulator?  Partials
+    // sat below the drain threshold, so no rank trigger ever fired for them
+    // (buffer.rs force_drain_accum_on_close). Parallel accum drains per m-group
+    // off its own matrix terminator and never needs this.
+    Bool et_needs_force_drain = isValid(rg_accum_rank) && rg_accum_filled
+                                && !rg_parallel_active && rg_accum_dirty;
+
+    // Does the trailing end token still have to close a release-on-end-token
+    // chunk?  Not if a max-rank stop token already closed it in band.
+    Bool et_needs_release_close = rg_release_on_et && !rg_release_closed
+                                  && isValid(rg_head);
+
+    (* preempts = "phase7_accept_data_end_token, phase7_store" *)
+    rule phase7_accept_data_end_token (
+            w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_EndToken
+            &&& !w_reconfiguring &&& !w_restoring
+            // Only take the beat once we can also do whatever it triggers, so the
+            // flush/close cannot be silently dropped.
+            &&& (!et_needs_force_drain
+                 || (!rg_evicting && !rg_emit_cooldown && !rg_accum_bram_pending[1]
+                     && !w_accum_wb && !isValid(rg_pending_token_out[0])))
+            &&& (!et_needs_release_close || !isValid(rg_pending_token_out[0])));
+
+        w_data_in_accept    <= True;
+        rg_data_stream_closed <= True;
+        // The read side needs the FINAL stored tile's location: `dealloc` marks the
+        // last read of every chunk, and the per-tile et bit used to narrow that to
+        // the last chunk of the stream.
+        rg_et_last_loc      <= rg_last_stored_loc;
+        // Unit-level latch already (never per-tile data), just re-sourced.
+        rg_par_matrix_et    <= 1;
+        // The ref/token stream gets its own trailing end token once the token slot
+        // drains. A passthrough bufferize produces no ref stream at all.
+        if (!rg_passthrough)
+            rg_token_et_pending[0] <= True;
+        // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
+        // than a still-growing tail (was set by the end-token tile's store).
+        if (rg_passthrough)
+            rg_pt_end_stored <= True;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
+                 $time, px, py, et_needs_release_close, et_needs_force_drain));
+
+        if (et_needs_release_close) begin
+            // Mirror the non-parallel non-accum emit_now branch of phase7_store.
+            // Release-on-end-token is plain-bufferize only (Configs.bsv), so that
+            // is the only shape this ever has to close.
+            rg_pending_token_out[0] <= tagged Valid TokenOut {
+                head: fromMaybe(?, rg_head),
+                st:   rg_last_store_st,
+                t_st: rg_last_store_t_st,
+                et:   0 };
+            cnt_tokens_out   <= cnt_tokens_out + 1;
+            rg_release_closed <= True;
+            rg_head          <= tagged Invalid;
+            rg_last_written  <= tagged Invalid;
+            rg_emit_cooldown <= True;
+            if (rg_prefetch_free matches tagged Valid .pf) begin
+                rg_next_free      <= tagged Valid pf;
+                rg_current_vp_ref <= rg_prefetch_vp_ref;
+                rg_prefetch_free  <= tagged Invalid;
+                rg_prefetch_vp_ref <= tagged Invalid;
+            end else
+                rg_next_free <= tagged Invalid;
+            cnt_lines_written <= cnt_lines_written + 1;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] RELEASE_ON_ET: closing chunk from end token, st=%0d",
+                     $time, px, py, rg_last_store_st));
+        end
+
+        if (et_needs_force_drain &&& rg_accum_rank matches tagged Valid .ar) begin
+            // Same request as phase7_accum_drain_req, but with no incoming tile:
+            // the tile that used to carry the end token is now an ordinary beat and
+            // has already been RMW'd in, so the drain adds zero and just flushes.
+            UInt#(5)   set_idx   = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+            PMUFrameId frame_idx = truncate(rg_accum_pos);
+            PMUSetId   phys_set  = rg_accum_sets[set_idx];
+            Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+            mem_bram.portB.request.put(BRAMRequest {
+                write: False, responseOnWrite: False, address: addr, datain: ?
+            });
+            rg_accum_bram_addr[1]     <= addr;
+            rg_accum_incoming_tile[1] <= 0;
+            // Virtual trigger buffer.rs uses for a forced drain: the real trigger
+            // sat below the threshold, so np_emit_st = saved_st - 1 lands on
+            // npDrain(ar) = ar, exactly what a genuine trigger at ar+1 emits.
+            StopToken np_thresh = npDrain(ar);
+            rg_accum_saved_st        <= np_thresh + 1;
+            rg_accum_saved_t_st      <= rg_last_store_t_st;
+            rg_accum_saved_et        <= 1;
+            rg_accum_bram_pending[1] <= True;
+            rg_accum_is_drain[1]     <= True;
+            rg_accum_dirty           <= False;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FORCE DRAIN on end token pos=%0d",
+                     $time, px, py, rg_accum_pos));
+        end
+    endrule
+
+    // Token/ref-side end token: nothing downstream keys off it (the read side is
+    // driven by refs), so just consume it and note the close.
+    rule phase8_accept_token_end_token (
+            w_token_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_EndToken
+            &&& !w_reconfiguring);
+        w_token_in_accept      <= True;
+        rg_token_stream_closed <= True;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN END_TOKEN", $time, px, py));
+    endrule
+
+    // Passthrough self-trigger: with no external read token, start draining the
+    // continuous linked list from rg_head as soon as any tile is stored. rg_head is
+    // set once (first store) and, because passthrough suppresses per-chunk emit, is
+    // never reset until this stream ends (do_ack), so this fires exactly once per
+    // stream. dealloc=True frees sets behind the reader (recycling storage as it
+    // drains), keeping the buffer unbounded.
+    rule phase8_passthrough_self_read (rg_passthrough
+                                       && !isValid(rg_next_to_dequeue)
+                                       && !rg_pt_reading
+                                       &&& rg_head matches tagged Valid .head_ref
+                                       &&& !w_reconfiguring
+                                       &&& configured == CONFIGURED);
+        VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+        rg_next_pending_load <= tagged Valid head_loc;
+        rg_next_to_dequeue <= tagged Valid PMUReadReq {
+            x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+            dealloc: True, st: 0
+        };
+        rg_pt_reading <= True;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] PASSTHROUGH: self-read start head vp=%0d at (%0d,%0d)",
+                 $time, px, py, head_ref.vp, head_ref.x, head_ref.y));
+    endrule
+
+    rule phase8_consume_lookahead (!isValid(rg_next_to_dequeue)
+                                   && !repeat_in_progress
+                                   && !rg_pr_reading
+                                   && !rg_accum_reducing
+                                   && !rg_passthrough
+                                   &&& rg_token_lookahead_loc matches tagged Valid .head_loc
+                                   &&& !w_reconfiguring
+                                   &&& configured == CONFIGURED
+                                   &&& !isValid(w_token_in_msg));
+        if (rg_parallel_active) begin
+            UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                        ? rg_par_rows_per_mgroup
+                                        : rg_parallel_n;
+            UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
+            UInt#(7) base = truncate(base_wide);
+
+            // chunk_col 0 starts a fresh m-group: (re)load the head table. For
+            // chunk_col > 0 the running cursor in rg_parallel_heads already points
+            // at this chunk's first frame (it advances as frames are read), so
+            // preserve it -- reloading from vr_all_row_heads here would reset the
+            // cursor back to idx 0 and re-read chunk_col 0's data. (Mirrors
+            // phase8_accept_token; required for chunk_col>0 section replays that
+            // flow through the lookahead path.)
+            Vector#(8, VPStorageLoc) heads;
+            if (rg_pr_chunk_col == 0) begin
+                heads = replicate(?);
+                for (Integer i = 0; i < 8; i = i + 1)
+                    if (fromInteger(i) < heads_per_mg)
+                        heads[i] = vr_all_row_heads[base + fromInteger(i)];
+                rg_parallel_heads <= heads;
+            end else begin
+                heads = rg_parallel_heads;
+            end
+            rg_pr_saved_heads <= heads;
+            // Snapshot the start of a fresh repeat section so it can be replayed.
+            if (rg_par_new_section) begin
+                rg_sect_start_heads <= heads;
+                rg_sect_start_chunk_col <= rg_pr_chunk_col;
+                rg_sect_start_mgroup <= rg_pr_read_mgroup_idx;
+                rg_par_new_section <= False;
+            end
+            // (rg_par_matrix_head_st / rg_par_matrix_et are latched at store time.)
+
+            VPStorageLoc first_head = heads[0];
+            rg_next_pending_load <= tagged Valid first_head;
+            rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                x: first_head.x, y: first_head.y, vp: first_head.vp, idx: 0,
+                dealloc: False, st: 0
+            };
+            rg_pr_reading <= True;
+            rg_pr_row_in_mgroup <= 0;
+            rg_pr_tile_in_chunk <= 0;
+            rg_pr_need_row_switch <= False;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD_PAR: m-group %0d, chunk_col %0d",
+                     $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
+        end else begin
+            Bool effective_dealloc = rg_token_lookahead_dealloc;
+            StopToken st_val = rg_token_lookahead_st;
+            if (rg_internal_repeat_max > 1) begin
+                rg_repeat_base <= head_loc;
+                rg_repeat_st <= st_val;
+                rg_repeat_dealloc <= rg_token_lookahead_dealloc;
+                rg_loads_initiated <= 1;
+                effective_dealloc = False;
+            end
+            rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                x: head_loc.x, y: head_loc.y, vp: head_loc.vp, idx: 0,
+                dealloc: effective_dealloc, st: st_val
+            };
+            rg_next_pending_load <= tagged Valid head_loc;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                     $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
+        end
+        rg_token_lookahead_loc <= tagged Invalid;
+    endrule
+
+    // ================================================================
+    // Off-chip read pipeline — BRAM issue (1 cycle before phase9 consumes)
+    // ================================================================
+    rule phase9_offchip_bram_issue (oc_read_active &&& oc_read_lat_rem == 1);
+        Bit#(OC_ADDR_W) addr;
+        Bit#(TLog#(OFFCHIP_SETS)) set_addr;
+        if (rg_oc_nbr_loc matches tagged Valid .nbr_loc) begin
+            VPMapping nbr_map = resolveB(nbr_loc.vp);
+            rg_oc_nbr_cached_map <= nbr_map;
+            addr = ocAddr(nbr_map.set, nbr_loc.idx);
+            set_addr = truncate(pack(nbr_map.set));
+        end else begin
+            VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
+            addr = ocAddr(w_pending_load_vp_map.set, loc.idx);
+            set_addr = truncate(pack(w_pending_load_vp_map.set));
+        end
+        oc_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: addr, datain: ?
+        });
+        oc_nk_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: addr, datain: ?
+        });
+        oc_np_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: set_addr, datain: ?
+        });
+    endrule
+
+    // ================================================================
+    // Off-chip read pipeline — consume BRAM response
+    // ================================================================
+    (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load_req" *)
+    rule phase9_offchip_local (oc_read_active &&& oc_read_lat_rem == 0
+                               &&& rg_next_pending_load matches tagged Valid .loc
+                               &&& !isValid(rg_oc_nbr_loc));
+        VPMapping loc_map = w_pending_load_vp_map;
+        PMUTaggedTile tt <- oc_bram.portB.response.get();
+        NextKind nk_val  <- oc_nk_bram.portB.response.get();
+        VPReference np_ref <- oc_np_bram.portB.response.get();
+        Maybe#(VPStorageLoc) nxt = tagged Invalid;
+        Bool done_with_set = True;
+
+        if (nk_val == NEXT_FRAME) begin
+            nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+            done_with_set = False;
+        end else if (nk_val == NEXT_SET) begin
+            nxt = tagged Valid vpRefToLoc(np_ref, 0);
+        end
+
+        cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] OC LOAD RSP: vp=%0d idx=%0d st=%0d nk=%0d np.vp=%0d done=%0d",
+                 $time, px, py, loc.vp, loc.idx, tt.st, nk_val, np_ref.vp, pack(done_with_set)));
+
+        Bool load_dealloc;
+        StopToken load_st;
+        if (rg_internal_repeat_max > 0) begin
+            Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
+            load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+            load_st = is_last_repeat_load ? rg_repeat_st : 0;
+        end else begin
+            load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+            load_st = rg_next_to_dequeue.Valid.st;
+        end
+
+        // Release-on-end-token stores natural stop levels; no reconstruction.
+        if (nk_val == NEXT_NONE && !rg_release_on_et)
+            tt.st = rg_rank + load_st;
+        tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
+        LoadBufEntry entry = LoadBufEntry {
+            data: tt, loc: loc, next: nxt,
+            dealloc: load_dealloc,
+            par_read: False
+        };
+        load_buf.enq(pack(entry));
+        if (done_with_set) begin
+            oc_read_active <= False;
+            if (!isValid(nxt) && rg_internal_repeat_max > 0
+                && rg_loads_initiated < rg_internal_repeat_max) begin
+                rg_next_pending_load <= tagged Valid rg_repeat_base;
+                rg_loads_initiated <= rg_loads_initiated + 1;
+            end else begin
+                rg_next_pending_load <= tagged Invalid;
+            end
+            cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
+            cnt_lines_read <= cnt_lines_read + 1;
+        end else begin
+            rg_next_pending_load <= nxt;
+            pw_ofc_chain_next_frame.send();
+        end
+    endrule
+
+    rule phase9_offchip_neighbor (oc_read_active &&& oc_read_lat_rem == 0
+                                  &&& rg_oc_nbr_loc matches tagged Valid .loc);
+        VPMapping loc_map = rg_oc_nbr_cached_map;
+        PMUTaggedTile tt <- oc_bram.portB.response.get();
+        NextKind nk_val  <- oc_nk_bram.portB.response.get();
+        VPReference np_ref <- oc_np_bram.portB.response.get();
+        Maybe#(VPStorageLoc) nxt = tagged Invalid;
+        Bool done_with_set = True;
+
+        if (nk_val == NEXT_FRAME) begin
+            nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+            done_with_set = False;
+        end else if (nk_val == NEXT_SET) begin
+            nxt = tagged Valid vpRefToLoc(np_ref, 0);
+        end
+
+        `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP READ NEIGHBOR: for (%0d,%0d) vp=%0d set=%0d idx=%0d tile=%h nk=%0d",
+                 $time, px, py, rg_oc_nbr_ox, rg_oc_nbr_oy, loc.vp, loc_map.set, loc.idx, tt.t, nk_val));
+        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
+        noc_out_fifo.enq(pack(
+            msgLoad(px, py, loc, tt, nxt,
+                    rg_oc_nbr_ox, rg_oc_nbr_oy)));
+        if (done_with_set) begin
+            oc_read_active <= False;
+            rg_oc_nbr_loc <= tagged Invalid;
+            cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
+            cnt_lines_read <= cnt_lines_read + 1;
+        end else begin
+            rg_oc_nbr_loc <= nxt;
+            pw_ofc_chain_next_frame.send();
+        end
+    endrule
+
+    // ================================================================
+    // Drain stale loads (epoch mismatch)
+    // ================================================================
+    // ================================================================
+    // NoC message handler — stores (split from loads to avoid false
+    // implicit-condition coupling on load_buf.notFull)
+    // ================================================================
+
+    function Bool nocHeadIsLocalStore();
+        PMUNocMsg m = unpack(noc_in_fifo.first);
+        return m.hdr.target_x == px && m.hdr.target_y == py && !m.is_load;
+    endfunction
+
+    function Bool nocHeadIsLocalLoad();
+        PMUNocMsg m = unpack(noc_in_fifo.first);
+        return m.hdr.target_x == px && m.hdr.target_y == py && m.is_load;
+    endfunction
+
+    (* preempts = "phase5_noc_receive_store, phase5_noc_receive_load" *)
+    (* preempts = "phase7_accum_rmw_rsp, phase5_noc_receive_store" *)
+    (* preempts = "phase7_accum_drain_rsp, phase5_noc_receive_store" *)
+    rule phase5_noc_receive_store (nocHeadIsLocalStore());
+        PMUNocMsg m = unpack(noc_in_fifo.first);
+        noc_in_fifo.deq;
+        MsgStoreLoad sl = m.body;
+        VPStorageLoc loc = sl.loc;
+        VPMapping loc_map = resolveB(loc.vp);
+        mem_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: onAddr(loc_map.set, loc.idx),
+            datain: pack(sl.data)
+        });
+        cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
+        if (sl.eos)
+            rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
+        if (loc.idx > 0)
+            link_upd_fifo.enq(pack(LinkUpdLocal {
+                prev_vp: loc.vp, prev_idx: loc.idx - 1,
+                next_ref: vpLocToRef(loc), kind: NEXT_FRAME
+            }));
+        Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
+        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
+            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+    endrule
+
+    // ================================================================
+    // NoC message handler — load responses
+    // ================================================================
+    rule phase5_noc_receive_load (nocHeadIsLocalLoad() &&& load_buf.notFull);
+        PMUNocMsg m = unpack(noc_in_fifo.first);
+        noc_in_fifo.deq;
+        MsgStoreLoad sl = m.body;
+        cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+        PMUTaggedTile rsp_data = sl.data;
+        Bool frame_done = !isValid(sl.next);
+        if (sl.next matches tagged Valid .nloc)
+            frame_done = frame_done || nloc.vp != sl.loc.vp;
+
+        Bool nbr_load_dealloc;
+        StopToken nbr_load_st;
+        if (rg_internal_repeat_max > 0) begin
+            Bool is_last = (rg_loads_initiated == rg_internal_repeat_max);
+            nbr_load_dealloc = is_last ? rg_repeat_dealloc : False;
+            nbr_load_st = is_last ? rg_repeat_st : 0;
+        end else begin
+            nbr_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+            nbr_load_st = rg_next_to_dequeue.Valid.st;
+        end
+
+        // Release-on-end-token stores natural stop levels; no reconstruction.
+        if (!isValid(sl.next) && !rg_release_on_et)
+            rsp_data.st = rg_rank + nbr_load_st;
+        rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
+        if (frame_done) begin
+            cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
+            cnt_lines_read <= cnt_lines_read + 1;
+        end
+        LoadBufEntry entry = LoadBufEntry {
+            data: rsp_data, loc: sl.loc, next: sl.next,
+            dealloc: nbr_load_dealloc,
+            par_read: False
+        };
+        load_buf.enq(pack(entry));
+    endrule
+
+    // ================================================================
+    // Transit routing (dealloc, upd, and req_data transit only)
+    // ================================================================
+    for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
+        rule phase4_transit_dealloc (fifo_in_dealloc[d].notEmpty);
+            PMUDeallocMsg m = unpack(fifo_in_dealloc[d].first);
+            if (m.hdr.target_x == px && m.hdr.target_y == py) begin
+                fifo_in_dealloc[d].deq;
+                fifo_staged_dealloc.enq(m.body.loc.vp);
+            end else begin
+                let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
+                if (next_dir matches tagged Valid .dd &&& fifo_out_dealloc[pack(dd)].notFull) begin
+                    fifo_in_dealloc[d].deq;
+                    fifo_out_dealloc[pack(dd)].enq(pack(m));
+                end
+            end
+        endrule
+
+        rule phase4_transit_upd;
+            PMUUpdMsg m = unpack(fifo_in_upd[d].first);
+            if (m.hdr.target_x == px && m.hdr.target_y == py) begin
+                fifo_in_upd[d].deq;
+                link_upd_fifo.enq(pack(LinkUpdLocal { prev_vp: m.body.prev.vp, prev_idx: m.body.prev.idx, next_ref: m.body.next_ref, kind: NEXT_SET }));
+            end else begin
+                let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
+                if (next_dir matches tagged Valid .dd) begin
+                    fifo_in_upd[d].deq;
+                    fifo_out_upd[pack(dd)].enq(pack(m));
+                end
+            end
+        endrule
+
+        rule phase4_transit_req_data (fifo_in_req_data[d].notEmpty
+            &&& reqDataNotLocal(fifo_in_req_data[d].first, px, py));
+            PMUReqDataMsg m = unpack(fifo_in_req_data[d].first);
+            let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
+            if (next_dir matches tagged Valid .dd) begin
+                fifo_in_req_data[d].deq;
+                fifo_out_req_data[pack(dd)].enq(pack(m));
+            end
+        endrule
+    end
+
+    rule process_staged_dealloc;
+        let vp = fifo_staged_dealloc.first;
+        fifo_staged_dealloc.deq;
+        VPMapping dref_map = resolveA(vp);
+        if (dref_map.kind == LOC_OFFCHIP) begin
+            oc_freelist.free_safe(dref_map.set);
+        end else begin
+            freelist.free_safe(dref_map.set);
+            mem_nk.upd(onAddr(dref_map.set, 0), NEXT_PENDING);
+        end
+        fifo_pending_vp_free.enq(vp);
+    endrule
+
+    // ================================================================
+    // Handle neighbor load requests (BRAM: split into req + rsp using portB)
+    // ================================================================
+    // A neighbor read request that is never served is invisible: the requester
+    // clears rg_next_pending_load when it sends and has no retry or timeout, and
+    // the responder neither serves nor dequeues a request it cannot handle. Watch
+    // the responder queue directly rather than the rule, so a request that parks
+    // because the rule is permanently blocked is reported too (GH #2).
+    // NB: this rule must not read any signal that phase4_handle_req_data
+    // WRITES. Reading the request FIFOs already orders it before that rule's
+    // deq; adding a reverse dependency (e.g. a PulseWire the rule sends) closes
+    // a scheduling cycle and BSC drops phase4_handle_req_data entirely (G0021
+    // "can never fire"), which silently disables every neighbor read.
+    Reg#(UInt#(32)) rg_req_blocked_ctr <- mkReg(0);
+
+    // Requester-side counterpart: a remote read is fire-and-forget
+    // (phase8_issue_load_req clears rg_next_pending_load on send, with no retry
+    // or timeout), so a response that never arrives leaves the read path parked
+    // with rg_next_to_dequeue still Valid and nothing in flight -- a state every
+    // existing probe reports as healthy. This is exactly how the scratch PMU
+    // looked when tiny_linear_two wedged at cycle 3,648,664 (GH #2).
+    Reg#(UInt#(32)) rg_read_stuck_ctr <- mkReg(0);
+    rule count_read_stuck (configured == CONFIGURED);
+        Bool waiting = isValid(rg_next_to_dequeue)
+                    && !load_buf.notEmpty
+                    && !rg_load_bram_pending[1]
+                    && !rg_nbr_bram_pending
+                    && !isValid(rg_next_pending_load);
+        if (waiting) begin
+            rg_read_stuck_ctr <= rg_read_stuck_ctr + 1;
+            if (`DEBUG_PMU_WATCH != 0 && rg_read_stuck_ctr == 3000) begin
+                PMUReadReq q = fromMaybe(?, rg_next_to_dequeue);
+                $display("[%0t] PMU[%0d,%0d] BUG READ_STUCK: awaiting response >3k cycles for vp=%0d idx=%0d owner=(%0d,%0d) dealloc=%0d st=%0d",
+                         $time, px, py, q.vp, q.idx, q.x, q.y,
+                         pack(q.dealloc), q.st);
+            end
+        end else
+            rg_read_stuck_ctr <= 0;
+    endrule
+    rule count_req_data_blocked;
+        Bool any_req = fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
+                    || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty;
+        PMUReqDataMsg head_msg = ?;
+        Bool have_head = False;
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
+            if (!have_head && fifo_in_req_data[i].notEmpty) begin
+                head_msg = unpack(fifo_in_req_data[i].first);
+                have_head = True;
+            end
+        if (any_req) begin
+            rg_req_blocked_ctr <= rg_req_blocked_ctr + 1;
+            if (`DEBUG_PMU_WATCH != 0 && rg_req_blocked_ctr == 3000)
+                $display("[%0t] PMU[%0d,%0d] BUG REQ_DATA_PARKED: head targets (%0d,%0d) vp=%0d idx=%0d; oc_nbr=%0d evicting=%0d nbr_bram=%0d load_bram=%0d nbr_load=%0d dir=%0d",
+                         $time, px, py,
+                         head_msg.hdr.target_x, head_msg.hdr.target_y,
+                         head_msg.body.loc.vp, head_msg.body.loc.idx,
+                         pack(isValid(rg_oc_nbr_loc)), pack(rg_evicting),
+                         pack(rg_nbr_bram_pending), pack(rg_load_bram_pending[1]),
+                         pack(isValid(rg_next_neighbor_load)), rg_neighbor_load_dir);
+        end else
+            rg_req_blocked_ctr <= 0;
+    endrule
+
+    (* preempts = "phase4_handle_req_data, phase7_accum_rmw_req" *)
+    (* preempts = "phase4_handle_req_data, phase7_accum_drain_req" *)
+    (* preempts = "phase8_issue_load_req, phase4_handle_req_data" *)
+    rule phase4_handle_req_data (!isValid(rg_oc_nbr_loc) &&& !rg_evicting
+                                &&& !rg_nbr_bram_pending
+                                &&& !rg_load_bram_pending[1]
+                                &&& (fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
+                                  || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty));
+        Maybe#(Bit#(2)) found_dir = tagged Invalid;
+        PMUReqDataMsg found_msg = ?;
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
+            if (!isValid(found_dir) && fifo_in_req_data[i].notEmpty) begin
+                PMUReqDataMsg candidate = unpack(fifo_in_req_data[i].first);
+                if (candidate.hdr.target_x == px && candidate.hdr.target_y == py
+                    && (!isValid(rg_next_neighbor_load) || rg_neighbor_load_dir == fromInteger(i))) begin
+                    found_dir = tagged Valid fromInteger(i);
+                    found_msg = candidate;
+                end
+            end
+        end
+
+        if (found_dir matches tagged Valid .d) begin
+            VPStorageLoc loc = fromMaybe(found_msg.body.loc, rg_next_neighbor_load);
+            MsgReqLoad rl = found_msg.body;
+            VPMapping loc_map = resolveB(loc.vp);
+            rg_nbr_saved_map <= loc_map;
+
+            if (loc_map.kind == LOC_ONCHIP) begin
+                NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
+                // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
+                // request for a page that was deallocated (dealloc resets frame
+                // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
+                // neighbor's whole request queue. count_req_data_blocked watches
+                // for that from the queue side (GH #2).
+                if (nk_val != NEXT_PENDING) begin
+                    mem_bram.portB.request.put(BRAMRequest {
+                        write: False, responseOnWrite: False,
+                        address: onAddr(loc_map.set, loc.idx), datain: ?
+                    });
+                    rg_nbr_bram_pending <= True;
+                    rg_nbr_saved_nk  <= nk_val;
+                    rg_nbr_saved_loc <= loc;
+                    rg_nbr_saved_msg <= found_msg;
+                    rg_nbr_saved_dir <= truncate(d);
+
+                    Maybe#(VPStorageLoc) nxt_in_set = tagged Invalid;
+                    PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
+                    if (nk_val == NEXT_FRAME && loc.idx < max_idx)
+                        nxt_in_set = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+
+                    if (!isValid(nxt_in_set))
+                        fifo_in_req_data[d].deq;
+
+                    rg_next_neighbor_load <= nxt_in_set;
+                    rg_neighbor_load_dir <= truncate(d);
+                end
+            end else if (!oc_read_active) begin
+                oc_read_active      <= True;
+                start_offchip_latency <= True;
+                rg_oc_nbr_loc       <= tagged Valid loc;
+                rg_oc_nbr_ox        <= found_msg.hdr.origin_x;
+                rg_oc_nbr_oy        <= found_msg.hdr.origin_y;
+                fifo_in_req_data[d].deq;
+            end
+        end
+    endrule
+
+    (* preempts = "phase4_handle_req_data_rsp, phase7_accum_rmw_rsp" *)
+    (* preempts = "phase4_handle_req_data_rsp, phase7_accum_drain_rsp" *)
+    (* preempts = "phase8_issue_load_rsp, phase4_handle_req_data_rsp" *)
+    rule phase4_handle_req_data_rsp (rg_nbr_bram_pending);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
+        VPStorageLoc loc = rg_nbr_saved_loc;
+        NextKind nk_val = rg_nbr_saved_nk;
+        PMUReqDataMsg found_msg = rg_nbr_saved_msg;
+        MsgReqLoad rl = found_msg.body;
+        VPMapping loc_map = rg_nbr_saved_map;
+
+        `PMU_L2(("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR RSP: for (%0d,%0d) vp=%0d idx=%0d tile=%h nk=%0d",
+                    $time, px, py, found_msg.hdr.origin_x, found_msg.hdr.origin_y, loc.vp, loc.idx, tt.t, nk_val));
+
+        Maybe#(VPStorageLoc) nxt_snd = tagged Invalid;
+        if (nk_val == NEXT_FRAME && loc.idx < frpsMaxIdx(loc_map.kind))
+            nxt_snd = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+        else if (nk_val == NEXT_SET) begin
+            VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
+            nxt_snd = tagged Valid vpRefToLoc(np_ref, 0);
+        end
+
+        noc_out_fifo.enq(pack(
+            msgLoad(px, py, loc, tt, nxt_snd,
+                found_msg.hdr.origin_x, found_msg.hdr.origin_y)));
+
+        rg_nbr_bram_pending <= False;
+    endrule
+
+    function UInt#(8) distance(PMUCoord x1, PMUCoord y1, PMUCoord x2, PMUCoord y2);
+        return extend((x1 > x2) ? (x1 - x2) : (x2 - x1)) + extend((y1 > y2) ? (y1 - y2) : (y2 - y1));
+    endfunction
+
+    function Bool other_is_further(
+        PMUCoord me_x, PMUCoord me_y,
+        PMUCoord other_x, PMUCoord other_y,
+        PMUCoord source_x, PMUCoord source_y
+    );
+        return distance(other_x, other_y, source_x, source_y) > distance(me_x, me_y, source_x, source_y);
+    endfunction
+
+    // ================================================================
+    // Handle incoming space requests
+    // ================================================================
+    rule phase6c_space_req;
+        Maybe#(Bit#(2)) found_dir = tagged Invalid;
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
+            if (!isValid(found_dir) && fifo_in_req_space[i].notEmpty && fifo_out_rsp_space[i].notFull)
+                found_dir = tagged Valid fromInteger(i);
+
+        if (found_dir matches tagged Valid .d) begin
+            fifo_in_req_space[d].deq;
+            PMUReqSpaceMsg request = unpack(fifo_in_req_space[d].first);
+
+            Bool nf_is_onchip = False;
+            if (rg_next_free matches tagged Valid .nf &&& nf.idx == 0) begin
+                if (!vpLocIsLocal(nf, px, py))
+                    nf_is_onchip = True;
+                else
+                    nf_is_onchip = w_nf_vp_map.kind == LOC_ONCHIP;
+            end
+
+            if (isBusyStoring()) begin
+                fifo_out_rsp_space[d].enq(pack(msgRspNo(px, py)));
+            end else if (rg_next_free matches tagged Valid .nf
+                         &&& nf.idx == 0
+                         &&& nf_is_onchip) begin
+                if (other_is_further(
+                    px, py,
+                    request.hdr.origin_x, request.hdr.origin_y,
+                    nf.x, nf.y)) begin
+                    `PMU_L2(("[%0t] PMU[%0d,%0d] SPACE_REQ: %s vp=%0d to dir %0d",
+                             $time, px, py,
+                             vpLocIsLocal(nf, px, py) ? "giving local" : "passing remote",
+                             nf.vp, d));
+                    fifo_out_rsp_space[d].enq(pack(msgRspYes(px, py, vpLocToRef(nf))));
+                    rg_next_free <= tagged Invalid;
+                    rg_current_vp_ref <= tagged Invalid;
+                    rg_space_found_dir <= tagged Invalid;
+                end else begin
+                    `PMU_L2(("[%0t] PMU[%0d,%0d] SPACE_REQ: anti-thrash block, NO to dir %0d",
+                             $time, px, py, d));
+                    fifo_out_rsp_space[d].enq(pack(msgRspNo(px, py)));
+                end
+            end else begin
+                fifo_out_rsp_space[d].enq(pack(msgRspNo(px, py)));
+            end
+        end
+    endrule
+
+    // ================================================================
+    // Handle space responses
+    // ================================================================
+    function Bool hasSpaceResponse();
+        Bool found = False;
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
+            if (fifo_in_rsp_space[i].notEmpty) found = True;
+        return found;
+    endfunction
+
+    (* preempts = "phase6d_handle_space_rsp, drain_pending_vp_free" *)
+    (* preempts = "phase6d_handle_space_rsp, phase6c_space_req" *)
+    rule phase6d_handle_space_rsp (rg_space_req_in_flight &&& hasSpaceResponse);
+
+        Maybe#(Bit#(2)) best_dir = tagged Invalid;
+        UInt#(8) best_dist = 255;
+        UInt#(8) num_responses = 0;
+        Bool any_yes = False;
+
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
+            if (fifo_in_rsp_space[i].notEmpty) begin
+                num_responses = num_responses + 1;
+                PMURspSpaceMsg r = unpack(fifo_in_rsp_space[i].first);
+                if (r.body matches tagged Valid .space &&& !rg_got_space_yes) begin
+                    any_yes = True;
+                    UInt#(8) dx = extend((space.loc.x > px) ? (space.loc.x - px) : (px - space.loc.x));
+                    UInt#(8) dy = extend((space.loc.y > py) ? (space.loc.y - py) : (py - space.loc.y));
+                    UInt#(8) mdist = dx + dy;
+                    if (!isValid(best_dir) || mdist < best_dist) begin
+                        best_dir = tagged Valid fromInteger(i);
+                        best_dist = mdist;
+                    end
+                end
+            end
+        end
+
+        Bool accepted_any = rg_got_space_yes;
+        Maybe#(VPReference) dealloc_ref_0 = tagged Invalid;
+        Maybe#(VPReference) dealloc_ref_1 = tagged Invalid;
+
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
+            if (fifo_in_rsp_space[i].notEmpty) begin
+                PMURspSpaceMsg r = unpack(fifo_in_rsp_space[i].first);
+                fifo_in_rsp_space[i].deq;
+
+                if (r.body matches tagged Valid .space) begin
+                    Bool is_best = isValid(best_dir) && fromMaybe(0, best_dir) == fromInteger(i);
+                    if (is_best && !rg_got_space_yes) begin
+                        `PMU_L2(("[%0t] PMU[%0d,%0d] SPACE_RSP: ACCEPT dir %0d vp=%0d at (%0d,%0d) dist=%0d",
+                                 $time, px, py, i, space.loc.vp, space.loc.x, space.loc.y, best_dist));
+                        rg_next_free <= tagged Valid vpRefToLoc(space.loc, 0);
+                        rg_current_vp_ref <= tagged Valid space.loc;
+                        rg_space_found_dir <= tagged Valid fromInteger(i);
+                        accepted_any = True;
+                    end else begin
+                        if (!isValid(dealloc_ref_0))
+                            dealloc_ref_0 = tagged Valid space.loc;
+                        else
+                            dealloc_ref_1 = tagged Valid space.loc;
+                    end
+                end
+            end
+        end
+
+        Bool need_pending = False;
+        VPReference pending_ref = ?;
+
+        if (dealloc_ref_0 matches tagged Valid .ref0) begin
+            let ddir = routingDirection(px, py, ref0.x, ref0.y);
+            if (ddir matches tagged Valid .dd) begin
+                fifo_out_dealloc[pack(dd)].enq(pack(
+                    msgDealloc(px, py, ref0, ref0.x, ref0.y)));
+                if (dealloc_ref_1 matches tagged Valid .ref1) begin
+                    need_pending = True;
+                    pending_ref = ref1;
+                end
+            end else begin
+                need_pending = True;
+                pending_ref = ref0;
+            end
+        end
+
+        if (need_pending)
+            fifo_pending_remote_dealloc.enq(pending_ref);
+
+        if (rg_space_resps_pending <= num_responses) begin
+            rg_space_req_in_flight <= False;
+            rg_space_resps_pending <= 0;
+            if (!accepted_any && !vp_freelist.is_empty()) begin
+                Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
+                if (oc_set matches tagged Valid .os) begin
+                    Maybe#(VirtualPointer) oc_vp <- vp_freelist.alloc();
+                    if (oc_vp matches tagged Valid .v) begin
+                        v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: os });
+                        rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                        rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                        rg_space_found_dir <= tagged Invalid;
+                        cnt_oc_sets_allocated <= cnt_oc_sets_allocated + 1;
+                    end
+                end
+            end
+            rg_got_space_yes <= False;
+        end else begin
+            rg_space_resps_pending <= rg_space_resps_pending - num_responses;
+            rg_got_space_yes <= accepted_any;
+        end
+    endrule
+
+    // ================================================================
+    // Allocate free space (local -> neighbor -> off-chip)
+    // ================================================================
+    (* preempts = "phase6_alloc, drain_pending_vp_free" *)
+    (* preempts = "phase6_alloc, phase6c_space_req" *)
+    rule phase6_alloc (!isValid(rg_next_free) &&& !rg_space_req_in_flight &&& !w_restoring &&& !rg_evicting);
+        Bool have_vp = !vp_freelist.is_empty();
+        Maybe#(PMUSetId) alloc_set = tagged Invalid;
+        if (have_vp)
+            alloc_set <- freelist.alloc();
+        if (alloc_set matches tagged Valid .s) begin
+            Maybe#(VirtualPointer) alloc_vp <- vp_freelist.alloc();
+            if (alloc_vp matches tagged Valid .v) begin
+                `PMU_L2(("[%0t] PMU[%0d,%0d] ALLOC: onchip set=%0d vp=%0d", $time, px, py, s, v));
+                v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_ONCHIP, set: s });
+                cnt_sets_allocated <= cnt_sets_allocated + 1;
+                rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                rg_space_found_dir <= tagged Invalid;
+            end
+        end else if (valueOf(BFS_DEPTH) > 0) begin
+            Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
+            Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
+            Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
+            Bool s3 = neighbors[3] && fifo_out_req_space[3].notFull;
+            UInt#(8) num_sent = (s0?1:0) + (s1?1:0) + (s2?1:0) + (s3?1:0);
+
+            if (s0) fifo_out_req_space[0].enq(pack(msgReqSpace(px, py)));
+            if (s1) fifo_out_req_space[1].enq(pack(msgReqSpace(px, py)));
+            if (s2) fifo_out_req_space[2].enq(pack(msgReqSpace(px, py)));
+            if (s3) fifo_out_req_space[3].enq(pack(msgReqSpace(px, py)));
+
+            if (num_sent > 0) begin
+                rg_space_req_in_flight <= True;
+                rg_space_resps_pending <= num_sent;
+                rg_got_space_yes <= False;
+            end else if (have_vp) begin
+                Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
+                if (oc_set matches tagged Valid .os) begin
+                    Maybe#(VirtualPointer) oc_vp <- vp_freelist.alloc();
+                    if (oc_vp matches tagged Valid .v) begin
+                        v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: os });
+                        rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                        rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                        rg_space_found_dir <= tagged Invalid;
+                        cnt_oc_sets_allocated <= cnt_oc_sets_allocated + 1;
+                    end
+                end
+            end
+        end else if (have_vp) begin
+            Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
+            if (oc_set matches tagged Valid .os) begin
+                Maybe#(VirtualPointer) oc_vp <- vp_freelist.alloc();
+                if (oc_vp matches tagged Valid .v) begin
+                    v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: os });
+                    rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                    rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                    rg_space_found_dir <= tagged Invalid;
+                    cnt_oc_sets_allocated <= cnt_oc_sets_allocated + 1;
+                end
+            end
+        end
+    endrule
+
+    // ================================================================
+    // Prefetch next set (double-buffer rg_next_free)
+    // ================================================================
+    (* preempts = "prefetch_next_set, drain_pending_vp_free" *)
+    (* preempts = "phase6_alloc, prefetch_next_set" *)
+    // Fire only when the allocation can actually SUCCEED. This rule preempts
+    // drain_pending_vp_free (and conflicts with the ack-dealloc drain), so
+    // firing uselessly while the on-chip freelist is empty starves the very
+    // dealloc pipeline that would free a set: vp frees back up ->
+    // fifo_pending_vp_free fills -> drain_pending_ack_dealloc blocks ->
+    // fifo_pending_ack_dealloc fills -> do_ack blocks -> the reader halts
+    // permanently (GH issue #2: scratch PMU froze once its unread backlog
+    // covered all 128 on-chip sets).
+    rule prefetch_next_set (!isValid(rg_prefetch_free)
+                            &&& isValid(rg_next_free)
+                            &&& !rg_space_req_in_flight
+                            &&& !rg_evicting
+                            &&& !w_restoring
+                            &&& !freelist.is_empty()
+                            &&& !vp_freelist.is_empty()
+                            &&& configured == CONFIGURED);
+        Bool have_vp = !vp_freelist.is_empty();
+        Maybe#(PMUSetId) alloc_set = tagged Invalid;
+        if (have_vp)
+            alloc_set <- freelist.alloc();
+        if (alloc_set matches tagged Valid .s) begin
+            Maybe#(VirtualPointer) alloc_vp <- vp_freelist.alloc();
+            if (alloc_vp matches tagged Valid .v) begin
+                `PMU_L2(("[%0t] PMU[%0d,%0d] PREFETCH_ALLOC: onchip set=%0d vp=%0d", $time, px, py, s, v));
+                VPMapping pf_map = VPMapping { kind: LOC_ONCHIP, set: s };
+                v2p_write(pack(v), tagged Valid pf_map);
+                rg_prefetch_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                rg_prefetch_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                rg_prefetch_free_map <= pf_map;
+            end
+        end
+    endrule
+
+    // ================================================================
+    // Periodic re-poll neighbors when storing off-chip or non-local
+    // ================================================================
+
+    rule tick_repoll_timer (rg_repoll_timer > 0);
+        rg_repoll_timer <= rg_repoll_timer - 1;
+    endrule
+
+    (* preempts = "phase6e_repoll, drain_pending_vp_free" *)
+    (* preempts = "phase6e_repoll, phase7_store" *)
+    (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
+    (* preempts = "phase6_alloc, phase6e_repoll" *)
+    (* preempts = "phase6e_repoll, phase6c_space_req" *)
+    rule phase6e_repoll (rg_next_free matches tagged Valid .nf
+                                   &&& nf.idx == 0
+                                   &&& !rg_space_req_in_flight
+                                   &&& !rg_evicting
+                                   &&& !isValid(rg_next_to_dequeue)
+                                   &&& (vpLocIsLocal(nf, px, py) ? w_nf_vp_map.kind != LOC_ONCHIP : True)
+                                   &&& rg_repoll_timer == 0);
+
+        if (!freelist.is_empty() && !vp_freelist.is_empty()) begin
+            Maybe#(PMUSetId) local_set <- freelist.alloc();
+            if (local_set matches tagged Valid .s) begin
+                Maybe#(VirtualPointer) local_vp <- vp_freelist.alloc();
+                if (local_vp matches tagged Valid .v) begin
+                    `PMU_L2(("[%0t] PMU[%0d,%0d] REPOLL->LOCAL: returning old vp=%0d, using local set=%0d vp=%0d",
+                            $time, px, py, nf.vp, s, v));
+                    v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_ONCHIP, set: s });
+                    if (vpLocIsLocal(nf, px, py)) begin
+                        VPMapping nf_map = w_nf_vp_map;
+                        if (nf_map.kind == LOC_OFFCHIP)
+                            oc_freelist.free_safe(nf_map.set);
+                        // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_local): vp=%0d", $time, px, py, nf.vp);
+                        fifo_pending_vp_free.enq(nf.vp);
+                    end else begin
+                        fifo_pending_remote_dealloc.enq(vpLocToRef(nf));
+                    end
+                    rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                    rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                    rg_space_found_dir <= tagged Invalid;
+                end
+            end
+        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin
+            Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
+            Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
+            Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
+            Bool s3 = neighbors[3] && fifo_out_req_space[3].notFull;
+            UInt#(8) num_sent = (s0?1:0) + (s1?1:0) + (s2?1:0) + (s3?1:0);
+
+            if (s0) fifo_out_req_space[0].enq(pack(msgReqSpace(px, py)));
+            if (s1) fifo_out_req_space[1].enq(pack(msgReqSpace(px, py)));
+            if (s2) fifo_out_req_space[2].enq(pack(msgReqSpace(px, py)));
+            if (s3) fifo_out_req_space[3].enq(pack(msgReqSpace(px, py)));
+
+            if (num_sent > 0) begin
+                rg_space_req_in_flight <= True;
+                rg_space_resps_pending <= num_sent;
+                rg_got_space_yes <= False;
+                VPMapping nf_map = w_nf_vp_map;
+                oc_freelist.free_safe(nf_map.set);
+                cnt_oc_sets_freed_repoll <= cnt_oc_sets_freed_repoll + 1;
+                // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_bfs): vp=%0d", $time, px, py, nf.vp);
+                fifo_pending_vp_free.enq(nf.vp);
+                rg_next_free <= tagged Invalid;
+                rg_current_vp_ref <= tagged Invalid;
+                rg_space_found_dir <= tagged Invalid;
+            end
+        end
+        rg_repoll_timer <= 16;
+    endrule
+
+    // ================================================================
+    // Lazy eviction: triggered when data is waiting and rg_next_free is off-chip
+    // ================================================================
+
+    function Maybe#(PMUSetId) findEvictCandidate();
+`ifdef DISABLE_PMU_EVICTION
+        return tagged Invalid;
+`else
+        StopToken my_evict_rank = effectiveEvictRank();
+        Maybe#(PMUSetId) candidate = tagged Invalid;
+        for (Integer r = valueOf(NUM_EVICT_RANKS) - 1; r >= 0; r = r - 1) begin
+            if (!isValid(candidate) && fromInteger(r) > my_evict_rank) begin
+                if (evict_head[r] matches tagged Valid .phys_set)
+                    candidate = tagged Valid phys_set;
+            end
+        end
+        return candidate;
+`endif
+    endfunction
+
+    (* preempts = "start_eviction, phase7_store" *)
+    (* preempts = "start_eviction, apply_evict_remove" *)
+    (* preempts = "start_eviction, phase6e_repoll" *)
+    (* preempts = "start_eviction, phase6b_prefer_onchip" *)
+    (* preempts = "start_eviction, apply_nbr_evict_insert" *)
+    (* preempts = "start_eviction, apply_ec_patch" *)
+    (* preempts = "start_eviction, drain_ec_patch_overflow" *)
+    rule start_eviction (rg_next_free matches tagged Valid .nf
+                         &&& nf.idx == 0
+                         &&& vpLocIsLocal(nf, px, py)
+                         &&& w_nf_vp_map.kind == LOC_OFFCHIP
+                         &&& isValid(w_data_in_msg)
+                         &&& !rg_evicting
+                         &&& findEvictCandidate() matches tagged Valid .cand_set);
+        EvictListEntry cand = ec_read_A(cand_set);
+        VPMapping cand_map = resolveA(cand.vp);
+
+        if (cand_map.kind == LOC_ONCHIP && cand_map.set == cand_set) begin
+            VPMapping nf_map = w_nf_vp_map;
+
+            `PMU_L1(("[%0t] PMU[%0d,%0d] EVICT_START: src_set=%0d vp=%0d rank=%0d -> dst_oc_set=%0d",
+                     $time, px, py, cand_set, cand.vp, cand.rank, nf_map.set));
+
+            rg_evicting <= True;
+            rg_evict_src_set <= cand_set;
+            rg_evict_dst_set <= nf_map.set;
+            rg_evict_vp <= cand.vp;
+            rg_evict_nf_vp <= nf.vp;
+            rg_evict_idx <= 0;
+            rg_evict_phase <= 0;
+            rg_next_free <= tagged Invalid;
+            rg_current_vp_ref <= tagged Invalid;
+
+            if (!isValid(cand.prev_set))
+                evict_head[cand.rank] <= cand.next_set;
+
+            if (cand.prev_set matches tagged Valid .prev)
+                rg_ec_patch_overflow <= tagged Valid pack(EcPatch {
+                    target: prev,
+                    new_prev_set: tagged Invalid,
+                    new_next_set: tagged Valid cand.next_set
+                });
+            if (cand.next_set matches tagged Valid .nxt)
+                fifo_ec_patch.enq(pack(EcPatch {
+                    target: nxt,
+                    new_prev_set: tagged Valid cand.prev_set,
+                    new_next_set: tagged Invalid
+                }));
+        end else begin
+            // Stale head — advance past it
+            evict_head[cand.rank] <= cand.next_set;
+        end
+    endrule
+
+    (* preempts = "phase7_accum_rmw_req, do_eviction_step" *)
+    (* preempts = "phase7_accum_drain_req, do_eviction_step" *)
+    (* preempts = "phase8_issue_load_req, do_eviction_step" *)
+    rule do_eviction_step (rg_evicting &&& !rg_evict_bram_pending
+                           &&& !rg_load_bram_pending[1]
+                           &&& rg_evict_phase <= extend(evict_max_phase));
+        mem_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: onAddr(rg_evict_src_set, rg_evict_idx), datain: ?
+        });
+        rg_evict_saved_nk <= mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
+        rg_evict_bram_pending <= True;
+    endrule
+
+    (* preempts = "phase7_accum_rmw_rsp, do_eviction_finish_step" *)
+    (* preempts = "phase7_accum_drain_rsp, do_eviction_finish_step" *)
+    (* preempts = "phase8_issue_load_rsp, do_eviction_finish_step" *)
+    rule do_eviction_finish_step (rg_evicting &&& rg_evict_bram_pending);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
+        NextKind nk = rg_evict_saved_nk;
+
+        oc_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: tt
+        });
+        oc_nk_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: nk
+        });
+
+        if (nk == NEXT_SET) begin
+            VPReference np_val = mem_np.sub(truncate(pack(rg_evict_src_set)));
+            oc_np_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: truncate(pack(rg_evict_dst_set)), datain: np_val
+            });
+        end
+
+        cnt_evicted_tiles_written <= cnt_evicted_tiles_written + 1;
+        rg_evict_idx <= rg_evict_idx + 1;
+        rg_evict_phase <= rg_evict_phase + 1;
+        rg_evict_bram_pending <= False;
+    endrule
+
+    (* preempts = "do_eviction_complete, drain_pending_vp_free" *)
+    rule do_eviction_complete (rg_evicting &&& !rg_evict_bram_pending
+                               &&& rg_evict_phase > extend(evict_max_phase));
+        v2p_write(pack(rg_evict_vp), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set });
+        freelist.free_safe(rg_evict_src_set);
+        fifo_pending_vp_free.enq(rg_evict_nf_vp);
+        cnt_evictions <= cnt_evictions + 1;
+        rg_evicting <= False;
+    endrule
+
+    // ================================================================
+    // Drain pending remote dealloc
+    // ================================================================
+    rule drain_pending_dealloc;
+        VPReference vr = fifo_pending_remote_dealloc.first;
+        let dir = routingDirection(px, py, vr.x, vr.y);
+        if (dir matches tagged Valid .dd) begin
+            fifo_out_dealloc[pack(dd)].enq(pack(msgDealloc(px, py, vr, vr.x, vr.y)));
+            fifo_pending_remote_dealloc.deq;
+        end
+    endrule
+
+    rule drain_ack_remote_dealloc;
+        VPReference vr = fifo_ack_remote_dealloc.first;
+        let dir = routingDirection(px, py, vr.x, vr.y);
+        if (dir matches tagged Valid .dd) begin
+            fifo_out_dealloc[pack(dd)].enq(pack(msgDealloc(px, py, vr, vr.x, vr.y)));
+            fifo_ack_remote_dealloc.deq;
+        end
+    endrule
+
+    (* preempts = "drain_pending_ack_dealloc, phase7_store" *)
+    (* preempts = "drain_emit_nk_none, drain_pending_ack_dealloc" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6b_prefer_onchip" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6_alloc" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6d_handle_space_rsp" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6e_repoll" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_step" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_finish_step" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_complete" *)
+    (* preempts = "drain_pending_ack_dealloc, phase5_noc_receive_store" *)
+    (* preempts = "drain_pending_ack_dealloc, apply_link_update" *)
+    (* preempts = "drain_pending_ack_dealloc, apply_pending_nk_none" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_1" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_2" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
+    (* preempts = "drain_pending_ack_dealloc, phase7_accum_rmw_req" *)
+    (* preempts = "drain_pending_ack_dealloc, phase7_accum_drain_req" *)
+    (* preempts = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_handle_req_data" *)
+    (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
+    rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
+        VirtualPointer vp = fifo_pending_ack_dealloc.first;
+        let vp_entry = v2p_read_C(vp);
+        if (isValid(vp_entry)) begin
+            VPMapping vp_map = fromMaybe(unpack(0), vp_entry);
+            if (vp_map.kind == LOC_OFFCHIP) begin
+                oc_freelist.free_safe(vp_map.set);
+                oc_nk_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: ocAddr(vp_map.set, 0), datain: NEXT_PENDING
+                });
+                cnt_oc_sets_freed <= cnt_oc_sets_freed + 1;
+            end else begin
+                freelist.free_safe(vp_map.set);
+                mem_nk.upd(onAddr(vp_map.set, 0), NEXT_PENDING);
+                fifo_evict_remove.enq(vp_map.set);
+                cnt_sets_freed <= cnt_sets_freed + 1;
+            end
+            fifo_pending_vp_free.enq(vp);
+        end
+        fifo_pending_ack_dealloc.deq;
+    endrule
+
+    Wire#(Maybe#(ChannelMessageBits)) w_data_out_msg <- mkDWire(tagged Invalid);
+    Reg#(Maybe#(LoadBufEntry)) rg_load_buf_entry[2] <- mkCReg(2, tagged Invalid);
+    rule attach if (load_buf.notEmpty &&& !rg_pending_ack_data[0]);
+        LoadBufEntry attach_e = unpack(load_buf.first);
+        rg_load_buf_entry[0] <= tagged Valid attach_e;
+        LoadBufEntry e = unpack(load_buf.first);
+        w_data_out_msg <= tagged Valid pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(
+                tagged Tag_Tile e.data.t, e.data.st, e.data.t_st),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+        });
+    endrule
+
+    // Is this the final data beat of the stream, i.e. the one the trailing
+    // Tag_EndToken must follow?
+    //
+    // Parallel reads keep using data.et, which the read side stamps from the
+    // rg_par_matrix_et latch on (is_terminator && is_last_repeat) -- a read-time
+    // decision, not stored tile data. Non-parallel reads cannot use `dealloc`
+    // alone: it marks the last read of EVERY chunk, and the per-tile et bit used
+    // to narrow that to the last chunk. Compare against the location of the final
+    // stored tile instead, snapshotted on the end-token beat.
+    function Bool isFinalDataBeat(LoadBufEntry e);
+        if (e.par_read)
+            return e.data.et == 1;
+        else if (rg_et_last_loc matches tagged Valid .fl)
+            return e.dealloc && rg_data_stream_closed
+                   && vpLocSamePage(e.loc, fl) && e.loc.idx == fl.idx;
+        else
+            return False;
+    endfunction
+
+    PulseWire do_deq <- mkPulseWire;
+    rule deq if (do_deq);
+        load_buf.deq;
+    endrule
+
+    (*preempts = "deq, deq_failed" *)
+    rule deq_failed if (do_deq);
+        `PMU_L2(("[%0t] PMU[%0d,%0d] DATA_OUT: deq failed", $time, px, py));
+    endrule
+
+    rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
+        // The stream's last real data beat has gone out: arm the standalone
+        // Tag_EndToken that now follows it.
+        if (isFinalDataBeat(e))
+            rg_data_et_pending[0] <= True;
+        // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
+        //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
+        `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
+        $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st));
+        cnt_data_out <= cnt_data_out + 1;
+
+        if (rg_pr_reading) begin
+            if (e.next matches tagged Valid .nloc) begin
+                PMUReadReq nreq = PMUReadReq {
+                    x: nloc.x, y: nloc.y, vp: nloc.vp, idx: nloc.idx,
+                    dealloc: False, st: 0 };
+                rg_next_to_dequeue <= tagged Valid nreq;
+            end else begin
+                rg_pr_reading <= False;
+                rg_next_to_dequeue <= tagged Invalid;
+
+                UInt#(8) n_chunks = rg_parallel_linear_to_blocked
+                                        ? rg_parallel_n
+                                        : rg_par_rows_per_mgroup;
+                UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                            ? rg_par_rows_per_mgroup
+                                            : rg_parallel_n;
+                Bool last_cc = (rg_pr_chunk_col + 1 >= n_chunks);
+                Bool last_mg = (rg_pr_read_mgroup_idx + 1 >= rg_parallel_m);
+                // Output stop-token level this just-finished sub-block terminates
+                // on (mirrors phase8_issue_load_rsp / golden model). A repeat
+                // SECTION is the run of sub-blocks up to and including the one
+                // whose level reaches rg_repeat_rank.
+                StopToken sect_st = rg_parallel_linear_to_blocked
+                    ? ((last_cc && last_mg) ? 4 : (last_cc ? 3 : 2))
+                    : ((last_cc && last_mg) ? 2 : 1);
+                Bool is_section_end = (sect_st >= rg_repeat_rank);
+                Bool repeats_remain = (rg_internal_repeat_max > 0
+                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max);
+
+                if (is_section_end && repeats_remain) begin
+                    // Replay the whole st>=repeat_rank section: restore the read
+                    // cursor to the section start and re-emit its head ref. The
+                    // accept-token path consumes it and re-reads the section
+                    // (chunk_col / m-group advances within the section then flow
+                    // normally, including rank>=4 m-group self-issue below).
+                    rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+                    rg_parallel_heads <= rg_sect_start_heads;
+                    rg_pr_chunk_col <= rg_sect_start_chunk_col;
+                    rg_pr_read_mgroup_idx <= rg_sect_start_mgroup;
+                    VPStorageLoc sect_head = rg_sect_start_heads[0];
+                    rg_par_pending_token <= tagged Valid TokenOut {
+                        head: vpLocToRef(sect_head), st: 0, t_st: 0, et: 0 };
+                    `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: section done (st=%0d), repeat %0d/%0d",
+                             $time, px, py, sect_st, rg_internal_repeat_ctr + 1, rg_internal_repeat_max));
+                end else begin
+                    if (is_section_end) begin
+                        rg_internal_repeat_ctr <= 0;
+                        rg_par_new_section <= True;
+                    end
+                    UInt#(8) next_cc = rg_pr_chunk_col + 1;
+                    if (next_cc < n_chunks) begin
+                        rg_pr_chunk_col <= next_cc;
+                        VPStorageLoc first_head = rg_parallel_heads[0];
+                        // For a parallel-accum read, ride the stream end token on the
+                        // ref that drives the FINAL sub-block (last chunk of the last
+                        // m-group of the final matrix) so the RMU acks ref-end only
+                        // after the whole matrix is read and its data end token (on
+                        // the final data tile) has gone out. L2B/non-accum reads
+                        // carry their end token on the store-emitted tokens, so leave
+                        // those refs at et=0.
+                        Bool drives_final_subblk = rg_par_accum_read
+                            && (rg_par_matrix_et == 1)
+                            && (next_cc + 1 == n_chunks)
+                            && (rg_pr_read_mgroup_idx + 1 == rg_parallel_m);
+                        rg_par_pending_token <= tagged Valid TokenOut {
+                            head: vpLocToRef(first_head), st: 0, t_st: 0,
+                            et: (drives_final_subblk ? 1 : 0) };
+                        `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: sub-block done, emitting ref for chunk_col %0d",
+                                 $time, px, py, next_cc));
+                    end else begin
+                        rg_pr_chunk_col <= 0;
+                        UInt#(8) next_mg = rg_pr_read_mgroup_idx + 1;
+                        if (next_mg >= rg_parallel_m) begin
+                            // Matrix fully read on its last repeat: reset the
+                            // parallel counters/head-table cursor and release the
+                            // input backpressure for the next matrix.
+                            rg_pr_read_mgroup_idx <= 0;
+                            rg_all_row_head_count <= 0;
+                            rg_par_head_in_mgroup <= 0;
+                            rg_parallel_mgroup_idx <= 0;
+                            rg_par_matrix_buffered <= False;
+                            rg_par_matrix_et <= 0;
+                            rg_par_matrix_head_st <= 0;
+                            // Parallel-accum self-advance ends with the matrix;
+                            // the next matrix re-arms it at its drain.
+                            rg_par_accum_read <= False;
+                            // rg_par_new_section is already set True above (matrix
+                            // completion is a section end: st=4 >= repeat_rank), so
+                            // do not write it again here -- a second write to the
+                            // same register in one rule is illegal (G0004).
+                            //
+                            // Drop any stale read-side self-loop token left in the
+                            // lookahead / pending slots from this matrix's final
+                            // sub-block. Otherwise phase8_consume_lookahead would
+                            // fire on it after the reset and re-issue an m-group-0
+                            // load from vr_all_row_heads[0] -- but those heads have
+                            // just been deallocated (last-repeat set frees), and the
+                            // next matrix has not been stored yet (one-matrix-at-a-
+                            // time blocks the store during the read), so the load
+                            // targets freed memory and deadlocks. Clearing them makes
+                            // the read wait for the next matrix's store-emitted head
+                            // token (consumed via phase8_accept_token), exactly like
+                            // the rank-4 matrix-to-matrix transition. The one-matrix
+                            // backpressure guarantees the lookahead slot cannot hold
+                            // a real next-matrix token here, so nothing is lost.
+                            rg_token_lookahead_loc <= tagged Invalid;
+                            rg_par_pending_token <= tagged Invalid;
+                            `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: matrix complete, resetting parallel state",
+                                     $time, px, py));
+                        end else begin
+                            rg_pr_read_mgroup_idx <= next_mg;
+                            // During a matrix-level (rank>=4) replay the store's
+                            // m-group tokens do not re-arrive; self-issue the next
+                            // m-group's head from the (still-resident) table. The
+                            // parallel-accum read also self-advances m-groups
+                            // (fill suppressed the per-m-group store tokens), so
+                            // it needs the same self-issue regardless of repeat.
+                            if (rg_internal_repeat_ctr > 0 || rg_par_accum_read) begin
+                                UInt#(7) nmg_base = truncate(next_mg * heads_per_mg);
+                                VPStorageLoc nmg_head = vr_all_row_heads[nmg_base];
+                                // When each m-group is a single chunk (n_chunks==1),
+                                // the final sub-block is driven by this m-group-
+                                // advance ref, so ride the end token here for the
+                                // last m-group of the final matrix (chunk-advance ref
+                                // above never fires in that case).
+                                Bool drives_final_subblk = rg_par_accum_read
+                                    && (rg_par_matrix_et == 1)
+                                    && (n_chunks <= 1)
+                                    && (next_mg + 1 == rg_parallel_m);
+                                rg_par_pending_token <= tagged Valid TokenOut {
+                                    head: vpLocToRef(nmg_head), st: 0, t_st: 0,
+                                    et: (drives_final_subblk ? 1 : 0) };
+                            end
+                            `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: m-group %0d complete",
+                                     $time, px, py, rg_pr_read_mgroup_idx));
+                        end
+                    end
+                end
+            end
+        end else if (e.next matches tagged Valid .nloc) begin
+            Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;
+            StopToken cont_st = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.st : rg_repeat_st;
+            PMUReadReq nreq = PMUReadReq {
+                x: nloc.x, y: nloc.y, vp: nloc.vp, idx: nloc.idx,
+                dealloc: cont_dealloc,
+                st: cont_st };
+            rg_next_to_dequeue <= tagged Valid nreq;
+        end else begin
+            if (rg_internal_repeat_max > 0
+                && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+                rg_next_to_dequeue <= tagged Invalid;
+            end else begin
+                if (rg_internal_repeat_max > 0)
+                    rg_internal_repeat_ctr <= 0;
+                if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
+                    Bool la_dealloc = rg_token_lookahead_dealloc;
+                    StopToken la_st = rg_token_lookahead_st;
+                    if (rg_internal_repeat_max > 1) begin
+                        rg_repeat_base <= la_loc;
+                        rg_repeat_st <= la_st;
+                        rg_repeat_dealloc <= rg_token_lookahead_dealloc;
+                        rg_loads_initiated <= 1;
+                        la_dealloc = False;
+                    end
+                    rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                        x: la_loc.x, y: la_loc.y, vp: la_loc.vp, idx: 0,
+                        dealloc: la_dealloc, st: la_st
+                    };
+                    rg_next_pending_load <= tagged Valid la_loc;
+                    rg_token_lookahead_loc <= tagged Invalid;
+                    `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
+                             $time, px, py, la_loc.vp));
+                end else begin
+                    rg_next_to_dequeue <= tagged Invalid;
+                end
+            end
+        end
+
+        // Crossing to a new PAGE is what arms the next load: phase5_noc_receive_load
+        // only delivers tiles, so if this is skipped no further request is ever
+        // issued and the read path stops dead with every probe looking healthy.
+        // Comparing VP numbers alone missed the case where the NEXT_SET successor
+        // reuses the number of the page just finished (GH #2, cycle 3,648,664).
+        // A page read over the NoC has no self-chain: the responder streams the
+        // frames of one set and hands back the NEXT_SET target, so this is the
+        // only place the following page is ever requested. Identify pages by
+        // owner AND number -- VP spaces are per-PMU and numbers get recycled, so
+        // a successor that happens to reuse the current number is still a
+        // different page (GH #2: that collision stopped the read dead at cycle
+        // 3,648,664, with nothing in flight and every probe reading healthy).
+        Bool next_is_new_page = case (e.next) matches
+            tagged Valid .nloc : !vpLocSamePage(nloc, e.loc);
+            default            : False;
+        endcase;
+        Bool next_already_issued = case (tuple2(e.next, rg_last_issued_page)) matches
+            {tagged Valid .nloc, tagged Valid .lp} : vpLocSamePage(nloc, lp);
+            default                                : False;
+        endcase;
+
+        if (e.next matches tagged Valid .nloc
+            &&& next_is_new_page &&& !next_already_issued) begin
+            `PMU_L1(("[%0t] PMU[%0d,%0d] ACK_BATON: from vp=%0d idx=%0d owner=(%0d,%0d) to vp=%0d owner=(%0d,%0d) pend_valid=%0d",
+                     $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
+                     nloc.vp, nloc.x, nloc.y,
+                     pack(isValid(rg_next_pending_load))));
+            if (!isValid(rg_next_pending_load))
+                rg_next_pending_load <= e.next;
+        end
+
+        // Assertion (GH #2): on a plain sequential walk the only legal same-page
+        // successor is the next frame. Anything else means the walk followed a
+        // stale NEXT_SET/np link -- the metadata of a recycled set -- and is
+        // about to re-enter a page it just finished (which it then deallocates,
+        // leaving the follow-up request unanswerable).
+        // Excluded: parallel reads walk m-group row heads and repeats re-read a
+        // frame, so both revisit indices by design.
+        if (`DEBUG_PMU_WATCH != 0) begin
+            if (e.next matches tagged Valid .nloc
+                &&& !e.par_read &&& !rg_par_accum_read
+                &&& rg_internal_repeat_max == 0
+                &&& nloc.vp == e.loc.vp
+                &&& nloc.x == e.loc.x &&& nloc.y == e.loc.y
+                &&& nloc.idx != e.loc.idx + 1)
+                $display("[%0t] PMU[%0d,%0d] BUG SELF_LOOP_NEXT: at vp=%0d idx=%0d owner=(%0d,%0d) next idx=%0d dealloc=%0d",
+                         $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
+                         nloc.idx, pack(e.dealloc));
+        end
+
+        if (e.dealloc) begin
+            Bool e_local = vpLocIsLocal(e.loc, px, py);
+            if (e.par_read) begin
+                // Parallel reads overload e.next for sub-block traversal control,
+                // so the generic last_frame heuristic below does not apply. The
+                // load-issue stage already set dealloc exactly on the read that
+                // consumed a row's last frame (set boundary) on the last repeat,
+                // so free that row's set now. (Each row is its own VP; freeing it
+                // reclaims all of the row's frames at once.)
+                if (e_local)
+                    fifo_pending_ack_dealloc.enq(e.loc.vp);
+                else
+                    fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
+            end else begin
+                VPMapping e_map = e_local ? resolveB(e.loc.vp)
+                                          : VPMapping { kind: LOC_ONCHIP, set: 0 };
+                PMUFrameId max_idx = frpsMaxIdx(e_map.kind);
+                Bool last_frame = (e.loc.idx == max_idx)
+                    || !isValid(e.next)
+                    || (isValid(e.next) && !vpLocSamePage(fromMaybe(?, e.next), e.loc));
+                if (last_frame && e_local) begin
+                    fifo_pending_ack_dealloc.enq(e.loc.vp);
+                end else if (last_frame && !e_local) begin
+                    fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
+                end
+            end
+        end
+
+        do_deq.send();
+        rg_pending_ack_data[1] <= False;
+        rg_load_buf_entry[1] <= tagged Invalid;
+    endrule
+
+    rule display_fifo_pending_ack_dealloc_full if (`PMU_PERF_COUNTERS_DISPLAY != 0 && `DEBUG_PMU_WATCH != 0 && !fifo_pending_ack_dealloc.notFull);
+        $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
+    endrule 
+
+
+    Wire#(Bool) w_data_out_activity <- mkDWire(False);
+    Wire#(Bool) w_token_out_activity <- mkDWire(False);
+
+    PulseWire ack_data_out <- mkPulseWire;
+    (* fire_when_enabled *)
+    rule do_ack_data_out if (ack_data_out);
+        w_data_out_activity <= True;
+        // ack() cannot say WHICH beat it acked, so recompute what dataout offered.
+        // A trailing Tag_EndToken has no load_buf entry behind it, so it must not
+        // arm the entry-retirement path.
+        if (isValid(w_data_out_msg))
+            rg_pending_ack_data[0] <= True;
+        else
+            rg_data_et_pending[1] <= False;
+    endrule
+
+    PulseWire ack_token_out <- mkPulseWire;
+    (* fire_when_enabled *)
+    rule do_ack_token_out if (ack_token_out);
+        // dataout() emits only ONE token, prioritizing the store-side
+        // rg_pending_token_out over the read-side rg_par_pending_token. Clear
+        // only the one that was actually emitted; clearing both would silently
+        // drop the lower-priority read self-loop ref when the two contend in the
+        // same cycle (store m-group head vs read chunk-col/section ref), stalling
+        // the parallel read. This collision happens once one-matrix-at-a-time
+        // backpressure makes the store run concurrently with the read.
+        if (isValid(rg_pending_token_out[1]))
+            rg_pending_token_out[1] <= tagged Invalid;
+        else if (isValid(rg_par_pending_token))
+            rg_par_pending_token <= tagged Invalid;
+        else
+            // Neither slot was occupied, so what dataout offered was the trailing
+            // Tag_EndToken.
+            rg_token_et_pending[1] <= False;
+        w_token_out_activity <= True;
+    endrule
+
+    // The token path has nothing further to emit: both ref slots are empty (checked
+    // by dataout) and no accumulator drain is still in flight that would produce one
+    // more ref after the end token. Without this the trailing ref end token could
+    // overtake an accum drain token that lands a couple of cycles later.
+    // Sample completion predicates before request/End acceptance updates their
+    // CRegs. token_out reads the token slot after its producer; directly reading
+    // these predicates there imposes the opposite order and can suppress the
+    // wrapper's combined input-retirement/output rule. These are combinational
+    // wires, preserving the original CReg views without adding state or latency.
+    Wire#(Bool) token_stream_quiet <- mkDWire(False);
+    Wire#(Bool) token_et_was_pending <- mkDWire(False);
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule sample_token_completion;
+        token_stream_quiet <= !rg_accum_bram_pending[1]
+                              && !rg_accum_dirty
+                              && !rg_accum_reducing;
+        token_et_was_pending <= rg_token_et_pending[0];
+    endrule
+
+    rule snapshot_oc_credit_wanted (!w_reconfiguring && !w_restoring);
+        Bool rd_w = False;
+        if (isValid(rg_next_pending_load) && !oc_read_active && configured == CONFIGURED) begin
+            VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
+            if (vpLocIsLocal(loc, px, py)) begin
+                VPMapping loc_map = w_pending_load_vp_map;
+                rd_w = (loc_map.kind == LOC_OFFCHIP);
+            end
+        end
+        rg_oc_rd_want_snap <= rd_w;
+
+        Bool wr_w = False;
+        if (rg_next_free matches tagged Valid .nf_guard
+            &&& configured == CONFIGURED) begin
+            VPStorageLoc loc = nf_guard;
+            Bool is_local = vpLocIsLocal(loc, px, py);
+            VPMapping loc_map = is_local ? w_nf_vp_map
+                                         : VPMapping { kind: LOC_ONCHIP, set: 0 };
+            wr_w = is_local && loc_map.kind == LOC_OFFCHIP;
+        end
+        rg_oc_wr_want_snap <= wr_w;
+    endrule
+
+    // Debug-only stall probe: dump the pending-load state periodically so a
+    // silently-wedged read path (GH #2) is visible in the log.
+    Reg#(UInt#(32)) rg_stall_probe_ctr <- mkReg(0);
+    rule state_probe (configured == CONFIGURED);
+        rg_stall_probe_ctr <= rg_stall_probe_ctr + 1;
+        if (rg_stall_probe_ctr % 8192 == 8190) begin
+            `PMU_L1(("[%0t] PMU[%0d,%0d] STATE_PROBE: lbuf_ne=%0d pend_ack=%0d ackdl_ne=%0d vpfree_ne=%0d vpfl_empty=%0d pf_valid=%0d nf_valid=%0d evicting=%0d pend_load=%0d",
+                     $time, px, py, pack(load_buf.notEmpty),
+                     pack(rg_pending_ack_data[0]),
+                     pack(fifo_pending_ack_dealloc.notEmpty),
+                     pack(fifo_pending_vp_free.notEmpty),
+                     pack(vp_freelist.is_empty()),
+                     pack(isValid(rg_prefetch_free)), pack(isValid(rg_next_free)),
+                     pack(rg_evicting), pack(isValid(rg_next_pending_load))));
+        end
+    endrule
+    rule stall_probe (isValid(rg_next_pending_load));
+        if (rg_stall_probe_ctr % 8192 == 8191) begin
+            VPStorageLoc pl = fromMaybe(?, rg_next_pending_load);
+            NextKind pnk = (w_pending_load_vp_map.kind == LOC_ONCHIP)
+                ? mem_nk.sub(onAddr(w_pending_load_vp_map.set, pl.idx))
+                : NEXT_PENDING;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] STALL_PROBE: pend vp=%0d idx=%0d kind=%0d set=%0d nk=%0d oc_active=%0d grant=%0d want=%0d lbuf_nf=%0d lbp=%0d abp=%0d nbp=%0d ebp=%0d",
+                     $time, px, py, pl.vp, pl.idx,
+                     pack(w_pending_load_vp_map.kind), w_pending_load_vp_map.set,
+                     pnk, pack(oc_read_active), pack(oc_rd_grant_w),
+                     pack(rg_oc_rd_want_snap), pack(load_buf.notFull),
+                     pack(rg_load_bram_pending[1]), pack(rg_accum_bram_pending[1]),
+                     pack(rg_nbr_bram_pending), pack(rg_evict_bram_pending)));
+        end
+    endrule
+
+    // ================================================================
+    // CommitIFC interfaces
+    // ================================================================
+    interface RecvCommit data_in;
+        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
+            ChannelMessage cm_din = unpack(bits);
+            w_data_in_msg <= tagged Valid cm_din;
+        endmethod
+        method Bool accept();
+            return w_data_in_accept;
+        endmethod
+    endinterface
+
+    interface RecvCommit token_in;
+        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
+            w_token_in_msg <= tagged Valid unpack(bits);
+        endmethod
+        method Bool accept();
+            return w_token_in_accept;
+        endmethod
+    endinterface
+
+    interface SendCommit data_out;
+        method Maybe#(ChannelMessageBits) dataout();
+            Maybe#(ChannelMessageBits) result = tagged Invalid;
+            if (!rg_pending_ack_data[0])
+                result = w_data_out_msg;
+            // Trailing end token: a second beat after the final real message,
+            // which is why it can only be presented when there is no real message
+            // to present. Ordering is safe because isFinalDataBeat only arms it
+            // once that final message has been acked.
+            if (!rg_pending_ack_data[0] && !isValid(w_data_out_msg) && rg_data_et_pending[0])
+                result = tagged Valid pack(ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+                });
+            return result;
+        endmethod
+        method Action ack();
+            ack_data_out.send();
+        endmethod
+    endinterface
+
+    interface SendCommit token_out;
+        method Maybe#(ChannelMessageBits) dataout();
+            Maybe#(TokenOut) tok_val = rg_pending_token_out[1];
+            if (!isValid(tok_val))
+                tok_val = rg_par_pending_token;
+            if (tok_val matches tagged Valid .tok) begin
+                Ref_Inner ref_bits = zeroExtend(pack(tok.head));
+                ChannelMessage tok_cm = ChannelMessage {
+                    body: tagged Tag_Data tuple3(
+                        tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.t_st),
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+                };
+                return tagged Valid pack(tok_cm);
+            end else if (token_et_was_pending
+                         && token_stream_quiet
+                         // A parallel read is driven by a chain of refs. There are
+                         // idle gaps between sub-blocks where both ref slots are
+                         // temporarily empty, but the matrix is not finished. Do
+                         // not let the trailing end token close the one-shot RMU
+                         // output handshake during one of those gaps; the next ref
+                         // would then be dropped and only the first sub-block would
+                         // reach the downstream PMU.
+                         && !(rg_parallel_active && rg_par_matrix_buffered)) begin
+                // Trailing ref end token. Unlike the data side there is no "final
+                // ref" to hang it off, so gate on the token path being quiet --
+                // both slots empty AND no accumulator drain still in flight that
+                // would emit one more ref after this.
+                return tagged Valid pack(ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+                });
+            end else
+                return tagged Invalid;
+        endmethod
+        method Action ack();
+            ack_token_out.send();
+        endmethod
+    endinterface
+
+    interface out_req_space = map(toGet, fifo_out_req_space);
+    interface out_rsp_space = map(toGet, fifo_out_rsp_space);
+    interface out_dealloc   = map(toGet, fifo_out_dealloc);
+    interface out_upd       = map(toGet, fifo_out_upd);
+    interface out_req_data  = map(toGet, fifo_out_req_data);
+
+    interface in_req_space = map(toPut, fifo_in_req_space);
+    interface in_rsp_space = map(toPut, fifo_in_rsp_space);
+    interface in_dealloc   = map(toPut, fifo_in_dealloc);
+    interface in_upd       = map(toPut, fifo_in_upd);
+    interface in_req_data  = map(toPut, fifo_in_req_data);
+
+    interface noc_out = toGet(noc_out_fifo);
+    interface noc_in  = toPut(noc_in_fifo);
+
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+        w_reconfiguring <= True;
+        rg_internal_repeat_max <= internal_repeat;
+        rg_repeat_rank <= repeat_rank_in;
+        rg_repeat_promotes <= repeat_promotes_in;
+        rg_accum_reduces_t_st <= accum_reduces_t_st_level;
+        rg_token_promotes_t_st <= token_promotes_t_st_level;
+        rg_passthrough <= passthrough_in;
+        // Sentinel rank selects blocking (release-on-end-token) mode.
+        if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
+            rg_release_on_et <= True;
+        else
+            rg_release_on_et <= False;
+        rg_pt_reading <= False;
+        rg_pt_end_stored <= False;
+
+        if (parallel_cfg matches tagged Valid .pcfg) begin
+            rg_parallel_active <= True;
+            rg_parallel_n <= pcfg.n;
+            rg_parallel_m <= pcfg.m;
+            rg_par_rows_per_mgroup <= pcfg.rows_per_mgroup;
+            rg_par_cols_per_chunk <= pcfg.cols_per_chunk;
+            rg_parallel_linear_to_blocked <= (pcfg.mode == Linear_To_Blocked);
+        end else begin
+            rg_parallel_active <= False;
+            rg_parallel_n <= 1;
+            rg_parallel_m <= 1;
+            rg_par_rows_per_mgroup <= 1;
+            rg_par_cols_per_chunk <= 1;
+        end
+        rg_all_row_head_count <= 0;
+        rg_par_head_in_mgroup <= 0;
+        rg_parallel_mgroup_idx <= 0;
+        rg_pr_chunk_col <= 0;
+        rg_pr_row_in_mgroup <= 0;
+        rg_pr_tile_in_chunk <= 0;
+        rg_pr_reading <= False;
+        rg_pr_read_mgroup_idx <= 0;
+        rg_par_matrix_buffered <= False;
+        rg_par_new_section <= True;
+        rg_par_matrix_et <= 0;
+        rg_par_matrix_head_st <= 0;
+        // End-token transport state is per-stream; a reconfigure starts a new one.
+        rg_data_stream_closed  <= False;
+        rg_token_stream_closed <= False;
+        rg_et_last_loc         <= tagged Invalid;
+        rg_last_stored_loc     <= tagged Invalid;
+        rg_release_closed      <= False;
+        rg_data_et_pending[0]  <= False;
+        rg_token_et_pending[0] <= False;
+        rg_last_store_st       <= 0;
+        rg_last_store_t_st     <= 0;
+        rg_accum_dirty         <= False;
+        rg_sect_start_chunk_col <= 0;
+        rg_sect_start_mgroup <= 0;
+
+        if (new_rank matches tagged Valid .r) begin
+            configured <= CONFIGURED;
+            rg_rank <= r;
+            rg_priority <= new_evict_priority;
+        end else begin
+            configured <= NOT_SELECTED;
+        end
+
+        rg_accum_rank <= new_accum_rank;
+        rg_accum_filled <= False;
+        rg_accum_pos <= 0;
+        rg_accum_set_count <= 0;
+        rg_accum_set_idx <= 0;
+        rg_accum_frame <= 0;
+        rg_accum_reducing <= False;
+        rg_par_accum_read <= False;
+
+        rg_head <= tagged Invalid;
+        rg_last_written <= tagged Invalid;
+        rg_next_to_dequeue <= tagged Invalid;
+        rg_next_pending_load <= tagged Invalid;
+        rg_internal_repeat_ctr <= 0;
+        rg_loads_initiated <= 0;
+        rg_token_lookahead_loc <= tagged Invalid;
+
+        if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
+            rg_next_free <= tagged Invalid;
+            rg_current_vp_ref <= tagged Invalid;
+        end
+        if (rg_prefetch_free matches tagged Valid .pf) begin
+            let pf_map = rg_prefetch_free_map;
+            if (pf_map.kind == LOC_ONCHIP)
+                freelist.free_safe(pf_map.set);
+            else
+                oc_freelist.free_safe(pf_map.set);
+            vp_freelist.free_safe(pf.vp);
+            v2p_write(pack(pf.vp), tagged Invalid);
+        end
+        rg_prefetch_free <= tagged Invalid;
+        rg_prefetch_vp_ref <= tagged Invalid;
+        rg_pending_token_out[0] <= tagged Invalid;
+        rg_par_pending_token <= tagged Invalid;
+    endmethod
+
+    method Action set_default();
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            rg_last_written <= tagged Invalid;
+            rg_next_to_dequeue <= tagged Invalid;
+            rg_head <= tagged Invalid;
+            rg_next_pending_load <= tagged Invalid;
+            configured <= CONFIGURED;
+        end
+    endmethod
+
+    method Bool is_active();
+        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
+    endmethod
+
+    method Action print_stats();
+        if (`PMU_PERF_COUNTERS_DISPLAY != 0) begin
+            UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+            UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+            $display("+----------------------------------------------------------");
+            $display("| PMU [%0d,%0d]  (%0d on-chip sets, %0d off-chip sets, %0d tiles/set)",
+                     px, py, valueOf(SETS), valueOf(OFFCHIP_SETS), valueOf(FRAMES_PER_SET));
+            $display("+----------------------------------------------------------");
+            $display("| Lines written:    %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
+                     cnt_lines_written, cnt_local_lines_written, cnt_offchip_lines_written, cnt_neighbor_lines_written);
+            $display("| Lines read:       %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
+                     cnt_lines_read, cnt_local_lines_read, cnt_offchip_lines_read, cnt_neighbor_lines_read);
+            UInt#(16) total_stored = cnt_tiles_stored_onchip + cnt_offchip_tiles_written
+                                   + cnt_tiles_sent_neighbor + cnt_tiles_recv_neighbor;
+            $display("| Tiles stored:     %0d  (onchip: %0d, offchip: %0d, sent_nbr: %0d, recv_nbr: %0d)",
+                     total_stored, cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                     cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor);
+            $display("| Tiles loaded:     %0d", cnt_tiles_loaded);
+            $display("| Off-chip tiles:   %0d written, %0d read", cnt_offchip_tiles_written, cnt_offchip_tiles_read);
+            $display("| Evictions:        %0d  (evicted tiles: %0d)", cnt_evictions, cnt_evicted_tiles_written);
+            $display("| Data out (acks):  %0d", cnt_data_out);
+            $display("+--");
+            $display("| On-chip sets allocated: %0d   freed: %0d   in-use (now): %0d   peak: %0d / %0d",
+                     cnt_sets_allocated, cnt_sets_freed, onchip_in_use,
+                     cnt_peak_onchip_sets, valueOf(SETS));
+            $display("| Off-chip sets allocated: %0d  freed: %0d   in-use (now): %0d   peak: %0d / %0d",
+                     cnt_oc_sets_allocated, cnt_oc_sets_freed + cnt_oc_sets_freed_repoll, offchip_in_use,
+                     cnt_peak_offchip_sets, valueOf(OFFCHIP_SETS));
+            $display("| Total cycles: %0d", cnt_total_cycles);
+            $display("+----------------------------------------------------------");
+        end
+    endmethod
+
+    method Bool offchip_read_credit_wanted() = rg_oc_rd_want_snap;
+    method Bool offchip_write_credit_wanted() = rg_oc_wr_want_snap;
+
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
+    endmethod
+
+endmodule
+
+endpackage

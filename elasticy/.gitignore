@@ -1,0 +1,42 @@
+build_b_sim/
+build_b_sim_*/
+build_b_sim_**/
+dpi/*.o
+ramulator2/libramulator.dylib
+build/
+.DS_Store
+.vscode/
+test_results/
+logs/*.log
+*.txt
+*.out
+*.so
+*_b_sim
+
+# C/BDPI build artifacts (machine-dependent)
+src/C_PMU/*.o
+src/C_PMU/testing/test_pmu_grid
+src/C_PMU/testing/test_pmu_grid2
+src/C_PMU/testing/*.dSYM/
+src/C_PMU/testing/*/*.dSYM/
+*.dSYM/
+*_sim
+[0-9]*.c
+
+# BSV compiled artifacts
+src/**/*.bo
+src/**/*.ba
+test/**/*.bo
+test/**/*.ba
+build_*/
+verilog_RTL_*/
+obj_dir_*/
+instructions.hex
+verilog_RTL/
+
+# Worktrees for isolated parallel task execution
+.worktrees/
+*.hex
+interconnect_viz.html
+# Bluesim sweep logs (large, regenerable)
+fa_runs/*.log

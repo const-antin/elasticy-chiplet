@@ -1,0 +1,467 @@
+//! Protocol-v3 process-local Bluesim runtime, controlled through a Unix socket.
+//! Frames use little-endian u32 words. Hello: magic/version/lanes/data_words/
+//! config_words/width/height. Request: opcode/config_count/input_count/mask_words,
+//! packed ready mask, config, then (lane,payload) records. Reply: magic/cycle_lo/
+//! cycle_hi/status/mask_words/output_count, received mask, then output records.
+//! Masks use ceil(lanes/32) words and zero padding; lane i is word i/32 bit i%32.
+use anyhow::{bail, ensure, Context, Result};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+const MAGIC: u32 = 0x4348_4c54;
+const MAX_LANES: u32 = 1024;
+static NEXT_SOCKET: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct NodeHello {
+    pub lanes: u32,
+    pub data_words: u32,
+    pub config_words: u32,
+    pub width: u32,
+    pub height: u32,
+}
+#[derive(Debug)]
+pub struct NodeReply {
+    pub cycle: u64,
+    pub status: u32,
+    pub received: Vec<bool>,
+    pub outputs: Vec<(u32, Vec<u32>)>,
+}
+
+// Guards the path even when startup fails before a NodeWorker exists.
+struct SocketPath(PathBuf);
+impl Drop for SocketPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+pub struct NodeWorker {
+    pub hello: NodeHello,
+    child: Child,
+    stream: UnixStream,
+    _socket: SocketPath,
+    timeout: Duration,
+    finished: bool,
+    previous_cycle: Option<u64>,
+    started: bool,
+}
+fn read_word(stream: &mut UnixStream) -> Result<u32> {
+    let mut bytes = [0; 4];
+    stream
+        .read_exact(&mut bytes)
+        .context("reading node frame")?;
+    Ok(u32::from_le_bytes(bytes))
+}
+fn append_word(bytes: &mut Vec<u8>, word: u32) {
+    bytes.extend_from_slice(&word.to_le_bytes());
+}
+
+impl NodeWorker {
+    pub fn spawn(executable: &Path, run_dir: &Path, log: &Path) -> Result<Self> {
+        let seconds = std::env::var("DAM_NODE_TIMEOUT_SECS")
+            .map(|s| s.parse::<u64>().context("invalid DAM_NODE_TIMEOUT_SECS"))
+            .unwrap_or(Ok(60))?;
+        ensure!(
+            (1..=86400).contains(&seconds),
+            "timeout must be 1..86400 seconds"
+        );
+        let timeout = Duration::from_secs(seconds);
+        let executable = fs::canonicalize(executable).context("resolving node executable")?;
+        let path = PathBuf::from(format!(
+            "/tmp/dam-node-{}-{}.sock",
+            std::process::id(),
+            NEXT_SOCKET.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Bind first: never remove another process's socket if the name already exists.
+        let listener =
+            UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+        let socket_path = SocketPath(path);
+        listener.set_nonblocking(true)?;
+        let log_file = File::create(log).with_context(|| format!("creating {}", log.display()))?;
+        let mut command = Command::new(&executable);
+        if std::env::var("DAM_MOCK_TENSOR_WRITES").as_deref() == Ok("1") {
+            command.arg("+mock-tensor-writes");
+        }
+        let (preload_key, helper_name) = if cfg!(target_os = "macos") {
+            ("DYLD_INSERT_LIBRARIES", "stackfix.dylib")
+        } else {
+            ("LD_PRELOAD", "stackfix.so")
+        };
+        let helper = executable.parent().unwrap().join(helper_name);
+        if helper.is_file() {
+            let mut preload = helper.into_os_string();
+            if let Some(existing) = std::env::var_os(preload_key).filter(|value| !value.is_empty())
+            {
+                preload.push(":");
+                preload.push(existing);
+            }
+            command.env(preload_key, preload);
+        }
+        let mut child = command
+            .current_dir(run_dir)
+            .env("DAM_NODE_SOCKET", &socket_path.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file.try_clone()?))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .context("starting node worker")?;
+        let startup = (|| -> Result<(UnixStream, NodeHello)> {
+            let start = Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error.into()),
+                }
+                if let Some(status) = child.try_wait()? {
+                    bail!(
+                        "node exited before connecting: {status}; see {}",
+                        log.display()
+                    );
+                }
+                ensure!(
+                    start.elapsed() < timeout,
+                    "timed out waiting for node connection; see {}",
+                    log.display()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            // macOS accept inherits O_NONBLOCK from the listening socket.
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(timeout))?;
+            stream.set_write_timeout(Some(timeout))?;
+            ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
+            ensure!(
+                read_word(&mut stream)? == 3,
+                "unsupported node protocol version"
+            );
+            let hello = NodeHello {
+                lanes: read_word(&mut stream)?,
+                data_words: read_word(&mut stream)?,
+                config_words: read_word(&mut stream)?,
+                width: read_word(&mut stream)?,
+                height: read_word(&mut stream)?,
+            };
+            ensure!(
+                hello.width >= 3
+                    && hello.width <= 63
+                    && hello.width % 2 == 1
+                    && hello.height == hello.width + 1,
+                "invalid node geometry"
+            );
+            ensure!(
+                hello.lanes == 4 * (hello.width + hello.height) && hello.lanes <= MAX_LANES,
+                "invalid node lane count {}",
+                hello.lanes
+            );
+            ensure!(
+                hello.data_words == 34 && (1..=4096).contains(&hello.config_words),
+                "unsupported node packed vector widths"
+            );
+            Ok((stream, hello))
+        })();
+        let (stream, hello) = match startup {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            hello,
+            child,
+            stream,
+            _socket: socket_path,
+            timeout,
+            finished: false,
+            previous_cycle: None,
+            started: false,
+        })
+    }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The first hardware cycle is a one-time acknowledged coordinate update.
+    pub fn set_location(&mut self, x: u32, y: u32) -> Result<NodeReply> {
+        let ready = vec![false; self.hello.lanes as usize];
+        self.step(4, &[x, y], &[], &ready)
+    }
+
+    pub fn step(
+        &mut self,
+        opcode: u32,
+        config: &[u32],
+        inputs: &[(u32, Vec<u32>)],
+        ready: &[bool],
+    ) -> Result<NodeReply> {
+        ensure!(!self.finished, "node already finished");
+        ensure!(
+            opcode <= 2 || opcode == 4,
+            "step opcode must be 0, 1, 2, or 4"
+        );
+        ensure!(
+            (self.previous_cycle.is_none()) == (opcode == 4),
+            "location must be exactly the first hardware cycle"
+        );
+        ensure!(
+            !self.started || (opcode != 1 && opcode != 2),
+            "configuration/start after start"
+        );
+        ensure!(
+            ready.len() == self.hello.lanes as usize,
+            "ready vector length mismatch"
+        );
+        ensure!(
+            config.len()
+                == if opcode == 1 {
+                    self.hello.config_words as usize
+                } else if opcode == 4 {
+                    2
+                } else {
+                    0
+                },
+            "invalid config length for opcode {opcode}"
+        );
+        ensure!(
+            inputs.len() <= self.hello.lanes as usize && (opcode == 0 || inputs.is_empty()),
+            "invalid input count/opcode"
+        );
+        if opcode == 4 {
+            ensure!(
+                !ready.iter().any(|b| *b),
+                "location request must have zero ready mask"
+            );
+            ensure!(
+                config[0] <= 64 - self.hello.width && config[1] <= 64 - self.hello.height,
+                "location exceeds coordinate capacity"
+            );
+        }
+        let mask_words = (self.hello.lanes as usize + 31) / 32;
+        let mut input_mask = vec![false; ready.len()];
+        let mut bytes = Vec::new();
+        for word in [
+            opcode,
+            config.len() as u32,
+            inputs.len() as u32,
+            mask_words as u32,
+        ] {
+            append_word(&mut bytes, word);
+        }
+        for word in pack_mask(ready) {
+            append_word(&mut bytes, word);
+        }
+        for &word in config {
+            append_word(&mut bytes, word);
+        }
+        for (lane, payload) in inputs {
+            ensure!(*lane < self.hello.lanes, "invalid input lane {lane}");
+            ensure!(!input_mask[*lane as usize], "duplicate input lane {lane}");
+            ensure!(
+                payload.len() == self.hello.data_words as usize,
+                "invalid payload width"
+            );
+            ensure!(payload.last().unwrap() >> 30 == 0, "nonzero data padding");
+            input_mask[*lane as usize] = true;
+            append_word(&mut bytes, *lane);
+            for &word in payload {
+                append_word(&mut bytes, word);
+            }
+        }
+        // Local validation above leaves a usable worker. Once bytes are sent,
+        // a malformed/partial reply poisons the stream and immediately reaps it.
+        let reply = self.exchange(&bytes, opcode, &input_mask, ready);
+        if let Err(error) = reply {
+            // EOF can precede process reaping briefly. Preserve the worker's
+            // own exit status before cleanup kills any still-live process.
+            let mut status = self.child.try_wait();
+            for _ in 0..10 {
+                if !matches!(status, Ok(None)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                status = self.child.try_wait();
+            }
+            let exit = match status {
+                Ok(Some(status)) => status.to_string(),
+                Ok(None) => "still running".to_owned(),
+                Err(error) => format!("could not query status: {error}"),
+            };
+            let context = format!(
+                "worker pid {} after cycle {:?}, status before cleanup: {}",
+                self.child.id(), self.previous_cycle, exit
+            );
+            self.terminate();
+            return Err(error.context(context));
+        }
+        if reply.is_ok() && opcode == 2 {
+            self.started = true;
+        }
+        reply
+    }
+
+    fn exchange(
+        &mut self,
+        request: &[u8],
+        opcode: u32,
+        inputs: &[bool],
+        ready: &[bool],
+    ) -> Result<NodeReply> {
+        self.stream
+            .write_all(request)
+            .context("writing node request")?;
+        ensure!(
+            read_word(&mut self.stream)? == MAGIC,
+            "invalid node reply magic"
+        );
+        let lo = read_word(&mut self.stream)? as u64;
+        let cycle = lo | ((read_word(&mut self.stream)? as u64) << 32);
+        let status = read_word(&mut self.stream)?;
+        ensure!(status & !63 == 0, "unknown node status bits");
+        let expected_ack = match opcode {
+            1 => 8,
+            2 => 16,
+            4 => 32,
+            _ => 0,
+        };
+        ensure!(
+            status & 56 == expected_ack,
+            "hardware command {opcode} was not acknowledged"
+        );
+        let words = read_word(&mut self.stream)? as usize;
+        ensure!(
+            words == (ready.len() + 31) / 32,
+            "reply mask width mismatch"
+        );
+        let count = read_word(&mut self.stream)?;
+        ensure!(count <= self.hello.lanes, "too many node outputs");
+        let mut received = vec![false; ready.len()];
+        for w in 0..words {
+            let bits = read_word(&mut self.stream)?;
+            for b in 0..32 {
+                let lane = w * 32 + b;
+                if bits & (1u32 << b) != 0 {
+                    ensure!(
+                        lane < inputs.len() && inputs[lane],
+                        "node acknowledged unsent input"
+                    );
+                    received[lane] = true;
+                }
+            }
+        }
+        ensure!(
+            cycle == self.previous_cycle.map_or(0, |previous| previous + 1),
+            "non-consecutive node cycle {cycle}"
+        );
+        let mut outputs = Vec::with_capacity(count as usize);
+        let mut seen = vec![false; ready.len()];
+        for _ in 0..count {
+            let lane = read_word(&mut self.stream)?;
+            ensure!(lane < self.hello.lanes, "invalid output lane {lane}");
+            ensure!(
+                ready[lane as usize] && !seen[lane as usize],
+                "unready/duplicate output lane {lane}"
+            );
+            seen[lane as usize] = true;
+            let mut payload = Vec::with_capacity(self.hello.data_words as usize);
+            for _ in 0..self.hello.data_words {
+                payload.push(read_word(&mut self.stream)?);
+            }
+            ensure!(payload.last().unwrap() >> 30 == 0, "nonzero output padding");
+            outputs.push((lane, payload));
+        }
+        self.previous_cycle = Some(cycle);
+        Ok(NodeReply {
+            cycle,
+            status,
+            received,
+            outputs,
+        })
+    }
+
+    pub fn finish(&mut self) -> Result<()> {
+        if self.finished {
+            return Ok(());
+        }
+        let result = self.finish_inner();
+        if result.is_err() {
+            self.terminate();
+        }
+        result
+    }
+
+    fn finish_inner(&mut self) -> Result<()> {
+        let words = (self.hello.lanes + 31) / 32;
+        let mut bytes = Vec::new();
+        for word in [3, 0, 0, words] {
+            append_word(&mut bytes, word);
+        }
+        for _ in 0..words {
+            append_word(&mut bytes, 0);
+        }
+        self.stream
+            .write_all(&bytes)
+            .context("sending node shutdown")?;
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                self.finished = true;
+                let _ = fs::remove_file(&self._socket.0);
+                ensure!(status.success(), "node shutdown failed: {status}");
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < self.timeout,
+                "timed out waiting for node shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn terminate(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.finished = true;
+        let _ = fs::remove_file(&self._socket.0);
+    }
+}
+
+fn pack_mask(mask: &[bool]) -> Vec<u32> {
+    let mut words = vec![0; (mask.len() + 31) / 32];
+    for (lane, bit) in mask.iter().enumerate() {
+        if *bit {
+            words[lane / 32] |= 1u32 << (lane % 32);
+        }
+    }
+    words
+}
+
+impl Drop for NodeWorker {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.terminate();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn masks_cross_word_and_64_bit_boundaries() {
+        let mut bits = vec![false; 88];
+        for i in [0, 31, 32, 63, 64, 87] {
+            bits[i] = true;
+        }
+        assert_eq!(
+            pack_mask(&bits),
+            vec![0x8000_0001, 0x8000_0001, 0x0080_0001]
+        );
+    }
+}

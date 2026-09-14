@@ -1,0 +1,145 @@
+name: bluespec-tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "**"
+
+concurrency:
+  group: bluespec-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Requires a self-hosted runner. Add a custom label like "hwsim-bluespec"
+    # so this doesn't run on every self-hosted machine.
+    runs-on: [self-hosted, hwsim-bluespec]
+    timeout-minutes: 960
+
+    steps:
+      - name: Compute branch workspace
+        id: ws
+        shell: bash
+        run: |
+          SAFE_REF="$(echo '${{ github.ref_name }}' | tr '/' '-' | tr -cd 'a-zA-Z0-9_.-')"
+          echo "safe_ref=${SAFE_REF}" >> "$GITHUB_OUTPUT"
+          echo "BRANCH_DIR=${GITHUB_WORKSPACE}/branches/${SAFE_REF}" >> "$GITHUB_ENV"
+
+      - name: Pre-clean workspace (avoid NFS .nfs* locks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WS="${BRANCH_DIR}"
+          TARGET="${WS}/build/test_results"
+
+          # If a previous job left processes running, NFS can create ".nfs*" files
+          # that make the next "actions/checkout (clean: true)" fail with EBUSY.
+          if command -v lsof >/dev/null 2>&1; then
+            LS_CMD=(lsof)
+            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              LS_CMD=(sudo lsof)
+            fi
+
+            if [ -d "${TARGET}" ]; then
+              PIDS="$("${LS_CMD[@]}" -t +D "${TARGET}" 2>/dev/null | sort -u || true)"
+              if [ -n "${PIDS}" ]; then
+                echo "Killing processes holding files under ${TARGET}: ${PIDS}"
+                if [ "${LS_CMD[0]}" = "sudo" ]; then
+                  sudo kill -TERM ${PIDS} || true
+                  sleep 2
+                  sudo kill -KILL ${PIDS} || true
+                else
+                  kill -TERM ${PIDS} || true
+                  sleep 2
+                  kill -KILL ${PIDS} || true
+                fi
+              fi
+            fi
+          else
+            echo "lsof not found; skipping PID-based cleanup."
+          fi
+
+          # Best-effort: remove lingering NFS temp files left behind by prior jobs.
+          if [ -d "${TARGET}" ]; then
+            find "${TARGET}" -maxdepth 3 -name '.nfs*' -print -delete 2>/dev/null || true
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: branches/${{ steps.ws.outputs.safe_ref }}
+
+      - name: Environment info
+        shell: bash
+        working-directory: ${{ env.BRANCH_DIR }}
+        run: |
+          set -euo pipefail
+          uname -a
+          python3 --version
+          make --version || true
+
+      - name: Run Bluespec tests
+        shell: bash
+        working-directory: ${{ env.BRANCH_DIR }}
+        run: |
+          set -euo pipefail
+          CPUS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) | tr -d '\n' )"
+          JOBS="$(( CPUS / 2 ))"
+          if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
+
+          echo "Detected CPUs: ${CPUS}; running tests with --jobs=${JOBS}"
+
+          rm -rf build/test_results build/test_builds
+          python3 ./run_tests.py --write-json --timeout 600 --jobs "${JOBS}"
+
+      - name: Build mkModernHeteroSystemTest (Bluesim compile+link)
+        if: always()
+        shell: bash
+        working-directory: ${{ env.BRANCH_DIR }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/test_results
+
+          # Ensure artifact represents *this* run (avoid stale outputs).
+          rm -rf \
+            build/bluesim/ModernHeteroSystem_mkModernHeteroSystemTest \
+            build/bin/mkModernHeteroSystemTest_b_sim \
+            build/bin/mkModernHeteroSystemTest_b_sim.so
+
+          {
+            echo "=== b_compile ==="
+            LC_ALL=C LANG=C make b_compile TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest
+            echo "=== b_link ==="
+            LC_ALL=C LANG=C make b_link TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest
+          } > build/test_results/mkModernHeteroSystemTest_build.out 2> build/test_results/mkModernHeteroSystemTest_build.err
+
+      - name: Upload mkModernHeteroSystemTest Bluesim build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mkModernHeteroSystemTest-bluesim-${{ github.run_id }}
+          path: |
+            ${{ env.BRANCH_DIR }}/build/bluesim/ModernHeteroSystem_mkModernHeteroSystemTest/**
+            ${{ env.BRANCH_DIR }}/build/bin/mkModernHeteroSystemTest_b_sim*
+          if-no-files-found: warn
+
+      - name: Upload per-test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test_results-${{ github.run_id }}
+          path: |
+            ${{ env.BRANCH_DIR }}/build/test_results/**/*.out
+            ${{ env.BRANCH_DIR }}/build/test_results/**/*.err
+            ${{ env.BRANCH_DIR }}/build/test_results/results.json
+          if-no-files-found: warn
+
+      - name: Cleanup stale branch workspaces
+        if: always()
+        shell: bash
+        run: |
+          find "${GITHUB_WORKSPACE}/branches" -maxdepth 1 -mindepth 1 -type d -mtime +14 \
+            -exec rm -rf {} + 2>/dev/null || true
+
