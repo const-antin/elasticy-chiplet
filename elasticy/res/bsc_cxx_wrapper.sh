@@ -8,6 +8,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SPLIT_SCRIPT="$SCRIPT_DIR/split_schedule.py"
 NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 
+# BSC emits deeply parenthesised expressions: mkVCInterconnect for the GRID_N=4
+# ModernHeteroSystem is a ~376k line file that exceeds clang's default bracket
+# nesting limit of 256, so b_link failed with "bracket nesting level exceeded".
+# clang names the remedy in the diagnostic; gcc has no such limit and does not
+# accept the flag, so only pass it when the compiler admits to being clang.
+BRACKET_FLAG=""
+if c++ --version 2>/dev/null | grep -qi clang; then
+  BRACKET_FLAG="-fbracket-depth=1024"
+fi
+
 # Parse args to find input .cxx and output .o
 INPUT=""
 OUTPUT=""
@@ -57,7 +67,7 @@ if echo "$INPUT" | grep -q "model_mk.*\.cxx" 2>/dev/null; then
     cat > "$HELPER" <<ENDSCRIPT
 #!/bin/sh
 BASE="\$1"
-c++ $COMPILE_FLAGS -o "\${BASE}.o" "\${BASE}.cxx"
+c++ $BRACKET_FLAG $COMPILE_FLAGS -o "\${BASE}.o" "\${BASE}.cxx"
 ENDSCRIPT
     chmod +x "$HELPER"
 
@@ -69,7 +79,7 @@ ENDSCRIPT
     echo "  [cxx_wrapper] Compiling stub..." >&2
 
     # Compile the stub (the rewritten model file with calling wrapper)
-    c++ $COMPILE_FLAGS -o "$DIR/model_stub_tmp.o" "$INPUT" || exit 1
+    c++ $BRACKET_FLAG $COMPILE_FLAGS -o "$DIR/model_stub_tmp.o" "$INPUT" || exit 1
 
     echo "  [cxx_wrapper] Combining with ld -r..." >&2
 
@@ -85,4 +95,4 @@ ENDSCRIPT
 fi
 
 # Default: pass through to real c++
-exec c++ "$@"
+exec c++ $BRACKET_FLAG "$@"
