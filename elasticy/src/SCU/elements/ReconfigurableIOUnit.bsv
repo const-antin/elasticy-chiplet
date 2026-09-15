@@ -409,19 +409,19 @@ module mkReconfigurableIOUnit#(
   return unit.control.all_outputs_end_token_dequeued;
   `endif
  endmethod
+ // Do not gate credit demand on the memory being idle. The inner unit now
+ // refills ahead of depletion (readCredits < creditLowWatermark), and
+ // `memory.idle` is false while any request is in flight, so ANDing them
+ // reimposes exactly the round-trip serialization that prefetch removed --
+ // measured as a 6-cycle stall every ~5 tiles, halving store throughput.
+ // The low watermark already bounds how far ahead credit runs; the RDA path
+ // (mkReconfigurableIOUnitRDA) never had this gate, which is why the
+ // io_credit prefetch tests pass while the file-backed wrapper stalls.
  method Bool offchip_read_credit_wanted();
-  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
-  return unit.control.offchip_read_credit_wanted && memory.idle;
-  `else
   return unit.control.offchip_read_credit_wanted;
-  `endif
  endmethod
  method Bool offchip_write_credit_wanted();
-  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
-  return unit.control.offchip_write_credit_wanted && memory.idle;
-  `else
   return unit.control.offchip_write_credit_wanted;
-  `endif
  endmethod
  method Action offchip_read_credit_grant(Bool g); unit.control.offchip_read_credit_grant(g); endmethod
  method Action offchip_write_credit_grant(Bool g); unit.control.offchip_write_credit_grant(g); endmethod
