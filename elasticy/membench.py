@@ -450,7 +450,17 @@ def simulate_point(point_dir, size, timeout, cancel, mode="baseline", system="fu
     # cross-talk between concurrent simulations -- not a slow one, so it fails.
     expected = {"save": spec["save"](size), "read": spec["read"](size)}
     topfile, topmodule = SIMULATORS[system]
-    run_logged(["make", "b_sim", f"TOPFILE={topfile}", f"TOPMODULE={topmodule}"],
+    # Mock the tensor reads by default. These are throughput measurements --
+    # data_flits / (last_data_cycle - first_data_cycle) -- so payload values are
+    # irrelevant, and AddressStreamFile reopens the image and rescans from byte
+    # zero for every beat (Bluesim has no $fseek), which costs O(byte address)
+    # per beat and does not finish at the larger sizes. Real reads would also
+    # need a `{file_path_id}.hex` matching the current beat width, and *.hex is
+    # gitignored, so a clean checkout has none and every point failed with
+    # "cannot open 0.hex". Set SIM_ARGS to override.
+    sim_args = os.environ.get("SIM_ARGS", "+mock-tensor-reads")
+    run_logged(["make", "b_sim", f"TOPFILE={topfile}", f"TOPMODULE={topmodule}",
+                f"SIM_ARGS={sim_args}"],
                point_dir / "runtime", point_dir / "simulation.log", timeout,
                stop_at_end=True, cancel=cancel)
     try:
