@@ -21,6 +21,12 @@ function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(Recon
         `ifndef SYNTHESIS
         if (oldCfg matches tagged Tag_AR_Linear .x &&& x.ragged_file_path_id >= 0 &&& result matches tagged Valid .initialCfg) begin
             AddressStreamCfg c = initialCfg;
+            Int#(32) raggedLimit = fromInteger(PathForId::numPathIds);
+            // Never truncate: a wrapped id silently resolves to another
+            // stream's image instead of failing.
+            if (x.ragged_file_path_id >= raggedLimit)
+                $fatal(1, "AddressStreamFile: ragged file_path_id %0d exceeds the %0d-entry path table",
+                       x.ragged_file_path_id, raggedLimit);
             let f <- $fopen(PathForId::pathForId(unpack(truncate(pack(x.ragged_file_path_id)))), "r");
             if (f == InvalidFile) $fatal(1, "Cannot open legacy ragged extent file");
             // Keep each entry's EOF predicate independent. Accumulating an
@@ -65,6 +71,8 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
     Reg#(Maybe#(Tile)) pending <- mkReg(tagged Invalid);
     Reg#(Bool) busy <- mkReg(False);
     Reg#(Bool) mockWrites <- mkReg(False);
+    Reg#(Bool) mockReads <- mkReg(False);
+    Reg#(Bool) scalarMetadata <- mkReg(False);
     Reg#(AddressRequest) request <- mkRegU;
     Reg#(UInt#(64)) cursor <- mkReg(0);
     Reg#(UInt#(64)) target <- mkReg(0);
@@ -83,10 +91,25 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
         `ifndef SYNTHESIS
         // Shape/control validation may discard tensor writes while preserving
         // engine requests and AW events. Real metadata reads are unaffected.
-        if (fileId >= 0 && !(req.write && mockWrites)) begin
+        // Tensor reads may likewise be mocked to zero: timing/control studies
+        // do not depend on payload values, and a strided walk would otherwise
+        // need a full address-indexed image rather than the dense per-tile
+        // sidecar. Metadata streams (scalar_metadata) always read real files --
+        // their values pick experts, offsets and sequence lengths.
+        Bool mocked = (req.write && mockWrites)
+                      || (!req.write && mockReads && !scalarMetadata);
+        if (fileId >= 0 && !mocked) begin
             UInt#(64) bytes = zeroExtend((req.bits + 7) / 8);
             if (bytes == 0 || req.address % bytes != 0)
                 $fatal(1, "AddressStreamFile: beat address must be aligned");
+            Int#(32) pathLimit = fromInteger(PathForId::numPathIds);
+            // Never truncate: a wrapped id silently resolves to another
+            // stream's image, so reads return foreign data and writes
+            // overwrite it. Compiler file_path_ids are frontend op ids and
+            // grow with graph size, so this is reachable on large graphs.
+            if (fileId >= pathLimit)
+                $fatal(1, "AddressStreamFile: file_path_id %0d exceeds the %0d-entry path table",
+                       fileId, pathLimit);
             String path = PathForId::pathForId(unpack(truncate(pack(fileId))));
             File f <- $fopen(path, req.write ? "r+" : "r");
             if (f == InvalidFile && req.write) f <- $fopen(path, "w+");
@@ -135,9 +158,12 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
     method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !isValid(pending));
         reconfiguring.send; enabled <= isValid(c);
         fileId <= isValid(c) ? fromMaybe(?, c).file_path_id : -1;
+        scalarMetadata <= isValid(c) && fromMaybe(?, c).scalar_metadata;
         `ifndef SYNTHESIS
         Bool mock <- $test$plusargs("mock-tensor-writes");
         mockWrites <= mock;
+        Bool mockRd <- $test$plusargs("mock-tensor-reads");
+        mockReads <= mockRd;
         `endif
     endmethod
     method Bool idle = !busy && !isValid(pending);
