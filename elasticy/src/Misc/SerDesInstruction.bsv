@@ -93,7 +93,7 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
         Bit#(32) count = truncate(countBits);
         
         // Assert that the count is smaller than maxInstructions
-        if (count >= fromInteger(valueOf(maxInstructions))) begin
+        if (count > fromInteger(valueOf(maxInstructions))) begin
             `DEBUG_SERDESINSTRUCTION_DISPLAY(("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions)));
             $finish(1);
         end

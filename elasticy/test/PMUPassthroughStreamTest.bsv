@@ -16,6 +16,7 @@ import Vector::*;
 // read token it forwards every stored tile to its data output, in order, followed
 // by the standalone end-of-stream marker. The stream is long enough to span several
 // sets so the continuous linked list / cross-set links are exercised.
+// Nonzero rank and nested boundaries must remain transparent to st and t_st.
 module mkPMUPassthroughStreamTest(Test);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) fifos_in <- replicateM(mkFIFOF);
@@ -47,7 +48,7 @@ module mkPMUPassthroughStreamTest(Test);
         seq
             action
                 let x <- memory_unit.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
-                    rank: 0,
+                    rank: 1,
                     data_input_idx: 0,
                     token_input_idx: 1,
                     token_output_idx: 1,
@@ -73,8 +74,9 @@ module mkPMUPassthroughStreamTest(Test);
                             action
                                 Tile data = extend(pack(gen_ctr));
                                 Bool last = (gen_ctr + 1 == num_tiles);
-                                StopToken st = last ? 1 : 0;
-                                let x = tuple3(tagged Tag_Tile data, st, 0);
+                                StopToken st = last ? 3 : ((gen_ctr % 4 == 3) ? 2 : 0);
+                                TileSt tst = last ? 2 : ((gen_ctr % 4 == 3) ? 1 : 0);
+                                let x = tuple3(tagged Tag_Tile data, st, tst);
                                 fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x,
                                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                                 gen_ctr <= gen_ctr + 1;
@@ -108,6 +110,12 @@ module mkPMUPassthroughStreamTest(Test);
                                 Tile got = data.Tag_Tile;
                                 if (got != extend(pack(recv_ctr))) begin
                                     $display("FAIL: out-of-order tile: got %0d expected %0d", got, recv_ctr);
+                                    $finish(1);
+                                end
+                                StopToken expected_st = (recv_ctr + 1 == num_tiles) ? 3 : ((recv_ctr % 4 == 3) ? 2 : 0);
+                                TileSt expected_tst = (recv_ctr + 1 == num_tiles) ? 2 : ((recv_ctr % 4 == 3) ? 1 : 0);
+                                if (st != expected_st || tst != expected_tst) begin
+                                    $display("FAIL: passthrough changed boundaries at tile %0d: st=%0d t_st=%0d expected %0d/%0d", recv_ctr, st, tst, expected_st, expected_tst);
                                     $finish(1);
                                 end
                                 recv_ctr <= recv_ctr + 1;

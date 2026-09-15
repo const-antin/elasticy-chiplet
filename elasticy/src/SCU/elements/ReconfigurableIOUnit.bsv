@@ -35,7 +35,7 @@ module mkAR_Const#(Bit#(4) stage_position)(AR_Const);
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
   reconfiguring.send;
   if (cfg matches tagged Valid .c &&& c matches tagged Tag_AR_Const .x) begin
-   value <= x.value; left <= x.count; ended <= False;
+   value <= x.value; left <= x.count == 0 ? 1 : x.count; ended <= False;
    id <= GlobalPortID {sid: sid, pid: x.output_idx};
   end else begin left <= 0; ended <= True; end
  endmethod
@@ -248,13 +248,6 @@ module mkReconfigurableIOUnitRDA#(
  Wire#(Bool) writeGrant <- mkDWire(False);
  Reg#(UInt#(32)) readCredits <- mkReg(0);
  Reg#(UInt#(32)) writeCredits <- mkReg(0);
- // Refill ahead of depletion: the group and system sample demand before the
- // hub returns a registered grant. Waiting for request_ready and zero credits
- // serializes this round trip with the next memory request. Four prepaid
- // requests cover that pipeline without requesting an unbounded balance while
- // memory or the output is stalled. Late grants may exceed this low watermark;
- // account_credits retains them, including across stream reconfiguration.
- UInt#(32) creditLowWatermark = 4;
  PulseWire readSpent <- mkPulseWire;
  PulseWire writeSpent <- mkPulseWire;
  PulseWire reconfiguring <- mkPulseWire;
@@ -369,8 +362,8 @@ module mkReconfigurableIOUnitRDA#(
    literalSelected <= isLiteral;
   endmethod
   method Bool all_outputs_end_token_dequeued = engine.done && literal.all_outputs_end_token_dequeued;
-  method Bool offchip_read_credit_wanted = reading && !engine.done && readCredits < creditLowWatermark;
-  method Bool offchip_write_credit_wanted = writing && !engine.done && writeCredits < creditLowWatermark;
+  method Bool offchip_read_credit_wanted = readCredits == 0 && reading && engine.request_ready;
+  method Bool offchip_write_credit_wanted = writeCredits == 0 && writing && engine.request_ready;
   method Action offchip_read_credit_grant(Bool g); readGrant <= g; endmethod
   method Action offchip_write_credit_grant(Bool g); writeGrant <= g; endmethod
  endinterface

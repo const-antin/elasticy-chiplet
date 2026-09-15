@@ -43,12 +43,12 @@ module mkAddressStreamTest(Empty);
                     $fatal(1, "wrong request ", fshow(req));
             endaction
             delay(3);
-            action if(dut.request_ready != (n < 5)) $fatal(1,"pipelined request readiness disagrees with remaining walk"); endaction
+            action if(dut.request_ready) $fatal(1,"credit requested with read outstanding"); endaction
             dut.response.put(zeroExtend(pack(n + 11)));
             action held <= dut.send_data.dataout; endaction
             delay(4);
             action
-                if (dut.send_data.dataout != held || dut.done) $fatal(1, "backpressure lost output");
+                if (dut.send_data.dataout != held || dut.done || dut.request_ready) $fatal(1, "backpressure lost output or requested credit");
                 ChannelMessage m = unpack(fromMaybe(?, dut.send_data.dataout));
                 case (m.body) matches
                     tagged Tag_Data {.d, .st, .lt}: begin
@@ -139,7 +139,7 @@ module mkAddressStreamConfigTest(Empty);
         Vector#(8, UInt#(32)) shape = replicate(0); shape[6]=2; shape[7]=3;
         MetaDataGenCfg metadata = MetaDataGenCfg {output_idx:0,tensor_shape:shape,file_path_id:0};
         c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_MetaDataGen metadata));
-        if(c.bits_per_beat != 32 || c.stride[6] != 12 || c.stride[7] != 4)
+        if(c.bits_per_beat != 32 || c.shape[5] != 6 || c.shape[6] != 1 || c.shape[7] != 1 || c.stride[5] != 4 || !c.scalar_metadata)
             $fatal(1,"FAIL metadata width normalization");
         KVReadCfg kvread = KVReadCfg {output_idx:0,idx_in_idx:1,seq_len_in_idx:2,tensor_shape:shape,out_shape:shape,
             stride:replicate(0),transposed:False,file_path_id:0,trigger_rank:2,row_offset:10};

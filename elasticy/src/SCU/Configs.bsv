@@ -810,10 +810,10 @@ typedef union tagged {
 typedef union tagged {
     void Self;
     struct { PortID input_idx; StopToken trigger_rank; } Pulse;
-    // Start a pulse-like walk from an indexed base. The qualifying control's
-    // physical and logical stops are merged with the configured walk.
-    struct { PortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
     struct { PortID input_idx; UInt#(64) scale; } Address;
+    // Indexed invocation: scale the trigger payload into an address while
+    // preserving its physical/logical stream boundary like Pulse.
+    struct { PortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
     // Read: seq_len walks at position_stride spacing. last_only selects just
     // max(seq_len-1,0), for cache append writes. Zero seq_len emits no reads.
     struct { PortID idx_in_idx; PortID seq_len_in_idx;
@@ -828,6 +828,8 @@ typedef struct {
     Vector#(8, UInt#(64)) stride;
     UInt#(64) base;
     UInt#(32) bits_per_beat;
+    // Scalar control metadata carries physical stops, but no tensor stop.
+    Bool scalar_metadata;
     Bool transposed;
     Int#(32) file_path_id;
     Vector#(8, Bool) ragged;
@@ -839,7 +841,7 @@ function AddressStreamCfg defaultAddressStreamCfg();
     return AddressStreamCfg {direction: tagged Read {output_idx: 0},
         start: tagged Self, shape: replicate(0), stride: replicate(0),
         base: 0, bits_per_beat: fromInteger(valueOf(SizeOf#(Tile))),
-        transposed: False, file_path_id: 0, ragged: replicate(False),
+        scalar_metadata: False, transposed: False, file_path_id: 0, ragged: replicate(False),
         ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid};
 endfunction
 
@@ -930,15 +932,26 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
         end
         tagged Tag_SelectGen .x: begin
             c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.tensor_shape;
-            c.bits_per_beat = 128;
+            c.bits_per_beat = 128; c.scalar_metadata = True;
             let strides = addressStreamDenseStride(c.shape, 16);
             supported = isValid(strides); c.stride = fromMaybe(replicate(0),strides); c.file_path_id = x.file_path_id;
         end
         tagged Tag_MetaDataGen .x: begin
-            c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.tensor_shape;
-            c.bits_per_beat = 32;
+            c.direction = tagged Read {output_idx: x.output_idx};
+            // Verified legacy metadata walks a flat table and stamps 2/3,
+            // independently of the input shape's rank. Generic AddressStream
+            // metadata retains its explicitly supplied shape instead.
+            UInt#(32) entries = 1;
+            Bool overflow = False;
+            for (Integer d=0; d<8; d=d+1) if (x.tensor_shape[d] != 0) begin
+                UInt#(64) next = zeroExtend(entries)*zeroExtend(x.tensor_shape[d]);
+                overflow = overflow || next > zeroExtend(UInt#(32)'(maxBound));
+                entries = truncate(next);
+            end
+            c.shape = replicate(0); c.shape[5] = entries; c.shape[6] = 1; c.shape[7] = 1;
+            c.bits_per_beat = 32; c.scalar_metadata = True;
             let strides = addressStreamDenseStride(c.shape, 4);
-            supported = isValid(strides); c.stride = fromMaybe(replicate(0),strides); c.file_path_id = x.file_path_id;
+            supported = !overflow && isValid(strides); c.stride = fromMaybe(replicate(0),strides); c.file_path_id = x.file_path_id;
         end
         tagged Tag_AR_Random .x: begin
             c.direction = tagged Read {output_idx: x.output_idx};
