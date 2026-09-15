@@ -130,10 +130,10 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
     Reg#(UInt#(8)) rg_self_loop_repeat <- mkReg(0);
-    Array#(Reg#(UInt#(8))) rg_self_loop_counter <- mkCReg(2, 0);
-    Array#(Reg#(Bool)) rg_self_loop_active <- mkCReg(2, False);
+    Reg#(UInt#(8)) rg_self_loop_counter <- mkReg(0);
+    Reg#(Bool) rg_self_loop_active <- mkReg(False);
     Reg#(Bool) rg_self_loop_promotes <- mkReg(True);
-    Array#(Reg#(ChannelMessageBits)) rg_self_loop_token <- mkCRegU(2);
+    Reg#(ChannelMessageBits) rg_self_loop_token <- mkRegU;
     // In self-loop/repeat mode, the wrapper stands in for an external Ref
     // producer on token_in -- so once pmu.token_out delivers ITS OWN
     // standalone end token (there will never be another real Ref to
@@ -145,7 +145,7 @@ module mkMemoryUnit#(
     // which is what queues data_out's own trailing marker) can otherwise
     // never fire, and the unit never reports done. Set when that token_out
     // marker is observed; cleared once the synthesized message is accepted.
-    Array#(Reg#(Bool)) rg_self_loop_end_pending <- mkCReg(2, False);
+    Reg#(Bool) rg_self_loop_end_pending <- mkReg(False);
 
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
@@ -196,65 +196,50 @@ module mkMemoryUnit#(
     // Data_in: present data to PMU (fires first)
     // ================================================================
 
-    // Internal replay owns no physical token FIFO. The configured token
-    // indices are ignored in this mode, so all lanes remain available to data
-    // or unrelated traffic passing through this stage.
-    function Bool isExternalTokenInput(ChannelMessage cm);
-        return rg_self_loop_repeat == 0 && (isMyRef(cm) || isMyEndToken(cm));
-    endfunction
-
-    // Read external FIFO contents independently of internal token presentation.
-    // This avoids coupling token replay to FIFO forwarding/dequeue scheduling.
-    Wire#(Maybe#(ChannelMessageBits)) w_external_token <- mkDWire(tagged Invalid);
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule present_external_token (configured == CONFIGURED
-                                     && rg_self_loop_repeat == 0
-                                     && fromInteger(i) == rg_token_in_idx
-                                     && input_fifos[i].notEmpty);
-            ChannelMessage cm = unpack(input_fifos[i].first);
-            if (isExternalTokenInput(cm))
-                w_external_token <= tagged Valid input_fifos[i].first;
-        endrule
-    end
-
-    rule attach_token_input (!reconfiguring && configured == CONFIGURED
-                             && (rg_self_loop_active[1] || rg_self_loop_end_pending[1]
-                                 || isValid(w_external_token)));
-        if (rg_self_loop_active[1]) begin
-            ChannelMessage cm = unpack(rg_self_loop_token[1]);
-            if (cm.body matches tagged Tag_Data {.inner_data, .st, .t_st}
-                &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
-                Bool is_last = rg_self_loop_counter[1] == rg_self_loop_repeat - 1;
-                Data new_data = tagged Tag_Ref tuple2(addr, is_last);
-                StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
-                pmu.token_in.datain(pack(ChannelMessage {
-                    body: tagged Tag_Data tuple3(new_data, new_st, t_st), id: cm.id
-                }));
-            end
-        end else if (rg_self_loop_end_pending[1]) begin
-            pmu.token_in.datain(pack(ChannelMessage {
-                body: tagged Tag_EndToken, id: fromMaybe(?, my_id)
-            }));
-        end else if (w_external_token matches tagged Valid .bits) begin
-            pmu.token_in.datain(bits);
-        end
-    endrule
-
-    // Data presentation must not depend on same-cycle token output capture.
-    rule attach_data_input if (!reconfiguring);
+    rule attach_inputs if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool token_port = configured == CONFIGURED && rg_self_loop_repeat == 0
-                && fromInteger(i) == rg_token_in_idx;
-            Bool external_ref = token_port && input_fifos[i].notEmpty
-                && isExternalTokenInput(unpack(input_fifos[i].first));
-            Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
-            if (!external_ref && data_port && input_fifos[i].notEmpty) begin
-                ChannelMessage cm = unpack(input_fifos[i].first);
-                if (isMyEndToken(cm)
-                    || (isMyTile(cm) && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))))
-                    pmu.data_in.datain(input_fifos[i].first);
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            // Standalone end tokens are classified by PORT, not by body.
+            let is_for_ref_et = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyEndToken(unpack(input_fifos[i].first)));
+            let is_for_tile_et = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyEndToken(unpack(input_fifos[i].first)));
+
+            let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull);
+            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull);
+
+            if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
+                ChannelMessage cm = unpack(rg_self_loop_token);
+                if (cm.body matches tagged Tag_Data {.inner_data, .st, .t_st}
+                    &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
+                    Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
+                    Data new_data = tagged Tag_Ref tuple2(addr, is_last);
+                    StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
+                    ChannelMessage new_cm = ChannelMessage {
+                        body: tagged Tag_Data tuple3(new_data, new_st, t_st),
+                        id: cm.id
+                    };
+                    pmu.token_in.datain(pack(new_cm));
+                end
+            end else if (rg_self_loop_end_pending && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
+                // Synthesize the standalone end token an external Ref
+                // producer would have sent -- see rg_self_loop_end_pending's
+                // doc. Not sourced from input_fifos at all (self-loop/repeat
+                // mode never reads the real external token_in port), so
+                // there's nothing to dequeue here; dequeue_and_pass just
+                // clears the pending flag once pmu.token_in accepts it.
+                pmu.token_in.datain(pack(ChannelMessage {
+                    body: tagged Tag_EndToken, id: fromMaybe(?, my_id)
+                }));
+            end else if (is_for_ref_in || is_for_ref_et) begin
+                pmu.token_in.datain(input_fifos[i].first);
+            end else if (is_for_tile_et) begin
+                // Not gated on the storage limit: the end token stores nothing, and
+                // holding it back would strand the chunk it is supposed to close.
+                pmu.data_in.datain(input_fifos[i].first);
+            end else if (is_for_tile_in && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))) begin 
+                pmu.data_in.datain(input_fifos[i].first);
             end
-        end
+        end 
     endrule 
 
     // ================================================================
@@ -305,68 +290,65 @@ module mkMemoryUnit#(
         end
     endrule
 
-    PulseWire pw_ref_consumed <- mkPulseWire;
-
-    // A PMU token acceptance must retire its source FIFO in the same cycle.
-    // Output forwarding can be blocked by accumulator/end-token rules even
-    // when token_in accepts. Coupling the dequeue to that forwarding rule let
-    // the PMU accept a reference again on the next cycle (GH #18 accum_chunk).
-    (* conflict_free = "dequeue_data_tile, dequeue_external_token" *)
-    rule dequeue_external_token (!reconfiguring && configured == CONFIGURED
-                                 && rg_self_loop_repeat == 0
-                                 && !rg_self_loop_active[1] && !rg_self_loop_end_pending[1]
-                                 && pmu.token_in.accept);
+    function Bool dequeueAndPassHasWork();
+        Bool has_work = rg_self_loop_active || rg_self_loop_end_pending;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (fromInteger(i) == rg_token_in_idx && input_fifos[i].notEmpty
-                && isExternalTokenInput(unpack(input_fifos[i].first))) begin
-                ChannelMessage cm = unpack(input_fifos[i].first);
-                if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}
-                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
-                    pw_ref_consumed.send();
-                input_fifos[i].deq;
-            end
+            Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+            Bool is_ref_input = configured == CONFIGURED
+                && fromInteger(i) == rg_token_in_idx
+                && input_fifos[i].notEmpty
+                && (isMyRef(unpack(input_fifos[i].first))
+                    || isMyEndToken(unpack(input_fifos[i].first)));
+            Bool has_ref_output = fromInteger(i) == rg_token_out_idx
+                && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
+            Bool has_tile_output = fromInteger(i) == rg_data_out_idx
+                && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
+            Bool has_passthrough = !is_data_in_port
+                && input_fifos[i].notEmpty && output_fifos[i].notFull;
+            has_work = has_work || is_ref_input || has_ref_output
+                || has_tile_output || has_passthrough;
         end
-    endrule
+        return has_work;
+    endfunction
 
-    // Retire an accepted internal token even when unrelated output forwarding
-    // is blocked (notably while the data-side end token is consumed).
-    rule retire_self_loop_token (!reconfiguring && configured == CONFIGURED
-                                 && (rg_self_loop_active[1] || rg_self_loop_end_pending[1])
-                                 && pmu.token_in.accept);
-        if (rg_self_loop_active[1]) begin
-            if (rg_self_loop_counter[1] == rg_self_loop_repeat - 1) begin
-                rg_self_loop_active[1] <= False;
-                ChannelMessage orig_cm = unpack(rg_self_loop_token[1]);
-                if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
-                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
-                    pw_ref_consumed.send();
-            end
-            rg_self_loop_counter[1] <= rg_self_loop_counter[1] + 1;
-        end else begin
-            rg_self_loop_end_pending[1] <= False;
-        end
-    endrule
+    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
+    rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
+        Bool dec_rank = False;
 
-    // Classify token inputs before either consumer rule runs. Reading the
-    // token FIFO's first method inside dequeue_and_pass conflicts with the
-    // external-token dequeue on production CReg FIFOs, even when no forwarding
-    // occurs. Passing only this classification keeps their actual accesses disjoint.
-    Vector#(NUM_PORTS, Wire#(Bool)) w_external_ref <- replicateM(mkDWire(False));
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule classify_external_ref (configured == CONFIGURED
-                                    && rg_self_loop_repeat == 0
-                                    && fromInteger(i) == rg_token_in_idx
-                                    && input_fifos[i].notEmpty);
-            ChannelMessage cm = unpack(input_fifos[i].first);
-            w_external_ref[i] <= isExternalTokenInput(cm);
-        endrule
-    end
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty
+                                 &&& (isMyRef(unpack(input_fifos[i].first))
+                                      || isMyEndToken(unpack(input_fifos[i].first))));
+            Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
 
-    // Internal capture does not access forwarding FIFOs.
-    rule capture_self_loop_token (!reconfiguring && configured == CONFIGURED
-                                  && rg_self_loop_repeat > 0
-                                  && !rg_self_loop_active[0] && !rg_self_loop_end_pending[0]
-                                  && isValid(pmu.token_out.dataout));
+            let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
+
+            let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+            let self_loop_end_in = rg_self_loop_end_pending && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+
+            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || has_ref_out || has_tile_out) begin
+
+                if (self_loop_ref_in && pmu.token_in.accept) begin
+                    if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
+                        rg_self_loop_active <= False;
+                        ChannelMessage orig_cm = unpack(rg_self_loop_token);
+                        if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
+                            &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
+                            dec_rank = True;
+                    end
+                    rg_self_loop_counter <= rg_self_loop_counter + 1;
+                end else if (self_loop_end_in && pmu.token_in.accept) begin
+                    rg_self_loop_end_pending <= False;
+                end else if (is_for_ref_in && pmu.token_in.accept) begin
+                    ChannelMessage cm = unpack(input_fifos[i].first);
+                    if (cm.body matches tagged Tag_Data {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin
+                        dec_rank = True;
+                    end 
+                    input_fifos[i].deq;
+                end 
+                
+                if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active && !rg_self_loop_end_pending) begin
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
@@ -392,50 +374,15 @@ module mkMemoryUnit#(
                         // Ref producer on token_in, so it must also
                         // substitute for that producer's own closing signal
                         // -- see rg_self_loop_end_pending's doc.
-                        rg_self_loop_end_pending[0] <= True;
+                        rg_self_loop_end_pending <= True;
                         if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] ET: rg_ref_end_token_acked set True (self-loop), synthesizing token_in end", $time, x, y);
                     end else begin
-                        rg_self_loop_token[0] <= pack(ref_cm);
-                        rg_self_loop_active[0] <= True;
-                        rg_self_loop_counter[0] <= 0;
+                        rg_self_loop_token <= pack(ref_cm);
+                        rg_self_loop_active <= True;
+                        rg_self_loop_counter <= 0;
                         if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
                     end
-    endrule
-
-    function Bool dequeueAndPassHasWork();
-        Bool has_work = False;
-        Bool can_forward_ref = rg_self_loop_repeat == 0;
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
-            Bool is_ref_input = w_external_ref[i];
-            Bool has_ref_output = can_forward_ref && fromInteger(i) == rg_token_out_idx
-                && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
-            Bool has_tile_output = fromInteger(i) == rg_data_out_idx
-                && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
-            Bool has_passthrough = !is_data_in_port && !is_ref_input
-                && !has_ref_output && !has_tile_output
-                && input_fifos[i].notEmpty && output_fifos[i].notFull;
-            // Match actions in dequeue_and_pass, not merely pending inputs.
-            has_work = has_work || (has_ref_output && can_forward_ref)
-                || has_tile_output || has_passthrough;
-        end
-        return has_work;
-    endfunction
-
-    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
-    (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
-    rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool is_for_ref_in = w_external_ref[i];
-            Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
-
-            let has_ref_out = (rg_self_loop_repeat == 0 &&& fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
-            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
-
-            if (is_for_ref_in || has_ref_out || has_tile_out) begin
-
-                if (has_ref_out && rg_self_loop_repeat == 0) begin
+                end else if (has_ref_out && rg_self_loop_repeat == 0) begin
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
@@ -463,29 +410,28 @@ module mkMemoryUnit#(
             end
         end
 
-    endrule
-
-    rule refund_consumed_ref (pw_ref_consumed);
-        if (rg_par_credit_active) begin
-            // Lump-refund once every chunks_per_mg refs (see the
-            // rg_par_credit_* comment above canon_rank_count): earlier
-            // refs in the m-group refund nothing on their own, but
-            // nothing is lost -- the whole m-group's rows land in one
-            // shot on the last expected ref, well before the next
-            // matrix's store would otherwise stall on stale credit.
-            UInt#(8) next_ctr = rg_par_credit_ref_ctr + 1;
-            if (next_ctr >= rg_par_chunks_per_mg) begin
-                rg_par_credit_ref_ctr <= 0;
-                w_rank_dec_amt <= unpack(zeroExtend(pack(rg_par_heads_per_mg)));
+        if (dec_rank) begin
+            if (rg_par_credit_active) begin
+                // Lump-refund once every chunks_per_mg refs (see the
+                // rg_par_credit_* comment above canon_rank_count): earlier
+                // refs in the m-group refund nothing on their own, but
+                // nothing is lost -- the whole m-group's rows land in one
+                // shot on the last expected ref, well before the next
+                // matrix's store would otherwise stall on stale credit.
+                UInt#(8) next_ctr = rg_par_credit_ref_ctr + 1;
+                if (next_ctr >= rg_par_chunks_per_mg) begin
+                    rg_par_credit_ref_ctr <= 0;
+                    w_rank_dec_amt <= unpack(zeroExtend(pack(rg_par_heads_per_mg)));
+                end else begin
+                    rg_par_credit_ref_ctr <= next_ctr;
+                end
             end else begin
-                rg_par_credit_ref_ctr <= next_ctr;
+                w_rank_dec_amt <= 1;
             end
-        end else begin
-            w_rank_dec_amt <= 1;
+            // Chunk released: rearm the release-on-end-token one-shot for the next
+            // stream through this unit.
+            pw_release_counted_clr.send();
         end
-        // Chunk released: rearm the release-on-end-token one-shot for the next
-        // stream through this unit.
-        pw_release_counted_clr.send();
     endrule
 
     // ================================================================
@@ -518,8 +464,8 @@ module mkMemoryUnit#(
                     end else begin
                         rg_self_loop_repeat <= buff.repeat_cfg.count;
                     end
-                    rg_self_loop_active[1] <= False;
-                    rg_self_loop_end_pending[1] <= False;
+                    rg_self_loop_active <= False;
+                    rg_self_loop_end_pending <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
                     if (buff.parallel matches tagged Valid .pc) begin
@@ -559,8 +505,8 @@ module mkMemoryUnit#(
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
             rg_self_loop_repeat <= 0;
-            rg_self_loop_active[1] <= False;
-            rg_self_loop_end_pending[1] <= False;
+            rg_self_loop_active <= False;
+            rg_self_loop_end_pending <= False;
             rg_par_credit_active <= False;
             rg_par_credit_ref_ctr <= 0;
         end

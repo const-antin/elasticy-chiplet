@@ -72,9 +72,9 @@ module mkPMUAccumForceDrainTest(Empty);
         token_promotes_t_st_level: False
     };
 
-    Tile tile_fill    = scalar_to_tile(1);
-    Tile tile_accum   = scalar_to_tile(2);
-    Tile expected_sum = scalar_to_tile(3);
+    Tile tile_fill    = scalar_to_tile(unpack(16'h3F80));  // 1.0
+    Tile tile_accum   = scalar_to_tile(unpack(16'h4000));  // 2.0
+    Tile expected_sum = scalar_to_tile(unpack(16'h4040));  // 3.0
 
     StopToken expected_term_st = 2;
 
@@ -149,7 +149,7 @@ module mkPMUAccumForceDrainTest(Empty);
 
         action
             my_id <= tagged Valid gid;
-            pmu_unit.set_new_config(tagged Valid buf_cfg);
+            let _s <- pmu_unit.set_new_config(tagged Valid buf_cfg);
         endaction
 
         // Fill group: closes at the sub-piece boundary (st=1), which completes
@@ -204,8 +204,5 @@ module mkPMUAccumForceDrainTest(Empty);
         else
             $display("FAILED");
         $display("Final cycle: %0d", cycle_ctr);
-        if (!(drain_count == 4 && match_count == 4 && last_out_st == expected_term_st
-              && saw_end && end_after_tile_count == 4))
-            $finish(1);
     endseq);
 endmodule

@@ -121,7 +121,7 @@ module mkCounter#(
                 id: gen_id
             };
 
-            `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx_to_use.Valid), " and max is ", fshow(max_to_use)));
+            `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx_to_use.Valid), " and max_idx is ", fshow(max_idx.Valid)));
         end
     endrule
 
@@ -194,24 +194,8 @@ module mkCounter#(
             rg_trigger_ended <= False;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-        end else if (new_config matches tagged Valid .v &&& v matches tagged Tag_FlatMapCounter .x) begin
-            // Always triggered, and the count arrives with each trigger tile.
-            // `max_idx` starts Valid 0 so `compute`'s `isValid(max_idx)` guard
-            // admits the rule; the real count is learned on the trigger and
-            // used via `max_to_use` in the same cycle.
-            output_idx <= x.output_idx;
-            max_idx <= tagged Valid 0;
-            rg_dynamic_max <= True;
-            my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
-            triggered <= True;
-            cur_idx[0] <= tagged Invalid;
-            rg_count_complete <= False;
-            rg_trigger_ended <= False;
-            next_configured = CONFIGURED;
-            rg_outputs_end_token_acked[0] <= False;
         end else begin
             max_idx <= tagged Invalid;
-            rg_dynamic_max <= False;
             rg_count_complete <= False;
             rg_trigger_ended <= False;
             rg_outputs_end_token_acked[0] <= True;

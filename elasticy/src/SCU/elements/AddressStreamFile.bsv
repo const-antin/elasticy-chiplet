@@ -4,6 +4,7 @@ import Configs::*;
 import Parameters::*;
 import Types::*;
 import GetPut::*;
+import FIFOF::*;
 import PathForId::*;
 import Vector::*;
 
@@ -68,7 +69,7 @@ endinterface
 module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)(AddressStreamFile);
     Reg#(Int#(32)) fileId <- mkReg(-1);
     Reg#(Bool) enabled <- mkReg(False);
-    Reg#(Maybe#(Tile)) pending <- mkReg(tagged Invalid);
+    FIFOF#(Tile) pending <- mkAddressStreamQueue;
     Reg#(Bool) busy <- mkReg(False);
     Reg#(Bool) mockWrites <- mkReg(False);
     Reg#(Bool) mockReads <- mkReg(False);
@@ -82,10 +83,10 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
     `ifndef SYNTHESIS
     Reg#(File) handle <- mkRegU;
     `endif
-    rule reply (pending matches tagged Valid .v &&& !reconfiguring);
-        responses.put(v); pending <= tagged Invalid;
+    rule reply (pending.notEmpty && !reconfiguring);
+        responses.put(pending.first); pending.deq;
     endrule
-    rule start (enabled && !busy && !isValid(pending) && !reconfiguring);
+    rule start (enabled && !busy && pending.notFull && !reconfiguring);
         let req <- requests.get;
         request <= req;
         `ifndef SYNTHESIS
@@ -117,7 +118,7 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
             handle <= f;
             target <= (req.address / bytes) * (zeroExtend((req.bits + 3) / 4) + 1);
             cursor <= 0; busy <= True; digitIndex <= 0; accumulator <= 0;
-        end else if (!req.write) pending <= tagged Valid 0;
+        end else if (!req.write) pending.enq(0);
         `else
         $fatal(1, "Connect mkReconfigurableIOUnitRDA to memory for synthesis");
         `endif
@@ -152,10 +153,10 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
         if (request.write) $fwrite(handle, "\n");
         $fclose(handle);
         busy <= False;
-        if (!request.write) pending <= tagged Valid accumulator;
+        if (!request.write) pending.enq(accumulator);
     endrule
     `endif
-    method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !isValid(pending));
+    method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !pending.notEmpty);
         reconfiguring.send; enabled <= isValid(c);
         fileId <= isValid(c) ? fromMaybe(?, c).file_path_id : -1;
         scalarMetadata <= isValid(c) && fromMaybe(?, c).scalar_metadata;
@@ -166,6 +167,6 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
         mockReads <= mockRd;
         `endif
     endmethod
-    method Bool idle = !busy && !isValid(pending);
+    method Bool idle = !busy && !pending.notEmpty;
 endmodule
 endpackage
