@@ -1,0 +1,128 @@
+[
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 2,
+    "phase": "save",
+    "before": 0.4413793103448276,
+    "after": 0.39751552795031053,
+    "delta": -0.04386378239451705
+  },
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 2,
+    "phase": "read",
+    "before": 0.46715328467153283,
+    "after": 0.4155844155844156,
+    "delta": -0.05156886908711722
+  },
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 20,
+    "phase": "save",
+    "before": 0.5714285714285714,
+    "after": 0.6666666666666666,
+    "delta": 0.09523809523809523
+  },
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 20,
+    "phase": "read",
+    "before": 0.5333333333333333,
+    "after": 0.41025641025641024,
+    "delta": -0.12307692307692308
+  },
+  {
+    "mode": "baseline",
+    "N": 1,
+    "limit": 2,
+    "phase": "save",
+    "before": 0.23880597014925373,
+    "after": 0.2302158273381295,
+    "delta": -0.008590142811124218
+  },
+  {
+    "mode": "baseline",
+    "N": 1,
+    "limit": 2,
+    "phase": "read",
+    "before": 0.23703703703703705,
+    "after": 0.2318840579710145,
+    "delta": -0.0051529790660225505
+  },
+  {
+    "mode": "baseline",
+    "N": 1,
+    "limit": 20,
+    "phase": "save",
+    "before": 0.3137254901960784,
+    "after": 0.3137254901960784,
+    "delta": 0.0
+  },
+  {
+    "mode": "baseline",
+    "N": 1,
+    "limit": 20,
+    "phase": "read",
+    "before": 0.26229508196721313,
+    "after": 0.26229508196721313,
+    "delta": 0.0
+  },
+  {
+    "mode": "baseline_internal",
+    "N": 2,
+    "limit": 2,
+    "phase": "save",
+    "before": 0.5423728813559322,
+    "after": 0.3855421686746988,
+    "delta": -0.1568307126812334
+  },
+  {
+    "mode": "baseline_internal",
+    "N": 2,
+    "limit": 2,
+    "phase": "read",
+    "before": 0.5079365079365079,
+    "after": 0.34408602150537637,
+    "delta": -0.16385048643113154
+  },
+  {
+    "mode": "repeat",
+    "N": 2,
+    "limit": 2,
+    "phase": "read",
+    "before": 0.7314285714285714,
+    "after": 0.6754617414248021,
+    "delta": -0.05596683000376934
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 2,
+    "limit": 2,
+    "phase": "save",
+    "before": 0.5203252032520326,
+    "after": 0.5203252032520326,
+    "delta": 0.0
+  },
+  {
+    "mode": "baseline",
+    "N": 128,
+    "limit": 2,
+    "phase": "save",
+    "before": 0.9992681141741888,
+    "after": 0.9968362131905573,
+    "delta": -0.002431900983631552
+  },
+  {
+    "mode": "baseline",
+    "N": 128,
+    "limit": 2,
+    "phase": "read",
+    "before": 1.0,
+    "after": 0.9777989973740749,
+    "delta": -0.02220100262592506
+  }
+]

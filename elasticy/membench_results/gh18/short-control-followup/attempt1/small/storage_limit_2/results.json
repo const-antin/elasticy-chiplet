@@ -1,0 +1,85 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "2f7add7e973df838969da2bd865f3e6421721d8e4c212623ada90d89e1c60596",
+  "simulator_sha256": "ab96325f2bdf38783507b6cbb02db00e0c81f51597bcf34eb1200b904156ceaa",
+  "harness_sha256": "2f880408b0e65cf3d47b755f8e35d1b07ef0fe1de8ccf5b73c236eb2e59abe7d",
+  "storage_limit": 2,
+  "buffer_rank": 1,
+  "mode": "baseline",
+  "system": "small",
+  "expected_flits": {
+    "save": "32*N",
+    "read": "The issue's attached rank-1 baseline."
+  },
+  "target_ports": [
+    "save",
+    "read"
+  ],
+  "points": [
+    {
+      "tiles": 1,
+      "save": {
+        "count": 32,
+        "first_cycle": 654,
+        "last_cycle": 793,
+        "throughput": 0.2302158273381295
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 684,
+        "last_cycle": 822,
+        "throughput": 0.2318840579710145
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 2,
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 799,
+        "throughput": 0.4413793103448276
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 685,
+        "last_cycle": 821,
+        "throughput": 0.47058823529411764
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 128,
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4753,
+        "throughput": 0.9992681141741888
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 815,
+        "last_cycle": 4911,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 4096,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    }
+  ]
+}

@@ -1,0 +1,266 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "927709d57c580ea85f45dc3ebaae2e6959ebc2a95ac196c08313e4a07957ada1",
+  "simulator_sha256": "f46c61cdc7706fe57ca5374e3dae924e2412ecb08d5e9bc3d3189dbc371e3807",
+  "harness_sha256": "2f880408b0e65cf3d47b755f8e35d1b07ef0fe1de8ccf5b73c236eb2e59abe7d",
+  "storage_limit": 20,
+  "buffer_rank": 2,
+  "mode": "retile_b2l",
+  "system": "full",
+  "target_ports": [
+    "save",
+    "read"
+  ],
+  "points": [
+    {
+      "tiles": 2,
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 724,
+        "throughput": 0.9142857142857143
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 698,
+        "last_cycle": 921,
+        "throughput": 0.28699551569506726
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "retile_geometry": {
+        "n": 2,
+        "m": 2,
+        "rows_per_mgroup": 16,
+        "cols_per_chunk": 1
+      },
+      "retile_group_timing": {
+        "grouping": "rows_per_mgroup * matrix_columns output tiles",
+        "groups": [
+          {
+            "group": 0,
+            "count": 32,
+            "first_cycle": 698,
+            "last_cycle": 809,
+            "throughput": 0.2882882882882883,
+            "idle_cycles_within_group": 80,
+            "idle_cycles_before_group": null
+          },
+          {
+            "group": 1,
+            "count": 32,
+            "first_cycle": 814,
+            "last_cycle": 921,
+            "throughput": 0.29906542056074764,
+            "idle_cycles_within_group": 76,
+            "idle_cycles_before_group": 4
+          }
+        ]
+      }
+    },
+    {
+      "tiles": 4,
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 796,
+        "throughput": 0.9014084507042254
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 732,
+        "last_cycle": 1101,
+        "throughput": 0.34688346883468835
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 128,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "retile_geometry": {
+        "n": 2,
+        "m": 2,
+        "rows_per_mgroup": 16,
+        "cols_per_chunk": 2
+      },
+      "retile_group_timing": {
+        "grouping": "rows_per_mgroup * matrix_columns output tiles",
+        "groups": [
+          {
+            "group": 0,
+            "count": 64,
+            "first_cycle": 732,
+            "last_cycle": 910,
+            "throughput": 0.3595505617977528,
+            "idle_cycles_within_group": 115,
+            "idle_cycles_before_group": null
+          },
+          {
+            "group": 1,
+            "count": 64,
+            "first_cycle": 915,
+            "last_cycle": 1101,
+            "throughput": 0.34408602150537637,
+            "idle_cycles_within_group": 123,
+            "idle_cycles_before_group": 4
+          }
+        ]
+      }
+    },
+    {
+      "tiles": 8,
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 940,
+        "throughput": 0.8951048951048951
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 804,
+        "last_cycle": 1442,
+        "throughput": 0.4012539184952978
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "retile_geometry": {
+        "n": 2,
+        "m": 2,
+        "rows_per_mgroup": 16,
+        "cols_per_chunk": 4
+      },
+      "retile_group_timing": {
+        "grouping": "rows_per_mgroup * matrix_columns output tiles",
+        "groups": [
+          {
+            "group": 0,
+            "count": 128,
+            "first_cycle": 804,
+            "last_cycle": 1138,
+            "throughput": 0.38323353293413176,
+            "idle_cycles_within_group": 207,
+            "idle_cycles_before_group": null
+          },
+          {
+            "group": 1,
+            "count": 128,
+            "first_cycle": 1143,
+            "last_cycle": 1442,
+            "throughput": 0.4280936454849498,
+            "idle_cycles_within_group": 172,
+            "idle_cycles_before_group": 4
+          }
+        ]
+      }
+    },
+    {
+      "tiles": 16,
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1228,
+        "throughput": 0.89198606271777
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 948,
+        "last_cycle": 2251,
+        "throughput": 0.39293937068303914
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "retile_geometry": {
+        "n": 2,
+        "m": 2,
+        "rows_per_mgroup": 16,
+        "cols_per_chunk": 8
+      },
+      "retile_group_timing": {
+        "grouping": "rows_per_mgroup * matrix_columns output tiles",
+        "groups": [
+          {
+            "group": 0,
+            "count": 256,
+            "first_cycle": 948,
+            "last_cycle": 1691,
+            "throughput": 0.3445491251682369,
+            "idle_cycles_within_group": 488,
+            "idle_cycles_before_group": null
+          },
+          {
+            "group": 1,
+            "count": 256,
+            "first_cycle": 1696,
+            "last_cycle": 2251,
+            "throughput": 0.46126126126126127,
+            "idle_cycles_within_group": 300,
+            "idle_cycles_before_group": 4
+          }
+        ]
+      }
+    },
+    {
+      "tiles": 32,
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1811,
+        "throughput": 0.88504753673293
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1236,
+        "last_cycle": 3956,
+        "throughput": 0.3764705882352941
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 1024,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "retile_geometry": {
+        "n": 2,
+        "m": 2,
+        "rows_per_mgroup": 16,
+        "cols_per_chunk": 16
+      },
+      "retile_group_timing": {
+        "grouping": "rows_per_mgroup * matrix_columns output tiles",
+        "groups": [
+          {
+            "group": 0,
+            "count": 512,
+            "first_cycle": 1236,
+            "last_cycle": 2788,
+            "throughput": 0.32989690721649484,
+            "idle_cycles_within_group": 1041,
+            "idle_cycles_before_group": null
+          },
+          {
+            "group": 1,
+            "count": 512,
+            "first_cycle": 2793,
+            "last_cycle": 3956,
+            "throughput": 0.4402407566638005,
+            "idle_cycles_within_group": 652,
+            "idle_cycles_before_group": 4
+          }
+        ]
+      }
+    }
+  ]
+}

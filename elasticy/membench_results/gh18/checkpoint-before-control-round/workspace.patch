@@ -1,0 +1,2612 @@
+diff --git a/membench.md b/membench.md
+index ea028d6b..1ae0e67e 100644
+--- a/membench.md
++++ b/membench.md
+@@ -5,9 +5,8 @@ Profile `test/Programs/Compiled/PMUMaxPerformance.bsv` for
+ with `storage_limit: 20`. Bufferize uses **rank 1**: the `[1,1,1,32,N]` tensor
+ contains 32 buffered chunks of N tiles each.
+ 
+-Implementation and execution live in `.worktrees/membench`, on branch
+-`bug/pmu_performance`. This worktree contains the current source edits,
+-the local dependency sources, and a copy of the existing system simulator.
++Run from the repository root on branch `bug/pmu_performance`. The simulator
++must be rebuilt after hardware changes before running the benchmark.
+ 
+ ## Measurement
+ 
+@@ -44,29 +43,19 @@ The branch commits the example, runner/tests, all measured JSON/CSV and plots,
+ per-point programs/instructions, and losslessly compressed logs (`*.log.gz`).
+ The existing simulator binary and runtime/build caches are not committed.
+ 
+-The measured run also used pre-existing hardware source and input edits. These
+-are captured in `membench_results/reproduction-baseline.patch`, with the base
+-commit and affected paths recorded in `reproduction-baseline.json`. They are
+-kept as a reproduction artifact rather than silently included as hardware fixes.
+-On a **fresh checkout** of this branch, apply them before encoding:
++The reproduction-baseline changes were merged in `623dde1d`. The retained
++`membench_results/reproduction-baseline.patch` documents the original setup;
++do not reapply it to this branch. Existing results identify their exact source
++and simulator with SHA256 fingerprints.
++
++Build the current hardware before measuring it:
+ 
+ ```sh
+-git apply --check membench_results/reproduction-baseline.patch
+-git apply membench_results/reproduction-baseline.patch
++make b_compile b_link TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest
+ ```
+ 
+-The original `.worktrees/membench` already has this baseline applied. Do not
+-apply it there again. Plot-only mode and the harness tests do not need the patch.
+-The patched source fingerprint matches the rank-1 results' `source_sha256`.
+-
+-For an exact replay, reuse the same existing simulator launcher and `.so` from
+-the original benchmark worktree in `build/bin/`; its `.so` SHA256 is recorded in
+-each `results.json`. Ensure the usual Bluespec toolchain and local dependency
+-sources are installed. If that simulator is unavailable, building a new one
+-from the patched source is a separate prerequisite; compare its results as a new
+-run, since the archived measurements used the identified prebuilt simulator.
+-
+-Use Python 3, matplotlib, and the normal Bluespec encoder toolchain.
++Use Python 3 and the normal Bluespec encoder toolchain. Matplotlib is needed
++for plots; `--no-plots` saves JSON/CSV and traces without it.
+ `DEBUG_INTERCONNECT` must be `1` in `src/DebugFlags.bsv`. The full-system
+ simulator at `build/bin/mkModernHeteroSystemTest_b_sim` must already exist and
+ match the hardware configuration you intend to benchmark. The script **reuses
+@@ -108,6 +97,59 @@ seconds (three hours per point); `--build-timeout` controls encoding commands
+ separately and defaults to 1800 seconds. These timeouts use wall-clock time;
+ reported throughput always uses simulated cycle endpoints.
+ 
++## Fast diagnostic fixture
++
++Build the two-router fixture once, then encode and simulate points with the same
++runner. It contains one IO group, one PMU group, and the production handshake
++bridge, preserving the original (5,9) -> (4,9) path and token self-loop.
++
++```sh
++make b_compile b_link TOPFILE=test/PMUSmallFabric.bsv TOPMODULE=mkPMUSmallFabric
++python3 membench.py --system small --point 4 --storage-limit 2 --no-plots --output build/membench_diagnostic
++```
++
++Small-system results live under `<output>/small/` and are labeled in JSON and
++plots. They are diagnostic evidence only: the fixture has no neighbor PMUs.
++Its IO and PMU share the production off-chip credit arbiter, so local spill and
++two-client credit contention can be tested. Distributed spilling and contention
++across the full grid still require the full system. Use small cases while iterating; rebuild and
++run the full system for the final performance and integration gates.
++
++## Additional modes and correctness
++
++Select `--mode baseline`, `accum_chunk`, `accum_group`, `repeat`,
++`retile_l2b`, or `retile_b2l`. The modes use the same first-to-last cycle metric.
++Non-baseline results go under `<output>/<mode>/storage_limit_<limit>/`.
++
++| Mode | Input/output transformation | Output flits | Required ports |
++| --- | --- | --- | --- |
++| baseline | 32 chunks of N tiles, unchanged | 32N | store, read |
++| accum_chunk | Sum N tiles within each chunk | 32 | store |
++| accum_group | Sum four chunks element-wise, eight groups | 8N | store |
++| repeat | Replay each chunk four times | 128N | read |
++| retile_l2b | Row-major [32,N] to blocked [2,n,16,N/n] | 32N | store, read |
++| retile_b2l | Blocked [2,n,16,N/n] to row-major [32,N] | 32N | store, read |
++
++Retile currently sweeps N=2..1024 at storage limit 20. It uses n=2 column
++blocks through N=256, n=4 at N=512, and n=8 at N=1024, so the 8-bit
++`cols_per_chunk` field never overflows. Results record the per-point geometry.
++N=1 is excluded. Storage limit 2 retile is not yet covered.
++The other modes sweep N=1..1024 at both storage limits. Each applicable port
++must exceed 0.9 individually; these definitions do not establish a passing run.
++
++Each new run checks mode-specific counts and compares output payloads with
++captured PMU input: identity, chunk replay, blocked permutation, or lane-wise
++modular integer addition. The accumulation oracle checks that the source uses
++matching integer Scalar/SCALAR_W widths. Results record `payload_correctness`.
++These are PMU data checks, not independent checks of IO-generated input or
++output stop-token levels. Older results lacking that field have not necessarily
++been payload-checked; do not infer correctness from counts alone.
++
++```sh
++python3 membench.py --mode repeat --point 4 --storage-limit 2 --no-plots --output build/membench_modes
++python3 membench.py --mode retile_b2l --point 4 --no-plots --output build/membench_modes
++```
++
+ ## Outputs and execution
+ 
+ Outputs are under `membench_results/storage_limit_2/` and
+@@ -134,7 +176,7 @@ another encoder concurrently: encoders share build outputs and the worktree's
+ `instructions.hex`.
+ 
+ A full invocation replaces saved measurements. `--point` and `--resume` merge
+-only when source and simulator fingerprints match; use a new output directory
++only when source, simulator, and harness fingerprints match; use a new output directory
+ for different configurations. Failed reruns remove obsolete plots; use
+ `--plot-only --storage-limit 2` (or `20`) to visualize the available completed
+ subset, explicitly labeled as partial.
+@@ -155,3 +197,12 @@ Those superseded measurements and logs are preserved in
+ `membench_results/rank2_archive/`. Seven points completed at storage limit 2;
+ the larger interrupted traces are retained but are not reported as completed
+ measurements. The active sweeps both use rank 1.
++
++Retile results also include `retile_group_timing`, using fixed output groups of
++`rows_per_mgroup * matrix_columns` tiles. Each group reports its first-to-last
++output throughput, idle cycles within the group, and idle cycles between the
++previous group's last output and its first output. These supplement the unchanged
++full-window metric; group boundaries come from geometry, not detected gaps.
++Initial buffering is excluded from both read windows, but the full-window metric
++includes waits while subsequent groups are stored. Group timing alone does not
++prove all data was ready at the first output or identify the cause of an idle cycle.
+diff --git a/membench.py b/membench.py
+index 9c547c19..69a590d8 100644
+--- a/membench.py
++++ b/membench.py
+@@ -19,33 +19,195 @@ from threading import Event
+ ROOT = Path(__file__).resolve().parent
+ PROGRAM = Path("test/Programs/Compiled/PMUMaxPerformance.bsv")
+ SYSTEM = "src/System/ModernHeteroSystem.bsv"
++SIMULATORS = {
++    "full": (SYSTEM, "mkModernHeteroSystemTest"),
++    "small": ("test/PMUSmallFabric.bsv", "mkPMUSmallFabric"),
++}
+ SIZES = [2**i for i in range(11)]
+ END = "Printer received end token"
+ CYCLE = re.compile(r"\[CC:\s*(\d+)\]")
+ SAVE = re.compile(r"VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(4,\s*9\):")
+ DATA = re.compile(r"\bTag_Data\s*(?:<|\{\s*tpl_1:)\s*(?:tagged\s+)?Tag_(?:Tile|Scalar)\b")
++PAYLOAD = re.compile(r"\bTag_(Tile|Scalar)\s+'h([0-9a-fA-F]+)\b")
+ PARAMETER = re.compile(r"\btypedef\s+\d+\s+NUM_TILES_PER_GROUP\s*;")
+ STORAGE = re.compile(r"\bstorage_limit:\s*\d+")
+ BUFFER_RANK = re.compile(r"Tag_Bufferize\s+BufferizeConfig\s*\{\s*rank:\s*(\d+)")
++ACCUM_RANK = re.compile(r"\baccum_rank:\s*tagged\s+Invalid\b")
++REPEAT_CFG = re.compile(r"\brepeat_cfg:\s*RepeatConfig\s*\{[^{}]*\}")
++PARALLEL = re.compile(r"\bparallel:\s*tagged\s+Invalid\b")
++BUFFERIZE_RANK = re.compile(r"(Tag_Bufferize\s+BufferizeConfig\s*\{\s*rank:\s*)\d+")
++OUT_SHAPE = re.compile(r"out_shape:\s*vecFromListPad\(.*?, 0\)(?=\s*,\s*stride:)", re.S)
++TENSOR_SHAPE = re.compile(r"tensor_shape:\s*vecFromListPad\(.*?, 0\)(?=\s*,\s*out_shape:)", re.S)
+ 
++CHUNKS = 32                        # the program always emits 32 chunks per stream
++TILES = "fromInteger(valueOf(NUM_TILES_PER_GROUP))"
++HALF_TILES = "fromInteger(valueOf(TDiv#(NUM_TILES_PER_GROUP, 2)))"
++REPEAT_COUNT = 4                   # repeat mode replays each chunk this many times
++ACCUM_GROUPS = 8                   # accum_group: 8 groups x 4 chunks == CHUNKS
++ACCUM_CHUNKS = CHUNKS // ACCUM_GROUPS
++RETILE_N = 2                       # retile block geometry, mirroring PMUParallel{L2B,B2L}Test
++RETILE_M = 2
+ 
+-def parameterize(source, tiles, storage_limit):
++
++def retile_geometry(tiles):
++    """Use the fewest power-of-two column blocks that fit ParallelConfig."""
++    if tiles < 2 or tiles % 2:
++        raise ValueError("Retile requires an even number of columns, at least two")
++    chunks = RETILE_N
++    while tiles // chunks > 255:
++        chunks *= 2
++    if tiles % chunks:
++        raise ValueError("Retile columns must divide evenly into column blocks")
++    return {"n": chunks, "m": RETILE_M,
++            "rows_per_mgroup": CHUNKS // RETILE_M,
++            "cols_per_chunk": tiles // chunks}
++
++
++def shape_literal(dims):
++    """Build a vecFromListPad(Cons(..)) shape literal; innermost dimension last."""
++    body = "Nil"
++    for dim in reversed(dims):
++        body = f"Cons({dim}, {body})"
++    return f"vecFromListPad({body}, 0)"
++
++
++def retile_mode(direction, rank):
++    """A retile (ParallelConfig) sweep in one direction.
++
++    Linear input has shape [rows, columns]. Blocked input has shape
++    [row groups, column chunks, rows per group, columns per chunk], matching
++    the four stop-token levels in PMUParallelB2LTest. Both contain 32*N tiles.
++    """
++    return {
++        "fields": {
++            "rank": rank,
++            "repeat_cfg": f"repeat_cfg: RepeatConfig {{ count: 1, rank: {rank}, promotes: False }}",
++            "parallel": ("parallel: tagged Valid ParallelConfig { "
++                         f"n: {RETILE_N}, m: {RETILE_M}, "
++                         f"rows_per_mgroup: {CHUNKS // RETILE_M}, "
++                         f"cols_per_chunk: {HALF_TILES}, mode: {direction} }}"),
++        },
++        # A permutation: every stored tile is read back exactly once.
++        "shape": ([CHUNKS, TILES] if direction == "Linear_To_Blocked" else
++                  [RETILE_M, RETILE_N, CHUNKS // RETILE_M, HALF_TILES]),
++        "save": lambda n: CHUNKS * n,
++        "read": lambda n: CHUNKS * n,
++        "targets": ("save", "read"),
++        # storage_limit 2 cannot hold an m x n block group, so that sweep is skipped.
++        "limits": (20,),
++        # cols_per_chunk = N / RETILE_N must be a whole number, so N == 1 is excluded.
++        "sizes": [n for n in SIZES if n >= RETILE_N],
++        "doc": f"Retile {direction} with m={RETILE_M}; column blocks fit the 8-bit width field.",
++    }
++
++
++# Each mode specialises the shared PMUMaxPerformance program and declares the
++# exact flit counts a correct run must produce on each port. The issue requires
++# tx > 0.9 only on the ports named in "targets", but both are always measured.
++MODES = {
++    "baseline": {
++        "fields": {},
++        "shape": None,
++        "save": lambda n: CHUNKS * n,
++        "read": lambda n: CHUNKS * n,
++        "targets": ("save", "read"),
++        "limits": (2, 20),
++        "sizes": SIZES,
++        "doc": "The issue's attached rank-1 baseline.",
++    },
++    "accum_chunk": {
++        # npDrain(2) == 1, so the accumulator drains at the st=1 chunk close, and
++        # npSub(2) == 0 rewinds the RMW cursor on every tile: a chunk's N tiles
++        # collapse element-wise onto one accumulator slot and emit one tile.
++        "fields": {"accum_rank": "accum_rank: tagged Valid 2"},
++        "shape": None,
++        "save": lambda n: CHUNKS * n,
++        "read": lambda n: CHUNKS,
++        "targets": ("save",),
++        "limits": (2, 20),
++        "sizes": SIZES,
++        "doc": "Accumulate within a chunk: N tiles -> 1 tile, 32 tiles out.",
++    },
++    "accum_group": {
++        # out_shape [1,1,8,4,N] promotes the 4-chunk group to a real stop-token
++        # level (st=2), which the flat baseline shape does not have. npDrain(3) == 2
++        # drains at that group close and npSub(3) == 1 rewinds per chunk, so four
++        # chunks accumulate element-wise into N tiles per group.
++        "fields": {"accum_rank": "accum_rank: tagged Valid 3"},
++        "shape": [1, 1, ACCUM_GROUPS, ACCUM_CHUNKS, TILES],
++        "save": lambda n: CHUNKS * n,
++        "read": lambda n: ACCUM_GROUPS * n,
++        "targets": ("save",),
++        "limits": (2, 20),
++        "sizes": SIZES,
++        "doc": f"Accumulate across chunks: {ACCUM_CHUNKS} chunks -> 1, {ACCUM_GROUPS} groups out.",
++    },
++    "repeat": {
++        # rank 1 replays the unit closed by st=1, i.e. one chunk. The baseline's
++        # repeat_cfg rank of 2 would never fire: no st=2 exists in that stream.
++        "fields": {"repeat_cfg": f"repeat_cfg: RepeatConfig {{ count: {REPEAT_COUNT}, rank: 1, promotes: False }}"},
++        "shape": None,
++        "save": lambda n: CHUNKS * n,
++        "read": lambda n: REPEAT_COUNT * CHUNKS * n,
++        "targets": ("read",),
++        "limits": (2, 20),
++        "sizes": SIZES,
++        "doc": f"Replay each chunk {REPEAT_COUNT}x on the read side.",
++    },
++    "retile_l2b": retile_mode("Linear_To_Blocked", 1),
++    "retile_b2l": retile_mode("Blocked_To_Linear", 2),
++}
++
++
++def parameterize(source, tiles, storage_limit, mode="baseline"):
+     if len(PARAMETER.findall(source)) != 1 or len(STORAGE.findall(source)) != 1:
+         raise ValueError("Expected exactly one NUM_TILES_PER_GROUP typedef and storage_limit field")
+-    return STORAGE.sub(f"storage_limit: {storage_limit}",
+-                       PARAMETER.sub(f"typedef {tiles} NUM_TILES_PER_GROUP;", source))
++    source = STORAGE.sub(f"storage_limit: {storage_limit}",
++                         PARAMETER.sub(f"typedef {tiles} NUM_TILES_PER_GROUP;", source))
++    spec = MODES[mode]
++    fields, shape = spec["fields"], spec["shape"]
++    if mode.startswith("retile"):
++        geometry = retile_geometry(tiles)
++        if geometry["n"] != RETILE_N:
++            fields = dict(fields)
++            fields["parallel"] = fields["parallel"].replace(
++                f"n: {RETILE_N},", f"n: {geometry['n']},", 1).replace(
++                    HALF_TILES, str(geometry["cols_per_chunk"]))
++            if mode == "retile_b2l":
++                shape = [geometry["m"], geometry["n"],
++                         geometry["rows_per_mgroup"], geometry["cols_per_chunk"]]
++    patterns = {"accum_rank": ACCUM_RANK, "repeat_cfg": REPEAT_CFG, "parallel": PARALLEL}
++    for field, replacement in fields.items():
++        if field == "rank":
++            pattern, replacement = BUFFERIZE_RANK, lambda m, r=replacement: f"{m[1]}{r}"
++        else:
++            pattern = patterns[field]
++        source, count = pattern.subn(replacement, source)
++        if count != 1:
++            raise ValueError(f"Expected exactly one {field} field to specialise for mode {mode}; "
++                             f"substituted {count}")
++    if shape is not None:
++        literal = shape_literal(shape)
++        for name, pattern in (("tensor_shape", TENSOR_SHAPE), ("out_shape", OUT_SHAPE)):
++            source, count = pattern.subn(f"{name}: {literal}", source)
++            if count != 1:
++                raise ValueError(f"Expected exactly one {name} to rewrite for mode {mode}; "
++                                 f"substituted {count}")
++    return source
+ 
+ 
+ def point_color(throughput):
+     return "green" if throughput >= 0.99 else "yellow" if throughput >= 0.9 else "red"
+ 
+ 
+-def measure(lines):
++def measure(lines, expected=None):
+     """Count payload transfers up to the end marker, with gaps in the span."""
+     ports = {name: {"count": 0, "first_cycle": None, "last_cycle": None}
+              for name in ("save", "read")}
+     ended = False
+     for line in lines:
++        if line.startswith("Error:") or re.search(r"\b(?:FAIL|FATAL):?\s", line):
++            raise ValueError(f"Simulation reported an error: {line.strip()}")
+         if END in line:
+             ended = True
+             break
+@@ -71,11 +233,144 @@ def measure(lines):
+         if port["count"] < 2 or port["last_cycle"] <= port["first_cycle"]:
+             raise ValueError(f"Undefined {name} throughput: fewer than two data cycles")
+         port["throughput"] = port["count"] / (port["last_cycle"] - port["first_cycle"])
+-    if ports["save"]["count"] != ports["read"]["count"]:
+-        raise ValueError(f"Save/read data counts differ: {ports}")
++    if expected is None:
++        if ports["save"]["count"] != ports["read"]["count"]:
++            raise ValueError(f"Save/read data counts differ: {ports}")
++    else:
++        for name, want in expected.items():
++            if ports[name]["count"] != want:
++                raise ValueError(f"Expected {want} {name} data flits, observed {ports[name]['count']}")
+     return ports
+ 
+ 
++def measure_retile_groups(lines, size):
++    """Supplement the full-window metric with fixed, geometry-defined groups.
++
++    Boundaries come from the retile shape, never from observed idle gaps. This
++    describes timing; it does not assume every group was fully ready at first read.
++    """
++    cycles = []
++    ended = False
++    for line in lines:
++        if END in line:
++            ended = True
++            break
++        if "Printer received message:" in line and DATA.search(line):
++            match = CYCLE.search(line)
++            if match is None:
++                raise ValueError("Missing cycle in retile output")
++            cycles.append(int(match[1]))
++    if not ended or len(cycles) != CHUNKS * size:
++        raise ValueError("Incomplete retile group timing")
++    if any(b <= a for a, b in zip(cycles, cycles[1:])):
++        raise ValueError("Retile output cycles must increase")
++    group_size = retile_geometry(size)["rows_per_mgroup"] * size
++    groups = []
++    for start in range(0, len(cycles), group_size):
++        group = cycles[start:start + group_size]
++        groups.append({
++            "group": start // group_size, "count": len(group),
++            "first_cycle": group[0], "last_cycle": group[-1],
++            "throughput": len(group) / (group[-1] - group[0]),
++            "idle_cycles_within_group": group[-1] - group[0] - (len(group) - 1),
++            "idle_cycles_before_group": None if start == 0 else group[0] - cycles[start - 1] - 1,
++        })
++    return {"grouping": "rows_per_mgroup * matrix_columns output tiles",
++            "groups": groups}
++
++
++def retile_indices(rows, cols, row_groups, col_chunks):
++    """Row-major indices visited by a blocked traversal of a tile matrix."""
++    if rows % row_groups or cols % col_chunks:
++        raise ValueError("Retile dimensions must divide the matrix")
++    block_rows, block_cols = rows // row_groups, cols // col_chunks
++    return [row * cols + col
++            for group in range(row_groups) for chunk in range(col_chunks)
++            for row in range(group * block_rows, (group + 1) * block_rows)
++            for col in range(chunk * block_cols, (chunk + 1) * block_cols)]
++
++
++def add_payloads(payloads, scalar_width):
++    """Sum integer tile lanes modulo their width, without cross-lane carries."""
++    if any(kind != "Tile" for kind, _ in payloads):
++        raise ValueError("Accumulation oracle requires tile payloads")
++    values = [value for _, value in payloads]
++    mask = (1 << scalar_width) - 1
++    result = 0
++    for shift in range(0, max((value.bit_length() for value in values), default=0), scalar_width):
++        result |= (sum((value >> shift) & mask for value in values) & mask) << shift
++    return ("Tile", result)
++
++
++def accumulation_scalar_width():
++    """Require the source's integer lane layout used by Types.add_tile."""
++    parameters = (ROOT / "src/Parameters.bsv").read_text()
++    types = (ROOT / "src/Types.bsv").read_text()
++    scalar = re.search(r"^#define\s+SCALAR_C\s+(\d+)\b", parameters, re.M)
++    lane = re.search(r"\btypedef\s+(\d+)\s+SCALAR_W\s*;", types)
++    if (scalar is None or lane is None or scalar[1] != lane[1]
++            or "typedef Int#(SCALAR_C) Scalar;" not in parameters):
++        raise ValueError("Accumulation oracle requires matching integer Scalar and SCALAR_W widths")
++    return int(scalar[1])
++
++
++def validate_payloads(lines, size, mode):
++    """Check PMU output against its captured input, preserving chunk order.
++
++    Baseline, repeat, and retile preserve payload bits; accumulation performs
++    lane-wise modular integer addition, matching the configured Scalar format.
++    Counts are checked by measure before this function is called.
++    """
++    if mode not in MODES:
++        raise ValueError(f"No payload oracle for mode {mode}")
++    payloads = {"save": [], "read": []}
++    for line in lines:
++        if END in line:
++            break
++        if not DATA.search(line):
++            continue
++        name = "save" if SAVE.search(line) else "read" if "Printer received message:" in line else None
++        if name is None:
++            continue
++        match = PAYLOAD.search(line)
++        if match is None:
++            raise ValueError(f"Cannot decode {name} payload")
++        payloads[name].append((match[1], int(match[2], 16)))
++    saved = payloads["save"]
++    copies = REPEAT_COUNT if mode == "repeat" else 1
++    expected = [payload for start in range(0, len(saved), size)
++                for _ in range(copies) for payload in saved[start:start + size]]
++    if mode.startswith("retile"):
++        geometry = retile_geometry(size)
++        order = retile_indices(CHUNKS, size, geometry["m"], geometry["n"])
++        if len(saved) != len(order):
++            raise ValueError("Retile input does not contain one complete matrix")
++        if mode == "retile_l2b":
++            expected = [saved[index] for index in order]
++        else:
++            # Each input position names a row-major output position.
++            expected = [None] * len(saved)
++            for index, payload in zip(order, saved):
++                expected[index] = payload
++    if mode.startswith("accum"):
++        width = accumulation_scalar_width()
++        if mode == "accum_chunk":
++            expected = [add_payloads(saved[start:start + size], width)
++                        for start in range(0, len(saved), size)]
++        else:
++            expected = [add_payloads([saved[start + chunk * size + col]
++                                      for chunk in range(ACCUM_CHUNKS)], width)
++                        for start in range(0, len(saved), ACCUM_CHUNKS * size)
++                        for col in range(size)]
++    if len(expected) != len(payloads["read"]):
++        raise ValueError("Payload sequence lengths differ")
++    for index, (want, got) in enumerate(zip(expected, payloads["read"])):
++        if want != got:
++            raise ValueError(f"Output payload mismatch at flit {index}: expected {want}, observed {got}")
++    return {"status": "passed", "checked_flits": len(expected),
++            "oracle": "captured PMU input payloads in mode-specific order"}
++
++
+ def run_logged(command, cwd, log, timeout, stop_at_end=False, cancel=None):
+     """Watch a disk log without retaining huge traces; reap the whole process group."""
+     env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+@@ -142,18 +437,30 @@ def prepare_runtime(root, point_dir):
+     return runtime
+ 
+ 
+-def simulate_point(point_dir, size, timeout, cancel):
+-    run_logged(["make", "b_sim", f"TOPFILE={SYSTEM}", "TOPMODULE=mkModernHeteroSystemTest"],
++def simulate_point(point_dir, size, timeout, cancel, mode="baseline", system="full"):
++    spec = MODES[mode]
++    # Mode-specific expected flit counts: 32*N stored, and a read count that the
++    # mode's transform determines (reduced by accum, multiplied by repeat,
++    # preserved by retile). A mismatch means a wrong run -- stale instructions, or
++    # cross-talk between concurrent simulations -- not a slow one, so it fails.
++    expected = {"save": spec["save"](size), "read": spec["read"](size)}
++    topfile, topmodule = SIMULATORS[system]
++    run_logged(["make", "b_sim", f"TOPFILE={topfile}", f"TOPMODULE={topmodule}"],
+                point_dir / "runtime", point_dir / "simulation.log", timeout,
+                stop_at_end=True, cancel=cancel)
+-    with (point_dir / "simulation.log").open() as log:
+-        point = {"tiles": size, **measure(log)}
+-    # The fixture emits 32 groups of N tiles. Catch stale/wrong instructions,
+-    # including accidental cross-talk between concurrent runs.
+-    if point["save"]["count"] != 32 * size:
+-        raise ValueError(f"Expected {32 * size} data flits for {size} tiles; "
+-                         f"observed {point['save']['count']}; see {point_dir / 'simulation.log'}")
+-    return point
++    try:
++        with (point_dir / "simulation.log").open() as log:
++            measurements = measure(log, expected)
++            log.seek(0)
++            correctness = validate_payloads(log, size, mode)
++            result = {"tiles": size, **measurements, "payload_correctness": correctness}
++            if mode.startswith("retile"):
++                result["retile_geometry"] = retile_geometry(size)
++                log.seek(0)
++                result["retile_group_timing"] = measure_retile_groups(log, size)
++            return result
++    except ValueError as error:
++        raise ValueError(f"{error}; see {point_dir / 'simulation.log'}") from error
+ 
+ 
+ def write_results(out, results):
+@@ -199,8 +506,14 @@ def plot_results(out, results):
+         ax.set_ylim(0, upper)
+         ax.set_xlabel("Chunk size · NUM_TILES_PER_GROUP (tiles)")
+         ax.set_ylabel("Throughput (data flits / cycle)")
+-        ax.set_title(title + f" · rank: {results['buffer_rank']} · storage_limit: {results['storage_limit']}"
+-                     + f"\n{len(points)} / 11 sweep points · first-to-last data flit window", loc="left", pad=14)
++        mode = results.get("mode", "baseline")
++        total = len(MODES[mode]["sizes"])
++        target = " (target port)" if port in MODES[mode]["targets"] else " (not a target port)"
++        ax.set_title(title + f" · mode: {mode}{target}"
++                     + f" · rank: {results['buffer_rank']} · storage_limit: {results['storage_limit']}"
++                     + f"\n{results.get('system', 'full')} system · {len(points)} / {total} sweep points"
++                     + " · first-to-last data flit window",
++                     loc="left", pad=14)
+         ax.grid(True, alpha=0.2)
+         ax.axhline(0.99, color="green", linewidth=0.6, alpha=0.35, linestyle="--")
+         ax.axhline(0.90, color="#b59a00", linewidth=0.6, alpha=0.35, linestyle="--")
+@@ -212,10 +525,12 @@ def plot_results(out, results):
+         plt.close(fig)
+ 
+ 
+-def fingerprint():
++def fingerprint(system="full"):
+     digest = hashlib.sha256()
+     paths = [ROOT / PROGRAM, ROOT / "Makefile", ROOT / "res/Include_Makefile.mk"]
+     paths += sorted((ROOT / "src").rglob("*.bsv"))
++    if system == "small":
++        paths.append(ROOT / SIMULATORS[system][0])
+     for path in paths:
+         digest.update(str(path.relative_to(ROOT)).encode())
+         digest.update(path.read_bytes())
+@@ -224,25 +539,36 @@ def fingerprint():
+ 
+ def sweep(args, out):
+     source = (ROOT / PROGRAM).read_text()
+-    parameterize(source, 1, args.storage_limit)
+-    rank_match = BUFFER_RANK.search(source)
++    spec = MODES[args.mode]
++    probe = parameterize(source, MODES[args.mode]["sizes"][0], args.storage_limit, args.mode)
++    rank_match = BUFFER_RANK.search(probe)
+     if rank_match is None:
+         raise ValueError("Cannot identify Bufferize rank in the benchmark program")
+     flags = (ROOT / "src/DebugFlags.bsv").read_text()
+     if not re.search(r"`define\s+DEBUG_INTERCONNECT\s+1\b", flags):
+         raise ValueError("Enable DEBUG_INTERCONNECT=1 in src/DebugFlags.bsv for save measurements")
+-    signature = fingerprint()
+-    simulator = ROOT / "build/bin/mkModernHeteroSystemTest_b_sim.so"
++    signature = fingerprint(args.system)
++    harness_signature = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
++    topmodule = SIMULATORS[args.system][1]
++    simulator = ROOT / f"build/bin/{topmodule}_b_sim.so"
+     binary_signature = hashlib.sha256(simulator.read_bytes()).hexdigest()
+     results = {"metric": "data_flits / (last_data_cycle - first_data_cycle)",
+                "save_destination": {"x": 4, "y": 9, "port": 0},
+                "source_sha256": signature, "simulator_sha256": binary_signature,
+-               "storage_limit": args.storage_limit, "buffer_rank": int(rank_match[1]), "points": []}
++               "harness_sha256": harness_signature,
++               "storage_limit": args.storage_limit, "buffer_rank": int(rank_match[1]),
++               "mode": args.mode, "system": args.system,
++               "expected_flits": {"save": "32*N", "read": spec["doc"]},
++               "target_ports": list(spec["targets"]), "points": []}
+     if (args.point or args.resume) and (out / "results.json").exists():
+         results = json.loads((out / "results.json").read_text())
+         if (results["source_sha256"] != signature or results["simulator_sha256"] != binary_signature
+-                or results["storage_limit"] != args.storage_limit):
+-            raise ValueError("Sources, simulator, or storage limit differ from saved sweep; use a fresh --output directory")
++                or results["storage_limit"] != args.storage_limit
++                or results.get("mode", "baseline") != args.mode
++                or results.get("system", "full") != args.system
++                or results.get("harness_sha256") != harness_signature):
++            raise ValueError("Sources, simulator, harness, storage limit, or mode differ from saved sweep; "
++                             "use a fresh --output directory")
+         if args.point:
+             results["points"] = [p for p in results["points"] if p["tiles"] != args.point]
+     write_results(out, results)
+@@ -250,8 +576,8 @@ def sweep(args, out):
+     for port in ("save", "read"):
+         for extension in ("png", "svg"):
+             (out / f"{port}.{extension}").unlink(missing_ok=True)
+-    if not (ROOT / "build/bin/mkModernHeteroSystemTest_b_sim").exists():
+-        raise ValueError("No system simulator found at build/bin/mkModernHeteroSystemTest_b_sim; build it first")
++    if not (ROOT / f"build/bin/{topmodule}_b_sim").exists():
++        raise ValueError(f"No simulator found at build/bin/{topmodule}_b_sim; build it first")
+     generated = ROOT / "build/membench/PMUMaxPerformance.bsv"
+     generated.parent.mkdir(parents=True, exist_ok=True)
+     instructions = ROOT / "instructions.hex"
+@@ -261,13 +587,14 @@ def sweep(args, out):
+     futures = []
+     try:
+         completed = {p["tiles"] for p in results["points"]}
+-        for size in [args.point] if args.point else SIZES:
++        for size in [args.point] if args.point else spec["sizes"]:
+             if args.resume and size in completed:
+                 continue
+-            print(f"[storage_limit={args.storage_limit}, {size:4} tiles] encoding and simulating…", flush=True)
++            print(f"[{args.mode}, storage_limit={args.storage_limit}, {size:4} tiles] "
++                  "encoding and simulating…", flush=True)
+             point_dir = out / f"tiles_{size:04}"
+             point_dir.mkdir(parents=True, exist_ok=True)
+-            variant = parameterize(source, size, args.storage_limit)
++            variant = parameterize(source, size, args.storage_limit, args.mode)
+             generated.write_text(variant)
+             (point_dir / "PMUMaxPerformance.bsv").write_text(variant)
+             run_logged(["make", "lightning", f"TOPFILE={generated.relative_to(ROOT)}",
+@@ -275,12 +602,13 @@ def sweep(args, out):
+                        point_dir / "encode.log", args.build_timeout)
+             (point_dir / "instructions.hex").write_bytes(instructions.read_bytes())
+             prepare_runtime(ROOT, point_dir)
+-            futures.append(pool.submit(simulate_point, point_dir, size, args.timeout, cancel))
++            futures.append(pool.submit(simulate_point, point_dir, size, args.timeout, cancel, args.mode, args.system))
+         for future in as_completed(futures):
+             point = future.result()
+             results["points"].append(point)
+             write_results(out, results)
+-            print(f"[storage_limit={args.storage_limit}, {point['tiles']:4} tiles] save={point['save']['throughput']:.6f}, "
++            print(f"[{args.mode}, storage_limit={args.storage_limit}, {point['tiles']:4} tiles] "
++                  f"save={point['save']['throughput']:.6f}, "
+                   f"read={point['read']['throughput']:.6f}, "
+                   f"data flits={point['save']['count']}", flush=True)
+     finally:
+@@ -299,30 +627,49 @@ def main():
+     modes.add_argument("--point", type=int, choices=SIZES, help="Run only this chunk size; merge into matching saved sweep")
+     modes.add_argument("--plot-only", action="store_true", help="Recreate plots from results.json without building or simulating")
+     parser.add_argument("--output", type=Path, default=ROOT / "membench_results")
+-    parser.add_argument("--storage-limit", type=int, choices=(2, 20), help="Run only this storage limit (default: both, 2 then 20)")
++    parser.add_argument("--system", choices=SIMULATORS, default="full",
++                        help="small: two-router on-chip diagnostic; full: integration benchmark (default)")
++    parser.add_argument("--storage-limit", type=int, choices=(2, 20), help="Run only this storage limit (default: the mode's limits)")
++    parser.add_argument("--mode", choices=sorted(MODES), default="baseline",
++                        help="; ".join(f"{name}: {spec['doc']}" for name, spec in sorted(MODES.items())))
+     parser.add_argument("--resume", action="store_true", help="Keep matching completed points and run only missing points")
++    parser.add_argument("--no-plots", action="store_true", help="Save measurements without requiring matplotlib")
+     parser.add_argument("--jobs", type=int, default=4, help="Concurrent simulations, each with private inputs (default: 4)")
+     parser.add_argument("--timeout", type=float, default=10800, help="Simulation timeout per point, seconds (default: 10800)")
+     parser.add_argument("--build-timeout", type=float, default=1800, help="Timeout per build/encoding command, seconds")
+     args = parser.parse_args()
++    if args.no_plots and args.plot_only:
++        parser.error("--no-plots cannot be combined with --plot-only")
+     if args.timeout <= 0 or args.build_timeout <= 0 or args.jobs < 1:
+         parser.error("Timeouts and jobs must be positive")
++    spec = MODES[args.mode]
++    if args.storage_limit is not None and args.storage_limit not in spec["limits"]:
++        parser.error(f"mode {args.mode} supports storage limits {list(spec['limits'])}, not {args.storage_limit}")
++    if args.point is not None and args.point not in spec["sizes"]:
++        parser.error(f"mode {args.mode} sweeps {spec['sizes']}, which excludes {args.point}")
+     base = args.output.resolve()
++    if args.system == "small":
++        base = base / "small"
++    # Keep the baseline layout exactly as the committed results expect it, and
++    # give every other mode its own subtree.
++    if args.mode != "baseline":
++        base = base / args.mode
+     try:
+-        limits = [args.storage_limit] if args.storage_limit is not None else [2, 20]
++        limits = [args.storage_limit] if args.storage_limit is not None else list(spec["limits"])
+         for limit in limits:
+             args.storage_limit = limit
+             out = base / f"storage_limit_{limit}"
+             out.mkdir(parents=True, exist_ok=True)
+             results = json.loads((out / "results.json").read_text()) if args.plot_only else sweep(args, out)
+-            plot_results(out, results)
++            if not args.no_plots:
++                plot_results(out, results)
+     except (OSError, ValueError, RuntimeError, ImportError) as error:
+         print(f"membench: {error}", file=sys.stderr)
+         return 1
+     except KeyboardInterrupt:
+         print("membench: interrupted; stopped child processes and restored instructions.hex", file=sys.stderr)
+         return 130
+-    print(f"Saved measurements and plots to {base}")
++    print(f"Saved measurements{' and plots' if not args.no_plots else ''} to {base}")
+     return 0
+ 
+ 
+diff --git a/src/SCU/elements/ReconfigurableIOUnit.bsv b/src/SCU/elements/ReconfigurableIOUnit.bsv
+index d516606e..d7ace843 100644
+--- a/src/SCU/elements/ReconfigurableIOUnit.bsv
++++ b/src/SCU/elements/ReconfigurableIOUnit.bsv
+@@ -2224,13 +2224,15 @@ module mkMetaDataGen#(
+     rule stream (opened && r.ready() && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
+         let sel128 <- r.read(nextIdx);
+         Tile tile = zeroExtend(pack(sel128));
+-        StopToken st = (nextIdx == 63) ? 4 : 3;
++        // Scalar metadata has two trailing singleton tile dimensions, like
++        // SelectGen: ordinary entries close two levels; the final closes three.
++        StopToken st = (nextIdx + 1 == numLines) ? 3 : 2;
+         output_message <= tagged Valid ChannelMessage {
+             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
+             id: id
+         };
+         nextIdxStaged <= tagged Valid (nextIdx + 1);
+-        if (nextIdx == 63) begin
++        if (nextIdx + 1 == numLines) begin
+             rg_pending_end_token <= True;
+         end
+     endrule
+diff --git a/src/SCU/elements/ReconfigurableMemoryUnit.bsv b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+index 4092df2f..93f527d1 100644
+--- a/src/SCU/elements/ReconfigurableMemoryUnit.bsv
++++ b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+@@ -290,15 +290,67 @@ module mkMemoryUnit#(
+         end
+     endrule
+ 
++    PulseWire pw_ref_consumed <- mkPulseWire;
++
++    // A PMU token acceptance must retire its source FIFO in the same cycle.
++    // Output forwarding can be blocked by accumulator/end-token rules even
++    // when token_in accepts. Coupling the dequeue to that forwarding rule let
++    // the PMU accept a reference again on the next cycle (GH #18 accum_chunk).
++    (* conflict_free = "dequeue_data_tile, dequeue_external_token" *)
++    rule dequeue_external_token (!reconfiguring && configured == CONFIGURED
++                                 && !rg_self_loop_active && !rg_self_loop_end_pending
++                                 && pmu.token_in.accept);
++        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
++            if (fromInteger(i) == rg_token_in_idx && input_fifos[i].notEmpty
++                && (isMyRef(unpack(input_fifos[i].first))
++                    || isMyEndToken(unpack(input_fifos[i].first)))) begin
++                ChannelMessage cm = unpack(input_fifos[i].first);
++                if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}
++                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
++                    pw_ref_consumed.send();
++                input_fifos[i].deq;
++            end
++        end
++    endrule
++
++    // Retire an accepted internal token even when unrelated output forwarding
++    // is blocked (notably while the data-side end token is consumed).
++    rule retire_self_loop_token (!reconfiguring && configured == CONFIGURED
++                                 && (rg_self_loop_active || rg_self_loop_end_pending)
++                                 && pmu.token_in.accept);
++        if (rg_self_loop_active) begin
++            if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
++                rg_self_loop_active <= False;
++                ChannelMessage orig_cm = unpack(rg_self_loop_token);
++                if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
++                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
++                    pw_ref_consumed.send();
++            end
++            rg_self_loop_counter <= rg_self_loop_counter + 1;
++        end else begin
++            rg_self_loop_end_pending <= False;
++        end
++    endrule
++
++    // Classify token inputs before either consumer rule runs. Reading the
++    // token FIFO's first method inside dequeue_and_pass conflicts with the
++    // external-token dequeue on production CReg FIFOs, even when no forwarding
++    // occurs. Passing only this classification keeps their actual accesses disjoint.
++    Vector#(NUM_PORTS, Wire#(Bool)) w_external_ref <- replicateM(mkDWire(False));
++    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
++        rule classify_external_ref (configured == CONFIGURED
++                                    && fromInteger(i) == rg_token_in_idx
++                                    && input_fifos[i].notEmpty);
++            ChannelMessage cm = unpack(input_fifos[i].first);
++            w_external_ref[i] <= isMyRef(cm) || isMyEndToken(cm);
++        endrule
++    end
++
+     function Bool dequeueAndPassHasWork();
+         Bool has_work = rg_self_loop_active || rg_self_loop_end_pending;
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+             Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+-            Bool is_ref_input = configured == CONFIGURED
+-                && fromInteger(i) == rg_token_in_idx
+-                && input_fifos[i].notEmpty
+-                && (isMyRef(unpack(input_fifos[i].first))
+-                    || isMyEndToken(unpack(input_fifos[i].first)));
++            Bool is_ref_input = w_external_ref[i];
+             Bool has_ref_output = fromInteger(i) == rg_token_out_idx
+                 && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
+             Bool has_tile_output = fromInteger(i) == rg_data_out_idx
+@@ -312,13 +364,11 @@ module mkMemoryUnit#(
+     endfunction
+ 
+     (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
++    (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
+     rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
+-        Bool dec_rank = False;
+ 
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+-            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty
+-                                 &&& (isMyRef(unpack(input_fifos[i].first))
+-                                      || isMyEndToken(unpack(input_fifos[i].first))));
++            Bool is_for_ref_in = w_external_ref[i];
+             Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
+ 
+             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+@@ -329,25 +379,6 @@ module mkMemoryUnit#(
+ 
+             if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || has_ref_out || has_tile_out) begin
+ 
+-                if (self_loop_ref_in && pmu.token_in.accept) begin
+-                    if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
+-                        rg_self_loop_active <= False;
+-                        ChannelMessage orig_cm = unpack(rg_self_loop_token);
+-                        if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
+-                            &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
+-                            dec_rank = True;
+-                    end
+-                    rg_self_loop_counter <= rg_self_loop_counter + 1;
+-                end else if (self_loop_end_in && pmu.token_in.accept) begin
+-                    rg_self_loop_end_pending <= False;
+-                end else if (is_for_ref_in && pmu.token_in.accept) begin
+-                    ChannelMessage cm = unpack(input_fifos[i].first);
+-                    if (cm.body matches tagged Tag_Data {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin
+-                        dec_rank = True;
+-                    end 
+-                    input_fifos[i].deq;
+-                end 
+-                
+                 if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active && !rg_self_loop_end_pending) begin
+                     pmu.token_out.ack;
+                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
+@@ -410,28 +441,29 @@ module mkMemoryUnit#(
+             end
+         end
+ 
+-        if (dec_rank) begin
+-            if (rg_par_credit_active) begin
+-                // Lump-refund once every chunks_per_mg refs (see the
+-                // rg_par_credit_* comment above canon_rank_count): earlier
+-                // refs in the m-group refund nothing on their own, but
+-                // nothing is lost -- the whole m-group's rows land in one
+-                // shot on the last expected ref, well before the next
+-                // matrix's store would otherwise stall on stale credit.
+-                UInt#(8) next_ctr = rg_par_credit_ref_ctr + 1;
+-                if (next_ctr >= rg_par_chunks_per_mg) begin
+-                    rg_par_credit_ref_ctr <= 0;
+-                    w_rank_dec_amt <= unpack(zeroExtend(pack(rg_par_heads_per_mg)));
+-                end else begin
+-                    rg_par_credit_ref_ctr <= next_ctr;
+-                end
++    endrule
++
++    rule refund_consumed_ref (pw_ref_consumed);
++        if (rg_par_credit_active) begin
++            // Lump-refund once every chunks_per_mg refs (see the
++            // rg_par_credit_* comment above canon_rank_count): earlier
++            // refs in the m-group refund nothing on their own, but
++            // nothing is lost -- the whole m-group's rows land in one
++            // shot on the last expected ref, well before the next
++            // matrix's store would otherwise stall on stale credit.
++            UInt#(8) next_ctr = rg_par_credit_ref_ctr + 1;
++            if (next_ctr >= rg_par_chunks_per_mg) begin
++                rg_par_credit_ref_ctr <= 0;
++                w_rank_dec_amt <= unpack(zeroExtend(pack(rg_par_heads_per_mg)));
+             end else begin
+-                w_rank_dec_amt <= 1;
++                rg_par_credit_ref_ctr <= next_ctr;
+             end
+-            // Chunk released: rearm the release-on-end-token one-shot for the next
+-            // stream through this unit.
+-            pw_release_counted_clr.send();
++        end else begin
++            w_rank_dec_amt <= 1;
+         end
++        // Chunk released: rearm the release-on-end-token one-shot for the next
++        // stream through this unit.
++        pw_release_counted_clr.send();
+     endrule
+ 
+     // ================================================================
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index 1632a9a4..80277ef0 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -63,6 +63,8 @@ typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
+ 
+ typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
+ typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
++// Includes the page-count sentinel after filling every on-chip set.
++typedef UInt#(TLog#(TAdd#(SETS, 1))) AccumSetIndex;
+ 
+ function PMUFrameId frpsMaxIdx(LocKind k);
+     return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS) - 1)
+@@ -156,6 +158,13 @@ module mkBSV_PMU#(
+     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
+     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
+     Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
++    // Issuing may cross several short chunks before their last beats retire.
++    // Keep the newest issue context separate from the retirement cursor, and
++    // count every crossed boundary (a Boolean loses crossings under backpressure).
++    Reg#(Maybe#(PMUReadReq)) rg_chained_issue_context <- mkConfigReg(tagged Invalid);
++    Reg#(UInt#(8)) rg_chained_chunks <- mkConfigReg(0);
++    PulseWire pw_chunk_chained <- mkPulseWire;
++    PulseWire pw_chained_chunk_retired <- mkPulseWire;
+     // Page whose read phase8 last issued. On-chip local reads self-chain across
+     // pages (phase8 follows mem_np itself), so by the time do_ack sees the last
+     // frame the successor is already on its way; re-arming it there would request
+@@ -174,7 +183,6 @@ module mkBSV_PMU#(
+     Reg#(Maybe#(VPReference))  rg_prefetch_vp_ref      <- mkConfigReg(tagged Invalid);
+     Reg#(Maybe#(VPReference))  rg_head                 <- mkConfigReg(tagged Invalid);
+     Reg#(Bool)                  rg_space_req_in_flight  <- mkConfigReg(False);
+-    Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
+ 
+     Reg#(Maybe#(VPReference))  rg_current_vp_ref       <- mkConfigReg(tagged Invalid);
+ 
+@@ -259,8 +267,8 @@ module mkBSV_PMU#(
+     Reg#(Bool) rg_parallel_linear_to_blocked <- mkConfigReg(True);
+     Vector#(64, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
+     Reg#(UInt#(7)) rg_all_row_head_count <- mkConfigReg(0);
+-    Reg#(UInt#(4)) rg_par_head_in_mgroup <- mkConfigReg(0);
+-    Reg#(Vector#(8, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
++    Reg#(UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1)))) rg_par_head_in_mgroup <- mkConfigReg(0);
++    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
+     Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
+     // One matrix (m m-groups) fully stored, awaiting read drain. While set,
+     // phase7_store is gated off so input backpressures: this keeps the read's
+@@ -271,7 +279,7 @@ module mkBSV_PMU#(
+     // delimited by st >= rg_repeat_rank). On a section boundary with repeats
+     // remaining, the read replays from this snapshot. Snapshotted whenever a new
+     // section begins.
+-    Reg#(Vector#(8, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
++    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
+     Reg#(UInt#(8)) rg_sect_start_chunk_col <- mkConfigReg(0);
+     Reg#(UInt#(8)) rg_sect_start_mgroup <- mkConfigReg(0);
+     // True when the next sub-block read begins a fresh repeat section; consumed
+@@ -298,7 +306,7 @@ module mkBSV_PMU#(
+     Reg#(UInt#(8)) rg_pr_tile_in_chunk <- mkConfigReg(0);
+     Reg#(Bool) rg_pr_reading <- mkConfigReg(False);
+     Reg#(UInt#(8)) rg_pr_read_mgroup_idx <- mkConfigReg(0);
+-    Reg#(Vector#(8, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
++    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
+     Reg#(Bool) rg_pr_need_row_switch <- mkConfigReg(False);
+     Reg#(VPStorageLoc) rg_pr_saved_cursor <- mkConfigReg(unpack(0));
+     Reg#(UInt#(8)) rg_pr_saved_tile_in_chunk <- mkConfigReg(0);
+@@ -319,9 +327,9 @@ module mkBSV_PMU#(
+     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
+     Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
+     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
+-    Reg#(UInt#(8))          rg_accum_pos   <- mkConfigReg(0);
+-    Vector#(16, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
+-    Reg#(UInt#(5))          rg_accum_set_count <- mkConfigReg(0);
++    Reg#(UInt#(TLog#(TAdd#(ON_TOTAL_ENTRIES, 1)))) rg_accum_pos <- mkConfigReg(0);
++    Vector#(SETS, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
++    Reg#(AccumSetIndex)     rg_accum_set_count <- mkConfigReg(0);
+     Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
+     // Parallel accum (PmuThenScatter) RMW/drain cursor: blocked layout stores
+     // each sub-block in its own set (set_complete fires at se.emit), so the
+@@ -330,7 +338,7 @@ module mkBSV_PMU#(
+     // per tile, and at each sub-block boundary (or set overflow) set_idx++ /
+     // frame=0. rg_accum_reducing holds the parallel read off until the drain has
+     // written the fully-reduced data (otherwise the read races the in-place sum).
+-    Reg#(UInt#(5))          rg_accum_set_idx <- mkConfigReg(0);
++    Reg#(AccumSetIndex)     rg_accum_set_idx <- mkConfigReg(0);
+     Reg#(PMUFrameId)        rg_accum_frame   <- mkConfigReg(0);
+     Reg#(Bool)              rg_accum_reducing <- mkConfigReg(False);
+     // True while RMW'd partial results sit below the drain threshold with no drain
+@@ -353,7 +361,31 @@ module mkBSV_PMU#(
+     BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
+ 
+     // On-chip metadata: RegFile (combinational reads)
+-    RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
++    // Freeing a page clears its first link. Keep first-frame links in a
++    // separate bank so that clear can overlap stores to other frame links.
++    // The body bank retains the address width; its first-frame slots are unused.
++    RegFile#(Bit#(SETS_LOG), NextKind) mem_nk_head <- mkRegFileFull;
++    RegFile#(Bit#(ON_ADDR_W), NextKind) mem_nk_body <- mkRegFileFull;
++
++    function Bool isHeadLink(Bit#(ON_ADDR_W) addr);
++        return addr % fromInteger(valueOf(FRAMES_PER_SET)) == 0;
++    endfunction
++    function Bit#(SETS_LOG) headLinkIndex(Bit#(ON_ADDR_W) addr);
++        return truncate(addr >> valueOf(TLog#(FRAMES_PER_SET)));
++    endfunction
++    function NextKind readNextKind(Bit#(ON_ADDR_W) addr);
++        return isHeadLink(addr) ? mem_nk_head.sub(headLinkIndex(addr))
++                                : mem_nk_body.sub(addr);
++    endfunction
++    function Action writeNextKind(Bit#(ON_ADDR_W) addr, NextKind kind);
++        action
++            (* split *)
++            if (isHeadLink(addr))
++                mem_nk_head.upd(headLinkIndex(addr), kind);
++            else
++                mem_nk_body.upd(addr, kind);
++        endaction
++    endfunction
+     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
+     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
+ 
+@@ -380,6 +412,8 @@ module mkBSV_PMU#(
+ 
+     // Cached v2p results to reduce read ports
+     Reg#(VPMapping) rg_oc_nbr_cached_map     <- mkRegU;
++    Reg#(UInt#(8)) rg_nbr_frames_left <- mkReg(0);
++    Reg#(UInt#(8)) rg_oc_nbr_frames_left <- mkReg(0);
+     Reg#(VPMapping) rg_nbr_saved_map          <- mkRegU;
+     Reg#(VPMapping) rg_prefetch_free_map      <- mkReg(unpack(0));
+ 
+@@ -436,6 +470,7 @@ module mkBSV_PMU#(
+     Reg#(Maybe#(VPStorageLoc))  rg_load_saved_nxt    <- mkRegU;
+     Reg#(VPStorageLoc)          rg_load_saved_loc    <- mkRegU;
+     Reg#(Bool)                  rg_load_saved_dealloc <- mkRegU;
++    Reg#(Bool)                  rg_load_saved_next_issued <- mkReg(False);
+     Reg#(StopToken)             rg_load_saved_st     <- mkRegU;
+ 
+     // BRAM read pipeline registers -- eviction path
+@@ -453,6 +488,7 @@ module mkBSV_PMU#(
+     Reg#(Bool)              rg_accum_bram_pending[2] <- mkCReg(2, False);
+     Reg#(Bit#(ON_ADDR_W))  rg_accum_bram_addr[2]    <- mkCRegU(2);
+     Reg#(Tile)              rg_accum_incoming_tile[2] <- mkCRegU(2);
++    Reg#(Maybe#(PMUTaggedTile)) rg_accum_forwarded[2] <- mkCReg(2, tagged Invalid);
+     Reg#(StopToken)         rg_accum_saved_st     <- mkRegU;
+     Reg#(TileSt)            rg_accum_saved_t_st   <- mkRegU;
+     Reg#(EndToken)          rg_accum_saved_et     <- mkRegU;
+@@ -493,6 +529,16 @@ module mkBSV_PMU#(
+     // Asserted the cycle an accumulator writeback (RMW read-modify-write) commits
+     // to portA, so a same-cycle accum read is deferred and never sees stale data.
+     PulseWire w_accum_wb     <- mkPulseWire;
++    Wire#(Maybe#(Tuple2#(Bit#(ON_ADDR_W), PMUTaggedTile))) w_accum_forward
++        <- mkDWire(tagged Invalid);
++
++    function Maybe#(PMUTaggedTile) accumForwardedValue(Bit#(ON_ADDR_W) addr);
++        if (w_accum_forward matches tagged Valid {.written_addr, .value}
++            &&& written_addr == addr)
++            return tagged Valid value;
++        else
++            return tagged Invalid;
++    endfunction
+ 
+     PulseWire w_restoring    <- mkPulseWire;
+     Wire#(Bool) w_reconfiguring <- mkDWire(False);
+@@ -793,7 +839,7 @@ module mkBSV_PMU#(
+                 });
+         end else begin
+             cancelPendingNkNoneOn(onAddr(prev_map.set, u.prev_idx));
+-            mem_nk.upd(onAddr(prev_map.set, u.prev_idx), u.kind);
++            writeNextKind(onAddr(prev_map.set, u.prev_idx), u.kind);
+ 
+             if (u.kind == NEXT_SET) begin
+                 mem_np.upd(truncate(pack(prev_map.set)), u.next_ref);
+@@ -803,7 +849,7 @@ module mkBSV_PMU#(
+ 
+     rule drain_emit_nk_none (rg_emit_cooldown);
+         if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
+-            mem_nk.upd(addr, NEXT_NONE);
++            writeNextKind(addr, NEXT_NONE);
+             rg_pending_nk_none_on[0] <= tagged Invalid;
+             `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_EMIT_ON addr=%0d", $time, px, py, addr));
+         end
+@@ -823,7 +869,7 @@ module mkBSV_PMU#(
+     rule apply_pending_nk_none (!rg_emit_cooldown
+                                 && (isValid(rg_pending_nk_none_on[0]) || isValid(rg_pending_nk_none_oc[0])));
+         if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
+-            mem_nk.upd(addr, NEXT_NONE);
++            writeNextKind(addr, NEXT_NONE);
+             rg_pending_nk_none_on[0] <= tagged Invalid;
+             `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_APPLY_ON addr=%0d", $time, px, py, addr));
+         end
+@@ -976,9 +1022,11 @@ module mkBSV_PMU#(
+     // Store tile
+     // ================================================================
+     (* preempts = "phase7_store, phase6b_prefer_onchip" *)
+-    (* preempts = "phase7_store, apply_evict_remove" *)
++    // Retired pages must leave the eviction chain even under continuous stores.
++    // Otherwise the removal queue fills and backpressures read retirement.
++    (* descending_urgency = "apply_evict_remove, phase7_store" *)
+     (* preempts = "phase7_store, apply_nbr_evict_insert" *)
+-    (* preempts = "phase7_store, apply_ec_patch" *)
++    (* descending_urgency = "phase7_store, apply_ec_patch" *)
+     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
+     (* preempts = "phase7_store, apply_pending_nk_none" *)
+     rule phase7_store (w_data_in_msg matches tagged Valid .cm
+@@ -1104,12 +1152,12 @@ module mkBSV_PMU#(
+                 rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
+ 
+                 if (loc.idx > 0) begin
+-                    mem_nk.upd(onAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
++                    writeNextKind(onAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
+                 end else if (rg_last_written matches tagged Valid .lw) begin
+                     if (vpLocIsLocal(lw, px, py)) begin
+                         VPMapping lw_map = w_lw_vp_map;
+                         if (lw_map.kind == LOC_ONCHIP) begin
+-                            mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
++                            writeNextKind(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                             mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                             `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->on: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                      $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
+@@ -1160,7 +1208,7 @@ module mkBSV_PMU#(
+                                 // for lw's frame or its deferred NONE later
+                                 // clobbers this NEXT_SET (GH #2 wedge #2).
+                                 cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
+-                                mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
++                                writeNextKind(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                                 mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                                 `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->oc: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                          $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
+@@ -1193,7 +1241,7 @@ module mkBSV_PMU#(
+                         // Remote successor: no local pending is refreshed at
+                         // all, so cancel a stale one of either kind.
+                         cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
+-                        mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
++                        writeNextKind(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                         mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                         `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->remote: prev vp=%0d idx=%0d set=%0d -> next vp=%0d owner=(%0d,%0d)",
+                                  $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp, loc.x, loc.y));
+@@ -1311,7 +1359,7 @@ module mkBSV_PMU#(
+                         rg_accum_set_idx <= 0;
+                         rg_accum_frame   <= 0;
+                     end
+-                    UInt#(4) next_in_mg = rg_par_head_in_mgroup + 1;
++                    UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1))) next_in_mg = rg_par_head_in_mgroup + 1;
+                     UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                                ? rg_par_rows_per_mgroup
+                                                : rg_parallel_n;
+@@ -1411,6 +1459,9 @@ module mkBSV_PMU#(
+                     rg_next_free <= tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+             end
+ 
++            // Only a completed page changes the eviction list. Split that
++            // case so ordinary tile stores can overlap retirement cleanup.
++            (* split *)
+             if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill) begin
+                 StopToken evict_rank = effectiveEvictRank();
+                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
+@@ -1452,13 +1503,6 @@ module mkBSV_PMU#(
+                            // phase7_accum_force_drain_on_end.
+                            &&& !rg_evicting
+                            &&& !rg_accum_bram_pending[1]
+-                           // All RMWs of a reduce group hit the SAME accumulator
+-                           // frame. Issuing a portB read the same cycle the previous
+-                           // tile's portA writeback commits returns the stale value
+-                           // and silently drops one addend (visible only when input
+-                           // pacing packs two RMWs into adjacent cycles). Block the
+-                           // read in the exact cycle a writeback fires.
+-                           &&& !w_accum_wb
+                            &&& !w_reconfiguring &&& !w_restoring);
+         // Parallel (blocked) layout walks (set_idx, frame); non-parallel keeps
+         // the contiguous pos-based addressing. Non-parallel uses the oracle
+@@ -1466,7 +1510,7 @@ module mkBSV_PMU#(
+         StopToken eff_rank = rg_parallel_active
+                                  ? (rg_parallel_linear_to_blocked ? 1 : 2)
+                                  : npSub(ar);
+-        UInt#(5) set_idx = rg_parallel_active ? rg_accum_set_idx
++        AccumSetIndex set_idx = rg_parallel_active ? rg_accum_set_idx
+                                               : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+         PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame
+                                                   : truncate(rg_accum_pos);
+@@ -1479,6 +1523,9 @@ module mkBSV_PMU#(
+         });
+ 
+         rg_accum_bram_addr[1]    <= addr;
++        // BRAM may return stale data on a same-address read/write. Carry the
++        // just-written value with this request and use it at response time.
++        rg_accum_forwarded[1] <= accumForwardedValue(addr);
+         rg_accum_incoming_tile[1] <= tile_data;
+         rg_accum_bram_pending[1] <= True;
+         rg_accum_is_drain[1]     <= False;
+@@ -1510,16 +1557,18 @@ module mkBSV_PMU#(
+     (* preempts = "phase7_accum_rmw_rsp, phase7_store" *)
+     rule phase7_accum_rmw_rsp (rg_accum_bram_pending[0] &&& !rg_accum_is_drain[0]);
+         let raw <- mem_bram.portB.response.get;
+-        PMUTaggedTile old_tt = unpack(raw);
++        PMUTaggedTile old_tt = fromMaybe(unpack(raw), rg_accum_forwarded[0]);
+         Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
++        PMUTaggedTile result_tt = PMUTaggedTile {
++            t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et };
+         mem_bram.portA.request.put(BRAMRequest {
+             write: True, responseOnWrite: False,
+             address: rg_accum_bram_addr[0],
+-            datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et })
++            datain: pack(result_tt)
+         });
+         rg_accum_bram_pending[0] <= False;
+-        // Signal the writeback so a same-cycle accum read (which would see the
+-        // stale pre-update value) is deferred one cycle. See phase7_accum_rmw_req.
++        w_accum_forward <= tagged Valid tuple2(rg_accum_bram_addr[0], result_tt);
++        // End-token forced drains retain their conservative writeback guard.
+         w_accum_wb.send();
+     endrule
+ 
+@@ -1549,12 +1598,8 @@ module mkBSV_PMU#(
+                              // drain token from that slot, so it keeps the guard).
+                              &&& (rg_parallel_active || !isValid(rg_pending_token_out[0]))
+                              &&& !rg_accum_bram_pending[1]
+-                             // Same read-during-write hazard as phase7_accum_rmw_req:
+-                             // the drain reads the accumulator frame the final RMW
+-                             // just wrote back. Block in the cycle a writeback fires.
+-                             &&& !w_accum_wb
+                              &&& !w_reconfiguring &&& !w_restoring);
+-        UInt#(5) set_idx = rg_parallel_active ? rg_accum_set_idx
++        AccumSetIndex set_idx = rg_parallel_active ? rg_accum_set_idx
+                                               : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+         PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame
+                                                   : truncate(rg_accum_pos);
+@@ -1567,6 +1612,7 @@ module mkBSV_PMU#(
+         });
+ 
+         rg_accum_bram_addr[1]     <= addr;
++        rg_accum_forwarded[1]     <= accumForwardedValue(addr);
+         rg_accum_incoming_tile[1] <= tile_data;
+         // Forced (end-token) drain: the trigger tile sits BELOW the drain
+         // threshold, so substitute the virtual trigger buffer.rs uses
+@@ -1596,7 +1642,7 @@ module mkBSV_PMU#(
+     (* preempts = "phase7_accum_drain_rsp, phase7_store" *)
+     rule phase7_accum_drain_rsp (rg_accum_bram_pending[0] &&& rg_accum_is_drain[0]);
+         let raw <- mem_bram.portB.response.get;
+-        PMUTaggedTile old_tt = unpack(raw);
++        PMUTaggedTile old_tt = fromMaybe(unpack(raw), rg_accum_forwarded[0]);
+         Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+ 
+         StopToken drain_st = rg_accum_saved_st - fromMaybe(0, rg_accum_rank) + 2;
+@@ -1703,6 +1749,151 @@ module mkBSV_PMU#(
+     // ================================================================
+ 
+     Wire#(Bool) start_offchip_latency <- mkDWire(False);
++    // Reconstruct retile metadata independently of the storage tier.
++    function PMUTaggedTile stampParallelTile(PMUTaggedTile tt,
++            UInt#(8) tile_in_chunk, UInt#(8) row_in_mgroup,
++            UInt#(8) chunk_col, UInt#(8) mgroup_idx);
++            UInt#(8) max_heads = rg_parallel_linear_to_blocked
++                                     ? rg_par_rows_per_mgroup
++                                     : rg_parallel_n;
++            Bool is_last_tile_in_chunk =
++                (tile_in_chunk + 1 == rg_par_cols_per_chunk);
++            Bool is_last_head = (row_in_mgroup + 1 == max_heads);
++
++            Bool is_last_cc = (chunk_col + 1 ==
++                               (rg_parallel_linear_to_blocked ? rg_parallel_n
++                                                              : rg_par_rows_per_mgroup));
++            // The m-group index increments globally across every block (matrix)
++            // in the stream and is used as-is for head addressing. "Last m-group"
++            // must be evaluated PER BLOCK, otherwise it only ever fires for the
++            // first block and every subsequent matrix loses its terminator
++            // (observed: block 0 ends st=4, later blocks max out at st=3, the
++            // stream-end token never appears, and the consumer deadlocks).
++            UInt#(8) mg_in_block = (rg_parallel_m == 0)
++                                       ? mgroup_idx
++                                       : (mgroup_idx % rg_parallel_m);
++            Bool is_last_mg = (mg_in_block + 1 == rg_parallel_m);
++
++            // Re-sum the outer-dimension stop token onto the block terminator.
++            // The reblock's internal terminator (st=4 for L2B, st=2 for B2L)
++            // already represents the matrix boundary. The matrix-boundary head
++            // carries that same boundary at level == eff_rank, plus one extra
++            // level for every outer dimension that also closes here. So the
++            // additional outer levels to re-sum are head_st - eff_rank (a pure
++            // matrix boundary contributes 0; the stream end and higher outer
++            // boundaries contribute 1, 2, ...). eff_rank is the parallel
++            // head-capture rank (1 for L2B, 2 for B2L), matching phase7_store.
++            StopToken eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
++            // Outer boost is sourced from the store-latched matrix outer level so
++            // it survives every read-side synthetic re-drive (replay/self-issue),
++            // which would otherwise present st=0 for the terminator's m-group.
++            StopToken outer_boost = (rg_par_matrix_head_st >= eff_rank)
++                                        ? (rg_par_matrix_head_st - eff_rank) : 0;
++
++            if (rg_parallel_linear_to_blocked) begin
++                if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
++                    tt.st = 4 + outer_boost;
++                else if (is_last_tile_in_chunk && is_last_head && is_last_cc)
++                    tt.st = 3;
++                else if (is_last_tile_in_chunk && is_last_head)
++                    tt.st = 2;
++                else if (is_last_tile_in_chunk)
++                    tt.st = 1;
++                else
++                    tt.st = 0;
++            end else begin
++                // Blocked-to-linear: row-major output, matrix terminator is
++                // st=2 (st=1 = end of row). Same per-block + outer re-summing
++                // logic as L2B: is_last_mg is block-relative and the outer
++                // boundary level is re-added on the matrix terminator.
++                if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
++                    tt.st = 2 + outer_boost;
++                else if (is_last_tile_in_chunk && is_last_head)
++                    tt.st = 1;
++                else
++                    tt.st = 0;
++            end
++
++            Bool is_terminator =
++                is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg;
++            Bool is_last_repeat = (rg_internal_repeat_max == 0)
++                || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
++
++            // Repeat-promote: a section terminator (the tile carrying
++            // st >= rg_repeat_rank; every interior tile of a section has
++            // st < rg_repeat_rank) is FLATTENED down to exactly rg_repeat_rank
++            // on every non-final pass -- even if its natural (no-repeat)
++            // value is higher, e.g. this section also closes an outer
++            // dimension (matrix boundary, outer_boost) -- because that outer
++            // closure hasn't really happened yet; the section is about to
++            // repeat. Only on the section's OWN FINAL pass does the
++            // terminator show its true natural value + 1, the +1
++            // representing the repeat dimension itself now also closing on
++            // top of whatever outer levels the natural value already
++            // represents. Mirrors elasticy-rust-sim's smu.rs
++            // (parallel_l2b_repeat_promote_rank3_splits_intramatrix_sections),
++            // itself verified byte-for-byte against hwsim-df's dfsim
++            // reference for this exact PMU0 production config.
++            if (rg_repeat_promotes && tt.st >= rg_repeat_rank) begin
++                if (is_last_repeat)
++                    tt.st = tt.st + 1;
++                else
++                    tt.st = rg_repeat_rank;
++            end
++
++            // Stamp the data-path end token on the true final tile of the
++            // stream: the matrix terminator (all is_last_* true), on the last
++            // repeat. Use the latched stream et (rg_par_matrix_et) because
++            // matrix-level replays re-drive m-groups with et=0. Every other
++            // parallel tile is forced to et=0, overriding any stored et that
++            // landed on a permuted tile when the data was stored.
++            tt.et = (is_terminator && is_last_repeat) ? rg_par_matrix_et : 0;
++        return tt;
++    endfunction
++
++    // Advance the retile traversal. A row switch returns the current location
++    // as a continuation marker; Invalid marks the end of a parallel section.
++    function ActionValue#(Tuple2#(Maybe#(VPStorageLoc), Bool)) advanceParallelRead(
++            VPStorageLoc loc, Maybe#(VPStorageLoc) nxt, Bool remote_stream, Bool local_pipeline);
++        actionvalue
++            Maybe#(VPStorageLoc) logical_next = nxt;
++            Bool line_done = False;
++            UInt#(8) next_tile = rg_pr_tile_in_chunk + 1;
++            Bool row_done = (next_tile == rg_par_cols_per_chunk);
++            rg_pr_tile_in_chunk <= row_done ? 0 : next_tile;
++            UInt#(8) max_heads = rg_parallel_linear_to_blocked
++                                     ? rg_par_rows_per_mgroup : rg_parallel_n;
++            if (row_done) begin
++                Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) upd_heads = rg_parallel_heads;
++                if (nxt matches tagged Valid .nloc)
++                    upd_heads[rg_pr_row_in_mgroup] = nloc;
++                rg_parallel_heads <= upd_heads;
++                UInt#(8) next_row = rg_pr_row_in_mgroup + 1;
++                if (next_row == max_heads) begin
++                    rg_pr_row_in_mgroup <= 0;
++                    rg_next_pending_load <= tagged Invalid;
++                    logical_next = tagged Invalid;
++                    line_done = True;
++                end else begin
++                    rg_pr_row_in_mgroup <= next_row;
++                    rg_next_pending_load <= tagged Valid rg_parallel_heads[next_row];
++                    logical_next = tagged Valid loc;
++                end
++            end else begin
++                if (nxt matches tagged Valid .nloc
++                    &&& !remote_stream
++                    &&& (vpLocSamePage(nloc, loc)
++                         || (local_pipeline && vpLocIsLocal(nloc, px, py))))
++                    rg_next_pending_load <= nxt;
++                else begin
++                    rg_next_pending_load <= tagged Invalid;
++                    line_done = True;
++                end
++            end
++            return tuple2(logical_next, line_done);
++        endactionvalue
++    endfunction
++
+     // Re-arms the off-chip latency countdown when a set read CONTINUES to its
+     // next frame (nk == NEXT_FRAME). Without this, only the FIRST frame of an
+     // off-chip set is ever delivered: the two start sites above/below are
+@@ -1713,6 +1904,16 @@ module mkBSV_PMU#(
+     // spilled past the 1024-tile on-chip capacity).
+     PulseWire pw_ofc_chain_next_frame <- mkPulseWire;
+ 
++    rule count_chained_chunks (pw_chunk_chained || pw_chained_chunk_retired);
++        rg_chained_chunks <= rg_chained_chunks
++                            + (pw_chunk_chained ? 1 : 0)
++                            - (pw_chained_chunk_retired ? 1 : 0);
++    endrule
++
++    function PMUReadReq issueContext();
++        return fromMaybe(fromMaybe(?, rg_next_to_dequeue), rg_chained_issue_context);
++    endfunction
++
+     (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
+     (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
+     rule phase8_issue_load_req (isValid(rg_next_pending_load)
+@@ -1732,7 +1933,7 @@ module mkBSV_PMU#(
+                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
+ 
+         if (is_local && loc_map.kind == LOC_ONCHIP) begin
+-            NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
++            NextKind nk_val = readNextKind(onAddr(loc_map.set, loc.idx));
+             // Passthrough tail guard: never read the current tail frame
+             // (rg_last_written) while the stream is still growing -- its NextKind is
+             // written by a deferred update and would race the concurrent store. Only
+@@ -1754,6 +1955,7 @@ module mkBSV_PMU#(
+                 });
+                 rg_load_bram_pending[1] <= True;
+                 rg_load_saved_nk <= nk_val;
++                Bool next_issued = False;
+                 rg_load_saved_loc <= loc;
+                 rg_pr_saved_tile_in_chunk <= rg_pr_tile_in_chunk;
+                 rg_pr_saved_row_in_mgroup <= rg_pr_row_in_mgroup;
+@@ -1783,8 +1985,8 @@ module mkBSV_PMU#(
+                     req_load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+                     req_load_st = is_last_repeat_load ? rg_repeat_st : 0;
+                 end else begin
+-                    req_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+-                    req_load_st = rg_next_to_dequeue.Valid.st;
++                    req_load_dealloc = issueContext().dealloc;
++                    req_load_st = issueContext().st;
+                 end
+                 rg_load_saved_dealloc <= req_load_dealloc;
+                 rg_load_saved_st <= req_load_st;
+@@ -1797,60 +1999,50 @@ module mkBSV_PMU#(
+                     nxt = tagged Valid vpRefToLoc(np_ref, 0);
+                 end
+                 if (rg_pr_reading) begin
+-                    UInt#(8) next_tile = rg_pr_tile_in_chunk + 1;
+-                    Bool row_done = (next_tile == rg_par_cols_per_chunk);
+-                    rg_pr_tile_in_chunk <= row_done ? 0 : next_tile;
+-                    UInt#(8) max_heads = rg_parallel_linear_to_blocked
+-                                             ? rg_par_rows_per_mgroup
+-                                             : rg_parallel_n;
+-
+-                    if (row_done) begin
+-                        Vector#(8, VPStorageLoc) upd_heads = rg_parallel_heads;
+-                        if (nxt matches tagged Valid .nloc)
+-                            upd_heads[rg_pr_row_in_mgroup] = nloc;
+-                        rg_parallel_heads <= upd_heads;
+-
+-                        UInt#(8) next_row = rg_pr_row_in_mgroup + 1;
+-                        if (next_row == max_heads) begin
+-                            rg_pr_row_in_mgroup <= 0;
+-                            rg_next_pending_load <= tagged Invalid;
+-                            rg_load_saved_nxt <= tagged Invalid;
+-                            cnt_local_lines_read <= cnt_local_lines_read + 1;
+-                            cnt_lines_read <= cnt_lines_read + 1;
+-                    end else begin
+-                        rg_pr_row_in_mgroup <= next_row;
+-                        VPStorageLoc next_head = rg_parallel_heads[next_row];
+-                        rg_next_pending_load <= tagged Valid next_head;
+-                        rg_load_saved_nxt <= tagged Valid loc;
+-                    end
+-                    end else begin
+-                        rg_load_saved_nxt <= nxt;
+-                        if (nxt matches tagged Valid .nloc
+-                                     &&& nloc.vp == loc.vp)
+-                            rg_next_pending_load <= nxt;
+-                        else begin
+-                            rg_next_pending_load <= tagged Invalid;
+-                            cnt_local_lines_read <= cnt_local_lines_read + 1;
+-                            cnt_lines_read <= cnt_lines_read + 1;
+-                        end
++                    let advance <- advanceParallelRead(loc, nxt, False, True);
++                    rg_load_saved_nxt <= tpl_1(advance);
++                    // Bind the continuation to this response rather than a
++                    // global last-issued page that can advance before retirement.
++                    if (nxt matches tagged Valid .nloc
++                        &&& rg_pr_tile_in_chunk + 1 != rg_par_cols_per_chunk
++                        &&& vpLocIsLocal(nloc, px, py))
++                        next_issued = True;
++                    if (tpl_2(advance)) begin
++                        cnt_local_lines_read <= cnt_local_lines_read + 1;
++                        cnt_lines_read <= cnt_lines_read + 1;
+                     end
+                 end else begin
+                     rg_load_saved_nxt <= nxt;
+                     if (nxt matches tagged Valid .nloc
+-                        &&& nloc.vp == loc.vp) begin
++                        &&& vpLocIsLocal(nloc, px, py)) begin
+                         rg_next_pending_load <= nxt;
++                        next_issued = True;
+                     end else if (!isValid(nxt) && rg_internal_repeat_max > 0
+                                  && rg_loads_initiated < rg_internal_repeat_max) begin
+                         rg_next_pending_load <= tagged Valid rg_repeat_base;
+                         rg_loads_initiated <= rg_loads_initiated + 1;
+                         cnt_local_lines_read <= cnt_local_lines_read + 1;
+                         cnt_lines_read <= cnt_lines_read + 1;
++                    end else if (nk_val == NEXT_NONE && rg_internal_repeat_max == 0
++                                 && !rg_passthrough && isValid(rg_token_lookahead_loc)
++                                 && rg_chained_chunks < maxBound) begin
++                        VPStorageLoc la = fromMaybe(?, rg_token_lookahead_loc);
++                        rg_next_pending_load <= tagged Valid la;
++                        rg_chained_issue_context <= tagged Valid PMUReadReq {
++                            x: la.x, y: la.y, vp: la.vp, idx: la.idx,
++                            dealloc: rg_token_lookahead_dealloc,
++                            st: rg_token_lookahead_st };
++                        rg_token_lookahead_loc <= tagged Invalid;
++                        pw_chunk_chained.send();
++                        cnt_local_lines_read <= cnt_local_lines_read + 1;
++                        cnt_lines_read <= cnt_lines_read + 1;
+                     end else begin
+                         rg_next_pending_load <= tagged Invalid;
+                         cnt_local_lines_read <= cnt_local_lines_read + 1;
+                         cnt_lines_read <= cnt_lines_read + 1;
+                     end
+                 end
++                rg_load_saved_next_issued <= next_issued;
+             end
+         end else if (is_local && loc_map.kind == LOC_OFFCHIP) begin
+             if (oc_rd_grant_w && !oc_read_active) begin
+@@ -1861,8 +2053,10 @@ module mkBSV_PMU#(
+             let dir = routingDirection(px, py, loc.x, loc.y);
+             if (dir matches tagged Valid .dd) begin
+                 if (fifo_out_req_data[pack(dd)].notFull) begin
+-                    fifo_out_req_data[pack(dd)].enq(pack(
+-                        msgReqLoad(px, py, loc, loc.x, loc.y)));
++                    PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
++                    if (rg_pr_reading)
++                        req.body.frame_limit = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
++                    fifo_out_req_data[pack(dd)].enq(pack(req));
+                     rg_next_pending_load <= tagged Invalid;
+                 end
+             end
+@@ -1886,101 +2080,8 @@ module mkBSV_PMU#(
+         StopToken load_st = rg_load_saved_st;
+ 
+         if (rg_pr_saved_reading) begin
+-            UInt#(8) max_heads = rg_parallel_linear_to_blocked
+-                                     ? rg_par_rows_per_mgroup
+-                                     : rg_parallel_n;
+-            Bool is_last_tile_in_chunk =
+-                (rg_pr_saved_tile_in_chunk + 1 == rg_par_cols_per_chunk);
+-            Bool is_last_head = (rg_pr_saved_row_in_mgroup + 1 == max_heads);
+-
+-            Bool is_last_cc = (rg_pr_saved_chunk_col + 1 ==
+-                               (rg_parallel_linear_to_blocked ? rg_parallel_n
+-                                                              : rg_par_rows_per_mgroup));
+-            // The m-group index increments globally across every block (matrix)
+-            // in the stream and is used as-is for head addressing. "Last m-group"
+-            // must be evaluated PER BLOCK, otherwise it only ever fires for the
+-            // first block and every subsequent matrix loses its terminator
+-            // (observed: block 0 ends st=4, later blocks max out at st=3, the
+-            // stream-end token never appears, and the consumer deadlocks).
+-            UInt#(8) mg_in_block = (rg_parallel_m == 0)
+-                                       ? rg_pr_saved_mgroup_idx
+-                                       : (rg_pr_saved_mgroup_idx % rg_parallel_m);
+-            Bool is_last_mg = (mg_in_block + 1 == rg_parallel_m);
+-
+-            // Re-sum the outer-dimension stop token onto the block terminator.
+-            // The reblock's internal terminator (st=4 for L2B, st=2 for B2L)
+-            // already represents the matrix boundary. The matrix-boundary head
+-            // carries that same boundary at level == eff_rank, plus one extra
+-            // level for every outer dimension that also closes here. So the
+-            // additional outer levels to re-sum are head_st - eff_rank (a pure
+-            // matrix boundary contributes 0; the stream end and higher outer
+-            // boundaries contribute 1, 2, ...). eff_rank is the parallel
+-            // head-capture rank (1 for L2B, 2 for B2L), matching phase7_store.
+-            StopToken eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
+-            // Outer boost is sourced from the store-latched matrix outer level so
+-            // it survives every read-side synthetic re-drive (replay/self-issue),
+-            // which would otherwise present st=0 for the terminator's m-group.
+-            StopToken outer_boost = (rg_par_matrix_head_st >= eff_rank)
+-                                        ? (rg_par_matrix_head_st - eff_rank) : 0;
+-
+-            if (rg_parallel_linear_to_blocked) begin
+-                if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
+-                    tt.st = 4 + outer_boost;
+-                else if (is_last_tile_in_chunk && is_last_head && is_last_cc)
+-                    tt.st = 3;
+-                else if (is_last_tile_in_chunk && is_last_head)
+-                    tt.st = 2;
+-                else if (is_last_tile_in_chunk)
+-                    tt.st = 1;
+-                else
+-                    tt.st = 0;
+-            end else begin
+-                // Blocked-to-linear: row-major output, matrix terminator is
+-                // st=2 (st=1 = end of row). Same per-block + outer re-summing
+-                // logic as L2B: is_last_mg is block-relative and the outer
+-                // boundary level is re-added on the matrix terminator.
+-                if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
+-                    tt.st = 2 + outer_boost;
+-                else if (is_last_tile_in_chunk && is_last_head)
+-                    tt.st = 1;
+-                else
+-                    tt.st = 0;
+-            end
+-
+-            Bool is_terminator =
+-                is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg;
+-            Bool is_last_repeat = (rg_internal_repeat_max == 0)
+-                || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
+-
+-            // Repeat-promote: a section terminator (the tile carrying
+-            // st >= rg_repeat_rank; every interior tile of a section has
+-            // st < rg_repeat_rank) is FLATTENED down to exactly rg_repeat_rank
+-            // on every non-final pass -- even if its natural (no-repeat)
+-            // value is higher, e.g. this section also closes an outer
+-            // dimension (matrix boundary, outer_boost) -- because that outer
+-            // closure hasn't really happened yet; the section is about to
+-            // repeat. Only on the section's OWN FINAL pass does the
+-            // terminator show its true natural value + 1, the +1
+-            // representing the repeat dimension itself now also closing on
+-            // top of whatever outer levels the natural value already
+-            // represents. Mirrors elasticy-rust-sim's smu.rs
+-            // (parallel_l2b_repeat_promote_rank3_splits_intramatrix_sections),
+-            // itself verified byte-for-byte against hwsim-df's dfsim
+-            // reference for this exact PMU0 production config.
+-            if (rg_repeat_promotes && tt.st >= rg_repeat_rank) begin
+-                if (is_last_repeat)
+-                    tt.st = tt.st + 1;
+-                else
+-                    tt.st = rg_repeat_rank;
+-            end
+-
+-            // Stamp the data-path end token on the true final tile of the
+-            // stream: the matrix terminator (all is_last_* true), on the last
+-            // repeat. Use the latched stream et (rg_par_matrix_et) because
+-            // matrix-level replays re-drive m-groups with et=0. Every other
+-            // parallel tile is forced to et=0, overriding any stored et that
+-            // landed on a permuted tile when the data was stored.
+-            tt.et = (is_terminator && is_last_repeat) ? rg_par_matrix_et : 0;
++            tt = stampParallelTile(tt, rg_pr_saved_tile_in_chunk,
++                rg_pr_saved_row_in_mgroup, rg_pr_saved_chunk_col, rg_pr_saved_mgroup_idx);
+         end else begin
+             if (nk_val == NEXT_NONE && !rg_release_on_et) begin
+                 // A non-parallel accumulator's drain token already carries the
+@@ -2003,6 +2104,7 @@ module mkBSV_PMU#(
+         LoadBufEntry entry = LoadBufEntry {
+             data: tt, loc: loc, next: nxt,
+             dealloc: load_dealloc,
++            next_issued: rg_load_saved_next_issued,
+             par_read: rg_pr_saved_reading
+         };
+         load_buf.enq(pack(entry));
+@@ -2060,6 +2162,7 @@ module mkBSV_PMU#(
+                               &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
+         VPReference head_ref = unpack(truncate(addr));
++        rg_chained_issue_context <= tagged Invalid;
+         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
+                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc));
+         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+@@ -2071,10 +2174,10 @@ module mkBSV_PMU#(
+             UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
+             UInt#(7) base = truncate(base_wide);
+ 
+-            Vector#(8, VPStorageLoc) heads;
++            Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
+             if (rg_pr_chunk_col == 0) begin
+                 heads = replicate(?);
+-                for (Integer i = 0; i < 8; i = i + 1)
++                for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
+                     if (fromInteger(i) < heads_per_mg)
+                         heads[i] = vr_all_row_heads[base + fromInteger(i)];
+                 rg_parallel_heads <= heads;
+@@ -2229,7 +2332,7 @@ module mkBSV_PMU#(
+             // Same request as phase7_accum_drain_req, but with no incoming tile:
+             // the tile that used to carry the end token is now an ordinary beat and
+             // has already been RMW'd in, so the drain adds zero and just flushes.
+-            UInt#(5)   set_idx   = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
++            AccumSetIndex set_idx = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+             PMUFrameId frame_idx = truncate(rg_accum_pos);
+             PMUSetId   phys_set  = rg_accum_sets[set_idx];
+             Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+@@ -2237,6 +2340,7 @@ module mkBSV_PMU#(
+                 write: False, responseOnWrite: False, address: addr, datain: ?
+             });
+             rg_accum_bram_addr[1]     <= addr;
++            rg_accum_forwarded[1]     <= tagged Invalid;
+             rg_accum_incoming_tile[1] <= 0;
+             // Virtual trigger buffer.rs uses for a forced drain: the real trigger
+             // sat below the threshold, so np_emit_st = saved_st - 1 lands on
+@@ -2296,6 +2400,7 @@ module mkBSV_PMU#(
+                                    &&& !w_reconfiguring
+                                    &&& configured == CONFIGURED
+                                    &&& !isValid(w_token_in_msg));
++        rg_chained_issue_context <= tagged Invalid;
+         if (rg_parallel_active) begin
+             UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                         ? rg_par_rows_per_mgroup
+@@ -2310,10 +2415,10 @@ module mkBSV_PMU#(
+             // cursor back to idx 0 and re-read chunk_col 0's data. (Mirrors
+             // phase8_accept_token; required for chunk_col>0 section replays that
+             // flow through the lookahead path.)
+-            Vector#(8, VPStorageLoc) heads;
++            Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
+             if (rg_pr_chunk_col == 0) begin
+                 heads = replicate(?);
+-                for (Integer i = 0; i < 8; i = i + 1)
++                for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
+                     if (fromInteger(i) < heads_per_mg)
+                         heads[i] = vr_all_row_heads[base + fromInteger(i)];
+                 rg_parallel_heads <= heads;
+@@ -2420,41 +2525,64 @@ module mkBSV_PMU#(
+         `PMU_L1(("[%0t] PMU[%0d,%0d] OC LOAD RSP: vp=%0d idx=%0d st=%0d nk=%0d np.vp=%0d done=%0d",
+                  $time, px, py, loc.vp, loc.idx, tt.st, nk_val, np_ref.vp, pack(done_with_set)));
+ 
+-        Bool load_dealloc;
+-        StopToken load_st;
+-        if (rg_internal_repeat_max > 0) begin
+-            Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
+-            load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+-            load_st = is_last_repeat_load ? rg_repeat_st : 0;
++        if (rg_pr_reading) begin
++            Bool last_repeat = (rg_internal_repeat_max == 0)
++                || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
++            Bool row_done = (rg_pr_tile_in_chunk + 1 == rg_par_cols_per_chunk);
++            tt = stampParallelTile(tt, rg_pr_tile_in_chunk,
++                rg_pr_row_in_mgroup, rg_pr_chunk_col, rg_pr_read_mgroup_idx);
++            let advance <- advanceParallelRead(loc, nxt, False, False);
++            load_buf.enq(pack(LoadBufEntry {
++                data: tt, loc: loc, next: tpl_1(advance),
++                dealloc: last_repeat && done_with_set,
++                next_issued: False, par_read: True
++            }));
++            // A row boundary may occur inside an off-chip page. Stop the
++            // sequential stream there; the saved head resumes it next block.
++            if (row_done || done_with_set) begin
++                oc_read_active <= False;
++                cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
++                cnt_lines_read <= cnt_lines_read + 1;
++            end else
++                pw_ofc_chain_next_frame.send();
+         end else begin
+-            load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+-            load_st = rg_next_to_dequeue.Valid.st;
+-        end
++            Bool load_dealloc;
++            StopToken load_st;
++            if (rg_internal_repeat_max > 0) begin
++                Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
++                load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
++                load_st = is_last_repeat_load ? rg_repeat_st : 0;
++            end else begin
++                load_dealloc = issueContext().dealloc;
++                load_st = issueContext().st;
++            end
+ 
+-        // Release-on-end-token stores natural stop levels; no reconstruction.
+-        if (nk_val == NEXT_NONE && !rg_release_on_et)
+-            tt.st = rg_rank + load_st;
+-        tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
+-        LoadBufEntry entry = LoadBufEntry {
+-            data: tt, loc: loc, next: nxt,
+-            dealloc: load_dealloc,
+-            par_read: False
+-        };
+-        load_buf.enq(pack(entry));
+-        if (done_with_set) begin
+-            oc_read_active <= False;
+-            if (!isValid(nxt) && rg_internal_repeat_max > 0
+-                && rg_loads_initiated < rg_internal_repeat_max) begin
+-                rg_next_pending_load <= tagged Valid rg_repeat_base;
+-                rg_loads_initiated <= rg_loads_initiated + 1;
++            // Release-on-end-token stores natural stop levels; no reconstruction.
++            if (nk_val == NEXT_NONE && !rg_release_on_et)
++                tt.st = rg_rank + load_st;
++            tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
++            LoadBufEntry entry = LoadBufEntry {
++                data: tt, loc: loc, next: nxt,
++                dealloc: load_dealloc,
++                next_issued: False,
++                par_read: False
++            };
++            load_buf.enq(pack(entry));
++            if (done_with_set) begin
++                oc_read_active <= False;
++                if (!isValid(nxt) && rg_internal_repeat_max > 0
++                    && rg_loads_initiated < rg_internal_repeat_max) begin
++                    rg_next_pending_load <= tagged Valid rg_repeat_base;
++                    rg_loads_initiated <= rg_loads_initiated + 1;
++                end else begin
++                    rg_next_pending_load <= tagged Invalid;
++                end
++                cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
++                cnt_lines_read <= cnt_lines_read + 1;
+             end else begin
+-                rg_next_pending_load <= tagged Invalid;
++                rg_next_pending_load <= nxt;
++                pw_ofc_chain_next_frame.send();
+             end
+-            cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
+-            cnt_lines_read <= cnt_lines_read + 1;
+-        end else begin
+-            rg_next_pending_load <= nxt;
+-            pw_ofc_chain_next_frame.send();
+         end
+     endrule
+ 
+@@ -2480,13 +2608,15 @@ module mkBSV_PMU#(
+         noc_out_fifo.enq(pack(
+             msgLoad(px, py, loc, tt, nxt,
+                     rg_oc_nbr_ox, rg_oc_nbr_oy)));
+-        if (done_with_set) begin
++        if (done_with_set || rg_oc_nbr_frames_left == 1) begin
+             oc_read_active <= False;
+             rg_oc_nbr_loc <= tagged Invalid;
+             cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
+             cnt_lines_read <= cnt_lines_read + 1;
+         end else begin
+             rg_oc_nbr_loc <= nxt;
++            if (rg_oc_nbr_frames_left != 0)
++                rg_oc_nbr_frames_left <= rg_oc_nbr_frames_left - 1;
+             pw_ofc_chain_next_frame.send();
+         end
+     endrule
+@@ -2549,31 +2679,51 @@ module mkBSV_PMU#(
+         if (sl.next matches tagged Valid .nloc)
+             frame_done = frame_done || nloc.vp != sl.loc.vp;
+ 
+-        Bool nbr_load_dealloc;
+-        StopToken nbr_load_st;
+-        if (rg_internal_repeat_max > 0) begin
+-            Bool is_last = (rg_loads_initiated == rg_internal_repeat_max);
+-            nbr_load_dealloc = is_last ? rg_repeat_dealloc : False;
+-            nbr_load_st = is_last ? rg_repeat_st : 0;
++        if (rg_pr_reading) begin
++            Bool last_repeat = (rg_internal_repeat_max == 0)
++                || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
++            rsp_data = stampParallelTile(rsp_data, rg_pr_tile_in_chunk,
++                rg_pr_row_in_mgroup, rg_pr_chunk_col, rg_pr_read_mgroup_idx);
++            let advance <- advanceParallelRead(sl.loc, sl.next, True, False);
++            // The responder streams the remainder of this page/bounded burst.
++            // Only a row switch queues a new head here; page crossings use ack.
++            load_buf.enq(pack(LoadBufEntry {
++                data: rsp_data, loc: sl.loc, next: tpl_1(advance),
++                dealloc: last_repeat && frame_done,
++                next_issued: False, par_read: True
++            }));
++            if (frame_done) begin
++                cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
++                cnt_lines_read <= cnt_lines_read + 1;
++            end
+         end else begin
+-            nbr_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+-            nbr_load_st = rg_next_to_dequeue.Valid.st;
+-        end
++            Bool nbr_load_dealloc;
++            StopToken nbr_load_st;
++            if (rg_internal_repeat_max > 0) begin
++                Bool is_last = (rg_loads_initiated == rg_internal_repeat_max);
++                nbr_load_dealloc = is_last ? rg_repeat_dealloc : False;
++                nbr_load_st = is_last ? rg_repeat_st : 0;
++            end else begin
++                nbr_load_dealloc = issueContext().dealloc;
++                nbr_load_st = issueContext().st;
++            end
+ 
+-        // Release-on-end-token stores natural stop levels; no reconstruction.
+-        if (!isValid(sl.next) && !rg_release_on_et)
+-            rsp_data.st = rg_rank + nbr_load_st;
+-        rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
+-        if (frame_done) begin
+-            cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
+-            cnt_lines_read <= cnt_lines_read + 1;
++            // Release-on-end-token stores natural stop levels; no reconstruction.
++            if (!isValid(sl.next) && !rg_release_on_et)
++                rsp_data.st = rg_rank + nbr_load_st;
++            rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
++            if (frame_done) begin
++                cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
++                cnt_lines_read <= cnt_lines_read + 1;
++            end
++            LoadBufEntry entry = LoadBufEntry {
++                data: rsp_data, loc: sl.loc, next: sl.next,
++                dealloc: nbr_load_dealloc,
++                next_issued: False,
++                par_read: False
++            };
++            load_buf.enq(pack(entry));
+         end
+-        LoadBufEntry entry = LoadBufEntry {
+-            data: rsp_data, loc: sl.loc, next: sl.next,
+-            dealloc: nbr_load_dealloc,
+-            par_read: False
+-        };
+-        load_buf.enq(pack(entry));
+     endrule
+ 
+     // ================================================================
+@@ -2627,7 +2777,7 @@ module mkBSV_PMU#(
+             oc_freelist.free_safe(dref_map.set);
+         end else begin
+             freelist.free_safe(dref_map.set);
+-            mem_nk.upd(onAddr(dref_map.set, 0), NEXT_PENDING);
++            writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+         end
+         fifo_pending_vp_free.enq(vp);
+     endrule
+@@ -2723,7 +2873,7 @@ module mkBSV_PMU#(
+             rg_nbr_saved_map <= loc_map;
+ 
+             if (loc_map.kind == LOC_ONCHIP) begin
+-                NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
++                NextKind nk_val = readNextKind(onAddr(loc_map.set, loc.idx));
+                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
+                 // request for a page that was deallocated (dealloc resets frame
+                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
+@@ -2742,19 +2892,23 @@ module mkBSV_PMU#(
+ 
+                     Maybe#(VPStorageLoc) nxt_in_set = tagged Invalid;
+                     PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
+-                    if (nk_val == NEXT_FRAME && loc.idx < max_idx)
++                    UInt#(8) frames_left = isValid(rg_next_neighbor_load)
++                        ? rg_nbr_frames_left : found_msg.body.frame_limit;
++                    if (nk_val == NEXT_FRAME && loc.idx < max_idx && frames_left != 1)
+                         nxt_in_set = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+ 
+                     if (!isValid(nxt_in_set))
+                         fifo_in_req_data[d].deq;
+ 
+                     rg_next_neighbor_load <= nxt_in_set;
++                    rg_nbr_frames_left <= frames_left == 0 ? 0 : frames_left - 1;
+                     rg_neighbor_load_dir <= truncate(d);
+                 end
+             end else if (!oc_read_active) begin
+                 oc_read_active      <= True;
+                 start_offchip_latency <= True;
+                 rg_oc_nbr_loc       <= tagged Valid loc;
++                rg_oc_nbr_frames_left <= found_msg.body.frame_limit;
+                 rg_oc_nbr_ox        <= found_msg.hdr.origin_x;
+                 rg_oc_nbr_oy        <= found_msg.hdr.origin_y;
+                 fifo_in_req_data[d].deq;
+@@ -2964,9 +3118,26 @@ module mkBSV_PMU#(
+     // ================================================================
+     // Allocate free space (local -> neighbor -> off-chip)
+     // ================================================================
++    function Bool allocationCanProgress();
++        Bool can_request = False;
++        if (valueOf(BFS_DEPTH) > 0)
++            for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
++                can_request = can_request || (neighbors[d] && fifo_out_req_space[d].notFull);
++        // Accumulation RMW addresses are local SRAM set IDs. If an earlier
++        // result still occupies SRAM, wait for its reader to free a page rather
++        // than place new partial sums in storage the RMW path cannot address.
++        return isValid(rg_accum_rank)
++            ? (!vp_freelist.is_empty() && !freelist.is_empty())
++            : (can_request || (!vp_freelist.is_empty()
++                               && (!freelist.is_empty() || !oc_freelist.is_empty())));
++    endfunction
++
+     (* preempts = "phase6_alloc, drain_pending_vp_free" *)
+     (* preempts = "phase6_alloc, phase6c_space_req" *)
+-    rule phase6_alloc (!isValid(rg_next_free) &&& !rg_space_req_in_flight &&& !w_restoring &&& !rg_evicting);
++    // An unsuccessful attempt must not starve the VP-free rule it preempts.
++    // Remote allocation can still proceed without a free local VP.
++    rule phase6_alloc (!isValid(rg_next_free) &&& !rg_space_req_in_flight
++                      &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
+         Bool have_vp = !vp_freelist.is_empty();
+         Maybe#(PMUSetId) alloc_set = tagged Invalid;
+         if (have_vp)
+@@ -3219,7 +3390,7 @@ module mkBSV_PMU#(
+             write: False, responseOnWrite: False,
+             address: onAddr(rg_evict_src_set, rg_evict_idx), datain: ?
+         });
+-        rg_evict_saved_nk <= mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
++        rg_evict_saved_nk <= readNextKind(onAddr(rg_evict_src_set, rg_evict_idx));
+         rg_evict_bram_pending <= True;
+     endrule
+ 
+@@ -3285,7 +3456,7 @@ module mkBSV_PMU#(
+         end
+     endrule
+ 
+-    (* preempts = "drain_pending_ack_dealloc, phase7_store" *)
++    (* descending_urgency = "drain_pending_ack_dealloc, phase7_store" *)
+     (* preempts = "drain_emit_nk_none, drain_pending_ack_dealloc" *)
+     (* preempts = "drain_pending_ack_dealloc, phase6b_prefer_onchip" *)
+     (* preempts = "drain_pending_ack_dealloc, phase6_alloc" *)
+@@ -3303,7 +3474,7 @@ module mkBSV_PMU#(
+     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
+     (* preempts = "drain_pending_ack_dealloc, phase7_accum_rmw_req" *)
+     (* preempts = "drain_pending_ack_dealloc, phase7_accum_drain_req" *)
+-    (* preempts = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
++    (* descending_urgency = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
+     (* preempts = "drain_pending_ack_dealloc, phase4_handle_req_data" *)
+     (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
+     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
+@@ -3311,6 +3482,7 @@ module mkBSV_PMU#(
+         let vp_entry = v2p_read_C(vp);
+         if (isValid(vp_entry)) begin
+             VPMapping vp_map = fromMaybe(unpack(0), vp_entry);
++            (* split *)
+             if (vp_map.kind == LOC_OFFCHIP) begin
+                 oc_freelist.free_safe(vp_map.set);
+                 oc_nk_bram.portA.request.put(BRAMRequest {
+@@ -3320,7 +3492,7 @@ module mkBSV_PMU#(
+                 cnt_oc_sets_freed <= cnt_oc_sets_freed + 1;
+             end else begin
+                 freelist.free_safe(vp_map.set);
+-                mem_nk.upd(onAddr(vp_map.set, 0), NEXT_PENDING);
++                writeNextKind(onAddr(vp_map.set, 0), NEXT_PENDING);
+                 fifo_evict_remove.enq(vp_map.set);
+                 cnt_sets_freed <= cnt_sets_freed + 1;
+             end
+@@ -3330,10 +3502,25 @@ module mkBSV_PMU#(
+     endrule
+ 
+     Wire#(Maybe#(ChannelMessageBits)) w_data_out_msg <- mkDWire(tagged Invalid);
+-    Reg#(Maybe#(LoadBufEntry)) rg_load_buf_entry[2] <- mkCReg(2, tagged Invalid);
+-    rule attach if (load_buf.notEmpty &&& !rg_pending_ack_data[0]);
+-        LoadBufEntry attach_e = unpack(load_buf.first);
+-        rg_load_buf_entry[0] <= tagged Valid attach_e;
++
++    // GH #18: decouple presenting a beat from retiring it.
++    //
++    // Previously one beat could be outstanding: `attach` was blocked until
++    // `do_ack` had finished the retirement bookkeeping, so the read path emitted
++    // one beat every two cycles regardless of buffering. Retiring before
++    // presenting in the same cycle is not an option -- it closes an ordering
++    // cycle through eviction (do_ack -> attach -> start_eviction ->
++    // apply_evict_remove -> drain_pending_ack_dealloc -> do_ack).
++    //
++    // Instead, load_buf is dequeued when the consumer acks, so the next head is
++    // visible on the following cycle, and the acked entry waits in retire_q for
++    // bookkeeping that may lag. Presentation never waits on retirement, so no
++    // do_ack -> attach edge exists and the schedule stays acyclic.
++    FIFOF#(LoadBufEntryBits) retire_q <- mkSizedFIFOF(2);
++    Wire#(Maybe#(LoadBufEntryBits)) w_presented <- mkDWire(tagged Invalid);
++
++    rule attach if (load_buf.notEmpty &&& retire_q.notFull);
++        w_presented <= tagged Valid load_buf.first;
+         LoadBufEntry e = unpack(load_buf.first);
+         w_data_out_msg <= tagged Valid pack(ChannelMessage {
+             body: tagged Tag_Data tuple3(
+@@ -3371,7 +3558,8 @@ module mkBSV_PMU#(
+         `PMU_L2(("[%0t] PMU[%0d,%0d] DATA_OUT: deq failed", $time, px, py));
+     endrule
+ 
+-    rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
++    rule do_ack (retire_q.notEmpty);
++        LoadBufEntry e = unpack(retire_q.first);
+         // The stream's last real data beat has gone out: arm the standalone
+         // Tag_EndToken that now follows it.
+         if (isFinalDataBeat(e))
+@@ -3521,6 +3709,14 @@ module mkBSV_PMU#(
+                     end
+                 end
+             end
++        end else if (rg_chained_chunks > 0) begin
++            // The issue side has already started a later chunk. Retiring this
++            // older chunk must neither reissue it nor consume another token.
++            if (!isValid(e.next)) begin
++                pw_chained_chunk_retired.send();
++                if (rg_chained_chunks == 1)
++                    rg_next_to_dequeue <= rg_chained_issue_context;
++            end
+         end else if (e.next matches tagged Valid .nloc) begin
+             Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;
+             StopToken cont_st = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.st : rg_repeat_st;
+@@ -3538,6 +3734,7 @@ module mkBSV_PMU#(
+                 if (rg_internal_repeat_max > 0)
+                     rg_internal_repeat_ctr <= 0;
+                 if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
++                    rg_chained_issue_context <= tagged Invalid;
+                     Bool la_dealloc = rg_token_lookahead_dealloc;
+                     StopToken la_st = rg_token_lookahead_st;
+                     if (rg_internal_repeat_max > 1) begin
+@@ -3577,12 +3774,10 @@ module mkBSV_PMU#(
+             tagged Valid .nloc : !vpLocSamePage(nloc, e.loc);
+             default            : False;
+         endcase;
+-        Bool next_already_issued = case (tuple2(e.next, rg_last_issued_page)) matches
+-            {tagged Valid .nloc, tagged Valid .lp} : vpLocSamePage(nloc, lp);
+-            default                                : False;
+-        endcase;
++        Bool next_already_issued = e.next_issued;
+ 
+         if (e.next matches tagged Valid .nloc
++            &&& rg_chained_chunks == 0
+             &&& next_is_new_page &&& !next_already_issued) begin
+             `PMU_L1(("[%0t] PMU[%0d,%0d] ACK_BATON: from vp=%0d idx=%0d owner=(%0d,%0d) to vp=%0d owner=(%0d,%0d) pend_valid=%0d",
+                      $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
+@@ -3639,14 +3834,12 @@ module mkBSV_PMU#(
+             end
+         end
+ 
+-        do_deq.send();
+-        rg_pending_ack_data[1] <= False;
+-        rg_load_buf_entry[1] <= tagged Invalid;
++        retire_q.deq;
+     endrule
+ 
+     rule display_fifo_pending_ack_dealloc_full if (`PMU_PERF_COUNTERS_DISPLAY != 0 && `DEBUG_PMU_WATCH != 0 && !fifo_pending_ack_dealloc.notFull);
+         $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
+-    endrule 
++    endrule
+ 
+ 
+     Wire#(Bool) w_data_out_activity <- mkDWire(False);
+@@ -3660,11 +3853,21 @@ module mkBSV_PMU#(
+         // A trailing Tag_EndToken has no load_buf entry behind it, so it must not
+         // arm the entry-retirement path.
+         if (isValid(w_data_out_msg))
+-            rg_pending_ack_data[0] <= True;
++            do_deq.send();
+         else
+             rg_data_et_pending[1] <= False;
+     endrule
+ 
++    // attach only presents while retire_q has room, so this enq always has a slot;
++    // the watchdog exists because a dropped push would silently strand a page.
++    rule push_retire (ack_data_out &&& w_presented matches tagged Valid .eb);
++        retire_q.enq(eb);
++    endrule
++    (* preempts = "push_retire, push_retire_failed" *)
++    rule push_retire_failed (ack_data_out &&& isValid(w_presented));
++        $display("[%0t] PMU[%0d,%0d] BUG RETIRE_Q_PUSH_DROPPED", $time, px, py);
++    endrule
++
+     PulseWire ack_token_out <- mkPulseWire;
+     (* fire_when_enabled *)
+     rule do_ack_token_out if (ack_token_out);
+@@ -3725,7 +3928,7 @@ module mkBSV_PMU#(
+         if (rg_stall_probe_ctr % 8192 == 8190) begin
+             `PMU_L1(("[%0t] PMU[%0d,%0d] STATE_PROBE: lbuf_ne=%0d pend_ack=%0d ackdl_ne=%0d vpfree_ne=%0d vpfl_empty=%0d pf_valid=%0d nf_valid=%0d evicting=%0d pend_load=%0d",
+                      $time, px, py, pack(load_buf.notEmpty),
+-                     pack(rg_pending_ack_data[0]),
++                     pack(retire_q.notEmpty),
+                      pack(fifo_pending_ack_dealloc.notEmpty),
+                      pack(fifo_pending_vp_free.notEmpty),
+                      pack(vp_freelist.is_empty()),
+@@ -3737,7 +3940,7 @@ module mkBSV_PMU#(
+         if (rg_stall_probe_ctr % 8192 == 8191) begin
+             VPStorageLoc pl = fromMaybe(?, rg_next_pending_load);
+             NextKind pnk = (w_pending_load_vp_map.kind == LOC_ONCHIP)
+-                ? mem_nk.sub(onAddr(w_pending_load_vp_map.set, pl.idx))
++                ? readNextKind(onAddr(w_pending_load_vp_map.set, pl.idx))
+                 : NEXT_PENDING;
+             `PMU_L1(("[%0t] PMU[%0d,%0d] STALL_PROBE: pend vp=%0d idx=%0d kind=%0d set=%0d nk=%0d oc_active=%0d grant=%0d want=%0d lbuf_nf=%0d lbp=%0d abp=%0d nbp=%0d ebp=%0d",
+                      $time, px, py, pl.vp, pl.idx,
+@@ -3774,13 +3977,12 @@ module mkBSV_PMU#(
+     interface SendCommit data_out;
+         method Maybe#(ChannelMessageBits) dataout();
+             Maybe#(ChannelMessageBits) result = tagged Invalid;
+-            if (!rg_pending_ack_data[0])
+-                result = w_data_out_msg;
++            result = w_data_out_msg;
+             // Trailing end token: a second beat after the final real message,
+             // which is why it can only be presented when there is no real message
+             // to present. Ordering is safe because isFinalDataBeat only arms it
+             // once that final message has been acked.
+-            if (!rg_pending_ack_data[0] && !isValid(w_data_out_msg) && rg_data_et_pending[0])
++            if (!retire_q.notEmpty && !isValid(w_data_out_msg) && rg_data_et_pending[0])
+                 result = tagged Valid pack(ChannelMessage {
+                     body: tagged Tag_EndToken,
+                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+@@ -3846,7 +4048,7 @@ module mkBSV_PMU#(
+     interface noc_out = toGet(noc_out_fifo);
+     interface noc_in  = toPut(noc_in_fifo);
+ 
+-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
++    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+         w_reconfiguring <= True;
+         rg_internal_repeat_max <= internal_repeat;
+         rg_repeat_rank <= repeat_rank_in;
+@@ -3922,6 +4124,8 @@ module mkBSV_PMU#(
+         rg_head <= tagged Invalid;
+         rg_last_written <= tagged Invalid;
+         rg_next_to_dequeue <= tagged Invalid;
++        rg_chained_issue_context <= tagged Invalid;
++        rg_chained_chunks <= 0;
+         rg_next_pending_load <= tagged Invalid;
+         rg_internal_repeat_ctr <= 0;
+         rg_loads_initiated <= 0;
+diff --git a/src/SMU/PMUTypes.bsv b/src/SMU/PMUTypes.bsv
+index 9a4759e8..76740345 100644
+--- a/src/SMU/PMUTypes.bsv
++++ b/src/SMU/PMUTypes.bsv
+@@ -177,6 +177,9 @@ typedef struct {
+     VPStorageLoc         loc;
+     Maybe#(VPStorageLoc) next;
+     Bool                 dealloc;
++    // The issue stage already queued this entry's successor. Retirement must
++    // not infer that from a global cursor, which may be several pages ahead.
++    Bool                 next_issued;
+     // True when this entry was produced by a parallel (reblock) read. For such
+     // entries the et stamped in `data` is authoritative (set only on the true
+     // final tile of the stream), so the output end token is emitted directly
+@@ -223,6 +226,7 @@ typedef struct {
+ 
+ typedef struct {
+     VPStorageLoc loc;
++    UInt#(8) frame_limit; // 0 streams the whole page; otherwise cap the burst.
+ } MsgReqLoad deriving (Bits, Eq, FShow);
+ 
+ typedef struct {
+@@ -361,7 +365,7 @@ function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
+                                   PMUCoord tx, PMUCoord ty);
+     return PMUReqDataMsg {
+         hdr: mkHdr(ox, oy, tx, ty),
+-        body: MsgReqLoad { loc: loc }
++        body: MsgReqLoad { loc: loc, frame_limit: 0 }
+     };
+ endfunction
+ 
+diff --git a/test/PMUAccumForceDrainTest.bsv b/test/PMUAccumForceDrainTest.bsv
+index 064fb8ac..b8b75cf1 100644
+--- a/test/PMUAccumForceDrainTest.bsv
++++ b/test/PMUAccumForceDrainTest.bsv
+@@ -72,9 +72,9 @@ module mkPMUAccumForceDrainTest(Empty);
+         token_promotes_t_st_level: False
+     };
+ 
+-    Tile tile_fill    = scalar_to_tile(unpack(16'h3F80));  // 1.0
+-    Tile tile_accum   = scalar_to_tile(unpack(16'h4000));  // 2.0
+-    Tile expected_sum = scalar_to_tile(unpack(16'h4040));  // 3.0
++    Tile tile_fill    = scalar_to_tile(1);
++    Tile tile_accum   = scalar_to_tile(2);
++    Tile expected_sum = scalar_to_tile(3);
+ 
+     StopToken expected_term_st = 2;
+ 
+@@ -149,7 +149,7 @@ module mkPMUAccumForceDrainTest(Empty);
+ 
+         action
+             my_id <= tagged Valid gid;
+-            let _s <- pmu_unit.set_new_config(tagged Valid buf_cfg);
++            pmu_unit.set_new_config(tagged Valid buf_cfg);
+         endaction
+ 
+         // Fill group: closes at the sub-piece boundary (st=1), which completes
+@@ -204,5 +204,8 @@ module mkPMUAccumForceDrainTest(Empty);
+         else
+             $display("FAILED");
+         $display("Final cycle: %0d", cycle_ctr);
++        if (!(drain_count == 4 && match_count == 4 && last_out_st == expected_term_st
++              && saw_end && end_after_tile_count == 4))
++            $finish(1);
+     endseq);
+ endmodule
+diff --git a/test/PMUNeighborOffchipReplayTest.bsv b/test/PMUNeighborOffchipReplayTest.bsv
+index fc835405..6eb9593a 100644
+--- a/test/PMUNeighborOffchipReplayTest.bsv
++++ b/test/PMUNeighborOffchipReplayTest.bsv
+@@ -74,12 +74,15 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+     mkConnection(toGet(noc_dst[1]), pmu_s.pmu_noc_in);
+     rule noc_src_s; let b <- pmu_s.pmu_noc_out.get; noc_bus.enq(b); endrule
+     rule noc_src_n; let b <- pmu_n.pmu_noc_out.get; noc_bus.enq(b); endrule
++    Reg#(UInt#(32)) remote_reads <- mkReg(0);
+     rule noc_deliver (noc_bus.notEmpty);
+         PMUNocMsg msg = unpack(noc_bus.first);
+         Bit#(1) idx = pack(msg.hdr.target_x)[0];
+         if (noc_dst[idx].notFull) begin
+             noc_bus.deq;
+             noc_dst[idx].enq(noc_bus.first);
++            if (msg.is_load && msg.hdr.origin_x == 0 && msg.hdr.target_x == 1)
++                remote_reads <= remote_reads + 1;
+         end
+     endrule
+ 
+@@ -109,7 +112,8 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+         evict_priority: tagged Invalid,
+         accum_rank: tagged Invalid,
+         repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEATS)), rank: 1, promotes: True },
+-        parallel: tagged Invalid
++        parallel: tagged Invalid,
++        accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+     };
+ 
+     // Passive neighbor config: stores spill + serves data requests, but never
+@@ -125,7 +129,8 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+         evict_priority: tagged Invalid,
+         accum_rank: tagged Invalid,
+         repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+-        parallel: tagged Invalid
++        parallel: tagged Invalid,
++        accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+     };
+ 
+     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
+@@ -139,6 +144,7 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+     Reg#(UInt#(32)) max_in_pass <- mkReg(0);
+     Reg#(UInt#(32)) last_out_cyc<- mkReg(0);
+     Reg#(Bool) done <- mkReg(False);
++    Reg#(Bool) saw_end <- mkReg(False);
+ 
+     UInt#(32) expected_tiles = tps * fromInteger(valueOf(SELF_LOOP_REPEATS));
+ 
+@@ -160,9 +166,18 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+             if (et != 0 || in_pass <= 1 || (in_pass >= 2046 && in_pass <= 2050))
+                 $display("[cycle %0d] DATA_OUT out#%0d pass-idx=%0d st=%0d et=%0d",
+                          cycle_ctr, tile_count, in_pass, st, et);
++            tile_count <= tile_count + 1;
++            last_out_cyc <= cycle_ctr;
++        end else if (channel_message_inner_stream_end(cm)) begin
++            if (saw_end || tile_count != expected_tiles) begin
++                $display("FAIL: unexpected end at tile %0d", tile_count);
++                $finish(1);
++            end
++            saw_end <= True;
++        end else begin
++            $display("FAIL: unexpected output kind");
++            $finish(1);
+         end
+-        tile_count   <= tile_count + 1;
+-        last_out_cyc <= cycle_ctr;
+     endrule
+ 
+     rule drain_token_out (out_s[0].notEmpty);
+@@ -189,14 +204,16 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+         while (gen_idx < tps)
+             action
+                 StopToken st = (gen_idx + 1 == tps) ? 1 : 0;
+-                if (in_s[0].notFull) begin
+-                    in_s[0].enq(pack(make_tile_msg(gen_idx, st)));
+-                    gen_idx <= gen_idx + 1;
+-                end
++                // Let enq's implicit guard stall this action. An explicit
++                // notFull branch keeps a no-op producer enabled when full,
++                // allowing it to preempt the RMU dequeue indefinitely.
++                in_s[0].enq(pack(make_tile_msg(gen_idx, st)));
++                gen_idx <= gen_idx + 1;
+             endaction
+         $display("[cycle %0d] Stored %0d tiles", cycle_ctr, tps);
+ 
+-        while (tile_count < expected_tiles && cycle_ctr < fromInteger(valueOf(TIMEOUT_CYCLES)))
++        in_s[0].enq(pack(ChannelMessage { body: tagged Tag_EndToken, id: gid }));
++        while ((!saw_end || tile_count < expected_tiles) && cycle_ctr < fromInteger(valueOf(TIMEOUT_CYCLES)))
+             noAction;
+ 
+         action
+@@ -208,7 +225,7 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+             $display("Value mismatches:      %0d", mismatches);
+             $display("Last output at cycle:  %0d (now %0d)", last_out_cyc, cycle_ctr);
+ 
+-            Bool pass = (tile_count >= expected_tiles) && (mismatches == 0);
++            Bool pass = (tile_count == expected_tiles) && (mismatches == 0) && saw_end && remote_reads > 0;
+             if (tile_count < expected_tiles) begin
+                 $display("FAIL: stall -- only %0d of %0d tiles", tile_count, expected_tiles);
+                 if (max_in_pass < fromInteger(onchip_cap))
+@@ -220,7 +237,13 @@ module mkPMUNeighborOffchipReplayTest(Empty);
+                     $display("      stalled in off-chip region (pass-idx %0d)", max_in_pass);
+             end
+             if (mismatches > 0) $display("FAIL: %0d value mismatches", mismatches);
+-            if (pass) $display("PASSED: all %0d tiles replayed across neighbor+off-chip chain", expected_tiles);
++            if (pass) begin
++                $display("PASSED: all %0d tiles replayed across neighbor+off-chip chain; remote=%0d end=%0d", expected_tiles, remote_reads, saw_end);
++                $finish(0);
++            end else begin
++                $display("FAIL: count, payload, remote coverage or end check failed");
++                $finish(1);
++            end
+         endaction
+     endseq);
+ endmodule
+diff --git a/test_membench.py b/test_membench.py
+index 835377e1..e01253c7 100644
+--- a/test_membench.py
++++ b/test_membench.py
+@@ -57,12 +57,111 @@ class MeasurementTests(unittest.TestCase):
+         with self.assertRaises(ValueError):
+             membench.measure([save(1), read(3), "Printer received end token"])
+ 
++    def test_retile_group_timing_preserves_intergroup_gap(self):
++        cycles = list(range(1000, 1032)) + list(range(2000, 2032))
++        lines = [read(c) for c in cycles] + [membench.END]
++        groups = membench.measure_retile_groups(lines, 2)["groups"]
++        self.assertEqual(len(groups), 2)
++        self.assertEqual(groups[0]["throughput"], 32 / 31)
++        self.assertEqual(groups[0]["idle_cycles_within_group"], 0)
++        self.assertIsNone(groups[0]["idle_cycles_before_group"])
++        self.assertEqual(groups[1]["idle_cycles_before_group"], 968)
++        full = membench.measure([save(c) for c in range(64)] + lines)
++        self.assertEqual(full["read"]["throughput"], 64 / 1031)
++        with self.assertRaisesRegex(ValueError, "Incomplete"):
++            membench.measure_retile_groups(lines[:-2] + [membench.END], 2)
++
++    def test_runtime_conflicts_are_failures_even_with_correct_counts(self):
++        for error in ('Error: runtime rule conflict (R0002)', 'FAIL fixture timeout', '[10] PMU FATAL: out of storage'):
++            with self.assertRaisesRegex(ValueError, 'Simulation reported an error'):
++                membench.measure([save(1), save(2), read(3), error, read(4), membench.END])
++
+     def test_threshold_boundaries(self):
+         self.assertEqual([membench.point_color(x) for x in [0.89, 0.9, 0.989, 0.99, 1.1]],
+                          ["red", "yellow", "yellow", "green", "green"])
+ 
+ 
+ class RunnerTests(unittest.TestCase):
++    def test_payload_check_catches_corruption_and_reordering_with_equal_counts(self):
++        inputs = [save(i, payload=f"Tag_Tile 'h{i:x}") for i in range(4)]
++        for order in ([0, 1, 2, 3], [1, 0, 2, 3], [0, 1, 2, 9]):
++            lines = inputs + [read(i + 10, payload=f"Tag_Tile 'h{x:x}")
++                              for i, x in enumerate(order)] + [membench.END]
++            if order == [0, 1, 2, 3]:
++                self.assertEqual(membench.validate_payloads(lines, 2, "baseline")["checked_flits"], 4)
++            else:
++                with self.assertRaisesRegex(ValueError, "payload mismatch"):
++                    membench.validate_payloads(lines, 2, "baseline")
++
++    def test_repeat_payload_check_replays_chunks_not_individual_tiles(self):
++        inputs = [save(i, payload=f"Tag_Tile 'h{i:x}") for i in range(4)]
++        for order, valid in (([0, 1] * 4 + [2, 3] * 4, True),
++                             ([0] * 4 + [1] * 4 + [2] * 4 + [3] * 4, False)):
++            lines = inputs + [read(i + 10, payload=f"Tag_Tile 'h{x:x}")
++                              for i, x in enumerate(order)] + [membench.END]
++            if valid:
++                self.assertEqual(membench.validate_payloads(lines, 2, "repeat")["status"], "passed")
++            else:
++                with self.assertRaisesRegex(ValueError, "payload mismatch"):
++                    membench.validate_payloads(lines, 2, "repeat")
++
++    def test_unknown_payload_oracle_is_rejected(self):
++        with self.assertRaisesRegex(ValueError, "No payload oracle"):
++            membench.validate_payloads([], 2, "unknown")
++
++    def test_accumulation_wraps_lanes_without_carry(self):
++        self.assertEqual(membench.add_payloads([("Tile", 0x8f), ("Tile", 0x91)], 4),
++                         ("Tile", 0x10))
++        self.assertEqual(membench.add_payloads([("Tile", 0), ("Tile", 0)], 4), ("Tile", 0))
++
++    def test_accumulation_oracles_use_correct_reduction_axis(self):
++        inputs = [1, 2, 3, 4, 5, 6, 7, 8]
++        for mode, output in (("accum_chunk", [3, 7, 11, 15]),
++                             ("accum_group", [0, 4])):
++            lines = [save(i, payload=f"Tag_Tile 'h{x:x}") for i, x in enumerate(inputs)]
++            lines += [read(i + 100, payload=f"Tag_Tile 'h{x:x}") for i, x in enumerate(output)]
++            lines.append(membench.END)
++            self.assertEqual(membench.validate_payloads(lines, 2, mode)["status"], "passed")
++            lines[8] = read(100, payload="Tag_Tile 'hff")
++            with self.assertRaisesRegex(ValueError, "payload mismatch"):
++                membench.validate_payloads(lines, 2, mode)
++
++    def test_retile_order_matches_documented_four_by_four_example(self):
++        self.assertEqual(membench.retile_indices(4, 4, 2, 2),
++                         [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15])
++
++    def test_retile_oracles_check_both_directions(self):
++        # 32x2 with two row groups and two column chunks: each block is
++        # a 16-row column. Explicit order is independent of retile_indices.
++        blocked = list(range(0, 32, 2)) + list(range(1, 32, 2))
++        blocked += list(range(32, 64, 2)) + list(range(33, 64, 2))
++        linear = list(range(64))
++        for mode, inputs, outputs in (("retile_l2b", linear, blocked),
++                                      ("retile_b2l", blocked, linear)):
++            lines = [save(i, payload=f"Tag_Tile 'h{x:x}") for i, x in enumerate(inputs)]
++            lines += [read(i + 100, payload=f"Tag_Tile 'h{x:x}") for i, x in enumerate(outputs)]
++            lines.append(membench.END)
++            self.assertEqual(membench.validate_payloads(lines, 2, mode)["checked_flits"], 64)
++            lines[64], lines[65] = lines[65], lines[64]
++            with self.assertRaisesRegex(ValueError, "payload mismatch"):
++                membench.validate_payloads(lines, 2, mode)
++
++    def test_large_retile_oracle_uses_four_column_blocks(self):
++        # Decode flattened [2,4,16,128] positions with arithmetic, independently
++        # of the traversal loops in retile_indices.
++        total = 32 * 512
++        linear = list(range(total))
++        blocked = [((i // 8192) * 16 + (i // 128) % 16) * 512
++                   + ((i // 2048) % 4) * 128 + i % 128 for i in range(total)]
++        self.assertEqual(blocked[2048], 128)
++        for mode, inputs, outputs in (("retile_l2b", linear, blocked),
++                                      ("retile_b2l", blocked, linear)):
++            lines = [save(i, payload=f"Tag_Tile 'h{x:x}") for i, x in enumerate(inputs)]
++            lines += [read(i + total, payload=f"Tag_Tile 'h{x:x}")
++                      for i, x in enumerate(outputs)]
++            lines.append(membench.END)
++            self.assertEqual(membench.validate_payloads(lines, 512, mode)["checked_flits"], total)
++
+     def test_simulation_rejects_a_wrong_point_instruction_stream(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             point = Path(tmp)
+@@ -73,7 +172,7 @@ class RunnerTests(unittest.TestCase):
+                                              "print(Path('input.log').read_text())\ntime.sleep(30)\n")
+             (runtime / "input.log").write_text(save(1) + save(2) + read(3) + read(4)
+                                                + "Printer received end token\n")
+-            with self.assertRaisesRegex(ValueError, "Expected 32 data flits"):
++            with self.assertRaisesRegex(ValueError, "Expected 32 save data flits, observed 2"):
+                 membench.simulate_point(point, 1, 3, Event())
+ 
+     def test_concurrent_commands_read_distinct_instruction_files(self):
+@@ -138,5 +237,130 @@ class RunnerTests(unittest.TestCase):
+                                         stop_at_end=True)
+ 
+ 
++class ModeTests(unittest.TestCase):
++    """The accum / repeat / retile sweeps required to close the PMU issue.
++
++    These specialise the same PMUMaxPerformance program the baseline sweep uses,
++    so they are checked against the real committed program rather than a stub:
++    a field that silently fails to substitute would otherwise measure the
++    baseline again and look like a passing mode.
++    """
++
++    @classmethod
++    def setUpClass(cls):
++        cls.source = (membench.ROOT / membench.PROGRAM).read_text()
++
++    def test_baseline_mode_is_the_unparameterized_default(self):
++        for tiles in (1, 8, 1024):
++            for limit in (2, 20):
++                self.assertEqual(membench.parameterize(self.source, tiles, limit),
++                                 membench.parameterize(self.source, tiles, limit, "baseline"))
++
++    def test_every_mode_specialises_the_real_program(self):
++        for mode, spec in membench.MODES.items():
++            with self.subTest(mode=mode):
++                out = membench.parameterize(self.source, 8, spec["limits"][0], mode)
++                self.assertIn("typedef 8 NUM_TILES_PER_GROUP;", out)
++                if mode != "baseline":
++                    self.assertNotEqual(out, self.source,
++                                        f"mode {mode} left the program unchanged")
++                # Bufferize rank is whatever the mode asks for, and only one exists.
++                self.assertEqual(len(membench.BUFFER_RANK.findall(out)), 1)
++                if mode.startswith("accum"):
++                    self.assertIn("accum_rank: tagged Valid", out)
++                    self.assertNotIn("accum_rank: tagged Invalid", out)
++                if mode == "repeat":
++                    self.assertIn(f"count: {membench.REPEAT_COUNT}, rank: 1", out)
++                if mode.startswith("retile"):
++                    self.assertIn("parallel: tagged Valid ParallelConfig", out)
++                    self.assertNotIn("parallel: tagged Invalid", out)
++
++    def test_modes_that_reshape_rewrite_both_shapes_consistently(self):
++        for mode, spec in membench.MODES.items():
++            if spec["shape"] is None:
++                continue
++            with self.subTest(mode=mode):
++                out = membench.parameterize(self.source, 8, spec["limits"][0], mode)
++                literal = membench.shape_literal(spec["shape"])
++                self.assertIn(f"tensor_shape: {literal}", out)
++                self.assertIn(f"out_shape: {literal}", out)
++                # The stride vector is left alone on purpose: AR_Linear emits a
++                # synthetic tile counter, so stride affects neither payload nor rate.
++                self.assertIn("stride: vecFromListPad(Cons(10368,", out)
++
++    def test_substitution_failure_is_an_error_not_a_silent_baseline(self):
++        # A program missing the field a mode needs must fail loudly.
++        stripped = self.source.replace("accum_rank: tagged Invalid", "accum_rank: tagged Valid 7")
++        with self.assertRaisesRegex(ValueError, "accum_rank"):
++            membench.parameterize(stripped, 8, 2, "accum_chunk")
++
++    def test_expected_flit_counts_per_mode(self):
++        expectations = {
++            "baseline":    (32 * 8, 32 * 8),
++            "accum_chunk": (32 * 8, 32),                       # N tiles -> 1, per chunk
++            "accum_group": (32 * 8, membench.ACCUM_GROUPS * 8),  # 4 chunks -> 1, per group
++            "repeat":      (32 * 8, membench.REPEAT_COUNT * 32 * 8),
++            "retile_l2b":  (32 * 8, 32 * 8),                   # a permutation
++            "retile_b2l":  (32 * 8, 32 * 8),
++        }
++        self.assertEqual(set(expectations), set(membench.MODES))
++        for mode, (want_save, want_read) in expectations.items():
++            with self.subTest(mode=mode):
++                spec = membench.MODES[mode]
++                self.assertEqual(spec["save"](8), want_save)
++                self.assertEqual(spec["read"](8), want_read)
++
++    def test_measure_accepts_unequal_counts_only_when_the_mode_expects_them(self):
++        lines = [save(10), save(11), save(12), save(13), read(20), read(22),
++                 "[CC: 30] Printer received end token\n"]
++        # Default (baseline) still insists the two ports agree.
++        with self.assertRaisesRegex(ValueError, "Save/read data counts differ"):
++            membench.measure(lines)
++        # A reducing mode declares the asymmetry up front, so it is accepted.
++        ports = membench.measure(lines, {"save": 4, "read": 2})
++        self.assertEqual((ports["save"]["count"], ports["read"]["count"]), (4, 2))
++        # And a count that misses the declaration is still rejected.
++        with self.assertRaisesRegex(ValueError, "Expected 3 read data flits, observed 2"):
++            membench.measure(lines, {"save": 4, "read": 3})
++
++    def test_retile_excludes_storage_limit_two_and_the_odd_single_tile_point(self):
++        for mode in ("retile_l2b", "retile_b2l"):
++            with self.subTest(mode=mode):
++                spec = membench.MODES[mode]
++                self.assertEqual(tuple(spec["limits"]), (20,))
++                # cols_per_chunk = N / 2 must be whole, so N == 1 is not sweepable.
++                self.assertNotIn(1, spec["sizes"])
++                self.assertEqual(spec["sizes"][0], 2)
++
++    def test_retile_input_hierarchy_matches_direction(self):
++        self.assertEqual(membench.MODES["retile_l2b"]["shape"], [32, membench.TILES])
++        self.assertEqual(membench.MODES["retile_b2l"]["shape"], [2, 2, 16, membench.HALF_TILES])
++
++    def test_large_retile_geometry_fits_encoded_fields(self):
++        for tiles, chunks in ((256, 2), (512, 4), (1024, 8)):
++            geometry = membench.retile_geometry(tiles)
++            self.assertEqual(geometry, {"n": chunks, "m": 2,
++                                       "rows_per_mgroup": 16, "cols_per_chunk": 128})
++            for mode in ("retile_l2b", "retile_b2l"):
++                out = membench.parameterize(self.source, tiles, 20, mode)
++                self.assertIn(f"n: {chunks}, m: 2", out)
++                if tiles > 256:
++                    self.assertIn("cols_per_chunk: 128", out)
++                    if mode == "retile_b2l":
++                        self.assertIn("tensor_shape: " + membench.shape_literal(
++                            [2, chunks, 16, 128]), out)
++        self.assertEqual(membench.MODES["retile_b2l"]["shape"],
++                         [2, 2, 16, membench.HALF_TILES])
++
++    def test_issue_target_ports_match_the_closing_conditions(self):
++        # (a) baseline both, (b) accumulation store, (c) repeat read, (d) retile both.
++        self.assertEqual(membench.MODES["baseline"]["targets"], ("save", "read"))
++        self.assertEqual(membench.MODES["accum_chunk"]["targets"], ("save",))
++        self.assertEqual(membench.MODES["accum_group"]["targets"], ("save",))
++        self.assertEqual(membench.MODES["repeat"]["targets"], ("read",))
++        self.assertEqual(membench.MODES["retile_l2b"]["targets"], ("save", "read"))
++        self.assertEqual(membench.MODES["retile_b2l"]["targets"], ("save", "read"))
++
++
+ if __name__ == "__main__":
+     unittest.main()

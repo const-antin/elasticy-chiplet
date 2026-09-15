@@ -1,0 +1,180 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "927709d57c580ea85f45dc3ebaae2e6959ebc2a95ac196c08313e4a07957ada1",
+  "simulator_sha256": "f46c61cdc7706fe57ca5374e3dae924e2412ecb08d5e9bc3d3189dbc371e3807",
+  "harness_sha256": "2f880408b0e65cf3d47b755f8e35d1b07ef0fe1de8ccf5b73c236eb2e59abe7d",
+  "storage_limit": 2,
+  "buffer_rank": 1,
+  "mode": "repeat",
+  "system": "full",
+  "target_ports": [
+    "read"
+  ],
+  "points": [
+    {
+      "tiles": 1,
+      "save": {
+        "count": 32,
+        "first_cycle": 654,
+        "last_cycle": 935,
+        "throughput": 0.11387900355871886
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 662,
+        "last_cycle": 1010,
+        "throughput": 0.367816091954023
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 128,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 2,
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 1157,
+        "throughput": 0.1272365805168986
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 663,
+        "last_cycle": 1267,
+        "throughput": 0.423841059602649
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 4,
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 1610,
+        "throughput": 0.13389121338912133
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 665,
+        "last_cycle": 1781,
+        "throughput": 0.45878136200716846
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 8,
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 2486,
+        "throughput": 0.13973799126637554
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 673,
+        "last_cycle": 2813,
+        "throughput": 0.4785046728971963
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 1024,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 16,
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 4474,
+        "throughput": 0.13403141361256546
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 681,
+        "last_cycle": 5157,
+        "throughput": 0.4575513851653262
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 32,
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 8450,
+        "throughput": 0.13134940995382247
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 697,
+        "last_cycle": 9845,
+        "throughput": 0.44774814167031046
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 4096,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 64,
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 16405,
+        "throughput": 0.13002349057202717
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 732,
+        "last_cycle": 19224,
+        "throughput": 0.4430023794073113
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 8192,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 128,
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 32317,
+        "throughput": 0.12936234721915169
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 804,
+        "last_cycle": 37984,
+        "throughput": 0.4406670252824099
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 16384,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    }
+  ]
+}

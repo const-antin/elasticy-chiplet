@@ -1,0 +1,65 @@
+--- a/src/SCU/elements/ReconfigurableMemoryUnit.bsv
++++ b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+@@ -313,6 +313,25 @@
+         end
+     endrule
+ 
++    // Retire an accepted internal token even when unrelated output forwarding
++    // is blocked (notably while the data-side end token is consumed).
++    rule retire_self_loop_token (!reconfiguring && configured == CONFIGURED
++                                 && (rg_self_loop_active || rg_self_loop_end_pending)
++                                 && pmu.token_in.accept);
++        if (rg_self_loop_active) begin
++            if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
++                rg_self_loop_active <= False;
++                ChannelMessage orig_cm = unpack(rg_self_loop_token);
++                if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
++                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
++                    pw_ref_consumed.send();
++            end
++            rg_self_loop_counter <= rg_self_loop_counter + 1;
++        end else begin
++            rg_self_loop_end_pending <= False;
++        end
++    endrule
++
+     // Classify token inputs before either consumer rule runs. Reading the
+     // token FIFO's first method inside dequeue_and_pass conflicts with the
+     // external-token dequeue on production CReg FIFOs, even when no forwarding
+@@ -347,7 +366,6 @@
+     (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
+     (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
+     rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
+-        Bool dec_rank = False;
+ 
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+             Bool is_for_ref_in = w_external_ref[i];
+@@ -361,19 +379,6 @@
+ 
+             if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || has_ref_out || has_tile_out) begin
+ 
+-                if (self_loop_ref_in && pmu.token_in.accept) begin
+-                    if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
+-                        rg_self_loop_active <= False;
+-                        ChannelMessage orig_cm = unpack(rg_self_loop_token);
+-                        if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
+-                            &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
+-                            dec_rank = True;
+-                    end
+-                    rg_self_loop_counter <= rg_self_loop_counter + 1;
+-                end else if (self_loop_end_in && pmu.token_in.accept) begin
+-                    rg_self_loop_end_pending <= False;
+-                end
+-                
+                 if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active && !rg_self_loop_end_pending) begin
+                     pmu.token_out.ack;
+                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
+@@ -436,8 +441,6 @@
+             end
+         end
+ 
+-        if (dec_rank)
+-            pw_ref_consumed.send();
+     endrule
+ 
+     rule refund_consumed_ref (pw_ref_consumed);

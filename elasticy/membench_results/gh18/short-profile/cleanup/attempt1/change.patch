@@ -1,0 +1,33 @@
+--- accepted/BSV_PMU.bsv
++++ attempt1/BSV_PMU.bsv
+@@ -3540,7 +3540,29 @@
+             end else begin
+                 freelist.free_safe(vp_map.set);
+                 writeNextKind(onAddr(vp_map.set, 0), NEXT_PENDING);
+-                fifo_evict_remove.enq(vp_map.set);
++                // With no older removal or patch in flight, reclaim this
++                // entry immediately using the same unlink operation. The
++                // deferred path remains available when ordering is unsettled.
++                if (!fifo_evict_remove.notEmpty && !fifo_ec_patch.notEmpty
++                    && !isValid(rg_ec_patch_overflow)) begin
++                    EvictListEntry entry = ec_read_A(vp_map.set);
++                    if (!isValid(entry.prev_set))
++                        evict_head[entry.rank] <= entry.next_set;
++                    else begin
++                        PMUSetId prev = fromMaybe(?, entry.prev_set);
++                        EvictListEntry prev_entry = ec_read_A(prev);
++                        ec_write(prev, EvictListEntry {
++                            vp: prev_entry.vp, rank: prev_entry.rank,
++                            next_set: entry.next_set, prev_set: prev_entry.prev_set });
++                    end
++                    if (entry.next_set matches tagged Valid .nxt)
++                        fifo_ec_patch.enq(pack(EcPatch {
++                            target: nxt,
++                            new_prev_set: tagged Valid entry.prev_set,
++                            new_next_set: tagged Invalid }));
++                    `PMU_L1(("[%0t] PMU[%0d,%0d] FUSED_RECLAIM vp=%0d set=%0d", $time, px, py, vp, vp_map.set));
++                end else
++                    fifo_evict_remove.enq(vp_map.set);
+                 cnt_sets_freed <= cnt_sets_freed + 1;
+             end
+             fifo_pending_vp_free.enq(vp);

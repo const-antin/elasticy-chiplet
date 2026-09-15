@@ -1,0 +1,119 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "704f921bae9fd27d2b0c338877412590fe95bc19b06ebf6811290699df1251ac",
+  "simulator_sha256": "b78102c1e76d219a8c402baea010b1b4d12b5e9f0ef47ba4168d3061307635e3",
+  "storage_limit": 2,
+  "points": [
+    {
+      "tiles": 1,
+      "save": {
+        "count": 32,
+        "first_cycle": 654,
+        "last_cycle": 689,
+        "throughput": 0.9142857142857143
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 718,
+        "last_cycle": 789,
+        "throughput": 0.4507042253521127
+      }
+    },
+    {
+      "tiles": 2,
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 723,
+        "throughput": 0.927536231884058
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 753,
+        "last_cycle": 900,
+        "throughput": 0.43537414965986393
+      }
+    },
+    {
+      "tiles": 4,
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 795,
+        "throughput": 0.9078014184397163
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 825,
+        "last_cycle": 1124,
+        "throughput": 0.4280936454849498
+      }
+    },
+    {
+      "tiles": 8,
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 939,
+        "throughput": 0.8982456140350877
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 969,
+        "last_cycle": 1572,
+        "throughput": 0.42454394693200664
+      }
+    },
+    {
+      "tiles": 16,
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1227,
+        "throughput": 0.893542757417103
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 1257,
+        "last_cycle": 2468,
+        "throughput": 0.4227910817506193
+      }
+    },
+    {
+      "tiles": 32,
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1803,
+        "throughput": 0.8912097476066144
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1833,
+        "last_cycle": 4260,
+        "throughput": 0.4219200659250103
+      }
+    },
+    {
+      "tiles": 64,
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 3532,
+        "throughput": 0.7116052814454482
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 3561,
+        "last_cycle": 9061,
+        "throughput": 0.37236363636363634
+      }
+    }
+  ],
+  "buffer_rank": 2
+}

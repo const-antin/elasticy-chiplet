@@ -1,0 +1,28 @@
+[
+  {
+    "N": 2,
+    "limit": 2,
+    "counts": {
+      "stored": 64,
+      "input_unavailable_or_presentation": 4,
+      "logical_credit": 77,
+      "deallocation": 1
+    },
+    "fused_reclaim_operations": 32,
+    "first_store": 657,
+    "last_store": 802
+  },
+  {
+    "N": 2,
+    "limit": 20,
+    "counts": {
+      "stored": 64,
+      "input_unavailable_or_presentation": 4,
+      "token_output_pending": 3,
+      "deallocation": 22
+    },
+    "fused_reclaim_operations": 32,
+    "first_store": 657,
+    "last_store": 749
+  }
+]

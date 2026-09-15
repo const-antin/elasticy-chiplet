@@ -1,0 +1,54 @@
+--- /Users/nathansobotka/Desktop/Stanford/Kunle/elasticy-integrated/elasticy/build/gh18-selfloop-bypass-experiment/src/SCU/elements/ReconfigurableMemoryUnit.bsv	2026-09-09 23:22:31
++++ /Users/nathansobotka/Desktop/Stanford/Kunle/elasticy-integrated/elasticy/build/gh18-shared-input-fix/src/SCU/elements/ReconfigurableMemoryUnit.bsv	2026-09-10 10:17:28
+@@ -196,6 +196,14 @@
+     // Data_in: present data to PMU (fires first)
+     // ================================================================
+ 
++    // In internal-loop mode the reference stream closes internally. When the
++    // indices coincide, the physical FIFO's End belongs to the data stream.
++    function Bool isExternalTokenInput(ChannelMessage cm);
++        Bool shared_internal = rg_self_loop_repeat > 0
++            && rg_data_in_idx == rg_token_in_idx;
++        return isMyRef(cm) || (isMyEndToken(cm) && !shared_internal);
++    endfunction
++
+     // Read external FIFO contents independently of internal token presentation.
+     // This avoids coupling token replay to FIFO forwarding/dequeue scheduling.
+     Wire#(Maybe#(ChannelMessageBits)) w_external_token <- mkDWire(tagged Invalid);
+@@ -204,7 +212,7 @@
+                                      && fromInteger(i) == rg_token_in_idx
+                                      && input_fifos[i].notEmpty);
+             ChannelMessage cm = unpack(input_fifos[i].first);
+-            if (isMyRef(cm) || isMyEndToken(cm))
++            if (isExternalTokenInput(cm))
+                 w_external_token <= tagged Valid input_fifos[i].first;
+         endrule
+     end
+@@ -238,7 +246,7 @@
+             Bool token_port = configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+             Bool self_loop_in = token_port && (rg_self_loop_active[0] || rg_self_loop_end_pending[0]);
+             Bool external_ref = token_port && input_fifos[i].notEmpty
+-                && (isMyRef(unpack(input_fifos[i].first)) || isMyEndToken(unpack(input_fifos[i].first)));
++                && isExternalTokenInput(unpack(input_fifos[i].first));
+             Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+             if (!self_loop_in && !external_ref && data_port && input_fifos[i].notEmpty) begin
+                 ChannelMessage cm = unpack(input_fifos[i].first);
+@@ -309,8 +317,7 @@
+                                  && pmu.token_in.accept);
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+             if (fromInteger(i) == rg_token_in_idx && input_fifos[i].notEmpty
+-                && (isMyRef(unpack(input_fifos[i].first))
+-                    || isMyEndToken(unpack(input_fifos[i].first)))) begin
++                && isExternalTokenInput(unpack(input_fifos[i].first))) begin
+                 ChannelMessage cm = unpack(input_fifos[i].first);
+                 if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}
+                     &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
+@@ -349,7 +356,7 @@
+                                     && fromInteger(i) == rg_token_in_idx
+                                     && input_fifos[i].notEmpty);
+             ChannelMessage cm = unpack(input_fifos[i].first);
+-            w_external_ref[i] <= isMyRef(cm) || isMyEndToken(cm);
++            w_external_ref[i] <= isExternalTokenInput(cm);
+         endrule
+     end
+ 

@@ -1,0 +1,20 @@
+{
+  "base_commit": "732aee9c270ce3bfb51b8504af38c041d049c7e0",
+  "baseline_patch_paths": [
+    "3.hex",
+    "90.hex",
+    "91.hex",
+    "92.hex",
+    "res/validate_program.py",
+    "src/Parameters.bsv",
+    "src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv",
+    "src/SCU/Operators/ColWiseAppend.bsv",
+    "src/SCU/Operators/RowWiseAppend.bsv",
+    "src/SCU/elements/ReconfigurableIOUnit.bsv",
+    "src/SCU/elements/ReconfigurableMemoryUnit.bsv",
+    "src/SMU/BSV_PMU.bsv",
+    "src/Types.bsv"
+  ],
+  "baseline_patch_sha256": "ad530738f3279e51c52c36d07c9936303b8a63d86630c008e0f6815974185b25",
+  "note": "Pre-existing source/input edits present during the measured run. Apply this patch to the committed benchmark branch before encoding. The prebuilt simulator is identified by the SHA256 in results.json; it is not committed."
+}
