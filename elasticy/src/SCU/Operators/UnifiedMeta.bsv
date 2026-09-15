@@ -7,6 +7,7 @@ import MetaInstructions::*;
 import MetaDecode::*;
 import MetaControlTypes::*;
 import MetaControl::*;
+import DebugCommon::*;
 
 interface UnifiedMeta_IFC;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recv;
@@ -139,7 +140,17 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
             if (instruction.flow == MetaTransfer && metaEnabled(instruction.outputs) == 0) begin
                 if (input_bits[0] matches tagged Valid .b) begin
                     ChannelMessage m = unpack(b);
-                    $display("[MU %0d] Printer received: ", stage_position, fshow(m));
+                    // Keep the legacy Printer's cycle-stamped wording: membench
+                    // parses these lines for store/load throughput, keying on
+                    // "[CC: n]" plus these two phrases (see test_membench.py,
+                    // which encodes them). The unified printer replaced
+                    // Printer.bsv in the datapath, so dropping the format left
+                    // membench unable to measure anything.
+                    let t <- get_time();
+                    if (m.body matches tagged Tag_EndToken)
+                        $display("[CC: %d] Printer received end token", t);
+                    else
+                        $display("[CC: %d] Printer received message: ", t, fshow(m));
                 end
             end
         end else taken <= all_taken;

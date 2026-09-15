@@ -1,0 +1,30 @@
+[
+  {
+    "limit": 2,
+    "phase": "save",
+    "original": 0.3062200956937799,
+    "reproduced": 0.3062200956937799,
+    "matched": true
+  },
+  {
+    "limit": 2,
+    "phase": "read",
+    "original": 0.2909090909090909,
+    "reproduced": 0.2909090909090909,
+    "matched": true
+  },
+  {
+    "limit": 20,
+    "phase": "save",
+    "original": 0.6037735849056604,
+    "reproduced": 0.6037735849056604,
+    "matched": true
+  },
+  {
+    "limit": 20,
+    "phase": "read",
+    "original": 0.2922374429223744,
+    "reproduced": 0.2922374429223744,
+    "matched": true
+  }
+]

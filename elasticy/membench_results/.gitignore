@@ -1,0 +1,5 @@
+# Regenerable, potentially large traces and local matplotlib cache.
+*.log
+.matplotlib/
+runtime/
+!**/instructions.hex

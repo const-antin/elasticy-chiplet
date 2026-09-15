@@ -1,0 +1,55 @@
+--- build/gh18-shared-input-fix/src/SMU/BSV_PMU.bsv	2026-09-09 23:57:46
++++ build/gh18-credit-admission/src/SMU/BSV_PMU.bsv	2026-09-10 17:03:41
+@@ -1030,6 +1030,38 @@
+     // ================================================================
+     // Store tile
+     // ================================================================
++    // During the previous chunk's link-finalization cycle, a fresh local
++    // nonterminal first tile needs only the data port. Keep this rule separate
++    // so it has no potential metadata-bank or cooldown-register writes.
++    rule phase7_store_during_cooldown (
++            rg_emit_cooldown && !rg_evicting && !w_reconfiguring && !w_restoring
++            && !isValid(rg_accum_rank) && !rg_parallel_active && !rg_passthrough
++            && !rg_release_on_et && !rg_data_stream_closed
++            && !isValid(rg_last_written) && !isValid(rg_head)
++            &&& rg_next_free matches tagged Valid .loc
++            &&& loc.idx == 0 &&& vpLocIsLocal(loc, px, py)
++            &&& w_nf_vp_map.kind == LOC_ONCHIP
++            &&& w_data_in_msg matches tagged Valid .cm
++            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
++            &&& inner_data matches tagged Tag_Tile .tile_data
++            &&& st_val < rg_rank);
++        mem_bram.portA.request.put(BRAMRequest {
++            write: True, responseOnWrite: False,
++            address: onAddr(w_nf_vp_map.set, 0),
++            datain: pack(PMUTaggedTile { t: tile_data, st: st_val, t_st: t_st_val, et: 0 })
++        });
++        rg_pending_nk_none_on[1] <= tagged Valid onAddr(w_nf_vp_map.set, 0);
++        rg_last_stored_loc <= tagged Valid loc;
++        rg_last_written <= tagged Valid loc;
++        rg_head <= tagged Valid vpLocToRef(loc);
++        rg_next_free <= tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, 1);
++        rg_last_store_st <= st_val;
++        rg_last_store_t_st <= t_st_val;
++        cnt_tiles_stored_onchip <= cnt_tiles_stored_onchip + 1;
++        w_data_in_accept <= True;
++        `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_COOLDOWN_OVERLAP vp=%0d", $time, px, py, loc.vp));
++    endrule
++
+     (* preempts = "phase7_store, phase6b_prefer_onchip" *)
+     // Retired pages must leave the eviction chain even under continuous stores.
+     // Otherwise the removal queue fills and backpressures read retirement.
+@@ -1750,7 +1782,12 @@
+             rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: np_emit_st, t_st: drain_t_st, et: pack(rg_accum_saved_et) };
+             cnt_tokens_out <= cnt_tokens_out + 1;
+         end
+-        rg_emit_cooldown <= True;
++        // Drain rewrites the accumulated value, not its links. If the fill
++        // already committed every pending NEXT_NONE, there is no metadata work
++        // for an extra cooldown cycle. Keep the parallel path unchanged.
++        rg_emit_cooldown <= rg_parallel_active
++            || isValid(rg_pending_nk_none_on[0])
++            || isValid(rg_pending_nk_none_oc[0]);
+         rg_accum_bram_pending[0] <= False;
+     endrule
+ 

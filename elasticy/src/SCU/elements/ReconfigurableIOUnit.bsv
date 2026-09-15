@@ -248,6 +248,13 @@ module mkReconfigurableIOUnitRDA#(
  Wire#(Bool) writeGrant <- mkDWire(False);
  Reg#(UInt#(32)) readCredits <- mkReg(0);
  Reg#(UInt#(32)) writeCredits <- mkReg(0);
+ // Refill ahead of depletion: the group and system sample demand before the
+ // hub returns a registered grant. Waiting for request_ready and zero credits
+ // serializes this round trip with the next memory request. Four prepaid
+ // requests cover that pipeline without requesting an unbounded balance while
+ // memory or the output is stalled. Late grants may exceed this low watermark;
+ // account_credits retains them, including across stream reconfiguration.
+ UInt#(32) creditLowWatermark = 4;
  PulseWire readSpent <- mkPulseWire;
  PulseWire writeSpent <- mkPulseWire;
  PulseWire reconfiguring <- mkPulseWire;
@@ -362,8 +369,8 @@ module mkReconfigurableIOUnitRDA#(
    literalSelected <= isLiteral;
   endmethod
   method Bool all_outputs_end_token_dequeued = engine.done && literal.all_outputs_end_token_dequeued;
-  method Bool offchip_read_credit_wanted = readCredits == 0 && reading && engine.request_ready;
-  method Bool offchip_write_credit_wanted = writeCredits == 0 && writing && engine.request_ready;
+  method Bool offchip_read_credit_wanted = reading && !engine.done && readCredits < creditLowWatermark;
+  method Bool offchip_write_credit_wanted = writing && !engine.done && writeCredits < creditLowWatermark;
   method Action offchip_read_credit_grant(Bool g); readGrant <= g; endmethod
   method Action offchip_write_credit_grant(Bool g); writeGrant <= g; endmethod
  endinterface
@@ -402,19 +409,19 @@ module mkReconfigurableIOUnit#(
   return unit.control.all_outputs_end_token_dequeued;
   `endif
  endmethod
+ // Do not gate credit demand on the memory being idle. The inner unit now
+ // refills ahead of depletion (readCredits < creditLowWatermark), and
+ // `memory.idle` is false while any request is in flight, so ANDing them
+ // reimposes exactly the round-trip serialization that prefetch removed --
+ // measured as a 6-cycle stall every ~5 tiles, halving store throughput.
+ // The low watermark already bounds how far ahead credit runs; the RDA path
+ // (mkReconfigurableIOUnitRDA) never had this gate, which is why the
+ // io_credit prefetch tests pass while the file-backed wrapper stalls.
  method Bool offchip_read_credit_wanted();
-  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
-  return unit.control.offchip_read_credit_wanted && memory.idle;
-  `else
   return unit.control.offchip_read_credit_wanted;
-  `endif
  endmethod
  method Bool offchip_write_credit_wanted();
-  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
-  return unit.control.offchip_write_credit_wanted && memory.idle;
-  `else
   return unit.control.offchip_write_credit_wanted;
-  `endif
  endmethod
  method Action offchip_read_credit_grant(Bool g); unit.control.offchip_read_credit_grant(g); endmethod
  method Action offchip_write_credit_grant(Bool g); unit.control.offchip_write_credit_grant(g); endmethod

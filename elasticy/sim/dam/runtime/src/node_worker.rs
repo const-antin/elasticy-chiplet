@@ -87,6 +87,9 @@ impl NodeWorker {
         if std::env::var("DAM_MOCK_TENSOR_WRITES").as_deref() == Ok("1") {
             command.arg("+mock-tensor-writes");
         }
+        if std::env::var("DAM_MOCK_TENSOR_READS").as_deref() == Ok("1") {
+            command.arg("+mock-tensor-reads");
+        }
         let (preload_key, helper_name) = if cfg!(target_os = "macos") {
             ("DYLD_INSERT_LIBRARIES", "stackfix.dylib")
         } else {

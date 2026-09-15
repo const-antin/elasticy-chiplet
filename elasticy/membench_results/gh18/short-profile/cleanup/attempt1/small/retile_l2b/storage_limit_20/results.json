@@ -1,0 +1,74 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "c892e69a7398a47ec5523ea5c9910a54718c8388d69be0c2af672f3f38c95efb",
+  "simulator_sha256": "855e852fbe7f96b47905af378c265f0992f84f377177956e15199e4a55fd2d3d",
+  "harness_sha256": "2f880408b0e65cf3d47b755f8e35d1b07ef0fe1de8ccf5b73c236eb2e59abe7d",
+  "storage_limit": 20,
+  "buffer_rank": 1,
+  "mode": "retile_l2b",
+  "system": "small",
+  "expected_flits": {
+    "save": "32*N",
+    "read": "Retile Linear_To_Blocked with m=2; column blocks fit the 8-bit width field."
+  },
+  "target_ports": [
+    "save",
+    "read"
+  ],
+  "points": [
+    {
+      "tiles": 32,
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1809,
+        "throughput": 0.8865800865800866
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1192,
+        "last_cycle": 2332,
+        "throughput": 0.8982456140350877
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 1024,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "retile_geometry": {
+        "n": 2,
+        "m": 2,
+        "rows_per_mgroup": 16,
+        "cols_per_chunk": 16
+      },
+      "retile_group_timing": {
+        "grouping": "rows_per_mgroup * matrix_columns output tiles",
+        "groups": [
+          {
+            "group": 0,
+            "count": 512,
+            "first_cycle": 1192,
+            "last_cycle": 1707,
+            "throughput": 0.9941747572815534,
+            "idle_cycles_within_group": 4,
+            "idle_cycles_before_group": null
+          },
+          {
+            "group": 1,
+            "count": 512,
+            "first_cycle": 1817,
+            "last_cycle": 2332,
+            "throughput": 0.9941747572815534,
+            "idle_cycles_within_group": 4,
+            "idle_cycles_before_group": 109
+          }
+        ]
+      }
+    }
+  ]
+}

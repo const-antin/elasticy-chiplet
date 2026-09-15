@@ -113,17 +113,19 @@ module mkUnifiedIOCreditTest(Empty);
         dut.control.offchip_read_credit_grant(True);
         dut.control.offchip_read_credit_grant(True);
         delay(5);
+        // Demand refills below the watermark even while reserved credits
+        // still permit these requests without additional grants.
         action
             let r <- dut.request.get;
             dut.control.offchip_read_credit_grant(True);
-            if (r.address != 0 || dut.control.offchip_read_credit_wanted) $fatal(1, "lost reserved grants");
+            if (r.address != 0 || !dut.control.offchip_read_credit_wanted) $fatal(1, "lost reserved grants");
         endaction
         dut.response.put(11);
         outs[0].deq;
         while (count < 2) seq
             action
                 let r <- dut.request.get;
-                if (r.address != zeroExtend(count+1)*8 || dut.control.offchip_read_credit_wanted)
+                if (r.address != zeroExtend(count+1)*8 || !dut.control.offchip_read_credit_wanted)
                     $fatal(1, "lost simultaneous grant/consumption");
             endaction
             dut.response.put(12);

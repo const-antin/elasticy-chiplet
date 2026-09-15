@@ -33,7 +33,8 @@ import PMUTypes::*;
 import OffChipCredit::*;
 import AddressStream::*;
 
-typedef 512 NUM_MAX_INSTRUCTIONS;
+// Includes the count header; keep DAM runtime instruction capacity in sync.
+typedef 1024 NUM_MAX_INSTRUCTIONS;
 
 interface ModernHeteroSystem;
     // One external memory connection per IO group, indexed like io_units.

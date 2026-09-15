@@ -1,0 +1,64 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "5166024b2d51056e2e5214d9ccd63c823ef2b75f9c21722c1aeb022447670459",
+  "simulator_sha256": "d5d048f81695f58fe630725a6d50ebc8ccfbfe2e1da28d0d22b42914332f5212",
+  "harness_sha256": "2f880408b0e65cf3d47b755f8e35d1b07ef0fe1de8ccf5b73c236eb2e59abe7d",
+  "storage_limit": 2,
+  "buffer_rank": 1,
+  "mode": "repeat",
+  "system": "small",
+  "expected_flits": {
+    "save": "32*N",
+    "read": "Replay each chunk 4x on the read side."
+  },
+  "target_ports": [
+    "read"
+  ],
+  "points": [
+    {
+      "tiles": 2,
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 952,
+        "throughput": 0.21476510067114093
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 664,
+        "last_cycle": 1014,
+        "throughput": 0.7314285714285714
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    },
+    {
+      "tiles": 128,
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 14825,
+        "throughput": 0.28904099922376686
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 793,
+        "last_cycle": 17272,
+        "throughput": 0.9942350870805268
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 16384,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    }
+  ]
+}

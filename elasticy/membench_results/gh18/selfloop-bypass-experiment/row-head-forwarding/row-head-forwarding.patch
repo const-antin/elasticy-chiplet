@@ -1,0 +1,44 @@
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -266,6 +266,15 @@
+     Reg#(UInt#(8)) rg_par_cols_per_chunk <- mkConfigReg(1);
+     Reg#(Bool) rg_parallel_linear_to_blocked <- mkConfigReg(True);
+     Vector#(64, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
++    // A self-loop token may arrive in the cycle that its final head is stored.
++    Wire#(Maybe#(Tuple2#(UInt#(7), VPStorageLoc))) w_new_row_head <- mkDWire(tagged Invalid);
++    function VPStorageLoc snapshotRowHead(UInt#(7) index);
++        VPStorageLoc head = vr_all_row_heads[index];
++        if (w_new_row_head matches tagged Valid {.written_index, .written_head}
++            &&& written_index == index)
++            head = written_head;
++        return head;
++    endfunction
+     Reg#(UInt#(7)) rg_all_row_head_count <- mkConfigReg(0);
+     Reg#(UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1)))) rg_par_head_in_mgroup <- mkConfigReg(0);
+     Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
+@@ -1345,6 +1354,7 @@
+ 
+                 if (rg_parallel_active) begin
+                     vr_all_row_heads[rg_all_row_head_count] <= vpRefToLoc(tok_head, 0);
++                    w_new_row_head <= tagged Valid tuple2(rg_all_row_head_count, vpRefToLoc(tok_head, 0));
+                     rg_all_row_head_count <= rg_all_row_head_count + 1;
+                     // Parallel (PmuThenScatter) accum fill completes only at the
+                     // matrix terminator (level just below accum_rank). Latch
+@@ -2179,7 +2189,7 @@
+                 heads = replicate(?);
+                 for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
+                     if (fromInteger(i) < heads_per_mg)
+-                        heads[i] = vr_all_row_heads[base + fromInteger(i)];
++                        heads[i] = snapshotRowHead(base + fromInteger(i));
+                 rg_parallel_heads <= heads;
+             end else begin
+                 heads = rg_parallel_heads;
+@@ -2420,7 +2430,7 @@
+                 heads = replicate(?);
+                 for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
+                     if (fromInteger(i) < heads_per_mg)
+-                        heads[i] = vr_all_row_heads[base + fromInteger(i)];
++                        heads[i] = snapshotRowHead(base + fromInteger(i));
+                 rg_parallel_heads <= heads;
+             end else begin
+                 heads = rg_parallel_heads;

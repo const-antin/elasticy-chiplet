@@ -38,7 +38,7 @@ module mkIOEncoder
 
   // Clear both files once
   method Action init_shape(UInt#(7) shape_file) if (!initS);
-    let f <- $fopen(pathForId(shape_file), "w");
+    let f <- $fopen(pathForId(extend(shape_file)), "w");
     if (f == InvalidFile) begin
       $display("ERROR: Could not create %0s", shape_file);
       $finish(1);
@@ -48,7 +48,7 @@ module mkIOEncoder
   endmethod
 
   method Action init_tiles(UInt#(7) tile_file) if (!initT);
-    let f <- $fopen(pathForId(tile_file), "w");
+    let f <- $fopen(pathForId(extend(tile_file)), "w");
     if (f == InvalidFile) begin
       $display("ERROR: Could not create %0s", tile_file);
       $finish(1);
@@ -61,7 +61,7 @@ module mkIOEncoder
   // line 0: rank; lines 1..8: dims[0..7]
   method Action writeShape(UInt#(7) shape_file, UInt#(32) rank, Vector#(8, UInt#(32)) dims)
     if (initS);
-    let f <- $fopen(pathForId(shape_file), "w");
+    let f <- $fopen(pathForId(extend(shape_file)), "w");
     if (f == InvalidFile) begin
       $display("ERROR: Could not open %0s for write", shape_file);
       $finish(1);
@@ -74,7 +74,7 @@ module mkIOEncoder
 
   // tiles.hex format: each line is 256-bit in 64 hex chars (no spaces)
   method Action writeTile(UInt#(7) tile_file, t tile) if (initT);
-    let f <- $fopen(pathForId(tile_file), "a");
+    let f <- $fopen(pathForId(extend(tile_file)), "a");
     if (f == InvalidFile) begin
       $display("ERROR: Could not open %0s for append", tile_file);
       $finish(1);
@@ -165,7 +165,7 @@ endfunction
   method ActionValue#(Maybe#(Tuple2#(UInt#(32), Vector#(8, UInt#(32))))) readShape()
     if (opened && !shapeDone);
     actionvalue
-      String sp = pathForId(shape_file);
+      String sp = pathForId(extend(shape_file));
       File sf <- $fopen(sp, "r");
       Bool ok = (sf != InvalidFile);
 
@@ -205,7 +205,7 @@ endfunction
   method ActionValue#(Maybe#(Bit#(256))) readTileAt(UInt#(32) i)
     if (opened && shapeDone);
     actionvalue
-      String tp = pathForId(tile_file);
+      String tp = pathForId(extend(tile_file));
       File tf <- $fopen(tp, "r");
       Bool ok = (tf != InvalidFile);
 

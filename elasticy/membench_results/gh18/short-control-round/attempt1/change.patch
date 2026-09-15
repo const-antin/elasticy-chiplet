@@ -1,0 +1,142 @@
+--- before/src/SMU/BSV_PMU.bsv
++++ after/src/SMU/BSV_PMU.bsv
+@@ -327,10 +327,12 @@
+     // once at store time into rg_par_matrix_head_st / rg_par_matrix_et, so the old
+     // read-side per-m-group capture registers are gone.)
+ 
+-    // Token lookahead: accept next token while current stream is being read
+-    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
+-    Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
+-    Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
++    // Token lookahead: port 0 accepts before port 1 consumes, allowing a
++    // token arriving at retirement to be used without a register-cycle bubble.
++    // Location, stop token and deallocation flag share the same port ordering.
++    Array#(Reg#(Maybe#(VPStorageLoc))) rg_token_lookahead_loc <- mkCReg(2, tagged Invalid);
++    Array#(Reg#(StopToken)) rg_token_lookahead_st <- mkCReg(2, 0);
++    Array#(Reg#(Bool)) rg_token_lookahead_dealloc <- mkCReg(2, False);
+ 
+     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
+     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
+@@ -2071,15 +2073,15 @@
+                         cnt_local_lines_read <= cnt_local_lines_read + 1;
+                         cnt_lines_read <= cnt_lines_read + 1;
+                     end else if (nk_val == NEXT_NONE && rg_internal_repeat_max == 0
+-                                 && !rg_passthrough && isValid(rg_token_lookahead_loc)
++                                 && !rg_passthrough && isValid(rg_token_lookahead_loc[1])
+                                  && rg_chained_chunks < maxBound) begin
+-                        VPStorageLoc la = fromMaybe(?, rg_token_lookahead_loc);
++                        VPStorageLoc la = fromMaybe(?, rg_token_lookahead_loc[1]);
+                         rg_next_pending_load <= tagged Valid la;
+                         rg_chained_issue_context <= tagged Valid PMUReadReq {
+                             x: la.x, y: la.y, vp: la.vp, idx: la.idx,
+-                            dealloc: rg_token_lookahead_dealloc,
+-                            st: rg_token_lookahead_st };
+-                        rg_token_lookahead_loc <= tagged Invalid;
++                            dealloc: rg_token_lookahead_dealloc[1],
++                            st: rg_token_lookahead_st[1] };
++                        rg_token_lookahead_loc[1] <= tagged Invalid;
+                         pw_chunk_chained.send();
+                         cnt_local_lines_read <= cnt_local_lines_read + 1;
+                         cnt_lines_read <= cnt_lines_read + 1;
+@@ -2277,7 +2279,7 @@
+     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
+     rule phase8_accept_token_lookahead (
+             (isValid(rg_next_to_dequeue) || repeat_in_progress)
+-            && !isValid(rg_token_lookahead_loc)
++            && !isValid(rg_token_lookahead_loc[0])
+             && !rg_accum_reducing
+             && !rg_passthrough
+             &&& w_token_in_msg matches tagged Valid .cm
+@@ -2287,9 +2289,9 @@
+             &&& configured == CONFIGURED);
+         VPReference head_ref = unpack(truncate(addr));
+         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+-        rg_token_lookahead_loc <= tagged Valid head_loc;
+-        rg_token_lookahead_st <= st_val;
+-        rg_token_lookahead_dealloc <= dealloc;
++        rg_token_lookahead_loc[0] <= tagged Valid head_loc;
++        rg_token_lookahead_st[0] <= st_val;
++        rg_token_lookahead_dealloc[0] <= dealloc;
+         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
+         w_token_in_accept <= True;
+@@ -2443,7 +2445,7 @@
+                                    && !rg_pr_reading
+                                    && !rg_accum_reducing
+                                    && !rg_passthrough
+-                                   &&& rg_token_lookahead_loc matches tagged Valid .head_loc
++                                   &&& rg_token_lookahead_loc[1] matches tagged Valid .head_loc
+                                    &&& !w_reconfiguring
+                                    &&& configured == CONFIGURED
+                                    &&& !isValid(w_token_in_msg));
+@@ -2495,12 +2497,12 @@
+             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD_PAR: m-group %0d, chunk_col %0d",
+                      $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
+         end else begin
+-            Bool effective_dealloc = rg_token_lookahead_dealloc;
+-            StopToken st_val = rg_token_lookahead_st;
++            Bool effective_dealloc = rg_token_lookahead_dealloc[1];
++            StopToken st_val = rg_token_lookahead_st[1];
+             if (rg_internal_repeat_max > 1) begin
+                 rg_repeat_base <= head_loc;
+                 rg_repeat_st <= st_val;
+-                rg_repeat_dealloc <= rg_token_lookahead_dealloc;
++                rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+                 rg_loads_initiated <= 1;
+                 effective_dealloc = False;
+             end
+@@ -2512,7 +2514,7 @@
+             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                      $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
+         end
+-        rg_token_lookahead_loc <= tagged Invalid;
++        rg_token_lookahead_loc[1] <= tagged Invalid;
+     endrule
+ 
+     // ================================================================
+@@ -3722,7 +3724,7 @@
+                             // the rank-4 matrix-to-matrix transition. The one-matrix
+                             // backpressure guarantees the lookahead slot cannot hold
+                             // a real next-matrix token here, so nothing is lost.
+-                            rg_token_lookahead_loc <= tagged Invalid;
++                            rg_token_lookahead_loc[1] <= tagged Invalid;
+                             rg_par_pending_token <= tagged Invalid;
+                             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: matrix complete, resetting parallel state",
+                                      $time, px, py));
+@@ -3780,14 +3782,14 @@
+             end else begin
+                 if (rg_internal_repeat_max > 0)
+                     rg_internal_repeat_ctr <= 0;
+-                if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
++                if (rg_token_lookahead_loc[1] matches tagged Valid .la_loc) begin
+                     rg_chained_issue_context <= tagged Invalid;
+-                    Bool la_dealloc = rg_token_lookahead_dealloc;
+-                    StopToken la_st = rg_token_lookahead_st;
++                    Bool la_dealloc = rg_token_lookahead_dealloc[1];
++                    StopToken la_st = rg_token_lookahead_st[1];
+                     if (rg_internal_repeat_max > 1) begin
+                         rg_repeat_base <= la_loc;
+                         rg_repeat_st <= la_st;
+-                        rg_repeat_dealloc <= rg_token_lookahead_dealloc;
++                        rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+                         rg_loads_initiated <= 1;
+                         la_dealloc = False;
+                     end
+@@ -3796,7 +3798,7 @@
+                         dealloc: la_dealloc, st: la_st
+                     };
+                     rg_next_pending_load <= tagged Valid la_loc;
+-                    rg_token_lookahead_loc <= tagged Invalid;
++                    rg_token_lookahead_loc[1] <= tagged Invalid;
+                     `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
+                              $time, px, py, la_loc.vp));
+                 end else begin
+@@ -4184,7 +4186,7 @@
+         rg_next_pending_load <= tagged Invalid;
+         rg_internal_repeat_ctr <= 0;
+         rg_loads_initiated <= 0;
+-        rg_token_lookahead_loc <= tagged Invalid;
++        rg_token_lookahead_loc[1] <= tagged Invalid;
+ 
+         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
+             rg_next_free <= tagged Invalid;

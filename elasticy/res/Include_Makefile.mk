@@ -240,7 +240,7 @@ $(STACKFIX): $(STACKFIX_SRC)
 .PHONY: b_sim
 b_sim: $(STACKFIX)
 	@echo Bluesim simulation ...
-	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE)
+	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) $(SIM_ARGS)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd

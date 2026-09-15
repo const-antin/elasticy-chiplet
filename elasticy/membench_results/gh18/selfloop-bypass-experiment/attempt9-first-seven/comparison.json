@@ -1,0 +1,58 @@
+[
+  {
+    "mode": "retile_b2l",
+    "tiles": 2,
+    "control_read": 0.3106796116504854,
+    "current_read": 0.3386243386243386,
+    "control_window": 206,
+    "current_window": 189
+  },
+  {
+    "mode": "retile_b2l",
+    "tiles": 4,
+    "control_read": 0.46715328467153283,
+    "current_read": 0.5059288537549407,
+    "control_window": 274,
+    "current_window": 253
+  },
+  {
+    "mode": "retile_b2l",
+    "tiles": 8,
+    "control_read": 0.6320987654320988,
+    "current_read": 0.6736842105263158,
+    "control_window": 405,
+    "current_window": 380
+  },
+  {
+    "mode": "retile_b2l",
+    "tiles": 16,
+    "control_read": 0.7722473604826546,
+    "current_read": 0.8050314465408805,
+    "control_window": 663,
+    "current_window": 636
+  },
+  {
+    "mode": "retile_b2l",
+    "tiles": 32,
+    "control_read": 0.8714893617021277,
+    "current_read": 0.8912097476066144,
+    "control_window": 1175,
+    "current_window": 1149
+  },
+  {
+    "mode": "retile_b2l",
+    "tiles": 64,
+    "control_read": 0.8434925864909391,
+    "current_read": 0.8677966101694915,
+    "control_window": 2428,
+    "current_window": 2360
+  },
+  {
+    "mode": "retile_l2b",
+    "tiles": 32,
+    "control_read": 0.8966725043782837,
+    "current_read": 0.8982456140350877,
+    "control_window": 1142,
+    "current_window": 1140
+  }
+]

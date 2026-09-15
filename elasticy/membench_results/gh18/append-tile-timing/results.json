@@ -1,0 +1,37 @@
+{
+  "scope": "Focused control-timing demonstration, not a numerical oracle or attribution of the full layer cycle gap. Only tile side changes; scalar bits remain4. Same logical index8, four tensor tiles and vector availability cycle20.",
+  "results": [
+    {
+      "tile_side": 4,
+      "scalar_bits": 4,
+      "output_cycles": [
+        2,
+        3,
+        20,
+        21
+      ],
+      "completion_cycle": 22,
+      "log_sha256": "698c1b7c9c99cd1cef29a539c99eb747e66a59e30da8bebe90d69fa5e59ec094",
+      "source_differences_from_frozen_candidate": [
+        "src/Parameters.bsv"
+      ],
+      "parameters_sha256": "f25f0233e67408a6db7f9bbf64352d641904d8334a4aab93d520520754ba157d",
+      "operator_sha256": "debc5fa083a4a63ac34ec15f7342b09b89dc6868710771fdae971a5bdde22f49"
+    },
+    {
+      "tile_side": 16,
+      "scalar_bits": 4,
+      "output_cycles": [
+        20,
+        21,
+        22,
+        23
+      ],
+      "completion_cycle": 24,
+      "log_sha256": "6935685ed1592d77e82468448069e923ed197f7b66202fc0f7fecce3811a65e2",
+      "source_differences_from_frozen_candidate": [],
+      "parameters_sha256": "30e5e496b5fc790c7ac7dc3ebc2ad5edc8f585ee6f3c1246b9e5004d274382fd",
+      "operator_sha256": "debc5fa083a4a63ac34ec15f7342b09b89dc6868710771fdae971a5bdde22f49"
+    }
+  ]
+}

@@ -34,7 +34,7 @@ module mkMetaDataGenEncoder (MetaDataGenEncoder#(t)) provisos (Bits#(t, 32));
 
   // Clear both files once
   method Action init(UInt#(7) file) if (!inited);
-    let f <- $fopen(pathForId(file), "w");
+    let f <- $fopen(pathForId(extend(file)), "w");
     if (f == InvalidFile) begin
       $display("ERROR: Could not create %0s", file);
       $finish(1);
@@ -45,7 +45,7 @@ module mkMetaDataGenEncoder (MetaDataGenEncoder#(t)) provisos (Bits#(t, 32));
 
   // One line that contains all of the select bits
   method Action write(UInt#(7) file, Int#(32) select) if (inited);
-    let f <- $fopen(pathForId(file), "w");
+    let f <- $fopen(pathForId(extend(file)), "w");
     if (f == InvalidFile) begin
       $display("ERROR: Could not open %0s for write", file);
       $finish(1);

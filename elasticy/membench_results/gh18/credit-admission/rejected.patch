@@ -1,0 +1,24 @@
+--- build/gh18-shared-input-fix/src/SCU/elements/ReconfigurableMemoryUnit.bsv	2026-09-10 10:17:28
++++ build/gh18-credit-admission/src/SCU/elements/ReconfigurableMemoryUnit.bsv	2026-09-10 16:53:40
+@@ -250,8 +250,20 @@
+             Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+             if (!self_loop_in && !external_ref && data_port && input_fifos[i].notEmpty) begin
+                 ChannelMessage cm = unpack(input_fifos[i].first);
++                Int#(32) limit_count = unpack(zeroExtend(pack(storage_limit)));
++                // A reference actually accepted this cycle has already released
++                // its logical chunk credit. Bypass that refund to admission;
++                // canon_rank_count remains the sole writer of the stored count.
++                Bool credit_bypass = !rg_par_credit_active && !isValid(rg_accum_rank);
++                Int#(32) admission_count = rank_count_r - (credit_bypass ? w_rank_dec_amt : 0);
++                if (isMyTile(cm) && rank_count_r > limit_count) begin
++                    if (`DEBUG_RMU != 0)
++                        $display("[%0t] RMU[%0d,%0d] CREDIT_WAIT count=%0d refund=%0d bypass=%0d",
++                                 $time, x, y, rank_count_r, w_rank_dec_amt,
++                                 pack(admission_count <= limit_count));
++                end
+                 if (isMyEndToken(cm)
+-                    || (isMyTile(cm) && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))))
++                    || (isMyTile(cm) && admission_count <= limit_count))
+                     pmu.data_in.datain(input_fifos[i].first);
+             end
+         end

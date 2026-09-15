@@ -68,7 +68,11 @@ def main():
     # Never add old chiplet build directories to the import path: their .bo
     # artifacts may have been compiled for a different GRID_N.
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})
+    # Larger GRID_N multiplies per-unit elaboration (12 IO units at GRID_N=4 vs 3
+    # at GRID_N=1), and the id->filename table in PathForId elaborates at every
+    # use site, so the default 1M unfolding budget is not enough past GRID_N=1.
     common = ['+RTS', '-K3G', '-RTS', '-sim', '-bdir', str(bsv), '-simdir', str(cxx),
+              '-steps', '20000000', '-steps-warn-interval', '5000000',
               '-info-dir', str(bsv), '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
               '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n}',

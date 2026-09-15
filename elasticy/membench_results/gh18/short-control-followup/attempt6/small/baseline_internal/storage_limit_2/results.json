@@ -1,0 +1,45 @@
+{
+  "metric": "data_flits / (last_data_cycle - first_data_cycle)",
+  "save_destination": {
+    "x": 4,
+    "y": 9,
+    "port": 0
+  },
+  "source_sha256": "e5ef37028b2d37f9661eee0af9b7f8e3bbdb6ac0176150515c52c4025fcd7734",
+  "simulator_sha256": "29c69f34ac0fc79eae89c3ddeadf9953c08b48b2b3998294568a3a3a5cb6bdd0",
+  "harness_sha256": "2f880408b0e65cf3d47b755f8e35d1b07ef0fe1de8ccf5b73c236eb2e59abe7d",
+  "storage_limit": 2,
+  "buffer_rank": 1,
+  "mode": "baseline_internal",
+  "system": "small",
+  "expected_flits": {
+    "save": "32*N",
+    "read": "The issue's attached rank-1 baseline."
+  },
+  "target_ports": [
+    "save",
+    "read"
+  ],
+  "points": [
+    {
+      "tiles": 2,
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 772,
+        "throughput": 0.5423728813559322
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 663,
+        "last_cycle": 789,
+        "throughput": 0.5079365079365079
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      }
+    }
+  ]
+}

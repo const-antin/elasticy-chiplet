@@ -6,12 +6,41 @@ tiles must be identified by grid coordinate. Peak is 2 tiles/cycle.
 Also reports the OC_CREDIT off-chip counters, which measure HBM directly.
 """
 import json, re, sys, collections
+from pathlib import Path
 
-fab = json.load(open('/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy-integrated/hwsim/fabrics/default.json'))
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _read_peak():
+    """Off-chip read grants per cycle, from the RTL rather than a literal.
+
+    The denominator of `read util` is the token bucket's refill rate. It was
+    hardcoded to 2, which silently misreports whenever the RTL changes: the
+    monorepo ships OFFCHIP_READ_REFILL_PER_CYCLE = 1 while BASELINE_STATS.md
+    records 2, so a hardcoded 2 would halve every utilization figure.
+    """
+    source = REPO / 'elasticy/src/System/ModernHeteroSystemImports.bsv'
+    try:
+        m = re.search(r'typedef\s+(\d+)\s+OFFCHIP_READ_REFILL_PER_CYCLE',
+                      source.read_text())
+    except OSError:
+        return 2
+    return int(m.group(1)) if m else 2
+
+
+args = [a for a in sys.argv[1:] if not a.startswith('--')]
+opts = {a.split('=')[0]: a.split('=')[1] for a in sys.argv[1:]
+        if a.startswith('--') and '=' in a}
+if not args:
+    sys.exit('usage: hbm_util.py LOG [--fabric=PATH] [--peak=N]')
+
+fabric_path = Path(opts.get('--fabric', REPO / 'hwsim/fabrics/default.json'))
+fab = json.load(open(fabric_path))
 grid = fab['grid']
 io = {(x, y) for y, row in enumerate(grid) for x, t in enumerate(row) if t == 'IO'}
+PEAK = int(opts.get('--peak', _read_peak()))
 
-log = sys.argv[1]
+log = args[0]
 cyc = 0
 io_flits = 0
 tot_flits = 0
@@ -63,7 +92,8 @@ if oc:
     if not final:
         cycles = max(cycles, c)
     print(f"OC_CREDIT      : cc={c:,} rd_grants={rg:,} rd_stalls={rs:,} wr_grants={wg:,} wr_stalls={ws:,}")
-    print(f"  read util    : {rg}/(2*{cycles}) = {100*rg/(2*cycles):.2f}% of peak")
+    print(f"  read util    : {rg}/({PEAK}*{cycles}) = {100*rg/(PEAK*cycles):.2f}% of peak"
+          f"  (peak {PEAK}/cyc)")
     print(f"  read stall % : {100*rs/(rg+rs):.1f}% of read attempts stalled")
     if wg < 100:
         print(f"  !! wr_grants={wg} -- KVWrite is stubbed to printers (issue #4); write traffic is ABSENT")

@@ -1,0 +1,31 @@
+{
+  "state": "completed",
+  "total": 26,
+  "passed": 26,
+  "workers": 14,
+  "started_unix": 1789156217.8927538,
+  "simulator_sha256": "911d64c78467c6995da5f58d6dd230d9501624254830a0260aae66f524fcddc3",
+  "source_sha256": "887ae47fdd232c29b83dae5fa6df3453d52a7e2e677e05d17ef0113c9ca1b6e0",
+  "elapsed_seconds": 666.0804500579834,
+  "initial_attempt_failures": [
+    {
+      "case": [
+        "repeat",
+        128,
+        2
+      ],
+      "error": "Timed out after 300s; see /Users/nathansobotka/Desktop/Stanford/Kunle/elasticy-integrated/elasticy/membench_results/gh18/short-profile/cleanup/attempt2/full/repeat/storage_limit_2/tiles_0128/simulation.log"
+    },
+    {
+      "case": [
+        "repeat",
+        128,
+        20
+      ],
+      "error": "Timed out after 300s; see /Users/nathansobotka/Desktop/Stanford/Kunle/elasticy-integrated/elasticy/membench_results/gh18/short-profile/cleanup/attempt2/full/repeat/storage_limit_20/tiles_0128/simulation.log"
+    }
+  ],
+  "failed": [],
+  "retry_timeout_seconds": 600,
+  "retry_started_unix": 1789156555.656178
+}
