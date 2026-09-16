@@ -2222,6 +2222,7 @@ module mkBSV_PMU#(
     // which the accept-token rules below consume to replay the section.
 
     rule phase8_accept_token (!isValid(rg_next_to_dequeue)
+                              && !isValid(rg_token_lookahead_loc)
                               && !repeat_in_progress
                               && !rg_pr_reading
                               && !rg_accum_reducing
@@ -2480,8 +2481,7 @@ module mkBSV_PMU#(
                                    && !rg_passthrough
                                    &&& rg_token_lookahead_loc matches tagged Valid .head_loc
                                    &&& !w_reconfiguring
-                                   &&& configured == CONFIGURED
-                                   &&& !isValid(w_token_in_msg));
+                                   &&& configured == CONFIGURED);
         rg_chained_issue_context <= tagged Invalid;
         if (rg_parallel_active) begin
             UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
