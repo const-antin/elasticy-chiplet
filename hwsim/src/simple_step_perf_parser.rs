@@ -2803,30 +2803,48 @@ fn parse_to_nodes_graph_inner(
                 // `chunk_factor > 1`). A chunked Select interleaves C
                 // contexts and stamps each context's loop-end one level
                 // shallower, so the per-chunk finals sit at t_st = 1, not 2.
-                // Measured on the chunked flash-decode cascade fixture
-                // (C=2, B=2, tc=6): the tap's input carries t_st=0 x8,
-                // t_st=1 x3, t_st=2 x1 -- rank 2 selects ONE tile where the
-                // merge needs B*C=4, and `t_st >= 1` selects exactly 4.
-                // Bluesim drains the fixture at rank 1 where rank 2
-                // deadlocks; conversely forcing rank 1 on the UNCHUNKED
-                // layer breaks its teardown (verify_c1.sh Arm B, plan §1).
-                // So the rank is derived per-tap: trace the tapped edge
-                // back through Broadcasts to its producer and use 1 iff
-                // that producer is a Scan that chunking applies to.
+                // `rank` is the LOGICAL-TILE LEVEL AT WHICH THE SCANNED AXIS
+                // CLOSES (see `TakeLast`'s own doc in hwsim-df): the operator
+                // forwards a tile iff `t_st >= rank`. A `Scan` consumes the
+                // INNERMOST logical axis of its output stream, so its finals
+                // close at level 1 and a Scan tap is rank 1.
                 //
-                // LIMITATION: still assumes exactly one logical level
-                // beneath the scanned axis; deeper nesting needs a real
-                // derivation from the input stream's logical rank.
-                // `HWSIM_TAKELAST_RANK` force-overrides both cases for
-                // experiments.
-                let taps_chunked_scan = {
-                    let env_chunk: usize = std::env::var("HWSIM_SCAN_CHUNK_FACTOR")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                        .filter(|&cf| cf > 1)
-                        .unwrap_or(1);
+                // This used to be derived from whether the tapped Scan was
+                // CHUNKED (1 if chunked, else 2). That discriminator is
+                // provably wrong: chunking does not change the Scan's stream
+                // shape at all. Measured on the decode layer, the Scan's
+                // `out_stream_shape` is `[16, 8, <dynamic trip count>]` for
+                // C=1, C=2 AND C=4 alike -- chunking is expressed as a
+                // division of the trip count with no shape change (see
+                // `START_HERE.md` §3). So chunkedness carries no information
+                // about where the scanned axis closes, and using it gave
+                // unchunked taps rank 2, which drops every tile below the
+                // outermost close and starves the consumer.
+                //
+                // Evidence for rank 1 on the UNCHUNKED layer: prepack dfsim on
+                // `dynamic_combined_elasticy_fa` (B=16, scale 1, C=1) never
+                // terminates at rank 2 (180s deadline, zero dataflow errors --
+                // a silent starvation) and completes with `351 active, 351
+                // terminated, 0 error` at rank 1. The hand-written numeric
+                // oracle agrees: every TakeLast in
+                // `hwsim-df/flash_decoding_numeric_test.rs` is constructed at
+                // rank 1. This also matches GH elasticy-integrated#5, where
+                // patching these two configs from rank 2 to 1 made an
+                // otherwise-identical placement drain.
+                //
+                // A tap that does NOT trace back to a Scan keeps rank 2: its
+                // level is whatever its own producer closes at, which this
+                // walk cannot see. `HWSIM_TAKELAST_RANK` still force-overrides
+                // for experiments.
+                //
+                // LIMITATION: a Scan whose scanned axis is NOT innermost would
+                // need `1 + levels_below_scanned_axis`. No such graph exists in
+                // the lowering today -- Scan always walks the last logical
+                // axis -- so that case is left to the override rather than
+                // guessed at from chunkedness.
+                let taps_scan = {
                     let mut cur_id = take_last.input_id;
-                    let mut chunked = false;
+                    let mut found = false;
                     // Bounded walk: proto graphs are DAGs, but don't trust it.
                     for _ in 0..64 {
                         let Some(producer) = program_graph
@@ -2837,16 +2855,8 @@ fn parse_to_nodes_graph_inner(
                             break;
                         };
                         match &producer.op_type {
-                            Some(step_perf_ir_proto::operation::OpType::Scan(s)) => {
-                                // Mirrors the Scan arm: proto-declared
-                                // chunking always applies; the env knob
-                                // only chunks static-trip-count Scans.
-                                let is_static = matches!(
-                                    dim_shapes_to_sym(&producer.out_stream_shape).last(),
-                                    Some(SymTileDim::Static(_))
-                                );
-                                chunked = s.chunk_factor.unwrap_or(0) > 1
-                                    || (env_chunk > 1 && is_static);
+                            Some(step_perf_ir_proto::operation::OpType::Scan(_)) => {
+                                found = true;
                                 break;
                             }
                             Some(step_perf_ir_proto::operation::OpType::Broadcast(b)) => {
@@ -2855,16 +2865,16 @@ fn parse_to_nodes_graph_inner(
                             _ => break,
                         }
                     }
-                    chunked
+                    found
                 };
-                let derived_rank = if taps_chunked_scan { 1 } else { 2 };
+                let derived_rank = if taps_scan { 1 } else { 2 };
                 let take_last_rank: usize = std::env::var("HWSIM_TAKELAST_RANK")
                     .ok()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(derived_rank);
-                if take_last_rank != 2 || taps_chunked_scan {
+                if take_last_rank != 2 || taps_scan {
                     println!(
-                        "TakeLast (op {}): rank {} ({}, taps {} scan)",
+                        "TakeLast (op {}): rank {} ({}, taps {})",
                         operation.id,
                         take_last_rank,
                         if std::env::var("HWSIM_TAKELAST_RANK").is_ok() {
@@ -2872,7 +2882,7 @@ fn parse_to_nodes_graph_inner(
                         } else {
                             "derived"
                         },
-                        if taps_chunked_scan { "a CHUNKED" } else { "an unchunked" },
+                        if taps_scan { "a Scan" } else { "no Scan" },
                     );
                 }
                 nodes.push(Box::new(crate::hwsim::graph::nodes::TakeLast::new_with_rank(
