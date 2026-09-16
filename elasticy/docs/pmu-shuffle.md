@@ -124,8 +124,11 @@ The requested historical PDF comparison remains distinct from the merge gate:
 29 isolated target rates fall below selected PDF points. Ten group-accumulation
 rates match the saved pre-shuffle main measurements exactly (up to 2.45% below
 the older PDF points). Other differences include spill cases on different
-fabrics. A further 104-case DAM fabric sweep is in progress; these results do
-not claim exact equivalence to the historical full-fabric PDF.
+fabrics. The additional 104-case, 4x4-chiplet DAM sweep also passed all payload
+checks. Its strict historical-PDF comparison flags 28 of 142 target rates below
+the selected reference points. These comparisons span different revisions and
+fabrics and do not establish merge-induced regressions or exact equivalence to
+the historical full-fabric PDF.
 
 Flash decode used dynamic_combined_elasticy_fa, batch=16, default workload
 settings, placement seed 42, four-bit scalars, and 4x4 DAM chiplets with
