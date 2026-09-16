@@ -476,7 +476,7 @@ def serialize(
     prog_graph.name = ""
 
     if phases:
-        for group_id in sorted(phases):
+        for group_id in phases:
             phase_pb = prog_graph.phases.add()
             phase_pb.group_id = group_id
             phase_pb.name = phases[group_id]

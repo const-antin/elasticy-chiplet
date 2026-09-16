@@ -45,8 +45,8 @@
 //!     Does no blocking/capacity computation of its own; its residual
 //!     per-type capacity check is a should-never-fire invariant, not a
 //!     failure path.
-//!   * [`ensure_port_safe`] (in `packed_packing`) — shared port-degree-
-//!     respecting group splitter, run at the end of packing itself.
+//! Packing validates candidate groups with the codegen lane allocator;
+//! boundary relocation validates any extra round-trip lanes before mutation.
 
 use std::collections::{HashMap, HashSet};
 
@@ -76,7 +76,7 @@ pub struct PhaseSpec {
 }
 
 /// Decode `pb_file` and return its phases in declaration order. Returns
-/// an empty `Vec` when the protobuf has no `phases` field set (monolithic).
+/// an empty `Vec` when the protobuf has no `phases` field set (derive phases).
 pub fn read_phases_from_pb(pb_file: &str) -> Vec<PhaseSpec> {
     use prost::Message;
     let bytes = std::fs::read(pb_file)
@@ -175,43 +175,6 @@ pub fn derive_phases_from_color_dag(
         all_colors.len(),
         color_edges.values().map(|d| d.len()).sum::<usize>(),
     );
-
-    // HWSIM_PIN_COLORS="8,9" (semicolon-separated groups: "8,9;10,11") --
-    // force these colours into ONE phase.
-    //
-    // Implemented by injecting a synthetic BIDIRECTIONAL edge between them
-    // before contraction, so `contract_color_cycles` merges them exactly as it
-    // merges a real dependency cycle and `condensed_edges` stays consistent.
-    // No new code path.
-    //
-    // Why you want this: `plan_phases` is a greedy window, so whether
-    // color_8 (attention) and color_9 (o_proj) share a phase depends on NODE
-    // COUNT. The decode layer currently gets there by accident -- the inert
-    // mask chain is 8 no-op nodes acting as ballast (delete them and the layer
-    // deadlocks at 13,374; replace them with 3 nodes that compute nothing and
-    // it drains at 22,120). Pinning makes the intent explicit so the ballast
-    // can be deleted.
-    //
-    // Pinning does NOT create capacity. If the merged bundle genuinely does
-    // not fit, `plan_phases` fails loudly with "cannot supply ... cannot be
-    // placed regardless of annealing" -- which is strictly better than the
-    // silent release-on-end-token barrier it would otherwise emit.
-    if let Ok(spec) = std::env::var("HWSIM_PIN_COLORS") {
-        for grp in spec.split(';') {
-            let cs: Vec<usize> = grp
-                .split(',')
-                .filter_map(|t| t.trim().parse::<usize>().ok())
-                .filter(|c| all_colors.contains(c))
-                .collect();
-            if cs.len() > 1 {
-                println!("[auto-split] HWSIM_PIN_COLORS: forcing colours {:?} into one bundle", cs);
-                for w in cs.windows(2) {
-                    color_edges.entry(w[0]).or_default().insert(w[1]);
-                    color_edges.entry(w[1]).or_default().insert(w[0]);
-                }
-            }
-        }
-    }
 
     let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
     if groups.iter().any(|g| g.len() > 1) {
@@ -496,6 +459,7 @@ fn plan_upstream_splices(
 
     let mut out: Vec<Option<UpstreamSplice>> = Vec::with_capacity(crossings.len());
     let mut taken_edges: std::collections::HashSet<ChannelID> = std::collections::HashSet::new();
+    let mut planned_cuts = Vec::new();
 
     'per_crossing: for c in crossings {
         if c.kind != CrossingKind::NeedsPmu {
@@ -519,7 +483,13 @@ fn plan_upstream_splices(
             let Some(&up_g) = node_to_group.get(&up) else { break };
             if group_ctxs[up_g] != c.prod_ctx { break; }
             if let Some(v) = static_vol(up) {
+                let mut cuts = planned_cuts.clone();
+                cuts.push(ch);
+                let group = &safe_packed[up_g];
+                let ports_fit = crate::hwsim::passes::port_assignment::group_fits_ports_with_cuts(
+                    all_nodes, &group.1, &group.2, 4, &cuts);
                 if v.saturating_mul(2) <= full_vol
+                    && ports_fit
                     && best.map_or(true, |(bv, ..)| v < bv)
                 {
                     best = Some((v, ch, up, cur, chain.len()));
@@ -584,6 +554,7 @@ fn plan_upstream_splices(
         }
 
         taken_edges.insert(edge_ch);
+        planned_cuts.push(edge_ch);
         out.push(Some(UpstreamSplice {
             edge_cons_idx, edge_ch, edge_prod_idx, chain_groups, volume: vol,
         }));
@@ -1416,6 +1387,19 @@ fn plan_phases(
     tile_type_of: &[TileType],
     fabric_capacity: &HashMap<TileType, usize>,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
+    plan_phases_with_policy(bundles, crossings, upstream_splices, native_demand,
+        tile_type_of, fabric_capacity, false)
+}
+
+fn plan_phases_with_policy(
+    bundles: &[PhaseSpec],
+    crossings: &[ContextCrossing],
+    upstream_splices: &[Option<UpstreamSplice>],
+    native_demand: &[HashMap<TileType, usize>],
+    tile_type_of: &[TileType],
+    fabric_capacity: &HashMap<TileType, usize>,
+    exact: bool,
+) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
     let bundle_of_ctx: HashMap<usize, usize> = bundles.iter().enumerate()
@@ -1436,6 +1420,14 @@ fn plan_phases(
     let mut next_new_gid = tile_type_of.len();
 
     for i in 0..bundles.len() {
+        if exact && i > s {
+            close_window(s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
+                &bundle_of_ctx, tile_type_of, &mut live, &mut reservations,
+                &mut splice_order, &mut next_new_gid);
+            final_phases.push(bundles[s].clone());
+            s = i;
+            window_end = i;
+        }
         let candidate = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live);
         if fits(&candidate, fabric_capacity) {
             window_end = i + 1;
@@ -1472,7 +1464,7 @@ fn plan_phases(
         s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
         tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
     );
-    final_phases.push(merged_phase_spec(s, window_end, bundles));
+    final_phases.push(if exact { bundles[s].clone() } else { merged_phase_spec(s, window_end, bundles) });
 
     debug_assert!(live.is_empty(), "internal: {} reservation(s) never resolved by the end of the bundle walk", live.len());
 
@@ -1490,6 +1482,33 @@ pub fn phase_concat(
     packed: &mut PackedPhaseGraph,
     bundles: &[PhaseSpec],
     fabric_capacity: &HashMap<TileType, usize>,
+) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
+    phase_concat_with_policy(packed, bundles, fabric_capacity, false)
+}
+
+/// Honor declared phase membership and order, including boundary reservations.
+pub fn phase_declared(
+    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
+    fabric_capacity: &HashMap<TileType, usize>,
+) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
+    let mut seen = HashSet::new();
+    for phase in phases {
+        assert!(!phase.group_ids.is_empty(), "declared phase {} is empty", phase.name);
+        for &ctx in &phase.group_ids {
+            assert!(seen.insert(ctx as usize), "context {ctx} declared in multiple phases");
+        }
+    }
+    for &ctx in &packed.group_ctxs {
+        assert!(seen.contains(&ctx), "context {ctx} missing from declared phases");
+    }
+    phase_concat_with_policy(packed, phases, fabric_capacity, true)
+}
+
+fn phase_concat_with_policy(
+    packed: &mut PackedPhaseGraph,
+    bundles: &[PhaseSpec],
+    fabric_capacity: &HashMap<TileType, usize>,
+    exact: bool,
 ) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
     let crossings = classify_context_crossings(&packed.all_nodes, &packed.safe_packed, &packed.group_ctxs);
 
@@ -1539,10 +1558,10 @@ pub fn phase_concat(
     }).collect();
 
     let (final_phases, reservations, splice_order) =
-        match plan_phases(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity) {
+        match plan_phases_with_policy(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity, exact) {
             Ok(v) => v,
             Err(msg) => {
-                eprintln!("{msg}. This phase cannot be placed regardless of annealing.");
+                eprintln!("{msg}. No legal phase fit found with the packing search budget; phase annotations were not changed.");
                 std::process::exit(1);
             }
         };
@@ -2259,7 +2278,7 @@ pub fn place_packed_phases(
     let output_name = format!("{out_dir}/graph");
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
-    let PackedPhaseGraph { all_nodes, safe_packed, group_ctxs } = packed;
+    let PackedPhaseGraph { mut all_nodes, safe_packed, group_ctxs } = packed;
 
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
 
@@ -2280,61 +2299,6 @@ pub fn place_packed_phases(
                 *h = (*h).max(r.hold_through_phase);
             })
             .or_insert((r.anneal_phase, r.hold_through_phase, r.tile_type));
-    }
-
-    // `HWSIM_EARLY_RESERVE_GIDS=g1,g2,...`: force-reserve the listed groups'
-    // tiles from phase 0 through their own native phase. They are annealed
-    // WITH the first phase (as `early_adds`) and their tiles stay `Reserved`
-    // for every phase up to and including their native one, so they sit
-    // alone as the tile's order_index-0 resident, live from t=0.
-    //
-    // Motivated by the measured C=2 flash-decode deadlock (see
-    // FLASH_DECODE_FINISH_PLAN.md section 4): a tile only advances to its
-    // next config when the resident's WHOLE stream ends, and the
-    // merge-epilogue feeder PMUs were packed one slot behind live-to-end
-    // residents -- a circular wait that is invariant across placer seeds.
-    // Reserving their tiles early makes them consume the scan rings' finals
-    // pipelined instead of never. gids are packing-order dependent (stable
-    // for a fixed graph + knob stack); verify against the contents printed
-    // here before trusting a run.
-    if let Ok(spec) = std::env::var("HWSIM_EARLY_RESERVE_GIDS") {
-        for tok in spec.split(',').filter(|s| !s.trim().is_empty()) {
-            let gid: usize = tok
-                .trim()
-                .parse()
-                .unwrap_or_else(|_| panic!("HWSIM_EARLY_RESERVE_GIDS: bad gid '{tok}'"));
-            assert!(
-                gid < group_ctxs.len(),
-                "HWSIM_EARLY_RESERVE_GIDS: gid {gid} out of range ({} groups)",
-                group_ctxs.len()
-            );
-            let native_phase = ctx_to_phase.get(&group_ctxs[gid]).copied().unwrap_or_else(|| {
-                panic!(
-                    "HWSIM_EARLY_RESERVE_GIDS: gid {gid} (ctx {}) belongs to no phase",
-                    group_ctxs[gid]
-                )
-            });
-            let ty = groups[gid].tile_type;
-            hold.entry(gid)
-                .and_modify(|(a, h, _)| {
-                    *a = 0;
-                    *h = (*h).max(native_phase);
-                })
-                .or_insert((0, native_phase, ty));
-            let kinds: Vec<String> = safe_packed[gid]
-                .1
-                .iter()
-                .map(|&nid| {
-                    let dbg = format!("{:?}", all_nodes[nid]);
-                    dbg.split([' ', '{']).next().unwrap_or("?").to_string()
-                })
-                .collect();
-            println!(
-                "early-reserve: gid {gid} ({ty:?}, nodes [{}]) anneals in phase 0, \
-                 tile held through its native phase {native_phase}",
-                kinds.join(",")
-            );
-        }
     }
 
     let group_phase: Vec<usize> = group_ctxs
@@ -2403,13 +2367,14 @@ pub fn place_packed_phases(
             .map(|(&gid, _)| gid)
             .collect();
 
-        let annealer_indices: Vec<usize> = native_ctx_indices
+        let mut annealer_indices: Vec<usize> = native_ctx_indices
             .iter()
             .copied()
             .chain(early_adds.iter().copied())
             .filter(|gid| !reserved_only.contains(gid))
             .collect();
 
+        annealer_indices.sort_unstable();
         if annealer_indices.is_empty() && reserved_only.is_empty() {
             println!("Phase '{phase_name}': no native groups, skipping");
             continue;
@@ -2546,19 +2511,14 @@ pub fn place_packed_phases(
         serde_json::to_string_pretty(&placement_files).unwrap())
         .expect("write placement phase manifest");
     println!("\n--- Bluespec codegen (full graph, combined placement) ---");
-    let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_bluespec_codegen(
-            &output_name,
-            hardware_tile_size,
-            &all_nodes,
-            &safe_packed,
-            Some(&placed_positions),
-        );
-    }));
-    match codegen_result {
-        Ok(_) => println!("Codegen: PackedConfigs.bsv written to {out_dir}/"),
-        Err(e) => eprintln!("Codegen failed (non-fatal): {:?}", e),
+    // Codegen's time-multiplexing order is execution-phase order, which need
+    // not be numeric context order when phases are explicitly declared.
+    for (gid, (_, ids, _)) in safe_packed.iter().enumerate() {
+        for &nid in ids { all_nodes[nid].get_meta_mut().context = Some(group_phase[gid]); }
     }
+    run_bluespec_codegen(&output_name, hardware_tile_size, &all_nodes,
+        &safe_packed, Some(&placed_positions));
+    println!("Codegen: PackedConfigs.bsv written to {out_dir}/");
 }
 
 
@@ -2632,6 +2592,28 @@ mod tests {
         assert!(group_buffers_input(&nodes, &[0, 1], 0, input));
         assert!(group_buffers_input(&nodes, &[1], 1, middle));
         assert!(!group_buffers_input(&nodes, &[0], 0, input));
+    }
+
+    #[test]
+    fn declared_phases_do_not_merge_even_when_both_fit() {
+        let bundles = vec![bundle("second_context_first", &[8]), bundle("first_context_second", &[2])];
+        let native = vec![demand(&[(TileType::CU, 1)]), demand(&[(TileType::CU, 1)])];
+        let capacity = cap(&[(TileType::CU, 2)]);
+        let (phases, reservations, _) = plan_phases_with_policy(
+            &bundles, &[], &[], &native, &[], &capacity, true).unwrap();
+        assert_eq!(phases.len(), 2);
+        assert_eq!(phases[0].name, bundles[0].name);
+        assert_eq!(phases[0].group_ids, vec![8]);
+        assert_eq!(phases[1].group_ids, vec![2]);
+        assert!(reservations.is_empty());
+    }
+
+    #[test]
+    fn declared_phase_overflow_is_an_error_not_a_split() {
+        let bundles = vec![bundle("attention", &[0, 1])];
+        let native = vec![demand(&[(TileType::CU, 2)])];
+        assert!(plan_phases_with_policy(&bundles, &[], &[], &native, &[],
+            &cap(&[(TileType::CU, 1)]), true).is_err());
     }
 
     #[test]

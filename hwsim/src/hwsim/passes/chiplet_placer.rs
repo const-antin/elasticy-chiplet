@@ -725,10 +725,7 @@ fn two_stage(
     rng: &mut dyn rand::RngCore,
 ) -> PlacementResult {
     let start = std::time::Instant::now();
-    let iterations = std::env::var("HWSIM_ANNEAL_ITERS").ok().map(|v| {
-        v.parse::<usize>()
-            .expect("HWSIM_ANNEAL_ITERS must be an integer")
-    });
+    let iterations = super::iteration_budget(config);
     let moves = MoveSpace::new(p);
     let objective = PhysicalObjective::new(p);
     let physical_score = |s: &PlacementState| objective.evaluate(&IncrementalCost::new(p, s));
@@ -750,8 +747,7 @@ fn two_stage(
         let mut best = current;
         let mut best_state = state.clone();
         let stage_start = iter;
-        let stage_limit = iterations.map(|n| if coarse { n / 2 } else { n });
-        let stage_deadline = config.max_seconds * (stage + 1) as f64 / 2.0;
+        let stage_limit = if coarse { iterations / 2 } else { iterations };
         let frozen: HashMap<_, _> = state
             .pos
             .iter()
@@ -763,11 +759,8 @@ fn two_stage(
             .map(|(&g, &pos)| (g, p.fabric.chiplet_at(pos)))
             .collect();
         let mut deltas = Vec::new();
-        if config.max_seconds > 0.0 && iterations != Some(0) && !p.groups.is_empty() {
+        if iterations > 0 && !p.groups.is_empty() {
             for _ in 0..64 {
-                if iterations.is_none() && start.elapsed().as_secs_f64() >= stage_deadline {
-                    break;
-                }
                 let mut trial = state.clone();
                 moves.stage_propose(p, &mut trial, rng, coarse);
                 if legal(p, &trial, true) {
@@ -786,19 +779,8 @@ fn two_stage(
             deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln()
         };
         let mut epoch = 0;
-        while !p.groups.is_empty()
-            && stage_limit.map_or_else(
-                || start.elapsed().as_secs_f64() < stage_deadline,
-                |n| iter < n,
-            )
-        {
-            let fraction = stage_limit.map_or_else(
-                || {
-                    (start.elapsed().as_secs_f64() - config.max_seconds * stage as f64 / 2.0)
-                        / (config.max_seconds / 2.0)
-                },
-                |n| (iter - stage_start) as f64 / (n - stage_start) as f64,
-            );
+        while !p.groups.is_empty() && iter < stage_limit {
+            let fraction = (iter - stage_start) as f64 / (stage_limit - stage_start) as f64;
             let (next_epoch, temperature) = reheat_schedule(fraction, hot, config.t_min);
             if next_epoch != epoch {
                 state = best_state.clone();
@@ -966,22 +948,11 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         }
     }
     let (mut valid, mut accepted, mut noops) = (0usize, 0usize, 0usize);
-    let iterations = std::env::var("HWSIM_ANNEAL_ITERS").ok().map(|v| {
-        v.parse::<usize>()
-            .expect("HWSIM_ANNEAL_ITERS must be an integer")
-    });
+    let iterations = super::iteration_budget(config);
     let mut iter = 0;
     let mut epoch = 0;
-    while !problem.groups.is_empty()
-        && iterations.map_or_else(
-            || start.elapsed().as_secs_f64() < config.max_seconds,
-            |n| iter < n,
-        )
-    {
-        let fraction = iterations.map_or_else(
-            || start.elapsed().as_secs_f64() / config.max_seconds,
-            |n| iter as f64 / n as f64,
-        );
+    while !problem.groups.is_empty() && iter < iterations {
+        let fraction = iter as f64 / iterations as f64;
         let temperature = if mode == "physical_reheat" {
             let (next_epoch, temperature) = reheat_schedule(fraction, t_init, config.t_min);
             if next_epoch != epoch {

@@ -17,18 +17,13 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 C=$1; shift
-# BASE must match sweep_layer.sh. Omitting the spill/meta stack silently makes
-# every arm place a SPLIT phase (color_8 alone) and collapse to ~4 invocations,
-# which is not a comparison against anything -- it cost a whole queue of arms.
-BASE="HWSIM_META_EVICT_IO_MAX=3 HWSIM_META_EVICT_TO_IO=1 HWSIM_SPILL_PREFER_MMU=1 \
-HWSIM_META_REFOLD=1 HWSIM_SPILL_EW_TARGET=13 HWSIM_SPILL_EW_TO_MMU=1 \
-HWSIM_ANNEAL_SECS=30 HWSIM_PLACER_SEED=42"
+# Packing and placement have deterministic defaults; no workload tuning flags.
 # wait for anything already running
 while pgrep -f "[m]kModernHeteroSystemTest" >/dev/null || pgrep -f "[l]ayer_v2.sh" >/dev/null; do sleep 10; done
 for spec in "$@"; do
   label="${spec%%:*}"; extra="${spec#*:}"
   echo "[queue] === $label === $extra" | tee -a "$RES"
-  env $BASE $extra "$ROOT/scripts/flash_decode_drivers/layer_v2.sh" "$C" "$label" >/dev/null 2>&1
+  env $extra "$ROOT/scripts/flash_decode_drivers/layer_v2.sh" "$C" "$label" >/dev/null 2>&1
   B=$ROOT/example/out/fa_runs_logs/l2_${label}_bsim.log
   Cl=$ROOT/example/out/fa_runs_logs/l2_${label}_cdxp.log
   if [ -f "$B" ]; then

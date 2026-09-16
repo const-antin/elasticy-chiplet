@@ -194,6 +194,7 @@ pub fn build_co_location_from_contexts(
         }
     }
 
+    co_location_sets.sort();
     (co_location_sets, group_context)
 }
 
@@ -447,11 +448,12 @@ pub fn extract_problem(
         }
     }
 
-    let connections: Vec<Connection> = edge_weights
+    let mut connections: Vec<Connection> = edge_weights
         .into_iter()
         .map(|((src, dst), weight)| Connection { src, dst, weight, traffic_volume: traffic_volumes[&(src, dst)] })
         .collect();
 
+    connections.sort_by_key(|e| (e.src, e.dst));
     (groups, connections)
 }
 
@@ -1080,7 +1082,9 @@ fn initial_placement(problem: &PlacementProblem) -> PlacementState {
 pub struct AnnealConfig {
     pub cooling: f64,
     pub t_min: f64,
+    /// Legacy configuration field; positive values no longer govern search.
     pub max_seconds: f64,
+    pub max_iterations: usize,
     pub max_outer: usize,
     /// When true, disable full-swap moves that rearrange tile types in the grid.
     /// Use for a fixed fabric layout where only placement within columns changes.
@@ -1093,17 +1097,16 @@ impl Default for AnnealConfig {
             cooling: 0.995,
             t_min: 0.01,
             max_seconds: 30.0,
+            max_iterations: 50_000,
             max_outer: 500,
             fixed_fabric: false,
         }
     }
 }
 
-/// Annealing time budget, with `HWSIM_ANNEAL_SECS` as an override.
-///
-/// Placement quality is irrelevant when you are chasing a functional bug, so
-/// this lets a debug run skip the multi-minute anneal without editing code --
-/// same idea as `HWSIM_MAX_CYCLES` for the simulator budget.
+/// Legacy time-setting parser retained for callers. Positive time values do
+/// not control annealing anymore; use `HWSIM_ANNEAL_ITERS` or max_iterations.
+/// A zero value still requests initial placement only.
 pub fn anneal_seconds(default_secs: f64) -> f64 {
     std::env::var("HWSIM_ANNEAL_SECS")
         .ok()
@@ -1246,20 +1249,17 @@ fn biased_pick_group(
     }
 }
 
-/// The annealer's random source.
-///
-/// Defaults to `thread_rng`, so placement (and therefore every downstream
-/// simulation number) differs on every run. Set `HWSIM_PLACER_SEED` to a `u64`
-/// to make a run reproducible -- needed both for comparable measurements and
-/// for re-triggering a placement that exposed a bug.
+/// Stable default; an explicit seed selects a different reproducible search.
 fn placer_rng() -> Box<dyn rand::RngCore> {
-    match std::env::var("HWSIM_PLACER_SEED").ok().and_then(|s| s.parse::<u64>().ok()) {
-        Some(seed) => {
-            println!("Placer seed: {} (HWSIM_PLACER_SEED)", seed);
-            Box::new(rand::rngs::StdRng::seed_from_u64(seed))
-        }
-        None => Box::new(rand::thread_rng()),
-    }
+    let seed = std::env::var("HWSIM_PLACER_SEED").map(|s|
+        s.parse::<u64>().expect("HWSIM_PLACER_SEED must be a u64")).unwrap_or(42);
+    Box::new(rand::rngs::StdRng::seed_from_u64(seed))
+}
+
+pub(super) fn iteration_budget(config: &AnnealConfig) -> usize {
+    std::env::var("HWSIM_ANNEAL_ITERS").map(|s|
+        s.parse().expect("HWSIM_ANNEAL_ITERS must be a nonnegative integer"))
+        .unwrap_or(if config.max_seconds <= 0.0 { 0 } else { config.max_iterations })
 }
 
 /// Run simulated annealing with custom configuration.
@@ -1396,49 +1396,16 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
             current_cost, init_wl, init_max_c, init_tot_c, init_clinks);
     }
-    println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_sec={:.0}",
-        t_init, config.t_min, inner_iters, config.max_seconds);
-
-    // HWSIM_ANNEAL_ITERS=N makes annealing DETERMINISTIC: progress and the
-    // cooling schedule are driven by an iteration counter instead of the wall
-    // clock, so a given HWSIM_PLACER_SEED yields the same placement every run.
-    //
-    // Why this matters beyond tidiness: `max_seconds` gates BOTH termination
-    // and `frac` (the cooling curve), so machine load silently changes the
-    // annealing trajectory. Pinning the seed alone does NOT pin the placement
-    // -- which is why the same config has been observed compiling to
-    // instructions.hex da288233 (deadlocked at cycle 10,285) and e3f4ef3a (ran
-    // past 41,000). On this fabric placement alone can decide deadlock vs
-    // drain, so without this no result here is reproducible.
-    //
-    // Unset = previous wall-clock behaviour, exactly.
-    let iter_budget: Option<u64> = std::env::var("HWSIM_ANNEAL_ITERS")
-        .ok().and_then(|v| v.parse::<u64>().ok());
+    let iter_budget = iteration_budget(config);
+    println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_proposals={}",
+        t_init, config.t_min, inner_iters, iter_budget);
     let mut outer = 0;
-    loop {
-        let elapsed = start_time.elapsed().as_secs_f64();
-        let frac = match iter_budget {
-            Some(n) => {
-                if total_iters as u64 >= n {
-                    println!("  Iteration limit reached at outer {} ({} iters, deterministic)",
-                        outer, total_iters);
-                    break;
-                }
-                (total_iters as f64 / n as f64).min(1.0)
-            }
-            None => {
-                if elapsed > config.max_seconds {
-                    println!("  Time limit reached at outer iteration {} ({:.1}s), {:.0} iter/s",
-                        outer, elapsed, total_iters as f64 / elapsed);
-                    break;
-                }
-                (elapsed / config.max_seconds).min(1.0)
-            }
-        };
+    while total_iters < iter_budget {
+        let frac = total_iters as f64 / iter_budget as f64;
         temperature = t_init * (config.t_min / t_init).powf(frac);
 
         let mut outer_accepted = 0;
-        for _ in 0..inner_iters {
+        for _ in 0..inner_iters.min(iter_budget - total_iters) {
             total_iters += 1;
 
             let move_kind = rng.gen_range(0..100);
@@ -1534,9 +1501,10 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
             } else if move_kind < 70 {
                 // PLACEMENT SWAP: two same-type groups (same context for multi-ctx)
                 let (g1, g2) = if multi_ctx {
-                    let keys: Vec<&(TileType, usize)> = groups_by_type_ctx.keys()
+                    let mut keys: Vec<&(TileType, usize)> = groups_by_type_ctx.keys()
                         .filter(|k| groups_by_type_ctx[k].len() >= 2)
                         .collect();
+                    keys.sort_by_key(|k| (k.0 as usize, k.1));
                     if keys.is_empty() { continue; }
                     let key = keys[rng.gen_range(0..keys.len())];
                     let gs = &groups_by_type_ctx[key];
@@ -1544,10 +1512,11 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     let b = gs[rng.gen_range(0..gs.len())];
                     (a, b)
                 } else {
-                    let types_with_multiple: Vec<TileType> = groups_by_type.iter()
+                    let mut types_with_multiple: Vec<TileType> = groups_by_type.iter()
                         .filter(|(_, gs)| gs.len() >= 2)
                         .map(|(&ty, _)| ty)
                         .collect();
+                    types_with_multiple.sort_by_key(|t| *t as usize);
                     if types_with_multiple.is_empty() { continue; }
                     let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
                     let gs = &groups_by_type[&ty];
@@ -1692,10 +1661,11 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 } else {
                     // Single-context: original move-to-empty logic
                     let empties = empty_tiles_by_type(&state, &fabric);
-                    let types_with_empties: Vec<TileType> = groups_by_type.iter()
+                    let mut types_with_empties: Vec<TileType> = groups_by_type.iter()
                         .filter(|(&ty, _)| empties.get(&ty).map_or(false, |e| !e.is_empty()))
                         .map(|(&ty, _)| ty)
                         .collect();
+                    types_with_empties.sort_by_key(|t| *t as usize);
 
                     if types_with_empties.is_empty() { continue; }
 
@@ -1911,15 +1881,13 @@ pub fn anneal_co_optimize(
 
     assert_placement_legal(&fabric, &state, &problem.groups);
 
-    for outer in 0..config.max_outer {
-        if temperature < config.t_min { break; }
-        if start_time.elapsed().as_secs_f64() > config.max_seconds {
-            println!("  Time limit at outer {} ({:.1}s)", outer, start_time.elapsed().as_secs_f64());
-            break;
-        }
-
+    let iter_budget = iteration_budget(config);
+    let mut outer = 0;
+    while total_iters < iter_budget {
+        temperature = t_init * (config.t_min / t_init).powf(total_iters as f64 / iter_budget as f64);
+        outer += 1;
         let mut outer_accepted = 0;
-        for _ in 0..inner_iters {
+        for _ in 0..inner_iters.min(iter_budget - total_iters) {
             total_iters += 1;
             let move_kind = rng.gen_range(0..100);
 
@@ -1972,10 +1940,11 @@ pub fn anneal_co_optimize(
                 }
             } else {
                 // PLACEMENT SWAP: swap two groups of the same type (fabric unchanged)
-                let types_with_multiple: Vec<TileType> = groups_by_type.iter()
+                let mut types_with_multiple: Vec<TileType> = groups_by_type.iter()
                     .filter(|(_, gs)| gs.len() >= 2)
                     .map(|(&ty, _)| ty)
                     .collect();
+                    types_with_multiple.sort_by_key(|t| *t as usize);
                 if types_with_multiple.is_empty() { continue; }
 
                 let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
@@ -2180,13 +2149,13 @@ pub fn multi_program_co_optimize(
 
     let t_init = (current_total * 0.05).max(10.0);
 
+    let iter_budget = iteration_budget(config);
     loop {
-        let elapsed = start_time.elapsed().as_secs_f64();
-        if elapsed > config.max_seconds { break; }
-        let frac = (elapsed / config.max_seconds).min(1.0);
+        if total_iters >= iter_budget { break; }
+        let frac = total_iters as f64 / iter_budget as f64;
         let temperature = t_init * (0.01_f64 / t_init).powf(frac);
 
-        for _ in 0..inner_iters {
+        for _ in 0..inner_iters.min(iter_budget - total_iters) {
             total_iters += 1;
             let move_kind = rng.gen_range(0..100);
 
@@ -2247,10 +2216,11 @@ pub fn multi_program_co_optimize(
                 // PLACEMENT SWAP: pick one program, swap two same-type groups
                 let prog_idx = rng.gen_range(0..n_progs);
                 let gbt = &groups_by_type[prog_idx];
-                let types_multi: Vec<TileType> = gbt.iter()
+                let mut types_multi: Vec<TileType> = gbt.iter()
                     .filter(|(_, gs)| gs.len() >= 2)
                     .map(|(&ty, _)| ty)
                     .collect();
+                    types_multi.sort_by_key(|t| *t as usize);
                 if types_multi.is_empty() { continue; }
 
                 let ty = types_multi[rng.gen_range(0..types_multi.len())];
@@ -2840,6 +2810,30 @@ mod tests {
 
     fn make_default_fabric() -> CgraFabric {
         default_fabric()
+    }
+
+    #[test]
+    fn repeated_placement_has_identical_output_and_exact_proposal_budget() {
+        let groups: Vec<_> = (0..4).map(|id| GroupInfo {
+            id, tile_type: TileType::CU, chiplet_placement: None,
+        }).collect();
+        let problem = PlacementProblem {
+            fabric: CgraFabric::new(vec![vec![TileType::CU; 3]; 2]),
+            connections: (0..3).map(|id| Connection {
+                src: id, dst: id + 1, weight: 1, traffic_volume: 1,
+            }).collect(),
+            cluster_membership: single_cluster(&groups), groups,
+            co_location_sets: Vec::new(), group_context: HashMap::new(), blocked_contexts: HashMap::new(),
+        };
+        let config = AnnealConfig { max_iterations: 257, fixed_fabric: true, ..Default::default() };
+        let first = anneal_with_config(&problem, &config);
+        assert_eq!(first.cost_history.last().unwrap().0, 257);
+        for _ in 0..3 {
+            let again = anneal_with_config(&problem, &config);
+            assert_eq!(first.state.pos, again.state.pos);
+            assert_eq!(first.cost_history, again.cost_history);
+            assert_eq!(first.cost, again.cost);
+        }
     }
 
     #[test]

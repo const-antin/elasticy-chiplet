@@ -23,12 +23,7 @@ PY=~/opt/anaconda3/envs/step_tl/bin/python3.11
 OUT=$ROOT/example/out/dynamic_combined_elasticy_fa
 SIM=$ROOT/elasticy/build/bin/mkModernHeteroSystemTest_b_sim
 export HWSIM_PLACER_SEED=${HWSIM_PLACER_SEED:-42}
-# Pinning the SEED ALONE IS NOT ENOUGH: annealing is WALL-CLOCK bounded
-# (placer.rs "Annealing time budget, with HWSIM_ANNEAL_SECS as an
-# override"), so the iteration count -- and thus the placement -- varies
-# with machine load. Two runs with byte-identical graphs deadlocked at
-# 11,800 and 82,988 cycles. Pin both or no two runs are comparable.
-export HWSIM_ANNEAL_SECS=${HWSIM_ANNEAL_SECS:-30}
+export HWSIM_ANNEAL_ITERS=${HWSIM_ANNEAL_ITERS:-50000}
 cd $ROOT || exit 1
 
 # Symbolica is limited to ONE unlicensed instance per MACHINE, so a

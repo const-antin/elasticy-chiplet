@@ -518,8 +518,7 @@ impl ConvertPackedToDynamicBluespecPass {
         // Every group arrives already tagged with a canonical hardware tile
         // template name/type-composition (see `packed_packing::hardware_groups()`,
         // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
-        // both `pack_graph_with_templates_ctx` and `ensure_port_safe` build
-        // groups exclusively from that template set, so no re-classification
+        // the packing annealer builds groups exclusively from that template set, so no re-classification
         // is needed here.
 
         // Collect template idents & ensure they exist

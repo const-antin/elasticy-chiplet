@@ -74,28 +74,9 @@ BUILD_STATIC_ATTN = 8
 RESHAPE_O_PROJ = 9
 RESIDUAL_ADD = 10
 POST_ATTENTION_LAYERNORM = 11
-# Flash-decoding merge epilogue (only present when
-# ELASTICY_FLASH_DECODE_CHUNKS > 1). Its own color: the attention phase is
-# at the fabric's CU capacity, and the merge is a low-rate post-loop
-# computation fed by the tiny per-chunk finals streams, so the phase
-# boundary is cheap. Auto-split orders colors topologically, so the value
-# only needs to be unique.
-FLASH_DECODE_MERGE = 12
-# Ragged-padding mask (GH#3 [T5]) metadata arithmetic. Its own color for the
-# same reason FLASH_DECODE_MERGE has one: the attention color is AT the
-# fabric's capacity (adding the mask chain to it overflows by one PMU --
-# "phase 'color_8' needs 30 PMU tile(s) but only 29 available"), and
-# `total_valid = (seq_len-1)*tile_N + (offset+1)` is PER-REQUEST, not
-# per-step, so the phase boundary carries only batch x num_kv_heads tiles
-# and is cheap. The per-STEP half of the predicate stays in the attention
-# color, where it has to be to stay in lockstep with the KV stream.
-# Tunable while diagnosing the mask deadlock: the separate color turns
-# out to form a CYCLE with color 8 (attention feeds the per-request
-# count in, the num_kv_heads re-expansion feeds it back out), so the
-# color DAG contracts [8,13] into one bundle anyway -- and that changed
-# bundle identity is what pushes color 9 out of attention's phase.
-# ELASTICY_MASK_META_COLOR=8 collapses it back into the attention color.
-RAGGED_MASK_META = int(os.environ.get("ELASTICY_MASK_META_COLOR", "13"))
+# Attention, chunk-final merging and mask metadata are one streaming stage.
+# Resource allocation within this stage is the packer's responsibility.
+RAGGED_MASK_META = BUILD_STATIC_ATTN
 
 
 def get_attention_memory_metric(
@@ -787,22 +768,9 @@ def run_dynamic_layer(
                     if chunk_ctr_tiled is not None
                     else None
                 ),
-                # ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE=0 puts the merge in
-                # the ATTENTION group instead of its own phase. Its own phase
-                # deadlocks the fabric: tiles are time-multiplexed by
-                # order_index, so every merge unit sits one slot BEHIND an
-                # attention unit on the same tile (verified 10/10), and those
-                # attention units cannot report done until the merge drains
-                # their finals -- a circular wait between the slot schedule
-                # and the dataflow. A separate phase would need the WHOLE
-                # finals volume buffered (invocations x C x 3 streams) so
-                # attention could drain first, but the merge is a per-
-                # invocation epilogue needing only C tiles in flight.
-                group_id_merge=(
-                    FLASH_DECODE_MERGE
-                    if os.environ.get("ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE", "1") != "0"
-                    else None
-                ),
+                # The merge consumes each invocation's finals while the
+                # attention stage is still active; keep their stage annotation.
+                group_id_merge=BUILD_STATIC_ATTN,
             )
 
             # [Reshape & o_proj]

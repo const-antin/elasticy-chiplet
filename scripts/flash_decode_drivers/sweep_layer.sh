@@ -8,15 +8,13 @@
 set -u
 ROOT=/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy-integrated
 C=$1; shift
-BASE="HWSIM_META_EVICT_IO_MAX=3 HWSIM_META_EVICT_TO_IO=1 HWSIM_SPILL_PREFER_MMU=1 \
-HWSIM_META_REFOLD=1 HWSIM_SPILL_EW_TARGET=13 HWSIM_SPILL_EW_TO_MMU=1 \
-HWSIM_ANNEAL_SECS=30 HWSIM_PLACER_SEED=42 ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE=0"
+# Packing and placement have deterministic defaults; no workload tuning flags.
 declare -a RESULTS
 for spec in "$@"; do
   label="${spec%%:*}"; extra="${spec#*:}"
   echo "=================== arm: $label   extra: ${extra:-<none>} ==================="
   while pgrep -f "[m]kModernHeteroSystemTest" >/dev/null; do sleep 5; done
-  env $BASE $extra "$ROOT/scripts/flash_decode_drivers/layer_v2.sh" "$C" "$label" 2>&1 | tail -8
+  env $extra "$ROOT/scripts/flash_decode_drivers/layer_v2.sh" "$C" "$label" 2>&1 | tail -8
   L=$ROOT/example/out/fa_runs_logs/l2_${label}_bsim.log
   if [ -f "$L" ]; then
     end=$(grep -oE "DEADLOCK DETECTED at cycle [0-9]+|Test complete at cycle [0-9]+" "$L" | tail -1)

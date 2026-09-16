@@ -1,0 +1,672 @@
+//! Bounded, seeded search over hardware-legal operator groups.
+//!
+//! Graph rewrites (including buffering before expansion) belong before/after
+//! this pass. Search changes only group membership, stage order and template.
+//! Candidate legality uses the very same lane allocator as code generation.
+use super::*;
+use crate::hwsim::graph::nodes::ChipletPlacement;
+use crate::hwsim::passes::fabric::CgraFabric;
+use rand::{Rng, SeedableRng};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
+pub struct PackingConfig {
+    pub seed: u64,
+    /// Counts proposals, including rejected and infeasible moves.
+    pub iterations: usize,
+}
+
+impl Default for PackingConfig {
+    fn default() -> Self {
+        Self {
+            seed: 42,
+            iterations: 20_000,
+        }
+    }
+}
+
+impl PackingConfig {
+    pub fn from_env() -> Self {
+        let mut config = Self::default();
+        if let Ok(s) = std::env::var("HWSIM_PACK_SEED") {
+            config.seed = s.parse().expect("HWSIM_PACK_SEED must be a u64");
+        }
+        if let Ok(s) = std::env::var("HWSIM_PACK_ITERS") {
+            config.iterations = s
+                .parse()
+                .expect("HWSIM_PACK_ITERS must be a nonnegative integer");
+        }
+        config
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Group {
+    nodes: Vec<usize>,
+    template: usize,
+}
+
+/// Lexicographic incumbent selection: capacity, group count, communication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Score {
+    pub overflow: usize,
+    pub groups: usize,
+    pub external_connections: usize,
+    pub unused_slots: usize,
+}
+
+pub struct PackingResult {
+    pub groups: PackedGroups,
+    pub score: Score,
+    pub proposals: usize,
+}
+
+struct Problem<'a> {
+    ctx: GraphPackingCtx<'a>,
+    templates: Vec<GroupTemplate>,
+    edges: Vec<(usize, usize)>,
+    neighbors: Vec<Vec<usize>>,
+    forward: Vec<Vec<usize>>,
+    phase: Vec<usize>,
+    shared_placement_groups: HashSet<usize>,
+    capacity: HashMap<TileType, usize>,
+    owner_capacity: HashMap<(ChipletPlacement, TileType), usize>,
+    // Keys use stable vector indices, never process-global node/channel IDs.
+    layouts: BTreeMap<Vec<usize>, Vec<Group>>,
+}
+
+impl<'a> Problem<'a> {
+    fn new(nodes: &'a NodeVec, fabric: &CgraFabric, phases: &[Vec<usize>]) -> Self {
+        let ctx = build_packing_ctx(nodes);
+        let mut pg_contexts: HashMap<usize, HashSet<Option<usize>>> = HashMap::new();
+        for n in nodes {
+            if let Some(pg) = n.get_meta().placement_group {
+                pg_contexts
+                    .entry(pg)
+                    .or_default()
+                    .insert(n.get_meta().context);
+            }
+        }
+        let shared_placement_groups = pg_contexts
+            .into_iter()
+            .filter(|(_, contexts)| contexts.len() > 1)
+            .map(|(pg, _)| pg)
+            .collect();
+        let mut phase_of = BTreeMap::new();
+        for (p, contexts) in phases.iter().enumerate() {
+            for &c in contexts {
+                assert!(
+                    phase_of.insert(c, p).is_none(),
+                    "context {c} occurs in multiple phases"
+                );
+            }
+        }
+        let phase = nodes
+            .iter()
+            .map(|n| {
+                let c = n.get_meta().context.unwrap_or(0);
+                if phases.is_empty() {
+                    c
+                } else {
+                    *phase_of
+                        .get(&c)
+                        .unwrap_or_else(|| panic!("context {c} has no declared phase"))
+                }
+            })
+            .collect();
+        let mut edges = Vec::new();
+        let mut neighbors = vec![Vec::new(); nodes.len()];
+        // Select explicitly carries state between iterations. Its feedback
+        // input is not a same-iteration dependency; treating it as one would
+        // prevent packing almost any adjacent operators in a scan body.
+        let feedback: HashSet<_> = nodes
+            .iter()
+            .filter_map(|node| {
+                node.as_any()
+                    .downcast_ref::<crate::hwsim::graph::nodes::Select>()
+                    .map(|select| select.feedback_input)
+            })
+            .collect();
+        let mut forward = vec![Vec::new(); nodes.len()];
+        for (src, node) in nodes.iter().enumerate() {
+            for ch in node.get_outputs() {
+                if let Some(&dst) = ctx.channel_consumers.get(&ch) {
+                    edges.push((src, dst));
+                    if !feedback.contains(&ch) {
+                        forward[src].push(dst);
+                    }
+                    if src != dst {
+                        neighbors[src].push(dst);
+                        neighbors[dst].push(src);
+                    }
+                }
+            }
+        }
+        edges.sort_unstable();
+        for ns in &mut neighbors {
+            ns.sort_unstable();
+            ns.dedup();
+        }
+        let capacity = fabric.type_counts();
+        let mut owner_capacity = HashMap::new();
+        for owner in nodes.iter().filter_map(|n| n.get_meta().chiplet_placement) {
+            for &ty in capacity.keys() {
+                let mut by_chip = BTreeMap::new();
+                for pos in fabric.tiles_of_type(ty) {
+                    *by_chip.entry(fabric.chiplet_at(pos)).or_insert(0usize) += 1;
+                }
+                let fixed = fabric
+                    .chiplets
+                    .as_ref()
+                    .and_then(|t| t.bindings.get(&owner));
+                let cap = fixed.map_or_else(
+                    || by_chip.values().copied().max().unwrap_or(0),
+                    |chip| by_chip.get(chip).copied().unwrap_or(0),
+                );
+                owner_capacity.insert((owner, ty), cap);
+            }
+        }
+        Self {
+            ctx,
+            templates: hardware_groups(),
+            edges,
+            neighbors,
+            forward,
+            phase,
+            capacity,
+            owner_capacity,
+            shared_placement_groups,
+            layouts: BTreeMap::new(),
+        }
+    }
+
+    fn layouts(&mut self, mut ids: Vec<usize>) -> Vec<Group> {
+        ids.sort_unstable();
+        if let Some(cached) = self.layouts.get(&ids) {
+            return cached.clone();
+        }
+        let mut result = Vec::new();
+        if ids.is_empty()
+            || ids.len()
+                > self
+                    .templates
+                    .iter()
+                    .map(|t| t.types.len())
+                    .max()
+                    .unwrap_or(0)
+        {
+            return result;
+        }
+        let meta = self.ctx.graph[ids[0]].get_meta();
+        let contexts_match = ids
+            .iter()
+            .all(|&n| self.ctx.graph[n].get_meta().context == meta.context);
+        let mut placement_groups: Vec<_> = ids
+            .iter()
+            .filter_map(|&n| self.ctx.graph[n].get_meta().placement_group)
+            .filter(|pg| self.shared_placement_groups.contains(pg))
+            .collect();
+        placement_groups.sort_unstable();
+        placement_groups.dedup();
+        if contexts_match
+            && placement_groups.len() <= 1
+            && compatible_chiplet_owners(self.ctx.graph, &ids)
+            && self.convex(&ids)
+        {
+            let topo = internal_topo_order(&self.ctx, &ids);
+            for (template, tpl) in self.templates.iter().enumerate() {
+                if self
+                    .capacity
+                    .get(&node_type_to_tile_type(&tpl.types))
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                if let Some(ordered) = layout_on_template(&self.ctx, &topo, tpl) {
+                    // An ordinary value must move forward through the physical
+                    // pipeline. Routing it out and back to an earlier stage can
+                    // block the very passthrough FIFO needed by its producer.
+                    // PMU credit loops are different: codegen folds them into
+                    // the PMU's own controller, so they use no pipeline lane.
+                    let tokens = crate::hwsim::passes::codegen_config::internal_pmu_token_channels(
+                        self.ctx.graph,
+                        &ordered,
+                    );
+                    let forward = ordered.iter().enumerate().all(|(stage, &n)| {
+                        self.ctx.graph[n].get_outputs().iter().all(|ch| {
+                            tokens.contains(ch)
+                                || self
+                                    .ctx
+                                    .channel_consumers
+                                    .get(ch)
+                                    .and_then(|c| ordered.iter().position(|n| n == c))
+                                    .is_none_or(|consumer| consumer >= stage)
+                        })
+                    });
+                    if !forward {
+                        continue;
+                    }
+                    if port_assignment::group_fits_ports(
+                        self.ctx.graph,
+                        &ordered,
+                        &tpl.types,
+                        MAX_PORTS,
+                    ) {
+                        result.push(Group {
+                            nodes: ordered,
+                            template,
+                        });
+                    }
+                }
+            }
+        }
+        self.layouts.insert(ids, result.clone());
+        result
+    }
+
+    /// Do not create a new same-iteration cycle between groups by folding a dependency path
+    /// around operators that remain on another tile. Real feedback to the
+    /// same operator is retained; it is not a cycle introduced by grouping.
+    fn convex(&self, ids: &[usize]) -> bool {
+        for &start in ids {
+            let mut stack = vec![];
+            let mut seen = vec![false; self.ctx.graph.len()];
+            for &n in &self.forward[start] {
+                if !ids.contains(&n) {
+                    stack.push(n);
+                }
+            }
+            while let Some(n) = stack.pop() {
+                if ids.contains(&n) {
+                    if n != start {
+                        return false;
+                    }
+                    continue;
+                }
+                if seen[n] {
+                    continue;
+                }
+                seen[n] = true;
+                stack.extend(self.forward[n].iter().copied());
+            }
+        }
+        true
+    }
+
+    fn score(&self, groups: &[Group]) -> Score {
+        let mut usage = HashMap::new();
+        let mut owned = HashMap::new();
+        let mut node_group = vec![usize::MAX; self.ctx.graph.len()];
+        let mut node_stage = vec![0; self.ctx.graph.len()];
+        let mut internal_tokens = HashSet::new();
+        let mut coloc_types = BTreeMap::new();
+        let mut overflow = 0;
+        for (gid, g) in groups.iter().enumerate() {
+            let ty = node_type_to_tile_type(&self.templates[g.template].types);
+            let meta = self.ctx.graph[g.nodes[0]].get_meta();
+            let phase = self.phase[g.nodes[0]];
+            *usage.entry((phase, ty)).or_insert(0usize) += 1;
+            if let Some(owner) = meta.chiplet_placement {
+                *owned.entry((phase, owner, ty)).or_insert(0usize) += 1;
+            }
+            internal_tokens.extend(
+                crate::hwsim::passes::codegen_config::internal_pmu_token_channels(
+                    self.ctx.graph,
+                    &g.nodes,
+                ),
+            );
+            for (stage, &n) in g.nodes.iter().enumerate() {
+                node_group[n] = gid;
+                node_stage[n] = stage;
+                if let Some(pg) = self.ctx.graph[n]
+                    .get_meta()
+                    .placement_group
+                    .filter(|pg| self.shared_placement_groups.contains(pg))
+                {
+                    if coloc_types.insert(pg, ty).is_some_and(|prev| prev != ty) {
+                        overflow += 1;
+                    }
+                }
+            }
+        }
+        overflow += usage
+            .iter()
+            .map(|((_, t), &n)| n.saturating_sub(*self.capacity.get(t).unwrap_or(&0)))
+            .sum::<usize>();
+        overflow += owned
+            .iter()
+            .map(|((_, o, t), &n)| {
+                n.saturating_sub(*self.owner_capacity.get(&(*o, *t)).unwrap_or(&0))
+            })
+            .sum::<usize>();
+        let external_connections = self
+            .ctx
+            .graph
+            .iter()
+            .enumerate()
+            .map(|(src, node)| {
+                node.get_outputs()
+                    .iter()
+                    .filter(|ch| {
+                        !internal_tokens.contains(ch)
+                            && self.ctx.channel_consumers.get(ch).is_some_and(|&dst| {
+                                node_group[src] != node_group[dst]
+                                    || node_stage[src] >= node_stage[dst]
+                            })
+                    })
+                    .count()
+            })
+            .sum();
+        let unused_slots = groups
+            .iter()
+            .map(|g| self.templates[g.template].types.len() - g.nodes.len())
+            .sum();
+        Score {
+            overflow,
+            groups: groups.len(),
+            external_connections,
+            unused_slots,
+        }
+    }
+}
+
+/// Empty `phases` scores resources per context (automatic phase planning
+/// follows). Explicit phases score the combined demand of their contexts.
+/// Capacity is a search objective; stage/port/ownership legality is mandatory.
+pub fn pack(
+    nodes: &NodeVec,
+    fabric: &CgraFabric,
+    phases: &[Vec<usize>],
+    config: &PackingConfig,
+) -> Result<PackingResult, String> {
+    let mut p = Problem::new(nodes, fabric, phases);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
+    let mut groups = Vec::new();
+    for n in 0..nodes.len() {
+        let candidates = p.layouts(vec![n]);
+        let Some(g) = candidates.into_iter().min_by_key(|g| {
+            let mut trial = groups.clone();
+            trial.push(g.clone());
+            (
+                p.score(&trial),
+                p.templates[g.template].types.len(),
+                g.template,
+            )
+        }) else {
+            return Err(format!(
+                "operator {n} cannot fit any hardware template's slots and ports"
+            ));
+        };
+        groups.push(g);
+    }
+    let mut current = p.score(&groups);
+    let mut best_score = current;
+    let mut best = groups.clone();
+    // One fewer overflow dominates all possible group/edge savings. One fewer
+    // group dominates every possible external-edge saving. This scalar energy
+    // agrees with the lexicographic incumbent ordering without magic weights.
+    let max_slots = p.templates.iter().map(|t| t.types.len()).max().unwrap_or(0);
+    let group_weight = (p.edges.len() + 1) as f64;
+    let capacity_weight = (nodes.len() + 1) as f64 * group_weight;
+    let energy = |s: Score| {
+        s.overflow as f64 * capacity_weight
+            + s.groups as f64 * group_weight
+            + s.external_connections as f64
+            + s.unused_slots as f64 / ((nodes.len() * max_slots + 1) as f64)
+    };
+    for iteration in 0..config.iterations {
+        if groups.is_empty() {
+            break;
+        }
+        // Reheat from the best incumbent at fixed proposal counts, allowing
+        // splits and exchanges to escape irreversible greedy merge choices.
+        let epoch_len = (config.iterations / 4).max(1);
+        if iteration % epoch_len == 0 {
+            groups = best.clone();
+            current = best_score;
+        }
+        let fraction = (iteration % epoch_len) as f64 / epoch_len as f64;
+        let hot = if best_score.overflow > 0 {
+            capacity_weight * 0.5
+        } else {
+            group_weight * 2.0
+        };
+        let temperature = hot * (0.005f64).powf(fraction);
+        let mut trial = groups.clone();
+        let a = rng.gen_range(0..trial.len());
+        let kind = rng.gen_range(0..100);
+        if kind < 15 {
+            let alternatives = p.layouts(trial[a].nodes.clone());
+            trial[a] = alternatives[rng.gen_range(0..alternatives.len())].clone();
+        } else if kind < 30 && trial[a].nodes.len() > 1 {
+            let index = rng.gen_range(0..trial[a].nodes.len());
+            let n = trial[a].nodes.remove(index);
+            let left = p.layouts(trial[a].nodes.clone());
+            let right = p.layouts(vec![n]);
+            if left.is_empty() || right.is_empty() {
+                continue;
+            }
+            trial[a] = left[rng.gen_range(0..left.len())].clone();
+            trial.push(right[rng.gen_range(0..right.len())].clone());
+        } else {
+            let n = trial[a].nodes[rng.gen_range(0..trial[a].nodes.len())];
+            let b = if !p.neighbors[n].is_empty() && rng.gen_bool(0.8) {
+                let other = p.neighbors[n][rng.gen_range(0..p.neighbors[n].len())];
+                trial.iter().position(|g| g.nodes.contains(&other)).unwrap()
+            } else {
+                rng.gen_range(0..trial.len())
+            };
+            if a == b {
+                continue;
+            }
+            let mut left = trial[a].nodes.clone();
+            let mut right = trial[b].nodes.clone();
+            if kind < 65 {
+                right.append(&mut left);
+            } else {
+                left.retain(|&id| id != n);
+                if kind >= 85 {
+                    let i = rng.gen_range(0..right.len());
+                    left.push(right.remove(i));
+                }
+                right.push(n);
+            }
+            let right_options = p.layouts(right);
+            if right_options.is_empty() {
+                continue;
+            }
+            trial[b] = right_options[rng.gen_range(0..right_options.len())].clone();
+            if left.is_empty() {
+                trial.remove(a);
+            } else {
+                let options = p.layouts(left);
+                if options.is_empty() {
+                    continue;
+                }
+                trial[a] = options[rng.gen_range(0..options.len())].clone();
+            }
+        }
+        let score = p.score(&trial);
+        let delta = energy(score) - energy(current);
+        if delta <= 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+            groups = trial;
+            current = score;
+            if score < best_score {
+                best_score = score;
+                best = groups.clone();
+            }
+        }
+    }
+    best.sort_by_key(|g| *g.nodes.iter().min().unwrap());
+    let groups: PackedGroups = best
+        .into_iter()
+        .map(|g| {
+            let tpl = &p.templates[g.template];
+            (tpl.name.clone(), g.nodes, tpl.types.clone())
+        })
+        .collect();
+    // Whole-graph validation also catches missing/duplicated nodes and keeps
+    // the contract independent of how proposals evolve in future.
+    let mut assigned: Vec<_> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
+    assigned.sort_unstable();
+    assert_eq!(assigned, (0..nodes.len()).collect::<Vec<_>>());
+    port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
+    Ok(PackingResult {
+        groups,
+        score: best_score,
+        proposals: if nodes.is_empty() {
+            0
+        } else {
+            config.iterations
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::graph::nodes::{Flatten, StepDeparallelize};
+
+    fn chain(contexts: &[usize]) -> NodeVec {
+        let channels: Vec<_> = (0..=contexts.len()).map(|_| ChannelID::new()).collect();
+        contexts
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let mut n = Flatten::new(channels[i], channels[i + 1], vec![0]);
+                n.meta.context = Some(c);
+                Box::new(n) as Box<dyn Node>
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scan_feedback_does_not_forbid_packing_adjacent_body_operators() {
+        use crate::hwsim::graph::nodes::Select;
+        let ch: Vec<_> = (0..5).map(|_| ChannelID::new()).collect();
+        let nodes: NodeVec = vec![
+            Box::new(Select::new(None, ch[0], ch[3], ch[1], ch[4])),
+            Box::new(Flatten::new(ch[1], ch[2], vec![0])),
+            Box::new(Flatten::new(ch[2], ch[3], vec![0])),
+        ];
+        let fabric = CgraFabric::new(vec![vec![TileType::IO, TileType::CU]]);
+        let mut problem = Problem::new(&nodes, &fabric, &[]);
+        assert!(problem.convex(&[1, 2]));
+        assert!(!problem.layouts(vec![1, 2]).is_empty());
+        // Skipping a body operator still creates a same-iteration detour.
+        assert!(!problem.convex(&[0, 2]));
+    }
+
+    #[test]
+    fn reproducible_without_global_node_or_channel_identity() {
+        let fabric = CgraFabric::new(vec![vec![TileType::IO, TileType::CU, TileType::PMU]]);
+        let config = PackingConfig {
+            seed: 7,
+            iterations: 2000,
+        };
+        let first = pack(&chain(&[0; 6]), &fabric, &[], &config).unwrap();
+        for _ in 0..4 {
+            let again = pack(&chain(&[0; 6]), &fabric, &[], &config).unwrap();
+            assert_eq!(first.groups, again.groups);
+            assert_eq!(first.score, again.score);
+            assert_eq!(again.proposals, 2000);
+        }
+        assert_eq!(first.score.overflow, 0);
+        assert_eq!(first.groups.len(), 2);
+    }
+
+    #[test]
+    fn resource_fit_precedes_template_preference_and_respects_contexts() {
+        let nodes = chain(&[0, 1]);
+        let fabric = CgraFabric::new(vec![vec![TileType::CU, TileType::PMU]]);
+        let result = pack(&nodes, &fabric, &[vec![0, 1]], &PackingConfig::default()).unwrap();
+        assert_eq!(
+            result.groups.len(),
+            2,
+            "contexts must not merge even within one phase"
+        );
+        assert_eq!(result.score.overflow, 0);
+        let mut types: Vec<_> = result
+            .groups
+            .iter()
+            .map(|g| node_type_to_tile_type(&g.2) as usize)
+            .collect();
+        types.sort_unstable();
+        types.dedup();
+        assert_eq!(types.len(), 2, "use both pools rather than overfilling CU");
+    }
+
+    #[test]
+    fn exact_phase_capacity_cannot_be_hidden_by_context_time_sharing() {
+        let fabric = CgraFabric::new(vec![vec![TileType::CU]]);
+        let nodes = chain(&[0, 1]);
+        let config = PackingConfig {
+            iterations: 100,
+            ..PackingConfig::default()
+        };
+        assert_eq!(
+            pack(&nodes, &fabric, &[vec![0], vec![1]], &config)
+                .unwrap()
+                .score
+                .overflow,
+            0
+        );
+        assert!(
+            pack(&nodes, &fabric, &[vec![0, 1]], &config)
+                .unwrap()
+                .score
+                .overflow
+                > 0
+        );
+    }
+
+    #[test]
+    fn ownership_and_per_chiplet_capacity_survive_search() {
+        let mut nodes = chain(&[0; 3]);
+        let owner = ChipletPlacement {
+            domain: 0,
+            shard: 0,
+        };
+        for n in nodes.iter_mut().take(2) {
+            n.get_meta_mut().chiplet_placement = Some(owner);
+        }
+        let fabric = crate::hwsim::passes::fabric::chiplet_fabric(2, 2, 1, 0.0);
+        let result = pack(&nodes, &fabric, &[], &PackingConfig::default()).unwrap();
+        assert_eq!(result.score.overflow, 0);
+        for (_, ids, _) in result.groups {
+            assert!(compatible_chiplet_owners(&nodes, &ids));
+        }
+    }
+
+    #[test]
+    fn upstream_buffer_cut_cannot_turn_four_inputs_into_five() {
+        let ch: Vec<_> = (0..8).map(|_| ChannelID::new()).collect();
+        let mut nodes: NodeVec = (0..4)
+            .map(|i| Box::new(Flatten::new(ChannelID::new(), ch[i], vec![0])) as Box<dyn Node>)
+            .collect();
+        nodes.push(Box::new(StepDeparallelize::new(
+            ch[..4].to_vec(),
+            ch[4],
+            0,
+            vec![1; 4],
+        )));
+        nodes.push(Box::new(Flatten::new(ch[4], ch[5], vec![0])));
+        nodes.push(Box::new(Flatten::new(ch[5], ch[6], vec![0])));
+        let types = hardware_groups()[0].types.clone();
+        assert!(port_assignment::group_fits_ports(
+            &nodes,
+            &[4, 5],
+            &types,
+            4
+        ));
+        assert!(!port_assignment::group_fits_ports_with_cuts(
+            &nodes,
+            &[4, 5],
+            &types,
+            4,
+            &[ch[4]]
+        ));
+    }
+}

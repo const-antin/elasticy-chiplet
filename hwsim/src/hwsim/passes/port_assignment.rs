@@ -15,10 +15,8 @@ use crate::hwsim::passes::codegen_config::internal_pmu_token_channels;
 /// regardless of the order nodes were inserted into the group during
 /// packing.
 ///
-/// `node_ids`' own order reflects packing-time insertion order (the anchor
-/// node first, then whichever slot got filled next -- see
-/// `packed_packing::build_group_for_anchor`) -- NOT the hardware's stage
-/// order. This buckets `node_ids` by `NodeType` (preserving each bucket's
+/// Callers can supply nodes in graph order rather than hardware stage order.
+/// This buckets `node_ids` by `NodeType` (preserving each bucket's
 /// relative order) and re-emits them in the order `nts` visits each type,
 /// exactly mirroring how `packed_codegen.rs` pulls from per-type queues
 /// (q_pmu/q_meta/q_cu/...) to fill the pmu1/mu1/mu2/mu3/cu1 template
@@ -83,6 +81,16 @@ pub struct PortAssignment {
 pub fn group_fits_ports(
     nodes: &[Box<dyn Node>], node_ids: &[usize], types: &[NodeType], usable_ports: u32,
 ) -> bool {
+    group_fits_ports_with_cuts(nodes, node_ids, types, usable_ports, &[])
+}
+
+/// Check a proposed boundary-buffer insertion without mutating the graph.
+/// Cutting an internal edge makes two external lane lifetimes instead of one
+/// internal lifetime. Multiple cuts are checked together, not independently.
+pub fn group_fits_ports_with_cuts(
+    nodes: &[Box<dyn Node>], node_ids: &[usize], types: &[NodeType], usable_ports: u32,
+    cuts: &[ChannelID],
+) -> bool {
     let order = canonical_stage_order(nodes, node_ids, types);
     let mut node_to_group: HashMap<usize, usize> = (0..nodes.len()).map(|i| (i, 1)).collect();
     let mut node_to_pos = HashMap::new();
@@ -96,8 +104,15 @@ pub fn group_fits_ports(
         for ch in node.get_outputs() { producers.insert(ch, i); }
         for ch in node.get_inputs() { consumers.insert(ch, i); }
     }
-    let reqs = lane_requests_for_group(nodes, 0, &order, &node_to_group,
+    let mut reqs = lane_requests_for_group(nodes, 0, &order, &node_to_group,
         &node_to_pos, &producers, &consumers);
+    for ch in cuts {
+        if let Some(i) = reqs.iter().position(|r| r.ch == *ch && r.role == LaneRole::Internal) {
+            let old = reqs.remove(i);
+            reqs.push(LaneReq { ch: *ch, role: LaneRole::Out, start: old.start, end: order.len() + 1 });
+            reqs.push(LaneReq { ch: *ch, role: LaneRole::In, start: 0, end: old.end });
+        }
+    }
     color_lane_requests(&reqs).iter().all(|&lane| lane < usable_ports)
 }
 
@@ -319,8 +334,8 @@ fn validate_port_intervals(
 ///
 /// A group is infeasible only when its true maximum lane pressure exceeds
 /// `usable_ports` (max simultaneously-live values > k). Such a group triggers
-/// a panic containing "group {gid}", which callers (`ensure_port_safe`) catch
-/// to split the group and retry.
+/// a panic identifying the group. Packing checks candidates before reaching
+/// this whole-graph validation.
 pub fn assign_ports(
     nodes: &[Box<dyn Node>],
     groups: &[(String, Vec<usize>, Vec<NodeType>)],
@@ -380,8 +395,7 @@ pub fn assign_ports(
     }
 
     // Degree cap check for group ports (both in/out) against k. This gives a
-    // clearer error than the coloring running out of lanes, and matches the
-    // cheap pre-check used by `ensure_port_safe`.
+    // clearer error than the coloring running out of lanes.
     {
         let mut deg_out = vec![0usize; groups.len()];
         let mut deg_in = vec![0usize; groups.len()];

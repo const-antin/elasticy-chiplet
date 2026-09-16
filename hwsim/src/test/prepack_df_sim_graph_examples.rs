@@ -1463,7 +1463,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
     use crate::hwsim::scalar::Scalar;
-    use crate::simple_step_perf_parser::{ensure_port_safe, run_bluespec_codegen, run_packing, run_placement};
+    use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -1514,7 +1514,6 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
     // trigger Counter, adjacent to Select but with no capacity in its own
     // group after `visit_scan` stopped needing the ctr-driven Filter step)
     // by merging them into a host group with spare meta capacity.
-    let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
 
     // Keep the anneal short -- this test only cares that codegen produces
     // valid BSV for the new Select/Filter/Counter port shapes, not that
@@ -1576,7 +1575,7 @@ fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
     use crate::hwsim::scalar::Scalar;
-    use crate::simple_step_perf_parser::{ensure_port_safe, run_bluespec_codegen, run_packing, run_placement};
+    use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -1620,7 +1619,6 @@ fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
     let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
 
     let (packed_nodes, packed_groups) = run_packing(downtiled);
-    let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
 
     std::env::set_var("HWSIM_ANNEAL_SECS", "2");
     let placement_result = run_placement("scan_init_min_sentinel_test", &packed_nodes, &packed_groups);

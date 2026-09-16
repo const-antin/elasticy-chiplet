@@ -4,8 +4,8 @@
 //! cargo run --bin pnr -- --pb input.pb --out-dir ./output [--dfsim]
 //! ```
 //!
-//! Pipeline: load .pb → downtile → tree passes → pack → auto-split phases
-//! (from the graph's own `group_id`) → place → codegen (PackedConfigs.bsv)
+//! Pipeline: load .pb → downtile → tree passes → pack → honor declared phases
+//! (or derive them from `group_id`) → place → codegen (PackedConfigs.bsv)
 
 #[path = "pnr/args.rs"]
 mod args;
@@ -27,7 +27,7 @@ use hwsim::hwsim::passes::{
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
-    packed_packing::{run_packing, write_packing_dot, write_packing_summary},
+    packed_packing::{run_packing_for_phases, write_packing_dot, write_packing_summary},
     partition_to_tree::PartitionToTreePass,
     placer::{self},
     reassemble_to_tree::ReassembleToTreePass,
@@ -35,7 +35,7 @@ use hwsim::hwsim::passes::{
 use hwsim::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
     buffer_scan_fold_streams, compute_group_ctxs,
-    derive_phases_from_color_dag, phase_concat, place_packed_phases,
+    derive_phases_from_color_dag, phase_concat, phase_declared, read_phases_from_pb, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
 use hwsim::simple_step_perf_parser::{
@@ -68,6 +68,7 @@ fn run_pipeline(
 ) {
 
     let hardware_tile_size = 16;
+    let declared_phases = read_phases_from_pb(pb_file);
 
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
@@ -101,12 +102,11 @@ fn run_pipeline(
         // Push up transposes
         nodes = PushTranspose::push_transpose(nodes);
 
-        // Every node's own `group_id` is what drives phase placement now --
-        // there's no separate declared-phase concept. This placeholder
-        // (pre-merge, one color per phase) assignment just smooths
-        // straddling Broadcasts before downtile; the real order and any
-        // merging happens later from the color DAG.
-        let placeholder_phases = group_id_placeholder_phases(&nodes);
+        // Smooth phase-straddling broadcasts before downtiling. Without
+        // declarations, final phase merging follows packing.
+        let placeholder_phases = if declared_phases.is_empty() {
+            group_id_placeholder_phases(&nodes)
+        } else { declared_phases.clone() };
         push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
 
         // [T1] Buffer reduce-and-re-expand reconvergences BEFORE downtiling.
@@ -204,7 +204,9 @@ fn run_pipeline(
     // requirement, now moot since packing happens exactly once, here.
     let graph = ExpandSystolicArrayPass::run(nodes);
 
-    let (all_nodes, safe_packed) = run_packing(graph);
+    let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
+        .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
+    let (all_nodes, safe_packed) = run_packing_for_phases(graph, &phase_contexts);
     let output_name = format!("{out_dir}/graph");
     write_packing_dot(&output_name, &all_nodes, &safe_packed);
     write_packing_summary(&output_name, &safe_packed);
@@ -212,19 +214,17 @@ fn run_pipeline(
     let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
     let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
 
-    // Always derive phases from this same packed graph's own group_id
-    // (color) structure and auto-split across as many phases as the fabric
-    // requires -- no ProgramGraph.phases declaration needed, and no second
-    // load/pack of pb_file (derive_phases_from_color_dag operates on the
-    // `packed` graph built just above, not a fresh derivation).
-    let (bundles, mut packed) = derive_phases_from_color_dag(packed);
     let fabric_capacity = placer::default_fabric().type_counts();
-    let (merged_phases, reservations) = phase_concat(&mut packed, &bundles, &fabric_capacity);
-    println!(
-        "[pnr] auto-split into {} phase(s) (from {} raw bundle(s))",
-        merged_phases.len(),
-        bundles.len(),
-    );
+    let (mut packed, bundles) = if declared_phases.is_empty() {
+        let (bundles, packed) = derive_phases_from_color_dag(packed);
+        (packed, bundles)
+    } else { (packed, declared_phases) };
+    let (merged_phases, reservations) = if phase_contexts.is_empty() {
+        phase_concat(&mut packed, &bundles, &fabric_capacity)
+    } else {
+        phase_declared(&mut packed, &bundles, &fabric_capacity)
+    };
+    println!("[pnr] {} execution phase(s)", merged_phases.len());
 
     place_packed_phases(packed, &merged_phases, &reservations, out_dir);
 

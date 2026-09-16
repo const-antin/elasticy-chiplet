@@ -1,10 +1,10 @@
 //! A PMU followed by a four-way fanout uses all four output lanes. An internal
-//! token loop must not create a fifth lane or force ensure_port_safe to split it.
+//! token loop must not create a fifth lane or force packing to split it.
 use super::*;
 use crate::hwsim::graph::{nodes, tile::SymTileDim};
 use crate::hwsim::passes::codegen_config::{
     collect_meta_cfg_for_group, collect_pmu_cfg_for_group,
-    DISABLED_PMU_TOKEN_PORT, PMUCfg,
+    DISABLED_PMU_TOKEN_PORT, PMUCfg, internal_pmu_token_channels,
 };
 use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
 
@@ -57,13 +57,7 @@ fn fixture(repeats: u8, folded: bool, passthrough: bool) -> (NodeVec, PackedGrou
 fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
     for (repeats, folded) in [(1, false), (3, false), (1, true), (3, true)] {
         let (graph, groups, tokens) = fixture(repeats, folded, false);
-        let ctx = build_packing_ctx(&graph);
-        let fp = footprint_for_pack(&ctx, &groups[0].1);
-        assert_eq!((fp.in_ports, fp.out_ports), (1, 4));
-        assert_eq!(max_liveness_for_pack(&ctx, &groups[0].1), 4);
-        assert!(pack_ports_ok(&ctx, &groups[0].1, 4));
-        let safe = ensure_port_safe(&graph, groups.clone());
-        assert_eq!(safe, groups, "internal feedback must not force a split");
+        assert!(port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
 
         let ports = port_assignment::assign_ports(&graph, &groups, 4);
         for ch in &tokens {
@@ -101,15 +95,24 @@ fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
 }
 
 #[test]
+fn annealing_keeps_supported_internal_pmu_credit_loops() {
+    let (graph, _, tokens) = fixture(3, true, false);
+    let result = annealer::pack(&graph, &crate::hwsim::passes::fabric::default_fabric(),
+        &[], &annealer::PackingConfig::default()).unwrap();
+    let pmu_group = result.groups.iter().find(|g| g.1.contains(&0)).unwrap();
+    let internal = internal_pmu_token_channels(&graph, &pmu_group.1);
+    assert!(tokens.iter().all(|ch| internal.contains(ch)),
+        "the forward-pipeline constraint must preserve controller-folded feedback");
+}
+
+#[test]
 fn external_pmu_feedback_still_consumes_ports() {
     // repeat=0 is the physical token round trip; passthrough also disables
     // internal replay in hardware even if a repeat count is present in the IR.
     for (repeats, folded, passthrough) in [(0, false, false), (3, false, true), (0, true, false)] {
         let (graph, groups, _) = fixture(repeats, folded, passthrough);
         assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
-        let ctx = build_packing_ctx(&graph);
-        assert_eq!(footprint_for_pack(&ctx, &groups[0].1).out_ports, 5);
-        assert!(!pack_ports_ok(&ctx, &groups[0].1, 4));
+        assert!(!port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
         // With five lanes, the external token gets both an input and an output.
         let ports = port_assignment::assign_ports(&graph, &groups, 5);
         let b = graph[0].as_any().downcast_ref::<nodes::Bufferize>().unwrap();
