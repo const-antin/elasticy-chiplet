@@ -110,7 +110,12 @@ endfunction
 
 typedef TAdd#(TLog#(FRAMES_PER_SET), 1) LB_CNT_W;
 
-module mkCRegSizedFIFOF(FIFOF#(t))
+interface PMULoadBuffer#(type t);
+    interface FIFOF#(t) fifo;
+    method Bool hasReadSpace;
+endinterface
+
+module mkCRegSizedFIFOF(PMULoadBuffer#(t))
     provisos (Bits#(t, tsz));
     Integer n = valueOf(FRAMES_PER_SET);
     RegFile#(Bit#(TLog#(FRAMES_PER_SET)), t) storage <- mkRegFileFull;
@@ -127,6 +132,11 @@ module mkCRegSizedFIFOF(FIFOF#(t))
         cnt <= next;
     endrule
 
+    // An earlier response may enqueue in the same cycle as a new read issues.
+    // Allow room for both without depending combinationally on dequeue/ack.
+    method Bool hasReadSpace = (cnt < fromInteger(n - 1));
+
+    interface FIFOF fifo;
     method Bool notFull  = (cnt < fromInteger(n));
     method Bool notEmpty = (cnt > 0);
 
@@ -148,6 +158,7 @@ module mkCRegSizedFIFOF(FIFOF#(t))
     method Action clear;
         rHead <= 0; rTail <= 0; cnt <= 0;
     endmethod
+    endinterface
 endmodule
 
 module mkBSV_PMU#(
@@ -604,7 +615,8 @@ module mkBSV_PMU#(
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
-    FIFOF#(LoadBufEntryBits) load_buf <- mkCRegSizedFIFOF;
+    PMULoadBuffer#(LoadBufEntryBits) load_queue <- mkCRegSizedFIFOF;
+    FIFOF#(LoadBufEntryBits) load_buf = load_queue.fifo;
 
     FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(4);
 
@@ -2145,7 +2157,7 @@ module mkBSV_PMU#(
                             &&& !rg_accum_bram_pending[1]
                             &&& !rg_nbr_bram_pending
                             &&& !rg_evict_bram_pending
-                            &&& load_buf.notFull
+                            &&& load_queue.hasReadSpace
                             &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
@@ -2760,7 +2772,7 @@ module mkBSV_PMU#(
     // Off-chip read pipeline — consume BRAM response
     // ================================================================
     (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load_req" *)
-    rule phase9_offchip_local (oc_read_active &&& oc_read_lat_rem == 0
+    rule phase9_offchip_local (!rg_load_bram_pending[0] &&& oc_read_active &&& oc_read_lat_rem == 0
                                &&& rg_next_pending_load matches tagged Valid .loc
                                &&& !isValid(rg_oc_nbr_loc));
         VPMapping loc_map = w_pending_load_vp_map;
@@ -2931,7 +2943,9 @@ module mkBSV_PMU#(
     // ================================================================
     // NoC message handler — load responses
     // ================================================================
-    rule phase5_noc_receive_load (nocHeadIsLocalLoad() &&& load_buf.notFull);
+    // Do not let an unrelated arrival consume a local BRAM read's reserved slot.
+    rule phase5_noc_receive_load (nocHeadIsLocalLoad() &&& load_buf.notFull
+                                 &&& !rg_load_bram_pending[0]);
         PMUNocMsg m = unpack(noc_in_fifo.first);
         noc_in_fifo.deq;
         MsgStoreLoad sl = m.body;
