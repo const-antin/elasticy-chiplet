@@ -750,6 +750,7 @@ typedef union tagged {
 
 typedef union tagged {
     BufferizeConfig Tag_Bufferize;
+    ShuffleConfig Tag_Shuffle;
 } ReconfigurableMemoryUnitConfig deriving (Bits, FShow, Eq);
 
 
@@ -1044,6 +1045,18 @@ typedef struct {
     // end-token semantics are preserved. See CrossChipCompilerRequirements.md.
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
+
+// Shuffle uses the PMU's second input for a nonzero 128-bit multihot mask.
+// There is no reference/index output. rank includes physical tile dimensions;
+// logical_rank is the original rank before downtiling.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) data_input_idx;
+    UInt#(TLog#(NUM_PORTS)) index_input_idx;
+    UInt#(TLog#(NUM_PORTS)) data_output_idx;
+    StopToken rank;
+    StopToken logical_rank;
+    Maybe#(UInt#(8)) evict_priority;
+} ShuffleConfig deriving (Bits, FShow, Eq);
 
 // Blocking bufferize (GH issue #8): a bufferize configured with the maximum
 // representable rank (maxBound of the StopToken field) buffers the ENTIRE

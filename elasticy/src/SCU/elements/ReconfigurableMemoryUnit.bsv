@@ -59,7 +59,7 @@ module mkMemoryUnit#(
     Vector#(NUM_DIRS, Bool) neighbor_flags
 ) (MemoryUnit);
 
-    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
 
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_in_idx   <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_token_in_idx  <- mkReg(1);
@@ -109,6 +109,8 @@ module mkMemoryUnit#(
     Reg#(UInt#(8)) rg_par_heads_per_mg     <- mkConfigReg(1);
     Reg#(UInt#(8)) rg_par_credit_ref_ctr   <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
+    Reg#(Bool) rg_shuffle <- mkConfigReg(False);
+    Reg#(Maybe#(StopToken)) rg_shuffle_setup <- mkReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
     // Release-on-end-token counts its single chunk once, whether it was closed by a
     // max-rank stop token, by the trailing end token, or by both. Rearms per stream
@@ -152,6 +154,12 @@ module mkMemoryUnit#(
 
     BSV_PMU_IFC pmu <- mkBSV_PMU(
         unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
+
+    rule finish_shuffle_config (rg_shuffle_setup matches tagged Valid .logical_rank);
+        pmu.configure_shuffle(logical_rank);
+        rg_shuffle_setup <= tagged Invalid;
+        configured <= CONFIGURED;
+    endrule
 
     rule drive_pmu_credit_grants;
         pmu.offchip_read_credit_grant(oc_rd_grant_w);
@@ -200,7 +208,7 @@ module mkMemoryUnit#(
     // indices are ignored in this mode, so all lanes remain available to data
     // or unrelated traffic passing through this stage.
     function Bool isExternalTokenInput(ChannelMessage cm);
-        return rg_self_loop_repeat == 0 && (isMyRef(cm) || isMyEndToken(cm));
+        return rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
     endfunction
 
     // Read external FIFO contents independently of internal token presentation.
@@ -251,7 +259,7 @@ module mkMemoryUnit#(
             if (!external_ref && data_port && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 if (isMyEndToken(cm)
-                    || (isMyTile(cm) && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))))
+                    || (isMyTile(cm) && (rg_shuffle || rank_count_r <= unpack(zeroExtend(pack(storage_limit))))))
                     pmu.data_in.datain(input_fifos[i].first);
             end
         end
@@ -293,7 +301,7 @@ module mkMemoryUnit#(
                     // tile; the trailing end token closes nothing extra.
                     boundary = False;
                 end
-                if (boundary) begin
+                if (boundary && !rg_shuffle) begin
                     Bool is_accum_fill = False;
                     if (rg_accum_rank matches tagged Valid .ar &&& cm_st <= ar)
                         is_accum_fill = True;
@@ -424,7 +432,7 @@ module mkMemoryUnit#(
 
     (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
     (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
-    rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
+    rule dequeue_and_pass if (!reconfiguring && !isValid(rg_shuffle_setup) && dequeueAndPassHasWork());
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_for_ref_in = w_external_ref[i];
@@ -497,8 +505,35 @@ module mkMemoryUnit#(
         Maybe#(StopToken) new_rank = tagged Invalid;
         Maybe#(UInt#(8)) new_evict_priority = tagged Invalid;
         Maybe#(StopToken) new_accum_rank = tagged Invalid;
+        Bool shuffle_enabled = False;
+        Maybe#(StopToken) shuffle_setup = tagged Invalid;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
+                tagged Tag_Shuffle .sh: begin
+                    if (sh.data_input_idx == sh.index_input_idx)
+                        $fatal(1, "shuffle data and index inputs must use distinct ports");
+                    shuffle_enabled = True;
+                    shuffle_setup = tagged Valid sh.logical_rank;
+                    rg_data_in_idx <= sh.data_input_idx;
+                    rg_token_in_idx <= sh.index_input_idx;
+                    rg_data_out_idx <= sh.data_output_idx;
+                    rg_token_out_idx <= sh.data_output_idx;
+                    storage_limit <= maxBound;
+                    rank <= sh.rank;
+                    new_rank = tagged Valid sh.rank;
+                    new_evict_priority = sh.evict_priority;
+                    rg_accum_rank <= tagged Invalid;
+                    rg_self_loop_repeat <= 0;
+                    rg_self_loop_active[1] <= False;
+                    rg_self_loop_end_pending[1] <= False;
+                    rg_par_credit_active <= False;
+                    rg_par_credit_ref_ctr <= 0;
+                    pw_rank_reset.send();
+                    pw_release_counted_clr.send();
+                    configured <= SELECTED_BUT_NOT_CONFIGURED;
+                    rg_data_end_token_acked[0] <= False;
+                    rg_ref_end_token_acked[0] <= True;
+                end
                 tagged Tag_Bufferize .buff: begin
                     if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count_r);
                     rg_data_in_idx   <= buff.data_input_idx;
@@ -586,6 +621,8 @@ module mkMemoryUnit#(
                 pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
             end
         end
+        rg_shuffle <= shuffle_enabled;
+        rg_shuffle_setup <= shuffle_setup;
         pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st, pmu_passthrough);
     endmethod
 
