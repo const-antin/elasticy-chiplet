@@ -1179,6 +1179,23 @@ module mkBSV_PMU#(
     function StopToken npDrain(StopToken ar) = (ar >= 2) ? (ar - 1) : 1; // dfsim drain_at
     function StopToken npSub(StopToken ar)   = (ar >= 3) ? (ar - 2) : 0; // dfsim subpiece_at
 
+    // Does the pooled accumulator collapse a whole chunk onto ONE result tile?
+    //
+    // accum_rank 2 -> npDrain == 1: the chunk close is itself the drain, so the
+    //   chunk reduces to a single tile. The pool sums it in rg_small_sum and
+    //   writes that one tile at frame 0; nothing else in the PMU is involved.
+    // accum_rank 3 -> npDrain == 2: the chunk close only ends the FILL pass and
+    //   the drain sits one level up, so a whole chunk of partial sums stays
+    //   live. For framing, link chaining and read chaining the pool must then
+    //   treat the set exactly like an ordinary buffered chunk; the existing
+    //   phase7_accum_rmw_* / phase7_accum_drain_* rules reduce it in place.
+    //
+    // Guarding the pool's one-tile assumptions on this (rather than on
+    // isValid(rg_accum_rank)) is what lets grouped accumulation reuse the
+    // reservation without changing the accumulate machinery itself.
+    Bool small_accum_collapses = isValid(rg_accum_rank)
+                                 && npDrain(fromMaybe(0, rg_accum_rank)) <= 1;
+
     // ================================================================
     // Store tile
     // ================================================================
@@ -1235,7 +1252,7 @@ module mkBSV_PMU#(
         let virt <- vp_freelist.alloc();
         if (phys matches tagged Valid .ps &&& virt matches tagged Valid .vp) begin
             v2p_write(pack(vp), tagged Valid VPMapping {kind: LOC_ONCHIP, set: ps});
-            mem_nk_head.upd(truncate(pack(ps)), isValid(rg_accum_rank) ? NEXT_NONE : NEXT_FRAME);
+            mem_nk_head.upd(truncate(pack(ps)), small_accum_collapses ? NEXT_NONE : NEXT_FRAME);
             mem_nk_body.upd(onAddr(ps, truncate(rg_small_length - 1)), NEXT_NONE);
             small_free.enq(makeVPLoc(px, py, vp, 0));
             small_reservations.upd(truncate(pack(rg_small_count)), tuple2(vp, ps));
@@ -1249,6 +1266,7 @@ module mkBSV_PMU#(
     endrule
 
     rule small_store (rg_small_ready && !rg_small_releasing && !w_reconfiguring && !w_restoring
+                  &&& !(isValid(rg_accum_rank) && rg_accum_filled)
                   &&& w_data_in_msg matches tagged Valid .cm
                   &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                   &&& inner_data matches tagged Tag_Tile .tile_data
@@ -1260,13 +1278,21 @@ module mkBSV_PMU#(
         StopEval se = processStopToken(st_val, rg_rank);
         if (se.emit != last)
             $fatal(1, "small-chunk size_hint mismatch: boundary=%0d idx=%0d length=%0d", se.emit, idx, rg_small_length);
-        Bool accum = isValid(rg_accum_rank);
-        Tile value = accum && idx != 0 ? add_tile(rg_small_sum, tile_data) : tile_data;
-        StopToken stored_st = accum && last ? st_val - 1 : se.new_st;
-        TileSt stored_t_st = accum && rg_accum_reduces_t_st ? satSubTileSt(t_st_val, 1) : t_st_val;
-        PMUFrameId stored_idx = accum ? 0 : idx;
+        // collapse: accum_rank 2, the chunk reduces to one tile here.
+        // fill:     accum_rank 3, store the chunk verbatim and let the ordinary
+        //           accumulate rules reduce it in place across the group. The
+        //           fill must store exactly what phase7_store would have
+        //           (store_st = st_val), because phase7_accum_rmw_rsp carries
+        //           old_tt.st through every subsequent chunk.
+        Bool collapse = small_accum_collapses;
+        Bool fill     = isValid(rg_accum_rank) && !collapse;
+        Tile value = collapse && idx != 0 ? add_tile(rg_small_sum, tile_data) : tile_data;
+        StopToken stored_st = collapse ? (last ? st_val - 1 : se.new_st)
+                                       : (fill ? st_val : se.new_st);
+        TileSt stored_t_st = collapse && rg_accum_reduces_t_st ? satSubTileSt(t_st_val, 1) : t_st_val;
+        PMUFrameId stored_idx = collapse ? 0 : idx;
         PMUTaggedTile tt = PMUTaggedTile {t: value, st: stored_st, t_st: stored_t_st, et: 0};
-        if (!accum || last) begin
+        if (!collapse || last) begin
             mem_bram.portA.request.put(BRAMRequest {write: True, responseOnWrite: False,
                 address: onAddr(mapping.set, stored_idx), datain: pack(tt)});
             rg_last_stored_loc <= tagged Valid makeVPLoc(px, py, head.vp, stored_idx);
@@ -1285,9 +1311,21 @@ module mkBSV_PMU#(
         end
         if (last) begin
             small_free.deq;
-            rg_pending_token_out[0] <= tagged Valid TokenOut {
-                head: vpLocToRef(head), st: stored_st, t_st: stored_t_st, et: 0};
-            cnt_tokens_out <= cnt_tokens_out + 1;
+            if (fill) begin
+                // Publish the reserved set exactly as the general fill pass does
+                // at BSV_PMU.bsv:1618, so phase7_accum_rmw_req addresses it via
+                // rg_accum_sets. rg_accum_set_count is 0 here: the drain clears
+                // it after every group.
+                rg_accum_sets[rg_accum_set_count] <= mapping.set;
+                rg_accum_set_count <= rg_accum_set_count + 1;
+                rg_accum_head   <= vpLocToRef(head);
+                rg_accum_filled <= True;
+                rg_accum_pos    <= 0;
+            end else begin
+                rg_pending_token_out[0] <= tagged Valid TokenOut {
+                    head: vpLocToRef(head), st: stored_st, t_st: stored_t_st, et: 0};
+                cnt_tokens_out <= cnt_tokens_out + 1;
+            end
             cnt_lines_written <= cnt_lines_written + 1;
             cnt_local_lines_written <= cnt_local_lines_written + 1;
         end
@@ -2259,12 +2297,12 @@ module mkBSV_PMU#(
     if (w_data_in_msg matches tagged Valid .closing_msg
         &&& closing_msg.body matches tagged Tag_EndToken)
         small_input_closing = True;
-    Bool small_terminal = isValid(rg_accum_rank)
+    Bool small_terminal = small_accum_collapses
         || (fromMaybe(?, rg_next_pending_load).idx == truncate(rg_small_length - 1));
     Bool small_terminal_waiting = rg_small_ready && small_terminal
         && rg_small_length <= 3 && rg_small_repeats == 1
         && isValid(rg_next_pending_load) && !isValid(rg_token_lookahead_loc)
-        && (isValid(rg_accum_rank) || (!small_input_closing && !isValid(w_accepted_lookahead)))
+        && (small_accum_collapses || (!small_input_closing && !isValid(w_accepted_lookahead)))
         && !rg_token_stream_closed && !rg_data_stream_closed && rg_small_read_wait < 2;
     rule small_terminal_delay (small_terminal_waiting && !w_reconfiguring);
         rg_small_read_wait <= rg_small_read_wait + 1;
@@ -2302,7 +2340,7 @@ module mkBSV_PMU#(
 
         if (is_local && loc_map.kind == LOC_ONCHIP) begin
             NextKind nk_val = rg_small_ready
-                ? (isValid(rg_accum_rank) || loc.idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
+                ? (small_accum_collapses || loc.idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
                 : readNextKind(onAddr(loc_map.set, loc.idx));
             // Passthrough tail guard: never read the current tail frame
             // (rg_last_written) while the stream is still growing -- its NextKind is

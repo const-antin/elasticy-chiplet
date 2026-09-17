@@ -30,6 +30,29 @@ import backend
 FLAGS = '-D CHIPLET_SYSTEM -D CHIPLET_GRID_X=4 -D CHIPLET_GRID_Y=4 -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=4'
 TOPOLOGY = dict(backend='DAM', grid_x=4, grid_y=4, grid_n=1, scalar_bits=4)
 
+# Every point in this sweep uses an INTERNAL (self) token loop. External token
+# loops are bounded by interconnect latency, which is a separate restriction and
+# deliberately out of scope here, so they are no longer measured at all.
+#
+# A self loop is a count>0 repeat_cfg. `repeat` and both retile modes already
+# declare one in membench.MODES; baseline and the accumulation modes default to
+# count 0 (external) and are rewritten here. The rewrite ranks match the ones
+# used for the qualified internal-loop measurements: rank 2 closes the ordinary
+# chunk, rank 1 closes the accumulated chunk.
+SELF_LOOP_RANK = {'baseline': 2, 'accum_chunk': 1, 'accum_group': 1}
+
+
+def apply_self_loop(program, mode):
+    """Force an internal token loop; modes that already declare one are left alone."""
+    rank = SELF_LOOP_RANK.get(mode)
+    if rank is None:
+        return program
+    program, count = bench.REPEAT_CFG.subn(
+        f'repeat_cfg: RepeatConfig {{ count: 1, rank: {rank}, promotes: False }}', program)
+    if count != 1:
+        raise ValueError(f'Expected exactly one repeat_cfg to rewrite for {mode}; got {count}')
+    return program
+
 
 @contextmanager
 def simulation_slot(cancel):
@@ -113,7 +136,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--self-loop-baseline', action='store_true',
-                        help='Use an internal count-one token loop for the ordinary baseline')
+                        help='Deprecated no-op: every mode now uses an internal token loop')
     parser.add_argument('--jobs', type=int, default=3)
     parser.add_argument('--timeout', type=float, default=1800)
     args = parser.parse_args()
@@ -130,7 +153,10 @@ def main():
         source_sha256={str(p.relative_to(ROOT)): backend.digest(p) for p in backend.source_files(ROOT)},
         model_sha256=backend.digest(model / 'node.so'), driver_sha256=backend.digest(driver),
         model=str(model), driver=str(driver), command=sys.argv,
-        baseline_token_path='self-loop' if args.self_loop_baseline else 'external',
+        token_path='self-loop', token_loop='internal',
+        self_loop_ranks=SELF_LOOP_RANK,
+        scope_note='External token loops are out of scope (interconnect latency) and '
+                   'are not measured. Every point below is an internal self loop.',
         harness_sha256={name: backend.digest(hardware / 'test' / name) for name in
                         ('run_throughput_sweep.py',)},
         payload_note='Existing-mode tensor reads are mocked to zero, as in the preceding DAM sweep. '
@@ -159,7 +185,8 @@ def main():
                 correctness = bench.validate_payloads(log, size, mode, scalar_width=TOPOLOGY['scalar_bits'])
                 log.seek(0)
                 boundaries = bench.validate_boundaries(log, size, mode)
-            value = dict(tiles=size, **metrics, payload_correctness=correctness, boundary_correctness=boundaries,
+            value = dict(tiles=size, token_loop='internal', **metrics,
+                         payload_correctness=correctness, boundary_correctness=boundaries,
                          execution_cycles=report['execution_cycles'], simulation_seconds=time.monotonic()-start)
             compress_logs(point)
             with lock:
@@ -188,10 +215,8 @@ def main():
                     for size in spec['sizes']:
                         point = group / f'tiles_{size:04}'
                         point.mkdir()
-                        program = bench.parameterize(source, size, limit, mode)
-                        if mode == 'baseline' and args.self_loop_baseline:
-                            program = bench.REPEAT_CFG.sub(
-                                'repeat_cfg: RepeatConfig { count: 1, rank: 2, promotes: False }', program)
+                        program = apply_self_loop(
+                            bench.parameterize(source, size, limit, mode), mode)
                         encode(hardware, program, point)
                         pending.append(pool.submit(run, mode, limit, size, point, group, results))
             for future in as_completed(pending):

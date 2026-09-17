@@ -33,13 +33,27 @@ function UInt#(32) smallPoolSlots(BufferizeConfig b);
     return max(minimum, b.storage_limit);
 endfunction
 
+function Bool pooledAccum(BufferizeConfig b);
+    // accum_rank 2 (scalar): the chunk close is the drain, so a chunk reduces
+    // to one tile inside the pool itself.
+    // accum_rank 3 (grouped): the chunk close ends only the fill pass, so the
+    // pool supplies the fill's set and the ordinary accumulate RMW/drain rules
+    // reduce it in place. Either way one chunk -- at most FRAMES_PER_SET tiles,
+    // guaranteed by the size_hint bound -- occupies exactly one reserved set.
+    //
+    // accum_rank >= 4 spreads a single fill across several sets, which the
+    // pool's one-chunk-one-set reservation cannot express, so deeper reduction
+    // shapes stay on the general path.
+    return b.rank == 1
+           && (b.accum_rank == tagged Valid 2 || b.accum_rank == tagged Valid 3);
+endfunction
+
 function Bool useSmallPool(BufferizeConfig b);
-    Bool scalar_accum = b.rank == 1 && b.accum_rank == tagged Valid 2;
     // External accumulation may retain arbitrarily many results before any
     // reads return. A fixed pool cannot preserve that behavior; internal loops
     // bound outstanding references and retire their results automatically.
     return b.size_hint >= 2 && b.size_hint <= fromInteger(valueOf(FRAMES_PER_SET)) && b.repeat_cfg.count > 0
-                && (!isValid(b.accum_rank) || scalar_accum) && !isValid(b.parallel)
+                && (!isValid(b.accum_rank) || pooledAccum(b)) && !isValid(b.parallel)
                 && !b.passthrough && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
                 && b.storage_limit <= fromInteger(valueOf(SETS))
                 && valueOf(FRAMES_PER_SET) >= 2;
