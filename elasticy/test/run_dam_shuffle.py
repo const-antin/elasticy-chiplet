@@ -53,13 +53,47 @@ def fixture_overlay(hardware):
         '                    let t <- get_time();\n'
         '                    if (m.body matches tagged Tag_Data {.payload, .st, .tst}\n'
         '                        &&& payload matches tagged Tag_Tile .tile)\n'
-        '                        $display("[CC: %0d] SHUFFLE_OBS sid=%0d payload=%h st=%0d tst=%0d", t, m.id.sid.id, tile, st, tst);', 1)
+        '                        $display("[CC: %0d] SHUFFLE_OBS stage=%0d sid=%0d payload=%h st=%0d tst=%0d", t, stage_position, m.id.sid.id, tile, st, tst);', 1)
     patches.extend(difflib.unified_diff(old.splitlines(True), new.splitlines(True), relative, relative))
     path.write_text(new)
     return ''.join(patches)
 
 
-def program(ni, nm, rank, offset=0):
+def physical_rank(rank, rows, cols):
+    """Rank after downtiling.
+
+    The downtiler visits every Shuffle (downtiler.rs visit_shuffle) but raises
+    rank by the number of tile dimensions it actually adds. A 2-D tensor tile
+    gains two; a scalar select channel gains none, so its physical rank equals
+    its logical rank.
+    """
+    return rank if (rows, cols) == (0, 0) else rank + 2
+
+
+# The index stream carries its own stop levels, packed into the same record as
+# the mask exactly as run_shuffle_tests.py does: mask in [511:0], st in
+# [515:512], t_st in [519:516]. Keeping them in one record (rather than a
+# parallel file) means the fixture cannot emit more masks than stop levels.
+INDEX_RECORD_BITS = 520
+
+
+def index_records(tiles, masks, rank):
+    """One record per item: its global mask plus st = tile.st - (rank - 1).
+
+    shuffle_spec.txt: an item ends when the data stop token reaches rank-1, and
+    the matching index entry carries the level above it, so the final item of a
+    group carries the outer stop rather than zero.
+    """
+    records, mask_index = [], 0
+    for tile in tiles:
+        if tile.st >= rank - 1:
+            stop = tile.st - (rank - 1)
+            records.append((stop << 516) | (stop << 512) | masks[mask_index])
+            mask_index += 1
+    return records
+
+
+def program(ni, nm, rank, phys, offset=0):
     original = (ROOT / bench.PROGRAM).read_text()
     prefix = original[:original.index('typedef 8 NUM_TILES_PER_GROUP;')]
     definitions, instructions = [], []
@@ -77,8 +111,8 @@ def program(ni, nm, rank, offset=0):
             instructions.append(f'encoder.writeInstruction(tagged Tag_IO_3META {name});')
         name = f'pmu_{round_id}'
         definitions.append(f'''ReconfigurablePMU_3META_COMPUTE_Config {name} = ReconfigurablePMU_3META_COMPUTE_Config {{
- pmu1: tagged Valid tagged Tag_Shuffle ShuffleConfig {{data_input_idx: 0, index_input_idx: 1, data_output_idx: 0, rank: {rank + 2}, logical_rank: {rank}, index_offset: {offset}, evict_priority: tagged Valid 1}},
- mu1: tagged Valid tagged Tag_Printer PrinterConfig {{input_idx: 0}}, mu2: tagged Invalid, mu3: tagged Invalid, cu1: tagged Invalid,
+ pmu1: tagged Valid tagged Tag_Shuffle ShuffleConfig {{data_input_idx: 0, index_input_idx: 1, data_output_idx: 0, index_output_idx: 1, num_buckets: 128, rank: {phys}, logical_rank: {rank}, index_offset: {offset}, evict_priority: tagged Valid 1}},
+ mu1: tagged Valid tagged Tag_Printer PrinterConfig {{input_idx: 0}}, mu2: tagged Valid tagged Tag_Printer PrinterConfig {{input_idx: 1}}, mu3: tagged Invalid, cu1: tagged Invalid,
  id: StreamID {{id: {round_id}, compute_type: ComputeType_PMU}}, targets: replicate(tagged Invalid),
  ready: False, placement: tagged Valid Location {{x: 5, y: 11}}, order_index: {round_id}
 }};''')
@@ -96,14 +130,39 @@ endpackage
 '''
 
 
+# The fixture wires two Printers: one sinks the shuffled data, one sinks the
+# bucket selector the PMU now emits on token_out. Each closes once per round.
+PRINTERS = 2
+
+# UnifiedMeta stage_position of the Printer sinking shuffled data (mu1).
+# mu2, stage 2, sinks the bucket selector.
+DATA_STAGE = '1'
+
+
 def validate(log, expected, inputs):
     if re.search(r'\b(?:FAIL|FATAL|ERROR):?\s', log):
         raise ValueError('Simulator reported a failure')
-    observed = re.findall(r'\[CC:\s*(\d+)\] SHUFFLE_OBS sid=(\d+) payload=([0-9a-fA-F]+) st=(\d+) tst=(\d+)', log)
+    tagged = re.findall(r'\[CC:\s*(\d+)\] SHUFFLE_OBS stage=(\d+) sid=(\d+) payload=([0-9a-fA-F]+) st=(\d+) tst=(\d+)', log)
+    # Shuffle emits shuffled data on data_out and a bucket selector on
+    # token_out; the fixture sinks them in mu1 and mu2 respectively, and
+    # UnifiedMeta's stage_position identifies which. Selecting by stage rather
+    # than by count matters: for small fixtures both streams can be the same
+    # length (e.g. bucket_0 sees 2 of each).
+    by_stage = {}
+    for cc, stage, sid, payload, st, tst in tagged:
+        by_stage.setdefault(stage, []).append((cc, sid, payload, st, tst))
+    observed = by_stage.get(DATA_STAGE, [])
     if len(observed) != 2 * len(expected):
-        raise ValueError('Output count mismatch across the two rounds')
-    if log.count('Printer received end token') != 2:
+        counts = {k: len(v) for k, v in by_stage.items()}
+        raise ValueError(f'Output count mismatch across the two rounds: stage counts {counts}, '
+                         f'data stage {DATA_STAGE} had {len(observed)}, expected {2 * len(expected)}')
+    if log.count('Printer received end token') != 2 * PRINTERS:
         raise ValueError('Expected two completed configuration/run cycles')
+    if not expected:
+        # empty_streams: both rounds configure and close with no payloads.
+        return dict(status='passed', rounds=2, windows=[], inputs=0, outputs=0,
+                    input_flits_per_cycle=None, copies_per_store_cycle=None,
+                    output_flits_per_cycle=None)
     windows = []
     for sid in (0, 1):
         rows = [(int(c), int(p, 16) | (int(st) << 128) | (int(tst) << 132))
@@ -245,12 +304,16 @@ def main():
             point = out / name
             point.mkdir()
             inputs, expected = lower(tiles, rows, cols), lower(shuffle(tiles, masks, rank, offset), rows, cols)
+            phys = physical_rank(rank, rows, cols)
+            records = index_records(tiles, masks, rank)
+            if len(records) != len(masks):
+                raise ValueError(f'{name}: {len(records)} item closes but {len(masks)} masks')
             write_hex(point / 'shuffle_input.hex', inputs, 34)
-            write_hex(point / 'shuffle_masks.hex', masks, MASK_RECORD_BITS // 4)
+            write_hex(point / 'shuffle_masks.hex', records, INDEX_RECORD_BITS // 4)
             write_hex(point / 'shuffle_expected.hex', expected, 34)
             config = [len(inputs), len(masks), len(expected), rank, in_gap, out_gap, 0, offset]
             write_hex(point / 'shuffle_config.hex', [sum(v << (32*i) for i, v in enumerate(config))], 64)
-            encode(hardware, program(len(inputs), len(masks), rank, offset), point)
+            encode(hardware, program(len(inputs), len(masks), rank, phys, offset), point)
             pending.append(pool.submit(run, name, point, expected, len(inputs)))
         for future in as_completed(pending):
             future.result()
