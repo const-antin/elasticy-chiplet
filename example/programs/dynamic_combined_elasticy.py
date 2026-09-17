@@ -1,4 +1,4 @@
-"""Qwen1.5-MoE inner layer with single-shot softmax and Shuffle MoE.
+"""Qwen1.5-MoE inner layer with two-pass softmax and Shuffle MoE.
 
 Set ELASTICY_IS_TINY=0 (or pass is_tiny=False) for official checkpoint
 dimensions and weights. Routing is precomputed from the eager layer oracle.

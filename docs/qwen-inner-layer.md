@@ -99,13 +99,15 @@ masked attention denominator.
 Numerical validation: all 10 focused Qwen tests pass. Both real-checkpoint
 variants match their independent eager FP32 reference with maximum absolute
 error `4.7683716e-7` on the fixture below. The naive detailed simulation reports
-466,902 modeled cycles after the buffering changes; online softmax's earlier
-run reported 469,631 and is being revalidated. These cycles include host-generated router inputs,
+466,902 modeled cycles after the buffering changes; online softmax reports
+466,913. These cycles include host-generated router inputs,
 not runtime router computation.
 
 Current hardware validation is incomplete: the buffered tiny online-softmax
-graph passes dfsim in 17,958 cycles, and the real-weight two-pass graph passes
-in 151,317 cycles. The tiny placed DAM run times out after 300 seconds; traffic
+graph passes dfsim in 17,958 cycles. The real-weight two-pass and online graphs
+pass in 151,317 and 152,112 cycles respectively. Both pass placement and configuration
+generation on a 4×4 chiplet grid with `grid_n=1` (three phases for two-pass
+softmax, four for online softmax). The tiny placed DAM run times out after 300 seconds; traffic
 stops around the MoE dispatch inputs without an out-of-storage assertion.
 PMU context handshakes complete, so the remaining cause is under investigation.
 These results must not be interpreted as a completed DAM layer execution.
