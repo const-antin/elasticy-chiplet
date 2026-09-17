@@ -121,3 +121,33 @@ limit. The driver terminated all workers and returned failure. No operator
 error was logged before the timeout. Hardware completion for this larger case
 is **not verified**; rerun the documented command with a longer
 `--dam-timeout-secs` to continue this validation.
+
+## Longer static Mixtral run and shape comparison
+
+A rerun with `--dam-timeout-secs 3600` progressed beyond the earlier timeout
+and failed at cycle 303,625: output-reassembly Shuffle on chiplet14, location
+(7,14), reported `FATAL: OUT OF STORAGE`. It held all128 on-chip sets,
+512 off-chip pages and all virtual pages, with1,024 tiles on-chip,4,096
+off-chip and2,040 spilled to neighbors; no output had been read. The error
+fired after20,000 cycles without available spill capacity. Increasing the
+wall-clock timeout alone therefore does not resolve this case.
+
+Shape checks agree between generated BSV and DF: input reader
+`[1,64,1,1,32]`, transposed gate/up weight walks `[4,32]`, down-weight walk
+`[32,4]`, and final output `[86,1,1,32]`. The86 token IDs comprise64 real
+tokens and22 padding IDs. Expert counts `[13,10,17,14,17,10,24,23]` each
+pad to32, yielding256 expert rows. The output Shuffle must collect
+256×32=8,192 physical tiles before releasing its group. Dfsim's unbounded
+host storage admits this; the placed PMU's finite storage does not.
+
+The hardware trace contains7,163 incoming output-Shuffle tiles before
+backpressure. Their complete ordered `(st,t_st)` sequence exactly matches
+the first7,163 entries of dfsim channel244 (graph Shuffle40 data input).
+Dfsim eventually receives the group's closing `(4,2)` boundary and emits
+86×32=2,752 tiles after contribution accumulation. This is evidence of
+matching stream shape/boundary semantics up to the capacity failure, not
+proof of a completed hardware output or numerical equivalence.
+
+Artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-yx5naziu/`,
+particularly `driver.log` and `chip_14.log`. Tensor payloads remained mocked;
+routing metadata was real.
