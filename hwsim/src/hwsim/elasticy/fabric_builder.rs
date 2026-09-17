@@ -727,6 +727,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
             token_output_idx,
             rank,
             storage_limit,
+            size_hint: _, // Selects a BSV implementation; logical behavior is unchanged.
             evict_priority,
             accum_rank,
             repeat_count,

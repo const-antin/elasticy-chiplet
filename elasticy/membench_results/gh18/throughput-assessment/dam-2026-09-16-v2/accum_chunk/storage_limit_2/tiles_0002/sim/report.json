@@ -1,0 +1,327 @@
+{
+  "grid": [
+    4,
+    4
+  ],
+  "grid_n": 1,
+  "channel_depth": 20,
+  "directed_channels": 336,
+  "instructions": 2,
+  "simulated_cycles": 2048,
+  "global_done_cycle": 814,
+  "execution_cycles": 685,
+  "start_cycle": 129,
+  "observed_quiet_cycles": 1234,
+  "wall_seconds": 3.788450791,
+  "boundary_transfers": 0,
+  "credits": 1,
+  "period": 1,
+  "bypass": false,
+  "nodes": [
+    {
+      "index": 0,
+      "pid": 65062,
+      "x_offset": 0,
+      "y_offset": 0,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 1,
+      "pid": 65063,
+      "x_offset": 3,
+      "y_offset": 0,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 2,
+      "pid": 65064,
+      "x_offset": 6,
+      "y_offset": 0,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 3,
+      "pid": 65067,
+      "x_offset": 9,
+      "y_offset": 0,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 4,
+      "pid": 65061,
+      "x_offset": 0,
+      "y_offset": 4,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 5,
+      "pid": 65070,
+      "x_offset": 3,
+      "y_offset": 4,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 6,
+      "pid": 65066,
+      "x_offset": 6,
+      "y_offset": 4,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 7,
+      "pid": 65068,
+      "x_offset": 9,
+      "y_offset": 4,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 8,
+      "pid": 65065,
+      "x_offset": 0,
+      "y_offset": 8,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 9,
+      "pid": 65076,
+      "x_offset": 3,
+      "y_offset": 8,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 10,
+      "pid": 65069,
+      "x_offset": 6,
+      "y_offset": 8,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 11,
+      "pid": 65074,
+      "x_offset": 9,
+      "y_offset": 8,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 12,
+      "pid": 65072,
+      "x_offset": 0,
+      "y_offset": 12,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 13,
+      "pid": 65071,
+      "x_offset": 3,
+      "y_offset": 12,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 14,
+      "pid": 65073,
+      "x_offset": 6,
+      "y_offset": 12,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    },
+    {
+      "index": 15,
+      "pid": 65075,
+      "x_offset": 9,
+      "y_offset": 12,
+      "configs_written": 2,
+      "start_cycle": 129,
+      "simulated_cycles": 2048,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 0,
+      "received": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 0
+    }
+  ],
+  "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix"
+}

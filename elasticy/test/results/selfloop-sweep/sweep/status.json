@@ -1,0 +1,12 @@
+{
+  "state": "complete",
+  "total": 100,
+  "completed": 100,
+  "active": [],
+  "failures": [],
+  "backend": "DAM",
+  "grid_x": 4,
+  "grid_y": 4,
+  "grid_n": 1,
+  "scalar_bits": 4
+}

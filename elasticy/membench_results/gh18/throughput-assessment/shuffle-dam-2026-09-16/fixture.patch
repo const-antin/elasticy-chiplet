@@ -1,0 +1,103 @@
+--- src/SCU/elements/ReconfigurableIOUnit.bsv
++++ src/SCU/elements/ReconfigurableIOUnit.bsv
+@@ -1,3 +1,4 @@
++import RegFile::*;
+ import Vector::*;
+ import FIFOF::*;
+ import GetPut::*;
+@@ -15,32 +16,51 @@
+  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+  method Bool all_outputs_end_token_dequeued();
+ endinterface
++// Simulation-only replacement for mkAR_Const, installed in a private source
++// snapshot by run_dam_shuffle.py. Production PMU, scheduling and transport are
++// unchanged. Two IO stages replay independent data/mask streams through the
++// ordinary IO output FIFOs and the fabric's real handshake/interconnect.
+ module mkAR_Const#(Bit#(4) stage_position)(AR_Const);
+- Reg#(Tile) value <- mkReg(0);
+- Reg#(UInt#(16)) left <- mkReg(0);
++ RegFile#(Bit#(16), Bit#(136)) data <- mkRegFileLoad("shuffle_input.hex", 0, 65535);
++ RegFile#(Bit#(16), Bit#(128)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
++ RegFile#(Bit#(1), Bit#(256)) cfgFile <- mkRegFileLoad("shuffle_config.hex", 0, 0);
++ Reg#(UInt#(16)) cursor <- mkReg(0);
++ Reg#(UInt#(16)) count <- mkReg(0);
++ Reg#(Bool) isMask <- mkReg(False);
+  Reg#(Bool) ended <- mkReg(True);
++ Reg#(UInt#(32)) cycle <- mkReg(0);
+  Reg#(GlobalPortID) id <- mkRegU;
+  PulseWire reconfiguring <- mkPulseWire;
++ rule fixture_tick; cycle <= cycle + 1; endrule
+  interface SendCommit send_data;
+   method Maybe#(ChannelMessageBits) dataout();
++   Bit#(32) gap = cfgFile.sub(0)[159:128];
++   Bool offer = isMask || gap == 0 || pack(cycle) % gap != 0;
+    Maybe#(ChannelMessageBits) m = tagged Invalid;
+-   if (!ended && !reconfiguring) m = tagged Valid pack(ChannelMessage {
+-    body: left == 0 ? tagged Tag_EndToken : tagged Tag_Data tuple3(tagged Tag_Tile value, 0, 0), id: id});
++   Bit#(136) record = data.sub(pack(cursor));
++   ChannelMessageBody body = tagged Tag_EndToken;
++   if (cursor < count) body = isMask
++     ? tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(masks.sub(pack(cursor))), 0, 0)
++     : tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(record[127:0]),
++                             unpack(record[131:128]), unpack(record[135:132]));
++   if (!ended && !reconfiguring && offer) m = tagged Valid pack(ChannelMessage {body: body, id: id});
+    return m;
+   endmethod
+   method Action ack();
+-   if (left != 0) left <= left - 1; else ended <= True;
++   if (cursor < count) cursor <= cursor + 1; else ended <= True;
+   endmethod
+  endinterface
+  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+   reconfiguring.send;
++  cursor <= 0;
+   if (cfg matches tagged Valid .c &&& c matches tagged Tag_AR_Const .x) begin
+-   value <= x.value; left <= x.count == 0 ? 1 : x.count; ended <= False;
++   isMask <= x.value == 1; count <= x.count; ended <= False;
+    id <= GlobalPortID {sid: sid, pid: x.output_idx};
+-  end else begin left <= 0; ended <= True; end
++  end else begin count <= 0; ended <= True; end
+  endmethod
+  method Bool all_outputs_end_token_dequeued = ended;
+ endmodule
++
+ 
+ // Legacy constructors contain only configuration/interface adaptation.
+ module mkFileAddressStream(AddressStream);
+--- src/SCU/Operators/UnifiedMeta.bsv
++++ src/SCU/Operators/UnifiedMeta.bsv
+@@ -1,3 +1,4 @@
++import RegFile::*;
+ import Vector::*;
+ import Types::*;
+ import Parameters::*;
+@@ -61,6 +62,9 @@
+ endfunction
+ 
+ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
++    RegFile#(Bit#(1), Bit#(256)) fixture_cfg <- mkRegFileLoad("shuffle_config.hex", 0, 0);
++    Reg#(UInt#(32)) fixture_cycle <- mkReg(0);
++    rule fixture_tick; fixture_cycle <= fixture_cycle + 1; endrule
+     Reg#(MetaInstruction) instruction <- mkReg(defaultMetaInstruction);
+     Reg#(MetaState) state <- mkReg(initialMetaState(unpack(0)));
+     Reg#(Bool) configured <- mkReg(False);
+@@ -121,6 +125,9 @@
+             if (instruction.flow != MetaContexts) d = emptyMetaDecision(state);
+             d.valid = False; d.offers = 0;
+         end
++        Bit#(32) gap = fixture_cfg.sub(0)[191:160];
++        if (instruction.flow == MetaTransfer && metaEnabled(instruction.outputs) == 0
++            && gap != 0 && pack(fixture_cycle) % gap == 0) d = emptyMetaDecision(state);
+         decision <= d;
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+             if (d.valid && d.offers[i] == 1 && taken[i] == 0)
+@@ -147,6 +154,9 @@
+                     // Printer.bsv in the datapath, so dropping the format left
+                     // membench unable to measure anything.
+                     let t <- get_time();
++                    if (m.body matches tagged Tag_Data {.payload, .st, .tst}
++                        &&& payload matches tagged Tag_Tile .tile)
++                        $display("[CC: %0d] SHUFFLE_OBS sid=%0d payload=%h st=%0d tst=%0d", t, m.id.sid.id, tile, st, tst);
+                     if (m.body matches tagged Tag_EndToken)
+                         $display("[CC: %d] Printer received end token", t);
+                     else

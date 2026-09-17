@@ -52,7 +52,7 @@ module mkPMUScratchEchoTest(Empty);
     };
 
     // Exact clone of tiny_linear_two config_7 (the scratch PMU).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -232,7 +232,7 @@ module mkPMUScratchChainClobberTest(Empty);
         pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -469,7 +469,7 @@ module mkPMUNeighborSpillChainTest(Empty);
     };
 
     // Exact clone of tiny_linear_two config_7 (the scratch PMU).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

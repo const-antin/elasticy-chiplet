@@ -1028,6 +1028,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
     StopToken rank;
     UInt#(32) storage_limit;
+    UInt#(16) size_hint;
     UInt#(TLog#(NUM_PORTS))  token_output_idx;
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;

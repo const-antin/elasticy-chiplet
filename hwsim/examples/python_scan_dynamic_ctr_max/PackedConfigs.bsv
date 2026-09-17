@@ -33,25 +33,25 @@ endfunction
 
 // Group Configurations
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(1, Cons(4, Cons(1, Nil)))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False), ragged_file_path_id: -1}),
+    io1: tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons((0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((4 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 0, bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 0, scalar_metadata: False, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(2) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(8) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
-    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(0) },
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(7) },
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000004, count: 1 }),
+    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: fromInteger(4), count: 1 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
-    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
+    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 1, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Invalid }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
-    id: StreamID{ id:1, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(2) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(0), y: fromInteger(5) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:0, compute_type: ComputeType_IO },
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(8) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(5), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
-    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(3) },
+    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(9) },
     order_index: 0
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_2 = ReconfigurableCOMPUTE_DIRECT_Config {
@@ -59,31 +59,31 @@ ReconfigurableCOMPUTE_DIRECT_Config config_2 = ReconfigurableCOMPUTE_DIRECT_Conf
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
     id: StreamID{ id:0, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(0), y: fromInteger(3) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(0) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(9) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(1), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(2) },
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(8) },
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Nil))), 0), file_path_id: 3}),
+    io1: tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 3, scalar_metadata: False, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:2, compute_type: ComputeType_IO },
+    id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) },
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(9) },
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(1, Cons(1, Nil))), 0), file_path_id: 4}),
+    io1: tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 0}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(1, Cons(1, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 * fromInteger((16 * valueOf(SizeOf#(Scalar)) + 7) / 8)), bits_per_beat: fromInteger(16 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 4, scalar_metadata: False, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil)))))))), False), ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:3, compute_type: ComputeType_IO },
+    id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(5) },
+    placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(9) },
     order_index: 0
  };
 

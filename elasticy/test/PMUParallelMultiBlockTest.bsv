@@ -77,7 +77,7 @@ module mkPMUParallelMultiBlockTest(Empty);
     // a matrix boundary, st=3 -> stored st=2 at the stream end). The read SM is
     // expected to use the configured row count to delimit each block and reset
     // its parallel counters for the next one.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

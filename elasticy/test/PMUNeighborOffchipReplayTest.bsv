@@ -101,7 +101,7 @@ module mkPMUNeighborOffchipReplayTest(Empty);
 
     GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,
@@ -118,7 +118,7 @@ module mkPMUNeighborOffchipReplayTest(Empty);
 
     // Passive neighbor config: stores spill + serves data requests, but never
     // gets its own read token, so it stays idle otherwise (no repeat).
-    ReconfigurableMemoryUnitConfig nbr_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig nbr_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

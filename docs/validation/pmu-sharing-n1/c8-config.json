@@ -1,0 +1,18 @@
+{
+  "scalar_bits": 4,
+  "opt_level": 2,
+  "link_mode": "ordinary",
+  "grid_x": 4,
+  "grid_y": 4,
+  "grid_n": 1,
+  "instructions": "/tmp/pmu-sharing-n1-c8-data/instructions.hex",
+  "data_dir": "/tmp/pmu-sharing-n1-c8-data",
+  "run_dir": "/tmp/pmu-sharing-n1-c8-v2-run",
+  "credits": 1,
+  "period": 1,
+  "bypass": false,
+  "max_cycles": 1000000,
+  "epoch_cycles": 256,
+  "quiet_cycles": 20,
+  "model": "/tmp/pmu-sharing-n1-observer-v2/node"
+}

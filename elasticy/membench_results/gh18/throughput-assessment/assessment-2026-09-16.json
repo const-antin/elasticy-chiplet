@@ -1,0 +1,18 @@
+{
+  "total": 144,
+  "completed": 144,
+  "components": {
+    "existing_modes": {
+      "total": 104,
+      "completed": 104,
+      "state": "complete",
+      "failures": []
+    },
+    "shuffle": {
+      "total": 40,
+      "completed": 40,
+      "state": "complete",
+      "failures": []
+    }
+  }
+}

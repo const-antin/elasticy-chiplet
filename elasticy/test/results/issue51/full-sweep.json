@@ -1,0 +1,4258 @@
+[
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 2,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 717,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0158730158730158
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 663,
+        "last_cycle": 726,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0158730158730158
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 600,
+    "token_loop": "internal",
+    "wall_seconds": 1.992199792061001
+  },
+  {
+    "mode": "baseline",
+    "N": 4,
+    "limit": 2,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 781,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0078740157480315
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 665,
+        "last_cycle": 792,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0078740157480315
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 666,
+    "token_loop": "internal",
+    "wall_seconds": 3.40761991601903
+  },
+  {
+    "mode": "baseline",
+    "N": 8,
+    "limit": 2,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 909,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 669,
+        "last_cycle": 924,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 798,
+    "token_loop": "internal",
+    "wall_seconds": 7.573839875054546
+  },
+  {
+    "mode": "baseline",
+    "N": 16,
+    "limit": 2,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1165,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 677,
+        "last_cycle": 1188,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1062,
+    "token_loop": "internal",
+    "wall_seconds": 13.612210792023689
+  },
+  {
+    "mode": "baseline",
+    "N": 32,
+    "limit": 2,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1677,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0009775171065494
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 693,
+        "last_cycle": 1716,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0009775171065494
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1590,
+    "token_loop": "internal",
+    "wall_seconds": 18.11171237495728
+  },
+  {
+    "mode": "baseline",
+    "N": 64,
+    "limit": 2,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2701,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 725,
+        "last_cycle": 2772,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2646,
+    "token_loop": "internal",
+    "wall_seconds": 22.03025108296424
+  },
+  {
+    "mode": "baseline",
+    "N": 128,
+    "limit": 2,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4749,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0002442002442002
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 789,
+        "last_cycle": 4884,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0002442002442002
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4758,
+    "token_loop": "internal",
+    "wall_seconds": 30.686232499894686
+  },
+  {
+    "mode": "baseline",
+    "N": 256,
+    "limit": 2,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 8845,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0001220852154804
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 917,
+        "last_cycle": 9108,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0001220852154804
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 8982,
+    "token_loop": "internal",
+    "wall_seconds": 45.918474333011545
+  },
+  {
+    "mode": "baseline",
+    "N": 512,
+    "limit": 2,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 17037,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0000610388817677
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 1173,
+        "last_cycle": 17556,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0000610388817677
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17430,
+    "token_loop": "internal",
+    "wall_seconds": 75.86125058296602
+  },
+  {
+    "mode": "baseline",
+    "N": 1024,
+    "limit": 2,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 67349,
+        "throughput": 0.4913038263164208,
+        "inclusive_throughput": 0.4913038263164208,
+        "legacy_exclusive_throughput": 0.4913111927430842
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 1685,
+        "last_cycle": 83035,
+        "throughput": 0.40279775294710574,
+        "inclusive_throughput": 0.40279775294710574,
+        "legacy_exclusive_throughput": 0.40280270436385984
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 82909,
+    "token_loop": "internal",
+    "wall_seconds": 231.20657979196403
+  },
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 20,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 724,
+        "throughput": 0.9014084507042254,
+        "inclusive_throughput": 0.9014084507042254,
+        "legacy_exclusive_throughput": 0.9142857142857143
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 670,
+        "last_cycle": 733,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0158730158730158
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 607,
+    "token_loop": "internal",
+    "wall_seconds": 210.61760720796883
+  },
+  {
+    "mode": "baseline",
+    "N": 4,
+    "limit": 20,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 788,
+        "throughput": 0.9481481481481482,
+        "inclusive_throughput": 0.9481481481481482,
+        "legacy_exclusive_throughput": 0.9552238805970149
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 672,
+        "last_cycle": 799,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0078740157480315
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 673,
+    "token_loop": "internal",
+    "wall_seconds": 176.41344741603825
+  },
+  {
+    "mode": "baseline",
+    "N": 8,
+    "limit": 20,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 916,
+        "throughput": 0.973384030418251,
+        "inclusive_throughput": 0.973384030418251,
+        "legacy_exclusive_throughput": 0.9770992366412213
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 676,
+        "last_cycle": 931,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 805,
+    "token_loop": "internal",
+    "wall_seconds": 17.653547208057716
+  },
+  {
+    "mode": "baseline",
+    "N": 16,
+    "limit": 20,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1165,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 677,
+        "last_cycle": 1188,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1062,
+    "token_loop": "internal",
+    "wall_seconds": 21.608507042052224
+  },
+  {
+    "mode": "baseline",
+    "N": 32,
+    "limit": 20,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1677,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0009775171065494
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 693,
+        "last_cycle": 1716,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0009775171065494
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1590,
+    "token_loop": "internal",
+    "wall_seconds": 24.066993292071857
+  },
+  {
+    "mode": "baseline",
+    "N": 64,
+    "limit": 20,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2701,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 725,
+        "last_cycle": 2772,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2646,
+    "token_loop": "internal",
+    "wall_seconds": 27.48419250000734
+  },
+  {
+    "mode": "baseline",
+    "N": 128,
+    "limit": 20,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4749,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0002442002442002
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 789,
+        "last_cycle": 4884,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0002442002442002
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4758,
+    "token_loop": "internal",
+    "wall_seconds": 35.78597033303231
+  },
+  {
+    "mode": "baseline",
+    "N": 256,
+    "limit": 20,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 8845,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0001220852154804
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 917,
+        "last_cycle": 9108,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0001220852154804
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 8982,
+    "token_loop": "internal",
+    "wall_seconds": 51.36676424997859
+  },
+  {
+    "mode": "baseline",
+    "N": 512,
+    "limit": 20,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 17037,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0000610388817677
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 1173,
+        "last_cycle": 17556,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0000610388817677
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17430,
+    "token_loop": "internal",
+    "wall_seconds": 80.24974541598931
+  },
+  {
+    "mode": "baseline",
+    "N": 1024,
+    "limit": 20,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 67349,
+        "throughput": 0.4913038263164208,
+        "inclusive_throughput": 0.4913038263164208,
+        "legacy_exclusive_throughput": 0.4913111927430842
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 1685,
+        "last_cycle": 83035,
+        "throughput": 0.40279775294710574,
+        "inclusive_throughput": 0.40279775294710574,
+        "legacy_exclusive_throughput": 0.40280270436385984
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 82909,
+    "token_loop": "internal",
+    "wall_seconds": 222.45782849995885
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 2,
+    "limit": 2,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 777,
+        "throughput": 0.5161290322580645,
+        "inclusive_throughput": 0.5161290322580645,
+        "legacy_exclusive_throughput": 0.5203252032520326
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 687,
+        "last_cycle": 811,
+        "throughput": 0.256,
+        "inclusive_throughput": 0.256,
+        "legacy_exclusive_throughput": 0.25806451612903225
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 685,
+    "token_loop": "external",
+    "wall_seconds": 202.38571254198905
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 4,
+    "limit": 2,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 861,
+        "throughput": 0.6153846153846154,
+        "inclusive_throughput": 0.6153846153846154,
+        "legacy_exclusive_throughput": 0.6183574879227053
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 689,
+        "last_cycle": 882,
+        "throughput": 0.16494845360824742,
+        "inclusive_throughput": 0.16494845360824742,
+        "legacy_exclusive_throughput": 0.16580310880829016
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 756,
+    "token_loop": "external",
+    "wall_seconds": 167.87519237492234
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 8,
+    "limit": 2,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 983,
+        "throughput": 0.7757575757575758,
+        "inclusive_throughput": 0.7757575757575758,
+        "legacy_exclusive_throughput": 0.7781155015197568
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 692,
+        "last_cycle": 1002,
+        "throughput": 0.10289389067524116,
+        "inclusive_throughput": 0.10289389067524116,
+        "legacy_exclusive_throughput": 0.1032258064516129
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 876,
+    "token_loop": "external",
+    "wall_seconds": 17.12631245900411
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 16,
+    "limit": 2,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1257,
+        "throughput": 0.847682119205298,
+        "inclusive_throughput": 0.847682119205298,
+        "legacy_exclusive_throughput": 0.8490878938640133
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 700,
+        "last_cycle": 1277,
+        "throughput": 0.05536332179930796,
+        "inclusive_throughput": 0.05536332179930796,
+        "legacy_exclusive_throughput": 0.05545927209705372
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1151,
+    "token_loop": "external",
+    "wall_seconds": 19.882042541983537
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 32,
+    "limit": 2,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1770,
+        "throughput": 0.9167412712623098,
+        "inclusive_throughput": 0.9167412712623098,
+        "legacy_exclusive_throughput": 0.9175627240143369
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 716,
+        "last_cycle": 1789,
+        "throughput": 0.0297951582867784,
+        "inclusive_throughput": 0.0297951582867784,
+        "legacy_exclusive_throughput": 0.02982292637465051
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1663,
+    "token_loop": "external",
+    "wall_seconds": 21.830948709044605
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 64,
+    "limit": 2,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2794,
+        "throughput": 0.9565623540401681,
+        "inclusive_throughput": 0.9565623540401681,
+        "legacy_exclusive_throughput": 0.9570093457943926
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 748,
+        "last_cycle": 2813,
+        "throughput": 0.015488867376573089,
+        "inclusive_throughput": 0.015488867376573089,
+        "legacy_exclusive_throughput": 0.01549636803874092
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2687,
+    "token_loop": "external",
+    "wall_seconds": 25.008929708972573
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 128,
+    "limit": 2,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4842,
+        "throughput": 0.9777989973740749,
+        "inclusive_throughput": 0.9777989973740749,
+        "legacy_exclusive_throughput": 0.9780324737344794
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 812,
+        "last_cycle": 4861,
+        "throughput": 0.007901234567901235,
+        "inclusive_throughput": 0.007901234567901235,
+        "legacy_exclusive_throughput": 0.0079031859718449
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4735,
+    "token_loop": "external",
+    "wall_seconds": 31.276289166067727
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 256,
+    "limit": 2,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 8938,
+        "throughput": 0.9887748943874471,
+        "inclusive_throughput": 0.9887748943874471,
+        "legacy_exclusive_throughput": 0.9888942539835828
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 940,
+        "last_cycle": 8957,
+        "throughput": 0.003991020204539786,
+        "inclusive_throughput": 0.003991020204539786,
+        "legacy_exclusive_throughput": 0.003991518024198578
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 8831,
+    "token_loop": "external",
+    "wall_seconds": 44.41028504201677
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 512,
+    "limit": 2,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 17130,
+        "throughput": 0.9943557686472052,
+        "inclusive_throughput": 0.9943557686472052,
+        "legacy_exclusive_throughput": 0.9944161204175771
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 1196,
+        "last_cycle": 17149,
+        "throughput": 0.0020057665789143786,
+        "inclusive_throughput": 0.0020057665789143786,
+        "legacy_exclusive_throughput": 0.0020058923086566788
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17023,
+    "token_loop": "external",
+    "wall_seconds": 70.5636461249087
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 1024,
+    "limit": 2,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 33514,
+        "throughput": 0.9971698974468215,
+        "inclusive_throughput": 0.9971698974468215,
+        "legacy_exclusive_throughput": 0.9972002434570907
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 1708,
+        "last_cycle": 33533,
+        "throughput": 0.0010054672280525357,
+        "inclusive_throughput": 0.0010054672280525357,
+        "legacy_exclusive_throughput": 0.0010054988216810683
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 33407,
+    "token_loop": "external",
+    "wall_seconds": 124.90391341701616
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 2,
+    "limit": 20,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 777,
+        "throughput": 0.5161290322580645,
+        "inclusive_throughput": 0.5161290322580645,
+        "legacy_exclusive_throughput": 0.5203252032520326
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 687,
+        "last_cycle": 811,
+        "throughput": 0.256,
+        "inclusive_throughput": 0.256,
+        "legacy_exclusive_throughput": 0.25806451612903225
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 685,
+    "token_loop": "external",
+    "wall_seconds": 112.36920041707344
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 4,
+    "limit": 20,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 861,
+        "throughput": 0.6153846153846154,
+        "inclusive_throughput": 0.6153846153846154,
+        "legacy_exclusive_throughput": 0.6183574879227053
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 689,
+        "last_cycle": 882,
+        "throughput": 0.16494845360824742,
+        "inclusive_throughput": 0.16494845360824742,
+        "legacy_exclusive_throughput": 0.16580310880829016
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 756,
+    "token_loop": "external",
+    "wall_seconds": 82.42786295793485
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 8,
+    "limit": 20,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 983,
+        "throughput": 0.7757575757575758,
+        "inclusive_throughput": 0.7757575757575758,
+        "legacy_exclusive_throughput": 0.7781155015197568
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 692,
+        "last_cycle": 1002,
+        "throughput": 0.10289389067524116,
+        "inclusive_throughput": 0.10289389067524116,
+        "legacy_exclusive_throughput": 0.1032258064516129
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 876,
+    "token_loop": "external",
+    "wall_seconds": 21.333621124969795
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 16,
+    "limit": 20,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1257,
+        "throughput": 0.847682119205298,
+        "inclusive_throughput": 0.847682119205298,
+        "legacy_exclusive_throughput": 0.8490878938640133
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 700,
+        "last_cycle": 1277,
+        "throughput": 0.05536332179930796,
+        "inclusive_throughput": 0.05536332179930796,
+        "legacy_exclusive_throughput": 0.05545927209705372
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1151,
+    "token_loop": "external",
+    "wall_seconds": 20.46210083295591
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 32,
+    "limit": 20,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1770,
+        "throughput": 0.9167412712623098,
+        "inclusive_throughput": 0.9167412712623098,
+        "legacy_exclusive_throughput": 0.9175627240143369
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 716,
+        "last_cycle": 1789,
+        "throughput": 0.0297951582867784,
+        "inclusive_throughput": 0.0297951582867784,
+        "legacy_exclusive_throughput": 0.02982292637465051
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1663,
+    "token_loop": "external",
+    "wall_seconds": 22.34297762508504
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 64,
+    "limit": 20,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2794,
+        "throughput": 0.9565623540401681,
+        "inclusive_throughput": 0.9565623540401681,
+        "legacy_exclusive_throughput": 0.9570093457943926
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 748,
+        "last_cycle": 2813,
+        "throughput": 0.015488867376573089,
+        "inclusive_throughput": 0.015488867376573089,
+        "legacy_exclusive_throughput": 0.01549636803874092
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2687,
+    "token_loop": "external",
+    "wall_seconds": 25.793189125019126
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 128,
+    "limit": 20,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4842,
+        "throughput": 0.9777989973740749,
+        "inclusive_throughput": 0.9777989973740749,
+        "legacy_exclusive_throughput": 0.9780324737344794
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 812,
+        "last_cycle": 4861,
+        "throughput": 0.007901234567901235,
+        "inclusive_throughput": 0.007901234567901235,
+        "legacy_exclusive_throughput": 0.0079031859718449
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4735,
+    "token_loop": "external",
+    "wall_seconds": 37.023476083995774
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 256,
+    "limit": 20,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 8938,
+        "throughput": 0.9887748943874471,
+        "inclusive_throughput": 0.9887748943874471,
+        "legacy_exclusive_throughput": 0.9888942539835828
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 940,
+        "last_cycle": 8957,
+        "throughput": 0.003991020204539786,
+        "inclusive_throughput": 0.003991020204539786,
+        "legacy_exclusive_throughput": 0.003991518024198578
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 8831,
+    "token_loop": "external",
+    "wall_seconds": 50.36156608304009
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 512,
+    "limit": 20,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 17130,
+        "throughput": 0.9943557686472052,
+        "inclusive_throughput": 0.9943557686472052,
+        "legacy_exclusive_throughput": 0.9944161204175771
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 1196,
+        "last_cycle": 17149,
+        "throughput": 0.0020057665789143786,
+        "inclusive_throughput": 0.0020057665789143786,
+        "legacy_exclusive_throughput": 0.0020058923086566788
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17023,
+    "token_loop": "external",
+    "wall_seconds": 76.6350215410348
+  },
+  {
+    "mode": "accum_chunk",
+    "N": 1024,
+    "limit": 20,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 33514,
+        "throughput": 0.9971698974468215,
+        "inclusive_throughput": 0.9971698974468215,
+        "legacy_exclusive_throughput": 0.9972002434570907
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 1708,
+        "last_cycle": 33533,
+        "throughput": 0.0010054672280525357,
+        "inclusive_throughput": 0.0010054672280525357,
+        "legacy_exclusive_throughput": 0.0010054988216810683
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 33407,
+    "token_loop": "external",
+    "wall_seconds": 122.93658995896112
+  },
+  {
+    "mode": "accum_group",
+    "N": 2,
+    "limit": 2,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 734,
+        "throughput": 0.7901234567901234,
+        "inclusive_throughput": 0.7901234567901234,
+        "legacy_exclusive_throughput": 0.8
+      },
+      "read": {
+        "count": 16,
+        "first_cycle": 692,
+        "last_cycle": 755,
+        "throughput": 0.25,
+        "inclusive_throughput": 0.25,
+        "legacy_exclusive_throughput": 0.25396825396825395
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16,
+      "end_tokens": 1
+    },
+    "execution_cycles": 629,
+    "token_loop": "external",
+    "wall_seconds": 105.9695410419954
+  },
+  {
+    "mode": "accum_group",
+    "N": 4,
+    "limit": 2,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 821,
+        "throughput": 0.7619047619047619,
+        "inclusive_throughput": 0.7619047619047619,
+        "legacy_exclusive_throughput": 0.7664670658682635
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 700,
+        "last_cycle": 844,
+        "throughput": 0.2206896551724138,
+        "inclusive_throughput": 0.2206896551724138,
+        "legacy_exclusive_throughput": 0.2222222222222222
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 718,
+    "token_loop": "external",
+    "wall_seconds": 75.85496958403382
+  },
+  {
+    "mode": "accum_group",
+    "N": 8,
+    "limit": 2,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 979,
+        "throughput": 0.7852760736196319,
+        "inclusive_throughput": 0.7852760736196319,
+        "legacy_exclusive_throughput": 0.7876923076923077
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 716,
+        "last_cycle": 1005,
+        "throughput": 0.2206896551724138,
+        "inclusive_throughput": 0.2206896551724138,
+        "legacy_exclusive_throughput": 0.22145328719723184
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 879,
+    "token_loop": "external",
+    "wall_seconds": 13.805904124979861
+  },
+  {
+    "mode": "accum_group",
+    "N": 16,
+    "limit": 2,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1261,
+        "throughput": 0.8421052631578947,
+        "inclusive_throughput": 0.8421052631578947,
+        "legacy_exclusive_throughput": 0.8434925864909391
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 748,
+        "last_cycle": 1296,
+        "throughput": 0.2331511839708561,
+        "inclusive_throughput": 0.2331511839708561,
+        "legacy_exclusive_throughput": 0.23357664233576642
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1170,
+    "token_loop": "external",
+    "wall_seconds": 16.505800042068586
+  },
+  {
+    "mode": "accum_group",
+    "N": 32,
+    "limit": 2,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1780,
+        "throughput": 0.9086069210292813,
+        "inclusive_throughput": 0.9086069210292813,
+        "legacy_exclusive_throughput": 0.9094138543516874
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 812,
+        "last_cycle": 1833,
+        "throughput": 0.25048923679060664,
+        "inclusive_throughput": 0.25048923679060664,
+        "legacy_exclusive_throughput": 0.2507345739471107
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1707,
+    "token_loop": "external",
+    "wall_seconds": 18.59637395804748
+  },
+  {
+    "mode": "accum_group",
+    "N": 64,
+    "limit": 2,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2804,
+        "throughput": 0.9521152952115295,
+        "inclusive_throughput": 0.9521152952115295,
+        "legacy_exclusive_throughput": 0.9525581395348838
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 940,
+        "last_cycle": 2893,
+        "throughput": 0.26202661207778916,
+        "inclusive_throughput": 0.26202661207778916,
+        "legacy_exclusive_throughput": 0.26216077828981055
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2767,
+    "token_loop": "external",
+    "wall_seconds": 21.90958524995949
+  },
+  {
+    "mode": "accum_group",
+    "N": 128,
+    "limit": 2,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4906,
+        "throughput": 0.9630848812602869,
+        "inclusive_throughput": 0.9630848812602869,
+        "legacy_exclusive_throughput": 0.9633113828786454
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1196,
+        "last_cycle": 5067,
+        "throughput": 0.2644628099173554,
+        "inclusive_throughput": 0.2644628099173554,
+        "legacy_exclusive_throughput": 0.2645311289072591
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4941,
+    "token_loop": "external",
+    "wall_seconds": 28.88552512496244
+  },
+  {
+    "mode": "accum_group",
+    "N": 256,
+    "limit": 2,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 9114,
+        "throughput": 0.9682070677224914,
+        "inclusive_throughput": 0.9682070677224914,
+        "legacy_exclusive_throughput": 0.968321513002364
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 1708,
+        "last_cycle": 9419,
+        "throughput": 0.26556016597510373,
+        "inclusive_throughput": 0.26556016597510373,
+        "legacy_exclusive_throughput": 0.2655946051095837
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 9293,
+    "token_loop": "external",
+    "wall_seconds": 43.46390424994752
+  },
+  {
+    "mode": "accum_group",
+    "N": 512,
+    "limit": 2,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 17530,
+        "throughput": 0.9707886472714345,
+        "inclusive_throughput": 0.9707886472714345,
+        "legacy_exclusive_throughput": 0.9708461720786916
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 2732,
+        "last_cycle": 18123,
+        "throughput": 0.2661122661122661,
+        "inclusive_throughput": 0.2661122661122661,
+        "legacy_exclusive_throughput": 0.26612955623416285
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17997,
+    "token_loop": "external",
+    "wall_seconds": 72.80275912501384
+  },
+  {
+    "mode": "accum_group",
+    "N": 1024,
+    "limit": 2,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 34497,
+        "throughput": 0.9682070677224914,
+        "inclusive_throughput": 0.9682070677224914,
+        "legacy_exclusive_throughput": 0.9682356765062199
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 4780,
+        "last_cycle": 35666,
+        "throughput": 0.26522485187943146,
+        "inclusive_throughput": 0.26522485187943146,
+        "legacy_exclusive_throughput": 0.26523343909862074
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 35540,
+    "token_loop": "external",
+    "wall_seconds": 130.57592720899265
+  },
+  {
+    "mode": "accum_group",
+    "N": 2,
+    "limit": 20,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 734,
+        "throughput": 0.7901234567901234,
+        "inclusive_throughput": 0.7901234567901234,
+        "legacy_exclusive_throughput": 0.8
+      },
+      "read": {
+        "count": 16,
+        "first_cycle": 692,
+        "last_cycle": 755,
+        "throughput": 0.25,
+        "inclusive_throughput": 0.25,
+        "legacy_exclusive_throughput": 0.25396825396825395
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16,
+      "end_tokens": 1
+    },
+    "execution_cycles": 629,
+    "token_loop": "external",
+    "wall_seconds": 112.81968133302871
+  },
+  {
+    "mode": "accum_group",
+    "N": 4,
+    "limit": 20,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 821,
+        "throughput": 0.7619047619047619,
+        "inclusive_throughput": 0.7619047619047619,
+        "legacy_exclusive_throughput": 0.7664670658682635
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 700,
+        "last_cycle": 844,
+        "throughput": 0.2206896551724138,
+        "inclusive_throughput": 0.2206896551724138,
+        "legacy_exclusive_throughput": 0.2222222222222222
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32,
+      "end_tokens": 1
+    },
+    "execution_cycles": 718,
+    "token_loop": "external",
+    "wall_seconds": 81.38658620801289
+  },
+  {
+    "mode": "accum_group",
+    "N": 8,
+    "limit": 20,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 979,
+        "throughput": 0.7852760736196319,
+        "inclusive_throughput": 0.7852760736196319,
+        "legacy_exclusive_throughput": 0.7876923076923077
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 716,
+        "last_cycle": 1005,
+        "throughput": 0.2206896551724138,
+        "inclusive_throughput": 0.2206896551724138,
+        "legacy_exclusive_throughput": 0.22145328719723184
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 879,
+    "token_loop": "external",
+    "wall_seconds": 16.259302124963142
+  },
+  {
+    "mode": "accum_group",
+    "N": 16,
+    "limit": 20,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1261,
+        "throughput": 0.8421052631578947,
+        "inclusive_throughput": 0.8421052631578947,
+        "legacy_exclusive_throughput": 0.8434925864909391
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 748,
+        "last_cycle": 1296,
+        "throughput": 0.2331511839708561,
+        "inclusive_throughput": 0.2331511839708561,
+        "legacy_exclusive_throughput": 0.23357664233576642
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1170,
+    "token_loop": "external",
+    "wall_seconds": 18.39151954196859
+  },
+  {
+    "mode": "accum_group",
+    "N": 32,
+    "limit": 20,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1780,
+        "throughput": 0.9086069210292813,
+        "inclusive_throughput": 0.9086069210292813,
+        "legacy_exclusive_throughput": 0.9094138543516874
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 812,
+        "last_cycle": 1833,
+        "throughput": 0.25048923679060664,
+        "inclusive_throughput": 0.25048923679060664,
+        "legacy_exclusive_throughput": 0.2507345739471107
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1707,
+    "token_loop": "external",
+    "wall_seconds": 22.61521829199046
+  },
+  {
+    "mode": "accum_group",
+    "N": 64,
+    "limit": 20,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2804,
+        "throughput": 0.9521152952115295,
+        "inclusive_throughput": 0.9521152952115295,
+        "legacy_exclusive_throughput": 0.9525581395348838
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 940,
+        "last_cycle": 2893,
+        "throughput": 0.26202661207778916,
+        "inclusive_throughput": 0.26202661207778916,
+        "legacy_exclusive_throughput": 0.26216077828981055
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2767,
+    "token_loop": "external",
+    "wall_seconds": 25.928391541005112
+  },
+  {
+    "mode": "accum_group",
+    "N": 128,
+    "limit": 20,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 4906,
+        "throughput": 0.9630848812602869,
+        "inclusive_throughput": 0.9630848812602869,
+        "legacy_exclusive_throughput": 0.9633113828786454
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1196,
+        "last_cycle": 5067,
+        "throughput": 0.2644628099173554,
+        "inclusive_throughput": 0.2644628099173554,
+        "legacy_exclusive_throughput": 0.2645311289072591
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4941,
+    "token_loop": "external",
+    "wall_seconds": 33.309857000014745
+  },
+  {
+    "mode": "accum_group",
+    "N": 256,
+    "limit": 20,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 9114,
+        "throughput": 0.9682070677224914,
+        "inclusive_throughput": 0.9682070677224914,
+        "legacy_exclusive_throughput": 0.968321513002364
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 1708,
+        "last_cycle": 9419,
+        "throughput": 0.26556016597510373,
+        "inclusive_throughput": 0.26556016597510373,
+        "legacy_exclusive_throughput": 0.2655946051095837
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 9293,
+    "token_loop": "external",
+    "wall_seconds": 60.68783591699321
+  },
+  {
+    "mode": "accum_group",
+    "N": 512,
+    "limit": 20,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 17530,
+        "throughput": 0.9707886472714345,
+        "inclusive_throughput": 0.9707886472714345,
+        "legacy_exclusive_throughput": 0.9708461720786916
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 2732,
+        "last_cycle": 18123,
+        "throughput": 0.2661122661122661,
+        "inclusive_throughput": 0.2661122661122661,
+        "legacy_exclusive_throughput": 0.26612955623416285
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17997,
+    "token_loop": "external",
+    "wall_seconds": 89.07997695798986
+  },
+  {
+    "mode": "accum_group",
+    "N": 1024,
+    "limit": 20,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 34497,
+        "throughput": 0.9682070677224914,
+        "inclusive_throughput": 0.9682070677224914,
+        "legacy_exclusive_throughput": 0.9682356765062199
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 4780,
+        "last_cycle": 35666,
+        "throughput": 0.26522485187943146,
+        "inclusive_throughput": 0.26522485187943146,
+        "legacy_exclusive_throughput": 0.26523343909862074
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 35540,
+    "token_loop": "external",
+    "wall_seconds": 145.4741560840048
+  },
+  {
+    "mode": "repeat",
+    "N": 2,
+    "limit": 2,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 871,
+        "throughput": 0.29357798165137616,
+        "inclusive_throughput": 0.29357798165137616,
+        "legacy_exclusive_throughput": 0.29493087557603687
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 663,
+        "last_cycle": 918,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 792,
+    "token_loop": "internal",
+    "wall_seconds": 110.31440854200628
+  },
+  {
+    "mode": "repeat",
+    "N": 4,
+    "limit": 2,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 1097,
+        "throughput": 0.2882882882882883,
+        "inclusive_throughput": 0.2882882882882883,
+        "legacy_exclusive_throughput": 0.28893905191873587
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 665,
+        "last_cycle": 1176,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1050,
+    "token_loop": "internal",
+    "wall_seconds": 78.64186820806935
+  },
+  {
+    "mode": "repeat",
+    "N": 8,
+    "limit": 2,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 1537,
+        "throughput": 0.2895927601809955,
+        "inclusive_throughput": 0.2895927601809955,
+        "legacy_exclusive_throughput": 0.289920724801812
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 669,
+        "last_cycle": 1692,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0009775171065494
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1566,
+    "token_loop": "internal",
+    "wall_seconds": 15.087418208946474
+  },
+  {
+    "mode": "repeat",
+    "N": 16,
+    "limit": 2,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 2498,
+        "throughput": 0.2775067750677507,
+        "inclusive_throughput": 0.2775067750677507,
+        "legacy_exclusive_throughput": 0.27765726681127983
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 677,
+        "last_cycle": 2817,
+        "throughput": 0.9565623540401681,
+        "inclusive_throughput": 0.9565623540401681,
+        "legacy_exclusive_throughput": 0.9570093457943926
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2691,
+    "token_loop": "internal",
+    "wall_seconds": 21.037839875090867
+  },
+  {
+    "mode": "repeat",
+    "N": 32,
+    "limit": 2,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 4258,
+        "throughput": 0.2840499306518724,
+        "inclusive_throughput": 0.2840499306518724,
+        "legacy_exclusive_throughput": 0.28412874583795783
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 693,
+        "last_cycle": 4881,
+        "throughput": 0.9777989973740749,
+        "inclusive_throughput": 0.9777989973740749,
+        "legacy_exclusive_throughput": 0.9780324737344794
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4755,
+    "token_loop": "internal",
+    "wall_seconds": 28.260957665974274
+  },
+  {
+    "mode": "repeat",
+    "N": 64,
+    "limit": 2,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 7778,
+        "throughput": 0.28743859649122805,
+        "inclusive_throughput": 0.28743859649122805,
+        "legacy_exclusive_throughput": 0.287478944413251
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 725,
+        "last_cycle": 9009,
+        "throughput": 0.9887748943874471,
+        "inclusive_throughput": 0.9887748943874471,
+        "legacy_exclusive_throughput": 0.9888942539835828
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 8883,
+    "token_loop": "internal",
+    "wall_seconds": 41.89456116699148
+  },
+  {
+    "mode": "repeat",
+    "N": 128,
+    "limit": 2,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 14818,
+        "throughput": 0.2891634309918814,
+        "inclusive_throughput": 0.2891634309918814,
+        "legacy_exclusive_throughput": 0.28918384637108163
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 789,
+        "last_cycle": 17265,
+        "throughput": 0.9943557686472052,
+        "inclusive_throughput": 0.9943557686472052,
+        "legacy_exclusive_throughput": 0.9944161204175771
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17139,
+    "token_loop": "internal",
+    "wall_seconds": 69.15561849996448
+  },
+  {
+    "mode": "repeat",
+    "N": 256,
+    "limit": 2,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 39258,
+        "throughput": 0.21220049216422743,
+        "inclusive_throughput": 0.21220049216422743,
+        "legacy_exclusive_throughput": 0.21220598901668222
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 917,
+        "last_cycle": 46209,
+        "throughput": 0.7234672024374628,
+        "inclusive_throughput": 0.7234672024374628,
+        "legacy_exclusive_throughput": 0.7234831758367923
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 46083,
+    "token_loop": "internal",
+    "wall_seconds": 143.85816087492276
+  },
+  {
+    "mode": "repeat",
+    "N": 512,
+    "limit": 2,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 122162,
+        "throughput": 0.13483774864413337,
+        "inclusive_throughput": 0.13483774864413337,
+        "legacy_exclusive_throughput": 0.13483885834677553
+      },
+      "read": {
+        "count": 65536,
+        "first_cycle": 1173,
+        "last_cycle": 144702,
+        "throughput": 0.45660140737128124,
+        "inclusive_throughput": 0.45660140737128124,
+        "legacy_exclusive_throughput": 0.4566045886197215
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 65536,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 65536,
+      "end_tokens": 1
+    },
+    "execution_cycles": 144576,
+    "token_loop": "internal",
+    "wall_seconds": 323.3440019589616
+  },
+  {
+    "mode": "repeat",
+    "N": 2,
+    "limit": 20,
+    "internal": 1,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 878,
+        "throughput": 0.28444444444444444,
+        "inclusive_throughput": 0.28444444444444444,
+        "legacy_exclusive_throughput": 0.2857142857142857
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 670,
+        "last_cycle": 925,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 799,
+    "token_loop": "internal",
+    "wall_seconds": 1033.1893404999282
+  },
+  {
+    "mode": "repeat",
+    "N": 1024,
+    "limit": 2,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 406731,
+        "throughput": 0.08069385684523663,
+        "inclusive_throughput": 0.08069385684523663,
+        "legacy_exclusive_throughput": 0.08069405556089117
+      },
+      "read": {
+        "count": 131072,
+        "first_cycle": 1685,
+        "last_cycle": 481774,
+        "throughput": 0.273015476264867,
+        "inclusive_throughput": 0.273015476264867,
+        "legacy_exclusive_throughput": 0.2730160449416671
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 131072,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 131072,
+      "end_tokens": 1
+    },
+    "execution_cycles": 481648,
+    "token_loop": "internal",
+    "wall_seconds": 1121.004120000056
+  },
+  {
+    "mode": "repeat",
+    "N": 4,
+    "limit": 20,
+    "internal": 1,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 1104,
+        "throughput": 0.2838137472283814,
+        "inclusive_throughput": 0.2838137472283814,
+        "legacy_exclusive_throughput": 0.28444444444444444
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 672,
+        "last_cycle": 1183,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1057,
+    "token_loop": "internal",
+    "wall_seconds": 839.166510042036
+  },
+  {
+    "mode": "repeat",
+    "N": 8,
+    "limit": 20,
+    "internal": 1,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 1544,
+        "throughput": 0.287317620650954,
+        "inclusive_throughput": 0.287317620650954,
+        "legacy_exclusive_throughput": 0.2876404494382023
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 676,
+        "last_cycle": 1699,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0009775171065494
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1573,
+    "token_loop": "internal",
+    "wall_seconds": 20.88068399997428
+  },
+  {
+    "mode": "repeat",
+    "N": 16,
+    "limit": 20,
+    "internal": 1,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 2498,
+        "throughput": 0.2775067750677507,
+        "inclusive_throughput": 0.2775067750677507,
+        "legacy_exclusive_throughput": 0.27765726681127983
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 677,
+        "last_cycle": 2817,
+        "throughput": 0.9565623540401681,
+        "inclusive_throughput": 0.9565623540401681,
+        "legacy_exclusive_throughput": 0.9570093457943926
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2691,
+    "token_loop": "internal",
+    "wall_seconds": 26.203807416954078
+  },
+  {
+    "mode": "repeat",
+    "N": 32,
+    "limit": 20,
+    "internal": 1,
+    "hint": 32,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 4258,
+        "throughput": 0.2840499306518724,
+        "inclusive_throughput": 0.2840499306518724,
+        "legacy_exclusive_throughput": 0.28412874583795783
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 693,
+        "last_cycle": 4881,
+        "throughput": 0.9777989973740749,
+        "inclusive_throughput": 0.9777989973740749,
+        "legacy_exclusive_throughput": 0.9780324737344794
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 4755,
+    "token_loop": "internal",
+    "wall_seconds": 35.11205858399626
+  },
+  {
+    "mode": "repeat",
+    "N": 64,
+    "limit": 20,
+    "internal": 1,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 7778,
+        "throughput": 0.28743859649122805,
+        "inclusive_throughput": 0.28743859649122805,
+        "legacy_exclusive_throughput": 0.287478944413251
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 725,
+        "last_cycle": 9009,
+        "throughput": 0.9887748943874471,
+        "inclusive_throughput": 0.9887748943874471,
+        "legacy_exclusive_throughput": 0.9888942539835828
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 8883,
+    "token_loop": "internal",
+    "wall_seconds": 87.12575549993198
+  },
+  {
+    "mode": "repeat",
+    "N": 128,
+    "limit": 20,
+    "internal": 1,
+    "hint": 128,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 14818,
+        "throughput": 0.2891634309918814,
+        "inclusive_throughput": 0.2891634309918814,
+        "legacy_exclusive_throughput": 0.28918384637108163
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 789,
+        "last_cycle": 17265,
+        "throughput": 0.9943557686472052,
+        "inclusive_throughput": 0.9943557686472052,
+        "legacy_exclusive_throughput": 0.9944161204175771
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "end_tokens": 1
+    },
+    "execution_cycles": 17139,
+    "token_loop": "internal",
+    "wall_seconds": 114.11824312491808
+  },
+  {
+    "mode": "repeat",
+    "N": 256,
+    "limit": 20,
+    "internal": 1,
+    "hint": 256,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 39258,
+        "throughput": 0.21220049216422743,
+        "inclusive_throughput": 0.21220049216422743,
+        "legacy_exclusive_throughput": 0.21220598901668222
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 917,
+        "last_cycle": 46209,
+        "throughput": 0.7234672024374628,
+        "inclusive_throughput": 0.7234672024374628,
+        "legacy_exclusive_throughput": 0.7234831758367923
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 46083,
+    "token_loop": "internal",
+    "wall_seconds": 187.57116541604046
+  },
+  {
+    "mode": "repeat",
+    "N": 512,
+    "limit": 20,
+    "internal": 1,
+    "hint": 512,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 122162,
+        "throughput": 0.13483774864413337,
+        "inclusive_throughput": 0.13483774864413337,
+        "legacy_exclusive_throughput": 0.13483885834677553
+      },
+      "read": {
+        "count": 65536,
+        "first_cycle": 1173,
+        "last_cycle": 144702,
+        "throughput": 0.45660140737128124,
+        "inclusive_throughput": 0.45660140737128124,
+        "legacy_exclusive_throughput": 0.4566045886197215
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 65536,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 65536,
+      "end_tokens": 1
+    },
+    "execution_cycles": 144576,
+    "token_loop": "internal",
+    "wall_seconds": 378.0138276249636
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 2,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 754,
+        "throughput": 0.6336633663366337,
+        "inclusive_throughput": 0.6336633663366337,
+        "legacy_exclusive_throughput": 0.64
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 708,
+        "last_cycle": 815,
+        "throughput": 0.5925925925925926,
+        "inclusive_throughput": 0.5925925925925926,
+        "legacy_exclusive_throughput": 0.5981308411214953
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 691,
+    "token_loop": "internal",
+    "wall_seconds": 1082.9768585829297
+  },
+  {
+    "mode": "repeat",
+    "N": 1024,
+    "limit": 20,
+    "internal": 1,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 406731,
+        "throughput": 0.08069385684523663,
+        "inclusive_throughput": 0.08069385684523663,
+        "legacy_exclusive_throughput": 0.08069405556089117
+      },
+      "read": {
+        "count": 131072,
+        "first_cycle": 1685,
+        "last_cycle": 481774,
+        "throughput": 0.273015476264867,
+        "inclusive_throughput": 0.273015476264867,
+        "legacy_exclusive_throughput": 0.2730160449416671
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 131072,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 131072,
+      "end_tokens": 1
+    },
+    "execution_cycles": 481648,
+    "token_loop": "internal",
+    "wall_seconds": 1168.8964342920808
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 4,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 824,
+        "throughput": 0.7485380116959064,
+        "inclusive_throughput": 0.7485380116959064,
+        "legacy_exclusive_throughput": 0.7529411764705882
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 740,
+        "last_cycle": 899,
+        "throughput": 0.8,
+        "inclusive_throughput": 0.8,
+        "legacy_exclusive_throughput": 0.8050314465408805
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 773,
+    "token_loop": "internal",
+    "wall_seconds": 832.1097888329532
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 8,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 970,
+        "throughput": 0.807570977917981,
+        "inclusive_throughput": 0.807570977917981,
+        "legacy_exclusive_throughput": 0.810126582278481
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 804,
+        "last_cycle": 1109,
+        "throughput": 0.8366013071895425,
+        "inclusive_throughput": 0.8366013071895425,
+        "legacy_exclusive_throughput": 0.839344262295082
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 983,
+    "token_loop": "internal",
+    "wall_seconds": 12.75652091705706
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 16,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1245,
+        "throughput": 0.8648648648648649,
+        "inclusive_throughput": 0.8648648648648649,
+        "legacy_exclusive_throughput": 0.8663282571912013
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 932,
+        "last_cycle": 1512,
+        "throughput": 0.8812392426850258,
+        "inclusive_throughput": 0.8812392426850258,
+        "legacy_exclusive_throughput": 0.8827586206896552
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1386,
+    "token_loop": "internal",
+    "wall_seconds": 16.607279250049032
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 32,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1805,
+        "throughput": 0.8888888888888888,
+        "inclusive_throughput": 0.8888888888888888,
+        "legacy_exclusive_throughput": 0.889661164205039
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1188,
+        "last_cycle": 2328,
+        "throughput": 0.8974583698510079,
+        "inclusive_throughput": 0.8974583698510079,
+        "legacy_exclusive_throughput": 0.8982456140350877
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2202,
+    "token_loop": "internal",
+    "wall_seconds": 23.621669957996346
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 64,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2925,
+        "throughput": 0.9014084507042254,
+        "inclusive_throughput": 0.9014084507042254,
+        "legacy_exclusive_throughput": 0.9018053720827829
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 1700,
+        "last_cycle": 3995,
+        "throughput": 0.89198606271777,
+        "inclusive_throughput": 0.89198606271777,
+        "legacy_exclusive_throughput": 0.8923747276688453
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 3869,
+    "token_loop": "internal",
+    "wall_seconds": 28.83471758302767
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 128,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 7804,
+        "throughput": 0.5727870227940148,
+        "inclusive_throughput": 0.5727870227940148,
+        "legacy_exclusive_throughput": 0.5728671328671329
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 3506,
+        "last_cycle": 11900,
+        "throughput": 0.48790946992257295,
+        "inclusive_throughput": 0.48790946992257295,
+        "legacy_exclusive_throughput": 0.48796759590183464
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 11774,
+    "token_loop": "internal",
+    "wall_seconds": 47.016767791006714
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 256,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 19927,
+        "throughput": 0.42502853585140604,
+        "inclusive_throughput": 0.42502853585140604,
+        "legacy_exclusive_throughput": 0.42505058890676073
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 8110,
+        "last_cycle": 34648,
+        "throughput": 0.308677794943291,
+        "inclusive_throughput": 0.308677794943291,
+        "legacy_exclusive_throughput": 0.3086894264827794
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 34522,
+    "token_loop": "internal",
+    "wall_seconds": 107.26003650005441
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 512,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 42939,
+        "throughput": 0.38745684150782767,
+        "inclusive_throughput": 0.38745684150782767,
+        "legacy_exclusive_throughput": 0.38746600449331914
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 8121,
+        "last_cycle": 73786,
+        "throughput": 0.24950507111747328,
+        "inclusive_throughput": 0.24950507111747328,
+        "legacy_exclusive_throughput": 0.24950887078352244
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "end_tokens": 1
+    },
+    "execution_cycles": 73660,
+    "token_loop": "internal",
+    "wall_seconds": 220.35953391704243
+  },
+  {
+    "mode": "retile_l2b",
+    "N": 1024,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 113737,
+        "throughput": 0.2897668989423791,
+        "inclusive_throughput": 0.2897668989423791,
+        "legacy_exclusive_throughput": 0.2897694613690829
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 8124,
+        "last_cycle": 144643,
+        "throughput": 0.2400234397890419,
+        "inclusive_throughput": 0.2400234397890419,
+        "legacy_exclusive_throughput": 0.24002519795779342
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 144517,
+    "token_loop": "internal",
+    "wall_seconds": 443.6618304159492
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 2,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 720,
+        "throughput": 0.9552238805970149,
+        "inclusive_throughput": 0.9552238805970149,
+        "legacy_exclusive_throughput": 0.9696969696969697
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 694,
+        "last_cycle": 881,
+        "throughput": 0.3404255319148936,
+        "inclusive_throughput": 0.3404255319148936,
+        "legacy_exclusive_throughput": 0.3422459893048128
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 755,
+    "token_loop": "internal",
+    "wall_seconds": 399.3441785830073
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 4,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 785,
+        "throughput": 0.9696969696969697,
+        "inclusive_throughput": 0.9696969696969697,
+        "legacy_exclusive_throughput": 0.9770992366412213
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 726,
+        "last_cycle": 977,
+        "throughput": 0.5079365079365079,
+        "inclusive_throughput": 0.5079365079365079,
+        "legacy_exclusive_throughput": 0.5099601593625498
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 851,
+    "token_loop": "internal",
+    "wall_seconds": 280.6751372080762
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 8,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 914,
+        "throughput": 0.9808429118773946,
+        "inclusive_throughput": 0.9808429118773946,
+        "legacy_exclusive_throughput": 0.9846153846153847
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 790,
+        "last_cycle": 1169,
+        "throughput": 0.6736842105263158,
+        "inclusive_throughput": 0.6736842105263158,
+        "legacy_exclusive_throughput": 0.6754617414248021
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1043,
+    "token_loop": "internal",
+    "wall_seconds": 38.15014699997846
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 16,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1170,
+        "throughput": 0.9903288201160542,
+        "inclusive_throughput": 0.9903288201160542,
+        "legacy_exclusive_throughput": 0.9922480620155039
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 918,
+        "last_cycle": 1553,
+        "throughput": 0.8050314465408805,
+        "inclusive_throughput": 0.8050314465408805,
+        "legacy_exclusive_throughput": 0.8062992125984252
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1427,
+    "token_loop": "internal",
+    "wall_seconds": 91.1943078750046
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 32,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 1024,
+        "first_cycle": 654,
+        "last_cycle": 1682,
+        "throughput": 0.9951409135082604,
+        "inclusive_throughput": 0.9951409135082604,
+        "legacy_exclusive_throughput": 0.9961089494163424
+      },
+      "read": {
+        "count": 1024,
+        "first_cycle": 1174,
+        "last_cycle": 2321,
+        "throughput": 0.89198606271777,
+        "inclusive_throughput": 0.89198606271777,
+        "legacy_exclusive_throughput": 0.8927637314734089
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2195,
+    "token_loop": "internal",
+    "wall_seconds": 93.70644933299627
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 64,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2738,
+        "throughput": 0.9822541966426859,
+        "inclusive_throughput": 0.9822541966426859,
+        "legacy_exclusive_throughput": 0.982725527831094
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 1686,
+        "last_cycle": 3944,
+        "throughput": 0.9065958388667552,
+        "inclusive_throughput": 0.9065958388667552,
+        "legacy_exclusive_throughput": 0.9069973427812223
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 3818,
+    "token_loop": "internal",
+    "wall_seconds": 98.71410520898644
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 128,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 4096,
+        "first_cycle": 654,
+        "last_cycle": 6775,
+        "throughput": 0.66906239790918,
+        "inclusive_throughput": 0.66906239790918,
+        "legacy_exclusive_throughput": 0.6691717039699395
+      },
+      "read": {
+        "count": 4096,
+        "first_cycle": 3508,
+        "last_cycle": 12293,
+        "throughput": 0.4661962212610972,
+        "inclusive_throughput": 0.4661962212610972,
+        "legacy_exclusive_throughput": 0.46624928856004555
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "end_tokens": 1
+    },
+    "execution_cycles": 12167,
+    "token_loop": "internal",
+    "wall_seconds": 42.75734900007956
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 256,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 8192,
+        "first_cycle": 654,
+        "last_cycle": 15414,
+        "throughput": 0.5549759501388795,
+        "inclusive_throughput": 0.5549759501388795,
+        "legacy_exclusive_throughput": 0.5550135501355014
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 8124,
+        "last_cycle": 36544,
+        "throughput": 0.2882375708103163,
+        "inclusive_throughput": 0.2882375708103163,
+        "legacy_exclusive_throughput": 0.28824771287825474
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "end_tokens": 1
+    },
+    "execution_cycles": 36418,
+    "token_loop": "internal",
+    "wall_seconds": 98.09251683403272
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 512,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 16384,
+        "first_cycle": 654,
+        "last_cycle": 43004,
+        "throughput": 0.38686217562749403,
+        "inclusive_throughput": 0.38686217562749403,
+        "legacy_exclusive_throughput": 0.38687131050767415
+      },
+      "read": {
+        "count": 16384,
+        "first_cycle": 8124,
+        "last_cycle": 73888,
+        "throughput": 0.24912947616513342,
+        "inclusive_throughput": 0.24912947616513342,
+        "legacy_exclusive_throughput": 0.24913326439997566
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "end_tokens": 1
+    },
+    "execution_cycles": 73762,
+    "token_loop": "internal",
+    "wall_seconds": 213.1795815420337
+  },
+  {
+    "mode": "retile_b2l",
+    "N": 1024,
+    "limit": 20,
+    "internal": 1,
+    "hint": 0,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 113449,
+        "throughput": 0.29050675555870775,
+        "inclusive_throughput": 0.29050675555870775,
+        "legacy_exclusive_throughput": 0.29050933108737087
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 8121,
+        "last_cycle": 144343,
+        "throughput": 0.2405467505487326,
+        "inclusive_throughput": 0.2405467505487326,
+        "legacy_exclusive_throughput": 0.24054851639235952
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 144217,
+    "token_loop": "internal",
+    "wall_seconds": 434.0928409169428
+  },
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 2,
+    "internal": 0,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 799,
+        "throughput": 0.4383561643835616,
+        "inclusive_throughput": 0.4383561643835616,
+        "legacy_exclusive_throughput": 0.4413793103448276
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 685,
+        "last_cycle": 818,
+        "throughput": 0.47761194029850745,
+        "inclusive_throughput": 0.47761194029850745,
+        "legacy_exclusive_throughput": 0.48120300751879697
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 692,
+    "token_loop": "external",
+    "wall_seconds": 373.3730058330111
+  },
+  {
+    "mode": "baseline",
+    "N": 2,
+    "limit": 20,
+    "internal": 0,
+    "hint": 2,
+    "metrics": {
+      "save": {
+        "count": 64,
+        "first_cycle": 654,
+        "last_cycle": 744,
+        "throughput": 0.7032967032967034,
+        "inclusive_throughput": 0.7032967032967034,
+        "legacy_exclusive_throughput": 0.7111111111111111
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 685,
+        "last_cycle": 769,
+        "throughput": 0.7529411764705882,
+        "inclusive_throughput": 0.7529411764705882,
+        "legacy_exclusive_throughput": 0.7619047619047619
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 643,
+    "token_loop": "external",
+    "wall_seconds": 252.80030750005972
+  },
+  {
+    "mode": "baseline",
+    "N": 4,
+    "limit": 2,
+    "internal": 0,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 825,
+        "throughput": 0.7441860465116279,
+        "inclusive_throughput": 0.7441860465116279,
+        "legacy_exclusive_throughput": 0.7485380116959064
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 687,
+        "last_cycle": 848,
+        "throughput": 0.7901234567901234,
+        "inclusive_throughput": 0.7901234567901234,
+        "legacy_exclusive_throughput": 0.7950310559006211
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 722,
+    "token_loop": "external",
+    "wall_seconds": 13.727834500023164
+  },
+  {
+    "mode": "baseline",
+    "N": 4,
+    "limit": 20,
+    "internal": 0,
+    "hint": 4,
+    "metrics": {
+      "save": {
+        "count": 128,
+        "first_cycle": 654,
+        "last_cycle": 781,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0078740157480315
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 687,
+        "last_cycle": 814,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0078740157480315
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 128,
+      "end_tokens": 1
+    },
+    "execution_cycles": 693,
+    "token_loop": "external",
+    "wall_seconds": 16.1701044999063
+  },
+  {
+    "mode": "baseline",
+    "N": 8,
+    "limit": 2,
+    "internal": 0,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 916,
+        "throughput": 0.973384030418251,
+        "inclusive_throughput": 0.973384030418251,
+        "legacy_exclusive_throughput": 0.9770992366412213
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 691,
+        "last_cycle": 946,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 825,
+    "token_loop": "external",
+    "wall_seconds": 16.640224333968945
+  },
+  {
+    "mode": "baseline",
+    "N": 8,
+    "limit": 20,
+    "internal": 0,
+    "hint": 8,
+    "metrics": {
+      "save": {
+        "count": 256,
+        "first_cycle": 654,
+        "last_cycle": 909,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 691,
+        "last_cycle": 946,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.003921568627451
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 256,
+      "end_tokens": 1
+    },
+    "execution_cycles": 825,
+    "token_loop": "external",
+    "wall_seconds": 15.46092383400537
+  },
+  {
+    "mode": "baseline",
+    "N": 16,
+    "limit": 2,
+    "internal": 0,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1165,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 699,
+        "last_cycle": 1210,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1089,
+    "token_loop": "external",
+    "wall_seconds": 16.332071500015445
+  },
+  {
+    "mode": "baseline",
+    "N": 16,
+    "limit": 20,
+    "internal": 0,
+    "hint": 16,
+    "metrics": {
+      "save": {
+        "count": 512,
+        "first_cycle": 654,
+        "last_cycle": 1165,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 699,
+        "last_cycle": 1210,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0019569471624266
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 512,
+      "end_tokens": 1
+    },
+    "execution_cycles": 1089,
+    "token_loop": "external",
+    "wall_seconds": 17.074003000045195
+  },
+  {
+    "mode": "baseline",
+    "N": 64,
+    "limit": 2,
+    "internal": 0,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2701,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 747,
+        "last_cycle": 2794,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2673,
+    "token_loop": "external",
+    "wall_seconds": 20.95131883304566
+  },
+  {
+    "mode": "baseline",
+    "N": 64,
+    "limit": 20,
+    "internal": 0,
+    "hint": 64,
+    "metrics": {
+      "save": {
+        "count": 2048,
+        "first_cycle": 654,
+        "last_cycle": 2701,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 747,
+        "last_cycle": 2794,
+        "throughput": 1.0,
+        "inclusive_throughput": 1.0,
+        "legacy_exclusive_throughput": 1.0004885197850513
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "end_tokens": 1
+    },
+    "execution_cycles": 2673,
+    "token_loop": "external",
+    "wall_seconds": 23.74055683403276
+  },
+  {
+    "mode": "baseline",
+    "N": 1024,
+    "limit": 2,
+    "internal": 0,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 67156,
+        "throughput": 0.4927296512939266,
+        "inclusive_throughput": 0.4927296512939266,
+        "legacy_exclusive_throughput": 0.49273706053953265
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 1707,
+        "last_cycle": 82968,
+        "throughput": 0.40323890625384556,
+        "inclusive_throughput": 0.40323890625384556,
+        "legacy_exclusive_throughput": 0.40324386852241545
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 82842,
+    "token_loop": "external",
+    "wall_seconds": 163.75760333391372
+  },
+  {
+    "mode": "baseline",
+    "N": 1024,
+    "limit": 20,
+    "internal": 0,
+    "hint": 1024,
+    "metrics": {
+      "save": {
+        "count": 32768,
+        "first_cycle": 654,
+        "last_cycle": 61701,
+        "throughput": 0.5367579609487616,
+        "inclusive_throughput": 0.5367579609487616,
+        "legacy_exclusive_throughput": 0.5367667534850198
+      },
+      "read": {
+        "count": 32768,
+        "first_cycle": 1707,
+        "last_cycle": 92668,
+        "throughput": 0.3602383412853719,
+        "inclusive_throughput": 0.3602383412853719,
+        "legacy_exclusive_throughput": 0.36024230164576027
+      }
+    },
+    "correctness": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundaries": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "end_tokens": 1
+    },
+    "execution_cycles": 92542,
+    "token_loop": "external",
+    "wall_seconds": 316.7176904589869
+  }
+]

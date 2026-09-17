@@ -42,7 +42,7 @@ module mkPMUMultiStreamGapTest(Empty);
     // repeat_count=2: RMU sets rg_repeat_count=1, passes internal_repeat=2 to PMU.
     // Each self-loop injection reads the stream twice via internal repeat.
     // Token/data on separate ports to avoid port conflict (testing lookahead only).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

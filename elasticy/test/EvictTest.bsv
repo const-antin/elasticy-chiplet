@@ -149,7 +149,7 @@ module mkEvictTest(Test);
         // ============================================================
         action
             id10 <= tagged Valid gid_spiller;
-            Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig {
+            Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                 passthrough: False,
                 rank: 2,
                 data_input_idx: 0, token_input_idx: 1,
@@ -188,7 +188,7 @@ module mkEvictTest(Test);
         action
             tiles_stored <= 0;
             id00 <= tagged Valid gid_victim;
-            Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig {
+            Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                 passthrough: False,
                 rank: 1,
                 data_input_idx: 0, token_input_idx: 1,

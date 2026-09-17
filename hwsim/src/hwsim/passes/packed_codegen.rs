@@ -342,7 +342,7 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
             let par_str = match parallel {
                 Some(pc) => format!(
                     "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
@@ -355,12 +355,13 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                storage_limit: {sl}, evict_priority: {ep}, \
+                storage_limit: {sl}, size_hint: {sh}, evict_priority: {ep}, \
                 accum_rank: {ar}, \
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
                 parallel: {par}, \
                 accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt}, \
                 passthrough: {pt} }})",
+                sh  = size_hint.unwrap_or(0),
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),
@@ -1015,6 +1016,64 @@ endpackage
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pmu_size_hint_matmul_uses_each_operands_logical_shape() {
+        use crate::hwsim::{passes::downtiler::Downtiler, scalar::Scalar};
+        use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+        let a = ChannelID::new();
+        let b = ChannelID::new();
+        let output = ChannelID::new();
+        let tile_a = [SymTileDim::Static(32), SymTileDim::Static(48)];
+        let tile_b = [SymTileDim::Static(64), SymTileDim::Static(48)];
+        let reader = |ch, id, tile| nodes::AddressReader::new_with_tile_size(ch, id, tile,
+            vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0));
+        let matmul = nodes::Map::new_with_tile_size(vec![a, b], output, TypelessFunction {
+            operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float),
+                BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1,
+        }, tile_a.clone());
+        let graph = Downtiler::downtile_uniform(vec![Box::new(reader(a, 0, tile_a)),
+            Box::new(reader(b, 1, tile_b)), Box::new(matmul)], 16, 1);
+        let ids: Vec<_> = (0..graph.len()).collect();
+        let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
+        assert_eq!(configs.len(), 2);
+        for cfg in configs.values() {
+            let PMUCfg::Bufferize { rank, .. } = cfg;
+            let expected = match rank { 1 => 3, 2 => 12, other => panic!("unexpected rank {other}") };
+            let emitted = emit_pmu_union(cfg);
+            assert!(emitted.contains(&format!("size_hint: {expected},")), "{emitted}");
+        }
+    }
+
+    // A lost downtiler hint must be observable in the generated hardware config.
+    #[test]
+    fn pmu_size_hint_survives_downtiling_and_bsv_codegen() {
+        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::hwsim::scalar::Scalar;
+        for (rows, cols, rank, expected) in [
+            (32, 48, 0, 6), (1, 1, 0, 1),
+            (32, 48, 1, 0), (4096, 4096, 0, 0),
+        ] {
+            let input = ChannelID::new();
+            let output = ChannelID::new();
+            let feedback = ChannelID::new();
+            let tile = [SymTileDim::Static(rows), SymTileDim::Static(cols)];
+            let reader = nodes::AddressReader::new_with_tile_size(input, 0, tile.clone(),
+                vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0));
+            let buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                vec![input], vec![feedback], vec![feedback], vec![output], rank,
+                vec![], false, None, nodes::next_id(), tile);
+            let graph = Downtiler::downtile_uniform(vec![Box::new(reader), Box::new(buffer)], 16, 1);
+            let ids: Vec<_> = (0..graph.len()).collect();
+            let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
+            assert_eq!(configs.len(), 1);
+            let emitted = emit_pmu_union(configs.values().next().unwrap());
+            assert!(emitted.contains(&format!("size_hint: {expected},")),
+                "logical {rows}x{cols}, original rank {rank}: {emitted}");
+        }
+    }
+
     #[test]
     #[should_panic(expected = "was not lowered into hardware operators")]
     fn rejects_unlowered_scan_instead_of_omitting_its_compute_slot() {

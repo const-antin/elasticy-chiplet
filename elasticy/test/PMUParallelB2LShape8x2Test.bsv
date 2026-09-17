@@ -60,7 +60,7 @@ module mkPMUParallelB2LShape8x2Test(Empty);
 
     // Exactly the PMU s13 config: data on p1, token on p0 (and p0 targets itself,
     // so the ref stream is looped back below).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 1,

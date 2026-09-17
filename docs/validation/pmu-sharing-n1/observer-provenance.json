@@ -1,0 +1,15 @@
+{
+  "frozen_model": "/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy/elasticy/sim/dam/artifacts/node-cache/62af356d863c2fcbcd43f6f937069af0022b29e34d8dff191f1b6435d512b912",
+  "original_artifact_sha256": {
+    "node": "73589eb4ec36c15a515bc33f7c2d3b80ad90f00dfa2134c3a69c69c7d547e7c1",
+    "node.so": "235f5b222e5bfd1dd1a867639f3d3939b8539712550b238d7470dc9210e96b70",
+    "stackfix.dylib": "3326b8ab48ff00cc52a8a64112a5637ff56b36c4bb1f2546b354b50b37c3ec83"
+  },
+  "observed_artifact_sha256": {
+    "node": "73589eb4ec36c15a515bc33f7c2d3b80ad90f00dfa2134c3a69c69c7d547e7c1",
+    "node.so": "2860b4b4edcb3edbb9a7e69280d4da78fdb3b0474ab54c333feee3c35b5ad021",
+    "stackfix.dylib": "3326b8ab48ff00cc52a8a64112a5637ff56b36c4bb1f2546b354b50b37c3ec83"
+  },
+  "changed_generated_source": "mkDamNode.cxx",
+  "observer": "Baseline existing 16-bit counters at the hardware start command, then sample each cycle; accumulate wrap-safe totals in host memory; print at exit. No RTL/schedule changes."
+}

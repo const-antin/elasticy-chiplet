@@ -83,7 +83,7 @@ module mkPMUNeighborRetileHarness#(Bool blocked_to_linear)(Empty);
     GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
 
 
-    ReconfigurableMemoryUnitConfig source_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig source_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False, rank: blocked_to_linear ? 2 : 1, data_input_idx: 0, token_input_idx: 1,
         token_output_idx: 0, data_output_idx: 1, storage_limit: 100,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,
@@ -93,7 +93,7 @@ module mkPMUNeighborRetileHarness#(Bool blocked_to_linear)(Empty);
             mode: blocked_to_linear ? Blocked_To_Linear : Linear_To_Blocked },
         accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
-    ReconfigurableMemoryUnitConfig neighbor_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig neighbor_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False, rank: 1, data_input_idx: 0, token_input_idx: 1,
         token_output_idx: 0, data_output_idx: 1, storage_limit: 20,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,

@@ -23,7 +23,7 @@ SIMULATORS = {
     "full": (SYSTEM, "mkModernHeteroSystemTest"),
     "small": ("test/PMUSmallFabric.bsv", "mkPMUSmallFabric"),
 }
-SIZES = [2**i for i in range(11)]
+SIZES = [2**i for i in range(1, 11)]  # N=1 is removed by the compiler.
 END = "Printer received end token"
 CYCLE = re.compile(r"\[CC:\s*(\d+)\]")
 SAVE = re.compile(r"VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(4,\s*9\):")
@@ -31,11 +31,11 @@ DATA = re.compile(r"\bTag_Data\s*(?:<|\{\s*tpl_1:)\s*(?:tagged\s+)?Tag_(?:Tile|S
 PAYLOAD = re.compile(r"\bTag_(Tile|Scalar)\s+'h([0-9a-fA-F]+)\b")
 PARAMETER = re.compile(r"\btypedef\s+\d+\s+NUM_TILES_PER_GROUP\s*;")
 STORAGE = re.compile(r"\bstorage_limit:\s*\d+")
-BUFFER_RANK = re.compile(r"Tag_Bufferize\s+BufferizeConfig\s*\{\s*rank:\s*(\d+)")
+BUFFER_RANK = re.compile(r"Tag_Bufferize\s+BufferizeConfig\s*\{[^{}]*?\brank:\s*(\d+)")
 ACCUM_RANK = re.compile(r"\baccum_rank:\s*tagged\s+Invalid\b")
 REPEAT_CFG = re.compile(r"\brepeat_cfg:\s*RepeatConfig\s*\{[^{}]*\}")
 PARALLEL = re.compile(r"\bparallel:\s*tagged\s+Invalid\b")
-BUFFERIZE_RANK = re.compile(r"(Tag_Bufferize\s+BufferizeConfig\s*\{\s*rank:\s*)\d+")
+BUFFERIZE_RANK = re.compile(r"(Tag_Bufferize\s+BufferizeConfig\s*\{[^{}]*?\brank:\s*)\d+")
 OUT_SHAPE = re.compile(r"out_shape:\s*vecFromListPad\(.*?, 0\)(?=\s*,\s*stride:)", re.S)
 TENSOR_SHAPE = re.compile(r"tensor_shape:\s*vecFromListPad\(.*?, 0\)(?=\s*,\s*out_shape:)", re.S)
 
@@ -58,8 +58,14 @@ def retile_geometry(tiles):
         chunks *= 2
     if tiles % chunks:
         raise ValueError("Retile columns must divide evenly into column blocks")
-    return {"n": chunks, "m": RETILE_M,
-            "rows_per_mgroup": CHUNKS // RETILE_M,
+    groups = RETILE_M
+    # A group must be buffered before its first read. Keep new large fixtures
+    # within 4096 tiles (512 spill pages), leaving local SRAM for overlap.
+    # Existing N<=256 geometries remain identical to the historical sweep.
+    while (CHUNKS // groups) * tiles > 4096:
+        groups *= 2
+    return {"n": chunks, "m": groups,
+            "rows_per_mgroup": CHUNKS // groups,
             "cols_per_chunk": tiles // chunks}
 
 
@@ -164,15 +170,22 @@ def parameterize(source, tiles, storage_limit, mode="baseline"):
         raise ValueError("Expected exactly one NUM_TILES_PER_GROUP typedef and storage_limit field")
     source = STORAGE.sub(f"storage_limit: {storage_limit}",
                          PARAMETER.sub(f"typedef {tiles} NUM_TILES_PER_GROUP;", source))
+    # Only ordinary rank-sized chunks have this simple exact input length.
+    # Parallel retile uses a different grouping, so leave its hint unknown.
+    hint = 0 if mode.startswith("retile") else tiles
+    source = re.sub(r"\bsize_hint:\s*\d+", f"size_hint: {hint}", source)
     spec = MODES[mode]
     fields, shape = spec["fields"], spec["shape"]
     if mode.startswith("retile"):
         geometry = retile_geometry(tiles)
-        if geometry["n"] != RETILE_N:
+        if geometry["n"] != RETILE_N or geometry["m"] != RETILE_M:
             fields = dict(fields)
             fields["parallel"] = fields["parallel"].replace(
                 f"n: {RETILE_N},", f"n: {geometry['n']},", 1).replace(
-                    HALF_TILES, str(geometry["cols_per_chunk"]))
+                    HALF_TILES, str(geometry["cols_per_chunk"])).replace(
+                    f"m: {RETILE_M},", f"m: {geometry['m']},", 1).replace(
+                    f"rows_per_mgroup: {CHUNKS // RETILE_M},",
+                    f"rows_per_mgroup: {geometry['rows_per_mgroup']},", 1)
             if mode == "retile_b2l":
                 shape = [geometry["m"], geometry["n"],
                          geometry["rows_per_mgroup"], geometry["cols_per_chunk"]]
@@ -201,7 +214,7 @@ def point_color(throughput):
 
 
 def measure(lines, expected=None):
-    """Count payload transfers up to the end marker, with gaps in the span."""
+    """Count payload transfers over an inclusive cycle window, including gaps."""
     ports = {name: {"count": 0, "first_cycle": None, "last_cycle": None}
              for name in ("save", "read")}
     ended = False
@@ -232,7 +245,7 @@ def measure(lines, expected=None):
     for name, port in ports.items():
         if port["count"] < 2 or port["last_cycle"] <= port["first_cycle"]:
             raise ValueError(f"Undefined {name} throughput: fewer than two data cycles")
-        port["throughput"] = port["count"] / (port["last_cycle"] - port["first_cycle"])
+        port["throughput"] = port["count"] / (port["last_cycle"] - port["first_cycle"] + 1)
     if expected is None:
         if ports["save"]["count"] != ports["read"]["count"]:
             raise ValueError(f"Save/read data counts differ: {ports}")
@@ -271,7 +284,7 @@ def measure_retile_groups(lines, size):
         groups.append({
             "group": start // group_size, "count": len(group),
             "first_cycle": group[0], "last_cycle": group[-1],
-            "throughput": len(group) / (group[-1] - group[0]),
+            "throughput": len(group) / (group[-1] - group[0] + 1),
             "idle_cycles_within_group": group[-1] - group[0] - (len(group) - 1),
             "idle_cycles_before_group": None if start == 0 else group[0] - cycles[start - 1] - 1,
         })
@@ -319,7 +332,78 @@ def accumulation_scalar_width():
     return int(scalar[1])
 
 
-def validate_payloads(lines, size, mode):
+def validate_boundaries(lines, size, mode):
+    """Check physical/logical stops against reduction, replay, or reshape semantics."""
+    tags = {"save": [], "read": []}
+    pattern = re.compile(r"Tag_(?:Tile|Scalar)\s+'h[0-9a-fA-F]+,\s*(\d+),\s*(\d+)")
+    ends = 0
+    for line in lines:
+        if END in line:
+            ends += 1
+        if not DATA.search(line):
+            continue
+        port = "save" if SAVE.search(line) else "read" if "Printer received message:" in line else None
+        if port is None:
+            continue
+        match = pattern.search(line)
+        if match is None:
+            raise ValueError(f"Cannot decode {port} stop tokens")
+        if port == "read" and ends:
+            raise ValueError("Data followed the Printer end token")
+        tags[port].append(tuple(map(int, match.groups())))
+    if ends != 1:
+        raise ValueError(f"Expected one Printer end token, observed {ends}")
+    saved = tags["save"]
+    if len(saved) != MODES[mode]["save"](size):
+        raise ValueError("Unexpected input count for boundary oracle")
+    expected = list(saved)
+    if mode == "repeat":
+        expected = []
+        for start in range(0, len(saved), size):
+            chunk = saved[start:start + size]
+            for repeat in range(REPEAT_COUNT):
+                expected.extend((min(st, 1) if repeat + 1 < REPEAT_COUNT else st, tst)
+                                for st, tst in chunk)
+    elif mode == "accum_chunk":
+        expected = [(saved[end][0] - 1, saved[end][1]) for end in range(size - 1, len(saved), size)]
+    elif mode == "accum_group":
+        expected = []
+        for start in range(0, len(saved), ACCUM_CHUNKS * size):
+            expected.extend(saved[start:start + size - 1])
+            st, tst = saved[start + ACCUM_CHUNKS * size - 1]
+            expected.append((st - 1, tst))
+    elif mode.startswith("retile"):
+        geometry = retile_geometry(size)
+        order = retile_indices(CHUNKS, size, geometry["m"], geometry["n"])
+        if mode == "retile_l2b":
+            dims = [geometry["m"], geometry["n"], geometry["rows_per_mgroup"], geometry["cols_per_chunk"]]
+            expected = []
+            for index, original in enumerate(order):
+                count, stop = index + 1, 0
+                for extent in reversed(dims):
+                    if count % extent:
+                        break
+                    stop += 1
+                    count //= extent
+                if index + 1 == len(order):
+                    stop = saved[-1][0] + 2
+                expected.append((stop, saved[original][1]))
+        else:
+            expected = [None] * len(saved)
+            for source, target in enumerate(order):
+                stop = 1 if (target + 1) % size == 0 else 0
+                if target + 1 == len(saved):
+                    stop = saved[-1][0] - 2
+                expected[target] = (stop, saved[source][1])
+    if tags["read"] != expected:
+        mismatch = next((i for i, pair in enumerate(zip(tags["read"], expected)) if pair[0] != pair[1]),
+                        min(len(tags["read"]), len(expected)))
+        raise ValueError(f"Stop-token mismatch at output {mismatch}: "
+                         f"got {tags['read'][mismatch:mismatch+1]}, expected {expected[mismatch:mismatch+1]}")
+    return {"status": "passed", "checked_flits": len(expected), "end_tokens": ends}
+
+
+def validate_payloads(lines, size, mode, scalar_width=None):
     """Check PMU output against its captured input, preserving chunk order.
 
     Baseline, repeat, and retile preserve payload bits; accumulation performs
@@ -358,7 +442,7 @@ def validate_payloads(lines, size, mode):
             for index, payload in zip(order, saved):
                 expected[index] = payload
     if mode.startswith("accum"):
-        width = accumulation_scalar_width()
+        width = accumulation_scalar_width() if scalar_width is None else scalar_width
         if mode == "accum_chunk":
             expected = [add_payloads(saved[start:start + size], width)
                         for start in range(0, len(saved), size)]

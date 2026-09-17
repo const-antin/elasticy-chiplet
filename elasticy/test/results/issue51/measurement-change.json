@@ -1,0 +1,10 @@
+{
+  "changed_functions": [
+    "measure",
+    "measure_retile_groups"
+  ],
+  "encoding_and_payload_boundary_oracles_unchanged": true,
+  "previous_sha256": "7f1ea246fd64a967914c84ef5546d94a17fe0dc51e0caee5924e26fc857945be",
+  "current_sha256": "64ad04a3adcbd62db9954e994eead42fbba965e57cce79eb9f67b9c5b3ddf396",
+  "note": "Both denominators now include the final cycle. Qualification comparisons already derived inclusive rates from unchanged counts and cycle bounds; no hardware measurement changed."
+}

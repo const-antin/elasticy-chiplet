@@ -66,7 +66,7 @@ module mkSimpleMemorySystemTest(Test);
     let fsm <- mkAutoFSM(
         seq 
             action 
-                let x <- mmu_units[0][0].set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                let x <- mmu_units[0][0].set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                     passthrough: False,
                     rank: 1,
                     data_input_idx: 0,

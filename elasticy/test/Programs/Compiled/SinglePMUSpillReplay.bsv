@@ -80,7 +80,7 @@ ReconfigurableIO_3META_Config config_io = ReconfigurableIO_3META_Config {
 // ---- PMU feeder: store the stream, self-loop-repeat it twice, emit to printer.
 //      Modeled on ParGemm4_1152 config_9 (internally consistent self-loop). ----
 ReconfigurablePMU_3META_COMPUTE_Config config_pmu = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         rank: 4, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1,
         data_output_idx: 0, storage_limit: 10, evict_priority: tagged Valid 4,
         accum_rank: tagged Invalid,

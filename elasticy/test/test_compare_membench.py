@@ -38,8 +38,8 @@ class ComparisonTests(unittest.TestCase):
             ):
                 path = assessment.parent / layer / "storage_limit_2/results.json"
                 path.parent.mkdir(parents=True)
-                timing = dict(count=32, first_cycle=10, last_cycle=10 + span)
-                point = dict(tiles=1, save=timing, read=timing,
+                timing = dict(count=64, first_cycle=10, last_cycle=10 + span)
+                point = dict(tiles=2, save=timing, read=timing,
                              payload_correctness=dict(status="passed"))
                 path.write_text(json.dumps(dict(system="full", mode="baseline",
                                                 storage_limit=2, points=[point])))
@@ -47,7 +47,7 @@ class ComparisonTests(unittest.TestCase):
                 paths.append(path)
             (assessment / "graph-inputs.json").write_text(json.dumps(dict(input_sha256=hashes)))
             points, sources = load_pdf_reference(assessment)
-            key = ("baseline", 2, 1, "save")
+            key = ("baseline", 2, 2, "save")
             self.assertEqual(points[key]["last_cycle"], 100)
             self.assertEqual(sources[key], str(paths[-1].relative_to(root)))
             paths[-1].write_text(paths[-1].read_text() + "\n")
