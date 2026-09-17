@@ -1,6 +1,6 @@
 # elasticy-integrated
 
-Integration repository containing **hwsim** (elasticy-compiler) and **elasticy**, with **step_tl** (STeP) as a submodule, for end-to-end accelerator simulation. External build dependencies also remain submodules.
+Monorepo containing **step_tl** (STeP), **hwsim** (elasticy-compiler), and **elasticy** for end-to-end accelerator simulation. Component histories are retained; external build dependencies remain submodules.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ cd elasticy-integrated
 ./scripts/bootstrap.sh
 ```
 
-> Use `./scripts/bootstrap.sh` to initialize `step_tl`, its nested dependencies, and the other build dependencies. Optional `hwsim/bluespec` and `elasticy_fpga` checkouts are not needed for the standard simulation flow.
+> Use `./scripts/bootstrap.sh` to initialize build dependencies. Optional `hwsim/bluespec` and `elasticy_fpga` checkouts are not needed for the standard simulation flow.
 
 ### Prerequisites
 
@@ -227,8 +227,10 @@ make doctor                  # check toolchain availability
 
 ## Submodules
 
-`step_tl` is pinned to a commit in [stanford-ppl/step_tl](https://github.com/stanford-ppl/step_tl). Its `step_perf_ir` and `step-perf` dependencies are managed by its own `.gitmodules`.
-
-`hwsim` and `elasticy` are ordinary directories in this repository.
+| Submodule | Branch |
+|-----------|--------|
+| `step_tl` | `hwsim` |
+| `hwsim` | `feature/parallel-downtiler-with-placer` |
+| `elasticy` | `feature/throughput_focused` |
 
 After changing the parent revision, run `./scripts/bootstrap.sh` to select its pinned, compatible dependencies.

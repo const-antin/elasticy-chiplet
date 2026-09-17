@@ -1,0 +1,2 @@
+model_name,batch,stdev,start,end,cycles,flops,on_chip_mem_byte,off_chip_traffic_byte,allocated_flops
+Qwen30B,64,1034,1,64,1537008,2990850048,280692034,660161536,918528

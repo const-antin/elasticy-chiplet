@@ -3,9 +3,9 @@
 submodules:
 	./scripts/bootstrap.sh
 
-# Compatibility alias: keep the recorded submodule pins.
+# Compatibility alias: first-party code follows the monorepo branch.
 submodules-remote: submodules
-	@echo "Submodules initialized at their recorded pins."
+	@echo "First-party components are integrated; dependency pins were preserved."
 
 doctor:
 	@echo "python3: $$(python3 --version 2>&1 || true)"
