@@ -2,7 +2,7 @@
 import unittest
 import random
 
-from pmu_shuffle_model import PhysicalTile, Tile, shuffle, shuffle_physical
+from pmu_shuffle_model import MASK_BITS, PhysicalTile, Tile, local_mask, shuffle, shuffle_physical
 
 
 def downtile(tiles, rows, cols):
@@ -69,6 +69,45 @@ class ShuffleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     shuffle(tiles, masks, rank)
 
+    def test_offset_is_pure_index_translation(self):
+        source = [Tile((i, i), 2 if i == 7 else i % 2) for i in range(8)]
+        masks = [0b1010, 0b0110, 0b1100, 0b1010]
+        reference = shuffle(source, masks, 2)
+        for offset in (1, 64, 127, 128, 200):
+            with self.subTest(offset=offset):
+                self.assertEqual(shuffle(source, [m << offset for m in masks], 2, offset),
+                                 reference)
+
+    def test_offset_ignores_global_indices_outside_the_window(self):
+        # Bits below the offset, and at or above offset + 128, belong to the
+        # other shuffles partitioning the same global mask stream.
+        source = [Tile((i, i), 2 if i == 7 else i % 2) for i in range(8)]
+        masks = [0b1010, 0b0110, 0b1100, 0b1010]
+        noisy = [(m << 64) | 0xF | (1 << 200) for m in masks]
+        self.assertEqual(shuffle(source, noisy, 2, 64), shuffle(source, masks, 2))
+
+    def test_partitioned_shuffles_split_one_global_mask_stream(self):
+        # Global experts 0..255 across two shuffles of 128 buckets each.
+        source = [Tile(1, 2)]
+        global_masks = [(1 << 3) | (1 << 130)]
+        self.assertEqual(shuffle(source, global_masks, 2, 0), [Tile(1, 3)])
+        self.assertEqual(shuffle(source, global_masks, 2, 128), [Tile(1, 3)])
+        self.assertEqual(local_mask(global_masks[0], 0), 1 << 3)
+        self.assertEqual(local_mask(global_masks[0], 128), 1 << 2)
+
+    def test_mask_with_no_bucket_in_the_window_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "offset window"):
+            shuffle([Tile(1, 2)], [1 << 130], 2, 0)
+        with self.assertRaisesRegex(ValueError, "offset window"):
+            shuffle([Tile(1, 2)], [1], 2, 128)
+
+    def test_offset_bounds(self):
+        for offset in (-1, MASK_BITS, MASK_BITS + 1):
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "offset"):
+                shuffle([Tile(1, 2)], [1], 2, offset)
+        with self.assertRaisesRegex(ValueError, "one index tile"):
+            shuffle([Tile(1, 2)], [1 << MASK_BITS], 2, MASK_BITS - 1)
+
     def test_promotion_covers_every_piece_of_final_logical_tile(self):
         source = downtile([Tile("a", 1), Tile("b", 2)], 2, 3)
         output = shuffle_physical(source, [2, 1], 2)
@@ -94,8 +133,14 @@ class ShuffleTests(unittest.TestCase):
                         source.append(Tile((region, segment, piece), st))
                 source[-1] = Tile(source[-1].payload, rank + rng.randrange(3))
             rows, cols = rng.randrange(1, 4), rng.randrange(1, 5)
-            with self.subTest(case=case, rank=rank, rows=rows, cols=cols):
+            # Shifting every mask by a shared offset must leave the result
+            # unchanged, and must survive downtiling the same way.
+            offset = rng.choice((0, 1, 64, 128, 384))
+            shifted = [m << offset for m in masks]
+            with self.subTest(case=case, rank=rank, rows=rows, cols=cols, offset=offset):
                 self.assertEqual(shuffle_physical(downtile(source, rows, cols), masks, rank),
+                                 downtile(shuffle(source, masks, rank), rows, cols))
+                self.assertEqual(shuffle_physical(downtile(source, rows, cols), shifted, rank, 2, offset),
                                  downtile(shuffle(source, masks, rank), rows, cols))
 
 

@@ -15,7 +15,8 @@ import PMUShuffleWrapper::*;
 // File-driven checks let one hardware build run many independent fixtures.
 // Records are {t_st[3:0], st[3:0], payload[127:0]}; payloads are zero-extended
 // to the hardware Tile. Config words: inputs, masks, outputs, logical rank,
-// input-gap period, output-gap period.
+// input-gap period, output-gap period, required-spill flags, index offset.
+// Mask records are global expert masks; the PMU shifts them by the offset.
 module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
     Vector#(NUM_DIRS, Bool) neighbors = replicate(False);
     neighbors[3] = use_neighbor;
@@ -58,7 +59,7 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         endrule
     end
     RegFile#(Bit#(16), Bit#(136)) inputs <- mkRegFileLoad("shuffle_input.hex", 0, 65535);
-    RegFile#(Bit#(16), Bit#(128)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
+    RegFile#(Bit#(16), Bit#(512)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
     RegFile#(Bit#(16), Bit#(136)) expected <- mkRegFileLoad("shuffle_expected.hex", 0, 65535);
     RegFile#(Bit#(1), Bit#(256)) cfg <- mkRegFileLoad("shuffle_config.hex", 0, 0);
     Bit#(256) config_word = cfg.sub(0);
@@ -92,7 +93,8 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
     mkAutoFSM(seq
         pmu.reconfigure(tagged Valid (truncate(unpack(config_word[127:96])) + 2), tagged Valid 1,
             tagged Invalid, 0, 0, False, tagged Invalid, False, False, False);
-        pmu.configure_shuffle(truncate(unpack(config_word[127:96])));
+        pmu.configure_shuffle(truncate(unpack(config_word[127:96])),
+            truncate(unpack(config_word[255:224])));
         running <= True;
         await(round_done);
         running <= False;
@@ -105,7 +107,8 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         endaction
         pmu.reconfigure(tagged Valid (truncate(unpack(config_word[127:96])) + 2), tagged Valid 1,
             tagged Invalid, 0, 0, False, tagged Invalid, False, False, False);
-        pmu.configure_shuffle(truncate(unpack(config_word[127:96])));
+        pmu.configure_shuffle(truncate(unpack(config_word[127:96])),
+            truncate(unpack(config_word[255:224])));
         running <= True;
         await(False);
     endseq);

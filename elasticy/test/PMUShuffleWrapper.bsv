@@ -59,10 +59,11 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
         Bool accum_t_st, Bool promote_t_st, Bool passthrough);
         rank <= fromMaybe(0, new_rank);
     endmethod
-    method Action configure_shuffle(StopToken logical_rank);
+    method Action configure_shuffle(StopToken logical_rank, ShuffleOffset index_offset);
         unit.set_new_config(tagged Valid tagged Tag_Shuffle ShuffleConfig {
             data_input_idx: 0, index_input_idx: 1, data_output_idx: 0,
-            rank: rank, logical_rank: logical_rank, evict_priority: tagged Valid 1 });
+            rank: rank, logical_rank: logical_rank, index_offset: index_offset,
+            evict_priority: tagged Valid 1 });
     endmethod
     method Action set_default = noAction;
     method Bool is_active = data_accepted || index_accepted;

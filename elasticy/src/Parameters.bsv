@@ -52,6 +52,11 @@ typedef 256 ReconfigFragmentBits;
 
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+// Shuffle subtracts this many positions from every incoming expert index, so a
+// single PMU's 128 buckets can cover one slice of a larger global expert count.
+// The index tile carries the global multihot mask, so the largest usable offset
+// is one bit short of the tile width.
+typedef UInt#(TLog#(SizeOf#(Tile))) ShuffleOffset;
 typedef Bit#(128) Selector;
 
 typedef 128 NUM_PCU_INSTRUCTIONS;

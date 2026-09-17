@@ -1257,7 +1257,7 @@ module mkCachePMU#(
             rg_accum_is_close <= False;
         endmethod
 
-        method Action configure_shuffle(StopToken logical_rank);
+        method Action configure_shuffle(StopToken logical_rank, ShuffleOffset index_offset);
             $fatal(1, "shuffle requires the linked-storage PMU backend");
         endmethod
 

@@ -110,7 +110,7 @@ module mkMemoryUnit#(
     Reg#(UInt#(8)) rg_par_credit_ref_ctr   <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
-    Reg#(Maybe#(StopToken)) rg_shuffle_setup <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Tuple2#(StopToken, ShuffleOffset))) rg_shuffle_setup <- mkReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
     // Release-on-end-token counts its single chunk once, whether it was closed by a
     // max-rank stop token, by the trailing end token, or by both. Rearms per stream
@@ -155,8 +155,8 @@ module mkMemoryUnit#(
     BSV_PMU_IFC pmu <- mkBSV_PMU(
         unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
 
-    rule finish_shuffle_config (rg_shuffle_setup matches tagged Valid .logical_rank);
-        pmu.configure_shuffle(logical_rank);
+    rule finish_shuffle_config (rg_shuffle_setup matches tagged Valid {.logical_rank, .index_offset});
+        pmu.configure_shuffle(logical_rank, index_offset);
         rg_shuffle_setup <= tagged Invalid;
         configured <= CONFIGURED;
     endrule
@@ -506,14 +506,14 @@ module mkMemoryUnit#(
         Maybe#(UInt#(8)) new_evict_priority = tagged Invalid;
         Maybe#(StopToken) new_accum_rank = tagged Invalid;
         Bool shuffle_enabled = False;
-        Maybe#(StopToken) shuffle_setup = tagged Invalid;
+        Maybe#(Tuple2#(StopToken, ShuffleOffset)) shuffle_setup = tagged Invalid;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Shuffle .sh: begin
                     if (sh.data_input_idx == sh.index_input_idx)
                         $fatal(1, "shuffle data and index inputs must use distinct ports");
                     shuffle_enabled = True;
-                    shuffle_setup = tagged Valid sh.logical_rank;
+                    shuffle_setup = tagged Valid tuple2(sh.logical_rank, sh.index_offset);
                     rg_data_in_idx <= sh.data_input_idx;
                     rg_token_in_idx <= sh.index_input_idx;
                     rg_data_out_idx <= sh.data_output_idx;

@@ -1046,15 +1046,19 @@ typedef struct {
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
-// Shuffle uses the PMU's second input for a nonzero 128-bit multihot mask.
-// There is no reference/index output. rank includes physical tile dimensions;
-// logical_rank is the original rank before downtiling.
+// Shuffle uses the PMU's second input for a nonzero multihot mask carried in
+// the low bits of an index tile. There is no reference/index output. rank
+// includes physical tile dimensions; logical_rank is the original rank before
+// downtiling. index_offset is subtracted from every global expert index, so
+// local bucket b holds global expert index_offset + b; global indices outside
+// [index_offset, index_offset + 128) belong to another shuffle and are ignored.
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) data_input_idx;
     UInt#(TLog#(NUM_PORTS)) index_input_idx;
     UInt#(TLog#(NUM_PORTS)) data_output_idx;
     StopToken rank;
     StopToken logical_rank;
+    ShuffleOffset index_offset;
     Maybe#(UInt#(8)) evict_priority;
 } ShuffleConfig deriving (Bits, FShow, Eq);
 
