@@ -1,4 +1,4 @@
-"""First 16 tokens of recorded SmallerMixtral routing, fixed tiles N=32/F=64."""
+"""First 16 tokens of recorded SmallerMixtral routing, fixed tiles N=16/F=64."""
 
 from programs._shuffle_moe_common import build_shuffle_moe
 

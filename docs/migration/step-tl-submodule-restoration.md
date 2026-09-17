@@ -1,5 +1,9 @@
 # STeP Shuffle submodule integration
 
+Current example configuration: 16 input tokens with static N=16/F=64 tiles.
+This configuration passes the full pipeline, including hardware control-flow
+simulation. Earlier configurations and their failures are retained below.
+
 The parent branch `codex/shuffle-isca` restores `step_tl` as a gitlink to
 `https://github.com/stanford-ppl/step_tl.git`. The nested branch with the same
 name starts at `isca_bench` (`c48238f`) and merges the imported main frontend
@@ -186,3 +190,22 @@ metadata, with limits of 2,000,000 cycles and 3,600 seconds. It ended with
 back. This was a storage failure, not a timeout.
 
 Run artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-n2vbbg1m/`.
+
+## N=16 padding: full pipeline passes
+
+With the same 16 real tokens, reducing tile N from 32 to 16 pads each of the
+eight experts to 16 rows. This produces 128 contribution rows / 4,096 physical
+tiles for the final Shuffle, and 31 output token IDs including padding.
+
+All stages passed: step-perf at 233,517 cycles, dfsim at 77,328 cycles,
+placement, encoding, and DAM/Bluesim hardware at 125,936 execution cycles.
+The hardware reported global done at cycle 126,065 and 143 quiet cycles;
+wall time was approximately 264 seconds. The fabric remained 4x4 chiplets
+with GRID_N=1 and four-bit scalars. Tensor reads/writes remained mocked;
+routing metadata was real. This validates hardware control-flow completion,
+not full hardware floating-point numerics.
+
+Artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-880ym3zx/`,
+including `report.json` and `driver.log`. The complete driver command was
+the documented flow with `-csdpxe`, `--dfsim-timeout-secs 300` and
+`--dam-timeout-secs 3600`.

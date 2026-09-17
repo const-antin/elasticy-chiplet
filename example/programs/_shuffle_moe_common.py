@@ -19,7 +19,7 @@ def build_shuffle_moe(*, seed: int, recorded_mixtral: bool):
         with np.load(trace) as archive:
             # Use the first 16 tokens of the recorded batch.
             indices = torch.from_numpy(archive["data"][:16].copy()).long()
-        experts, dim, hidden, tile_n, tile_f = 8, 512, 1792, 32, 64
+        experts, dim, hidden, tile_n, tile_f = 8, 512, 1792, 16, 64
     else:
         # Includes an unused expert and multiple physical pieces per logical row.
         indices = torch.tensor([[3, 1], [1, 0], [3, 1], [0, 3], [1, 3],
