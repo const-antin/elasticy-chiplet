@@ -169,3 +169,20 @@ Tensor payloads were mocked and routing metadata remained real.
 
 Run artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-j93v439r/`;
 the terminal error is in `driver.log` and `chip_14.log`.
+
+## Reduced 16-token run
+
+The example now takes the first 16 tokens, retaining N=32/F=64. Expert counts
+are `[5,3,4,2,4,1,5,8]`. All eight experts still pad to 32 rows, so the
+output Shuffle requires the same 256 contribution rows / 8,192 physical
+tiles. There are 47 output token IDs including padding.
+
+Step-perf passed at 465,205 cycles; dfsim passed at 129,699 cycles; placement
+and encoding passed. The DAM/Bluesim hardware run used a 4x4 chiplet grid,
+GRID_N=1, four-bit scalars, mocked tensor reads/writes and real routing
+metadata, with limits of 2,000,000 cycles and 3,600 seconds. It ended with
+`OUT OF STORAGE` at driver cycle 231,917 on chiplet 14, again reporting
+1,024 on-chip + 4,096 off-chip + 2,040 neighbor-spilled tiles and no reads
+back. This was a storage failure, not a timeout.
+
+Run artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-n2vbbg1m/`.
