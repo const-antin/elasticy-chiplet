@@ -858,6 +858,8 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         },
 
         // other ops unchanged
+        MultihotToU64(..) => "MULTIHOT_TO_U64",
+        U64ToMultihot(..) => "U64_TO_MULTIHOT",
         Exp(..) => "EXP_BF16",
         Silu(..) => "SILU_BF16",
         RowWiseSum(..) => "ROWWISE_SUM_BF16",
@@ -885,6 +887,17 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         MaskRow(..) => "MASK_ROW_BF16",
         RetileRow(..) => "RETILE_ROW_BF16",
         _ => "UNKNOWN_OP",
+    }
+}
+
+fn scalar_routing_opcode(map: &nodes::Map) -> Option<&'static str> {
+    use crate::hwsim::graph::{function::{Operation::*, BaseOp, Value, ValueType}, tile::SymTileDim};
+    if map.tile_size != Some([SymTileDim::Static(1), SymTileDim::Static(1)]) { return None; }
+    match &map.func.operations.first()?.0 {
+        ToConstInt(BaseOp::Constant(Value::UInt(_))) => Some("TO_CONST_U64"),
+        Mul(BaseOp::Variable(_, ValueType::UInt), BaseOp::Constant(Value::UInt(_))) => Some("MUL_CONST_U64"),
+        Add(BaseOp::Variable(_, ValueType::UInt), BaseOp::Variable(_, ValueType::UInt)) => Some("ADD_U64"),
+        _ => None,
     }
 }
 
@@ -917,6 +930,8 @@ pub fn extract_constant_from_typeless(f: &TypelessFunction) -> f32 {
             | Operation::Sub(_, BaseOp::Constant(Value::Float(v)))
             | Operation::Add(_, BaseOp::Constant(Value::Float(v)))
             | Operation::Div(_, BaseOp::Constant(Value::Float(v))) => *v as f32,
+
+            Operation::ToConstInt(BaseOp::Constant(Value::UInt(v))) => *v as f32,
 
             // fallback: no constant in the matched op
             _ => 0.0,
@@ -1004,7 +1019,7 @@ pub fn collect_compute_cfg_for_group(
         }
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
             if map_is_matmul(u) { continue; }
-            let opc = opcode_tok(&u.func.operations[0].0).to_string();
+            let opc = scalar_routing_opcode(u).unwrap_or_else(|| opcode_tok(&u.func.operations[0].0)).to_string();
             if n.get_inputs().len() == 1 {
                 let ii = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
@@ -1066,6 +1081,7 @@ pub struct ParallelCfg {
 
 #[derive(Clone, Debug)]
 pub enum PMUCfg {
+    Shuffle { data_input_idx: i32, index_input_idx: i32, data_output_idx: i32, index_output_idx: i32, rank: u32, logical_rank: u32, num_buckets: u32 },
     Bufferize {
         data_input_idx:  i32,
         data_output_idx: i32,
@@ -1129,6 +1145,11 @@ pub fn collect_pmu_cfg_for_group(
     for &idx in node_ids {
         let n = &nodes[idx];
         let id = n.get_id();
+        if let Some(s) = n.as_any().downcast_ref::<nodes::Shuffle>() {
+            let input = |ch| *in_lane.get(&ch).expect("Shuffle input has no assigned PMU lane") as i32;
+            let output = |ch| *ch_k.get(&ch).expect("Shuffle output has no assigned PMU lane") as i32;
+            m.insert(id, PMUCfg::Shuffle { data_input_idx: input(s.input), index_input_idx: input(s.index), data_output_idx: output(s.output), index_output_idx: output(s.index_output), rank: s.rank as u32, logical_rank: s.logical_rank as u32, num_buckets: s.num_buckets as u32 });
+        }
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
             let di = in_lane.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
@@ -1423,6 +1444,31 @@ pub fn collect_mmu_cfg_for_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_routing_arithmetic_opcodes_do_not_change_tensor_maps() {
+        use crate::hwsim::graph::{function::{Operation, BaseOp, Value, ValueType}, tile::SymTileDim::Static};
+        let unsigned = |i| BaseOp::Variable(i, ValueType::UInt);
+        for (operation, expected, count) in [
+            (Operation::Mul(unsigned(0), BaseOp::Constant(Value::UInt(28))), "MUL_CONST_U64", 1),
+            (Operation::ToConstInt(BaseOp::Constant(Value::UInt(28))), "TO_CONST_U64", 1),
+            (Operation::Add(unsigned(0), unsigned(1)), "ADD_U64", 2),
+        ] {
+            let inputs: Vec<_> = (0..count).map(|_| ChannelID::new()).collect();
+            let output = ChannelID::new();
+            let scalar = nodes::Map::new_with_tile_size(inputs.clone(), output,
+                TypelessFunction { operations: vec![(operation.clone(), vec![0])], n_inputs: count, n_outputs: 1 }, [Static(1), Static(1)]);
+            let mut tensor = scalar.clone(); tensor.tile_size = Some([Static(16), Static(16)]);
+            assert_eq!(scalar_routing_opcode(&tensor), None);
+            let id = scalar.id;
+            let cfg = collect_compute_cfg_for_group(&vec![Box::new(scalar)], &[0], &HashMap::from([(output, 2)]), &inputs.into_iter().enumerate().map(|(i, ch)| (ch, i as u32)).collect());
+            match &cfg[&id] {
+                ComputeCfg::UnaryMap { opc_tok, constant, .. } => { assert_eq!(opc_tok, expected); assert_eq!(*constant, 28.0); }
+                ComputeCfg::BinaryMap { opc_tok, .. } => assert_eq!(opc_tok, expected),
+                other => panic!("unexpected config: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     #[should_panic(expected = "masked retile extraction is not supported")]

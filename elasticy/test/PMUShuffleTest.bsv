@@ -14,8 +14,9 @@ import PMUShuffleWrapper::*;
 
 // File-driven checks let one hardware build run many independent fixtures.
 // Records are {t_st[3:0], st[3:0], payload[127:0]}; payloads are zero-extended
-// to the hardware Tile. Config words: inputs, masks, outputs, logical rank,
-// input-gap period, output-gap period.
+// to the hardware Tile. Config words: inputs, masks, outputs, ranks/buckets
+// (logical rank bits 7:0, physical rank 23:16, bucket count 31:24),
+// input-gap period, output-gap period, spill flags, expected mask count.
 module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
     Vector#(NUM_DIRS, Bool) neighbors = replicate(False);
     neighbors[3] = use_neighbor;
@@ -58,8 +59,12 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         endrule
     end
     RegFile#(Bit#(16), Bit#(136)) inputs <- mkRegFileLoad("shuffle_input.hex", 0, 65535);
-    RegFile#(Bit#(16), Bit#(128)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
+    RegFile#(Bit#(16), Bit#(136)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
     RegFile#(Bit#(16), Bit#(136)) expected <- mkRegFileLoad("shuffle_expected.hex", 0, 65535);
+    RegFile#(Bit#(16), Bit#(168)) expected_masks <- mkRegFileLoad("shuffle_expected_masks.hex", 0, 65535);
+    Reg#(UInt#(32)) masks_received <- mkReg(0);
+    Reg#(UInt#(32)) allowed_outputs <- mkReg(0);
+    Reg#(Bool) mask_end_received <- mkReg(False);
     RegFile#(Bit#(1), Bit#(256)) cfg <- mkRegFileLoad("shuffle_config.hex", 0, 0);
     Bit#(256) config_word = cfg.sub(0);
     Reg#(UInt#(32)) cycle <- mkReg(0);
@@ -90,9 +95,9 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         pmu.offchip_write_credit_grant(True);
     endrule
     mkAutoFSM(seq
-        pmu.reconfigure(tagged Valid (truncate(unpack(config_word[127:96])) + 2), tagged Valid 1,
+        pmu.reconfigure(tagged Valid (truncate(unpack(config_word[119:112]))), tagged Valid 1,
             tagged Invalid, 0, 0, False, tagged Invalid, False, False, False);
-        pmu.configure_shuffle(truncate(unpack(config_word[127:96])));
+        pmu.configure_shuffle(truncate(unpack(config_word[127:96])), unpack(config_word[127:120]));
         running <= True;
         await(round_done);
         running <= False;
@@ -100,12 +105,15 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
             sent <= 0;
             indexed <= 0;
             received <= 0;
+            masks_received <= 0;
+            allowed_outputs <= 0;
+            mask_end_received <= False;
             data_end <= False;
             index_end <= False;
         endaction
-        pmu.reconfigure(tagged Valid (truncate(unpack(config_word[127:96])) + 2), tagged Valid 1,
+        pmu.reconfigure(tagged Valid (truncate(unpack(config_word[119:112]))), tagged Valid 1,
             tagged Invalid, 0, 0, False, tagged Invalid, False, False, False);
-        pmu.configure_shuffle(truncate(unpack(config_word[127:96])));
+        pmu.configure_shuffle(truncate(unpack(config_word[127:96])), unpack(config_word[127:120]));
         running <= True;
         await(False);
     endseq);
@@ -129,51 +137,89 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
     rule drive_mask (running && !index_end);
         ChannelMessage message = ChannelMessage { id: gid, body: tagged Tag_EndToken };
         if (indexed < unpack(config_word[63:32]))
-            message.body = tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(masks.sub(truncate(pack(indexed)))), 0, 0);
+            begin
+            Bit#(136) record = masks.sub(truncate(pack(indexed)));
+            message.body = tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(record[127:0]), unpack(record[131:128]), unpack(record[135:132]));
+        end
         pmu.token_in.datain(pack(message));
     endrule
     rule accept_mask (running && pmu.token_in.accept);
         if (indexed == unpack(config_word[63:32])) index_end <= True;
         else indexed <= indexed + 1;
     endrule
-    rule receive_data (running && (config_word[191:160] == 0 || pack(cycle) % config_word[191:160] != 0)
-            &&& pmu.data_out.dataout matches tagged Valid .raw);
+    rule receive_mask (running && cycle % 7 != 0 &&& pmu.token_out.dataout matches tagged Valid .raw);
         ChannelMessage message = unpack(raw);
         if (message.body matches tagged Tag_Data {.payload, .st, .t_st}
                 &&& payload matches tagged Tag_Tile .tile) begin
-            Bit#(136) gold = expected.sub(truncate(pack(received)));
-            if (received >= unpack(config_word[95:64]) || tile != zeroExtend(gold[127:0])
+            Bit#(168) gold = expected_masks.sub(truncate(pack(masks_received)));
+            if (masks_received >= unpack(config_word[255:224]) || tile != zeroExtend(gold[127:0])
                 || pack(st) != gold[131:128] || pack(t_st) != gold[135:132]) begin
-                $display("FAIL shuffle output=%0d actual=%h st=%0d t_st=%0d expected=%h", received, tile, st, t_st, gold);
+                $display("FAIL shuffle bucket mask=%0d actual=%h st=%0d t_st=%0d expected=%h", masks_received, tile, st, t_st, gold);
                 $finish(1);
             end
-            if (received == 0) first_out <= cycle;
-            last_out <= cycle;
-            received <= received + 1;
+            allowed_outputs <= unpack(gold[167:136]);
+            masks_received <= masks_received + 1;
         end else if (message.body matches tagged Tag_EndToken) begin
-            if (received != unpack(config_word[95:64])) begin
-                $display("FAIL shuffle short output %0d", received);
+            if (masks_received != unpack(config_word[255:224])) begin
+                $display("FAIL shuffle short bucket masks");
                 $finish(1);
             end
-            if ((config_word[192] == 1 && neighbor_stores == 0)
-                || (config_word[193] == 1 && !local_offchip && !neighbor_offchip)) begin
-                $display("FAIL shuffle required spill path was not exercised");
-                $finish(1);
-            end
-            if (second_round) begin
-                $display("PASS shuffle inputs=%0d outputs=%0d first=%0d last=%0d", sent, received, first_out, cycle);
-                $display("SHUFFLE_TIMING input_first=%0d input_last=%0d output_first=%0d output_last=%0d", first_in, last_in, first_out, last_out);
-                $display("SHUFFLE_SPILL neighbor_stores=%0d local_offchip=%0d neighbor_offchip=%0d", neighbor_stores, local_offchip, neighbor_offchip);
-                $finish(0);
-            end else begin
-                round_done <= True;
-                second_round <= True;
-            end
+            mask_end_received <= True;
         end else begin
-            $display("FAIL shuffle unexpected output");
+            $display("FAIL shuffle unexpected bucket mask");
             $finish(1);
         end
-        pmu.data_out.ack;
+        pmu.token_out.ack;
+    endrule
+    rule receive_data (running && (config_word[191:160] == 0 || pack(cycle) % config_word[191:160] != 0)
+            &&& pmu.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage message = unpack(raw);
+        // The production wrapper buffers the two outputs independently. Its
+        // data end may be visible in the same cycle as the stalled mask end.
+        Bool wait_for_index_end = False;
+        if (message.body matches tagged Tag_EndToken)
+            wait_for_index_end = !mask_end_received;
+        if (!wait_for_index_end) begin
+            if (message.body matches tagged Tag_Data {.payload, .st, .t_st}
+                    &&& payload matches tagged Tag_Tile .tile) begin
+                Bit#(136) gold = expected.sub(truncate(pack(received)));
+                if (received >= allowed_outputs) begin
+                    $display("FAIL shuffle data arrived before bucket mask");
+                    $finish(1);
+                end
+                if (received >= unpack(config_word[95:64]) || tile != zeroExtend(gold[127:0])
+                    || pack(st) != gold[131:128] || pack(t_st) != gold[135:132]) begin
+                    $display("FAIL shuffle output=%0d actual=%h st=%0d t_st=%0d expected=%h", received, tile, st, t_st, gold);
+                    $finish(1);
+                end
+                if (received == 0) first_out <= cycle;
+                last_out <= cycle;
+                received <= received + 1;
+            end else if (message.body matches tagged Tag_EndToken) begin
+                if (!mask_end_received || received != unpack(config_word[95:64])) begin
+                    $display("FAIL shuffle short output %0d", received);
+                    $finish(1);
+                end
+                if ((config_word[192] == 1 && neighbor_stores == 0)
+                    || (config_word[193] == 1 && !local_offchip && !neighbor_offchip)) begin
+                    $display("FAIL shuffle required spill path was not exercised");
+                    $finish(1);
+                end
+                if (second_round) begin
+                    $display("PASS shuffle inputs=%0d outputs=%0d first=%0d last=%0d", sent, received, first_out, cycle);
+                    $display("SHUFFLE_TIMING input_first=%0d input_last=%0d output_first=%0d output_last=%0d", first_in, last_in, first_out, last_out);
+                    $display("SHUFFLE_SPILL neighbor_stores=%0d local_offchip=%0d neighbor_offchip=%0d", neighbor_stores, local_offchip, neighbor_offchip);
+                    $finish(0);
+                end else begin
+                    round_done <= True;
+                    second_round <= True;
+                end
+            end else begin
+                $display("FAIL shuffle unexpected output");
+                $finish(1);
+            end
+            pmu.data_out.ack;
+        end
     endrule
 endmodule
 

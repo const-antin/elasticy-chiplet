@@ -37,9 +37,17 @@ class ShuffleTests(unittest.TestCase):
         self.assertEqual(shuffle([Tile(1, 1), Tile(2, 1), Tile(3, 2)], [4, 4, 4], 2),
                          [Tile(1, 1), Tile(2, 1), Tile(3, 3)])
 
-    def test_zero_mask_is_outside_input_contract(self):
-        with self.assertRaisesRegex(ValueError, "nonzero"):
+    def test_zero_mask_rejects_entirely_empty_group(self):
+        with self.assertRaisesRegex(ValueError, "entirely empty"):
             shuffle([Tile(1, 2)], [0], 2)
+
+    def test_dropped_final_item_keeps_region_boundary(self):
+        self.assertEqual(shuffle([Tile(0, 0), Tile(1, 0), Tile(2, 1)], [4, 1, 0], 1),
+                         [Tile(1, 1), Tile(0, 2)])
+
+    def test_negative_mask_is_invalid(self):
+        with self.assertRaises(ValueError):
+            shuffle([Tile(1, 2)], [-1], 2)
 
     def test_higher_region_boundary(self):
         self.assertEqual(shuffle([Tile(1, 1), Tile(2, 5)], [1, 1], 2),
@@ -56,6 +64,11 @@ class ShuffleTests(unittest.TestCase):
     def test_inner_stops_preserved(self):
         self.assertEqual(shuffle([Tile(1, 0), Tile(2, 1), Tile(3, 2), Tile(4, 3)], [1, 1], 3),
                          [Tile(1, 0), Tile(2, 1), Tile(3, 2), Tile(4, 4)])
+
+    def test_scalar_stream_has_no_downtiling_dimensions(self):
+        source = [PhysicalTile(0, 0, 0), PhysicalTile(1, 0, 0), PhysicalTile(2, 1, 1)]
+        self.assertEqual(shuffle_physical(source, [4, 1, 0], 1, inner_rank=0),
+                         [PhysicalTile(1, 1, 1), PhysicalTile(0, 2, 2)])
 
     def test_empty_input(self):
         self.assertEqual(shuffle([], [], 2), [])

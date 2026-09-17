@@ -43,6 +43,10 @@ class ReaderHexTests(unittest.TestCase):
     def test_selector_transport_stays_128_bits(self):
         self.assertEqual(len(emitter._multihot_row_to_hex(np.array([1, 0]))), 32)
 
+    def test_selector_bit_index_matches_expert_index(self):
+        self.assertEqual(int(emitter._multihot_row_to_hex(np.array([1, 0, 0, 0])), 16), 1)
+        self.assertEqual(int(emitter._multihot_row_to_hex(np.array([0, 1, 0, 1])), 16), 10)
+
     def test_float_data_keeps_32_bit_transport(self):
         self.assertEqual(emitter._f32_hex_line(1.0), "3f800000")
 

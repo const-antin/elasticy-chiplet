@@ -45,6 +45,7 @@ pub trait NodeVisitor {
         visit_filter      => Filter,
         visit_take_last   => TakeLast,
         visit_partition   => Partition,
+        visit_shuffle => Shuffle,
         visit_promote     => Promote,
         visit_promote_outer => PromoteOuter,
         visit_inline_outer_end => InlineOuterEnd,

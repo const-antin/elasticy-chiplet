@@ -519,6 +519,10 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
         )
     }
 
+    fn visit_shuffle(&mut self, node: &crate::hwsim::graph::nodes::Shuffle) -> Box<dyn std::any::Any> {
+        Box::new(simple_propagation!(self, node.input, node.output))
+    }
+
     fn visit_partition(
         &mut self,
         node: &crate::hwsim::graph::nodes::Partition,

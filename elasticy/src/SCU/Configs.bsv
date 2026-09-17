@@ -670,6 +670,12 @@ typedef enum {
     ISEQUAL_BF16,
     MASK_ROW_BF16,
     RETILE_ROW_BF16,
+    // Integer metadata conversions used by Shuffle expert/token routing.
+    MULTIHOT_TO_U64,
+    U64_TO_MULTIHOT,
+    MUL_CONST_U64,
+    TO_CONST_U64,
+    ADD_U64,
     UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
@@ -677,7 +683,8 @@ typedef struct {
     Opcode opc;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    // bf16 immediate for the *_CONST_* opcodes.
+    // bf16 immediate for tensor *_CONST_* opcodes; raw unsigned immediate
+    // for MUL_CONST_U64 and TO_CONST_U64 metadata operations.
     Bit#(16) constant;
 } UnaryMapConfig deriving (Bits, FShow, Eq);
 
@@ -1046,13 +1053,15 @@ typedef struct {
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
-// Shuffle uses the PMU's second input for a nonzero 128-bit multihot mask.
-// There is no reference/index output. rank includes physical tile dimensions;
+// Shuffle consumes 128-bit multihot masks and emits one one-hot mask per bucket.
+// A zero mask drops its input item. rank includes physical tile dimensions;
 // logical_rank is the original rank before downtiling.
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) data_input_idx;
     UInt#(TLog#(NUM_PORTS)) index_input_idx;
     UInt#(TLog#(NUM_PORTS)) data_output_idx;
+    UInt#(TLog#(NUM_PORTS)) index_output_idx;
+    UInt#(8) num_buckets;
     StopToken rank;
     StopToken logical_rank;
     Maybe#(UInt#(8)) evict_priority;

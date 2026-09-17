@@ -46,8 +46,8 @@ interface BSV_PMU_IFC;
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
     method Action set_default();
     // Select shuffle after ordinary reconfigure has installed the physical rank.
-    // token_in carries 128-bit masks in Tag_Tile; only data_out is produced.
-    method Action configure_shuffle(StopToken logical_rank);
+    // token_in carries multihot masks; token_out emits one-hot bucket masks.
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets);
     method Bool is_active();
     method Action print_stats();
     method Bool offchip_read_credit_wanted();
@@ -286,6 +286,13 @@ module mkBSV_PMU#(
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
     Reg#(StopToken) rg_shuffle_logical_rank <- mkConfigReg(0);
     Reg#(Bit#(128)) rg_shuffle_mask <- mkReg(0);
+    Reg#(Bool) rg_shuffle_mask_present <- mkReg(False);
+    Reg#(Bool) rg_shuffle_group_open <- mkReg(False);
+    Reg#(StopToken) rg_shuffle_index_st <- mkReg(0);
+    Reg#(UInt#(8)) rg_shuffle_num_buckets <- mkConfigReg(128);
+    Reg#(Maybe#(ChannelMessageBits)) rg_shuffle_index_out <- mkReg(tagged Invalid);
+    Reg#(Bool) rg_shuffle_announced <- mkReg(False);
+    PulseWire pw_shuffle_index_ack <- mkPulseWire;
     Reg#(Bit#(128)) rg_shuffle_remaining <- mkReg(0);
     Reg#(Bit#(128)) rg_shuffle_valid <- mkReg(0);
     Reg#(UInt#(7)) rg_shuffle_bucket <- mkReg(0);
@@ -912,23 +919,73 @@ module mkBSV_PMU#(
         endaction
     endfunction
 
-    rule shuffle_accept_mask (rg_shuffle && !rg_shuffle_draining && rg_shuffle_mask == 0
+    rule shuffle_accept_mask (rg_shuffle && !rg_shuffle_draining && !rg_shuffle_mask_present
             && !rg_space_req_in_flight && !rg_evicting && !w_reconfiguring
             &&& w_token_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_Data {.payload, .st, .t_st}
             &&& payload matches tagged Tag_Tile .bits);
         Bit#(128) mask = truncate(bits);
-        if (mask == 0)
-            $fatal(1, "shuffle requires a nonzero mask");
+        if ((mask >> rg_shuffle_num_buckets) != 0)
+            $fatal(1, "shuffle mask exceeds configured bucket count");
+        rg_shuffle_mask_present <= True;
+        rg_shuffle_group_open <= True;
+        rg_shuffle_index_st <= st;
         rg_shuffle_mask <= mask;
         rg_shuffle_remaining <= mask;
         UInt#(7) bucket = firstShuffleBucket(mask);
-        selectShuffleBucket(bucket, True, True);
+        if (mask != 0) selectShuffleBucket(bucket, True, True);
         rg_shuffle_segment_start <= True;
         w_token_in_accept <= True;
     endrule
 
-    rule shuffle_begin_bucket (rg_shuffle && rg_shuffle_draining && !rg_shuffle_reading
+    // Keep mask publication and acknowledgement outside ordinary PMU rules.
+    // Start the read only after the consumer has accepted its bucket selector.
+    rule shuffle_announce_bucket (rg_shuffle && rg_shuffle_draining && !rg_shuffle_reading
+            && !rg_shuffle_announced && !isValid(rg_shuffle_index_out));
+        UInt#(7) bucket = firstShuffleBucket(rg_shuffle_valid);
+        Bool final_bucket = (rg_shuffle_valid & ~(1 << bucket)) == 0;
+        StopToken stop = final_bucket ? rg_shuffle_region_st - (rg_rank - 1) : 0;
+        TileSt tile_stop = final_bucket ? rg_shuffle_region_t_st - (rg_shuffle_logical_rank - 1) : 0;
+        Bit#(128) mask = 1 << bucket;
+        rg_shuffle_index_out <= tagged Valid pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(mask), stop, tile_stop),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+        });
+    endrule
+
+    rule shuffle_ack_index (pw_shuffle_index_ack);
+        if (isValid(rg_shuffle_index_out)) begin
+            rg_shuffle_index_out <= tagged Invalid;
+            rg_shuffle_announced <= True;
+        end else
+            rg_token_et_pending[1] <= False;
+    endrule
+
+    rule shuffle_drop_item (rg_shuffle && rg_shuffle_mask_present && rg_shuffle_mask == 0
+            && !rg_shuffle_draining && !w_reconfiguring
+            &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data {.payload, .st, .t_st}
+            &&& payload matches tagged Tag_Tile .bits);
+        w_data_in_accept <= True;
+        rg_shuffle_logical_start <= st >= rg_rank - rg_shuffle_logical_rank;
+        if (st >= rg_rank - 1) begin
+            if (st - (rg_rank - 1) != rg_shuffle_index_st)
+                $fatal(1, "shuffle input and index stop levels do not match");
+            rg_shuffle_mask_present <= False;
+        end
+        if (st >= rg_rank) begin
+            if (st == maxBound || t_st == maxBound)
+                $fatal(1, "shuffle stop level overflow");
+            if (rg_shuffle_valid == 0)
+                $fatal(1, "entirely empty shuffle groups are unsupported");
+            rg_shuffle_draining <= True;
+            rg_shuffle_region_st <= st;
+            rg_shuffle_region_t_st <= t_st;
+            rg_shuffle_context <= False;
+        end
+    endrule
+
+    rule shuffle_begin_bucket (rg_shuffle && rg_shuffle_draining && !rg_shuffle_reading && rg_shuffle_announced
             && !isValid(rg_next_to_dequeue) && !isValid(rg_next_pending_load)
             && !rg_emit_cooldown && !isValid(rg_pending_nk_none_on[0])
             && !isValid(rg_pending_nk_none_oc[0]));
@@ -1461,11 +1518,16 @@ module mkBSV_PMU#(
                     rg_shuffle_segment_start <= False;
                     rg_shuffle_logical_start <= st_val >= rg_rank - rg_shuffle_logical_rank;
                     if (st_val >= rg_rank - 1) begin
+                        if (st_val - (rg_rank - 1) != rg_shuffle_index_st)
+                            $fatal(1, "shuffle input and index stop levels do not match");
+                        rg_shuffle_mask_present <= False;
                         rg_shuffle_mask <= 0;
                         rg_shuffle_remaining <= 0;
                     end else
                         rg_shuffle_remaining <= rg_shuffle_mask;
                     if (st_val >= rg_rank) begin
+                        if (st_val == maxBound || t_st_val == maxBound)
+                            $fatal(1, "shuffle stop level overflow");
                         rg_shuffle_draining <= True;
                         rg_shuffle_region_st <= st_val;
                         rg_shuffle_region_t_st <= t_st_val;
@@ -2619,13 +2681,28 @@ module mkBSV_PMU#(
         end
     endrule
 
-    rule shuffle_end (rg_shuffle && rg_token_stream_closed && !rg_shuffle_draining && rg_shuffle_mask == 0
+    rule shuffle_end (rg_shuffle && rg_token_stream_closed && !rg_shuffle_draining && !rg_shuffle_mask_present
             && !isValid(rg_next_to_dequeue) && !w_reconfiguring
             &&& w_data_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_EndToken);
+        if (rg_shuffle_group_open)
+            $fatal(1, "shuffle input ended before a group boundary");
         w_data_in_accept <= True;
         rg_data_stream_closed <= True;
         rg_data_et_pending[0] <= True;
+        rg_token_et_pending[0] <= True;
+    endrule
+
+    rule shuffle_truncated_item (rg_shuffle && rg_shuffle_mask_present && !rg_shuffle_draining
+            &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_EndToken);
+        $fatal(1, "shuffle input ended before selected item was complete");
+    endrule
+
+    rule shuffle_missing_index (rg_shuffle && rg_token_stream_closed && !rg_shuffle_mask_present
+            && !rg_shuffle_draining &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data .data);
+        $fatal(1, "shuffle input outlived index stream");
     endrule
 
     // Token/ref-side end token: nothing downstream keys off it (the read side is
@@ -3874,7 +3951,9 @@ module mkBSV_PMU#(
         Bit#(128) remaining = rg_shuffle_valid & ~(1 << rg_shuffle_bucket);
         rg_shuffle_valid <= remaining;
         rg_shuffle_reading <= False;
+        rg_shuffle_announced <= False;
         if (remaining == 0) begin
+            rg_shuffle_group_open <= False;
             rg_shuffle_draining <= False;
             rg_shuffle_logical_start <= True;
         end
@@ -4325,7 +4404,8 @@ module mkBSV_PMU#(
             // which is why it can only be presented when there is no real message
             // to present. Ordering is safe because isFinalDataBeat only arms it
             // once that final message has been acked.
-            if (!retire_q.notEmpty && !isValid(w_data_out_msg) && rg_data_et_pending[0])
+            if (!retire_q.notEmpty && !isValid(w_data_out_msg) && rg_data_et_pending[0]
+                    && (!rg_shuffle || !rg_token_et_pending[0]))
                 result = tagged Valid pack(ChannelMessage {
                     body: tagged Tag_EndToken,
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
@@ -4345,7 +4425,9 @@ module mkBSV_PMU#(
             Maybe#(TokenOut) tok_val = rg_pending_token_out[0];
             if (!isValid(tok_val))
                 tok_val = rg_par_pending_token;
-            if (tok_val matches tagged Valid .tok) begin
+            if (rg_shuffle && isValid(rg_shuffle_index_out))
+                return rg_shuffle_index_out;
+            else if (tok_val matches tagged Valid .tok) begin
                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
                     body: tagged Tag_Data tuple3(
@@ -4375,7 +4457,8 @@ module mkBSV_PMU#(
                 return tagged Invalid;
         endmethod
         method Action ack();
-            ack_token_out.send();
+            if (rg_shuffle) pw_shuffle_index_ack.send();
+            else ack_token_out.send();
         endmethod
     endinterface
 
@@ -4498,14 +4581,17 @@ module mkBSV_PMU#(
         rg_par_pending_token <= tagged Invalid;
     endmethod
 
-    method Action configure_shuffle(StopToken logical_rank) if (configured == CONFIGURED);
-        if (logical_rank == 0 || rg_rank <= logical_rank || rg_rank == maxBound
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets) if (configured == CONFIGURED);
+        if (logical_rank == 0 || rg_rank < logical_rank || rg_rank == maxBound
             || rg_parallel_active || isValid(rg_accum_rank) || rg_passthrough
             || rg_internal_repeat_max != 0)
             $fatal(1, "invalid shuffle configuration");
         w_reconfiguring <= True;
+        if (num_buckets == 0 || num_buckets > 128)
+            $fatal(1, "invalid shuffle bucket count");
         rg_shuffle <= True;
         rg_shuffle_logical_rank <= logical_rank;
+        rg_shuffle_num_buckets <= num_buckets;
         // Dynamic bucket state returns to empty when its region retires. Do
         // not reset it here: ordinary registers must retain read-before-write
         // ordering between mask acceptance, stores, and bucket retirement.
@@ -4533,7 +4619,7 @@ module mkBSV_PMU#(
     endmethod
 
     method Bool is_active();
-        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
+        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack;
     endmethod
 
     method Action print_stats();

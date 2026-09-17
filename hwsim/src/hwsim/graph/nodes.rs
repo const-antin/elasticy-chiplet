@@ -2724,6 +2724,34 @@ impl Node for StepDeparallelize {
 }
 
 
+/// Stable multi-hot bucket shuffle. `rank` is physical, `logical_rank` survives downtiling.
+#[derive(Debug, Clone)]
+pub struct Shuffle {
+    pub input: EdgeID, pub index: EdgeID,
+    pub output: EdgeID, pub index_output: EdgeID,
+    pub rank: usize, pub logical_rank: usize, pub num_buckets: usize,
+    pub id: usize, pub meta: NodeMeta, pub tile_size: Option<[SymTileDim; 2]>,
+}
+impl Shuffle {
+    pub fn new(input: EdgeID, index: EdgeID, output: EdgeID, index_output: EdgeID, rank: usize, num_buckets: usize, tile_size: [SymTileDim; 2]) -> Self {
+        assert!(rank > 0 && rank < 15, "Shuffle logical rank must fit the hardware stop-token width");
+        assert!((1..=128).contains(&num_buckets), "Shuffle requires 1..=128 buckets");
+        Self { input, index, output, index_output, rank, logical_rank: rank, num_buckets, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
+    }
+}
+impl Node for Shuffle {
+    impl_default_functions!(visit_shuffle);
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input, self.index] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output, self.index_output] }
+    fn rewrite_source(&mut self, old: EdgeID, new: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old, new) || rewrite_port!(self.index, old, new)
+    }
+    fn rewrite_target(&mut self, old: EdgeID, new: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old, new) || rewrite_port!(self.index_output, old, new)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> { self.tile_size.clone() }
+}
+
 #[derive(Debug, Clone)]
 pub struct Partition {
     pub input: EdgeID,

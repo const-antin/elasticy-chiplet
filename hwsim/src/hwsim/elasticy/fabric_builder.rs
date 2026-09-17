@@ -115,6 +115,7 @@ struct GroupWithType {
 /// Maps opcode strings (e.g., "ADD_BF16") to Opcode enum variants.
 pub fn string_to_opcode(tok: &str) -> Opcode {
     match tok {
+        "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "TO_CONST_U64" | "MUL_CONST_U64" | "ADD_U64" => panic!("Routing conversions require the Bluespec backend; native Rust ALU support is unavailable"),
         "ADD_BF16" | "ADD_CONST_BF16" => Opcode::AddBf16,
         "SUB_BF16" | "SUB_CONST_BF16" => Opcode::SubBf16,
         "MUL_BF16" | "MUL_CONST_BF16" => Opcode::MulBf16,
@@ -720,6 +721,7 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
 /// Converts a PMUCfg enum to appropriate PMU configuration.
 pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
     match cfg {
+        PMUCfg::Shuffle { .. } => panic!("Shuffle requires the Bluespec PMU backend; the native Rust PMU only implements Bufferize"),
         PMUCfg::Bufferize {
             data_input_idx,
             data_output_idx,

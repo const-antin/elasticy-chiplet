@@ -67,7 +67,7 @@ fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
         let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
         let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane, 0);
         let PMUCfg::Bufferize { token_input_idx, token_output_idx, repeat_count, repeat_promotes, .. } =
-            &cfgs[&graph[0].get_id()];
+            &cfgs[&graph[0].get_id()] else { panic!("expected Bufferize config") };
         assert_eq!((*token_input_idx, *token_output_idx), (DISABLED_PMU_TOKEN_PORT, DISABLED_PMU_TOKEN_PORT));
         assert_eq!(*repeat_count, repeats);
         assert!(*repeat_promotes);

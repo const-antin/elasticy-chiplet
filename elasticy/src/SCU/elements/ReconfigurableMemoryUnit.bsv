@@ -110,6 +110,7 @@ module mkMemoryUnit#(
     Reg#(UInt#(8)) rg_par_credit_ref_ctr   <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
+    Reg#(UInt#(8)) rg_shuffle_num_buckets <- mkReg(128);
     Reg#(Maybe#(StopToken)) rg_shuffle_setup <- mkReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
     // Release-on-end-token counts its single chunk once, whether it was closed by a
@@ -156,7 +157,7 @@ module mkMemoryUnit#(
         unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
 
     rule finish_shuffle_config (rg_shuffle_setup matches tagged Valid .logical_rank);
-        pmu.configure_shuffle(logical_rank);
+        pmu.configure_shuffle(logical_rank, rg_shuffle_num_buckets);
         rg_shuffle_setup <= tagged Invalid;
         configured <= CONFIGURED;
     endrule
@@ -517,7 +518,10 @@ module mkMemoryUnit#(
                     rg_data_in_idx <= sh.data_input_idx;
                     rg_token_in_idx <= sh.index_input_idx;
                     rg_data_out_idx <= sh.data_output_idx;
-                    rg_token_out_idx <= sh.data_output_idx;
+                    rg_token_out_idx <= sh.index_output_idx;
+                    rg_shuffle_num_buckets <= sh.num_buckets;
+                    if (sh.data_output_idx == sh.index_output_idx)
+                        $fatal(1, "shuffle data and index outputs must use distinct ports");
                     storage_limit <= maxBound;
                     rank <= sh.rank;
                     new_rank = tagged Valid sh.rank;
@@ -532,7 +536,7 @@ module mkMemoryUnit#(
                     pw_release_counted_clr.send();
                     configured <= SELECTED_BUT_NOT_CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
-                    rg_ref_end_token_acked[0] <= True;
+                    rg_ref_end_token_acked[0] <= False;
                 end
                 tagged Tag_Bufferize .buff: begin
                     if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count_r);

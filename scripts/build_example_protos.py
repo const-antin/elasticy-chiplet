@@ -38,7 +38,7 @@ def _ensure_step_tl_paths() -> Path:
     st = root / "step_tl" / "src"
     if not st.is_dir():
         print(
-            "error: step_tl/src not found; restore the step_tl/ directory from this monorepo",
+            "error: step_tl/src not found; run ./scripts/bootstrap.sh to initialize the step_tl submodule",
             file=sys.stderr,
         )
         sys.exit(1)

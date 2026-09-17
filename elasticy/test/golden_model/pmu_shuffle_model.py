@@ -1,8 +1,7 @@
 """Functional shuffle oracle, independent of PMU storage and cycle timing.
 
 One mask selects destinations for a segment ending at st >= rank - 1.
-An input stop >= rank closes a region. Input masks must be nonzero, so every
-region has data on which to carry its output boundary.
+An input stop >= rank closes a region. Zero masks drop items; entirely empty regions are rejected.
 """
 from dataclasses import dataclass
 from typing import Iterable
@@ -32,8 +31,8 @@ def shuffle_physical(tiles: Iterable[PhysicalTile], masks: Iterable[int],
     logical stop across all their pieces, including pieces before st reaches
     inner_rank. Output promotion must therefore cover the whole final tile.
     """
-    if logical_rank < 1 or inner_rank < 1:
-        raise ValueError("ranks must be positive")
+    if logical_rank < 1 or inner_rank < 0:
+        raise ValueError("logical rank must be positive and inner rank nonnegative")
     logical_tiles = []
     pieces = []
     for tile in tiles:
@@ -76,8 +75,8 @@ def shuffle(tiles: Iterable[Tile], masks: Iterable[int], rank: int):
                 current_mask = next(indices)
             except StopIteration as exc:
                 raise ValueError("missing segment mask") from exc
-            if not isinstance(current_mask, int) or not 0 < current_mask < (1 << BUCKET_COUNT):
-                raise ValueError("mask must be a nonzero unsigned 128-bit integer")
+            if not isinstance(current_mask, int) or not 0 <= current_mask < (1 << BUCKET_COUNT):
+                raise ValueError("mask must be an unsigned 128-bit integer")
         region_open = True
         stored = Tile(tile.payload, min(tile.st, rank - 1))
         for bucket in range(BUCKET_COUNT):
@@ -85,6 +84,8 @@ def shuffle(tiles: Iterable[Tile], masks: Iterable[int], rank: int):
                 buckets[bucket].append(stored)
         if tile.st >= rank:
             nonempty = [bucket for bucket in buckets if bucket]
+            if not nonempty:
+                raise ValueError("entirely empty shuffle groups are unsupported")
             for position, bucket in enumerate(nonempty):
                 output.extend(bucket[:-1])
                 final_st = tile.st + 1 if position == len(nonempty) - 1 else bucket[-1].st + 1
