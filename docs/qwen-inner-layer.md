@@ -108,7 +108,11 @@ error `4.7683716e-7` on the fixture below. The naive detailed simulation reports
 466,913. These cycles include host-generated router inputs,
 not runtime router computation.
 
-Current hardware validation is incomplete: the buffered tiny online-softmax
+Hardware validation below predates the merge of main's `04c0010c` PMU
+small-stream pool and grouped accumulation. It is retained as baseline evidence;
+the DAM stall diagnosis must be rechecked against the merged implementation.
+
+Hardware validation is incomplete: the buffered tiny online-softmax
 graph passes dfsim in 17,958 cycles. The real-weight two-pass and online graphs
 pass in 151,317 and 152,112 cycles respectively. Both pass placement and configuration
 generation on a 4×4 chiplet grid with `grid_n=1` (three phases for two-pass

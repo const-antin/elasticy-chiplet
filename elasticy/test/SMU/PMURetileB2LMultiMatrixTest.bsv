@@ -67,7 +67,7 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     // cols_per_chunk=1, storage_limit=8 -- deliberately left at its original
     // (structurally minimal) value to validate the credit-refund fix rather
     // than just working around it by over-provisioning storage.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

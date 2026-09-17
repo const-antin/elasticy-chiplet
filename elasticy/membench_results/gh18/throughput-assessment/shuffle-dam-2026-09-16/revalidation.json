@@ -1,0 +1,178 @@
+{
+  "previous_status": {
+    "state": "failed",
+    "total": 40,
+    "completed": 0,
+    "failures": [
+      {
+        "case": "logical_tile_masks",
+        "error": "Round 0: expected 48 input tiles, got 96"
+      },
+      {
+        "case": "spec",
+        "error": "Round 0: expected 32 input tiles, got 64"
+      },
+      {
+        "case": "bucket_0",
+        "error": "Round 0: expected 1 input tiles, got 2"
+      },
+      {
+        "case": "bucket_63",
+        "error": "Round 0: expected 1 input tiles, got 2"
+      },
+      {
+        "case": "bucket_64",
+        "error": "Round 0: expected 1 input tiles, got 2"
+      },
+      {
+        "case": "bucket_127",
+        "error": "Round 0: expected 1 input tiles, got 2"
+      },
+      {
+        "case": "all_buckets",
+        "error": "Round 0: expected 1 input tiles, got 2"
+      },
+      {
+        "case": "moved_boundary",
+        "error": "Round 0: expected 12 input tiles, got 24"
+      },
+      {
+        "case": "backpressure",
+        "error": "Round 0: expected 192 input tiles, got 384"
+      },
+      {
+        "case": "regions",
+        "error": "Round 0: expected 90 input tiles, got 180"
+      },
+      {
+        "case": "throughput_f1_n1",
+        "error": "Round 0: expected 4 input tiles, got 8"
+      },
+      {
+        "case": "throughput_f1_n8",
+        "error": "Round 0: expected 32 input tiles, got 64"
+      },
+      {
+        "case": "throughput_f1_n32",
+        "error": "Round 0: expected 128 input tiles, got 256"
+      },
+      {
+        "case": "throughput_f1_n64",
+        "error": "Round 0: expected 256 input tiles, got 512"
+      },
+      {
+        "case": "throughput_f1_n128",
+        "error": "Round 0: expected 512 input tiles, got 1024"
+      },
+      {
+        "case": "throughput_f2_n1",
+        "error": "Round 0: expected 4 input tiles, got 8"
+      },
+      {
+        "case": "throughput_f1_n384",
+        "error": "Round 0: expected 1536 input tiles, got 3072"
+      },
+      {
+        "case": "throughput_f2_n8",
+        "error": "Round 0: expected 32 input tiles, got 64"
+      },
+      {
+        "case": "throughput_f2_n32",
+        "error": "Round 0: expected 128 input tiles, got 256"
+      },
+      {
+        "case": "throughput_f2_n64",
+        "error": "Round 0: expected 256 input tiles, got 512"
+      },
+      {
+        "case": "throughput_f2_n128",
+        "error": "Round 0: expected 512 input tiles, got 1024"
+      },
+      {
+        "case": "throughput_f4_n1",
+        "error": "Round 0: expected 4 input tiles, got 8"
+      },
+      {
+        "case": "throughput_f4_n8",
+        "error": "Round 0: expected 32 input tiles, got 64"
+      },
+      {
+        "case": "throughput_f4_n32",
+        "error": "Round 0: expected 128 input tiles, got 256"
+      },
+      {
+        "case": "throughput_f4_n64",
+        "error": "Round 0: expected 256 input tiles, got 512"
+      },
+      {
+        "case": "throughput_f2_n384",
+        "error": "Round 0: expected 1536 input tiles, got 3072"
+      },
+      {
+        "case": "random_0",
+        "error": "Round 0: expected 18 input tiles, got 36"
+      },
+      {
+        "case": "random_1",
+        "error": "Round 0: expected 180 input tiles, got 360"
+      },
+      {
+        "case": "throughput_f4_n128",
+        "error": "Round 0: expected 512 input tiles, got 1024"
+      },
+      {
+        "case": "random_3",
+        "error": "Round 0: expected 24 input tiles, got 48"
+      },
+      {
+        "case": "random_2",
+        "error": "Round 0: expected 102 input tiles, got 204"
+      },
+      {
+        "case": "random_4",
+        "error": "Round 0: expected 51 input tiles, got 102"
+      },
+      {
+        "case": "random_5",
+        "error": "Round 0: expected 90 input tiles, got 180"
+      },
+      {
+        "case": "random_6",
+        "error": "Round 0: expected 198 input tiles, got 396"
+      },
+      {
+        "case": "random_7",
+        "error": "Round 0: expected 48 input tiles, got 96"
+      },
+      {
+        "case": "random_8",
+        "error": "Round 0: expected 56 input tiles, got 112"
+      },
+      {
+        "case": "random_9",
+        "error": "Round 0: expected 32 input tiles, got 64"
+      },
+      {
+        "case": "random_10",
+        "error": "Round 0: expected 27 input tiles, got 54"
+      },
+      {
+        "case": "random_11",
+        "error": "Round 0: expected 24 input tiles, got 48"
+      },
+      {
+        "case": "throughput_f4_n256",
+        "error": "Round 0: expected 1024 input tiles, got 2048"
+      }
+    ],
+    "backend": "DAM",
+    "grid_x": 4,
+    "grid_y": 4,
+    "grid_n": 1,
+    "scalar_bits": 4
+  },
+  "validator_sha256": "f49a3e500c7d9c0cdc56995d089a625df213a195bbd7af679641e6b6f0b64af9",
+  "note": "Rechecked saved full-fabric captures with explicit StreamID matching; pid is not a stream ID.",
+  "passed": 40,
+  "failures": []
+}

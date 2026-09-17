@@ -97,7 +97,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_egE = ReconfigurablePMU_3META_COMP
 
 // ingress_W (PMU:1) @ (7,3) passthrough bufferize -> local printer (PMU:0) @ (10,2).
 ReconfigurablePMU_3META_COMPUTE_Config config_inW = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 1, token_input_idx: 1, data_output_idx: 0,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,

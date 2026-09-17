@@ -1261,6 +1261,12 @@ module mkCachePMU#(
             $fatal(1, "shuffle requires the linked-storage PMU backend");
         endmethod
 
+        // Pooling is an allocation optimization of the linked-storage backend.
+        // CachePMU retains its ordinary allocation and repeat behavior.
+        method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
+            noAction;
+        endmethod
+
         method Action set_default();
             configured <= NOT_SELECTED;
         endmethod

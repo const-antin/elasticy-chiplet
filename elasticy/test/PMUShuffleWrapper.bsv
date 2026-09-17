@@ -64,6 +64,10 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
             data_input_idx: 0, index_input_idx: 1, data_output_idx: 0, index_output_idx: 1, num_buckets: num_buckets,
             rank: rank, logical_rank: logical_rank, index_offset: index_offset, evict_priority: tagged Valid 1 });
     endmethod
+    // Shuffle's production wrapper configures its backend with pooling disabled.
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
+        if (enabled) $fatal(1, "shuffle test adapter does not support small-chunk pooling");
+    endmethod
     method Action set_default = noAction;
     method Bool is_active = data_accepted || index_accepted;
     method Action print_stats = unit.print_stats;

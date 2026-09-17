@@ -1,0 +1,56 @@
+--- frozen/cxx/mkDamNode.cxx
++++ observed/cxx/mkDamNode.cxx
+@@ -6,6 +6,42 @@
+  */
+ #include "bluesim_primitives.h"
+ #include "mkDamNode.h"
++
++#include <cstdio>
++#include <cstdlib>
++namespace {
++unsigned previous[3][6] = {};
++unsigned long long totals[3][6] = {};
++unsigned long long last_cycle = 0;
++bool initialized = false;
++bool running = false;
++void sharing_report() {
++  for (int i=0; i<3; ++i)
++    std::fprintf(stderr, "PMU_SHARING pmu=%d cycle=%llu sent=%llu hosted=%llu neighbor_lines_read=%llu loaded=%llu offchip_written=%llu offchip_read=%llu\n",
++      i, last_cycle, totals[i][0], totals[i][1], totals[i][2], totals[i][3], totals[i][4], totals[i][5]);
++}
++void sharing_sample(unsigned long long cycle, bool start, MOD_mkReconfigurablePMU_3META_COMPUTE* pmus[3]) {
++  if (!initialized) { std::atexit(sharing_report); initialized = true; }
++  for (int i=0; i<3; ++i) {
++    auto& p = *pmus[i];
++    unsigned values[6] = {
++      p.INST_pmu1_pmu_cnt_tiles_sent_neighbor.METH_read(),
++      p.INST_pmu1_pmu_cnt_tiles_recv_neighbor.METH_read(),
++      p.INST_pmu1_pmu_cnt_neighbor_lines_read.METH_read(),
++      p.INST_pmu1_pmu_cnt_tiles_loaded.METH_read(),
++      p.INST_pmu1_pmu_cnt_offchip_tiles_written.METH_read(),
++      p.INST_pmu1_pmu_cnt_offchip_tiles_read.METH_read()};
++    for (int j=0; j<6; ++j) {
++      // Hardware counters are 16-bit and never reset by reconfiguration.
++      if (running) totals[i][j] += (values[j] - previous[i][j]) & 65535u;
++      previous[i][j] = values[j];
++    }
++  }
++  if (start) running = true;
++  last_cycle = cycle;
++}
++}
++
+ #include "imported_BDPI_functions.h"
+ 
+ 
+@@ -4461,6 +4497,10 @@
+ 
+ void MOD_mkDamNode::RL_end_cycle()
+ {
++  MOD_mkReconfigurablePMU_3META_COMPUTE* observed_pmus[3] = {
++    &INST_sys.INST_pmu_units_0, &INST_sys.INST_pmu_units_1, &INST_sys.INST_pmu_units_2};
++  sharing_sample(INST_cycle.METH_read(), INST_started.METH_whas(), observed_pmus);
++
+   tUInt64 DEF_x__h299376;
+   tUInt32 DEF_IF_status_snapshot_whas__49_THEN_status_snapsh_ETC___d360;
+   tUInt32 DEF_IF_status_snapshot_whas__49_THEN_status_snapsh_ETC___d353;

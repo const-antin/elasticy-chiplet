@@ -101,7 +101,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_egress = ReconfigurablePMU_3META_C
 // immediately; it absorbs the cross-chip stream and forwards to the final PMU printer at
 // absolute (10,2) (StreamID id:0) as fast as the printer accepts.
 ReconfigurablePMU_3META_COMPUTE_Config config_ingress = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0,
         rank: 0,
         storage_limit: 4096,

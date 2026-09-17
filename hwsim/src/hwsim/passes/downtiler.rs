@@ -44,6 +44,33 @@ pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) 
 }
 
 #[cfg(test)]
+mod size_hint_tests {
+    use super::*;
+
+    #[test]
+    fn pmu_size_hint_counts_physical_entries_without_truncation() {
+        let graph = vec![];
+        let pass = Downtiler::new(16, &graph);
+        for (rank, rows, cols, expected) in [
+            (1, 32, 48, Some(3)), (2, 32, 48, Some(6)),
+            (1, 17, 33, Some(3)), (2, 17, 33, Some(6)),
+            (2, 1, 1, Some(1)), (0, 32, 48, None), (3, 32, 48, None),
+            (2, 0, 48, None), (1, 32, 0, None),
+            (1, 16, 1_048_560, Some(65535)), (1, 16, 1_048_576, None),
+            (2, 4096, 4096, None), (2, usize::MAX, usize::MAX, None),
+        ] {
+            assert_eq!(pass.bufferize_size_hint(rank, &[Static(rows), Static(cols)]), expected,
+                "rank {rank}, logical {rows}x{cols}");
+        }
+        let dynamic = SymTileDim::Dynamic(symbolica::parse!("size_hint_extent"));
+        for rank in [1, 2] {
+            assert_eq!(pass.bufferize_size_hint(rank, &[dynamic.clone(), Static(48)]), None);
+            assert_eq!(pass.bufferize_size_hint(rank, &[Static(32), dynamic.clone()]), None);
+        }
+    }
+}
+
+#[cfg(test)]
 mod kv_cache_metadata_tests {
     use super::*;
 
@@ -624,6 +651,7 @@ pub(crate) fn derive_chunked_finals_bufferize_ranks(
                         b.id, b.rank
                     );
                     b.rank = 1;
+                    b.size_hint = None;
                     // Keep the feeder convention `evict_priority = rank + 2`.
                     b.evict_priority = Some(3);
                 }
@@ -1469,6 +1497,24 @@ impl<'a> Downtiler<'a> {
         ]);
 
         new_dim
+    }
+
+    /// Exact PMU chunk length in physical tile entries. The two axes introduced
+    /// by downtiling close a row at rank 1 and the logical tile at rank 2.
+    /// Never infer from the cropped hardware tile size or truncate an oversized
+    /// count: zero is reserved for "unknown" in the hardware configuration.
+    fn bufferize_size_hint(&self, rank: usize, logical_tile: &[SymTileDim; 2]) -> Option<u16> {
+        let [Static(rows), Static(cols)] = logical_tile else { return None };
+        let hw = self.hardware_tile_size;
+        if hw == 0 || *rows == 0 || *cols == 0 { return None; }
+        let tile_rows = rows / hw + usize::from(rows % hw != 0);
+        let tile_cols = cols / hw + usize::from(cols % hw != 0);
+        let count = match rank {
+            1 => tile_cols,
+            2 => tile_rows.checked_mul(tile_cols)?,
+            _ => return None,
+        };
+        u16::try_from(count).ok()
     }
 
     /// Apply [`Self::scale_shape`] to the last two entries of `shape` (logical LR/LC in
@@ -2387,6 +2433,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let mut copy = node.clone();
             copy.tile_size = Some(cropped.clone());
             copy.rank += 2;
+            copy.size_hint = self.bufferize_size_hint(copy.rank, &node.get_tile_size().unwrap());
             ctx.wire_copy(&mut copy, par_idx);
             result.push(Box::new(copy) as Box<dyn Node>);
         }
@@ -2958,6 +3005,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
                         partial_sum.storage_limit = Some(10);
                         if needs_input_retile {
+                            // The systolic gather closes each accumulated chain after p
+                            // physical tiles, independent of the full output matrix size.
+                            if matches!((&a_tile, &b_tile),
+                                ([Static(_), Static(_)], [Static(_), Static(_)])) {
+                                partial_sum.size_hint = u16::try_from(p).ok();
+                            }
                             partial_sum.retile = Some(RetileConfig {
                                 n_heads: scatter_n_heads,
                                 burst: 1,
@@ -3052,6 +3105,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![a_in], vec![a_buf_tok_out], vec![a_buf_tok_rcv], vec![a_rpt_out],
                         1, vec![], false, None, next_id(), Downtiler::crop_shape(&a_shape),
                     );
+                    a_buf.size_hint = self.bufferize_size_hint(a_buf.rank, &a_tile);
                     a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                     a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
 
@@ -3110,6 +3164,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![b_in], vec![b_tkn_out], vec![b_tkn_in], vec![b_rpt],
                         2, vec![], false, None, next_id(), Downtiler::crop_shape(&b_shape),
                     );
+                    b_buf.size_hint = self.bufferize_size_hint(b_buf.rank, &b_tile);
                     b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
                     b_formatting_nodes.push(Box::new(b_buf) as Box<dyn Node>);
 
@@ -3417,6 +3472,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     SymTileDim::Static(self.hardware_tile_size),
                 ],
             );
+            partial_sum.size_hint = self.bufferize_size_hint(partial_sum.rank, &node.get_tile_size().unwrap());
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
             // `accum_rank` is the t_st level at which the PMU flushes its
             // partial sum. The `rank + 2` constant assumes the UNCHUNKED
@@ -4186,6 +4242,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![par_node.output], 2, vec![], false, None,
                         next_id(), cropped.clone(),
                     );
+                    buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                     buf.evict_priority = Some(buf.rank as u8 + 2);
                     // Replaying data adds a logical loop: suppress the stored
                     // tile boundary until the reference deallocates it.
@@ -4205,6 +4262,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![par_node.output], 2, vec![], false, None,
                         next_id(), cropped.clone(),
                     );
+                    buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                     buf.evict_priority = Some(buf.rank as u8 + 2);
                     // Replaying data adds a logical loop: suppress the stored
                     // tile boundary until the reference deallocates it.
@@ -4272,6 +4330,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     vec![par_node.output], replay_rank, vec![], false, None,
                     next_id(), cropped.clone(),
                 );
+                buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                 buf.evict_priority = Some(buf.rank as u8 + 2);
                 buf.token_promotes_t_st_level = true;
                 buf.self_loop_repeat = par_node.count as u8;
@@ -4473,6 +4532,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     vec![par_node.input], vec![self_loop], vec![self_loop],
                     vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
                 );
+                bufferize.size_hint = self.bufferize_size_hint(bufferize.rank, &input_tile_size.map(Static));
                 bufferize.self_loop_repeat = input_dimension_to_tile_per_tile as u8;
 
                 let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
@@ -5229,6 +5289,8 @@ impl<'a> Downtiler<'a> {
 
                 buf_pmu.retile_tile_dims = Some([(out_x) as u8, (out_y) as u8]);
                 
+                buf_pmu.size_hint = self.bufferize_size_hint(
+                    buf_pmu.rank, &self.get_original_shape_of_input(node.input).unwrap());
                 buf_pmu.evict_priority = Some(buf_pmu.rank as u8 + 2);
                 buf_pmu.storage_limit = Some(8);
 
@@ -5281,6 +5343,8 @@ impl<'a> Downtiler<'a> {
                 feedback_loop,
                 2,
                 [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+            accum_bufferize.size_hint = self.get_original_shape_of_input(node.input)
+                .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![par_node.output];
             // accum_bufferize.data_outputs = vec![buf_out];
@@ -5333,6 +5397,8 @@ impl<'a> Downtiler<'a> {
                 feedback_loop, 
                 2, 
                 [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+            accum_bufferize.size_hint = self.get_original_shape_of_input(node.input)
+                .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![pmu_data_output];
             accum_bufferize.accum_rank = Some(self.retile_accum_rank(node));
@@ -5442,6 +5508,13 @@ mod par_tests {
 
         // Downtile with par_factor=2
         let graph = Downtiler::downtile_uniform(nodes, tile_size, par_factor);
+        let chunks: Vec<_> = graph.iter()
+            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Bufferize>())
+            .filter(|b| b.rank == 2).collect();
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|b| b.size_hint == Some(2)),
+            "systolic accumulator chunks follow the gather's two-tile chains");
+
 
         // Generate DOT for the downtiled graph
         let mut dot_after = DotGenerator::new(false);

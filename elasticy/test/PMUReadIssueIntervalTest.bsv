@@ -69,7 +69,7 @@ module mkPMUReadIssueIntervalTest(Empty);
 
     // The Bufferize configuration from test/Programs/Compiled/PMUMaxPerformance.bsv,
     // with storage_limit raised so only the read path can bind.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

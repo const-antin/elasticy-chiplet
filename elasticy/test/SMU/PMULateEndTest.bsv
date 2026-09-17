@@ -47,7 +47,7 @@ module mkPMULateEndTest(Test);
     mkAutoFSM(seq
         action my_id <= tagged Valid gid; endaction
         action
-            let unused <- memory.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+            let unused <- memory.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                 rank: 1, data_input_idx: 0, data_output_idx: 0,
                 token_input_idx: 0, token_output_idx: 0, storage_limit: 5,
                 evict_priority: tagged Valid 3, accum_rank: tagged Invalid,

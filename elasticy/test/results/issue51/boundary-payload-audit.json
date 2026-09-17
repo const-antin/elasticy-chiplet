@@ -1,0 +1,1458 @@
+[
+  {
+    "point": "full-safe_pool/repeat-n64-limit20-internal1",
+    "mode": "repeat",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n8-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n4-limit20-internal1",
+    "mode": "accum_group",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n512-limit20-internal1",
+    "mode": "baseline",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 16384,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n128-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n2-limit20-internal0",
+    "mode": "baseline",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n8-limit2-internal1",
+    "mode": "baseline",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n1024-limit2-internal0",
+    "mode": "baseline",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n512-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 16384,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n1024-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n8-limit2-internal0",
+    "mode": "baseline",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n1024-limit2-internal1",
+    "mode": "baseline",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n8-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n2-limit20-internal1",
+    "mode": "repeat",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n2-limit20-internal1",
+    "mode": "baseline",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n16-limit20-internal1",
+    "mode": "accum_group",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n32-limit2-internal1",
+    "mode": "accum_group",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n16-limit2-internal0",
+    "mode": "baseline",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n2-limit2-internal1",
+    "mode": "accum_group",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 16,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n512-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n256-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n16-limit2-internal1",
+    "mode": "repeat",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n16-limit2-internal1",
+    "mode": "baseline",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n256-limit2-internal1",
+    "mode": "accum_group",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n64-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n4-limit2-internal1",
+    "mode": "repeat",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n128-limit2-internal1",
+    "mode": "accum_group",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n32-limit20-internal1",
+    "mode": "repeat",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n1024-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n2-limit2-internal0",
+    "mode": "baseline",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n2-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n8-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n16-limit20-internal1",
+    "mode": "baseline",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n512-limit20-internal1",
+    "mode": "repeat",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 65536,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 65536,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n32-limit2-internal1",
+    "mode": "baseline",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n32-limit2-internal1",
+    "mode": "repeat",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n1024-limit20-internal0",
+    "mode": "baseline",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n32-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n16-limit20-internal0",
+    "mode": "baseline",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n256-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n2-limit2-internal1",
+    "mode": "baseline",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n256-limit2-internal1",
+    "mode": "baseline",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n32-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n1024-limit2-internal1",
+    "mode": "repeat",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 131072,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 131072,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n512-limit2-internal1",
+    "mode": "repeat",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 65536,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 65536,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n128-limit2-internal1",
+    "mode": "baseline",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n1024-limit20-internal1",
+    "mode": "baseline",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n16-limit2-internal1",
+    "mode": "accum_group",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n16-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n1024-limit2-internal1",
+    "mode": "accum_group",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n64-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n1024-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n4-limit20-internal1",
+    "mode": "baseline",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n4-limit20-internal1",
+    "mode": "repeat",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n8-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n1024-limit20-internal1",
+    "mode": "repeat",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 131072,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 131072,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n64-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n512-limit20-internal1",
+    "mode": "accum_group",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n128-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n2-limit20-internal1",
+    "mode": "accum_group",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 16,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n8-limit2-internal1",
+    "mode": "accum_group",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n4-limit20-internal0",
+    "mode": "baseline",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n4-limit2-internal1",
+    "mode": "accum_group",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n32-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n32-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n512-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n128-limit20-internal1",
+    "mode": "baseline",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n4-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n8-limit20-internal1",
+    "mode": "repeat",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n64-limit20-internal0",
+    "mode": "baseline",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n8-limit20-internal1",
+    "mode": "baseline",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n64-limit2-internal1",
+    "mode": "accum_group",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n2-limit2-internal1",
+    "mode": "repeat",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n128-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n2-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n1024-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n8-limit20-internal0",
+    "mode": "baseline",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n1024-limit20-internal1",
+    "mode": "accum_group",
+    "N": 1024,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n64-limit20-internal1",
+    "mode": "baseline",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n4-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n512-limit2-internal1",
+    "mode": "accum_group",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 4096,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 4096,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n32-limit20-internal1",
+    "mode": "baseline",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n256-limit20-internal1",
+    "mode": "baseline",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n16-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n256-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n128-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n16-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n64-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n256-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n32-limit20-internal1",
+    "mode": "accum_group",
+    "N": 32,
+    "status": "passed",
+    "checked_flits": 256,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 256,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n512-limit2-internal1",
+    "mode": "baseline",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 16384,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n128-limit2-internal1",
+    "mode": "repeat",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 16384,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n128-limit20-internal1",
+    "mode": "repeat",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 16384,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n8-limit2-internal1",
+    "mode": "repeat",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n256-limit2-internal1",
+    "mode": "repeat",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n256-limit20-internal1",
+    "mode": "accum_group",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n2-limit20-internal1",
+    "mode": "accum_chunk",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n16-limit20-internal1",
+    "mode": "repeat",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n8-limit20-internal1",
+    "mode": "accum_group",
+    "N": 8,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n4-limit2-internal0",
+    "mode": "baseline",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n4-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_l2b-n4-limit20-internal1",
+    "mode": "retile_l2b",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n64-limit2-internal0",
+    "mode": "baseline",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n256-limit20-internal1",
+    "mode": "repeat",
+    "N": 256,
+    "status": "passed",
+    "checked_flits": 32768,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32768,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n4-limit2-internal1",
+    "mode": "baseline",
+    "N": 4,
+    "status": "passed",
+    "checked_flits": 128,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 128,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n512-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 512,
+    "status": "passed",
+    "checked_flits": 16384,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 16384,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n128-limit20-internal1",
+    "mode": "accum_group",
+    "N": 128,
+    "status": "passed",
+    "checked_flits": 1024,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 1024,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_chunk-n16-limit2-internal1",
+    "mode": "accum_chunk",
+    "N": 16,
+    "status": "passed",
+    "checked_flits": 32,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 32,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/accum_group-n64-limit20-internal1",
+    "mode": "accum_group",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 512,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 512,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/baseline-n64-limit2-internal1",
+    "mode": "baseline",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 2048,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 2048,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/retile_b2l-n2-limit20-internal1",
+    "mode": "retile_b2l",
+    "N": 2,
+    "status": "passed",
+    "checked_flits": 64,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  },
+  {
+    "point": "full-safe_pool/repeat-n64-limit2-internal1",
+    "mode": "repeat",
+    "N": 64,
+    "status": "passed",
+    "checked_flits": 8192,
+    "end_tokens": 1,
+    "payloads": {
+      "status": "passed",
+      "checked_flits": 8192,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    }
+  }
+]

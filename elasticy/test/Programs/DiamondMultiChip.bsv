@@ -128,7 +128,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_c0_egS = ReconfigurablePMU_3META_C
 // ingress_W (PMU:2) @ (7,3) passthrough bufferize -> local egress_S (PMU:3) @ (11,7) directly.
 // (Intermediate SQUARE compute removed: it just forwards the stream to the egress unchanged.)
 ReconfigurablePMU_3META_COMPUTE_Config config_c1_inW = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 1, token_input_idx: 1, data_output_idx: 0,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,
@@ -157,7 +157,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_c1_egS = ReconfigurablePMU_3META_C
 // ingress_N (PMU:4) @ (3,8) passthrough bufferize -> local egress_E (PMU:5) @ (6,12) directly.
 // (Intermediate NEGATE compute removed: it just forwards the stream to the egress unchanged.)
 ReconfigurablePMU_3META_COMPUTE_Config config_c2_inN = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 1, token_input_idx: 1, data_output_idx: 0,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,
@@ -187,7 +187,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_c2_egE = ReconfigurablePMU_3META_C
 // data_output_idx = 1 so its output port matches the accumulate's input port 1 (ports are
 // preserved across an edge: out port i == target vector index i == dest input port i).
 ReconfigurablePMU_3META_COMPUTE_Config config_c3_inN = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 3, token_input_idx: 3, data_output_idx: 1,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,
@@ -205,7 +205,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_c3_inN = ReconfigurablePMU_3META_C
 // ingress_W (PMU:7) @ (7,11) passthrough bufferize -> accumulate (CU:2) port 2 @ (10,11).
 // data_output_idx = 2 so its output port matches the accumulate's input port 2.
 ReconfigurablePMU_3META_COMPUTE_Config config_c3_inW = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 3, token_input_idx: 3, data_output_idx: 2,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,

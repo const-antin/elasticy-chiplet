@@ -43,7 +43,7 @@ module mkPMUAccumMultiGroupTest(Empty);
 
     // Exactly PMU s2 / config_5's Tag_Bufferize from issue #5, modulo
     // storage_limit (bumped so all 4 outer-group sub-pieces fit on-chip).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

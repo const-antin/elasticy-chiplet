@@ -1,0 +1,39 @@
+{
+  "results": [
+    {
+      "case": "s2_naive",
+      "variant": "hint-off",
+      "status": "PASS",
+      "cycles": 88633,
+      "global_done_cycle": 88770,
+      "boundary_transfers": 2229988,
+      "wall_seconds": 1008.5599107079906
+    },
+    {
+      "case": "s2_naive",
+      "variant": "final-repeat",
+      "status": "PASS",
+      "cycles": 89433,
+      "global_done_cycle": 89570,
+      "boundary_transfers": 2229988,
+      "wall_seconds": 1014.6839770829538
+    }
+  ],
+  "assessment": {
+    "case": "s2_naive",
+    "baseline_cycles": 89016,
+    "candidate_cycles": 89433,
+    "repeat_cycles": 89433,
+    "hint_off_cycles": 88633,
+    "candidate_change_percent": 0.4684551091938438,
+    "candidate_over_hint_off_percent": 0.9025983550144945,
+    "boundary_transfers": 2229988,
+    "conclusion": "Repeatable pool-related timing cost; identical boundary-transfer counts. The new general path with hints disabled is faster than the original baseline."
+  },
+  "instruction_equivalence": {
+    "exact_repeat_instruction_sha256": "dc2c01b1004d911b725caf553f7e5f3d708c13ac7c028e27493a1137b3ca2293",
+    "original": "elasticy/build/gh51-n2-pool/flash-pair/s2_naive/headroom/instructions.hex",
+    "repeat": "elasticy/build/gh51-n2-pool/flash-naive-diagnostic/final-repeat/instructions.hex",
+    "identical": true
+  }
+}
