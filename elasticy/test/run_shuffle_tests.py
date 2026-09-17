@@ -15,13 +15,15 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent / "golden_model"))
-from pmu_shuffle_model import Tile, shuffle
+from pmu_shuffle_model import Tile, shuffle, local_mask
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def lower(tiles, rows, cols):
+    if rows == cols == 0:  # Scalar/control streams are not downtiled.
+        return [(t.st << 132) | (t.st << 128) | t.payload for t in tiles]
     result = []
     for tile in tiles:
         for row in range(rows):
@@ -40,6 +42,11 @@ MASK_RECORD_BITS = 512
 
 
 def zero_offset_cases():
+    yield "scalar_rank_one", [Tile(0, 0), Tile(1, 0), Tile(2, 1), Tile(3, 0), Tile(4, 2)], [4, 1, 0, 0, 4], 1, 0, 0, 3, 2
+    yield "scalar_rank_two", [Tile(i, 2 if i == 7 else i % 2) for i in range(8)], [10, 6, 12, 10], 2, 0, 0, 3, 2
+    yield "empty_streams", [], [], 1, 1, 1, 0, 0
+    yield "dropped_items", [Tile(0, 0), Tile(1, 0), Tile(2, 1), Tile(3, 0), Tile(4, 2)], [4, 1, 0, 0, 4], 1, 2, 3, 3, 2
+    yield "dropped_segments", [Tile(i, 3 if i == 11 else (2 if i % 3 == 2 else 0)) for i in range(12)], [0, 8, 1, 0], 3, 2, 2, 3, 2
     # One selector per logical tile, never one per physical piece. Distinct
     # adjacent masks expose premature selector advancement under backpressure.
     yield "logical_tile_masks", [Tile(i, 1 if i == 7 else 0) for i in range(8)], [1 << b for b in (127, 0, 64, 1, 127, 63, 0, 64)], 1, 2, 3, 3, 2
@@ -147,13 +154,34 @@ def main():
             # A wider record would silently load as a malformed (zero) mask.
             raise ValueError("mask exceeds the fixture mask record width")
         write_hex(directory / "shuffle_input.hex", inputs, 34)
-        write_hex(directory / "shuffle_masks.hex", masks, MASK_RECORD_BITS // 4)
+        index_records, bucket_records = [], []
+        buckets, mask_index, total = {}, 0, 0
+        for tile in tiles:
+            global_mask = masks[mask_index]
+            mask = local_mask(global_mask, offset)
+            for bucket in range(128):
+                if mask & (1 << bucket):
+                    buckets[bucket] = buckets.get(bucket, 0) + max(1, rows * cols)
+            if tile.st >= rank - 1:
+                stop = tile.st - (rank - 1)
+                index_records.append((stop << 516) | (stop << 512) | global_mask)
+                mask_index += 1
+            if tile.st >= rank:
+                for bucket in sorted(buckets):
+                    stop = tile.st - (rank - 1) if bucket == max(buckets) else 0
+                    total += buckets[bucket]
+                    bucket_records.append((total << 136) | (stop << 132) | (stop << 128) | (1 << bucket))
+                buckets = {}
+        write_hex(directory / "shuffle_masks.hex", index_records, 130)
+        write_hex(directory / "shuffle_expected_masks.hex", bucket_records, 42)
         write_hex(directory / "shuffle_expected.hex", expected, 34)
         expect_neighbor = args.neighbor and name.startswith("throughput") and len(expected) > 1024
         expect_offchip = name.startswith("throughput") and len(expected) > (2048 if args.neighbor else 1024)
-        config = [len(inputs), len(masks), len(expected), rank, in_gap, out_gap,
-                  int(expect_neighbor) | (int(expect_offchip) << 1), offset]
-        write_hex(directory / "shuffle_config.hex", [sum(v << (32 * i) for i, v in enumerate(config))], 64)
+        bucket_count = max(1, max((local_mask(m, offset) for m in masks), default=0).bit_length())
+        physical_rank = rank if rows == cols == 0 else rank + 2
+        config = [len(inputs), len(masks), len(expected), rank | (physical_rank << 16) | (bucket_count << 24), in_gap, out_gap,
+                  int(expect_neighbor) | (int(expect_offchip) << 1), len(bucket_records), offset]
+        write_hex(directory / "shuffle_config.hex", [sum(v << (32 * i) for i, v in enumerate(config))], 72)
         if args.generate_only:
             continue
         with (directory / "simulation.log").open("w") as log:

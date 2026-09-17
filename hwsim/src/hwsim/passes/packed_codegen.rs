@@ -292,8 +292,17 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
             format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
                 bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
 
-        ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
-            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} => {
+            if matches!(opc_tok.as_str(), "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "MUL_CONST_U64" | "TO_CONST_U64") {
+                assert!(constant.is_finite() && *constant >= 0.0 && *constant <= 65535.0 && constant.fract() == 0.0,
+                    "Scalar routing immediate must fit an unsigned 16-bit integer");
+                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: 16'h{:04x} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), *constant as u16)
+            } else {
+                // Numerical ALUs intentionally remain stubs. Only routing
+                // metadata needs executable opcodes and integer immediates.
+                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx))
+            }
+        },
         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1,skip_stop_token_check} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {}, skip_stop_token_check: {} }})",
@@ -342,6 +351,9 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
+        PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
+            format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
+        }
         PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
             let par_str = match parallel {
                 Some(pc) => format!(
@@ -498,7 +510,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
         || n.as_any().downcast_ref::<nodes::Literal>().is_some()
     }
-    fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
+    fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() || n.as_any().downcast_ref::<nodes::Shuffle>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
         if n.as_any().downcast_ref::<nodes::SystolicArray>().is_some() { return true; }
@@ -1038,7 +1050,9 @@ mod tests {
         let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
         assert_eq!(configs.len(), 2);
         for cfg in configs.values() {
-            let PMUCfg::Bufferize { rank, .. } = cfg;
+            // PR 56 adds PMUCfg::Shuffle, so this pattern is no longer
+            // irrefutable; these fixtures only ever produce Bufferize.
+            let PMUCfg::Bufferize { rank, .. } = cfg else { panic!("expected Bufferize") };
             let expected = match rank { 1 => 3, 2 => 12, other => panic!("unexpected rank {other}") };
             let emitted = emit_pmu_union(cfg);
             assert!(emitted.contains(&format!("size_hint: {expected},")), "{emitted}");
@@ -1072,6 +1086,50 @@ mod tests {
             assert!(emitted.contains(&format!("size_hint: {expected},")),
                 "logical {rows}x{cols}, original rank {rank}: {emitted}");
         }
+    }
+
+    #[test]
+    fn routing_unary_codegen_emits_raw_integer_immediates_only() {
+        for (opcode, constant, bits) in [
+            ("MULTIHOT_TO_U64", 0.0, "16'h0000"),
+            ("U64_TO_MULTIHOT", 0.0, "16'h0000"),
+            ("MUL_CONST_U64", 2.0, "16'h0002"),
+            ("TO_CONST_U64", 65535.0, "16'hffff"),
+        ] {
+            let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+                opc_tok: opcode.into(), input_idx: 1, output_idx: 3, constant,
+            });
+            assert!(rendered.contains(&format!("opc: {opcode}")), "{rendered}");
+            assert!(rendered.contains(&format!("constant: {bits}")), "{rendered}");
+            assert!(rendered.contains("input_idx: 1"), "{rendered}");
+            assert!(rendered.contains("output_idx: 3"), "{rendered}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "must fit an unsigned 16-bit integer")]
+    fn routing_unary_codegen_rejects_truncated_immediate() {
+        super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+            opc_tok: "TO_CONST_U64".into(), input_idx: 0, output_idx: 1, constant: 65536.0,
+        });
+    }
+
+    #[test]
+    fn numerical_unary_codegen_preserves_alu_stub_configuration() {
+        let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+            opc_tok: "MUL_CONST_BF16".into(), input_idx: 1, output_idx: 3, constant: 1.5,
+        });
+        assert!(!rendered.contains("opc:"));
+        assert!(!rendered.contains("constant:"));
+    }
+
+    #[test]
+    fn shuffle_emits_both_routes_and_distinct_physical_logical_ranks() {
+        let cfg = super::PMUCfg::Shuffle { data_input_idx: 0, index_input_idx: 1, data_output_idx: 2, index_output_idx: 3, rank: 4, logical_rank: 2, num_buckets: 8 };
+        let out = super::emit_pmu_union(&cfg);
+        assert!(out.contains("Tag_Shuffle ShuffleConfig"));
+        assert!(out.contains("index_offset: 0"));
+        for field in ["data_input_idx: 0", "index_input_idx: 1", "data_output_idx: 2", "index_output_idx: 3", "rank: 4", "logical_rank: 2", "num_buckets: 8"] { assert!(out.contains(field), "missing {field}: {out}"); }
     }
 
     #[test]

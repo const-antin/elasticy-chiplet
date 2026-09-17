@@ -45,10 +45,11 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::graph::nodes::RetileConfig;
+use crate::hwsim::graph::nodes::{RetileConfig, FlatmapCounter as GraphFlatmapCounter};
+use crate::hwsim::hwsim_df::operators::FlatmapCounter as DfFlatmapCounter;
 use crate::hwsim::{
     graph::{
-        function::Operation,
+        function::{Operation, BaseOp, Value, ValueType},
         nodes::{
             Accum as GraphAccum, AccumBigTile, AccumRetile as GraphAccumRetile,
             BigAccumRetile as GraphBigAccumRetile, AddressReader,
@@ -107,7 +108,7 @@ use crate::hwsim::{
             DynamicAddressReader, LinearAddressReader, RandomAddressReaderSim,
             Select as DfSelect,
             TakeLast as DfTakeLast,
-            UnaryMap,
+            UnaryMap, ScalarUnaryOp,
             Rotate as DfRotate,
             RowWiseAppend as DfRowWiseAppend,
             ColWiseAppend as DfColWiseAppend,
@@ -128,6 +129,9 @@ use super::prepack_reader_plan::{validate_reader_shape, ReaderPlanError};
 /// **Partition** / **Reassemble** selector ports (see `one_hot_routing` / DF operators).
 fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]) -> u128 {
     for n in nodes {
+        if let Some(s) = n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Shuffle>() {
+            if s.index == edge { return 1; }
+        }
         if let Some(p) = n.as_any().downcast_ref::<GraphPartition>() {
             if p.sel == edge {
                 let g = p.min_sel_idx.min(127);
@@ -427,6 +431,37 @@ impl std::fmt::Display for PrepackDfSimError {
 
 impl std::error::Error for PrepackDfSimError {}
 
+fn multihot_to_u64(t: Tile) -> Tile {
+    assert!(t.data.count_ones() <= 1, "Scalar routing conversion requires a one-hot mask");
+    Tile { data: if t.data == 0 { 0 } else { t.data.trailing_zeros() as u128 } }
+}
+fn u64_to_multihot(t: Tile) -> Tile {
+    Tile { data: if t.data < 128 { 1u128 << t.data } else { 0 } }
+}
+
+fn scalar_routing_map(m: &Map) -> bool {
+    m.tile_size == Some([SymTileDim::Static(1), SymTileDim::Static(1)])
+        && m.func.operations.len() == 1
+}
+
+fn scalar_unary_op(m: &Map) -> Option<ScalarUnaryOp> {
+    if !scalar_routing_map(m) { return None; }
+    match &m.func.operations[0].0 {
+        Operation::ToConstInt(BaseOp::Constant(Value::UInt(value))) => Some(ScalarUnaryOp::ToConst(*value as u64)),
+        Operation::Mul(BaseOp::Variable(0, ValueType::UInt), BaseOp::Constant(Value::UInt(value))) => Some(ScalarUnaryOp::MulConstant(*value as u64)),
+        _ => None,
+    }
+}
+
+fn scalar_add_u64(a: Tile, b: Tile) -> Tile {
+    Tile { data: (a.data as u64).wrapping_add(b.data as u64) as u128 }
+}
+
+fn scalar_binary_add(m: &Map) -> bool {
+    scalar_routing_map(m) && matches!(&m.func.operations[0].0,
+        Operation::Add(BaseOp::Variable(0, ValueType::UInt), BaseOp::Variable(1, ValueType::UInt)))
+}
+
 fn identity_tile(t: Tile) -> Tile {
     t
 }
@@ -456,6 +491,9 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::Cos(_) => "Cos",
         Operation::Tanh(_) => "Tanh",
         Operation::Silu(_) => "Silu",
+        Operation::ToConstInt(_) => "ToConstInt",
+        Operation::MultihotToU64(_) => "MultihotToU64",
+        Operation::U64ToMultihot(_) => "U64ToMultihot",
         Operation::Identity(_) => "Identity",
         Operation::Modulo(_, _) => "Modulo",
         Operation::Matmul(_, _) => "Matmul",
@@ -1218,7 +1256,16 @@ pub fn attach_prepack_df_simulation<'a>(
                     }));
                     let rcv = take_recv(&mut slots, m.inputs[0])?;
                     let snd = take_send(&mut slots, m.output)?;
-                    program_builder.add_child(UnaryMap::new(identity_tile, rcv, snd));
+                    let f = match m.func.operations.first().map(|(op, _)| op) {
+                        Some(Operation::MultihotToU64(_)) => multihot_to_u64,
+                        Some(Operation::U64ToMultihot(_)) => u64_to_multihot,
+                        _ => identity_tile,
+                    };
+                    if let Some(op) = scalar_unary_op(m) {
+                        program_builder.add_child(UnaryMap::new_scalar(op, rcv, snd));
+                    } else {
+                        program_builder.add_child(UnaryMap::new(f, rcv, snd));
+                    }
                 }
                 2 => {
                     let i0 = dam_of(&slots, m.inputs[0]);
@@ -1235,7 +1282,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     let r1 = take_recv(&mut slots, m.inputs[1])?;
                     let snd = take_send(&mut slots, m.output)?;
                     program_builder.add_child(DfBinaryMap::new_with_st_from_input(
-                        binary_stub_first_tile,
+                        if scalar_binary_add(m) { scalar_add_u64 } else { binary_stub_first_tile },
                         Some(id as u64),
                         m.st_from_input,
                         r0,
@@ -1427,6 +1474,16 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
+        if let Some(s) = n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Shuffle>() {
+            df_nodes.push(json!({ "graph_node_id": id, "operator": "Shuffle", "in_channels": [dam_of(&slots, s.input), dam_of(&slots, s.index)], "out_channels": [dam_of(&slots, s.output), dam_of(&slots, s.index_output)] }));
+            let data = take_recv(&mut slots, s.input)?;
+            let index = take_recv(&mut slots, s.index)?;
+            let output = take_send(&mut slots, s.output)?;
+            let index_output = take_send(&mut slots, s.index_output)?;
+            program_builder.add_child(crate::hwsim::hwsim_df::operators::Shuffle::new(data, index, output, index_output, s.rank as u8, s.logical_rank as u8, s.num_buckets));
+            continue;
+        }
+
         if let Some(p) = n.as_any().downcast_ref::<GraphPartition>() {
             if p.outputs.is_empty() {
                 return Err(PrepackDfSimError::UnsupportedTopology {
@@ -1601,6 +1658,19 @@ pub fn attach_prepack_df_simulation<'a>(
                     ));
                 }
             }
+            continue;
+        }
+
+        if let Some(c) = n.as_any().downcast_ref::<GraphFlatmapCounter>() {
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "FlatmapCounter",
+                "in_channels": [dam_of(&slots, c.input)],
+                "out_channels": [dam_of(&slots, c.output)],
+            }));
+            let input = take_recv(&mut slots, c.input)?;
+            let output = take_send(&mut slots, c.output)?;
+            program_builder.add_child(DfFlatmapCounter::new(input, output));
             continue;
         }
 
@@ -2407,38 +2477,63 @@ pub fn attach_prepack_df_simulation<'a>(
 ///
 /// Without full credit modeling the graph rarely terminates on its own (many contexts
 /// wait forever for channels that never close).  Set `HWSIM_DF_SIM_TIMEOUT_SECS` to a
-/// positive integer to abort after that many wall-clock seconds, keeping whatever trace
+/// positive integer to fail after that many wall-clock seconds, keeping whatever trace
 /// was captured.  Default: **15 seconds**.  Set to `0` to run without a deadline.
 pub fn run_prepack_df_simulation<'a>(
     program_builder: ProgramBuilder<'a>,
-) -> Result<Option<u64>, dam::simulation::InitializationError> {
+) -> Result<Option<u64>, String> {
     let timeout_secs: u64 = std::env::var("HWSIM_DF_SIM_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(15);
 
     let initialized = program_builder
-        .initialize(InitializationOptionsBuilder::default().build().unwrap())?;
+        .initialize(InitializationOptionsBuilder::default().build().unwrap())
+        .map_err(|error| format!("DF simulation initialization failed: {error}"))?;
 
+    let (finished, completion) = std::sync::mpsc::channel::<()>();
     if timeout_secs > 0 {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag2 = flag.clone();
         std::thread::spawn(move || {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            std::thread::sleep(remaining);
-            flag2.store(true, std::sync::atomic::Ordering::SeqCst);
-            eprintln!(
-                "[hwsim-df] simulation deadline ({timeout_secs}s) reached — \
-                 trace captured so far is valid.  Exiting."
-            );
-            std::process::exit(0);
+            if matches!(
+                completion.recv_timeout(std::time::Duration::from_secs(timeout_secs)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                eprintln!(
+                    "[hwsim-df] simulation deadline ({timeout_secs}s) reached; \
+                     incomplete trace retained, simulation failed."
+                );
+                std::process::exit(124);
+            }
         });
-        let _ = flag; // prevent drop until after run
     }
 
     let executed = initialized.run(RunOptions::default());
+    let _ = finished.send(());
+    if !executed.passed() {
+        return Err(executed.run_failures(|failures| format!("DF simulation failed: {failures:?}")));
+    }
     Ok(executed.elapsed_cycles())
+}
+
+#[cfg(test)]
+mod simulation_failure_tests {
+    use super::*;
+
+    #[context_macro]
+    struct FailingContext {}
+
+    impl Context for FailingContext {
+        fn init(&mut self) {}
+        fn run(&mut self) { panic!("intentional regression failure"); }
+    }
+
+    #[test]
+    fn prepack_simulation_reports_context_failures() {
+        let mut builder = ProgramBuilder::default();
+        builder.add_child(FailingContext { context_info: ContextInfo::default() });
+        let error = run_prepack_df_simulation(builder).expect_err("failed context must fail simulation");
+        assert!(error.contains("SimulationError"), "{error}");
+    }
 }
 
 #[context_macro]
@@ -2706,5 +2801,45 @@ mod tests {
             flt_after_attach.is_some(),
             "FilterLastTile node should exist after attachment"
         );
+    }
+}
+
+#[cfg(test)]
+mod shuffle_selector_tests {
+    use super::*;
+    #[test]
+    fn shuffle_bucket_index_conversion_roundtrip_includes_high_bit() {
+        for index in [0, 1, 7, 63, 64, 127] {
+            let mask = Tile { data: 1u128 << index };
+            let scalar = multihot_to_u64(mask);
+            assert_eq!(scalar.data, index as u128);
+            assert_eq!(u64_to_multihot(scalar), mask);
+        }
+    }
+}
+
+#[cfg(test)]
+mod scalar_metadata_tests {
+    use super::*;
+    use crate::hwsim::graph::function::TypelessFunction;
+    fn map(op: Operation, size: usize, n_inputs: usize) -> Map {
+        Map::new_with_tile_size((0..n_inputs).map(|_|ChannelID::new()).collect(),ChannelID::new(),
+            TypelessFunction {operations:vec![(op,vec![0])],n_inputs,n_outputs:1},
+            [SymTileDim::Static(size),SymTileDim::Static(size)])
+    }
+    #[test]
+    fn scalar_metadata_dispatch_preserves_tensor_stubs() {
+        let mul = Operation::Mul(BaseOp::Variable(0,ValueType::UInt),BaseOp::Constant(Value::UInt(4)));
+        assert_eq!(scalar_unary_op(&map(mul.clone(),1,1)),Some(ScalarUnaryOp::MulConstant(4)));
+        assert_eq!(scalar_unary_op(&map(mul,16,1)),None);
+        let float = Operation::Mul(BaseOp::Variable(0,ValueType::Float),BaseOp::Constant(Value::Float(4.0)));
+        assert_eq!(scalar_unary_op(&map(float,1,1)),None);
+        let to_const = Operation::ToConstInt(BaseOp::Constant(Value::UInt(7)));
+        assert_eq!(scalar_unary_op(&map(to_const,1,1)),Some(ScalarUnaryOp::ToConst(7)));
+        let add = Operation::Add(BaseOp::Variable(0,ValueType::UInt),BaseOp::Variable(1,ValueType::UInt));
+        assert!(scalar_binary_add(&map(add.clone(),1,2)));
+        assert!(!scalar_binary_add(&map(add,16,2)));
+        assert_eq!(scalar_add_u64(Tile {data:28},Tile {data:7}).data,35);
+        assert_eq!(scalar_add_u64(Tile {data:u64::MAX as u128},Tile {data:1}).data,0);
     }
 }

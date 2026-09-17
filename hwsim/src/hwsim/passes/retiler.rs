@@ -255,6 +255,8 @@ impl NodeVisitor for Retiler {
         Box::new(self.clone_to_par_factor(self.par_factor, node))
     }
 
+    fn visit_shuffle(&mut self, node: &nodes::Shuffle) -> Box<dyn std::any::Any> { Box::new(self.clone_to_par_factor(self.par_factor, node)) }
+
     fn visit_partition(&mut self, node: &nodes::Partition) -> Box<dyn std::any::Any> {
         Box::new(self.clone_to_par_factor(self.par_factor, node))
     }

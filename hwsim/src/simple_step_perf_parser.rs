@@ -597,6 +597,13 @@ fn parse_to_nodes_graph_inner(
                     unary.dtype_a.clone().unwrap().r#type.clone().unwrap(),
                     unary.dtype_b.clone().unwrap().r#type.clone().unwrap(),
                 ) {
+                    (Type::MultiHot(_), Type::U64(_)) if matches!(unary.func.as_ref().and_then(|f| f.elem_elem_fn.as_ref()), Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::MultihotToU64(_)) | Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::SelectToScalar(_))) => {
+                        TypelessFunction { operations: vec![(crate::hwsim::graph::function::Operation::MultihotToU64(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
+                    }
+                    (Type::U64(_), Type::MultiHot(m)) if matches!(unary.func.as_ref().and_then(|f| f.elem_elem_fn.as_ref()), Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::U64ToMultihot(_))) => {
+                        assert!((1..=128).contains(&m.width), "Routing mask width must be 1..=128");
+                        TypelessFunction { operations: vec![(crate::hwsim::graph::function::Operation::U64ToMultihot(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
+                    }
                     (Type::F32(_), Type::F32(_)) => {
                         let func_typed =
                             match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
@@ -724,6 +731,16 @@ fn parse_to_nodes_graph_inner(
                     (Type::U64(_), Type::U64(_)) => {
                         let func_typed =
                             match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::ToConstInt(value)
+                                    if to_symbolic(&unary.dtype_a) == [SymTileDim::Static(1), SymTileDim::Static(1)]
+                                    && to_symbolic(&unary.dtype_b) == [SymTileDim::Static(1), SymTileDim::Static(1)] => {
+                                    assert!(value.constant >= 0, "ToConstInt routing constant must be nonnegative");
+                                    TypelessFunction {
+                                        operations: vec![(crate::hwsim::graph::function::Operation::ToConstInt(BaseOp::Constant(Value::UInt(value.constant as u32))), vec![0])],
+                                        n_inputs: 1, n_outputs: 1,
+                                    }
+                                }
+
                                 // Integer add-constant. `map_fn` emits the integer
                                 // `constant` field when the Python literal is an
                                 // `int` and `constant_float` when it is a float,
@@ -745,7 +762,7 @@ fn parse_to_nodes_graph_inner(
                                         ),
                                         vec![0],
                                     )],
-                                    n_inputs: 2,
+                                    n_inputs: 1,
                                     n_outputs: 1,
                                 },
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
@@ -760,7 +777,7 @@ fn parse_to_nodes_graph_inner(
                                         ),
                                         vec![0],
                                     )],
-                                    n_inputs: 2,
+                                    n_inputs: 1,
                                     n_outputs: 1,
                                 },
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::SubConstant(
@@ -775,7 +792,7 @@ fn parse_to_nodes_graph_inner(
                                         ),
                                         vec![0],
                                     )],
-                                    n_inputs: 2,
+                                    n_inputs: 1,
                                     n_outputs: 1,
                                 },
                                 _ => {
@@ -1974,6 +1991,17 @@ fn parse_to_nodes_graph_inner(
 
                 // println!("BinarymapAccum: Matmul weight transposed? {}", accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap());
             }
+            Some(step_perf_ir_proto::operation::OpType::Shuffle(sh)) => {
+                let input = get_or_create_input!(sh.input_id, sh.input_stream_idx.unwrap_or(0));
+                let index = get_or_create_input!(sh.index_id, sh.index_stream_idx.unwrap_or(0));
+                let output = get_or_create_output!(operation.id, 0);
+                let index_output = get_or_create_output!(operation.id, 1);
+                let width = match sh.index_dtype.as_ref().and_then(|d| d.r#type.as_ref()) {
+                    Some(step_perf_ir_proto::data_type::Type::MultiHot(m)) => m.width as usize,
+                    _ => panic!("Shuffle index dtype must be MultiHot"),
+                };
+                nodes.push(Box::new(crate::hwsim::graph::nodes::Shuffle::new(input, index, output, index_output, sh.rank as usize, width, to_symbolic(&sh.input_dtype))));
+            }
             Some(step_perf_ir_proto::operation::OpType::FlatPartition(partition)) => {
                 // Input channel
                 let input_channel = get_or_create_input!(
@@ -2516,11 +2544,11 @@ fn parse_to_nodes_graph_inner(
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
-                // ConsumerContext is a metadata node - pass through the input unchanged
+                // A consumer is a real sink: Shuffle's unused bucket mask must be
+                // drained, otherwise its mask-before-data protocol deadlocks.
                 let input = get_or_create_input!(consumer.input_id, consumer.stream_idx.unwrap_or(0));
-                let output = get_or_create_output!(operation.id, 0);
-                // Use Promote as a pass-through since ConsumerContext doesn't modify data
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Promote::new(input, output, 0)))
+                nodes.push(Box::new(crate::hwsim::graph::nodes::Printer::new_with_tile_size(
+                    input, to_symbolic(&consumer.dtype))))
             }
             Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
                 let input1 = get_or_create_input!(scan.input_id1, scan.stream_idx1.unwrap_or(0));
@@ -4085,6 +4113,7 @@ mod test {
                     add(a.input_id1);
                     add(a.input_id2);
                 }
+                Some(OpType::Shuffle(s)) => { add(s.input_id); add(s.index_id); }
                 Some(OpType::FlatPartition(p)) => {
                     add(p.input_id);
                     add(p.control_id);
@@ -4146,6 +4175,8 @@ mod test {
                 Some(OpType::Counter2d(c)) => {
                     if let Some(i) = c.input_id { add(i) }
                 }
+                Some(OpType::StaticStreamify(s)) => add(s.input_id),
+                Some(OpType::AccumBuffer(a)) => add(a.input_id),
                 Some(OpType::MetadataGen(_)) | None => {}
             }
         }
@@ -6893,5 +6924,95 @@ mod leq_wire_tests {
             .encode(&mut out)
             .unwrap();
         assert_eq!(out, bytes, "field number drift between the two proto copies");
+    }
+}
+
+#[cfg(test)]
+mod shuffle_tests {
+    #[test]
+    fn scalar_metadata_constant_parser_retains_function_and_single_input() {
+        use step_perf_ir_proto::{operation::OpType, data_type::Type, elemto_elem_func::ElemElemFn, *};
+        let scalar = Some(DataType { r#type: Some(Type::U64(U64 { row_size: Some(u64::RowSize::RowStatic(1)), col_size: Some(u64::ColSize::ColStatic(1)) })) });
+        let op = |id, kind| Operation { id, op_type: Some(kind), ..Default::default() };
+        let graph = ProgramGraph { operators: vec![
+            op(1, OpType::MetadataGen(MetadataGen { dtype: scalar.clone(), npy_path: "unused.npy".into(), tensor_shape_tiled: vec![1] })),
+            op(2, OpType::Unarymap(UnaryMap { input_id: 1, dtype_a: scalar.clone(), dtype_b: scalar.clone(), func: Some(ElemtoElemFunc { elem_elem_fn: Some(ElemElemFn::ToConstInt(ToConstInt {constant:7})) }), ..Default::default() })),
+            op(3, OpType::Unarymap(UnaryMap { input_id: 2, dtype_a: scalar.clone(), dtype_b: scalar.clone(), func: Some(ElemtoElemFunc { elem_elem_fn: Some(ElemElemFn::MulConstant(MulConstant {constant:Some(4),constant_float:None})) }), ..Default::default() })),
+            op(4, OpType::ConsumerContext(ConsumerContext { input_id: 3, dtype: scalar, ..Default::default() })),
+        ], ..Default::default() };
+        let graph = parse_to_nodes_graph(&graph);
+        let maps: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Map>()).collect();
+        assert_eq!(maps.len(),2);
+        assert!(matches!(&maps[0].func.operations[0].0,crate::hwsim::graph::function::Operation::ToConstInt(BaseOp::Constant(Value::UInt(7)))));
+        assert!(maps.iter().all(|m|m.func.n_inputs==1 && m.inputs.len()==1));
+    }
+    use super::*;
+    use crate::hwsim::graph::{nodes::{Node, Shuffle as GraphShuffle}, tile::SymTileDim};
+    use crate::hwsim::passes::{downtiler::{compute_select_channels, compute_token_channels}, codegen_config::{collect_pmu_cfg_for_group, PMUCfg}};
+
+    #[test]
+    fn shuffle_bucket_conversions_parse_as_real_unary_ops() {
+        use step_perf_ir_proto::{operation::OpType, elemto_elem_func::ElemElemFn, data_type::Type, *};
+        let mask = Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 128 })) });
+        let scalar = Some(DataType { r#type: Some(Type::U64(U64 { row_size: Some(u64::RowSize::RowStatic(1)), col_size: Some(u64::ColSize::ColStatic(1)) })) });
+        let op = |id, kind| Operation { id, op_type: Some(kind), parallel_factor: 1, ..Default::default() };
+        let graph = ProgramGraph { operators: vec![
+            op(1, OpType::SelectGen(SelectGen { dtype: mask.clone(), is_multihot: true, tensor_shape_tiled: vec![1], ..Default::default() })),
+            op(2, OpType::Unarymap(UnaryMap { input_id: 1, dtype_a: mask.clone(), dtype_b: scalar.clone(), func: Some(ElemtoElemFunc { elem_elem_fn: Some(ElemElemFn::MultihotToU64(MultihotToU64 {})) }), ..Default::default() })),
+            op(3, OpType::Unarymap(UnaryMap { input_id: 2, dtype_a: scalar, dtype_b: mask.clone(), func: Some(ElemtoElemFunc { elem_elem_fn: Some(ElemElemFn::U64ToMultihot(U64ToMultihot { width: 128 })) }), ..Default::default() })),
+            op(4, OpType::ConsumerContext(ConsumerContext { input_id: 3, dtype: mask, ..Default::default() })),
+        ], ..Default::default() };
+        let graph = parse_to_nodes_graph(&graph);
+        let ops: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).map(|n| crate::hwsim::passes::codegen_config::opcode_tok(&n.func.operations[0].0)).collect();
+        assert_eq!(ops, vec!["MULTIHOT_TO_U64", "U64_TO_MULTIHOT"]);
+        let down = Downtiler::downtile_heterogeneous(graph, 16);
+        for map in down.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()) {
+            assert_eq!(map.tile_size, Some([SymTileDim::Static(1), SymTileDim::Static(1)]));
+        }
+    }
+
+    #[test]
+    fn shuffle_scalar_ids_keep_logical_rank_and_control_output() {
+        use crate::hwsim::graph::nodes::{SelectGen, Printer};
+        let data = ChannelID::new(); let index = ChannelID::new();
+        let output = ChannelID::new(); let masks = ChannelID::new();
+        let tile = [SymTileDim::Static(1), SymTileDim::Static(1)];
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(SelectGen::new_with_tile_size(data, 1, tile.clone(), vec![SymTileDim::Static(4)], true)),
+            Box::new(SelectGen::new_with_tile_size(index, 2, tile.clone(), vec![SymTileDim::Static(4)], false)),
+            Box::new(GraphShuffle::new(data, index, output, masks, 1, 4, tile.clone())),
+            Box::new(Printer::new(output)), Box::new(Printer::new(masks)),
+        ];
+        assert!(compute_select_channels(&nodes).contains(&output));
+        let nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
+        assert_eq!((sh.rank, sh.logical_rank), (1, 1));
+        assert_eq!(sh.tile_size, Some(tile));
+    }
+
+    #[test]
+    fn shuffle_parser_preserves_two_outputs_and_downtiles_only_data_rank() {
+        use step_perf_ir_proto::{operation::OpType, data_type::Type, *};
+        let dtype = Some(DataType { r#type: Some(Type::F32(F32 { row_size: Some(f32::RowSize::RowStatic(32)), col_size: Some(f32::ColSize::ColStatic(16)) })) });
+        let op = Operation { id: 3, name: "shuffle".into(), parallel_factor: 1, op_type: Some(OpType::Shuffle(step_perf_ir_proto::Shuffle { input_id: 1, index_id: 2, rank: 2, input_dtype: dtype.clone(), index_dtype: Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 4 })) }), ..Default::default() })), ..Default::default() };
+        let load = |id, dtype, row, col| Operation { id, parallel_factor: 1, op_type: Some(OpType::LinearOffChipLoad(LinearOffChipLoad { dtype, tile_row: row, tile_col: col, n_byte: 4, tensor_shape_tiled: vec![2], out_shape_tiled: vec![2], stride: vec![1], par_dispatch: 1, ..Default::default() })), ..Default::default() };
+        let graph = ProgramGraph { name: "shuffle".into(), operators: vec![load(1, dtype.clone(), 32, 16), Operation { id: 2, parallel_factor: 1, op_type: Some(OpType::SelectGen(SelectGen { dtype: Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 4 })) }), is_multihot: true, tensor_shape_tiled: vec![2], npy_path: "unused.npy".into() })), ..Default::default() }, op, Operation { id: 4, op_type: Some(OpType::OffChipStore(OffChipStore { input_id: 3, stream_idx: Some(0), dtype: dtype.clone(), ..Default::default() })), ..Default::default() }, Operation { id: 5, op_type: Some(OpType::ConsumerContext(ConsumerContext { input_id: 3, stream_idx: Some(1), dtype: dtype.clone(), ..Default::default() })), ..Default::default() }], ..Default::default() };
+        let nodes = parse_to_nodes_graph(&graph);
+        let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
+        assert_eq!(sh.get_outputs().len(), 2);
+        assert_ne!(sh.output, sh.index_output);
+        assert!(nodes.iter().any(|n| n.as_any().is::<crate::hwsim::graph::nodes::Printer>() && n.get_inputs() == vec![sh.index_output]));
+        let selectors = compute_select_channels(&nodes);
+        assert!(selectors.contains(&sh.index)); assert!(selectors.contains(&sh.index_output));
+        assert!(!selectors.contains(&sh.output)); assert!(!compute_token_channels(&nodes).contains(&sh.index_output));
+        let nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
+        assert_eq!((sh.rank, sh.logical_rank, sh.num_buckets), (4, 2, 4));
+        assert_eq!(sh.tile_size, Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
+        let inputs = [(sh.input, 1), (sh.index, 2)].into_iter().collect();
+        let outputs = [(sh.output, 2), (sh.index_output, 3)].into_iter().collect();
+        let idx = nodes.iter().position(|n| n.get_id() == sh.id).unwrap();
+        let cfgs = collect_pmu_cfg_for_group(&nodes, &[idx], &outputs, &inputs, 0);
+        assert!(matches!(cfgs[&sh.id], PMUCfg::Shuffle { data_input_idx: 1, index_input_idx: 2, data_output_idx: 2, index_output_idx: 3, rank: 4, logical_rank: 2, num_buckets: 4 }));
     }
 }
