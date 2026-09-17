@@ -1,2 +1,0 @@
-model_name,batch,stdev,start,end,cycles,flops,on_chip_mem_byte,off_chip_traffic_byte,allocated_flops
-Mixtral8x7B,64,1034,1,64,6739535,58730283008,25039202,3195830528,180224
