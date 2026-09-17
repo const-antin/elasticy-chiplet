@@ -1053,9 +1053,11 @@ typedef struct {
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
-// Shuffle consumes 128-bit multihot masks and emits one one-hot mask per bucket.
-// A zero mask drops its input item. rank includes physical tile dimensions;
-// logical_rank is the original rank before downtiling.
+// Shuffle consumes global multihot masks and emits a local one-hot mask per bucket.
+// Local bucket b represents global index index_offset + b. Global indices outside
+// [index_offset, index_offset + 128) are ignored; remaining mask bits must fit
+// num_buckets. A zero local mask drops its item. rank includes physical tile
+// dimensions; logical_rank is the original rank before downtiling.
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) data_input_idx;
     UInt#(TLog#(NUM_PORTS)) index_input_idx;
@@ -1064,6 +1066,7 @@ typedef struct {
     UInt#(8) num_buckets;
     StopToken rank;
     StopToken logical_rank;
+    ShuffleOffset index_offset;
     Maybe#(UInt#(8)) evict_priority;
 } ShuffleConfig deriving (Bits, FShow, Eq);
 

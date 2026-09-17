@@ -46,8 +46,9 @@ interface BSV_PMU_IFC;
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
     method Action set_default();
     // Select shuffle after ordinary reconfigure has installed the physical rank.
-    // token_in carries multihot masks; token_out emits one-hot bucket masks.
-    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets);
+    // token_in carries global multihot masks; token_out emits local one-hot
+    // bucket masks. Local bucket b represents global index index_offset + b.
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset);
     method Bool is_active();
     method Action print_stats();
     method Bool offchip_read_credit_wanted();
@@ -285,6 +286,7 @@ module mkBSV_PMU#(
     Vector#(128, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
     Reg#(StopToken) rg_shuffle_logical_rank <- mkConfigReg(0);
+    Reg#(ShuffleOffset) rg_shuffle_index_offset <- mkConfigReg(0);
     Reg#(Bit#(128)) rg_shuffle_mask <- mkReg(0);
     Reg#(Bool) rg_shuffle_mask_present <- mkReg(False);
     Reg#(Bool) rg_shuffle_group_open <- mkReg(False);
@@ -924,7 +926,10 @@ module mkBSV_PMU#(
             &&& w_token_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_Data {.payload, .st, .t_st}
             &&& payload matches tagged Tag_Tile .bits);
-        Bit#(128) mask = truncate(bits);
+        // Select the 128-bit global index window before validating local width.
+        // An empty local window drops this item, including global masks whose
+        // selected indices all belong to another shuffle's offset window.
+        Bit#(128) mask = truncate(bits >> rg_shuffle_index_offset);
         if ((mask >> rg_shuffle_num_buckets) != 0)
             $fatal(1, "shuffle mask exceeds configured bucket count");
         rg_shuffle_mask_present <= True;
@@ -4486,6 +4491,7 @@ module mkBSV_PMU#(
         rg_token_promotes_t_st <= token_promotes_t_st_level;
         rg_passthrough <= passthrough_in;
         rg_shuffle <= False;
+        rg_shuffle_index_offset <= 0;
         // Sentinel rank selects blocking (release-on-end-token) mode.
         if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
             rg_release_on_et <= True;
@@ -4581,7 +4587,7 @@ module mkBSV_PMU#(
         rg_par_pending_token <= tagged Invalid;
     endmethod
 
-    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets) if (configured == CONFIGURED);
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset) if (configured == CONFIGURED);
         if (logical_rank == 0 || rg_rank < logical_rank || rg_rank == maxBound
             || rg_parallel_active || isValid(rg_accum_rank) || rg_passthrough
             || rg_internal_repeat_max != 0)
@@ -4592,6 +4598,7 @@ module mkBSV_PMU#(
         rg_shuffle <= True;
         rg_shuffle_logical_rank <= logical_rank;
         rg_shuffle_num_buckets <= num_buckets;
+        rg_shuffle_index_offset <= index_offset;
         // Dynamic bucket state returns to empty when its region retires. Do
         // not reset it here: ordinary registers must retain read-before-write
         // ordering between mask acceptance, stores, and bucket retirement.

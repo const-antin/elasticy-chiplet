@@ -1,15 +1,18 @@
 # PMU shuffle implementation notes
 
-Shuffle accepts data and a separate stream of 128-bit multihot masks.
-Bit i selects bucket i; bits above the configured bucket count must be zero.
-A zero mask drops its complete item without storing it. Entirely empty groups
+Shuffle accepts data and a separate stream of global multihot masks.
+It shifts each mask right by `index_offset` and takes the low 128 bits;
+local bit i selects bucket i, representing global index `index_offset + i`.
+Bits outside that window are ignored. Within the window, bits above the
+configured bucket count must be zero. Compiler-generated graphs use offset zero.
+A zero local mask drops its complete item without storing it. Entirely empty groups
 are rejected, matching step-perf. Padding is downstream. The bucket count is
 configured from 1 through 128. Both input ports use `Tag_Tile` data followed by
 `Tag_EndToken`; the compiler enforces stream datatypes. Arbitrary payload tags
 such as references on these ports are outside this typed hardware contract.
 
 There are separate data and bucket-mask outputs. Each nonempty bucket emits a
-one-hot mask before its data, in ascending bucket order. All masks except the
+local one-hot mask before its data, in ascending bucket order. All masks except the
 last in a group have stop zero. The last has input group stop minus (rank - 1).
 The mask stream is scalar: its physical and logical stops match. The PMU waits
 for mask acceptance before starting that bucket's reads. Both output streams
@@ -19,7 +22,7 @@ physical stop minus (physical rank - 1); masks are not downtiled.
 This mode uses the linked-storage BSV_PMU backend. CachePMU rejects shuffle
 configuration. The hardware configuration is available as Tag_Shuffle with
 separate data/index input and output ports, physical rank, logical rank, bucket
-count and eviction priority. Re-encode instruction files when
+count, index offset and eviction priority. Re-encode instruction files when
 rebuilding this version because adding the tag changes the configuration union
 encoding.
 
@@ -182,6 +185,18 @@ without spill. Results and source/binary fingerprints are under
 fixtures are under `build/shuffle-invalid` and `build/shuffle-invalid-wrapper`.
 This extension's validation did not rerun the neighbor topology or the full
 historical ordinary-mode throughput matrix described above.
+
+## Combined index-offset validation (2026-09-17)
+
+After merging main `5f29ef98`, both direct and production-wrapper Bluesim
+suites passed all 51 cases and rejected all nine malformed cases. The 23
+functional model tests passed. Offset fixtures cover 1, 64, 128 and 383,
+ignored out-of-window bits, local one-hot outputs and selectors spanning
+multiple physical tiles. Results and binary fingerprints are under
+`build/shuffle-merge-direct` and `build/shuffle-merge-wrapper`.
+The compiler's offset-zero configuration regression and encoding of all 35
+Mixtral packed configs also passed. The full-fabric MoE/Mixtral runs recorded
+in the migration notes predate this merge.
 
 ## Integer routing arithmetic
 

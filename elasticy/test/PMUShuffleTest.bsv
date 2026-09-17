@@ -16,7 +16,8 @@ import PMUShuffleWrapper::*;
 // Records are {t_st[3:0], st[3:0], payload[127:0]}; payloads are zero-extended
 // to the hardware Tile. Config words: inputs, masks, outputs, ranks/buckets
 // (logical rank bits 7:0, physical rank 23:16, bucket count 31:24),
-// input-gap period, output-gap period, spill flags, expected mask count.
+// input-gap period, output-gap period, spill flags, expected mask count, index offset.
+// Mask records are {t_st[3:0], st[3:0], global_mask[511:0]}.
 module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
     Vector#(NUM_DIRS, Bool) neighbors = replicate(False);
     neighbors[3] = use_neighbor;
@@ -59,14 +60,14 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         endrule
     end
     RegFile#(Bit#(16), Bit#(136)) inputs <- mkRegFileLoad("shuffle_input.hex", 0, 65535);
-    RegFile#(Bit#(16), Bit#(136)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
+    RegFile#(Bit#(16), Bit#(520)) masks <- mkRegFileLoad("shuffle_masks.hex", 0, 65535);
     RegFile#(Bit#(16), Bit#(136)) expected <- mkRegFileLoad("shuffle_expected.hex", 0, 65535);
     RegFile#(Bit#(16), Bit#(168)) expected_masks <- mkRegFileLoad("shuffle_expected_masks.hex", 0, 65535);
     Reg#(UInt#(32)) masks_received <- mkReg(0);
     Reg#(UInt#(32)) allowed_outputs <- mkReg(0);
     Reg#(Bool) mask_end_received <- mkReg(False);
-    RegFile#(Bit#(1), Bit#(256)) cfg <- mkRegFileLoad("shuffle_config.hex", 0, 0);
-    Bit#(256) config_word = cfg.sub(0);
+    RegFile#(Bit#(1), Bit#(288)) cfg <- mkRegFileLoad("shuffle_config.hex", 0, 0);
+    Bit#(288) config_word = cfg.sub(0);
     Reg#(UInt#(32)) cycle <- mkReg(0);
     Reg#(UInt#(32)) sent <- mkReg(0);
     Reg#(UInt#(32)) indexed <- mkReg(0);
@@ -97,7 +98,8 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
     mkAutoFSM(seq
         pmu.reconfigure(tagged Valid (truncate(unpack(config_word[119:112]))), tagged Valid 1,
             tagged Invalid, 0, 0, False, tagged Invalid, False, False, False);
-        pmu.configure_shuffle(truncate(unpack(config_word[127:96])), unpack(config_word[127:120]));
+        pmu.configure_shuffle(truncate(unpack(config_word[127:96])), unpack(config_word[127:120]),
+            truncate(unpack(config_word[287:256])));
         running <= True;
         await(round_done);
         running <= False;
@@ -113,7 +115,8 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         endaction
         pmu.reconfigure(tagged Valid (truncate(unpack(config_word[119:112]))), tagged Valid 1,
             tagged Invalid, 0, 0, False, tagged Invalid, False, False, False);
-        pmu.configure_shuffle(truncate(unpack(config_word[127:96])), unpack(config_word[127:120]));
+        pmu.configure_shuffle(truncate(unpack(config_word[127:96])), unpack(config_word[127:120]),
+            truncate(unpack(config_word[287:256])));
         running <= True;
         await(False);
     endseq);
@@ -138,8 +141,8 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         ChannelMessage message = ChannelMessage { id: gid, body: tagged Tag_EndToken };
         if (indexed < unpack(config_word[63:32]))
             begin
-            Bit#(136) record = masks.sub(truncate(pack(indexed)));
-            message.body = tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(record[127:0]), unpack(record[131:128]), unpack(record[135:132]));
+            Bit#(520) record = masks.sub(truncate(pack(indexed)));
+            message.body = tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(record[511:0]), unpack(record[515:512]), unpack(record[519:516]));
         end
         pmu.token_in.datain(pack(message));
     endrule

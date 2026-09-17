@@ -352,7 +352,7 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
         PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
-            format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
+            format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
         }
         PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
             let par_str = match parallel {
@@ -1067,6 +1067,7 @@ mod tests {
         let cfg = super::PMUCfg::Shuffle { data_input_idx: 0, index_input_idx: 1, data_output_idx: 2, index_output_idx: 3, rank: 4, logical_rank: 2, num_buckets: 8 };
         let out = super::emit_pmu_union(&cfg);
         assert!(out.contains("Tag_Shuffle ShuffleConfig"));
+        assert!(out.contains("index_offset: 0"));
         for field in ["data_input_idx: 0", "index_input_idx: 1", "data_output_idx: 2", "index_output_idx: 3", "rank: 4", "logical_rank: 2", "num_buckets: 8"] { assert!(out.contains(field), "missing {field}: {out}"); }
     }
 

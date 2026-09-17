@@ -2,12 +2,30 @@
 
 One mask selects destinations for a segment ending at st >= rank - 1.
 An input stop >= rank closes a region. Zero masks drop items; entirely empty regions are rejected.
+
+Masks are global expert masks. A shuffle owns global indices
+[offset, offset + BUCKET_COUNT); local bucket b is global expert offset + b.
+Indices outside that window belong to a different shuffle over the same global
+mask stream and are ignored here, exactly as the hardware shift/truncate does.
 """
 from dataclasses import dataclass
 from typing import Iterable
 
 
 BUCKET_COUNT = 128
+# One index tile carries the global mask, so the offset window must fit inside
+# it. 1024 bits is the tile width at the default four-bit scalar.
+MASK_BITS = 1024
+
+
+def local_mask(mask, offset):
+    """Translate a global expert mask into this shuffle's local bucket mask."""
+    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
+        raise ValueError("mask must be an unsigned global expert mask")
+    if mask >= 1 << MASK_BITS:
+        raise ValueError("mask does not fit in one index tile")
+    local = (mask >> offset) & ((1 << BUCKET_COUNT) - 1)
+    return local
 
 
 @dataclass(frozen=True)
@@ -24,7 +42,7 @@ class PhysicalTile:
 
 
 def shuffle_physical(tiles: Iterable[PhysicalTile], masks: Iterable[int],
-                     logical_rank: int, inner_rank: int = 2):
+                     logical_rank: int, inner_rank: int = 2, offset: int = 0):
     """Shuffle lowered tiles, tracking logical-tile starts independently of t_st.
 
     The current downtiler appends two physical dimensions. Readers repeat the
@@ -49,7 +67,7 @@ def shuffle_physical(tiles: Iterable[PhysicalTile], masks: Iterable[int],
     if pieces:
         raise ValueError("incomplete logical tile")
     result = []
-    for logical in shuffle(logical_tiles, masks, logical_rank):
+    for logical in shuffle(logical_tiles, masks, logical_rank, offset):
         for index, piece in enumerate(logical.payload):
             last = index == len(logical.payload) - 1
             result.append(PhysicalTile(piece.payload,
@@ -58,10 +76,12 @@ def shuffle_physical(tiles: Iterable[PhysicalTile], masks: Iterable[int],
     return result
 
 
-def shuffle(tiles: Iterable[Tile], masks: Iterable[int], rank: int):
+def shuffle(tiles: Iterable[Tile], masks: Iterable[int], rank: int, offset: int = 0):
     """Return output tiles; reject incomplete or misaligned inputs."""
     if rank < 1:
         raise ValueError("rank must be positive")
+    if not 0 <= offset < MASK_BITS:
+        raise ValueError("offset must address a bucket window inside one index tile")
     indices = iter(masks)
     buckets = [[] for _ in range(BUCKET_COUNT)]
     current_mask = None
@@ -75,8 +95,7 @@ def shuffle(tiles: Iterable[Tile], masks: Iterable[int], rank: int):
                 current_mask = next(indices)
             except StopIteration as exc:
                 raise ValueError("missing segment mask") from exc
-            if not isinstance(current_mask, int) or not 0 <= current_mask < (1 << BUCKET_COUNT):
-                raise ValueError("mask must be an unsigned 128-bit integer")
+            current_mask = local_mask(current_mask, offset)
         region_open = True
         stored = Tile(tile.payload, min(tile.st, rank - 1))
         for bucket in range(BUCKET_COUNT):

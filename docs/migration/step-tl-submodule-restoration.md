@@ -4,6 +4,14 @@ Current example configuration: 16 input tokens with static N=16/F=64 tiles.
 This configuration passes the full pipeline, including hardware control-flow
 simulation. Earlier configurations and their failures are retained below.
 
+PR integration also merges main's `5f29ef98` index-offset extension. Hardware
+input masks are shifted into the local 128-bucket window before applying the
+configured bucket count; output masks remain local one-hot selectors. Zero
+local masks drop their items, preserving this branch's step-perf contract.
+Generated frontend graphs currently use offset zero. Re-encode instructions
+after this merge. The full-fabric cycle measurements below predate that merge;
+post-merge checks cover the combined PMU behavior and configuration encoding.
+
 The parent branch `codex/shuffle-isca` restores `step_tl` as a gitlink to
 `https://github.com/stanford-ppl/step_tl.git`. The nested branch with the same
 name starts at `isca_bench` (`c48238f`) and merges the imported main frontend
@@ -30,10 +38,10 @@ the hardware PMU. Previously the exporters reversed the bucket order. Both the
 standalone frontend hardware exporter and integrated dfsim exporter agree.
 
 Initialize recorded pins with `./scripts/bootstrap.sh`, then generate Python
-bindings with `make step-tl-proto`. Commits created during this task are local
-until the new dependency branches and parent branch are published; a remote-only
-fresh clone cannot resolve unpublished gitlinks. Publish dependencies before the
-frontend, and the frontend before the parent integration branch.
+bindings with `make step-tl-proto`. The pinned dependencies are published on
+`codex/shuffle-isca` branches in `stanford-ppl/step_perf_ir`,
+`gina7484/step-perf`, and `stanford-ppl/step_tl`. Keep those commits reachable
+when merging the parent integration; upstream `isca_bench` remains unchanged.
 
 ## Shuffle implementation
 
@@ -60,8 +68,8 @@ MoE floating-point accuracy; step-perf supplies numerical validation.
 
 `tiny_shuffle_moe` uses nine tokens, four experts (one unused), top-2 routing,
 32-wide inputs/intermediates and fixed 16x16 tiles. `mixtral_shuffle_static` uses
-the linked benchmark's recorded B=64 routing with eight experts, width 512,
-intermediate width 1792 and fixed N=32/F=64 tiles. Each graph contains three
+the first 16 tokens of the linked benchmark's recorded B=64 routing with eight
+experts, width 512, intermediate width 1792 and fixed N=16/F=64 tiles. Each graph contains three
 Shuffle operators, including output reassembly.
 
 ```sh
@@ -82,7 +90,7 @@ Four-by-four chiplets provide enough PMU capacity for a single execution phase;
 the two-by-two configuration is too small. Run these commands with the Python
 environment containing the merged frontend, generated protobuf and simulator.
 
-## Integration validation
+## Initial integration validation (B=64, N=32)
 
 Both examples compile with three Shuffle nodes, pass step-perf, pass real-input
 dfsim and place into one execution phase on the 4x4 chiplet fabric. The small
