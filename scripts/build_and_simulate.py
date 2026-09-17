@@ -226,6 +226,8 @@ def simulate_program(pb_path: Path, out_dir: Path, *, detailed_step_perf: bool =
     }
     golden_path = sd / "golden.json"
     golden_path.write_text(json.dumps(golden, indent=2) + "\n")
+    if not result:
+        raise RuntimeError(f"step_perf simulation failed; see {golden_path}")
     print(f"[simulate] cycles={cycles}  duration={duration_ms:.2f}ms  → {golden_path}")
 
     viz_script = _repo_root() / "scripts" / "visualize_step_perf.py"

@@ -56,6 +56,9 @@ impl NodeTypeVisitor {
             | Operation::SetOffset(_, _)
             | Operation::CacheWriteAddrGen(_, _)
             | Operation::CacheReadAddrGen(_, _)
+            | Operation::ToConstInt(_)
+            | Operation::MultihotToU64(_)
+            | Operation::U64ToMultihot(_)
             | Operation::SignalReqAllRead(_) => NodeType::ElementWise,
 
             Operation::Matmul(..) | Operation::MatmulT(..) => NodeType::Matmul,
@@ -127,6 +130,8 @@ impl NodeVisitor for NodeTypeVisitor {
     fn visit_broadcast(&mut self, _node: &nodes::Broadcast) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
+
+    fn visit_shuffle(&mut self, _node: &nodes::Shuffle) -> Box<dyn Any> { Box::new(NodeType::PMU) }
 
     fn visit_bufferize(&mut self, _node: &nodes::Bufferize) -> Box<dyn Any> {
         Box::new(NodeType::PMU)

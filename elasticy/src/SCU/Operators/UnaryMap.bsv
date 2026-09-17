@@ -1,5 +1,6 @@
 
 import Types::*;
+import ALU::*;
 import Vector::*;
 import Parameters::*;
 import FIFOF::*;
@@ -33,6 +34,7 @@ module mkUnaryMap#(
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
+    Reg#(Bit#(16)) constant <- mkReg(0);
     
     PulseWire dequeued <- mkPulseWire;
 
@@ -46,7 +48,9 @@ module mkUnaryMap#(
             let st = tpl_2(inner_tuple);
             let t_st = tpl_3(inner_tuple);
             if (data matches tagged Tag_Tile .in_tile) begin
-                let out = compute_unary(in_tile, opc);
+                let out = (opc == MUL_CONST_U64 || opc == TO_CONST_U64)
+                    ? compute_u64_unary(in_tile, opc, constant)
+                    : compute_unary(in_tile, opc);
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile out, st, t_st),
                     id: input_message.id
@@ -65,6 +69,7 @@ module mkUnaryMap#(
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
             opc <= x.opc;
+            constant <= x.constant;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin 

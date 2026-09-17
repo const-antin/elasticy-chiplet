@@ -1,8 +1,7 @@
 """Functional shuffle oracle, independent of PMU storage and cycle timing.
 
 One mask selects destinations for a segment ending at st >= rank - 1.
-An input stop >= rank closes a region. Input masks must be nonzero, so every
-region has data on which to carry its output boundary.
+An input stop >= rank closes a region. Zero masks drop items; entirely empty regions are rejected.
 
 Masks are global expert masks. A shuffle owns global indices
 [offset, offset + BUCKET_COUNT); local bucket b is global expert offset + b.
@@ -21,13 +20,11 @@ MASK_BITS = 1024
 
 def local_mask(mask, offset):
     """Translate a global expert mask into this shuffle's local bucket mask."""
-    if not isinstance(mask, int) or isinstance(mask, bool) or mask <= 0:
-        raise ValueError("mask must be a nonzero unsigned global expert mask")
+    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
+        raise ValueError("mask must be an unsigned global expert mask")
     if mask >= 1 << MASK_BITS:
         raise ValueError("mask does not fit in one index tile")
     local = (mask >> offset) & ((1 << BUCKET_COUNT) - 1)
-    if local == 0:
-        raise ValueError("mask selects no bucket inside this shuffle's offset window")
     return local
 
 
@@ -52,8 +49,8 @@ def shuffle_physical(tiles: Iterable[PhysicalTile], masks: Iterable[int],
     logical stop across all their pieces, including pieces before st reaches
     inner_rank. Output promotion must therefore cover the whole final tile.
     """
-    if logical_rank < 1 or inner_rank < 1:
-        raise ValueError("ranks must be positive")
+    if logical_rank < 1 or inner_rank < 0:
+        raise ValueError("logical rank must be positive and inner rank nonnegative")
     logical_tiles = []
     pieces = []
     for tile in tiles:
@@ -106,6 +103,8 @@ def shuffle(tiles: Iterable[Tile], masks: Iterable[int], rank: int, offset: int 
                 buckets[bucket].append(stored)
         if tile.st >= rank:
             nonempty = [bucket for bucket in buckets if bucket]
+            if not nonempty:
+                raise ValueError("entirely empty shuffle groups are unsupported")
             for position, bucket in enumerate(nonempty):
                 output.extend(bucket[:-1])
                 final_st = tile.st + 1 if position == len(nonempty) - 1 else bucket[-1].st + 1

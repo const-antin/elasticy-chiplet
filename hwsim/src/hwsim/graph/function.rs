@@ -86,6 +86,10 @@ pub enum Operation {
     Tanh(BaseOp),
     Silu(BaseOp),
     Identity(BaseOp),
+    /// Scalar routing conversions (Shuffle bucket masks are one-hot).
+    ToConstInt(BaseOp),
+    MultihotToU64(BaseOp),
+    U64ToMultihot(BaseOp),
     Modulo(BaseOp, BaseOp),
     Matmul(BaseOp, BaseOp),
     MatmulT(BaseOp, BaseOp),

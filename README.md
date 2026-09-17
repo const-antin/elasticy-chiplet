@@ -233,4 +233,4 @@ make doctor                  # check toolchain availability
 
 After changing the parent revision, run `./scripts/bootstrap.sh` to select its pinned, compatible dependencies.
 
-See [submodule restoration](docs/migration/step-tl-submodule-restoration.md) for the preserved frontend revision and dependency pins.
+See [Shuffle integration](docs/migration/step-tl-submodule-restoration.md) for the merged ISCA dependency history, rank lowering, and the tiny MoE/static Mixtral examples.

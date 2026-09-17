@@ -101,9 +101,8 @@ pub fn run_dfsim_only(
         .arg("--plan")
         .arg(&plan_path);
     if real_hex {
-        // Loading from the real compile-time .npy sidecars is
-        // emit_dfsim_reader_hex.py's default when `--random` is omitted
-        // (see its own --random help text) -- there's no `--from-npy` flag.
+        // Tensor readers default to random data unless explicitly requested.
+        emit_cmd.arg("--from-npy");
         println!("emit_dfsim_reader_hex: loading compile-time .npy sidecars");
     } else {
         emit_cmd.arg("--random");

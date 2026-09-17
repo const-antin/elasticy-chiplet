@@ -670,6 +670,12 @@ typedef enum {
     ISEQUAL_BF16,
     MASK_ROW_BF16,
     RETILE_ROW_BF16,
+    // Integer metadata conversions used by Shuffle expert/token routing.
+    MULTIHOT_TO_U64,
+    U64_TO_MULTIHOT,
+    MUL_CONST_U64,
+    TO_CONST_U64,
+    ADD_U64,
     UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
@@ -677,7 +683,8 @@ typedef struct {
     Opcode opc;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    // bf16 immediate for the *_CONST_* opcodes.
+    // bf16 immediate for tensor *_CONST_* opcodes; raw unsigned immediate
+    // for MUL_CONST_U64 and TO_CONST_U64 metadata operations.
     Bit#(16) constant;
 } UnaryMapConfig deriving (Bits, FShow, Eq);
 
@@ -1047,16 +1054,17 @@ typedef struct {
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
-// Shuffle uses the PMU's second input for a nonzero multihot mask carried in
-// the low bits of an index tile. There is no reference/index output. rank
-// includes physical tile dimensions; logical_rank is the original rank before
-// downtiling. index_offset is subtracted from every global expert index, so
-// local bucket b holds global expert index_offset + b; global indices outside
-// [index_offset, index_offset + 128) belong to another shuffle and are ignored.
+// Shuffle consumes global multihot masks and emits a local one-hot mask per bucket.
+// Local bucket b represents global index index_offset + b. Global indices outside
+// [index_offset, index_offset + 128) are ignored; remaining mask bits must fit
+// num_buckets. A zero local mask drops its item. rank includes physical tile
+// dimensions; logical_rank is the original rank before downtiling.
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) data_input_idx;
     UInt#(TLog#(NUM_PORTS)) index_input_idx;
     UInt#(TLog#(NUM_PORTS)) data_output_idx;
+    UInt#(TLog#(NUM_PORTS)) index_output_idx;
+    UInt#(8) num_buckets;
     StopToken rank;
     StopToken logical_rank;
     ShuffleOffset index_offset;
