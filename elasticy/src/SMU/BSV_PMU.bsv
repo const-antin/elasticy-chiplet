@@ -2789,7 +2789,9 @@ module mkBSV_PMU#(
         // there will be no further do_ack event to do so.
         // Empty streams have no stored tile whose retirement could arm End.
         // This applies to the general path as well as reserved small pools.
-        if (!rg_parallel_active && (rg_last_store_retired[0]
+        // Observe do_ack retirement through the later CReg port: close and
+        // retirement may coincide, and neither may miss the other event.
+        if (!rg_parallel_active && (rg_last_store_retired[1]
             || !isValid(rg_last_stored_loc)))
             rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
