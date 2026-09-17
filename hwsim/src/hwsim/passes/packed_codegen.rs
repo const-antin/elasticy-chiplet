@@ -1085,6 +1085,10 @@ mod tests {
             let emitted = emit_pmu_union(configs.values().next().unwrap());
             assert!(emitted.contains(&format!("size_hint: {expected},")),
                 "logical {rows}x{cols}, original rank {rank}: {emitted}");
+        }
+    }
+
+    #[test]
     fn routing_unary_codegen_emits_raw_integer_immediates_only() {
         for (opcode, constant, bits) in [
             ("MULTIHOT_TO_U64", 0.0, "16'h0000"),
