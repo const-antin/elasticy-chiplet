@@ -161,7 +161,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
     mkAutoFSM(
         seq
             action
-                let x <- memory_unit.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                let x <- memory_unit.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                     rank: maxBound,                // sentinel: release on end token
                     data_input_idx: 1,
                     token_input_idx: 0,

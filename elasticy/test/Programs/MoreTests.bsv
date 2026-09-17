@@ -65,7 +65,7 @@ ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
     ready: False
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { passthrough: False, rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(1), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0, passthrough: False, rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(1), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(3) }),
     mu2: tagged Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), rank: fromInteger(3) }),
     mu3: tagged Invalid /* no meta node in group */,
@@ -78,7 +78,7 @@ config_3.targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_ty
 
 
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { passthrough: False, rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(1), token_input_idx: fromInteger(0), data_output_idx: fromInteger(0), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0, passthrough: False, rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(1), token_input_idx: fromInteger(0), data_output_idx: fromInteger(0), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(1), output_idx: fromInteger(0), num_repeats: fromInteger(1) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -88,7 +88,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUT
     ready: False
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { passthrough: False, rank: fromInteger(1), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(1), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0, passthrough: False, rank: fromInteger(1), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(1), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(2) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,

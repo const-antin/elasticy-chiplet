@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Run every shuffle fixture on 4x4 DAM, GRID_N=1, twice per case.
+
+A private model substitutes file replay for the IO literal source and adds
+controlled stalls/observations to the Printer sink. The PMU, its wrapper,
+pipeline FIFOs, scheduling, interconnect and spill paths are production code.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import difflib
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+
+from run_throughput_sweep import ROOT, TOPOLOGY, backend, bench, snapshot, encode, simulate, compress_logs, write_json
+from run_shuffle_tests import MASK_RECORD_BITS, cases, lower, shuffle, write_hex
+
+TOTAL_CASES = len(list(cases()))
+
+
+def fixture_overlay(hardware):
+    patches = []
+    relative = 'src/SCU/elements/ReconfigurableIOUnit.bsv'
+    path = hardware / relative
+    old = path.read_text()
+    new, count = re.subn(r'module mkAR_Const#.*?endmodule',
+                         lambda _: (ROOT / 'test/DAMShuffleSource.bsv').read_text(), old, count=1, flags=re.S)
+    assert count == 1
+    new = 'import RegFile::*;\n' + new
+    patches.extend(difflib.unified_diff(old.splitlines(True), new.splitlines(True), relative, relative))
+    path.write_text(new)
+    relative = 'src/SCU/Operators/UnifiedMeta.bsv'
+    path = hardware / relative
+    old = path.read_text()
+    new = 'import RegFile::*;\n' + old.replace(
+        '    Reg#(MetaInstruction) instruction',
+        '    RegFile#(Bit#(1), Bit#(256)) fixture_cfg <- mkRegFileLoad("shuffle_config.hex", 0, 0);\n'
+        '    Reg#(UInt#(32)) fixture_cycle <- mkReg(0);\n'
+        '    rule fixture_tick; fixture_cycle <= fixture_cycle + 1; endrule\n'
+        '    Reg#(MetaInstruction) instruction', 1)
+    new = new.replace('        decision <= d;',
+        '        Bit#(32) gap = fixture_cfg.sub(0)[191:160];\n'
+        '        if (instruction.flow == MetaTransfer && metaEnabled(instruction.outputs) == 0\n'
+        '            && gap != 0 && pack(fixture_cycle) % gap == 0) d = emptyMetaDecision(state);\n'
+        '        decision <= d;', 1)
+    new = new.replace('                    let t <- get_time();',
+        '                    let t <- get_time();\n'
+        '                    if (m.body matches tagged Tag_Data {.payload, .st, .tst}\n'
+        '                        &&& payload matches tagged Tag_Tile .tile)\n'
+        '                        $display("[CC: %0d] SHUFFLE_OBS sid=%0d payload=%h st=%0d tst=%0d", t, m.id.sid.id, tile, st, tst);', 1)
+    patches.extend(difflib.unified_diff(old.splitlines(True), new.splitlines(True), relative, relative))
+    path.write_text(new)
+    return ''.join(patches)
+
+
+def program(ni, nm, rank, offset=0):
+    original = (ROOT / bench.PROGRAM).read_text()
+    prefix = original[:original.index('typedef 8 NUM_TILES_PER_GROUP;')]
+    definitions, instructions = [], []
+    for round_id in range(2):
+        for role, count in enumerate((ni, nm)):
+            sid = 2 * round_id + role
+            name = f'io_{sid}'
+            definitions.append(f'''ReconfigurableIO_3META_Config {name} = ReconfigurableIO_3META_Config {{
+ io1: tagged Valid tagged Tag_AR_Const AR_ConstCfg {{output_idx: 0, value: {role}, count: {count}}},
+ mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+ id: StreamID {{id: {sid}, compute_type: ComputeType_IO}},
+ targets: vecFromListPad(Cons(tagged Valid TargetLoc {{gpid: GlobalPortID {{sid: StreamID {{id: {round_id}, compute_type: ComputeType_PMU}}, pid: {role}}}, location: Location {{x: 5, y: 11}}}}, Nil), tagged Invalid),
+ ready: True, placement: tagged Valid Location {{x: 4, y: {11 if role == 0 else 8}}}, order_index: {round_id}
+}};''')
+            instructions.append(f'encoder.writeInstruction(tagged Tag_IO_3META {name});')
+        name = f'pmu_{round_id}'
+        definitions.append(f'''ReconfigurablePMU_3META_COMPUTE_Config {name} = ReconfigurablePMU_3META_COMPUTE_Config {{
+ pmu1: tagged Valid tagged Tag_Shuffle ShuffleConfig {{data_input_idx: 0, index_input_idx: 1, data_output_idx: 0, rank: {rank + 2}, logical_rank: {rank}, index_offset: {offset}, evict_priority: tagged Valid 1}},
+ mu1: tagged Valid tagged Tag_Printer PrinterConfig {{input_idx: 0}}, mu2: tagged Invalid, mu3: tagged Invalid, cu1: tagged Invalid,
+ id: StreamID {{id: {round_id}, compute_type: ComputeType_PMU}}, targets: replicate(tagged Invalid),
+ ready: False, placement: tagged Valid Location {{x: 5, y: 11}}, order_index: {round_id}
+}};''')
+        instructions.append(f'encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE {name});')
+    return prefix + '\n'.join(definitions) + '''
+(* synthesize *) module mkPackedConfigsSmoke(Empty);
+ InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
+ mkAutoFSM(seq
+''' + '\n'.join(instructions) + '''
+ encoder.close();
+ $finish(0);
+ endseq);
+endmodule
+endpackage
+'''
+
+
+def validate(log, expected, inputs):
+    if re.search(r'\b(?:FAIL|FATAL|ERROR):?\s', log):
+        raise ValueError('Simulator reported a failure')
+    observed = re.findall(r'\[CC:\s*(\d+)\] SHUFFLE_OBS sid=(\d+) payload=([0-9a-fA-F]+) st=(\d+) tst=(\d+)', log)
+    if len(observed) != 2 * len(expected):
+        raise ValueError('Output count mismatch across the two rounds')
+    if log.count('Printer received end token') != 2:
+        raise ValueError('Expected two completed configuration/run cycles')
+    windows = []
+    for sid in (0, 1):
+        rows = [(int(c), int(p, 16) | (int(st) << 128) | (int(tst) << 132))
+                for c, s, p, st, tst in observed if int(s) == sid]
+        if [v for _, v in rows] != expected:
+            raise ValueError(f'Round {sid}: payload/order/physical stop/logical stop mismatch ({len(rows)} outputs)')
+        saves = []
+        for line in log.splitlines():
+            if bench.SAVE.search(line) and bench.DATA.search(line) and re.search(r'sid:\s*StreamID\s*\{\s*id:\s*' + str(sid) + r'\b', line):
+                saves.append(int(bench.CYCLE.search(line)[1]))
+        if len(saves) != inputs:
+            raise ValueError(f'Round {sid}: expected {inputs} input tiles, got {len(saves)}')
+        windows.append(dict(round=sid, input_first=saves[0], input_last=saves[-1],
+                            output_first=rows[0][0], output_last=rows[-1][0]))
+    first, last = windows[0], windows[-1]
+    def rate(count, begin, end):
+        return count / (end - begin) if end > begin else None
+    return dict(status='passed', rounds=2, windows=windows,
+                inputs=2 * inputs, outputs=2 * len(expected),
+                input_flits_per_cycle=rate(2 * inputs, first['input_first'], last['input_last']),
+                copies_per_store_cycle=rate(2 * len(expected), first['input_first'], last['input_last']),
+                output_flits_per_cycle=rate(2 * len(expected), first['output_first'], last['output_last']),
+                first_round_copies_per_store_cycle=rate(len(expected), first['input_first'], first['input_last']),
+                first_round_output_flits_per_cycle=rate(len(expected), first['output_first'], first['output_last']))
+
+
+def revalidate(out):
+    """Recheck saved fabric captures without repeating hardware simulations."""
+    bench.SAVE = re.compile(r'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(5,\s*11\):')
+    results, failures = [], []
+    for name, tiles, masks, rank, rows, cols, in_gap, out_gap, offset in cases():
+        point = out / name
+        try:
+            report = json.loads((point / 'sim/report.json').read_text())
+            if report['grid'] != [4, 4] or report['grid_n'] != 1 or len(report['nodes']) != 16:
+                raise ValueError('Unexpected simulation topology')
+            path = point / 'sim/chip_9.log'
+            log = path.read_text() if path.exists() else gzip.open(str(path) + '.gz', 'rt').read()
+            expected = lower(shuffle(tiles, masks, rank, offset), rows, cols)
+            actual = validate(log, expected, len(lower(tiles, rows, cols)))
+            results.append(dict(case=name, **actual, execution_cycles=report['execution_cycles']))
+            compress_logs(point)
+        except Exception as exc:
+            failures.append(dict(case=name, error=str(exc)))
+    previous = json.loads((out / 'status.json').read_text())
+    write_json(out / 'revalidation.json', dict(previous_status=previous,
+        validator_sha256=backend.digest(Path(__file__)),
+        note='Rechecked saved full-fabric captures with explicit StreamID matching; pid is not a stream ID.',
+        passed=len(results), failures=failures))
+    write_json(out / 'results.json', sorted(results, key=lambda r: r['case']))
+    write_json(out / 'status.json', dict(state='complete' if len(results) == TOTAL_CASES else 'failed',
+        total=TOTAL_CASES, completed=len(results), failures=failures, **TOPOLOGY))
+    print(f'Revalidated {len(results)}/{TOTAL_CASES} shuffle cases; {len(failures)} failures', flush=True)
+    return int(bool(failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--work', type=Path)
+    parser.add_argument('--jobs', type=int, default=3)
+    parser.add_argument('--case', action='append')
+    parser.add_argument('--reuse-work', action='store_true', help='Reuse an already built private fixture snapshot')
+    parser.add_argument('--revalidate-only', action='store_true', help='Recheck saved captures without running simulations')
+    args = parser.parse_args()
+    if args.revalidate_only:
+        return revalidate(args.output.resolve())
+    if args.work is None:
+        parser.error('--work is required when running simulations')
+    if not 1 <= args.jobs <= 3:
+        parser.error('jobs must be 1..3')
+    available = list(cases())
+    if args.case and set(args.case) - {c[0] for c in available}:
+        parser.error('unknown shuffle case')
+    out, hardware = args.output.resolve(), args.work.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    if args.reuse_work:
+        # Reconstruct the intended overlay independently, then compare every
+        # hardware source with the existing snapshot before trusting its cache.
+        import tempfile
+        import shutil
+        with tempfile.TemporaryDirectory() as directory:
+            check = Path(directory)
+            for name in ('src/SCU/elements/ReconfigurableIOUnit.bsv', 'src/SCU/Operators/UnifiedMeta.bsv'):
+                (check / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / name, check / name)
+            patch = fixture_overlay(check)
+            for path in backend.source_files(ROOT):
+                relative = path.relative_to(ROOT)
+                expected = check / relative if (check / relative).exists() else path
+                if backend.digest(hardware / relative) != backend.digest(expected):
+                    raise ValueError(f'Private snapshot source differs: {relative}')
+        (out / 'fixture.patch').write_text(patch)
+        for name in ('run_dam_shuffle.py', 'run_throughput_sweep.py', 'run_shuffle_tests.py', 'DAMShuffleSource.bsv'):
+            shutil.copy2(ROOT / 'test' / name, hardware / 'test' / name)
+    else:
+        snapshot(hardware)
+        (out / 'fixture.patch').write_text(fixture_overlay(hardware))
+    os.environ['DAM_BUILD_JOBS'] = '8'
+    model = backend.ensure_model(hardware, 1, 2, 4)
+    driver = backend.ensure_driver(ROOT)
+    bench.SAVE = re.compile(r'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(5,\s*11\):')
+    write_json(out / 'provenance.json', dict(**TOPOLOGY, model_sha256=backend.digest(model / 'node.so'),
+        revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+        fixture_locations=dict(data_source=[4, 11], mask_source=[4, 8], pmu=[5, 11]),
+        driver_sha256=backend.digest(driver), model=str(model),
+        source_sha256={str(p.relative_to(hardware)): backend.digest(p) for p in backend.source_files(hardware)},
+        harness_sha256={name: backend.digest(hardware / 'test' / name) for name in
+                        ('run_dam_shuffle.py', 'run_throughput_sweep.py', 'run_shuffle_tests.py',
+                         'DAMShuffleSource.bsv', 'golden_model/pmu_shuffle_model.py')},
+        fixture_patch_sha256=backend.digest(out / 'fixture.patch'), command=sys.argv))
+    selected = [c for c in available if not args.case or c[0] in args.case]
+    if not selected:
+        parser.error('no matching cases')
+    status = dict(state='running', total=len(selected), completed=0, failures=[], **TOPOLOGY)
+    results, lock, cancel = [], threading.Lock(), threading.Event()
+    def run(name, point, expected, ni):
+        try:
+            report = simulate(driver, model, point, 1800, cancel)
+            log = (point / 'sim/chip_9.log').read_text()
+            result = dict(case=name, **validate(log, expected, ni), execution_cycles=report['execution_cycles'])
+            compress_logs(point)
+            with lock:
+                results.append(result)
+                write_json(out / 'results.json', sorted(results, key=lambda r: r['case']))
+                status['completed'] += 1
+                print('PASS', name, result['copies_per_store_cycle'], result['output_flits_per_cycle'], flush=True)
+        except Exception as exc:
+            with lock:
+                status['failures'].append(dict(case=name, error=str(exc)))
+                print('FAIL', name, str(exc), flush=True)
+        finally:
+            with lock:
+                write_json(out / 'status.json', status)
+    write_json(out / 'status.json', status)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        pending = []
+        for name, tiles, masks, rank, rows, cols, in_gap, out_gap, offset in selected:
+            point = out / name
+            point.mkdir()
+            inputs, expected = lower(tiles, rows, cols), lower(shuffle(tiles, masks, rank, offset), rows, cols)
+            write_hex(point / 'shuffle_input.hex', inputs, 34)
+            write_hex(point / 'shuffle_masks.hex', masks, MASK_RECORD_BITS // 4)
+            write_hex(point / 'shuffle_expected.hex', expected, 34)
+            config = [len(inputs), len(masks), len(expected), rank, in_gap, out_gap, 0, offset]
+            write_hex(point / 'shuffle_config.hex', [sum(v << (32*i) for i, v in enumerate(config))], 64)
+            encode(hardware, program(len(inputs), len(masks), rank, offset), point)
+            pending.append(pool.submit(run, name, point, expected, len(inputs)))
+        for future in as_completed(pending):
+            future.result()
+    status['state'] = 'complete' if status['completed'] == len(selected) else 'failed'
+    write_json(out / 'status.json', status)
+    return int(status['state'] != 'complete')
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

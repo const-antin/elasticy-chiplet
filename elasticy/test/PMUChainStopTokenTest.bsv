@@ -75,7 +75,7 @@ module mkPMUChainStopTokenTest(Empty);
         sid: StreamID { id: 3, compute_type: ComputeType_PMU }, pid: 0 };
 
     // PMU_A: rank=2, repeat=2
-    ReconfigurableMemoryUnitConfig cfg_a = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg_a = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -90,7 +90,7 @@ module mkPMUChainStopTokenTest(Empty);
     };
 
     // PMU_B: rank=2, repeat=3
-    ReconfigurableMemoryUnitConfig cfg_b = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg_b = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -105,7 +105,7 @@ module mkPMUChainStopTokenTest(Empty);
     };
 
     // PMU_D: rank=2, NO self-loop repeat (token goes external)
-    ReconfigurableMemoryUnitConfig cfg_d = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg_d = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

@@ -112,7 +112,7 @@ module mkIsolatedPMUTest(Test);
             // Step 1: Reconfigure with Bufferize config
             action
                 let _ <- pmu_unit.reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config {
-                    pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                    pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                         passthrough: False,
                         rank: 1,
                         data_input_idx: 0,

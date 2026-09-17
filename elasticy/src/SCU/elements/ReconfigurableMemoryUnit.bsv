@@ -17,6 +17,34 @@ import ConfigReg::*;
 typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS;
 
+function UInt#(32) smallPoolSlots(BufferizeConfig b);
+    Bool scalar_accum = b.rank == 1 && b.accum_rank == tagged Valid 2;
+    UInt#(32) minimum = 4;
+    if (!scalar_accum) begin
+        // storage_limit counts references awaiting acceptance, not all live
+        // sets. Preserve room for queued read data, retirement, and pending
+        // writer/reference stages when replacing dynamic allocation by a pool.
+        // All divisions below are elaboration-time constants, not a divider
+        // on the configuration datapath.
+        for (Integer n = 2; n <= valueOf(FRAMES_PER_SET); n = n + 1)
+            if (b.size_hint == fromInteger(n))
+                minimum = fromInteger(6 + (valueOf(FRAMES_PER_SET) + n - 1) / n);
+    end
+    return max(minimum, b.storage_limit);
+endfunction
+
+function Bool useSmallPool(BufferizeConfig b);
+    Bool scalar_accum = b.rank == 1 && b.accum_rank == tagged Valid 2;
+    // External accumulation may retain arbitrarily many results before any
+    // reads return. A fixed pool cannot preserve that behavior; internal loops
+    // bound outstanding references and retire their results automatically.
+    return b.size_hint >= 2 && b.size_hint <= fromInteger(valueOf(FRAMES_PER_SET)) && b.repeat_cfg.count > 0
+                && (!isValid(b.accum_rank) || scalar_accum) && !isValid(b.parallel)
+                && !b.passthrough && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
+                && b.storage_limit <= fromInteger(valueOf(SETS))
+                && valueOf(FRAMES_PER_SET) >= 2;
+endfunction
+
 interface MemoryUnit;
     method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
     (* always_ready *)
@@ -370,7 +398,8 @@ module mkMemoryUnit#(
         endrule
     end
 
-    // Internal capture does not access forwarding FIFOs.
+    // Internal capture does not access forwarding FIFOs. The shared token ack
+    // is called by forwarding only when self-loop is disabled.
     rule capture_self_loop_token (!reconfiguring && configured == CONFIGURED
                                   && rg_self_loop_repeat > 0
                                   && !rg_self_loop_active[0] && !rg_self_loop_end_pending[0]
@@ -430,6 +459,7 @@ module mkMemoryUnit#(
         return has_work;
     endfunction
 
+    (* conflict_free = "capture_self_loop_token, dequeue_and_pass" *)
     (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
     (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
     rule dequeue_and_pass if (!reconfiguring && !isValid(rg_shuffle_setup) && dequeueAndPassHasWork());
@@ -540,7 +570,7 @@ module mkMemoryUnit#(
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
                     rg_data_out_idx  <= buff.data_output_idx;
-                    storage_limit    <= buff.storage_limit;
+                    storage_limit    <= useSmallPool(buff) ? smallPoolSlots(buff) : buff.storage_limit;
                     rank             <= buff.rank;
                     new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
@@ -600,6 +630,10 @@ module mkMemoryUnit#(
             rg_par_credit_ref_ctr <= 0;
         end
 
+        Bool small_pool = False;
+        UInt#(8) small_repeats = 1;
+        UInt#(16) small_length = 2;
+        UInt#(32) small_slots = 0;
         UInt#(8) pmu_internal_repeat = 0;
         StopToken pmu_repeat_rank = 0;
         Bool pmu_repeat_promotes = False;
@@ -609,6 +643,12 @@ module mkMemoryUnit#(
         Bool pmu_passthrough = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
             pmu_passthrough = b2.passthrough;
+            small_pool = useSmallPool(b2);
+            small_length = b2.size_hint;
+            small_repeats = max(1, b2.repeat_cfg.count);
+            small_slots = smallPoolSlots(b2);
+
+
             // In passthrough mode all transform features are forced off so the PMU
             // acts as a plain self-draining elastic FIFO (only end tokens matter).
             if (!b2.passthrough) begin
@@ -621,6 +661,7 @@ module mkMemoryUnit#(
                 pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
             end
         end
+        pmu.configure_small_chunk(small_pool, small_slots, small_repeats, small_length);
         rg_shuffle <= shuffle_enabled;
         rg_shuffle_setup <= shuffle_setup;
         pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st, pmu_passthrough);

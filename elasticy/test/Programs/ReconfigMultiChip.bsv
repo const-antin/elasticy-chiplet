@@ -82,7 +82,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_eg0 = ReconfigurablePMU_3META_COMP
 
 // ingress_W (PMU:1) @ (7,3) passthrough bufferize -> printer_A (PMU:2) @ (10,2).
 ReconfigurablePMU_3META_COMPUTE_Config config_in0 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 1, token_input_idx: 1, data_output_idx: 0,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,
@@ -136,7 +136,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_eg1 = ReconfigurablePMU_3META_COMP
 
 // ingress_W (PMU:4) @ (7,3) passthrough bufferize -> printer_B (PMU:5) @ (12,2) [DIFFERENT target].
 ReconfigurablePMU_3META_COMPUTE_Config config_in1 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         data_input_idx: 0, rank: 0, storage_limit: 4096,
         token_output_idx: 1, token_input_idx: 1, data_output_idx: 0,
         evict_priority: tagged Invalid, accum_rank: tagged Invalid,

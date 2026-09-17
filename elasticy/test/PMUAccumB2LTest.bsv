@@ -148,7 +148,7 @@ module mkPMUAccumB2LTest(Empty);
 
     // rank=2 : B2L sub-block store rank (drives parallel head capture, eff_rank=2)
     // accum_rank=5 : reduce axis sits one level above the matrix close (st=4)
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -327,7 +327,7 @@ module mkPMUAccumB2L_outerTest(Empty);
 
     // accum_rank=5 : reduce axis one above the per-copy matrix close (st=4).
     // Inputs additionally carry an outer level (st=6) on the LAST reduce group.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -516,7 +516,7 @@ module mkPMUAccumB2L_throttledTest(Empty);
     };
 
     // config_10's parallel shape: n=4 column chunks of 1 col, m=2 row groups of 2.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -712,7 +712,7 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     // EXACT config_10 config (accum_rank=3, n=4 m=2 cols_per_chunk=1 B2L).
     // config_10 routes token_out -> token_in (same port, count=0 => no internal
     // self-loop). We replicate that external loopback in the harness (port 2).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -916,7 +916,7 @@ module mkPMUAccumB2LRepeatTest(Empty);
     // Repeat the reduced matrix twice. The B2L matrix close is st=2, so
     // repeat at rank=2 replays the whole reduced matrix. promotes=False keeps
     // stop tokens stable across repeats; only the final repeat carries et=1.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -1109,7 +1109,7 @@ module mkPMUAccumB2L_m3Test(Empty);
         pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -1312,7 +1312,7 @@ module mkPMUAccumB2L_n4Test(Empty);
         pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -1520,7 +1520,7 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     GlobalPortID gid2 = GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 };
 
     // config_10 exact
-    ReconfigurableMemoryUnitConfig cfg1 = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg1 = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2, data_input_idx: 0, token_input_idx: 2, token_output_idx: 2, data_output_idx: 1,
         storage_limit: 510, evict_priority: tagged Valid 5, accum_rank: tagged Valid 3,
@@ -1532,7 +1532,7 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     // npDrain/npSub unification the BSV PMU interprets accum_rank exactly
     // like dfsim accum_ingest (drain at st >= ar-1 = 3), so the old
     // "exported minus 1" value of 3 would drain one level early here.
-    ReconfigurableMemoryUnitConfig cfg2 = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg2 = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
         storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 4,
@@ -1744,7 +1744,7 @@ module mkPMUC12ReplayTest(Empty);
 
     GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
 
-    ReconfigurableMemoryUnitConfig cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
         storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
@@ -1921,7 +1921,7 @@ module mkPMUDeparJoinTest(Empty);
     GlobalPortID gidA = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
     GlobalPortID gidB = GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 };
 
-    ReconfigurableMemoryUnitConfig cfgA = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfgA = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
         storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
@@ -1931,7 +1931,7 @@ module mkPMUDeparJoinTest(Empty);
     // (token self-loop port 0, data_in 2, data_out 1) so it self-bootstraps in
     // this standalone harness. Port numbers don't affect accumulator/join
     // semantics; this keeps lane B a faithful reducing accumulator.
-    ReconfigurableMemoryUnitConfig cfgB = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfgB = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
         storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
@@ -2104,7 +2104,7 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
 
     GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
 
-    ReconfigurableMemoryUnitConfig cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
         storage_limit: 638, evict_priority: tagged Valid 4, accum_rank: tagged Valid ar,
@@ -2287,7 +2287,7 @@ module mkPMUAccumB2L_sysExactTest(Empty);
         pid: 1
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 1,
@@ -2491,7 +2491,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
         pid: 1
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 1,

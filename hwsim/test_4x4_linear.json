@@ -1,0 +1,381 @@
+{
+  "rows": 4,
+  "cols": 4,
+  "tiles": [
+    {
+      "row": 0,
+      "col": 0,
+      "type": "CU"
+    },
+    {
+      "row": 0,
+      "col": 1,
+      "type": "CU"
+    },
+    {
+      "row": 0,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 0,
+      "col": 3,
+      "type": "CU"
+    },
+    {
+      "row": 1,
+      "col": 0,
+      "type": "CU"
+    },
+    {
+      "row": 1,
+      "col": 1,
+      "type": "CU"
+    },
+    {
+      "row": 1,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 1,
+      "col": 3,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 0,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 1,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 3,
+      "type": "CU"
+    },
+    {
+      "row": 3,
+      "col": 0,
+      "type": "CU"
+    },
+    {
+      "row": 3,
+      "col": 1,
+      "type": "CU"
+    },
+    {
+      "row": 3,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 3,
+      "col": 3,
+      "type": "CU"
+    }
+  ],
+  "chiplets": null,
+  "initial": {
+    "cost": 120.0,
+    "groups": [
+      {
+        "id": 0,
+        "row": 0,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 1,
+        "row": 0,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 2,
+        "row": 0,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 3,
+        "row": 0,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 4,
+        "row": 1,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 5,
+        "row": 1,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 6,
+        "row": 1,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 7,
+        "row": 1,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 8,
+        "row": 2,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 9,
+        "row": 2,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 10,
+        "row": 2,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 11,
+        "row": 2,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 12,
+        "row": 3,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 13,
+        "row": 3,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 14,
+        "row": 3,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 15,
+        "row": 3,
+        "col": 3,
+        "owner": null
+      }
+    ]
+  },
+  "final": {
+    "cost": 85.0,
+    "groups": [
+      {
+        "id": 0,
+        "row": 0,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 1,
+        "row": 0,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 2,
+        "row": 0,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 3,
+        "row": 0,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 4,
+        "row": 1,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 5,
+        "row": 1,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 6,
+        "row": 1,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 7,
+        "row": 2,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 8,
+        "row": 3,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 9,
+        "row": 3,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 10,
+        "row": 2,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 11,
+        "row": 1,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 12,
+        "row": 2,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 13,
+        "row": 2,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 14,
+        "row": 3,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 15,
+        "row": 3,
+        "col": 1,
+        "owner": null
+      }
+    ]
+  },
+  "connections": [
+    {
+      "src": 0,
+      "dst": 1,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 1,
+      "dst": 2,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 2,
+      "dst": 3,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 3,
+      "dst": 4,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 4,
+      "dst": 5,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 5,
+      "dst": 6,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 6,
+      "dst": 7,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 7,
+      "dst": 8,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 8,
+      "dst": 9,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 9,
+      "dst": 10,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 10,
+      "dst": 11,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 11,
+      "dst": 12,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 12,
+      "dst": 13,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 13,
+      "dst": 14,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 14,
+      "dst": 15,
+      "weight": 1,
+      "traffic_volume": 1
+    }
+  ]
+}

@@ -81,7 +81,7 @@ module mkPMURetileB2LSingleMatrixTest(Empty);
     // already accounts for both rows of this 2x8 matrix within a single
     // m-group -- the compiler invariant is rows_per_mgroup = rows/m, and
     // this retile's actual row count is 2).
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

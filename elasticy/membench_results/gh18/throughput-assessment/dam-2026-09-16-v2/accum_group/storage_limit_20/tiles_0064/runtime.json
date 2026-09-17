@@ -1,0 +1,16 @@
+{
+  "grid_x": 4,
+  "grid_y": 4,
+  "grid_n": 1,
+  "scalar_bits": 4,
+  "instructions": "/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy/elasticy/membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_group/storage_limit_20/tiles_0064/instructions.hex",
+  "data_dir": "/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy/elasticy/membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_group/storage_limit_20/tiles_0064",
+  "run_dir": "/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy/elasticy/membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_group/storage_limit_20/tiles_0064/sim",
+  "model": "/Users/nathansobotka/Desktop/Stanford/Kunle/elasticy/elasticy/sim/dam/artifacts/node-cache/62af356d863c2fcbcd43f6f937069af0022b29e34d8dff191f1b6435d512b912/node",
+  "credits": 1,
+  "period": 1,
+  "bypass": false,
+  "max_cycles": 2000000,
+  "epoch_cycles": 256,
+  "quiet_cycles": 1100
+}

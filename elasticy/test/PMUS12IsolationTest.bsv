@@ -43,7 +43,7 @@ module mkPMUS12IsolationTest(Empty);
     };
 
     // Exact config_31 / StreamID 12 shape from PackedConfigs.bsv.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

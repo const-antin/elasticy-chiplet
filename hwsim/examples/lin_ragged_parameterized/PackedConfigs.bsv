@@ -162,7 +162,7 @@ Vector#(4, Maybe#(UInt#(TLog#(NUM_PORTS)))) broadcast_outputs_pmu_0 =
   cons(tagged Invalid, nil))));
 
 ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
       rank: fromInteger(1),
       data_input_idx: fromInteger(0),
       token_output_idx: fromInteger(0),
@@ -201,7 +201,7 @@ Vector#(4, Maybe#(UInt#(TLog#(NUM_PORTS)))) broadcast_outputs_pmu_1 =
   cons(tagged Invalid, nil))));
 
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
       rank: fromInteger(2),
       data_input_idx: fromInteger(1),
       token_output_idx: fromInteger(3),

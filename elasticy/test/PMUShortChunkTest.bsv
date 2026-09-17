@@ -37,7 +37,7 @@ module mkPMUShortChunkCase#(Integer repeats, Bool backpressure, Integer internal
         pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

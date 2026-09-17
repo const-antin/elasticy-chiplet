@@ -1,5 +1,16 @@
 # Memory-system benchmark
 
+**Current assessment workflow (issue #33):** use only 4×4-chiplet DAM with
+`GRID_N=1`. From this directory, run
+`python3 test/run_throughput_assessment.py --work /tmp/pmu-assessment-FRESH --tag FRESH`.
+Use a Python environment with matplotlib. This runs the complete 104-case
+existing-mode matrix plus all 40 shuffle fabric cases and refreshes the charts.
+The source/sink mapping is IO `(4,11)` → PMU `(5,11)`, rather than the historical
+coordinates below. See
+[`throughput-assessment/README.md`](membench_results/gh18/throughput-assessment/README.md)
+for provenance, topology, and correctness limits. The lower-level commands below
+document the historical Bluesim harness and its measurement conventions.
+
 Profile `test/Programs/Compiled/PMUMaxPerformance.bsv` for
 `NUM_TILES_PER_GROUP = 1, 2, 4, …, 1024`, first with `storage_limit: 2`, then
 with `storage_limit: 20`. Bufferize uses **rank 1**: the `[1,1,1,32,N]` tensor
