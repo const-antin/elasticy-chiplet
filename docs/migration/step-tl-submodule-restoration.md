@@ -151,3 +151,21 @@ proof of a completed hardware output or numerical equivalence.
 Artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-yx5naziu/`,
 particularly `driver.log` and `chip_14.log`. Tensor payloads remained mocked;
 routing metadata was real.
+
+## Reduced 32-token run
+
+The example now takes the first 32 tokens from the recorded 64-token trace,
+keeping N=32/F=64 static tiling. Expert counts are
+`[8,5,10,6,9,3,12,11]`; each still pads to 32 rows. Thus the output Shuffle
+still buffers 256 contribution rows / 8,192 physical tiles, despite the
+smaller real batch. There are 61 output token IDs including padding.
+
+Step-perf passed at 466,055 cycles and dfsim passed at 127,614 cycles.
+Placement and hardware encoding passed. The hardware control run ended with
+`OUT OF STORAGE` on chiplet 14 at driver cycle 246,317, reporting the same
+1,024 on-chip, 4,096 off-chip and 2,040 neighbor-spilled tiles, with no reads
+back. Halving the real token count alone does not remove the capacity limit.
+Tensor payloads were mocked and routing metadata remained real.
+
+Run artifacts: `example/out/mixtral_shuffle_static/hwsim/dam/run-j93v439r/`;
+the terminal error is in `driver.log` and `chip_14.log`.

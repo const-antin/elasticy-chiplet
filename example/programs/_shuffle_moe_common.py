@@ -17,7 +17,8 @@ def build_shuffle_moe(*, seed: int, recorded_mixtral: bool):
         root = Path(__file__).resolve().parents[2]
         trace = root / "step_tl/dyn_tiling/expert_routing/mixtral_b64/iter_008_layer_010.npz"
         with np.load(trace) as archive:
-            indices = torch.from_numpy(archive["data"].copy()).long()
+            # Use the first half of the recorded batch for the reduced-token run.
+            indices = torch.from_numpy(archive["data"][:32].copy()).long()
         experts, dim, hidden, tile_n, tile_f = 8, 512, 1792, 32, 64
     else:
         # Includes an unused expert and multiple physical pieces per logical row.
