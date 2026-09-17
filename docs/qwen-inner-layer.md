@@ -68,6 +68,11 @@ boundary for this buffer; that boundary is removed before multiplication.
   selector/weight-address generation can start before a live router could.
 - The additive padding-mask table is also a host-generated input. Its loads
   are part of this schedule, rather than an optimized in-fabric predicate.
+- Routing probabilities are expanded across each output row before loading.
+  This implements the correct scalar weighting, but adds more HBM traffic
+  than loading one coefficient and broadcasting it on the fabric. The
+  resulting performance estimate describes this schedule, not an optimized
+  Qwen implementation.
 - This is one inner layer and one decode step. Embeddings, the remaining
   decoder layers, final model RMSNorm, and the LM head are outside its scope.
   Training losses, router auxiliary loss, and dropout are not inference work.
