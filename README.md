@@ -109,8 +109,10 @@ controls used during profiling (defaults: `2`, `ordinary`). Scalar width, compil
 link settings and schedule build parallelism are included in the cache identity.
 Mesh dimensions and bandwidth remain runtime settings. Prepared instructions
 must match the placement and hardware configuration; rerun placement when changing
-the fabric used by a workload. Profilers, historical measurements and reports are
-preserved in [`dam-bluesim-prototype`](dam-bluesim-prototype/README.md).
+the fabric used by a workload. The profilers, historical measurements and reports
+that led to this implementation lived in `dam-bluesim-prototype/` and were removed
+after `9f8cbcc4`; they are Lagos-era reproduction recipes that no longer apply to
+the integrated source, and git history retains them.
 
 The standalone backend, build/cache tooling and tests live in
 [`elasticy/sim/dam`](elasticy/sim/dam/README.md). The parent flow only prepares
