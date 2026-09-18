@@ -192,5 +192,11 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
     endmethod
     interface recv = genWith(mkRecv);
     interface send = genWith(mkSend);
-    method Bool all_outputs_end_token_dequeued(); return completed; endmethod
+    method Bool all_outputs_end_token_dequeued();
+        // Select must emit output End before feedback End can traverse its
+        // loop. Keep emission independent, but do not release the configuration
+        // until trigger, feedback and ctr_max Ends have actually been consumed.
+        return completed && (!configured || instruction.flow != MetaContexts
+                             || (state.ended & 7) == 7);
+    endmethod
 endmodule

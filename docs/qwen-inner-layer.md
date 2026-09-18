@@ -108,24 +108,74 @@ error `4.7683716e-7` on the fixture below. The naive detailed simulation reports
 466,913. These cycles include host-generated router inputs,
 not runtime router computation.
 
-Hardware validation below predates the merge of main's `04c0010c` PMU
-small-stream pool and grouped accumulation. It is retained as baseline evidence;
-the DAM stall diagnosis must be rechecked against the merged implementation.
+## Hardware integration and input completion
 
-Hardware validation is incomplete: the buffered tiny online-softmax
-graph passes dfsim in 17,958 cycles. The real-weight two-pass and online graphs
-pass in 151,317 and 152,112 cycles respectively. Both pass placement and configuration
-generation on a 4×4 chiplet grid with `grid_n=1` (three phases for two-pass
-softmax, four for online softmax). The tiny placed DAM run times out after 300 seconds; traffic
-stops around the MoE dispatch inputs without an out-of-storage assertion.
-PMU context handshakes complete, so the remaining cause is under investigation.
-These results must not be interpreted as a completed DAM layer execution.
+The integration commit `27fe69e5` includes main's `04c0010c` PMU small-stream
+pool and grouped accumulation. After integration, all 10 Qwen numerical tests,
+19 packed-codegen tests, three pool-size-hint tests, and all 51
+production-wrapper Shuffle cases pass. The tiny online-softmax layer passes
+dfsim in 19,141 cycles and placement in three phases. Its regenerated
+configuration contains three Shuffles and 54 buffers with known size hints.
+The optional CachePMU elaboration check cannot run in this checkout because
+`Semi_FIFOF` and `AXI4_Types` are missing; this layer uses the linked-storage PMU.
+
+Full-layer DAM exposed premature completion in three preceding configurations:
+
+- The rank-2 / accum-rank-4 PMU acknowledged its output Ends before consuming
+  the reference End returning through its external loop. Completion now also
+  requires both input Ends to have been accepted.
+- Production `UnifiedMeta` Select reported done while its counter or feedback
+  End was still in flight. Completion now requires all three input Ends.
+  Output End emission remains independent so feedback loops can close.
+- Reassemble emitted End on selector closure without draining trailing Ends
+  from every enabled data lane. Those Ends could survive reconfiguration and
+  appear before the next configuration's payload. Reassemble now consumes
+  data-lane Ends, including never-selected lanes, and waits for every enabled
+  input to close before emitting End, matching DFSIM.
+
+These changes fix the preceding configurations; Shuffle does not discard
+foreign or stale messages. PR #59's simultaneous-retirement correction is
+also retained. Its 33 timing cases pass, but applying it alone did not unblock
+MoE dispatch.
+
+`elasticy/test/run_input_completion_tests.py` runs five cases: a real
+accumulator-to-Shuffle handoff, delayed Select feedback/counter Ends, and two
+Reassemble End arrival orders. The Reassemble cases include an empty,
+never-selected lane, payload and terminal backpressure, and preservation of
+the selector End's ID. Each regression reproduced premature completion on its
+prior implementation. All five pass with the fixes. The internal-replay PMU
+case also passes (32 tiles, one data End, zero leaked references), as do the
+three unified Select context/throughput/split-acknowledgment cases and both
+Reassemble singleton/multi-hot coverage cases.
+
+With all three corrections, both tiny full-layer DAM runs complete on a 4×4
+grid with `grid_n=1`, scalar bits 4, batch 16, and 19 past tokens (32 cache
+positions allocated):
+
+| Schedule | Execution cycles | Global-done cycle | Run directory |
+| --- | ---: | ---: | --- |
+| Two-pass softmax | 27,541 | 27,772 | `qwen-tiny-naive/hwsim/dam/run-5uv8_lgs` |
+| Online softmax | 45,128 | 45,367 | `qwen-tiny-fa-buffer/hwsim/dam/run-_tk0i5rp` |
+
+Both use model `c10d8733c61d60b77d990327226b7747e8da694f260f9936fab214481cb0d4b0`.
+Run directories are relative to `example/out`. Interconnect traces confirm
+that all three Shuffles drain their inputs and outputs, including the final
+513-flit expert-result stream that was previously blocked. Each output's
+`hwsim/interconnect-completion-fixed.html` visualizes the completed execution.
+
+The real-weight two-pass and online graphs passed dfsim in 151,317 and 152,112
+cycles respectively, with placement/configuration on a 4×4 chiplet grid and
+`grid_n=1` (three and four phases). Those real-weight results predate the
+`04c0010c` integration and are baseline evidence, not completed real-weight
+DAM validation. Hardware arithmetic remains intentionally stubbed.
 
 ## Reproduction
 
 From the integrated worktree, use its Python environment:
 
 ```sh
+python3 elasticy/test/run_input_completion_tests.py
+
 .venv/bin/python -m pytest -q tests/test_qwen_inner_weights.py
 
 ELASTICY_IS_TINY=0 ELASTICY_BATCH=1 ELASTICY_UNIFORM_TOKENS=19 \
@@ -136,6 +186,24 @@ ELASTICY_IS_TINY=0 ELASTICY_BATCH=1 ELASTICY_UNIFORM_TOKENS=19 \
   .venv/bin/python scripts/run_flow.py dynamic_combined_elasticy_fa -cs \
   --detailed-step-perf --out-dir example/out/qwen-real-fa
 ```
+
+For tiny full-layer DAM validation, use `dynamic_combined_elasticy` and then
+`dynamic_combined_elasticy_fa` with their respective placed output directories:
+
+```sh
+DAM_MOCK_TENSOR_READS=1 DAM_MOCK_TENSOR_WRITES=1 \
+ELASTICY_IS_TINY=1 ELASTICY_BATCH=16 ELASTICY_UNIFORM_TOKENS=19 \
+  .venv/bin/python scripts/run_flow.py dynamic_combined_elasticy -e \
+  --out-dir example/out/qwen-tiny-naive \
+  --chiplets --chiplet-grid-x 4 --chiplet-grid-y 4 --chiplet-grid-n 1 \
+  --elasticy-backend dam --dam-scalar-bits 4 --dam-opt-level 0 \
+  --dam-max-cycles 131072 --dam-timeout-secs 1200
+```
+
+This command executes an existing placement. For a fresh output directory,
+first run graph generation, lowering, and placement. Mock tensor traffic is
+required while hardware tensor arithmetic is stubbed; selectors and metadata
+still exercise the actual stream-control implementation.
 
 The real-weight fixtures use layer 0, batch 1, 19 past tokens plus the current
 token, and 16-token cache tiles (32 allocated cache positions). The default
