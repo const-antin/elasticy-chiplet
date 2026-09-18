@@ -172,6 +172,10 @@ module mkMemoryUnit#(
     endrule
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
+    // Output closure can precede the returned reference End in a routed loop.
+    // Completion must also retire both inputs before the scheduler changes SID.
+    Reg#(Bool) rg_data_input_ended[2] <- mkCReg(2, True);
+    Reg#(Bool) rg_token_input_ended[2] <- mkCReg(2, True);
 
     Reg#(UInt#(8)) rg_self_loop_repeat <- mkReg(0);
     Array#(Reg#(UInt#(8))) rg_self_loop_counter <- mkCReg(2, 0);
@@ -328,6 +332,7 @@ module mkMemoryUnit#(
                 // so the two arms are just OR'd. rg_release_counted keeps a stream
                 // that carries both signals from being counted twice.
                 Bool is_et = isMyEndToken(cm);
+                if (is_et) rg_data_input_ended[1] <= True;
                 Bool boundary = False;
                 StopToken cm_st = 0;
                 if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}) begin
@@ -370,6 +375,7 @@ module mkMemoryUnit#(
             if (fromInteger(i) == rg_token_in_idx && input_fifos[i].notEmpty
                 && isExternalTokenInput(unpack(input_fifos[i].first))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
+                if (isMyEndToken(cm)) rg_token_input_ended[1] <= True;
                 if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}
                     &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
                     pw_ref_consumed.send();
@@ -394,6 +400,7 @@ module mkMemoryUnit#(
             rg_self_loop_counter[1] <= rg_self_loop_counter[1] + 1;
         end else begin
             rg_self_loop_end_pending[1] <= False;
+            rg_token_input_ended[1] <= True;
         end
     endrule
 
@@ -579,6 +586,8 @@ module mkMemoryUnit#(
                     configured <= SELECTED_BUT_NOT_CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     rg_ref_end_token_acked[0] <= False;
+                    rg_data_input_ended[0] <= False;
+                    rg_token_input_ended[0] <= False;
                 end
                 tagged Tag_Bufferize .buff: begin
                     if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count_r);
@@ -632,6 +641,8 @@ module mkMemoryUnit#(
                     // gate depends only on the data end token; otherwise done never
                     // asserts and the scheduler hangs waiting on this unit.
                     rg_ref_end_token_acked[0] <= buff.passthrough;
+                    rg_data_input_ended[0] <= False;
+                    rg_token_input_ended[0] <= buff.passthrough;
                 end
             endcase
         end else begin
@@ -639,6 +650,8 @@ module mkMemoryUnit#(
             pw_release_counted_clr.send();
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
+            rg_data_input_ended[0] <= True;
+            rg_token_input_ended[0] <= True;
             rg_self_loop_repeat <= 0;
             rg_self_loop_active[1] <= False;
             rg_self_loop_end_pending[1] <= False;
@@ -699,7 +712,8 @@ module mkMemoryUnit#(
     interface pmu_noc_in  = pmu.noc_in;
 
     method Bool all_outputs_end_token_dequeued();
-        return rg_data_end_token_acked[1] && rg_ref_end_token_acked[1];
+        return rg_data_end_token_acked[1] && rg_ref_end_token_acked[1]
+            && rg_data_input_ended[1] && rg_token_input_ended[1];
     endmethod
 
     method Action print_stats();

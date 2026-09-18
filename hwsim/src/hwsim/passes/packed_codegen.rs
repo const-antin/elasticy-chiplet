@@ -1028,6 +1028,25 @@ endpackage
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn routing_unary_codegen_emits_raw_integer_immediates_only() {
+        for (opcode, constant, bits) in [
+            ("MULTIHOT_TO_U64", 0.0, "16'h0000"),
+            ("U64_TO_MULTIHOT", 0.0, "16'h0000"),
+            ("MUL_CONST_U64", 2.0, "16'h0002"),
+            ("TO_CONST_U64", 65535.0, "16'hffff"),
+        ] {
+            let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+                opc_tok: opcode.into(), input_idx: 1, output_idx: 3, constant,
+            });
+            assert!(rendered.contains(&format!("opc: {opcode}")), "{rendered}");
+            assert!(rendered.contains(&format!("constant: {bits}")), "{rendered}");
+            assert!(rendered.contains("input_idx: 1"), "{rendered}");
+            assert!(rendered.contains("output_idx: 3"), "{rendered}");
+        }
+    }
+
     #[test]
     fn pmu_size_hint_matmul_uses_each_operands_logical_shape() {
         use crate::hwsim::{passes::downtiler::Downtiler, scalar::Scalar};
@@ -1050,9 +1069,9 @@ mod tests {
         let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
         assert_eq!(configs.len(), 2);
         for cfg in configs.values() {
-            // PR 56 adds PMUCfg::Shuffle, so this pattern is no longer
-            // irrefutable; these fixtures only ever produce Bufferize.
-            let PMUCfg::Bufferize { rank, .. } = cfg else { panic!("expected Bufferize") };
+            let PMUCfg::Bufferize { rank, .. } = cfg else {
+                panic!("expected a matmul buffer config");
+            };
             let expected = match rank { 1 => 3, 2 => 12, other => panic!("unexpected rank {other}") };
             let emitted = emit_pmu_union(cfg);
             assert!(emitted.contains(&format!("size_hint: {expected},")), "{emitted}");
@@ -1085,24 +1104,6 @@ mod tests {
             let emitted = emit_pmu_union(configs.values().next().unwrap());
             assert!(emitted.contains(&format!("size_hint: {expected},")),
                 "logical {rows}x{cols}, original rank {rank}: {emitted}");
-        }
-    }
-
-    #[test]
-    fn routing_unary_codegen_emits_raw_integer_immediates_only() {
-        for (opcode, constant, bits) in [
-            ("MULTIHOT_TO_U64", 0.0, "16'h0000"),
-            ("U64_TO_MULTIHOT", 0.0, "16'h0000"),
-            ("MUL_CONST_U64", 2.0, "16'h0002"),
-            ("TO_CONST_U64", 65535.0, "16'hffff"),
-        ] {
-            let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
-                opc_tok: opcode.into(), input_idx: 1, output_idx: 3, constant,
-            });
-            assert!(rendered.contains(&format!("opc: {opcode}")), "{rendered}");
-            assert!(rendered.contains(&format!("constant: {bits}")), "{rendered}");
-            assert!(rendered.contains("input_idx: 1"), "{rendered}");
-            assert!(rendered.contains("output_idx: 3"), "{rendered}");
         }
     }
 

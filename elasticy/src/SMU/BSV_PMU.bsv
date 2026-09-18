@@ -4853,10 +4853,7 @@ module mkBSV_PMU#(
     endmethod
 
     method Bool is_active();
-        // Union of both sides: the pool's reservation/release phases and the
-        // shuffle selector acknowledgement are each genuine activity.
-        return rg_small_setup || rg_small_releasing || w_data_in_accept || w_token_in_accept
-               || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack;
+        return rg_small_setup || rg_small_releasing || w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack;
     endmethod
 
     method Action print_stats();

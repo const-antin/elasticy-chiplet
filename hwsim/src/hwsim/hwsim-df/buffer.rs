@@ -1025,18 +1025,9 @@ impl BufferNode {
                 }
                 return;
             }
-            // Self-loop friendliness: if data_input has ended and the PMU
-            // is fully idle, terminate even when `token_request` hasn't
-            // observed its End yet (the self-loop is closed at this point
-            // because token_response has already emitted End).
-            if self.data_input_ended && internal_idle && self.token_response_end_emitted {
-                if !self.data_output_end_emitted {
-                    enqueue_now(&self.time, &self.data_output, Message::End);
-                    self.data_output_end_emitted = true;
-                    self.time.incr_cycles(1);
-                }
-                return;
-            }
+            // Wait for the replay loop's End acknowledgement. An idle PMU
+            // may still have an external Repeat forwarding that End; exiting
+            // early closes its destination channel while it is still sending.
 
             // ---- Idle: advance time toward earliest proof ----
             let dp = self.data_input.peek();
@@ -1200,7 +1191,7 @@ impl BufferNode {
                 && self.retile_current_row.is_empty();
             let bridge_drained = self.retile_bridge.is_empty();
             let pmu_idle = self.pmu_internal_idle();
-            let token_done = self.token_request_ended || pmu_idle;
+            let token_done = self.token_request_ended && pmu_idle;
             if producer_drained && bridge_drained && self.data_input_ended && token_done {
                 if !self.token_response_end_emitted {
                     enqueue_now(&self.time, &self.token_response, Message::End);
@@ -1348,7 +1339,7 @@ impl BufferNode {
             let producer_idle = self.pmu_producer_idle();
             let retile_drained = self.retile_emit_row_start == self.row_chains.len()
                 && self.retile_current_row.is_empty();
-            let token_done = self.token_request_ended || producer_idle;
+            let token_done = self.token_request_ended;
             if self.data_input_ended
                 && producer_idle
                 && self.retile_saw_end
@@ -1428,6 +1419,26 @@ use super::*;
     use graphviz_rust::print;
     use crate::hwsim::hwsim_df::data::Tile;
 use crate::hwsim::hwsim_df::test_utils::test_utils::*;
+
+    #[test]
+    fn empty_buffer_waits_for_external_replay_end() {
+        use crate::hwsim::hwsim_df::operators::RepeatStatic;
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_refs, r_refs) = pb.unbounded::<Message>();
+        let (s_requests, r_requests) = pb.unbounded::<Message>();
+        pb.add_child(GeneratorContext::new(
+            || Box::new(std::iter::once(Message::End)), s_data,
+        ));
+        dead_receiver(&mut pb, r_out);
+        pb.add_child(RepeatStatic::new(2, r_refs, s_requests));
+        pb.add_child(BufferNode::new(
+            1, r_data, s_out, r_requests, s_refs, 1, None, None, false, true,
+        ));
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        assert!(executed.passed(), "replay loop must deliver its trailing End before buffer exits");
+    }
 
 
     /// Accumulate along the rank-3 dimension (size 5) of a `[4, 5, 4, 4]`

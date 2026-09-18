@@ -104,6 +104,12 @@ make b_compile b_link TOPFILE=test/PMUShuffleTest.bsv TOPMODULE=mkPMUShuffleWrap
 python3 test/run_shuffle_tests.py --wrapper --output build/shuffle-wrapper-tests
 ```
 
+Fabric-harness and comparison unit tests (run from `elasticy/test/`):
+
+```sh
+python3 -m unittest test_dam_shuffle test_compare_membench -v
+```
+
 The hardware checks compare payload order, physical stops, logical stops,
 bucket masks, mask-before-data ordering, and both trailing end tokens. Each simulation has private fixture files. They include
 bucket indices 0/63/64/127, all 128 buckets, repeated regions, randomized masks,
@@ -121,10 +127,13 @@ at each logical tile while splitting each tile into six physical beats, with
 independent input and output stalls. The spec fixture covers masks held across
 multiple logical tiles in a rank-2 segment.
 
-There are 45 cases, including empty streams, dropped items and segments, two complete configuration/run cycles per case,
-the spec example, independent backpressure, and asserted spill. Resident
-fanout-1/2/4 cases require at least 0.90 destination copies per store cycle and
-0.90 output flits per read cycle, and assert that no spill occurred. Input
+Cases include empty streams, dropped items and segments, two complete
+configuration/run cycles per case, the spec example, independent backpressure,
+asserted spill, and index-offset cases. Case counts are derived from
+`run_shuffle_tests.cases()` rather than
+hardcoded, so the harness and the assessment entry point track new fixtures.
+Resident fanout-1/2/4 cases require at least 0.90 destination copies per store
+cycle and 0.90 output flits per read cycle, and assert that no spill occurred. Input
 throughput alone is not the replication efficiency: fanout k requires k
 destination copies per accepted input. Results and source/binary fingerprints
 are written to the selected output directory.

@@ -14,9 +14,9 @@ class DAMShuffleTests(unittest.TestCase):
         self.log = '\n'.join(
             f'[CC: {100*r+10+i}] SAVE sid: StreamID {{id: {r}}}, pid: 0 Tag_Data < Tag_Tile >' for r in (0, 1) for i in (0, 1))
         self.log += '\n' + '\n'.join(
-            f'[CC: {100*r+20+i}] SHUFFLE_OBS sid={r} payload={p:x} st={st} tst={tst}'
+            f'[CC: {100*r+20+i}] SHUFFLE_OBS stage=1 sid={r} payload={p:x} st={st} tst={tst}'
             for r in (0, 1) for i, (p, st, tst) in enumerate(((7, 1, 2), (9, 3, 4))))
-        self.log += '\nPrinter received end token\nPrinter received end token\n'
+        self.log += '\n' + 'Printer received end token\n' * 4
 
     def test_two_round_windows_include_handoff_gap(self):
         result = validate(self.log, self.expected, 2)
@@ -36,7 +36,7 @@ class DAMShuffleTests(unittest.TestCase):
             validate(self.log.replace('SAVE', 'OTHER', 1), self.expected, 2)
 
     def test_real_fabric_configs_have_two_independent_inputs_and_rounds(self):
-        source = program(32, 4, 2)
+        source = program(32, 4, 2, 4)
         self.assertEqual(source.count('encoder.writeInstruction'), 6)
         self.assertEqual(source.count('Tag_Shuffle ShuffleConfig'), 2)
         self.assertIn('rank: 4, logical_rank: 2, index_offset: 0', source)
@@ -45,7 +45,7 @@ class DAMShuffleTests(unittest.TestCase):
 
     def test_index_offset_reaches_the_fabric_config(self):
         self.assertIn('logical_rank: 2, index_offset: 128',
-                      program(32, 4, 2, 128))
+                      program(32, 4, 2, 4, offset=128))
 
     def test_fixture_overlay_only_changes_source_and_sink(self):
         names = ['src/SCU/elements/ReconfigurableIOUnit.bsv', 'src/SCU/Operators/UnifiedMeta.bsv']

@@ -7,6 +7,9 @@ fn main() -> Result<()> {
     let proto_root = std::env::var("HWSIM_STEP_PERF_IR")
         .unwrap_or_else(|_| "step_perf_ir".into());
     let proto_dir = std::path::Path::new(&proto_root).join("proto");
+    for filename in ["datatype.proto", "func.proto", "ops.proto", "graph.proto"] {
+        println!("cargo:rerun-if-changed={}", proto_dir.join(filename).display());
+    }
     // Compile stepir protobuf files
     // Config::new()
     //     .out_dir(std::env::var("OUT_DIR").unwrap()) // Generated files go here

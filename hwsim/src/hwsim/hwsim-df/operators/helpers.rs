@@ -31,7 +31,7 @@ pub fn enqueue_now(time: &TimeManager, sender: &Sender<Message>, msg: Message) {
     trace_channel_send(time.tick().time(), sender.id(), &msg);
     sender
         .enqueue(time, ChannelElement::new(time.tick(), msg))
-        .expect("enqueue");
+        .unwrap_or_else(|err| panic!("enqueue on channel {:?}: {:?}", sender.id(), err));
 }
 
 /// Handle `PeekResult::Nothing` by advancing time toward the proof timestamp.
