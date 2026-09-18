@@ -44,14 +44,14 @@ budget, C>=2 carrying the spill knobs it needs to place:
 C=2 is 1.58x faster while doing 12% more work. Note the magnitude is bounded by
 the scan-loop fraction of the program, so C does not buy Cx; recorded gains
 range from 1.19x (batch 16, S=1) to 2.50x (batch 32, S=1), and
-`SWEEP_RESULTS.md` shows C=8/C=16 regressing past a C=4 optimum.
+`docs/flashdecode/SWEEP_RESULTS.md` shows C=8/C=16 regressing past a C=4 optimum.
 
 ### Measurement hazard
 
 Identical C=1 configurations across three fresh compiles produced 73,038,
 80,634 and 102,392 cycles -- a 40% spread. `HWSIM_ANNEAL_SECS` is wall-clock
 bounded, so concurrent machine load changes how many annealing iterations the
-placer gets. `SWEEP_RESULTS.md` says the same ("annealing is wall-clock bounded,
+placer gets. `docs/flashdecode/SWEEP_RESULTS.md` says the same ("annealing is wall-clock bounded,
 so each compile is a fresh draw ... not bit-reproducible") and notes
 `HWSIM_ANNEAL_ITERS=N` makes a placement reproducible. Any future comparison
 should use iteration counts, not seconds, and must not reuse one case's
@@ -155,7 +155,7 @@ says so), unlike the 36-PMU fabric. It completes exactly the sizes that fit.
    `address % (bits_per_beat/8) == 0`, which catches it. Needs a decision on how
    KV writes should be expressed in the unified stream.
 
-3. **Off-chip read credits.** `BASELINE_STATS.md` records
+3. **Off-chip read credits.** `docs/flashdecode/BASELINE_STATS.md` records
    `OFFCHIP_READ_REFILL_PER_CYCLE = 2` and `OFFCHIP_READ_BUCKET_MAX = 2`; the
    merged tree shipped 1 and 1, now restored to 2. Measured effect on
    FlashDecode was zero, but that tested a throughput lever against a

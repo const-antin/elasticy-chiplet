@@ -1,6 +1,0 @@
-[
-  {
-    "sha": "4e53c6881534f3aaf7701190ec441f3d0f5c189d",
-    "raw_git_commit": "tree d8d3cfa1c1347ac3c675f4f80aec49ced2cff2f2\nparent 29d8c3604b67114b7b29c754f4426ef9f9313c99\nauthor Gina Sohn <gina7484@gmail.com> 1749666003 +0000\ncommitter Gina Sohn <gina7484@gmail.com> 1749666003 +0000\n\nhandle nodes with multiple input for broadcast infer\n"
-  }
-]

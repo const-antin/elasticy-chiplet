@@ -9,14 +9,14 @@ The private patch retires the internal token in a separate rule. The same test
 then emits exactly 128 tiles. One-pass and four-pass backpressure tests also
 pass exact payload order/count and end-token checks (128 and 512 outputs).
 
-- `debug.log.gz`: original failing instrumented test.
-- `fixed.log.gz`: same test with the private patch.
-- `backpressure1.log.gz`, `backpressure4.log.gz`: additional fixed cases.
-- The three BSV files snapshot the tests used in these logs; the maintained
-  regression is `test/PMUTokenRetirementTest.bsv`, whose three entry points pass.
-  Superseded fixture copies are retained in `diagnostic-tests/`.
 - `self-loop-retirement.patch`: difference from the root RMU at measurement time.
-- `manifest.json`: uncompressed log hashes; gzip round trips were verified.
+  This is the only evidence retained here.
+
+The instrumented traces behind the findings above (`debug.log.gz`,
+`fixed.log.gz`, `backpressure1.log.gz`, `backpressure4.log.gz`), their BSV
+fixture snapshots, and the `manifest.json` log hashes were never committed to
+this repository. The maintained regression is `test/PMUTokenRetirementTest.bsv`,
+whose three entry points pass; re-run it with the patch above to reproduce.
 
 These tests used the GH18 PMU/RMU work plus the separate private metadata
 termination fix, with DEBUG_PMU_L1 enabled. Metadata generation is not exercised
@@ -24,5 +24,5 @@ by these PMU tests. Full-fabric validation of the retirement patch is pending.
 The pre-fix simulator binary was overwritten during the private rebuild, so its
 hash is unavailable; these logs must not be represented as a retained binary.
 
-Consolidated regression logs are retained as `mkPMUTokenRetirement*.log.gz`,
-with uncompressed hashes in `consolidated-log-hashes.json`.
+The consolidated regression logs (`mkPMUTokenRetirement*.log.gz`) and their
+`consolidated-log-hashes.json` were likewise not committed here.

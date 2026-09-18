@@ -443,7 +443,7 @@ pub fn parse_to_nodes_graph_with_groups(
 /// channel and pruning it afterwards still burns a `ChannelID` on every Scan,
 /// and IDs are a global counter -- so every subsequent channel shifts, which
 /// reorders packing and placement for the WHOLE graph. On this fabric that is
-/// not cosmetic: BASELINE_STATS.md 8 records placement alone flipping a config
+/// not cosmetic: docs/flashdecode/BASELINE_STATS.md 8 records placement alone flipping a config
 /// between deadlock and completion. Gating here keeps a mask-off build
 /// byte-identical to one without this feature at all.
 ///
@@ -2849,7 +2849,7 @@ fn parse_to_nodes_graph_inner(
                 // `out_stream_shape` is `[16, 8, <dynamic trip count>]` for
                 // C=1, C=2 AND C=4 alike -- chunking is expressed as a
                 // division of the trip count with no shape change (see
-                // `START_HERE.md` §3). So chunkedness carries no information
+                // `docs/flashdecode/START_HERE.md` §3). So chunkedness carries no information
                 // about where the scanned axis closes, and using it gave
                 // unchunked taps rank 2, which drops every tile below the
                 // outermost close and starves the consumer.

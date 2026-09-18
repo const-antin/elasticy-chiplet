@@ -564,7 +564,7 @@ fn run_flash_decoding_masked(
     // multiply, and it sits downstream of scan_m -- acyclic, and outside the
     // m-recurrence entirely. The running max is then inflated by the unmasked
     // pad zeros, which is harmless for correctness because `O` and `l` scale
-    // identically with `m` (MASKING_EVALUATION.md 3.1a); it costs float RANGE,
+    // identically with `m` (docs/flashdecode/MASKING_EVALUATION.md 3.1a); it costs float RANGE,
     // not accuracy.
     let (s_s_fold, r_s_fold) = pb.unbounded();
     let (s_s_expterm, r_s_expterm) = pb.unbounded();
@@ -792,7 +792,7 @@ fn flash_decoding_masked_c1_control() {
 /// to a multiple of C (a HARDWARE requirement -- `Select` shares one
 /// replicated trip count across concurrently-active contexts), so a short
 /// request can acquire far more junk than one tile's worth. This is the
-/// regime the C-sweep in BASELINE_STATS.md §1 actually runs in, and where
+/// regime the C-sweep in docs/flashdecode/BASELINE_STATS.md §1 actually runs in, and where
 /// the measured output error reaches 79%.
 #[test]
 fn flash_decoding_masked_handles_whole_pad_tiles_at_high_c() {
@@ -818,7 +818,7 @@ fn flash_decoding_masked_handles_whole_pad_tiles_at_high_c() {
 /// inside the m-recurrence ring, because the only operator that can supply
 /// an index coupled to the data is the scan's own `Select` -- and `Select`
 /// is upstream of the fold that closes the ring. That is a real
-/// consequence, and `BASELINE_STATS.md` §2 says FA is latency-bound on this
+/// consequence, and `docs/flashdecode/BASELINE_STATS.md` §2 says FA is latency-bound on this
 /// exact recurrence (demand 0.87/cycle), so it is the number that decides
 /// whether M2 needs a run-ahead index port or not.
 ///
