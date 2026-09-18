@@ -90,7 +90,7 @@ module mkVCDebugDisplay(VCDebugDisplayIfc);
 endmodule
 
 // ============================================================================
-// VCRouter: XY router with four VCs and one physical lane per direction.
+// VCRouter: dimension-order router with four VCs and one physical lane per direction.
 // Each mesh link and each external port transfers at most one flit per cycle.
 // ============================================================================
 
@@ -164,7 +164,7 @@ function VCRouterEdge#(data_t) mkRouterEdgeBottom(VCRouterIfc#(data_t, np) r);
     endinterface;
 endfunction
 
-module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
+module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int, Bool y_first) (VCRouterIfc#(data_t, 4))
     provisos (Bits#(data_t, data_t_size));
 
     Reg#(Maybe#(XLoc)) relocated_x <- mkConfigReg(tagged Invalid);
@@ -250,10 +250,11 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     rule do_deq_e2 if (e2_deq); e2.deq; endrule
     rule do_deq_e3 if (e3_deq); e3.deq; endrule
 
-    function Bool gT(VCFlit#(data_t) f) = (f.x == x_loc && f.y < y_loc);
-    function Bool gB(VCFlit#(data_t) f) = (f.x == x_loc && f.y > y_loc);
-    function Bool gL(VCFlit#(data_t) f) = (f.x < x_loc);
-    function Bool gR(VCFlit#(data_t) f) = (f.x > x_loc);
+    // Data uses XY; credits use YX so their links reverse the data path.
+    function Bool gT(VCFlit#(data_t) f) = ((y_first || f.x == x_loc) && f.y < y_loc);
+    function Bool gB(VCFlit#(data_t) f) = ((y_first || f.x == x_loc) && f.y > y_loc);
+    function Bool gL(VCFlit#(data_t) f) = ((!y_first || f.y == y_loc) && f.x < x_loc);
+    function Bool gR(VCFlit#(data_t) f) = ((!y_first || f.y == y_loc) && f.x > x_loc);
     function Bool gE(VCFlit#(data_t) f) = (f.x == x_loc && f.y == y_loc);
 
     function Bool ne(FIFOF#(VCFlit#(data_t)) fifo, function Bool chk(VCFlit#(data_t) f));
@@ -408,16 +409,17 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     (* fire_when_enabled *)
     rule route_to_left_0 if (
         ne(r0a,gL)||ne(r1a,gL)||ne(r2a,gL)||ne(r3a,gL)||
+        (y_first && ne(t0a,gL))||(y_first && ne(t1a,gL))||(y_first && ne(t2a,gL))||(y_first && ne(t3a,gL))||(y_first && ne(b0a,gL))||(y_first && ne(b1a,gL))||(y_first && ne(b2a,gL))||(y_first && ne(b3a,gL))||
         ne(e0,gL)||ne(e1,gL)||ne(e2,gL)||ne(e3,gL)
     );
         Bool v0=False; VCFlit#(data_t) d0=?; Bit#(6) s0=?;
-        if (ext_prio&&ne(e0,gL)) begin v0=True;d0=e0.first;s0=32;end else if (ne(r0a,gL)) begin v0=True;d0=r0a.first;s0=24;end else if (ne(e0,gL)) begin v0=True;d0=e0.first;s0=32;end
+        if (ext_prio&&ne(e0,gL)) begin v0=True;d0=e0.first;s0=32;end else if (ne(r0a,gL)) begin v0=True;d0=r0a.first;s0=24;end else if ((y_first && ne(t0a,gL))) begin v0=True;d0=t0a.first;s0=0;end else if ((y_first && ne(b0a,gL))) begin v0=True;d0=b0a.first;s0=8;end else if (ne(e0,gL)) begin v0=True;d0=e0.first;s0=32;end
         Bool v1=False; VCFlit#(data_t) d1=?; Bit#(6) s1=?;
-        if (ext_prio&&ne(e1,gL)) begin v1=True;d1=e1.first;s1=33;end else if (ne(r1a,gL)) begin v1=True;d1=r1a.first;s1=26;end else if (ne(e1,gL)) begin v1=True;d1=e1.first;s1=33;end
+        if (ext_prio&&ne(e1,gL)) begin v1=True;d1=e1.first;s1=33;end else if (ne(r1a,gL)) begin v1=True;d1=r1a.first;s1=26;end else if ((y_first && ne(t1a,gL))) begin v1=True;d1=t1a.first;s1=2;end else if ((y_first && ne(b1a,gL))) begin v1=True;d1=b1a.first;s1=10;end else if (ne(e1,gL)) begin v1=True;d1=e1.first;s1=33;end
         Bool v2=False; VCFlit#(data_t) d2=?; Bit#(6) s2=?;
-        if (ext_prio&&ne(e2,gL)) begin v2=True;d2=e2.first;s2=34;end else if (ne(r2a,gL)) begin v2=True;d2=r2a.first;s2=28;end else if (ne(e2,gL)) begin v2=True;d2=e2.first;s2=34;end
+        if (ext_prio&&ne(e2,gL)) begin v2=True;d2=e2.first;s2=34;end else if (ne(r2a,gL)) begin v2=True;d2=r2a.first;s2=28;end else if ((y_first && ne(t2a,gL))) begin v2=True;d2=t2a.first;s2=4;end else if ((y_first && ne(b2a,gL))) begin v2=True;d2=b2a.first;s2=12;end else if (ne(e2,gL)) begin v2=True;d2=e2.first;s2=34;end
         Bool v3=False; VCFlit#(data_t) d3=?; Bit#(6) s3=?;
-        if (ext_prio&&ne(e3,gL)) begin v3=True;d3=e3.first;s3=35;end else if (ne(r3a,gL)) begin v3=True;d3=r3a.first;s3=30;end else if (ne(e3,gL)) begin v3=True;d3=e3.first;s3=35;end
+        if (ext_prio&&ne(e3,gL)) begin v3=True;d3=e3.first;s3=35;end else if (ne(r3a,gL)) begin v3=True;d3=r3a.first;s3=30;end else if ((y_first && ne(t3a,gL))) begin v3=True;d3=t3a.first;s3=6;end else if ((y_first && ne(b3a,gL))) begin v3=True;d3=b3a.first;s3=14;end else if (ne(e3,gL)) begin v3=True;d3=e3.first;s3=35;end
         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
         case (vc_prio)
             0: begin if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end else if (v2) begin d=d2;s=s2;end else if (v3) begin d=d3;s=s3;end end
@@ -436,16 +438,17 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     (* fire_when_enabled *)
     rule route_to_right_0 if (
         ne(l0a,gR)||ne(l1a,gR)||ne(l2a,gR)||ne(l3a,gR)||
+        (y_first && ne(t0a,gR))||(y_first && ne(t1a,gR))||(y_first && ne(t2a,gR))||(y_first && ne(t3a,gR))||(y_first && ne(b0a,gR))||(y_first && ne(b1a,gR))||(y_first && ne(b2a,gR))||(y_first && ne(b3a,gR))||
         ne(e0,gR)||ne(e1,gR)||ne(e2,gR)||ne(e3,gR)
     );
         Bool v0=False; VCFlit#(data_t) d0=?; Bit#(6) s0=?;
-        if (ext_prio&&ne(e0,gR)) begin v0=True;d0=e0.first;s0=32;end else if (ne(l0a,gR)) begin v0=True;d0=l0a.first;s0=16;end else if (ne(e0,gR)) begin v0=True;d0=e0.first;s0=32;end
+        if (ext_prio&&ne(e0,gR)) begin v0=True;d0=e0.first;s0=32;end else if (ne(l0a,gR)) begin v0=True;d0=l0a.first;s0=16;end else if ((y_first && ne(t0a,gR))) begin v0=True;d0=t0a.first;s0=0;end else if ((y_first && ne(b0a,gR))) begin v0=True;d0=b0a.first;s0=8;end else if (ne(e0,gR)) begin v0=True;d0=e0.first;s0=32;end
         Bool v1=False; VCFlit#(data_t) d1=?; Bit#(6) s1=?;
-        if (ext_prio&&ne(e1,gR)) begin v1=True;d1=e1.first;s1=33;end else if (ne(l1a,gR)) begin v1=True;d1=l1a.first;s1=18;end else if (ne(e1,gR)) begin v1=True;d1=e1.first;s1=33;end
+        if (ext_prio&&ne(e1,gR)) begin v1=True;d1=e1.first;s1=33;end else if (ne(l1a,gR)) begin v1=True;d1=l1a.first;s1=18;end else if ((y_first && ne(t1a,gR))) begin v1=True;d1=t1a.first;s1=2;end else if ((y_first && ne(b1a,gR))) begin v1=True;d1=b1a.first;s1=10;end else if (ne(e1,gR)) begin v1=True;d1=e1.first;s1=33;end
         Bool v2=False; VCFlit#(data_t) d2=?; Bit#(6) s2=?;
-        if (ext_prio&&ne(e2,gR)) begin v2=True;d2=e2.first;s2=34;end else if (ne(l2a,gR)) begin v2=True;d2=l2a.first;s2=20;end else if (ne(e2,gR)) begin v2=True;d2=e2.first;s2=34;end
+        if (ext_prio&&ne(e2,gR)) begin v2=True;d2=e2.first;s2=34;end else if (ne(l2a,gR)) begin v2=True;d2=l2a.first;s2=20;end else if ((y_first && ne(t2a,gR))) begin v2=True;d2=t2a.first;s2=4;end else if ((y_first && ne(b2a,gR))) begin v2=True;d2=b2a.first;s2=12;end else if (ne(e2,gR)) begin v2=True;d2=e2.first;s2=34;end
         Bool v3=False; VCFlit#(data_t) d3=?; Bit#(6) s3=?;
-        if (ext_prio&&ne(e3,gR)) begin v3=True;d3=e3.first;s3=35;end else if (ne(l3a,gR)) begin v3=True;d3=l3a.first;s3=22;end else if (ne(e3,gR)) begin v3=True;d3=e3.first;s3=35;end
+        if (ext_prio&&ne(e3,gR)) begin v3=True;d3=e3.first;s3=35;end else if (ne(l3a,gR)) begin v3=True;d3=l3a.first;s3=22;end else if ((y_first && ne(t3a,gR))) begin v3=True;d3=t3a.first;s3=6;end else if ((y_first && ne(b3a,gR))) begin v3=True;d3=b3a.first;s3=14;end else if (ne(e3,gR)) begin v3=True;d3=e3.first;s3=35;end
         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
         case (vc_prio)
             0: begin if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end else if (v2) begin d=d2;s=s2;end else if (v3) begin d=d3;s=s3;end end
@@ -712,13 +715,14 @@ endmodule
 
 (* synthesize *)
 module mkVCChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(ChannelMessageBits, 4));
-    let r <- mkVCRouter4(x, y);
+    let r <- mkVCRouter4(x, y, False);
     return r;
 endmodule
 
 (* synthesize *)
+// Reverse of X-then-Y forward routing is Y-then-X return routing.
 module mkVCCreditRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(Credit, 4));
-    let r <- mkVCRouter4(x, y);
+    let r <- mkVCRouter4(x, y, True);
     return r;
 endmodule
 
