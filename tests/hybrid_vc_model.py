@@ -80,6 +80,7 @@ class Fabric:
         self.sources = {}
         self.destinations = {}
         self.generations = {}
+        self.scheduler_events = []
         self.clock = 0
 
     @staticmethod
@@ -105,7 +106,20 @@ class Fabric:
         c = Connection(self, source, target, generation, self.clock)
         self.connections[c.key] = c
         self.sources[source] = c.key
+        self.scheduler_events.append(('initial_request', c.key))
         return c
+
+    def _owns_complete_path(self, c):
+        expected = self.path(c.source, c.target)
+        if len(c.allocations) != len(expected):
+            return False
+        for resource, allocation in zip(expected, c.allocations):
+            hop, vc, epoch = allocation
+            bank = self.banks.get(hop)
+            if (hop != resource or bank is None or not 0 <= vc < len(bank.owners) or
+                    (bank.owners[vc], bank.epochs[vc]) != (c.key, epoch)):
+                return False
+        return True
 
     def ready(self, c):
         require(c.mode not in ('CLOSED', 'CLOSING'), 'closed endpoint')
@@ -165,6 +179,10 @@ class Fabric:
                 self.attempt(c)
 
     def release(self, c):
+        require(c.mode == 'CLOSED', 'release before closure')
+        require(not c.inflight, 'release with in-flight data')
+        if c.closing_from == 'PRIVATE':
+            require(self._owns_complete_path(c), 'incomplete private path')
         resources = []
         for hop, vc, epoch in c.allocations:
             bank = self.banks[hop]
@@ -183,6 +201,9 @@ class Fabric:
             require(c.sent_total <= c.grant_total, 'E2E overgrant')
             require(sum(c.key in q for q in self.waiters.values()) ==
                     int(c.waiting_at is not None), 'duplicate/lost waiter')
+            if (c.mode in ('PRIVATE', 'FENCE') or
+                    (c.mode == 'CLOSING' and c.closing_from == 'PRIVATE')):
+                require(self._owns_complete_path(c), 'incomplete private path')
             for hop, vc, epoch in c.allocations:
                 bank = self.banks[hop]
                 require((bank.owners[vc], bank.epochs[vc]) == (c.key, epoch), 'wrong owner')
@@ -205,7 +226,7 @@ class Connection:
     allocations: list = field(default_factory=list)
     waiting_at: object = None
     attempts: int = 0
-    initial_requests: int = 1
+    closing_from: object = None
     epoch: int = 0
     grant_total: int = 0
     latest_grant: int = 0
@@ -272,6 +293,8 @@ class Connection:
 
     def promote(self):
         require(self.mode == 'E2E', 'invalid promotion')
+        require(self.waiting_at is None, 'queued connection cannot promote')
+        require(self.fabric._owns_complete_path(self), 'incomplete private path')
         self.mode = 'FENCE'
         self.fence_boundary = self.last_seq
 
@@ -286,6 +309,7 @@ class Connection:
     def close(self):
         require(self.mode in ('PRIVATE', 'E2E'), 'invalid close state')
         self.fabric._unqueue(self)
+        self.closing_from = self.mode
         self.mode = 'CLOSING'
 
     def close_ack(self):

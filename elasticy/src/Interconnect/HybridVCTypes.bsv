@@ -1,0 +1,92 @@
+package HybridVCTypes;
+import Parameters::*;
+import Types::*;
+import HybridVCProtocol::*;
+
+`ifndef HYBRID_DATA_VCS
+`define HYBRID_DATA_VCS 4
+`endif
+`ifndef HYBRID_E2E_VCS
+`define HYBRID_E2E_VCS 1
+`endif
+`ifndef HYBRID_DIRECTION_SLOTS
+`define HYBRID_DIRECTION_SLOTS 8
+`endif
+`ifndef HYBRID_DESTINATION_SLOTS
+`define HYBRID_DESTINATION_SLOTS 24
+`endif
+
+typedef `HYBRID_DATA_VCS HybridDataVCs;
+typedef `HYBRID_E2E_VCS HybridE2EVCs;
+typedef TSub#(HybridDataVCs, HybridE2EVCs) HybridPrivateVCs;
+typedef `HYBRID_DIRECTION_SLOTS HybridDirectionSlots;
+typedef TDiv#(HybridDirectionSlots, HybridDataVCs) HybridVCDepth;
+typedef `HYBRID_DESTINATION_SLOTS HybridDestinationSlots;
+typedef Bit#(TMax#(1, TLog#(HybridDataVCs))) HybridVCID;
+
+// Router directions are local resource indices, never endpoint port numbers.
+typedef enum { HNorth, HSouth, HWest, HEast, HLocal }
+    HybridDirection deriving (Bits, Eq, FShow);
+
+typedef struct {
+    Location source;
+    PortID source_port;
+    Location target;
+    GlobalPortID target_port;
+    HybridCounter generation;
+} HybridConnectionKey deriving (Bits, Eq, FShow);
+
+typedef struct {
+    HybridConnectionKey key;
+    HybridCounter mode_epoch;
+    HybridCounter sequence_number;
+    HybridCounter allocation_epoch;
+    HybridVCID vc;
+    Bool private_mode;
+    ChannelMessageBits payload;
+} HybridDataFlit deriving (Bits, Eq, FShow);
+
+typedef struct {
+    HybridConnectionKey owner;
+    HybridCounter allocation_epoch;
+    HybridVCID next_vc;
+    HybridCounter next_allocation_epoch;
+} HybridBinding deriving (Bits, Eq, FShow);
+
+typedef enum {
+    HSetup, HCommit, HFallback, HRetry, HCancel, HCancelAck,
+    HGrant, HFenceRequest, HFenceResponse, HCloseRequest, HCloseResponse,
+    HEndpointRequest, HEndpointResponse
+} HybridControlTag deriving (Bits, Eq, FShow);
+
+typedef struct {
+    HybridControlTag tag;
+    HybridConnectionKey key;
+    HybridCounter setup_id;
+    HybridCounter mode_epoch;
+    HybridCounter count;
+    HybridCounter age;
+    HybridCounter allocation_epoch;
+    HybridVCID vc;
+    Location target;
+    Bool private_possible;
+    Bool upgrade;
+    Bool reverse_path;
+} HybridControl deriving (Bits, Eq, FShow);
+
+function HybridDirection hybridRoute(Location here, Location target, Bool reverse_path);
+    if (reverse_path) begin
+        if (target.y < here.y) return HNorth;
+        if (target.y > here.y) return HSouth;
+        if (target.x < here.x) return HWest;
+        if (target.x > here.x) return HEast;
+    end else begin
+        if (target.x < here.x) return HWest;
+        if (target.x > here.x) return HEast;
+        if (target.y < here.y) return HNorth;
+        if (target.y > here.y) return HSouth;
+    end
+    return HLocal;
+endfunction
+
+endpackage

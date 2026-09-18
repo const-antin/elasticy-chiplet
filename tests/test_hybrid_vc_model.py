@@ -1,4 +1,5 @@
 """Adversarial transport contracts; this model is not a cycle/RTL proof."""
+from dataclasses import replace
 import random
 import unittest
 
@@ -87,13 +88,67 @@ class HybridVCModelTest(unittest.TestCase):
         blocker = self.connection(f, target=(1, 0, 0, 7))
         old = self.connection(f, source=(0, 0, 1), target=(1, 0, 1, 8))
         young = self.connection(f, source=(0, 0, 2), target=(1, 0, 2, 9))
+        initial_events = list(f.scheduler_events)
         blocker.close()
         blocker.close_ack()
         self.assertEqual(old.mode, 'FENCE')
         self.assertEqual(young.mode, 'E2E')
-        self.assertEqual(old.initial_requests, 1)
+        self.assertEqual(f.scheduler_events, initial_events)
+        self.assertEqual(f.scheduler_events.count(('initial_request', old.key)), 1)
         self.assertEqual(old.attempts, 2)
         f.check()
+
+    def test_release_rejects_live_or_inflight_connection(self):
+        live = self.connection(Fabric(private_vcs=1), target=(1, 0, 0, 7))
+        live_allocation = list(live.allocations)
+        with self.assertRaises(ProtocolError):
+            live.fabric.release(live)
+        self.assertEqual(live.allocations, live_allocation)
+
+        inflight = self.connection(Fabric(private_vcs=1), target=(1, 0, 0, 7))
+        inflight.admit(('Tag_Data', 0))
+        inflight.mode = 'CLOSED'
+        inflight_allocation = list(inflight.allocations)
+        with self.assertRaises(ProtocolError):
+            inflight.fabric.release(inflight)
+        self.assertEqual(inflight.allocations, inflight_allocation)
+
+    def test_check_rejects_incomplete_live_private_paths(self):
+        for state in ('PRIVATE', 'FENCE', 'CLOSING'):
+            with self.subTest(state=state):
+                f = Fabric(private_vcs=1)
+                if state == 'PRIVATE':
+                    c = self.connection(f, target=(1, 0, 0, 7))
+                else:
+                    blocker = self.connection(f, target=(1, 0, 0, 7))
+                    c = self.connection(f, source=(0, 0, 1), target=(1, 0, 1, 8))
+                    blocker.close(); blocker.close_ack()
+                    if state == 'CLOSING':
+                        c.fence_ack()
+                        c.close()
+                hop, vc, _ = c.allocations.pop()
+                f.banks[hop].owners[vc] = None
+                with self.assertRaises(ProtocolError):
+                    f.check()
+
+    def test_empty_same_tile_private_path_is_complete(self):
+        f = Fabric(private_vcs=0)
+        c = self.connection(f, source=(1, 1, 0), target=(1, 1, 1, 7))
+        self.assertEqual(c.mode, 'PRIVATE')
+        self.assertEqual(c.allocations, [])
+        f.check()
+        c.close(); c.close_ack()
+        f.check()
+
+    def test_public_promote_rejects_queued_or_incomplete_path(self):
+        queued = self.connection(Fabric(private_vcs=0))
+        with self.assertRaises(ProtocolError):
+            queued.promote()
+
+        incomplete = self.connection(Fabric(private_vcs=0))
+        incomplete.fabric._unqueue(incomplete)
+        with self.assertRaises(ProtocolError):
+            incomplete.promote()
 
     def test_pending_request_moves_to_new_blocker_and_keeps_age(self):
         f = Fabric(private_vcs=1)
@@ -186,6 +241,9 @@ class HybridVCModelTest(unittest.TestCase):
         f = Fabric(private_vcs=0)
         c = self.connection(f)
         a, b = c.admit(('Tag_Data', 0)), c.admit(('Tag_Data', 1))
+        wrong_epoch = replace(a, epoch=a.epoch + 1)
+        with self.assertRaises(ProtocolError):
+            c.arrive(wrong_epoch)
         with self.assertRaises(ProtocolError):
             c.arrive(b)
         c.arrive(a)
