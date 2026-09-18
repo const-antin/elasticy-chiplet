@@ -1195,6 +1195,17 @@ pub fn collect_pmu_cfg_for_group(
             if b.rank as u32 == STOP_TOKEN_MAX {
                 storage_limit = STOP_TOKEN_MAX_STORAGE_LIMIT;
             }
+            // A passthrough bufferize must not be storage-limited either, for
+            // the same one-way-credit reason. It is a cut-through FIFO: it
+            // emits no ref/token at all, so nothing ever arrives to refund
+            // `rank_count_r`, while `st >= rank` still charges it on every
+            // chunk close. Gating admission on that wedges the node for good
+            // after `storage_limit` chunks -- and a passthrough is specified
+            // (`elasticy/src/SCU/Configs.bsv`, `BufferizeConfig.passthrough`)
+            // to spill instead of ever backpressuring its producer.
+            if b.passthrough {
+                storage_limit = STOP_TOKEN_MAX_STORAGE_LIMIT;
+            }
             // accum_rank: forward the IR value UNCHANGED.
             //
             // This used to emit `ar - 1`, on the reasoning that dfsim's
