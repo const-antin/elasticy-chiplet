@@ -564,7 +564,7 @@ fn run_flash_decoding_masked(
     // multiply, and it sits downstream of scan_m -- acyclic, and outside the
     // m-recurrence entirely. The running max is then inflated by the unmasked
     // pad zeros, which is harmless for correctness because `O` and `l` scale
-    // identically with `m` (MASKING_EVALUATION.md 3.1a); it costs float RANGE,
+    // identically with `m` (docs/flashdecode/MASKING_EVALUATION.md 3.1a); it costs float RANGE,
     // not accuracy.
     let (s_s_fold, r_s_fold) = pb.unbounded();
     let (s_s_expterm, r_s_expterm) = pb.unbounded();

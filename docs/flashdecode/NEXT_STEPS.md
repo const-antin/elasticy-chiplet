@@ -74,7 +74,7 @@ dimensions.
 ## 1. Masking (GH#3 / CHECKLIST [T5]) -- blocks EVERY numerics claim
 
 Nothing in this project can claim numerical correctness until this lands. Full
-evaluation in `../../MASKING_EVALUATION.md`; the summary:
+evaluation in `MASKING_EVALUATION.md`; the summary:
 
 The 4-node mask chain already exists and is correctly placed (before
 `RowWiseMax`), and `Leq` is plumbed end to end. The only missing piece is a
@@ -123,7 +123,7 @@ a realistic performance workload.
 
 ## 3. Cache subsystem -- the COMPARISON BASELINE, not a debugging tool
 
-Read `../../CACHE_HANDOFF.md` first; it warns that two different things are called "the
+Read `../cache/CACHE_HANDOFF.md` first; it warns that two different things are called "the
 cache" and that talking past each other is the default failure.
 
 - **memory-hierarchy cache** (`src/Cache/{L1Cache,L2Cache,OffChipMemory}`,

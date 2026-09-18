@@ -1,7 +1,7 @@
 # Cache subsystem — isolated work track
 
 Handoff for working the cache **in parallel** with the FlashAttention mask and
-the full-model deadlock. Written 2026-08-25. See `CHECKLIST.md` [T6].
+the full-model deadlock. Written 2026-08-25. See `../flashdecode/CHECKLIST.md` [T6].
 
 ## Why this is safely parallel
 
@@ -52,7 +52,7 @@ Use these names or we talk past each other:
 - **One test, never run:** `test/SCU/elements/KvCacheReadWriteTest.bsv` has no
   Makefile target. Adding one is the cheapest first step and tells you whether
   the subsystem even elaborates today.
-- `CHECKLIST.md` says "no L2"; `L2Cache.bsv` exists. Treat the checklist as
+- `../flashdecode/CHECKLIST.md` says "no L2"; `L2Cache.bsv` exists. Treat the checklist as
   stale here and find out what's actually implemented before planning.
 
 ## Suggested order
