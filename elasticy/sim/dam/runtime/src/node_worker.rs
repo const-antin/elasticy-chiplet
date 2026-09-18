@@ -150,12 +150,14 @@ impl NodeWorker {
                 width: read_word(&mut stream)?,
                 height: read_word(&mut stream)?,
             };
+            // See node_bridge.cpp: a design's nodes are slices of one chip, so
+            // the (2n+1)x(2n+2) shape rule no longer applies. The lane check
+            // below still ties the reported shape to the reported lane count.
             ensure!(
-                hello.width >= 3
-                    && hello.width <= 63
-                    && hello.width % 2 == 1
-                    && hello.height == hello.width + 1,
-                "invalid node geometry"
+                (1..=64).contains(&hello.width) && (1..=64).contains(&hello.height),
+                "invalid node geometry {}x{}",
+                hello.width,
+                hello.height
             );
             ensure!(
                 hello.lanes == 4 * (hello.width + hello.height) && hello.lanes <= MAX_LANES,

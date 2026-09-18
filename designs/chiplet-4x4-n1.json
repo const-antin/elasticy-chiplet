@@ -1,0 +1,37 @@
+{
+  "name": "chiplet-4x4-n1",
+  "description": "4x4 separate chiplets, each a local GRID_N=1 (3x4) tile with its own IO ring.",
+  "mode": "chiplet",
+  "generator": {
+    "tool": "designs/generate.py",
+    "grid_n": 1,
+    "chips": [
+      4,
+      4
+    ],
+    "io_edges": [
+      "top",
+      "left",
+      "bottom"
+    ]
+  },
+  "grid": [
+    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
+    ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"],
+    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
+    ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"],
+    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
+    ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"],
+    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
+    ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"]
+  ],
+  "partition": {"col_widths": [3, 3, 3, 3], "row_heights": [4, 4, 4, 4]}
+}

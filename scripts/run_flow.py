@@ -104,6 +104,13 @@ _log_file = None
 
 @dataclass(frozen=True)
 class ChipletConfig:
+    """A multi-node fabric: one chip cut into DAM nodes, or separate chiplets.
+
+    `separate` picks between the two. The default is one chip, whose node seams
+    are cuts through on-chip wiring: placement sees a flat fabric, boundaries
+    are never throttled, and the composite is the monolithic fabric rather than
+    a replicated tile. See designs/README.md.
+    """
     grid_x: int = 2
     grid_y: int = 2
     grid_n: int = 1
@@ -111,20 +118,42 @@ class ChipletConfig:
     credits: int = 1
     period: int = 1
     bypass: bool = False
+    separate: bool = False
+    design: str | None = None
 
     def __post_init__(self):
         if any(type(n) is not int or n <= 0 for n in (self.grid_x, self.grid_y, self.grid_n)):
             raise ValueError('chiplet grid dimensions must be positive integers')
         if not math.isfinite(self.traffic_cost) or self.traffic_cost < 0:
             raise ValueError('chiplet traffic cost must be finite and nonnegative')
-        self.bandwidth_hex()  # Validate hardware table size and C/P bounds early.
+        if not self.separate and self.bypass is False and (self.credits, self.period) != (1, 1):
+            raise ValueError('one-chip node seams are on-chip wires and are never throttled; '
+                             'pass --separate-chiplets to study boundary bandwidth')
+        self.resolved_design()   # Validate the fabric before anything is built.
+        self.bandwidth_hex()     # Validate hardware table size and C/P bounds early.
+
+    def resolved_design(self):
+        """(Design, path) for this fabric, generating one if none is checked in."""
+        # Resolved from this file, not REPO_ROOT: designs/ belongs to the
+        # checkout, and REPO_ROOT is redirected by tests.
+        designs = Path(__file__).resolve().parent.parent / 'designs'
+        if str(designs) not in sys.path:
+            sys.path.insert(0, str(designs))
+        import resolve as design_resolve
+        return design_resolve.resolve(grid_n=self.grid_n, grid_x=self.grid_x,
+                                      grid_y=self.grid_y, chiplet=self.separate,
+                                      name=self.design)
 
     def environment(self):
-        return {'HWSIM_CHIPLET_MODE': '1',
-                'HWSIM_CHIPLET_GRID_X': str(self.grid_x),
-                'HWSIM_CHIPLET_GRID_Y': str(self.grid_y),
-                'HWSIM_CHIPLET_GRID_N': str(self.grid_n),
-                'HWSIM_INTERCHIP_TRAFFIC_COST': str(self.traffic_cost)}
+        if self.separate:
+            return {'HWSIM_CHIPLET_MODE': '1',
+                    'HWSIM_CHIPLET_GRID_X': str(self.grid_x),
+                    'HWSIM_CHIPLET_GRID_Y': str(self.grid_y),
+                    'HWSIM_CHIPLET_GRID_N': str(self.grid_n),
+                    'HWSIM_INTERCHIP_TRAFFIC_COST': str(self.traffic_cost)}
+        # One chip: place onto the design's tile map, flat, with no seam cost.
+        return {'HWSIM_DESIGN': str(self.resolved_design()[1]),
+                'HWSIM_INTERCHIP_TRAFFIC_COST': '0'}
 
     def build_args(self):
         return [f'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_X={self.grid_x} '
@@ -132,8 +161,9 @@ class ChipletConfig:
 
     def bandwidth_hex(self):
         from chiplet_bandwidth import encode_bandwidth
+        # A one-chip fabric has no package boundary to throttle.
         return encode_bandwidth(self.grid_x, self.grid_y, credits=self.credits,
-                                period=self.period, bypass=self.bypass)
+                                period=self.period, bypass=self.bypass or not self.separate)
 
 
 def add_chiplet_arguments(parser):
@@ -149,18 +179,26 @@ def add_chiplet_arguments(parser):
     group.add_argument('--chiplet-traffic-cost', type=float, default=None,
                        help='Legacy annealing cost per inter-chiplet hop and traffic unit (default 5; ignored by the default physical overlap objective)')
     group.add_argument('--chiplet-bypass', action='store_true', help='Bypass runtime inter-chiplet bandwidth throttling')
+    group.add_argument('--separate-chiplets', action='store_true',
+                       help='Simulate genuinely separate chiplets -- per-chiplet IO rings, '
+                            'off-chip credit pools and throttled boundaries -- instead of '
+                            'one chip cut into DAM nodes (the default)')
+    group.add_argument('--design', help='Fabric design name or path (designs/README.md); '
+                                        'overrides the grid options')
 
 
 def resolve_chiplets(args, parser):
     fields = ('grid_x', 'grid_y', 'grid_n', 'traffic_cost', 'credits', 'period')
     values = {key: getattr(args, 'chiplet_' + key) for key in fields
               if getattr(args, 'chiplet_' + key) is not None}
-    if not (args.chiplets or values or args.chiplet_bypass):
+    if not (args.chiplets or values or args.chiplet_bypass or args.separate_chiplets
+            or args.design):
         return None
     if args.fpga or args.fabric is not None or os.environ.get('HWSIM_FABRIC'):
         parser.error('chiplet options cannot be combined with --fpga, --fabric or HWSIM_FABRIC')
     try:
-        return ChipletConfig(**values, bypass=args.chiplet_bypass)
+        return ChipletConfig(**values, bypass=args.chiplet_bypass,
+                             separate=args.separate_chiplets, design=args.design)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -726,13 +764,19 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
 
     # Phase A: generate instructions.hex
     print("  Phase A: generating instructions.hex")
+    encoder_env = {"LC_ALL": "C", "LANG": "C"}
+    if chiplets:
+        # The program validator checks placements against the fabric. Point it at
+        # the same design the placer used, so the three fabric models (BSV, hwsim,
+        # validator) cannot drift apart.
+        encoder_env["ELASTICY_DESIGN"] = str(chiplets.resolved_design()[1])
     rc = run(
         [*native_make(), "lightning",
          f"TOPFILE={packed_bsv}",
          "TOPMODULE=mkPackedConfigsSmoke",
          *defs],
         cwd=elasticy_dir,
-        env={"LC_ALL": "C", "LANG": "C"},
+        env=encoder_env,
     )
     if rc != 0:
         return False, None
@@ -1148,9 +1192,14 @@ def main() -> None:
         print("[run_flow] skipping fabric capacity check")
     print(f"[run_flow] log → {log_path}")
     if chiplets:
-        print(f'[run_flow] chiplets: {chiplets.grid_x}x{chiplets.grid_y}, '
-              f'local GRID_N={chiplets.grid_n}, traffic cost={chiplets.traffic_cost}, '
-              f'bandwidth={chiplets.credits}/{chiplets.period}, bypass={chiplets.bypass}')
+        design, design_file = chiplets.resolved_design()
+        print(f'[run_flow] {chiplets.grid_x}x{chiplets.grid_y} nodes, local motif n={chiplets.grid_n}, '
+              f'design {design.name} ({design.mode}) from {design_file}')
+        if chiplets.separate:
+            print(f'[run_flow] chiplet boundaries: traffic cost={chiplets.traffic_cost}, '
+                  f'bandwidth={chiplets.credits}/{chiplets.period}, bypass={chiplets.bypass}')
+        else:
+            print('[run_flow] one chip: flat placement, node seams unthrottled')
 
     # -g builds fpga-branch artifacts (mini fabric, -D FPGA); outside --fpga the
     # placement and branch it needs are not set up, so refuse rather than imply.

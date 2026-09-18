@@ -1,8 +1,17 @@
 # Distributed Bluesim simulation with DAM
 
-This optional backend runs one persistent Bluesim process per chiplet, controlled
-by parallel DAM contexts. A single compiled local `GRID_N` model is reused across
-runtime locations and rectangular meshes. Data and credit channels have depth 20.
+This optional backend runs one persistent Bluesim process per node, controlled
+by parallel DAM contexts. Data and credit channels have depth 20.
+
+By default the mesh simulates **one chip**: the nodes compose into exactly the
+monolithic fabric, so a 4x4 mesh of local `n=1` nodes is `hwsim/fabrics/default.json`
+tile for tile (12 IO, 16 MMU, 36 PMU, 16 CU). Interior nodes carry no IO units and
+no blank routers; only nodes on a chip edge carry IO. The fabric and the cut come
+from a design file -- see [designs/README.md](../../../designs/README.md).
+
+`"chiplet": true` selects the historical layout instead, where every node is a
+separate chip with its own IO ring, and a single compiled `GRID_N` model is reused
+across runtime locations and rectangular meshes.
 
 This directory is standalone within the Elasticy repository. It does not need
 `elasticy-integrated`, its Python compiler dependencies, or `run_flow`.
@@ -25,29 +34,38 @@ No patch application or additional project repository is required.
 From the Elasticy repository root:
 
 ```sh
-python3 sim/dam/cli.py build --grid-n 1
+python3 sim/dam/cli.py build --grid-x 4 --grid-y 4 --grid-n 1
 python3 sim/dam/cli.py run sim/dam/examples/tiny-linear/config.json
 ```
 
-`build` prints the model and driver paths. `run` also builds/caches the model
-automatically when the configuration omits `model`. The included example has
-pre-encoded instructions and data; no instruction encoder or parent flow is needed.
+`build` resolves the design for that mesh and prints one model path per node
+class, plus the driver. A one-chip mesh has several node classes -- six for a
+4x4 cut -- because corner, edge and interior nodes are different shapes, so it
+compiles that many models rather than one. `run` builds and caches them
+automatically. The included example has pre-encoded instructions and data; no
+instruction encoder or parent flow is needed.
 
 A configuration supplies `grid_x`, `grid_y`, `grid_n`, `instructions`, `data_dir`,
-and `run_dir`. It may supply an explicit precompiled `model`. All path fields are
-resolved relative to the configuration file. See
-[the tiny-linear configuration](examples/tiny-linear/config.json).
+and `run_dir`. `chiplet: true` asks for separate chiplets; `design` names a
+specific design file. It may supply an explicit precompiled `model`, which only
+makes sense for a uniform chiplet fabric. All path fields are resolved relative
+to the configuration file. See
+[the tiny-linear configuration](examples/tiny-linear/config.json), which pins
+itself to the chiplet design because its instructions are placed for that fabric.
 The backend writes the normalized configuration to `run_dir/runtime-config.json`
 without changing the user's input configuration.
 
-`credits`, `period`, and `bypass` select runtime boundary bandwidth. Defaults are
-1, 1, and false. `max_cycles`, `epoch_cycles`, and `quiet_cycles` default to
+`credits`, `period`, and `bypass` select runtime boundary bandwidth between
+chiplets. Defaults are 1, 1, and false. A one-chip fabric's node seams are cuts
+through on-chip wiring and are never throttled, so `bypass` is forced there and
+`"bypass": false` is rejected rather than quietly ignored. `max_cycles`, `epoch_cycles`, and `quiet_cycles` default to
 1000000, 256, and 20. `--timeout-secs` defaults to 600 and terminates the whole
 driver/worker process group on timeout. `--log` chooses the merged log path.
 
-Hardware/source/tool changes and local `GRID_N` changes select a new cache entry
-under `artifacts/node-cache/`. Mesh dimensions, program inputs, locations and
-bandwidth do not. Builds use dependency-aware parallel BSV compilation and parallel
+Hardware/source/tool changes, local `GRID_N` changes and the node class select a
+new cache entry under `artifacts/node-cache/`. Mesh dimensions, program inputs,
+locations and bandwidth do not: a node class is identified by its local tile map,
+so two designs or two mesh sizes that contain the same class share one model. Builds use dependency-aware parallel BSV compilation and parallel
 native linking. Incomplete builds are not published; reused artifacts are hashed.
 For direct uncached builds, use `build/build_node.py --grid-n N --build-dir DIR`.
 

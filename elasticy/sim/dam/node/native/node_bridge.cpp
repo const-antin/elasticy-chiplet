@@ -72,8 +72,13 @@ void write_word(uint32_t word) {
     transfer(p, 4, true);
 }
 void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
-    if (data_words != 34 || config_words == 0 || config_words > 4096 || width < 3 || width > 63 ||
-        !(width & 1u) || height != width + 1 || height > 64) fail("invalid geometry/vector size");
+    // Shape is whatever the node's tile map says: a design's nodes are corner,
+    // edge and interior slices of one chip, so width is not necessarily odd and
+    // height is not necessarily width+1 (those held only for a replicated
+    // (2n+1)x(2n+2) tile). Only the coordinate space and lane budget bind here.
+    if (data_words != 34 || config_words == 0 || config_words > 4096 ||
+        width < 1 || width > 64 || height < 1 || height > 64)
+        fail("invalid geometry/vector size");
     lanes = 4 * (width + height);
     if (lanes > max_lanes) fail("lane capacity exceeded");
     mask_words = (lanes + 31) / 32;

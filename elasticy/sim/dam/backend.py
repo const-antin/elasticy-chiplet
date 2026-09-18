@@ -21,7 +21,32 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def source_files(repo: Path):
+# `designs/` sits at the repository root, beside hwsim, which reads the same
+# files. It belongs to the checkout rather than to the `repo` argument callers
+# pass for hardware-source hashing, so it is resolved from this file.
+DESIGNS_DIR = Path(__file__).resolve().parents[3] / 'designs'
+
+
+def design_modules():
+    if str(DESIGNS_DIR) not in sys.path:
+        sys.path.insert(0, str(DESIGNS_DIR))
+    import resolve as resolve_lib
+    return resolve_lib
+
+
+def resolve_design(config: dict):
+    """The design this configuration runs on, and the file it lives in.
+
+    Default is non-chiplet: a mesh of nodes composing one chip. `"chiplet": true`
+    selects the historical layout where every node is a separate chip with its
+    own IO ring. An explicit `"design"` (name or path) overrides both.
+    """
+    return design_modules().resolve(
+        grid_n=config['grid_n'], grid_x=config['grid_x'], grid_y=config['grid_y'],
+        chiplet=bool(config.get('chiplet')), name=config.get('design'))
+
+
+def source_files(repo: Path, design_build: bool = False):
     elasticy = repo
     files = []
     for tree in ('src', 'res', 'bsc-contrib/Libraries'):
@@ -32,7 +57,20 @@ def source_files(repo: Path):
     files.extend(node / name for name in ('NodeWorker.bsv', 'native/node_bridge.cpp',
                                          'native/stackfix.c'))
     files.extend((repo / 'sim/dam/build').glob('*.py'))
+    if design_build:
+        # The layout emitter and loader generate BSV, so a change to them
+        # changes the hardware even when no .bsv file moved. They have no
+        # effect on a GRID_N build, which must keep its existing cache key.
+        files.extend(DESIGNS_DIR.glob('*.py'))
     return sorted(set(files))
+
+
+def source_key(path: Path, repo: Path) -> str:
+    """Stable identity name; designs/ lives outside the elasticy root."""
+    try:
+        return str(path.relative_to(repo))
+    except ValueError:
+        return f'designs/{path.name}'
 
 
 def tool_identity():
@@ -82,42 +120,63 @@ def valid_cache(directory: Path, key: str):
         return False
 
 
-def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary'):
+def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
+                design_path: Path | None = None, node_class: str | None = None):
+    shape = (['--design', str(design_path), '--node-class', node_class] if design_path
+             else ['--grid-n', str(grid_n)])
     subprocess.run([sys.executable, str(repo / 'sim/dam/build/build_node.py'),
-                    '--grid-n', str(grid_n), '--build-dir', str(directory),
+                    *shape, '--build-dir', str(directory),
                     '--opt-level', str(opt_level), '--scalar-bits', str(scalar_bits),
                     '--link-mode', link_mode, '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
 
 
-def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary'):
-    return {'schema': 2, 'protocol': 3, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
+                   node_class: str | None = None):
+    # The node class is the hardware identity: it hashes the node's local tile
+    # map, which is exactly what the generated layout encodes. The design's own
+    # fingerprint is deliberately absent, so a class shared by several designs
+    # or mesh sizes is compiled once, as the GRID_N models already were.
+    identity = {'schema': 2, 'protocol': 3, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'tools': tool_identity(),
-                'sources': {str(p.relative_to(repo)): digest(p) for p in source_files(repo)}}
+                'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
+    # Added only for design builds, so GRID_N models keep the keys they were
+    # cached under: their hardware is untouched by any of this.
+    if node_class is not None:
+        identity['node_class'] = node_class
+    return identity
 
 
-def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False) -> Path:
-    if type(grid_n) is not int or not 1 <= grid_n <= 31:
+def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False,
+                 design_path: Path | None = None, node_class: str | None = None) -> Path:
+    if design_path is None and (type(grid_n) is not int or not 1 <= grid_n <= 31):
         raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 64x64 coordinates')
     if type(scalar_bits) is not int or scalar_bits not in (1, 4) or type(opt_level) is not int or opt_level not in range(4) or link_mode not in ('ordinary', 'symbolic'):
         raise ValueError('invalid DAM scalar width, optimization level or link mode')
-    identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode)
+    identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode, node_class=node_class)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = repo / 'sim/dam/artifacts/node-cache'
     destination = cache / key
+    label = f'node class {node_class}' if node_class else f'GRID_N={grid_n}'
     with locked(cache / f'{key}.lock'):
         if not force_rebuild and valid_cache(destination, key):
-            print(f'  [dam] reusing GRID_N={grid_n} model {key[:12]}', flush=True)
+            print(f'  [dam] reusing {label} model {key[:12]}', flush=True)
             return destination
-        print(f'  [dam] building GRID_N={grid_n} model {key[:12]}', flush=True)
+        print(f'  [dam] building {label} model {key[:12]}', flush=True)
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=f'.{key[:12]}-', dir=cache) as temporary:
             staging = Path(temporary)
-            build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode)
-            if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode) != identity:
+            build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode, design_path, node_class)
+            if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode, node_class=node_class) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
-            expected = {'grid_n': grid_n, 'protocol_version': 3, 'scalar_bits': scalar_bits,
+            expected = {'protocol_version': 3, 'scalar_bits': scalar_bits,
                         'opt_level': opt_level, 'link_mode': link_mode}
+            if design_path is not None:
+                # design_fingerprint in model.json records which design first
+                # built this class; it is provenance, not part of the identity.
+                expected['node_class'] = node_class
+            else:
+                expected['grid_n'] = grid_n
             if any(metadata.get(name) != value for name, value in expected.items()):
                 raise ValueError('built model metadata does not match requested hardware')
             record = {'key': key, 'identity': identity,
@@ -182,7 +241,10 @@ def run_process(command, cwd: Path, log_path: Path, timeout_secs: float):
         finally:
             # The driver can exit on SIGTERM while a worker ignores it. Always
             # clean the isolated group, including after a premature driver exit.
-            with contextlib.suppress(ProcessLookupError):
+            # Best-effort: once the driver has been waited on, a group we can no
+            # longer signal (gone, or its pgid recycled to another owner) must
+            # not turn a finished run into a reported failure.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
 
@@ -229,8 +291,6 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     n, nx, ny = (config[key] for key in ('grid_n', 'grid_x', 'grid_y'))
     if any(type(v) is not int or v <= 0 for v in (n, nx, ny)):
         raise ValueError('DAM grid dimensions must be positive integers')
-    if nx * (2*n+1) > 64 or ny * (2*n+2) > 64:
-        raise ValueError('DAM mesh exceeds six-bit global coordinates (64x64)')
     if type(config.get('max_cycles', 1000000)) is not int or config.get('max_cycles', 1000000) <= 0:
         raise ValueError('DAM cycle limit must be positive')
     for key in ('instructions', 'data_dir', 'run_dir', 'model'):
@@ -239,9 +299,41 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             config[key] = str((config_path.parent / path).resolve())
     if force_rebuild and 'model' in config:
         raise ValueError('force_rebuild requires an automatically built model')
-    if 'model' not in config:
-        config['model'] = str(ensure_model(root, n, config.get('opt_level', 2), config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'), force_rebuild=force_rebuild) / 'node')
-    model_dir = Path(config['model']).parent
+    if 'model' in config:
+        # A precompiled single model can only describe a fabric of identical
+        # nodes; that is the GRID_N layout, which is the chiplet design.
+        design, design_path = None, None
+        if config.get('design') or not config.get('chiplet'):
+            raise ValueError('an explicit model only applies to a uniform chiplet fabric; '
+                             'set "chiplet": true and drop "design", or omit "model"')
+        if nx * (2*n+1) > 64 or ny * (2*n+2) > 64:
+            raise ValueError('DAM mesh exceeds six-bit global coordinates (64x64)')
+        model_dirs = [Path(config['model']).parent]
+    else:
+        design, design_path = resolve_design(config)
+        if (design.grid_x, design.grid_y) != (nx, ny):
+            raise ValueError(f'design {design.name} is cut into {design.grid_x}x{design.grid_y} '
+                             f'nodes but the configuration asks for {nx}x{ny}')
+        models = {key: ensure_model(root, n, config.get('opt_level', 2),
+                                    config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'),
+                                    force_rebuild=force_rebuild, design_path=design_path,
+                                    node_class=key)
+                  for key in design.node_classes()}
+        config['nodes'] = [{'model': str(models[node.class_key()] / 'node'),
+                            'class': node.class_key(), 'x': node.x0, 'y': node.y0,
+                            'width': node.width, 'height': node.height}
+                           for node in design.nodes()]
+        config['links'] = [list(link) for link in design.links()]
+        config['design'], config['design_mode'] = design.name, design.mode
+        config.pop('model', None)
+        if design.mode == 'non-chiplet':
+            # Node seams are cuts through on-chip wiring, not package boundaries:
+            # throttling them would charge chiplet bandwidth for an ordinary wire.
+            if config.get('bypass') is False:
+                raise ValueError('non-chiplet seams are on-chip wires and are never throttled; '
+                                 'use a chiplet design to study boundary bandwidth')
+            config['bypass'] = True
+        model_dirs = sorted({Path(entry['model']).parent for entry in config['nodes']})
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -249,7 +341,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     output.parent.mkdir(parents=True, exist_ok=True)
     resolved_config = run_dir / 'runtime-config.json'
     resolved_config.write_text(json.dumps(config, indent=2) + '\n')
-    print(f'  [dam] {nx}x{ny} GRID_N={n}; artifacts {run_dir}', flush=True)
+    shape = f'design {design.name} ({design.mode})' if design else f'GRID_N={n}'
+    print(f'  [dam] {nx}x{ny} {shape}; artifacts {run_dir}', flush=True)
     error = None
     try:
         rc = run_process([str(driver), 'fabric', str(resolved_config)], Path(config['data_dir']),
@@ -269,13 +362,14 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         markers = re.findall(r'^CHIPLET_EXECUTION_CYCLES=(\d+)\s*$', completion, re.MULTILINE)
         if markers != [str(report['execution_cycles'])] or completion.splitlines().count('Chiplet test complete') != 1:
             raise ValueError('DAM completion marker is missing or inconsistent with report')
-        if (model_dir / 'cache.json').exists():
-            intact = valid_cache(model_dir, model_dir.name)
-        else:
-            artifacts = json.loads((model_dir / 'model.json').read_text())['artifact_sha256']
-            intact = bool(artifacts) and all(digest(model_dir / name) == sha for name, sha in artifacts.items())
-        if not intact:
-            raise ValueError('DAM model artifacts changed during execution')
+        for model_dir in model_dirs:
+            if (model_dir / 'cache.json').exists():
+                intact = valid_cache(model_dir, model_dir.name)
+            else:
+                artifacts = json.loads((model_dir / 'model.json').read_text())['artifact_sha256']
+                intact = bool(artifacts) and all(digest(model_dir / name) == sha for name, sha in artifacts.items())
+            if not intact:
+                raise ValueError('DAM model artifacts changed during execution')
     except (OSError, ValueError, KeyError, TypeError) as exc:
         error = error or str(exc)
     if error or errors:

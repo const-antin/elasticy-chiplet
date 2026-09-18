@@ -2,6 +2,7 @@
   "grid_x": 4,
   "grid_y": 4,
   "grid_n": 1,
+  "chiplet": true,
   "instructions": "data/instructions.hex",
   "data_dir": "data",
   "run_dir": "../../results/tiny-linear",

@@ -21,6 +21,20 @@ impl Geometry {
             lanes: 4 * (width + height),
         })
     }
+    /// Geometry of one node of a design, whose size comes from its tile map
+    /// rather than from GRID_N. Nodes of a design differ in size: only the
+    /// facing edges of neighbours must agree, which the partition guarantees.
+    pub fn of(width: usize, height: usize) -> Result<Self> {
+        ensure!(
+            (1..=64).contains(&width) && (1..=64).contains(&height),
+            "node geometry {width}x{height} must fit the 64x64 coordinate space"
+        );
+        Ok(Self {
+            width,
+            height,
+            lanes: 4 * (width + height),
+        })
+    }
     pub fn data_lanes(self) -> usize {
         self.lanes / 2
     }
@@ -81,6 +95,23 @@ pub fn links(g: Geometry, nx: usize, ny: usize) -> Vec<(usize, usize, usize, usi
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn per_node_geometry_accepts_ragged_shapes_and_rejects_impossible_ones() {
+        // The default non-chiplet design's four shapes, none of them uniform.
+        for (w, h, lanes) in [(3, 3, 24), (2, 3, 20), (3, 2, 20), (2, 2, 16)] {
+            let g = Geometry::of(w, h).unwrap();
+            assert_eq!((g.width, g.height, g.lanes), (w, h, lanes));
+            // Lane numbering must stay inside the side map the node ABI uses.
+            for lane in 0..g.data_lanes() {
+                let (side, port) = g.side_port(lane);
+                assert!(side < 4 && port < g.side_ports());
+            }
+        }
+        assert!(Geometry::of(0, 4).is_err());
+        assert!(Geometry::of(4, 65).is_err());
+    }
+
     #[test]
     fn geometry_beyond_u64_and_unique_complete_links() {
         for n in [1, 2, 3, 4] {

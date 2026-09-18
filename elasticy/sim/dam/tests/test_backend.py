@@ -11,15 +11,24 @@ import backend as dam
 def cache(tmp_path, monkeypatch):
     source = tmp_path / 'hardware.bsv'
     source.write_text('hardware v1')
-    monkeypatch.setattr(dam, 'source_files', lambda repo: [source])
+    monkeypatch.setattr(dam, 'source_files', lambda repo, design_build=False: [source])
     monkeypatch.setattr(dam, 'tool_identity', lambda: {'compiler': 'test'})
     builds = []
 
-    def build(repo, directory, grid_n, opt, scalar_bits=1, link_mode="ordinary"):
-        builds.append((grid_n, opt))
+    def build(repo, directory, grid_n, opt, scalar_bits=1, link_mode="ordinary",
+              design_path=None, node_class=None):
+        builds.append((grid_n, opt) if design_path is None else (node_class, opt))
         for name in dam.artifact_names():
             (directory / name).write_text('compiled artifact')
-        (directory / 'model.json').write_text(json.dumps({'grid_n': grid_n, 'protocol_version': 3, 'scalar_bits': scalar_bits, 'opt_level': opt, 'link_mode': link_mode}))
+        metadata = {'grid_n': grid_n, 'protocol_version': 3, 'scalar_bits': scalar_bits,
+                    'opt_level': opt, 'link_mode': link_mode}
+        if design_path is not None:
+            import design as design_lib
+            loaded = design_lib.Design.load(design_path)
+            node = loaded.node_classes()[node_class][0]
+            metadata |= {'node_class': node_class, 'design_fingerprint': loaded.fingerprint(),
+                         'width': node.width, 'height': node.height, 'lanes': node.lanes}
+        (directory / 'model.json').write_text(json.dumps(metadata))
 
     monkeypatch.setattr(dam, 'build_model', build)
     return tmp_path, source, builds
@@ -139,27 +148,54 @@ def test_standalone_relative_paths_mesh_and_bandwidth_reuse(cache, monkeypatch):
 
     monkeypatch.setattr(dam, 'run_process', execute)
     path = repo / 'config.json'
-    for nx, ny, period in [(2, 2, 1), (4, 8, 8)]:
+    for nx, ny, period in [(2, 2, 1), (4, 2, 8)]:
         config = {'grid_x': nx, 'grid_y': ny, 'grid_n': 1, 'data_dir': 'inputs',
                   'instructions': 'inputs/instructions.hex', 'run_dir': f'run-{nx}',
                   'credits': 2, 'period': period}
         path.write_text(json.dumps(config))
         assert dam.run_config(path, elasticy_root=repo)[0]
         assert json.loads(path.read_text()) == config  # User config is never rewritten.
-    assert configs[0]['model'] == configs[1]['model']
+    # Default is the non-chiplet design: a per-node plan, not one shared model.
+    assert 'model' not in configs[0] and len(configs[0]['nodes']) == 4
+    assert configs[0]['design_mode'] == 'non-chiplet' and configs[0]['bypass'] is True
     assert configs[1]['period'] == 8
-    assert len(builds) == 1
-    config['model'] = configs[0]['model']
+    # Both meshes are two node rows tall, so every class is shared and cached.
+    assert {entry['class'] for entry in configs[0]['nodes']} == \
+        {entry['class'] for entry in configs[1]['nodes']}
+    assert len(builds) == len(set(builds)) == 4
+
+    # An explicit precompiled model is a uniform fabric, i.e. the chiplet design.
+    uniform = Path(configs[0]['nodes'][0]['model'])
+    config |= {'model': str(uniform), 'chiplet': True}
     path.write_text(json.dumps(config))
-    monkeypatch.setattr(dam, 'ensure_model', lambda *a: pytest.fail('explicit model must not build'))
+    monkeypatch.setattr(dam, 'ensure_model', lambda *a, **k: pytest.fail('explicit model must not build'))
     assert dam.run_config(path, elasticy_root=repo)[0]
+
+
+def test_explicit_model_requires_a_uniform_chiplet_fabric(tmp_path):
+    path = tmp_path / 'config.json'
+    path.write_text(json.dumps({'grid_x': 2, 'grid_y': 2, 'grid_n': 1,
+                                'model': str(tmp_path / 'node')}))
+    with pytest.raises(ValueError, match='uniform chiplet fabric'):
+        dam.run_config(path)
 
 
 def test_standalone_rejects_oversized_mesh_before_build(tmp_path, monkeypatch):
     path = tmp_path / 'config.json'
-    path.write_text(json.dumps({'grid_x': 16, 'grid_y': 17, 'grid_n': 1}))
-    monkeypatch.setattr(dam, 'ensure_model', lambda *a: pytest.fail('must validate before building'))
-    with pytest.raises(ValueError, match='coordinates'):
+    # 32 node columns of n=1 is a 65-column chip: one past the coordinate space.
+    path.write_text(json.dumps({'grid_x': 32, 'grid_y': 4, 'grid_n': 1}))
+    monkeypatch.setattr(dam, 'ensure_model', lambda *a, **k: pytest.fail('must validate before building'))
+    with pytest.raises(ValueError, match='64x64'):
+        dam.run_config(path)
+
+
+def test_chiplet_mesh_keeps_the_looser_legacy_bound(tmp_path, monkeypatch):
+    # Replicated tiles spend coordinates on per-chiplet IO rings, so a mesh that
+    # fits as one chip can still overflow as chiplets.
+    path = tmp_path / 'config.json'
+    path.write_text(json.dumps({'grid_x': 16, 'grid_y': 17, 'grid_n': 1, 'chiplet': True}))
+    monkeypatch.setattr(dam, 'ensure_model', lambda *a, **k: pytest.fail('must validate before building'))
+    with pytest.raises(ValueError, match='64x64'):
         dam.run_config(path)
 
 def test_scalar_and_link_settings_have_separate_cache_entries(cache):

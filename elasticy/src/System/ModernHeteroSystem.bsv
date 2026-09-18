@@ -27,6 +27,9 @@ import CommitIfc::*;
 import HandshakeTypes::*;
 import HandshakeFabricBridge::*;
 import ModernHeteroSystemImports::*;
+`ifdef NODE_LAYOUT
+import NodeLayout::*;
+`endif
 import SynthInterconnect::*;
 import SynthInvalidationArbiter::*;
 import PMUTypes::*;
@@ -79,7 +82,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Reg#(Bool) location_set <- mkReg(False);
     Reg#(Maybe#(Location)) runtime_location <- mkConfigReg(tagged Invalid);
 
+`ifndef NODE_LAYOUT
     Integer n = valueOf(GRID_N);
+`endif
 
     // Add the chip offset to a locally-computed coordinate to get its absolute coordinate.
     function XLoc abs_x(XLoc lx) = lx + truncate(x_off);
@@ -140,6 +145,24 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fnOcWriteCost
     );
 
+`ifdef NODE_LAYOUT
+    // Grid positions read from the design's tile map (designs/emit_bsv.py).
+    // These are local to the node; set_location adds the chip-wide offset, so
+    // one compiled class serves every mesh position with the same local shape.
+    function XLoc io_x(Integer i)   = fromInteger(layout_io_x(i));
+    function YLoc io_y(Integer i)   = fromInteger(layout_io_y(i));
+    function XLoc mmu_x(Integer i)  = fromInteger(layout_mmu_x(i));
+    function YLoc mmu_y(Integer i)  = fromInteger(layout_mmu_y(i));
+    function XLoc mu_x(Integer i)   = fromInteger(layout_mu_x(i));
+    function YLoc mu_y(Integer i)   = fromInteger(layout_mu_y(i));
+    function XLoc cu_x(Integer i)   = fromInteger(layout_cu_x(i));
+    function YLoc cu_y(Integer i)   = fromInteger(layout_cu_y(i));
+    // PMU index order follows the neighbour mesh row-major, so that the
+    // (i % NUM_PMUS_X, i / NUM_PMUS_X) arithmetic below still names the right
+    // mesh cell; designs/emit_bsv.py enforces that ordering.
+    function XLoc pmu_gx(Integer i) = fromInteger(layout_pmu_x(i));
+    function YLoc pmu_gy(Integer i) = fromInteger(layout_pmu_y(i));
+`else
     // Grid position helpers (derived from GRID_N)
     function XLoc io_x(Integer i);
         if (i < n)       return fromInteger(2*i + 1);
@@ -160,6 +183,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     function XLoc cu_x(Integer i);   return fromInteger(2*(i % n) + 2);  endfunction
     function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
+`endif
 
     // IO units (off-chip credit client ids 0 .. n_io-1)
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;

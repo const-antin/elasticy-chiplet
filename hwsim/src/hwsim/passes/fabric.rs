@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,15 @@ pub struct ChipletTopology {
     /// Earlier phases fix the logical-to-physical mapping for later phases.
     #[serde(skip)]
     pub bindings: HashMap<crate::hwsim::graph::nodes::ChipletPlacement, (usize, usize)>,
+}
+
+/// Path of the design this run places onto, if `HWSIM_DESIGN` selects one.
+///
+/// A design describes one chip as an explicit tile map (see `designs/README.md`).
+/// The DAM backend may simulate it with several node processes, but those seams
+/// are cuts through on-chip wiring, so placement treats the fabric as flat.
+pub fn design_path() -> Option<PathBuf> {
+    std::env::var_os("HWSIM_DESIGN").map(PathBuf::from)
 }
 
 pub fn chiplet_mode_enabled() -> bool {
@@ -185,6 +195,14 @@ impl fmt::Display for CgraFabric {
 ///
 /// Default tile counts: 12 IO, 16 MMU, 36 PMU, 16 CU, 10 Reserved.
 pub fn default_fabric() -> CgraFabric {
+    if let Some(path) = design_path() {
+        assert!(!chiplet_mode_enabled(), "HWSIM_DESIGN and chiplet mode cannot be combined");
+        assert!(std::env::var_os("HWSIM_FABRIC").is_none(),
+            "HWSIM_DESIGN and HWSIM_FABRIC cannot be combined");
+        // No ChipletTopology: the annealer's boundary cost would charge for
+        // crossing a seam that is an ordinary wire.
+        return crate::hwsim::passes::fabric_io::load_fabric_from_json(&path);
+    }
     if chiplet_mode_enabled() {
         assert!(std::env::var_os("HWSIM_FABRIC").is_none(), "HWSIM_FABRIC and chiplet mode cannot be combined");
         let dim = |key: &str, default: usize| std::env::var(key).map_or(default, |v|

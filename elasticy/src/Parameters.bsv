@@ -10,6 +10,12 @@
 #define OFFCHIP_SETS_C  512
 #define BFS_DEPTH_C     2
 #define OFFCHIP_LATENCY_C  4
+`ifdef NODE_LAYOUT
+// A design's tile map, compiled per node class (see designs/README.md).
+// NodeLayout imports nothing, so importing it here introduces no cycle.
+import NodeLayout::*;
+`endif
+
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
@@ -21,8 +27,15 @@ typedef `CHIPLET_GRID_N GRID_N;
 `else
 typedef 4 GRID_N;
 `endif
+`ifdef NODE_LAYOUT
+// This node's slice of the chip-wide PMU neighbour mesh. An interior node owns
+// a sub-rectangle of it, which GRID_N cannot express.
+typedef LAYOUT_NUM_PMUS_X NUM_PMUS_X;
+typedef LAYOUT_NUM_PMUS_Y NUM_PMUS_Y;
+`else
 typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
+`endif
 
 // Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
 // Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
