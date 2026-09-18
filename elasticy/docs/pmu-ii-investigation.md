@@ -1,7 +1,20 @@
 # GH #17 — PMU II far from 1 on small inner-loop shapes
 
-**Status: II 2.5 -> 2.0 landed (elasticy `abeeb3f`, 27 PMU modules regression-clean).
-II=1 blocked on the eviction-list data structure — analysis below.**
+**Status: II 2.5 -> 2.0 is on main. II=1 blocked on the eviction-list data
+structure — analysis below.**
+
+> Provenance, because the commit this document originally credited is not the
+> one that shipped: `abeeb3f`'s PMU half was reverted (`0d2e8063`), relanded
+> (`7eb5b4a0`), then re-reverted (`4c7ee2fd`, 2026-08-21) for breaking
+> `dynamic_combined_elasticy`. The work returned on 2026-08-24 as `74bc04e8`
+> ("PMU: 32-way parallel heads, II 2.5 -> 2.0"), which is in main and has not
+> been reverted since — `MAX_PARALLEL_HEADS = 32` in `src/Parameters.bsv` is
+> its surviving marker. Cite `74bc04e8`, not `abeeb3f`.
+>
+> The `wip_*.patch` and `ii1503_*.patch` files this document cites lived
+> alongside it in `debug_issue17/` and were removed with it. They are diffs
+> against the pre-reland tree, so they no longer apply cleanly; recover them
+> from git history if an attempt is resumed.
 
 Repro harness: `elasticy/test/PMUIssue17IITest.bsv` (~30 s, single RMU, token looped
 straight back so no interconnect or meta node is involved). Its header carries the
