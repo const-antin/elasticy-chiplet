@@ -78,10 +78,26 @@ module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
                 endrule
             end
 
-            rule dr_to_ou_0; let f <- data_routers[y][x].into_ext_0(); output_units[y][x][0].put(f); endrule
-            rule dr_to_ou_1; let f <- data_routers[y][x].into_ext_1(); output_units[y][x][1].put(f); endrule
-            rule dr_to_ou_2; let f <- data_routers[y][x].into_ext_2(); output_units[y][x][2].put(f); endrule
-            rule dr_to_ou_3; let f <- data_routers[y][x].into_ext_3(); output_units[y][x][3].put(f); endrule
+            // into_ext consumes, so this cannot peek to pick a lane; the demux
+            // keeps this module's original combined-readiness behaviour.
+            rule dr_to_ou_0; let f <- data_routers[y][x].into_ext_0();
+                if (vc_data_is_privileged(f.data)) output_units[y][x][0].put_ctrl(f);
+                else output_units[y][x][0].put_data(f); endrule
+            // into_ext consumes, so this cannot peek to pick a lane; the demux
+            // keeps this module's original combined-readiness behaviour.
+            rule dr_to_ou_1; let f <- data_routers[y][x].into_ext_1();
+                if (vc_data_is_privileged(f.data)) output_units[y][x][1].put_ctrl(f);
+                else output_units[y][x][1].put_data(f); endrule
+            // into_ext consumes, so this cannot peek to pick a lane; the demux
+            // keeps this module's original combined-readiness behaviour.
+            rule dr_to_ou_2; let f <- data_routers[y][x].into_ext_2();
+                if (vc_data_is_privileged(f.data)) output_units[y][x][2].put_ctrl(f);
+                else output_units[y][x][2].put_data(f); endrule
+            // into_ext consumes, so this cannot peek to pick a lane; the demux
+            // keeps this module's original combined-readiness behaviour.
+            rule dr_to_ou_3; let f <- data_routers[y][x].into_ext_3();
+                if (vc_data_is_privileged(f.data)) output_units[y][x][3].put_ctrl(f);
+                else output_units[y][x][3].put_data(f); endrule
 
             rule cr_to_iu_0; let f <- credit_routers[y][x].into_ext_0(); input_units[y][x][0].put_credit(f); endrule
             rule cr_to_iu_1; let f <- credit_routers[y][x].into_ext_1(); input_units[y][x][1].put_credit(f); endrule
@@ -341,10 +357,18 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
             endrule
         end
 
-        rule dr_to_ou_0; let f <- col4_dr[y].into_ext_0(); col4_ou[y][0].put(f); endrule
-        rule dr_to_ou_1; let f <- col4_dr[y].into_ext_1(); col4_ou[y][1].put(f); endrule
-        rule dr_to_ou_2; let f <- col4_dr[y].into_ext_2(); col4_ou[y][2].put(f); endrule
-        rule dr_to_ou_3; let f <- col4_dr[y].into_ext_3(); col4_ou[y][3].put(f); endrule
+        rule dr_to_ou_0; let f <- col4_dr[y].into_ext_0();
+            if (vc_data_is_privileged(f.data)) col4_ou[y][0].put_ctrl(f);
+            else col4_ou[y][0].put_data(f); endrule
+        rule dr_to_ou_1; let f <- col4_dr[y].into_ext_1();
+            if (vc_data_is_privileged(f.data)) col4_ou[y][1].put_ctrl(f);
+            else col4_ou[y][1].put_data(f); endrule
+        rule dr_to_ou_2; let f <- col4_dr[y].into_ext_2();
+            if (vc_data_is_privileged(f.data)) col4_ou[y][2].put_ctrl(f);
+            else col4_ou[y][2].put_data(f); endrule
+        rule dr_to_ou_3; let f <- col4_dr[y].into_ext_3();
+            if (vc_data_is_privileged(f.data)) col4_ou[y][3].put_ctrl(f);
+            else col4_ou[y][3].put_data(f); endrule
 
         rule cr_to_iu_0; let f <- col4_cr[y].into_ext_0(); col4_iu[y][0].put_credit(f); endrule
         rule cr_to_iu_1; let f <- col4_cr[y].into_ext_1(); col4_iu[y][1].put_credit(f); endrule
