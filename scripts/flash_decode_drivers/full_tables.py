@@ -5,7 +5,7 @@ Emits, per scale, the same columns the old tables had -- cycles, tiles walked,
 cyc/tile, reads/tile, read util, stall % -- for BOTH the ballast and the
 ballast-free frontends.
 
-Metric definitions are UTILIZATION_METHOD.md, traced to
+Metric definitions are docs/flashdecode/UTILIZATION_METHOD.md, traced to
 ModernHeteroSystem.bsv:243-263:
     read util    = rd_grants / (2 * cycles)      # peak is 2 tiles/cycle
     read stall % = rd_stalls / (rd_grants + rd_stalls)
@@ -44,7 +44,7 @@ except Exception:
     pass
 
 
-# From BASELINE_STATS.md section 1. Scale 1 C=8/C=16 were never measured there;
+# From docs/flashdecode/BASELINE_STATS.md section 1. Scale 1 C=8/C=16 were never measured there;
 # they are the two gaps and print as "?" until regenerated.
 TILES = {(1,1):847,(2,1):864,(4,1):892,(8,1):None,(16,1):None,
          (1,2):1679,(2,2):1694,(4,2):1728,(8,2):1784,(16,2):1888,
@@ -93,7 +93,7 @@ def row(label, lbl, tiles, old):
     return f"| {label} | {cyc:,}{delta} | {tiles or '?'} | {cpt} | {rpt} | {util} | {sp} |"
 
 out = ["# Joint-fabric tables (fabric 823e55a6)", "",
-       "Same columns as BASELINE_STATS.md §1. Definitions: UTILIZATION_METHOD.md.",
+       "Same columns as docs/flashdecode/BASELINE_STATS.md §1. Definitions: docs/flashdecode/UTILIZATION_METHOD.md.",
        "`%` on cycles is vs the OLD baseline (pre-fix fabric).", ""]
 for s in (1,2,4):
     for name, pfx in (("ballast (stock frontend)","pr"), ("ballast-free (pinned, no inert chain)","nb")):
@@ -106,7 +106,7 @@ for s in (1,2,4):
             out.append(row(f"FA C={c}", f"{pfx}_s{s}c{c}", TILES[(c,s)], OLD.get((c,s))))
         out.append("")
 
-# ---- Derived analysis, mirroring BASELINE_STATS.md section 1.1 ----
+# ---- Derived analysis, mirroring docs/flashdecode/BASELINE_STATS.md section 1.1 ----
 # These are the tables that carry the argument: chunking benefit, the naive
 # gap, and the memory-traffic crossover. All computed from the same metrics.
 def stat(pfx, s, c):

@@ -16,7 +16,7 @@ def _read_peak():
 
     The denominator of `read util` is the token bucket's refill rate. It was
     hardcoded to 2, which silently misreports whenever the RTL changes: the
-    monorepo ships OFFCHIP_READ_REFILL_PER_CYCLE = 1 while BASELINE_STATS.md
+    monorepo ships OFFCHIP_READ_REFILL_PER_CYCLE = 1 while docs/flashdecode/BASELINE_STATS.md
     records 2, so a hardcoded 2 would halve every utilization figure.
     """
     source = REPO / 'elasticy/src/System/ModernHeteroSystemImports.bsv'

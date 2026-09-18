@@ -2,7 +2,7 @@
 # Verify C=1 ACTUALLY DRAINS on the CURRENT build. Never done: prior "C=1" runs
 # were all modified graphs (mask removed, buffer added), and fa_c1_same_build
 # was only PnR'd to read its phase plan, never replayed. The 136,224 figure in
-# BASELINE_STATS.md is a DIFFERENT fabric binary and different submodule pins.
+# docs/flashdecode/BASELINE_STATS.md is a DIFFERENT fabric binary and different submodule pins.
 #
 # Arm A = pristine: no HWSIM_* / ELASTICY_* knobs at all (mask intact, no spill,
 #         no refold, no rank overrides) -- the true apples-to-apples C=1.

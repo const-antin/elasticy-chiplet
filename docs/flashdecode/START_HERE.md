@@ -94,7 +94,7 @@ step_perf's stream.
 * `NEXT_STEPS.md` (2026-08-29) — ranked roadmap
 * **`BASELINE_STATS.md` — the primary results artifact.** Parameters, II, C-sweep. **Caveat: the C-sweep table is
   drainage/cycle data measured on graphs whose C>1 arithmetic is unverified.**
-* `FLASH_DECODE_EXPLAINED.md`, `UTILIZATION_METHOD.md`, `MASKING_EVALUATION.md`
+* `FLASH_DECODE_EXPLAINED.md`, `UTILIZATION_METHOD.md`, `../../MASKING_EVALUATION.md`
 
 **Removed 2026-08-30** (recoverable via `git log --diff-filter=D --name-only`):
 `HANDOFF_NEXT.md`, `HANDOFF_REPORT.md`, `FLASH_DECODE_DEBUG_STATUS.md`,
@@ -103,8 +103,8 @@ step_perf's stream.
 first was titled "decode layer does not drain", which is false.
 
 **Not reviewed, may be stale** — from 2026-08-27, kept pending a judgement call:
-`EFFICIENCY_NOTES.md`, `FIX_INVENTORY.md`, `WORKING_CONFIG.md`,
-`SCAN_INTERLEAVING_MATH.md`, `CACHE_HANDOFF.md`.
+`../../EFFICIENCY_NOTES.md`, `../../FIX_INVENTORY.md`, `../../WORKING_CONFIG.md`,
+`../../SCAN_INTERLEAVING_MATH.md`, `../../CACHE_HANDOFF.md`.
 
 ## 6. Commands
 

@@ -42,7 +42,7 @@ stream in the graph today.
 "masking only `exp_term` leaves an inflated running max". For CORRECTNESS it
 does not matter: `m` is only a stabiliser, and `O` and `l` scale identically
 with it, so `out = O/l` is invariant to `m` -- the same cancellation argument
-that makes the shift-free merge exact (`FLASH_DECODE_EXPLAINED.md` section 3).
+that makes the shift-free merge exact (`docs/flashdecode/FLASH_DECODE_EXPLAINED.md` section 3).
 An inflated max costs floating-point range, not accuracy.
 
 **(b) Padding corrupts ONLY the denominator, by a computable amount.**
