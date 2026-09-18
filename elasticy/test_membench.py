@@ -105,6 +105,39 @@ class RunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "payload mismatch"):
                     membench.validate_payloads(lines, 2, "repeat")
 
+    def test_passthrough_oracles_are_the_identity_on_payloads_and_boundaries(self):
+        """Cut-through forwards each tile once, keeping its own st and t_st.
+
+        That makes both oracles the identity, so the only thing worth pinning is
+        that they still reject a run which reorders tiles or rewrites a boundary
+        -- otherwise "passthrough passed" would be unfalsifiable.
+        """
+        def flit(cycle, value, st, tst, port):
+            body = f"Tag_Data <tagged Tag_Tile 'h{value:x}, {st}, {tst}>"
+            if port == "save":
+                return (f"[CC: {cycle}] VC Interconnect -> CU [Port  0] (5, 9) to (4, 9): "
+                        f"Flit: ChannelMessage {{ body: {body} }}\n")
+            return f"[CC: {cycle}] Printer received message: ChannelMessage {{ body: {body} }}\n"
+
+        # One tile per chunk, so 32 saves is a whole stream; st closes every chunk.
+        stream = [(value, 1 if value % 4 == 3 else 0, 1 if value % 4 == 3 else 0)
+                  for value in range(membench.CHUNKS)]
+        saves = [flit(i, *tile, "save") for i, tile in enumerate(stream)]
+        reads = [flit(100 + i, *tile, "read") for i, tile in enumerate(stream)]
+        lines = saves + reads + [f"[CC: 200] {membench.END}\n"]
+        self.assertEqual(membench.validate_payloads(lines, 1, "passthrough")["checked_flits"],
+                         membench.CHUNKS)
+        self.assertEqual(membench.validate_boundaries(lines, 1, "passthrough")["checked_flits"],
+                         membench.CHUNKS)
+        swapped = saves + [reads[1], reads[0]] + reads[2:] + [f"[CC: 200] {membench.END}\n"]
+        with self.assertRaisesRegex(ValueError, "payload mismatch"):
+            membench.validate_payloads(swapped, 1, "passthrough")
+        # A boundary the PMU invented or dropped is a failure, not a slow run.
+        promoted = saves + reads[:-1] + [flit(131, stream[-1][0], 2, 1, "read")]
+        promoted.append(f"[CC: 200] {membench.END}\n")
+        with self.assertRaisesRegex(ValueError, "Stop-token mismatch"):
+            membench.validate_boundaries(promoted, 1, "passthrough")
+
     def test_unknown_payload_oracle_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "No payload oracle"):
             membench.validate_payloads([], 2, "unknown")
@@ -274,6 +307,9 @@ class ModeTests(unittest.TestCase):
                 if mode.startswith("retile"):
                     self.assertIn("parallel: tagged Valid ParallelConfig", out)
                     self.assertNotIn("parallel: tagged Invalid", out)
+                # Passthrough is the only mode that turns the flag on; every other
+                # mode must leave the program's plain-bufferize path alone.
+                self.assertIn("passthrough: True" if mode == "passthrough" else "passthrough: False", out)
 
     def test_modes_that_reshape_rewrite_both_shapes_consistently(self):
         for mode, spec in membench.MODES.items():
@@ -300,6 +336,7 @@ class ModeTests(unittest.TestCase):
             "accum_chunk": (32 * 8, 32),                       # N tiles -> 1, per chunk
             "accum_group": (32 * 8, membench.ACCUM_GROUPS * 8),  # 4 chunks -> 1, per group
             "repeat":      (32 * 8, membench.REPEAT_COUNT * 32 * 8),
+            "passthrough": (32 * 8, 32 * 8),                   # one tile in, one out
             "retile_l2b":  (32 * 8, 32 * 8),                   # a permutation
             "retile_b2l":  (32 * 8, 32 * 8),
         }
@@ -359,6 +396,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(membench.MODES["accum_chunk"]["targets"], ("save",))
         self.assertEqual(membench.MODES["accum_group"]["targets"], ("save",))
         self.assertEqual(membench.MODES["repeat"]["targets"], ("read",))
+        self.assertEqual(membench.MODES["passthrough"]["targets"], ("save", "read"))
         self.assertEqual(membench.MODES["retile_l2b"]["targets"], ("save", "read"))
         self.assertEqual(membench.MODES["retile_b2l"]["targets"], ("save", "read"))
 

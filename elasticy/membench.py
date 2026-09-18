@@ -35,6 +35,7 @@ BUFFER_RANK = re.compile(r"Tag_Bufferize\s+BufferizeConfig\s*\{[^{}]*?\brank:\s*
 ACCUM_RANK = re.compile(r"\baccum_rank:\s*tagged\s+Invalid\b")
 REPEAT_CFG = re.compile(r"\brepeat_cfg:\s*RepeatConfig\s*\{[^{}]*\}")
 PARALLEL = re.compile(r"\bparallel:\s*tagged\s+Invalid\b")
+PASSTHROUGH = re.compile(r"\bpassthrough:\s*False\b")
 BUFFERIZE_RANK = re.compile(r"(Tag_Bufferize\s+BufferizeConfig\s*\{[^{}]*?\brank:\s*)\d+")
 OUT_SHAPE = re.compile(r"out_shape:\s*vecFromListPad\(.*?, 0\)(?=\s*,\s*stride:)", re.S)
 TENSOR_SHAPE = re.compile(r"tensor_shape:\s*vecFromListPad\(.*?, 0\)(?=\s*,\s*out_shape:)", re.S)
@@ -160,6 +161,21 @@ MODES = {
         "sizes": SIZES,
         "doc": f"Replay each chunk {REPEAT_COUNT}x on the read side.",
     },
+    "passthrough": {
+        # Cut-through streaming. The bufferize self-drains: no read token is ever
+        # produced or consumed, and rank/repeat/accum/parallel are all ignored, so
+        # every stored tile leaves once with its own st/t_st untouched. Same flit
+        # counts as the baseline on both ports, which makes it the direct
+        # comparison point for the cost of the self-draining read path.
+        "fields": {"passthrough": "passthrough: True"},
+        "shape": None,
+        "save": lambda n: CHUNKS * n,
+        "read": lambda n: CHUNKS * n,
+        "targets": ("save", "read"),
+        "limits": (2, 20),
+        "sizes": SIZES,
+        "doc": "Cut-through passthrough: self-draining, no read token, boundaries preserved.",
+    },
     "retile_l2b": retile_mode("Linear_To_Blocked", 1),
     "retile_b2l": retile_mode("Blocked_To_Linear", 2),
 }
@@ -189,7 +205,8 @@ def parameterize(source, tiles, storage_limit, mode="baseline"):
             if mode == "retile_b2l":
                 shape = [geometry["m"], geometry["n"],
                          geometry["rows_per_mgroup"], geometry["cols_per_chunk"]]
-    patterns = {"accum_rank": ACCUM_RANK, "repeat_cfg": REPEAT_CFG, "parallel": PARALLEL}
+    patterns = {"accum_rank": ACCUM_RANK, "repeat_cfg": REPEAT_CFG, "parallel": PARALLEL,
+                "passthrough": PASSTHROUGH}
     for field, replacement in fields.items():
         if field == "rank":
             pattern, replacement = BUFFERIZE_RANK, lambda m, r=replacement: f"{m[1]}{r}"

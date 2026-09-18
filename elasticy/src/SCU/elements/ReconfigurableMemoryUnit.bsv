@@ -146,6 +146,35 @@ module mkMemoryUnit#(
             rank_count_r <= rank_count_r + (pw_rank_inc ? 1 : 0) - w_rank_dec_amt;
     endrule
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
+    // Passthrough is a cut-through FIFO: it never emits a ref/token, so no
+    // dealloc ever comes back to refund a storage credit (see w_rank_dec_amt).
+    // Admitting against storage_limit therefore wedges the unit for good after
+    // exactly storage_limit chunk closes. Configs.bsv specifies the opposite --
+    // passthrough spills instead of backpressuring its producer -- so the limit
+    // simply does not gate admission here, the same way shuffle does not.
+    // Tracked separately from storage_limit itself because rank_count_r is
+    // signed: writing maxBound into the unsigned limit reads back as -1.
+    Reg#(Bool) rg_pt_unbounded <- mkConfigReg(False);
+
+    // Cut-through bypass arming (passthrough only).
+    //
+    // Measured: a passthrough stream that goes through the linked-list store path
+    // sustains only ~0.66 tiles/cycle. The loss is a fixed 4-cycle bubble at every
+    // 8-frame set crossing -- allocate, link, evict-list, reclaim, vp-free -- and in
+    // cut-through none of it is hidden, because the reader is only a frame or two
+    // behind the writer. A tile that never enters the list pays none of it.
+    //
+    // So while the PMU holds nothing and the output can accept, beats go straight
+    // from the input port to the output port and the storage hierarchy is not
+    // touched at all. The spill path remains exactly as before and takes over the
+    // moment the output backpressures, which is the case it exists for.
+    //
+    // ORDERING: the bypass disarms permanently (for the current stream) as soon as
+    // one beat has been handed to the PMU, and only re-arms on reconfiguration. A
+    // bypassed beat could otherwise overtake beats still sitting in the spill list.
+    // This is the conservative rule -- it gives up the fast path for the remainder
+    // of a stream that backpressured once -- but it cannot reorder.
+    Reg#(Bool) rg_pt_bypass_armed <- mkConfigReg(False);
     Reg#(Bool)    rg_par_credit_active     <- mkConfigReg(False);
     Reg#(UInt#(8)) rg_par_chunks_per_mg    <- mkConfigReg(1);
     Reg#(UInt#(8)) rg_par_heads_per_mg     <- mkConfigReg(1);
@@ -294,6 +323,29 @@ module mkMemoryUnit#(
         end
     endrule
 
+    // Output-port space for the configured data output, and the resulting
+    // bypass decision. attach_data_input and pt_bypass_forward below read the
+    // SAME expression, so exactly one of the two paths claims a beat in a cycle.
+    Bool pt_out_space = False;
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+        if (fromInteger(i) == rg_data_out_idx)
+            pt_out_space = output_fifos[i].notFull;
+    // The head of the data input must be a beat the bypass can actually carry.
+    // Without this term pt_bypass_forward would fire every cycle while armed even
+    // with nothing to move, and a rule that fires without doing work still blocks
+    // the rules it conflicts with -- the same livelock shape as the passthrough
+    // tail guard in BSV_PMU.bsv. It also keeps the suppression in
+    // attach_data_input exact: presentation is withheld only when the bypass is
+    // genuinely taking this beat, never leaving a beat claimed by neither path.
+    Bool pt_in_ready = False;
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+        if (fromInteger(i) == rg_data_in_idx && input_fifos[i].notEmpty) begin
+            ChannelMessage pt_head = unpack(input_fifos[i].first);
+            pt_in_ready = isMyTile(pt_head) || isMyEndToken(pt_head);
+        end
+    Bool pt_bypass_now = configured == CONFIGURED && rg_pt_unbounded
+                         && rg_pt_bypass_armed && pt_out_space && pt_in_ready;
+
     // Data presentation must not depend on same-cycle token output capture.
     rule attach_data_input if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -302,14 +354,52 @@ module mkMemoryUnit#(
             Bool external_ref = token_port && input_fifos[i].notEmpty
                 && isExternalTokenInput(unpack(input_fifos[i].first));
             Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
-            if (!external_ref && data_port && input_fifos[i].notEmpty) begin
+            if (!external_ref && data_port && !pt_bypass_now && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 if (isMyEndToken(cm)
-                    || (isMyTile(cm) && (rg_shuffle || rank_count_r <= unpack(zeroExtend(pack(storage_limit))))))
+                    || (isMyTile(cm) && (rg_shuffle || rg_pt_unbounded
+                                        || rank_count_r <= unpack(zeroExtend(pack(storage_limit))))))
                     pmu.data_in.datain(input_fifos[i].first);
             end
         end
     endrule 
+
+    // Cut-through: input port -> output port, never touching the PMU. Only
+    // reachable while armed, which means the PMU is holding nothing for this
+    // stream, so nothing can be overtaken. Mutually exclusive with
+    // dequeue_and_pass's tile-output arm by construction: an empty PMU has no
+    // data_out to forward.
+    rule pt_bypass_forward (!reconfiguring && pt_bypass_now);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (fromInteger(i) == rg_data_in_idx && input_fifos[i].notEmpty) begin
+                ChannelMessage cm = unpack(input_fifos[i].first);
+                if (isMyTile(cm) || isMyEndToken(cm)) begin
+                    input_fifos[i].deq;
+                    ChannelMessage out_cm = cm;
+                    out_cm.id = fromMaybe(out_cm.id, my_id);
+                    for (Integer o = 0; o < valueOf(NUM_PORTS); o = o + 1)
+                        if (fromInteger(o) == rg_data_out_idx)
+                            output_fifos[o].enq(pack(out_cm));
+                    // The PMU never sees this stream, so it will never emit the
+                    // trailing end token the done gate waits on. Ack it here.
+                    //
+                    // rg_data_input_ended likewise: the done gate requires it, but
+                    // it is otherwise only set by dequeue_data_tile, which a
+                    // bypassed beat never reaches. Without this a fully bypassed
+                    // stream completes on the wire and then hangs the group
+                    // scheduler forever, because the unit never reports done.
+                    if (channel_message_inner_stream_end(out_cm)) begin
+                        rg_data_end_token_acked[1] <= True;
+                        rg_data_input_ended[1] <= True;
+                    end
+                    if (`DEBUG_RMU != 0)
+                        $display("[%0t] RMU[%0d,%0d] PT_BYPASS: forwarded %0d -> %0d (end=%0d)",
+                                 $time, x, y, i, rg_data_out_idx,
+                                 pack(channel_message_inner_stream_end(out_cm)));
+                end
+            end
+        end
+    endrule
 
     // ================================================================
     // Dequeue data tile: separated from dequeue_and_pass so that
@@ -355,6 +445,9 @@ module mkMemoryUnit#(
                     if (!is_accum_fill)
                         pw_rank_inc.send();
                 end
+                // One beat in the spill path is enough to forbid the bypass for
+                // the rest of the stream: see rg_pt_bypass_armed.
+                if (rg_pt_unbounded) rg_pt_bypass_armed <= False;
                 input_fifos[i].deq;
             end
         end
@@ -572,6 +665,8 @@ module mkMemoryUnit#(
                     if (sh.data_output_idx == sh.index_output_idx)
                         $fatal(1, "shuffle data and index outputs must use distinct ports");
                     storage_limit <= maxBound;
+                    rg_pt_unbounded <= False;
+                    rg_pt_bypass_armed <= False;
                     rank <= sh.rank;
                     new_rank = tagged Valid sh.rank;
                     new_evict_priority = sh.evict_priority;
@@ -596,6 +691,8 @@ module mkMemoryUnit#(
                     rg_token_out_idx <= buff.token_output_idx;
                     rg_data_out_idx  <= buff.data_output_idx;
                     storage_limit    <= useSmallPool(buff) ? smallPoolSlots(buff) : buff.storage_limit;
+                    rg_pt_unbounded  <= buff.passthrough;
+                    rg_pt_bypass_armed <= buff.passthrough;
                     rank             <= buff.rank;
                     new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
@@ -647,6 +744,8 @@ module mkMemoryUnit#(
             endcase
         end else begin
             configured <= NOT_SELECTED;
+            rg_pt_unbounded <= False;
+            rg_pt_bypass_armed <= False;
             pw_release_counted_clr.send();
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;

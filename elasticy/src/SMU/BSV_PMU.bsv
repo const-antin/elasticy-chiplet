@@ -2369,9 +2369,41 @@ module mkBSV_PMU#(
         rg_small_read_wait <= rg_small_read_wait + 1;
     endrule
 
+    // Passthrough tail-guard livelock (companion to pt_stall in the body below).
+    //
+    // phase8_issue_load_req's guard used to test only isValid(rg_next_pending_load);
+    // the tail guard was checked inside the body. So once the passthrough reader
+    // caught up to the write tail it re-fired EVERY cycle while issuing nothing --
+    // and the scheduler lists phase8_issue_load_req as a blocking rule for
+    // phase7_accept_data_end_token. The reader therefore spun waiting for an end
+    // token whose acceptance its own spinning prevented, and the final tile of every
+    // passthrough stream never drained (mkPMUPassthroughStreamTest stalls at 39/40).
+    //
+    // Hoisting the condition into the guard fixes it: a reader that cannot make
+    // progress simply does not fire, leaving the end-token rule free to run. This
+    // only removes no-op firings -- when the guard is True the body behaved
+    // identically before -- so no other mode's behavior changes.
+    Bool pt_issue_stalled = False;
+    if (rg_passthrough &&& rg_next_pending_load matches tagged Valid .pt_loc) begin
+        VPMapping pt_map = w_pending_load_vp_map;
+        if (vpLocIsLocal(pt_loc, px, py) && pt_map.kind == LOC_ONCHIP) begin
+            NextKind pt_nk = rg_small_ready
+                ? (small_accum_collapses || pt_loc.idx == truncate(rg_small_length - 1)
+                       ? NEXT_NONE : NEXT_FRAME)
+                : readNextKind(onAddr(pt_map.set, pt_loc.idx));
+            Bool pt_tail = !isValid(rg_last_written)
+                || (rg_last_written.Valid.x == pt_loc.x
+                    && rg_last_written.Valid.y == pt_loc.y
+                    && rg_last_written.Valid.vp == pt_loc.vp
+                    && rg_last_written.Valid.idx == pt_loc.idx);
+            pt_issue_stalled = pt_tail && !(rg_pt_end_stored && pt_nk == NEXT_NONE);
+        end
+    end
+
     (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
     (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
-    rule phase8_issue_load_req (!small_terminal_waiting && isValid(rg_next_pending_load)
+    rule phase8_issue_load_req (!small_terminal_waiting && !pt_issue_stalled
+                            &&& isValid(rg_next_pending_load)
                             &&& !rg_load_bram_pending[1]
                             &&& !rg_accum_bram_pending[1]
                             &&& !rg_nbr_bram_pending
