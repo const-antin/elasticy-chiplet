@@ -17,9 +17,13 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 ASSESSMENT = ROOT / 'membench_results/gh18/throughput-assessment'
 sys.path.insert(0, str(ROOT / 'test'))
+sys.path.insert(0, str(ROOT))
+import membench as bench
 from run_shuffle_tests import cases
 
-EXISTING_CASES = 104
+# Derived, not hardcoded: adding a mode to membench.MODES must move this total
+# rather than silently report the assessment as complete a mode short.
+EXISTING_CASES = sum(len(spec['limits']) * len(spec['sizes']) for spec in bench.MODES.values())
 SHUFFLE_CASES = len(list(cases()))
 TOTAL_CASES = EXISTING_CASES + SHUFFLE_CASES
 

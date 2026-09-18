@@ -183,7 +183,7 @@ impl ContractKvWrites {
 
         struct Fusion {
             cache_write_idx: usize,
-            repeat_idx: usize,
+            repeat_idx: Option<usize>,
             store_idx: usize,
             fused: KvCacheWrite,
         }
@@ -196,25 +196,26 @@ impl ContractKvWrites {
             let Some(&j) = consumer_of.get(&cache_write.output) else {
                 continue;
             };
-            let Some(repeat) = nodes[j].as_any().downcast_ref::<RepeatStatic>() else {
-                continue;
-            };
-            if repeat.input != cache_write.output {
-                continue;
-            }
-            let Some(&k) = consumer_of.get(&repeat.output) else {
-                continue;
+            // A per-head idx stream already distinguishes every head. It
+            // needs one write per address, with no extra RepeatStatic axis.
+            let (repeat_idx, repeat_count, addr, k) = if let Some(repeat) = nodes[j].as_any().downcast_ref::<RepeatStatic>() {
+                if repeat.input != cache_write.output { continue; }
+                let Some(&k) = consumer_of.get(&repeat.output) else { continue; };
+                (Some(j), repeat.count, repeat.output, k)
+            } else {
+                (None, 1, cache_write.output, j)
             };
             let Some(store) = nodes[k].as_any().downcast_ref::<RandomAddressWriter>() else {
                 continue;
             };
             // Parser convention (RandomOffChipStore): input[0] = wdata, input[1] = waddr.
-            if store.input.len() != 2 || store.input[1] != repeat.output {
+            if store.input.len() != 2 || store.input[1] != addr {
                 continue;
             }
             let wdata = store.input[0];
-            let Ok(owner) = crate::hwsim::graph::nodes::merged_chiplet_placement(
-                [node.get_meta(), nodes[j].get_meta(), nodes[k].get_meta()]) else { continue; };
+            let mut owners = vec![node.get_meta(), nodes[k].get_meta()];
+            if let Some(r) = repeat_idx { owners.push(nodes[r].get_meta()); }
+            let Ok(owner) = crate::hwsim::graph::nodes::merged_chiplet_placement(owners) else { continue; };
 
             let per_head_stride_byte = per_head_stride_byte_of(store);
 
@@ -222,7 +223,7 @@ impl ContractKvWrites {
                 cache_write.idx,
                 cache_write.seq_len,
                 cache_write.row_offset,
-                repeat.count,
+                repeat_count,
                 wdata,
                 store.file_path_id,
                 store.tile_size.clone(),
@@ -236,12 +237,12 @@ impl ContractKvWrites {
             // See the matching comment in `ContractKvReads::run`: preserve the original
             // chain's context instead of losing it to `KvCacheWrite::new`'s meta default.
             fused.meta.context = nodes[k].get_meta().context
-                .or(nodes[j].get_meta().context)
+                .or(repeat_idx.and_then(|r| nodes[r].get_meta().context))
                 .or(node.get_meta().context);
             fused.meta.chiplet_placement = owner;
             fusions.push(Fusion {
                 cache_write_idx: i,
-                repeat_idx: j,
+                repeat_idx,
                 store_idx: k,
                 fused,
             });
@@ -251,7 +252,7 @@ impl ContractKvWrites {
         let mut fused_nodes: Vec<Box<dyn Node>> = Vec::with_capacity(fusions.len());
         for f in fusions {
             removed.insert(f.cache_write_idx);
-            removed.insert(f.repeat_idx);
+            if let Some(r) = f.repeat_idx { removed.insert(r); }
             removed.insert(f.store_idx);
             fused_nodes.push(Box::new(f.fused));
         }
@@ -307,6 +308,19 @@ mod tests {
             .find_map(|n| n.as_any().downcast_ref::<KvCacheWrite>())
             .expect("chain should fuse into a KvCacheWrite")
             .per_head_stride_byte
+    }
+
+    #[test]
+    fn per_head_write_address_fuses_without_repeating_heads() {
+        let mut nodes = kv_write_chain(vec![SymTileDim::Static(128), SymTileDim::Static(1)]);
+        let repeat = nodes.remove(1);
+        let repeat = repeat.as_any().downcast_ref::<RepeatStatic>().unwrap();
+        assert!(nodes[1].rewrite_source(repeat.output, vec![repeat.input]));
+        let fused = ContractKvWrites::run(nodes);
+        assert_eq!(fused.len(), 1);
+        let write = fused[0].as_any().downcast_ref::<KvCacheWrite>().unwrap();
+        assert_eq!(write.repeat_count, 1);
+        assert_eq!(write.row_offset, 8);
     }
 
     #[test]

@@ -41,6 +41,10 @@ TOPOLOGY = dict(backend='DAM', grid_x=4, grid_y=4, grid_n=1, scalar_bits=4)
 # chunk, rank 1 closes the accumulated chunk.
 SELF_LOOP_RANK = {'baseline': 2, 'accum_chunk': 1, 'accum_group': 1}
 
+# Passthrough is deliberately absent above: a cut-through bufferize has no token
+# stream at all, so there is nothing to loop. It is self-draining, which is as
+# internal as a read path gets, and so still inside this sweep's scope.
+
 
 def apply_self_loop(program, mode):
     """Force an internal token loop; modes that already declare one are left alone."""
@@ -139,9 +143,13 @@ def main():
                         help='Deprecated no-op: every mode now uses an internal token loop')
     parser.add_argument('--jobs', type=int, default=3)
     parser.add_argument('--timeout', type=float, default=1800)
+    parser.add_argument('--mode', action='append', choices=sorted(bench.MODES),
+                        help='Sweep only these modes (repeatable; default: all of them)')
     args = parser.parse_args()
     if not 1 <= args.jobs <= 3 or args.timeout <= 0:
         parser.error('jobs must be 1..3 and timeout must be positive')
+    modes = {name: spec for name, spec in bench.MODES.items()
+             if args.mode is None or name in args.mode}
     out, hardware = args.output.resolve(), args.work.resolve()
     out.mkdir(parents=True, exist_ok=False)
     snapshot(hardware)
@@ -152,11 +160,12 @@ def main():
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         source_sha256={str(p.relative_to(ROOT)): backend.digest(p) for p in backend.source_files(ROOT)},
         model_sha256=backend.digest(model / 'node.so'), driver_sha256=backend.digest(driver),
-        model=str(model), driver=str(driver), command=sys.argv,
+        model=str(model), driver=str(driver), command=sys.argv, modes=sorted(modes),
         token_path='self-loop', token_loop='internal',
         self_loop_ranks=SELF_LOOP_RANK,
         scope_note='External token loops are out of scope (interconnect latency) and '
-                   'are not measured. Every point below is an internal self loop.',
+                   'are not measured. Every point below is an internal self loop, or -- for '
+                   'passthrough -- a self-draining read path with no token stream at all.',
         harness_sha256={name: backend.digest(hardware / 'test' / name) for name in
                         ('run_throughput_sweep.py',)},
         payload_note='Existing-mode tensor reads are mocked to zero, as in the preceding DAM sweep. '
@@ -167,8 +176,9 @@ def main():
         'x: fromInteger(4), y: fromInteger(9)', 'x: fromInteger(5), y: fromInteger(11)').replace(
         'x: fromInteger(5), y: fromInteger(9)', 'x: fromInteger(4), y: fromInteger(11)')
     lock, cancel = threading.Lock(), threading.Event()
-    total = sum(len(spec['limits']) * len(spec['sizes']) for spec in bench.MODES.values())
-    status = dict(state='running', total=total, completed=0, active=[], failures=[], **TOPOLOGY)
+    total = sum(len(spec['limits']) * len(spec['sizes']) for spec in modes.values())
+    status = dict(state='running', total=total, completed=0, active=[], failures=[],
+                  modes=sorted(modes), **TOPOLOGY)
     write_json(out / 'status.json', status)
 
     def run(mode, limit, size, point, group, results):
@@ -206,7 +216,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         pending = []
         try:
-            for mode, spec in bench.MODES.items():
+            for mode, spec in modes.items():
                 for limit in spec['limits']:
                     group = out / ('' if mode == 'baseline' else mode) / f'storage_limit_{limit}'
                     group.mkdir(parents=True)

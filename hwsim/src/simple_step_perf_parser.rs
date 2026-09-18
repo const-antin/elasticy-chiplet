@@ -443,7 +443,7 @@ pub fn parse_to_nodes_graph_with_groups(
 /// channel and pruning it afterwards still burns a `ChannelID` on every Scan,
 /// and IDs are a global counter -- so every subsequent channel shifts, which
 /// reorders packing and placement for the WHOLE graph. On this fabric that is
-/// not cosmetic: BASELINE_STATS.md 8 records placement alone flipping a config
+/// not cosmetic: docs/flashdecode/BASELINE_STATS.md 8 records placement alone flipping a config
 /// between deadlock and completion. Gating here keeps a mask-off build
 /// byte-identical to one without this feature at all.
 ///
@@ -1479,6 +1479,9 @@ fn parse_to_nodes_graph_inner(
                             },
                             step_perf_ir_proto::init_func::InitFn::DynEmpty(_dyn_empty) => {
                                 panic!("Dynamic empty not supported yet!");
+                            },
+                            step_perf_ir_proto::init_func::InitFn::Constant(c) => {
+                                reshape_node.elem = Some(Scalar::FP32(c.value));
                             },
                         }
                     }
@@ -2777,12 +2780,14 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
-                // Placeholder seed value (matches df-sim's zero-payload
-                // convention elsewhere); st=1/t_st=0 matches what a
-                // single-tile walk naturally produces, preserving prior
-                // behavior now that `init` is a parameter, not a stream.
+                // Preserve the frontend's uniform seed through Select codegen.
+                // In particular, a running softmax maximum must not start at 0.
+                let init_value = match scan.init_func.as_ref().and_then(|f| f.init_fn.as_ref()) {
+                    Some(step_perf_ir_proto::init_func::InitFn::Constant(c)) => c.value,
+                    _ => 0.0,
+                };
                 let loop_init = crate::hwsim::graph::nodes::SelectInit {
-                    value: Scalar::FP32(0.0),
+                    value: Scalar::FP32(init_value),
                     st: 1,
                     t_st: 0,
                 };
@@ -2844,7 +2849,7 @@ fn parse_to_nodes_graph_inner(
                 // `out_stream_shape` is `[16, 8, <dynamic trip count>]` for
                 // C=1, C=2 AND C=4 alike -- chunking is expressed as a
                 // division of the trip count with no shape change (see
-                // `START_HERE.md` §3). So chunkedness carries no information
+                // `docs/flashdecode/START_HERE.md` §3). So chunkedness carries no information
                 // about where the scanned axis closes, and using it gave
                 // unchunked taps rank 2, which drops every tile below the
                 // outermost close and starves the consumer.
@@ -6231,6 +6236,16 @@ mod test {
         };
 
         // Nobody reads stream 2 -> the port must be pruned back off.
+        let mut seeded = build(false);
+        if let Some(OpType::Scan(scan)) = seeded.operators[2].op_type.as_mut() {
+            scan.init_func = Some(step_perf_ir_proto::InitFunc {
+                init_fn: Some(InitFn::Constant(step_perf_ir_proto::Constant { value: -1000.0 })),
+            });
+        }
+        let seeded_nodes = parse_to_nodes_graph(&seeded);
+        let seeded_scan = seeded_nodes.iter().find_map(|n| n.as_any().downcast_ref::<Scan>()).unwrap();
+        assert!(matches!(seeded_scan.loop_init.as_ref().unwrap().value, Scalar::FP32(v) if v == -1000.0));
+
         let without = parse_to_nodes_graph(&build(false));
         assert_eq!(
             scan_of(&without),

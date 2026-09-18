@@ -95,8 +95,9 @@ suffix (20 cycles by default, checked at epoch boundaries). A cycle-limit failur
 is not successful completion. Neither completion logic nor VC routing was changed
 by these reader fixes.
 
-The previous single-lane comparison is recorded in
-`dam-bluesim-prototype/docs/lagos-single-lane.json`. All six runs, covering both
+The previous single-lane comparison was recorded in
+`dam-bluesim-prototype/docs/lagos-single-lane.json`, removed after `9f8cbcc4`
+and recoverable from git history. All six runs, covering both
 lane counts, started at cycle 513 and completed at cycle 872 with identical
 outputs. Removing the second lane halves peak mesh bandwidth; it does not insert
 an every-other-cycle clock. That lightly communicating workload does not establish

@@ -1,6 +1,0 @@
-[
-  {
-    "sha": "545997f9ecb8f45760eceab74cce03fb1f937a4c",
-    "raw_git_commit": "tree 6e4a9a3aeafe958847e2db34304a4068274f5148\nparent 4614fe4a130b0ca7c8486200838a867f6252a03b\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076700 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789076700 -0700\n\nAttach Qwen eager-merge MoE to combined attention layers\n"
-  }
-]
