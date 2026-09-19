@@ -353,4 +353,38 @@ module mkHybridVCDestinationRequestsProbe(Empty);
         endaction
     endseq);
 endmodule
+// The requester, requester port, and logical target all match a real accepted
+// request. Only the response's physical responder is wrong: accepting it would
+// authorize this destination's transport using another destination's readiness.
+module mkHybridVCDestinationResponderIdentityProbe(Empty);
+    HybridDestinationEndpoint#(4) dut<-mkSynthesizedDestinationEndpoint;
+    Location here=Location{x:4,y:3};
+    Location source=Location{x:1,y:1};
+    GlobalPortID target=GlobalPortID{sid:unpack(1),pid:2};
+    HybridConnectionKey key=HybridConnectionKey{source:source,source_port:3,
+        target:here,target_port:target,generation:1};
+    HybridControl request=HybridControl{tag:HEndpointRequest,key:key,setup_id:1,
+        mode_epoch:0,count:0,age:0,allocation_epoch:0,vc:3,target:here,waiter:source,
+        request_ctr:7,private_possible:False,upgrade:False,reverse_path:False};
+    Reg#(UInt#(32)) cycle<-mkReg(0);
+    rule tick;cycle<=cycle+1;endrule
+    rule timeout(cycle==100);$display("FAIL responder identity timeout");$finish(1);endrule
+    mkAutoFSM(seq
+        dut.network_in[0].enq(request);
+        action
+            ChannelMessage cm=unpack(dut.requests.dataout);dut.requests.ack;
+            case(cm.body) matches
+                tagged Tag_Request .r:check(cm.id==target && r.location==source &&
+                    r.requester_port==3 && r.target_location==here && r.ctr==7,
+                    "responder identity fixture request mismatch");
+                default:check(False,"responder identity fixture request missing");
+            endcase
+        endaction
+        action let c=request;c.tag=HInitialMode;dut.network_in[2].enq(c);endaction
+        dut.endpoint_response(source,pack(ChannelMessage{id:target,body:tagged Tag_Response
+            ChannelMessageResponseType{responder_location:Location{x:5,y:3},requester_port:3}}));
+        delay(8);
+        check(False,"wrong physical responder accepted for matching request");
+    endseq);
+endmodule
 endpackage

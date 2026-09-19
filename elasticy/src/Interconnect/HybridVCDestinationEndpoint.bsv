@@ -11,6 +11,8 @@ import HybridVCTypes::*;
 
 interface HybridDestinationEndpoint#(numeric type source_slots);
     interface Vector#(3, FIFOF#(HybridControl)) network_in;
+    // Consume-only output: callers may inspect status/head and dequeue.
+    // Calling enq or clear is unsupported; external enq competes with ACKs.
     interface FIFOF#(HybridControl) network_out;
     interface SendCommit#(ChannelMessageBits) requests;
     method Action endpoint_response(Location requester, ChannelMessageBits response);
@@ -323,7 +325,11 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
     method Action endpoint_response(Location requester, ChannelMessageBits response);
         ChannelMessage cm = unpack(response);
         case (cm.body) matches
-            tagged Tag_Response .r: original_responses.enq(tuple3(requester,cm.id,r.requester_port));
+            tagged Tag_Response .r: begin
+                if (r.responder_location != here) begin
+                    $display("FATAL hybrid destination wrong endpoint responder"); $finish(1);
+                end else original_responses.enq(tuple3(requester,cm.id,r.requester_port));
+            end
             default: begin $display("FATAL hybrid destination invalid endpoint response"); $finish(1); end
         endcase
     endmethod
