@@ -1,0 +1,126 @@
+package HybridVCControl;
+import Vector::*;
+import FIFOF::*;
+import RWire::*;
+import Assert::*;
+import CommitIfc::*;
+import Types::*;
+import Parameters::*;
+import HybridVCTypes::*;
+
+// Separate bounded networks, not merely priority tags in a shared FIFO.
+// 0: forward setup XY; 1: reverse-path completion YX; 2: addressed events XY.
+// Local ports 0..3 are endpoint accounting; port 4 is local allocation control.
+interface HybridControlPlane;
+    interface Vector#(4, FIFOF#(HybridControl)) mesh_in;
+    interface Vector#(4, SendCommit#(HybridControl)) mesh_out;
+    interface Vector#(5, FIFOF#(HybridControl)) local_in;
+    interface Vector#(5, SendCommit#(HybridControl)) local_out;
+    method Action mesh_ready(Bit#(4) mask);
+    method Action local_ready(Bit#(5) mask);
+endinterface
+
+interface HybridControlRouter;
+    interface Vector#(3, HybridControlPlane) planes;
+endinterface
+
+function UInt#(32) hybridControlPort(HybridControl f);
+    UInt#(32) port = 4;
+    case (f.tag)
+        HGrant, HFenceResponse, HCloseResponse, HEndpointResponse:
+            port = zeroExtend(f.key.source_port);
+        HFenceRequest, HCloseRequest, HEndpointRequest:
+            port = zeroExtend(f.key.target_port.pid);
+        default: port = 4;
+    endcase
+    return port;
+endfunction
+
+module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlane);
+    staticAssert(valueOf(HybridControlDepth) >= 2, "Hybrid control queues need depth >= 2 for sustained service");
+    Vector#(9, FIFOF#(HybridControl)) queues <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
+    Vector#(9, RWire#(HybridControl)) heads <- replicateM(mkRWire);
+    Vector#(9, Vector#(9, Wire#(Bool))) eligible <- replicateM(replicateM(mkDWire(False)));
+    Vector#(9, RWire#(UInt#(4))) chosen <- replicateM(mkRWire);
+    Vector#(9, RWire#(HybridControl)) outputs <- replicateM(mkRWire);
+    Vector#(9, PulseWire) accepted <- replicateM(mkPulseWire);
+    Vector#(9, Reg#(UInt#(4))) turn <- replicateM(mkReg(0));
+    Wire#(Bit#(4)) mesh_permissions <- mkDWire(0);
+    Wire#(Bit#(5)) local_permissions <- mkDWire(0);
+    for (Integer i = 0; i < 9; i = i + 1) begin
+        rule snapshot;
+            let f = queues[i].first;
+            UInt#(32) source_port = zeroExtend(f.key.source_port);
+            UInt#(32) target_port = zeroExtend(f.key.target_port.pid);
+            if (source_port >= 4 || target_port >= 4) begin
+                $display("FATAL hybrid control endpoint port outside four-port unit"); $finish(1);
+            end else heads[i].wset(f);
+        endrule
+        rule dequeue;
+            Bool take = False;
+            for (Integer o = 0; o < 9; o = o + 1)
+                if (chosen[o].wget matches tagged Valid .index)
+                    take = take || (index == fromInteger(i) && accepted[o]);
+            if (take) queues[i].deq;
+        endrule
+    end
+    for (Integer o = 0; o < 9; o = o + 1) begin
+        for (Integer i = 0; i < 9; i = i + 1) begin
+            rule candidate;
+                let head = heads[i].wget;
+                let f = fromMaybe(?, head);
+                let route = hybridRoute(here, f.target, reverse_path);
+                Bool can_take = False;
+                if (o < 4)
+                    can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;
+                else
+                    can_take = route == HLocal && hybridControlPort(f) == fromInteger(o - 4) &&
+                               local_permissions[o - 4] == 1;
+                eligible[o][i] <= isValid(head) && can_take;
+            endrule
+        end
+        rule arbitrate;
+            Bit#(9) mask = 0;
+            Bit#(9) later = 0;
+            for (Integer i = 0; i < 9; i = i + 1) begin
+                mask[i] = pack(eligible[o][i]);
+                later[i] = mask[i] & pack(fromInteger(i) >= turn[o]);
+            end
+            let candidates = later == 0 ? mask : later;
+            if (candidates != 0) chosen[o].wset(countZerosLSB(candidates));
+        endrule
+        rule select_payload (chosen[o].wget matches tagged Valid .index);
+            Vector#(9, HybridControl) values = newVector;
+            for (Integer i = 0; i < 9; i = i + 1) values[i] = fromMaybe(?, heads[i].wget);
+            outputs[o].wset(values[index]);
+        endrule
+        rule rotate (accepted[o] &&& chosen[o].wget matches tagged Valid .index);
+            turn[o] <= index == 8 ? 0 : index + 1;
+        endrule
+    end
+    Vector#(9, SendCommit#(HybridControl)) sends = newVector;
+    for (Integer o = 0; o < 9; o = o + 1)
+        sends[o] = interface SendCommit;
+            method HybridControl dataout if (isValid(outputs[o].wget));
+                return fromMaybe(?, outputs[o].wget);
+            endmethod
+            method Action ack if (isValid(outputs[o].wget));
+                accepted[o].send;
+            endmethod
+        endinterface;
+    interface mesh_in = take(queues);
+    interface local_in = drop(queues);
+    interface mesh_out = take(sends);
+    interface local_out = drop(sends);
+    method Action mesh_ready(Bit#(4) mask); mesh_permissions <= mask; endmethod
+    method Action local_ready(Bit#(5) mask); local_permissions <= mask; endmethod
+endmodule
+
+module mkHybridControlRouter#(Location here)(HybridControlRouter);
+    Vector#(3, HybridControlPlane) networks = newVector;
+    networks[0] <- mkHybridControlPlane(here, False);
+    networks[1] <- mkHybridControlPlane(here, True);
+    networks[2] <- mkHybridControlPlane(here, False);
+    interface planes = networks;
+endmodule
+endpackage
