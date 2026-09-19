@@ -38,6 +38,20 @@ module mkHybridSource(HybridSource);
     Reg#(HybridCounter) admitted <- mkReg(0);
     Reg#(HybridCounter) sent <- mkReg(0);
     Reg#(HybridCounter) granted <- mkReg(0);
+    RWire#(HybridCounter) grant_received <- mkRWire;
+    PulseWire opened <- mkPulseWire;
+
+    // Retain grant updates independently of public admission/ready methods.
+    // Direct writes from grant() and open() create a synthesized-method cycle
+    // through the source pipeline dequeue and can_put, starving all grants.
+    // Admission still sees the beginning-of-cycle total; no credit bypass or
+    // extra payload storage is introduced.
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule update_grant;
+        if(opened) granted<=0;
+        else if(grant_received.wget matches tagged Valid .total &&& total>granted)
+            granted<=total;
+    endrule
 
     Bool eligible = endpoint_is_ready &&
         (state == HPrivate || (state == HE2E && sent < granted));
@@ -53,7 +67,7 @@ module mkHybridSource(HybridSource);
             mode_epoch <= 0;
             admitted <= 0;
             sent <= 0;
-            granted <= 0;
+            opened.send;
         end
     endmethod
     method Action mode_ready(HybridCounter g, Bool private_mode);
@@ -68,8 +82,8 @@ module mkHybridSource(HybridSource);
     endmethod
     method Action grant(HybridCounter g, HybridCounter e, HybridCounter total);
         if (g == gen && e == mode_epoch &&
-            (state == HOpening || state == HE2E || state == HFence) && total > granted)
-            granted <= total;
+            (state == HOpening || state == HE2E || state == HFence))
+            grant_received.wset(total);
     endmethod
     method Bool can_send = eligible;
     method Action admit(Bool end_token) if (eligible);

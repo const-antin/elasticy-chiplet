@@ -13,11 +13,19 @@ function Action check(Bool ok, String message);
     action if (!ok) begin $display("FAIL source endpoint: %s", message); $finish(1); end endaction
 endfunction
 
+// Inlining hid a ready/grant scheduling cycle. Exercise the public method
+// contract through the same synthesis boundary used by real transport nodes.
+(* synthesize *)
+module mkSynthesizedSourceEndpoint#(Location here,PortID port)(HybridSourceEndpoint);
+    let endpoint <- mkHybridSourceEndpoint(here,port);
+    return endpoint;
+endmodule
+
 module mkHybridVCSourceEndpointProbe(Empty);
     Location here = Location {x:1,y:1};
     Location there = Location {x:4,y:3};
     GlobalPortID target = GlobalPortID {sid:unpack(1),pid:2};
-    HybridSourceEndpoint dut <- mkHybridSourceEndpoint(here, 3);
+    HybridSourceEndpoint dut <- mkSynthesizedSourceEndpoint(here, 3);
     Reg#(HybridControl) opening <- mkRegU;
     Reg#(Bool) drained <- mkReg(False);
     Reg#(UInt#(32)) cycle <- mkReg(0);
@@ -75,7 +83,11 @@ module mkHybridVCSourceEndpointProbe(Empty);
             dut.setup_events.enq(c);
         endaction
         delay(5);
-        check(!dut.can_put && !dut.network_out.notEmpty, "promotion must freeze and await source drain");
+        // The synthesized pipeline exposes an ordered relationship between
+        // admission readiness and output-queue status. Drain remains False
+        // throughout both checks, so freeze and fence suppression must persist.
+        check(!dut.can_put, "promotion must freeze admission");
+        check(!dut.network_out.notEmpty, "promotion must await source drain");
         drained <= True;
         action
             let c = dut.network_out.first; dut.network_out.deq;
@@ -120,7 +132,7 @@ module mkHybridVCSourceEndpointRaceProbe(Empty);
     Location here = Location {x:1,y:1};
     Location there = Location {x:4,y:3};
     GlobalPortID target = GlobalPortID {sid:unpack(1),pid:2};
-    HybridSourceEndpoint dut <- mkHybridSourceEndpoint(here, 3);
+    HybridSourceEndpoint dut <- mkSynthesizedSourceEndpoint(here, 3);
     Reg#(HybridControl) opening <- mkRegU;
     Reg#(UInt#(32)) cycle <- mkReg(0);
     Reg#(Bool) streaming <- mkReg(False);
@@ -222,7 +234,7 @@ module mkHybridVCSourceEndpointBusyProbe(Empty);
     Location here = Location {x:1,y:1};
     Location there = Location {x:4,y:3};
     GlobalPortID target = GlobalPortID {sid:unpack(1),pid:2};
-    HybridSourceEndpoint dut <- mkHybridSourceEndpoint(here, 3);
+    HybridSourceEndpoint dut <- mkSynthesizedSourceEndpoint(here, 3);
     Reg#(HybridControl) opening <- mkRegU;
     Reg#(UInt#(32)) cycle <- mkReg(0);
     Reg#(Bool) streaming <- mkReg(False);
@@ -277,7 +289,7 @@ module mkHybridVCSourceEndpointGrantProbe(Empty);
     Location here = Location {x:1,y:1};
     Location there = Location {x:4,y:3};
     GlobalPortID target = GlobalPortID {sid:unpack(1),pid:2};
-    HybridSourceEndpoint dut <- mkHybridSourceEndpoint(here, 3);
+    HybridSourceEndpoint dut <- mkSynthesizedSourceEndpoint(here, 3);
     Reg#(HybridControl) opening <- mkRegU;
     Reg#(UInt#(32)) cycle <- mkReg(0);
     Reg#(Bool) streaming <- mkReg(False);
