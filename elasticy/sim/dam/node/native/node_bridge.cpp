@@ -23,7 +23,7 @@ uint32_t dw = 0, cw = 0, grid_w = 0, grid_h = 0, lanes = 0, mask_words = 0;
 uint32_t input_mask[mask_capacity]{}, ready_mask[mask_capacity]{}, staged_mask[mask_capacity]{};
 bool frame_open = false, location_seen = false, start_seen = false;
 uint32_t frame_opcode = 0;
-uint64_t location = 0;
+uint64_t location = 0, scheduler_corner = 0;
 uint64_t cpu_start_ns = 0, wall_start_ns = 0;
 std::vector<uint32_t> config, inputs, outputs;
 bool bit(const uint32_t* mask, uint32_t lane) { return (mask[lane / 32] >> (lane % 32)) & 1u; }
@@ -72,8 +72,13 @@ void write_word(uint32_t word) {
     transfer(p, 4, true);
 }
 void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
-    if (data_words != 34 || config_words == 0 || config_words > 4096 || width < 3 || width > 63 ||
-        !(width & 1u) || height != width + 1 || height > 64) fail("invalid geometry/vector size");
+    // Shape is whatever the node's tile map says: a design's nodes are corner,
+    // edge and interior slices of one chip, so width is not necessarily odd and
+    // height is not necessarily width+1 (those held only for a replicated
+    // (2n+1)x(2n+2) tile). Only the coordinate space and lane budget bind here.
+    if (data_words != 34 || config_words == 0 || config_words > 4096 ||
+        width < 1 || width > 64 || height < 1 || height > 64)
+        fail("invalid geometry/vector size");
     lanes = 4 * (width + height);
     if (lanes > max_lanes) fail("lane capacity exceeded");
     mask_words = (lanes + 31) / 32;
@@ -92,7 +97,7 @@ void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, 
         ::setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) fail("socket timeout setup failed");
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) fail("socket connect failed");
     config.resize(cw); inputs.resize(lanes * dw); outputs.resize(lanes * dw);
-    for (uint32_t word : {magic, 3u, lanes, dw, cw, width, height}) write_word(word);
+    for (uint32_t word : {magic, 4u, lanes, dw, cw, width, height}) write_word(word);
 }
 }
 extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
@@ -107,7 +112,7 @@ extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t confi
     if (frame_open || dw != data_words || cw != config_words || grid_w != width || grid_h != height) fail("invalid begin sequence/geometry");
     uint32_t opcode = read_word(), count = read_word(), input_count = read_word(), masks = read_word();
     if (opcode > 4 || masks != mask_words || input_count > lanes ||
-        count != (opcode == 1 ? cw : opcode == 4 ? 2u : 0u)) fail("invalid request header");
+        count != (opcode == 1 ? cw : opcode == 4 ? 4u : 0u)) fail("invalid request header");
     std::memset(ready_mask, 0, sizeof(ready_mask));
     for (uint32_t i = 0; i < mask_words; ++i) ready_mask[i] = read_word();
     for (uint32_t i = lanes; i < max_lanes; ++i) if (bit(ready_mask, i)) fail("ready mask padding is nonzero");
@@ -121,6 +126,9 @@ extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t confi
         for (auto word : ready_mask) if (word) fail("location request must have zero ready mask");
         uint64_t x = read_word(), y = read_word();
         if (x + grid_w > 64 || y + grid_h > 64) fail("location exceeds coordinate capacity");
+        uint64_t corner_x = read_word(), corner_y = read_word();
+        if (corner_x > x || corner_y > y) fail("scheduler corner exceeds node origin");
+        scheduler_corner = corner_x | (corner_y << 32);
         location = x | (y << 32);
         location_seen = true;
     } else {
@@ -151,6 +159,10 @@ extern "C" void node_input(uint32_t* result, uint32_t lane) {
 extern "C" void node_config(uint32_t* result) {
     if (!frame_open || frame_opcode != 1) fail("config outside config frame");
     std::memcpy(result, config.data(), cw * sizeof(uint32_t));
+}
+extern "C" uint64_t node_corner() {
+    if (!frame_open || frame_opcode != 4) fail("corner outside location frame");
+    return scheduler_corner;
 }
 extern "C" uint64_t node_location() {
     if (!frame_open || frame_opcode != 4) fail("location outside location frame");

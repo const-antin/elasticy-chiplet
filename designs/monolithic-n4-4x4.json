@@ -1,0 +1,31 @@
+{
+  "name": "monolithic-n4-4x4",
+  "description": "One chip, simulated by 4x4 DAM nodes. Composite is the monolithic GRID_N=4 fabric; local motif n=1.",
+  "mode": "non-chiplet",
+  "generator": {
+    "tool": "designs/generate.py",
+    "grid_n": 1,
+    "chips": [
+      4,
+      4
+    ],
+    "io_edges": [
+      "top",
+      "left",
+      "bottom"
+    ]
+  },
+  "grid": [
+    ["Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU"],
+    ["Rsv",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU"]
+  ],
+  "partition": {"col_widths": [3, 2, 2, 2], "row_heights": [3, 2, 2, 3]}
+}

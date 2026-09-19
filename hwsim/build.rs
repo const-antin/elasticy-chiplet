@@ -7,6 +7,10 @@ fn main() -> Result<()> {
     let proto_root = std::env::var("HWSIM_STEP_PERF_IR")
         .unwrap_or_else(|_| "step_perf_ir".into());
     let proto_dir = std::path::Path::new(&proto_root).join("proto");
+    // Without these, cargo reruns this script only when a file of the crate
+    // itself changes. Updating the step_perf_ir submodule then leaves stale
+    // generated Rust in OUT_DIR, and the parser fails to compile against
+    // messages the .proto already defines (a new OpType variant, say).
     for filename in ["datatype.proto", "func.proto", "ops.proto", "graph.proto"] {
         println!("cargo:rerun-if-changed={}", proto_dir.join(filename).display());
     }
@@ -37,7 +41,7 @@ fn main() -> Result<()> {
                 proto_dir.join("ops.proto"),
                 proto_dir.join("graph.proto"),
             ],
-            &[proto_dir],
+            &[&proto_dir],
         )
         .expect("Failed to compile step_perf_ir Protobuf definitions");
 

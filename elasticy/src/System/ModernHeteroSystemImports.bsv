@@ -2,13 +2,26 @@ import Types::*;
 import InterconnectTypes::*;
 import HandshakeTypes::*;
 import Parameters::*;
+`ifdef NODE_LAYOUT
+import NodeLayout::*;
+`endif
 
-
+`ifdef NODE_LAYOUT
+// Unit counts come from the design's tile map rather than from GRID_N, because
+// a node may be an interior slice of a larger chip: no IO units, no blank
+// routers, and a PMU count that is not NUM_PMUS_X*NUM_PMUS_Y by construction.
+typedef LAYOUT_NUM_IO  NUM_IO;
+typedef LAYOUT_NUM_CU  NUM_CU;
+typedef LAYOUT_NUM_MU  NUM_MU;
+typedef LAYOUT_NUM_MMU NUM_MMU;
+typedef LAYOUT_NUM_PMU NUM_PMU;
+`else
 typedef TMul#(3, GRID_N) NUM_IO;
 typedef TMul#(GRID_N, GRID_N) NUM_CU;
 typedef 0 NUM_MU;
 typedef NUM_CU NUM_MMU;
 typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
+`endif
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
 typedef TAdd#(NUM_IO, NUM_PMU) OFFCHIP_CREDIT_CLIENTS;
 typedef 2 OFFCHIP_READ_REFILL_PER_CYCLE;
@@ -18,8 +31,13 @@ typedef 1 OFFCHIP_WRITE_BUCKET_MAX;
 // Credits consumed per SMU off-chip read burst start.
 typedef 1 OFFCHIP_READ_BURST_CREDITS;
 typedef 1 OFFCHIP_WRITE_OC_TILE_CREDITS;
+`ifdef NODE_LAYOUT
+typedef LAYOUT_IC_WIDTH  HETERO_IC_WIDTH;
+typedef LAYOUT_IC_HEIGHT HETERO_IC_HEIGHT;
+`else
 typedef TAdd#(TMul#(2, GRID_N), 1) HETERO_IC_WIDTH;
 typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_HEIGHT;
+`endif
 
 // Total absolute-coordinate extent of the multi-chip grid (CHIPS_X x CHIPS_Y tiles).
 typedef TMul#(CHIPS_X, HETERO_IC_WIDTH)  TOTAL_IC_WIDTH;
@@ -32,7 +50,13 @@ typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
 
-// Grid scale and per-resource coordinates (shared by ModernHeteroSystem and SchedulerImport synthesize wrappers)
+function XLoc to_xloc(XLoc t) = t;
+function YLoc to_yloc(YLoc t) = t;
+
+`ifndef NODE_LAYOUT
+// Grid scale and per-resource coordinates for the GRID_N-derived fabric. Under
+// NODE_LAYOUT these are replaced by the generated per-node tables, which the
+// system module reads directly; nothing outside that module uses them.
 Integer n = valueOf(GRID_N);
 
 function XLoc io_x(UInt#(TLog#(NUM_IO)) i);
@@ -45,9 +69,6 @@ function YLoc io_y(UInt#(TLog#(NUM_IO)) i);
     else if (i < fromInteger(n) + fromInteger(n)) begin YLoc d = extend(i) - fromInteger(n); return d + d + 1; end
     else return fromInteger(n) + fromInteger(n) + 1;
 endfunction
-
-function XLoc to_xloc(XLoc t) = t;
-function YLoc to_yloc(YLoc t) = t;
 
 function XLoc mmu_x(UInt#(TLog#(NUM_MMU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 1; endfunction
 function YLoc mmu_y(UInt#(TLog#(NUM_MMU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 1; endfunction
@@ -92,6 +113,8 @@ function UInt#(32) locationToLinear(XLoc x, YLoc y);
     else if (yb[0] == 0 && xb[0] == 1)             return base_pmu + (yv - 1) * n + ((xv - 1) >> 1);
     else                                           return base_cu  + ((yv - 2) >> 1) * n + ((xv - 2) >> 1);
 endfunction
+
+`endif
 
 function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
     // Account for compute_type to avoid collisions between different compute types

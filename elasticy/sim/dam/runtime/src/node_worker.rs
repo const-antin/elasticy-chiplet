@@ -3,6 +3,7 @@
 //! config_words/width/height. Request: opcode/config_count/input_count/mask_words,
 //! packed ready mask, config, then (lane,payload) records. Reply: magic/cycle_lo/
 //! cycle_hi/status/mask_words/output_count, received mask, then output records.
+//! Protocol v4 location payload: node x/y, then scheduler-corner x/y.
 //! Masks use ceil(lanes/32) words and zero padding; lane i is word i/32 bit i%32.
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::{self, File};
@@ -140,7 +141,7 @@ impl NodeWorker {
             stream.set_write_timeout(Some(timeout))?;
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             ensure!(
-                read_word(&mut stream)? == 3,
+                read_word(&mut stream)? == 4,
                 "unsupported node protocol version"
             );
             let hello = NodeHello {
@@ -150,12 +151,14 @@ impl NodeWorker {
                 width: read_word(&mut stream)?,
                 height: read_word(&mut stream)?,
             };
+            // See node_bridge.cpp: a design's nodes are slices of one chip, so
+            // the (2n+1)x(2n+2) shape rule no longer applies. The lane check
+            // below still ties the reported shape to the reported lane count.
             ensure!(
-                hello.width >= 3
-                    && hello.width <= 63
-                    && hello.width % 2 == 1
-                    && hello.height == hello.width + 1,
-                "invalid node geometry"
+                (1..=64).contains(&hello.width) && (1..=64).contains(&hello.height),
+                "invalid node geometry {}x{}",
+                hello.width,
+                hello.height
             );
             ensure!(
                 hello.lanes == 4 * (hello.width + hello.height) && hello.lanes <= MAX_LANES,
@@ -193,8 +196,19 @@ impl NodeWorker {
 
     /// The first hardware cycle is a one-time acknowledged coordinate update.
     pub fn set_location(&mut self, x: u32, y: u32) -> Result<NodeReply> {
+        self.set_topology(x, y, x, y)
+    }
+
+    /// Relocate a node slice without treating its origin as a scheduler port.
+    pub fn set_topology(
+        &mut self,
+        x: u32,
+        y: u32,
+        corner_x: u32,
+        corner_y: u32,
+    ) -> Result<NodeReply> {
         let ready = vec![false; self.hello.lanes as usize];
-        self.step(4, &[x, y], &[], &ready)
+        self.step(4, &[x, y, corner_x, corner_y], &[], &ready)
     }
 
     pub fn step(
@@ -226,7 +240,7 @@ impl NodeWorker {
                 == if opcode == 1 {
                     self.hello.config_words as usize
                 } else if opcode == 4 {
-                    2
+                    4
                 } else {
                     0
                 },
@@ -237,6 +251,10 @@ impl NodeWorker {
             "invalid input count/opcode"
         );
         if opcode == 4 {
+            ensure!(
+                config[2] <= config[0] && config[3] <= config[1],
+                "scheduler corner exceeds node origin"
+            );
             ensure!(
                 !ready.iter().any(|b| *b),
                 "location request must have zero ready mask"

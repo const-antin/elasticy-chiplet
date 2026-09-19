@@ -30,7 +30,10 @@ class NodeBluesimTest(unittest.TestCase):
                 for args in [[bsc,*common,'-u','-g','mkNodeProtocolHarness',str(HERE/'NodeProtocolHarness.bsv')],
                              ['c++','-std=c++17','-O2','-fPIC','-c',str(ROOT/'node/native/node_bridge.cpp'),'-o',str(out/'bridge.o')],
                              [bsc,*common,'-e','mkNodeProtocolHarness','-o',str(out/'node'),str(out/'bridge.o')]]:
-                    subprocess.run(args,cwd=out,env=env,check=True,stdout=log,stderr=subprocess.STDOUT)
+                    result = subprocess.run(args,cwd=out,env=env,stdout=log,stderr=subprocess.STDOUT)
+                    if result.returncode:
+                        log.flush()
+                        self.fail((out/'build.log').read_text()[-8000:])
             path=out/'s'
             with socket.socket(socket.AF_UNIX) as listener:
                 listener.bind(str(path));listener.listen(1);listener.settimeout(10)
@@ -40,8 +43,8 @@ class NodeBluesimTest(unittest.TestCase):
                         conn,_=listener.accept()
                         with conn:
                             conn.settimeout(10)
-                            self.assertEqual(words(conn,7),(MAGIC,3,76,34,64,9,10))
-                            conn.sendall(struct.pack('<9I',4,2,0,3,0,0,0,9,10))
+                            self.assertEqual(words(conn,7),(MAGIC,4,76,34,256,9,10))
+                            conn.sendall(struct.pack('<11I',4,4,0,3,0,0,0,9,10,3,4))
                             self.assertEqual(words(conn,9),(MAGIC,0,0,32,3,0,0,0,0))
                             lanes=[0,31,32,63,64,75]
                             masks=[0x80000001,0x80000001,0x00000801]

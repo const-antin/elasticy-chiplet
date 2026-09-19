@@ -18,7 +18,8 @@ def parse(argv):
 
 
 def test_options_select_consistent_compiler_and_hardware_topology():
-    config = parse(['--chiplet-grid-x', '4', '--chiplet-grid-y', '2',
+    # Boundary bandwidth only exists between separate chiplets.
+    config = parse(['--separate-chiplets', '--chiplet-grid-x', '4', '--chiplet-grid-y', '2',
                     '--chiplet-grid-n', '3', '--chiplet-traffic-cost', '7.5',
                     '--chiplet-credits', '2', '--chiplet-period', '8'])
     assert config.environment() == {
@@ -34,6 +35,27 @@ def test_defaults_and_bypass():
     assert parse([]) is None
     assert parse(['--chiplets']) == flow.ChipletConfig()
     assert parse(['--chiplet-bypass']).bandwidth_hex().splitlines() == ['00000001'] * 96
+
+
+def test_one_chip_is_the_default_and_places_on_a_design():
+    config = parse(['--chiplets', '--chiplet-grid-x', '4', '--chiplet-grid-y', '4'])
+    assert not config.separate
+    environment = config.environment()
+    assert 'HWSIM_CHIPLET_MODE' not in environment
+    assert environment['HWSIM_INTERCHIP_TRAFFIC_COST'] == '0'
+    design, path = config.resolved_design()
+    assert Path(environment['HWSIM_DESIGN']) == path
+    assert design.mode == 'non-chiplet'
+    # The 4x4 mesh of n=1 nodes is the monolithic fabric, not a replicated tile.
+    assert (design.width, design.height) == (9, 10)
+    assert design.counts()['IO'] == 12
+    # No package boundary to throttle (the table scales with the 4x4 mesh).
+    assert config.bandwidth_hex().splitlines() == ['00000001'] * 384
+
+
+def test_one_chip_rejects_boundary_bandwidth_settings():
+    with pytest.raises(SystemExit):
+        parse(['--chiplet-credits', '2', '--chiplet-period', '8'])
 
 
 @pytest.mark.parametrize('flags', [

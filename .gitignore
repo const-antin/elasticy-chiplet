@@ -48,3 +48,8 @@ docs/superpowers
 # git worktrees checked out inside the superproject (mask WIP, merges)
 hwsim-mask/
 step_tl-merge/
+
+# Designs generated on demand for a (grid_n, chips) combination with no
+# checked-in file. The fingerprint is in the DAM node-cache key, so these are
+# reproducible build inputs, not artifacts worth reviewing.
+designs/.generated/

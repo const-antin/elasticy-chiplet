@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an isolated, runtime-positioned GRID_N model using node protocol v3."""
+"""Build an isolated, runtime-positioned GRID_N model using node protocol v4."""
 import argparse
 import hashlib
 import json
@@ -13,7 +13,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
-PROTOCOL = 3
+DESIGNS = ELASTICY.parent / 'designs'
+PROTOCOL = 4
+
+sys.path.insert(0, str(DESIGNS))
 
 
 def sha256(path):
@@ -22,17 +25,43 @@ def sha256(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--grid-n', type=int, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--grid-n', type=int,
+                        help='legacy GRID_N-derived layout: every node is one (2n+1)x(2n+2) tile')
+    source.add_argument('--design', type=Path,
+                        help='design file whose tile map defines the layout (designs/README.md)')
+    parser.add_argument('--node-class', help='which node class of --design to compile; '
+                                             'required when the design has more than one')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--opt-level', type=int, choices=range(4), default=2)
     parser.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
     parser.add_argument('--link-mode', choices=('ordinary', 'symbolic'), default='ordinary')
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     args = parser.parse_args()
-    if not 1 <= args.grid_n <= 31:
+    if args.grid_n is not None and not 1 <= args.grid_n <= 31:
         parser.error('--grid-n must be 1..31 (local geometry must fit 64x64)')
+    if args.node_class and not args.design:
+        parser.error('--node-class only applies to --design')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    design = node = None
+    if args.design:
+        import design as design_lib
+        try:
+            design = design_lib.Design.load(args.design)
+        except design_lib.DesignError as error:
+            parser.error(str(error))
+        classes = design.node_classes()
+        if args.node_class:
+            if args.node_class not in classes:
+                parser.error(f'{args.design}: no node class {args.node_class!r}; '
+                             f'it has {", ".join(classes)}')
+            node = classes[args.node_class][0]
+        elif len(classes) == 1:
+            node = next(iter(classes.values()))[0]
+        else:
+            parser.error(f'{args.design} has {len(classes)} node classes '
+                         f'({", ".join(classes)}); pass --node-class')
     bsc = os.environ.get('BSC') or shutil.which('bsc')
     if not bsc:
         parser.error('Put bsc on PATH or set BSC')
@@ -43,9 +72,16 @@ def main():
     # Unified IO includes its ragged table: AnyGroupConfig exceeds 4096 bits.
     # The bridge and runtime negotiate this separate programming envelope.
     config_bits = 8192
+    # The design fingerprint and node class are part of the cache key: a changed
+    # tile map produces different hardware, and reusing a model across classes
+    # would silently place the wrong units at the wrong coordinates.
     inputs = {'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
-              'architecture': platform.machine()}
+              'architecture': platform.machine(),
+              'design': design.name if design else None,
+              'design_fingerprint': design.fingerprint() if design else None,
+              'design_mode': design.mode if design else None,
+              'node_class': node.class_key() if node else None}
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:
         parser.error('build directory belongs to a different hardware/compiler configuration')
@@ -65,6 +101,14 @@ def main():
                     str(ROOT / 'native/stackfix.c'), '-lpthread',
                     *([] if darwin else ['-ldl'])], check=True)
     source_roots = [ELASTICY / tree for tree in ['src', 'res', 'bsc-contrib/Libraries']]
+    layout_flags = []
+    if design is not None:
+        import emit_bsv
+        layout_dir = build / 'layout'
+        layout_dir.mkdir(exist_ok=True)
+        (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
+        source_roots.append(layout_dir)
+        layout_flags = ['-D', 'NODE_LAYOUT']
     # Never add old chiplet build directories to the import path: their .bo
     # artifacts may have been compiled for a different GRID_N.
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})
@@ -75,8 +119,8 @@ def main():
               '-steps', '20000000', '-steps-warn-interval', '5000000',
               '-info-dir', str(bsv), '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
-              '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n}',
-              '-D', 'CHIPLET_GRID_X=2', '-D', 'CHIPLET_GRID_Y=2',
+              '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n or 1}',
+              '-D', 'CHIPLET_GRID_X=2', '-D', 'CHIPLET_GRID_Y=2', *layout_flags,
               '-p', ':'.join(['+', str(ROOT), *paths])]
     source = ROOT / 'NodeWorker.bsv'
     top = 'mkDamNode'
@@ -99,7 +143,7 @@ def main():
     subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', str(obj)],
                    cwd=build, env=env, check=True)
-    width, height = 2*args.grid_n+1, 2*args.grid_n+2
+    width, height = (node.width, node.height) if node else (2*args.grid_n+1, 2*args.grid_n+2)
     artifacts = [build / 'node', build / 'node.so', helper]
     for artifact in artifacts:
         if not artifact.is_file():

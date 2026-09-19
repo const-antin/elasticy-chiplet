@@ -606,9 +606,11 @@ impl ConvertPackedToDynamicBluespecPass {
         // Schedulers are local to physical resources, so stream slots are
         // dense per location, not per compute type across the whole fabric.
         // Graph/config-map keys remain global group/node IDs.
-        let chiplet_mode = std::env::var("HWSIM_CHIPLET_MODE").is_ok_and(|v| v == "1")
-            || ["HWSIM_CHIPLET_GRID_X", "HWSIM_CHIPLET_GRID_Y", "HWSIM_CHIPLET_GRID_N"]
-                .iter().any(|key| std::env::var_os(key).is_some());
+        // Stream slots follow the hardware build, not the fabric's semantics:
+        // DAM node models compile with CHIPLET_SYSTEM, whose
+        // MAX_STREAM_IDS_PER_TYPE is 10, and a design run targets those models.
+        let chiplet_mode = super::fabric::chiplet_mode_enabled()
+            || super::fabric::design_path().is_some();
         let stream_capacity = std::env::var("HWSIM_STREAM_SLOTS")
             .map(|s| s.parse::<u32>().expect("HWSIM_STREAM_SLOTS must be a positive integer"))
             .unwrap_or(if chiplet_mode { 10 } else { 105 });

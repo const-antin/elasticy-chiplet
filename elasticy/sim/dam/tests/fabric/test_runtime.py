@@ -1,4 +1,4 @@
-"""End-to-end DAM epoch tests with process-isolated protocol-v3 peers."""
+"""End-to-end DAM epoch tests with process-isolated protocol-v4 peers."""
 import json
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ class RuntimeTest(unittest.TestCase):
         subprocess.run(['cargo', 'build', '--offline', '--manifest-path', str(ROOT / 'runtime/Cargo.toml')],
                        check=True, capture_output=True, timeout=120)
 
-    def run_case(self, mode, grid_n=1, nx=2, ny=2, credits=1, period=1, max_cycles=80):
+    def run_case(self, mode, grid_n=1, nx=2, ny=2, credits=1, period=1, max_cycles=80, design_mode=None):
         with tempfile.TemporaryDirectory(prefix='fabric-runtime-') as temporary:
             directory = Path(temporary)
             model = directory / 'node'
@@ -26,19 +26,26 @@ class RuntimeTest(unittest.TestCase):
             model.chmod(0o755)
             width, height = 2 * grid_n + 1, 2 * grid_n + 2
             (directory / 'model.json').write_text(json.dumps(dict(grid_n=grid_n, width=width,
-                height=height, lanes=4*(width+height), data_words=34, config_words=64, protocol_version=3)))
+                height=height, lanes=4*(width+height), data_words=34, config_words=64, protocol_version=4)))
             instructions = directory / 'instructions.hex'
             instructions.write_text('00000000\n')
             run_dir = directory / 'run'
             config = dict(grid_n=grid_n, grid_x=nx, grid_y=ny, model=str(model),
                           instructions=str(instructions), data_dir=str(directory), run_dir=str(run_dir),
                           max_cycles=max_cycles, epoch_cycles=16, quiet_cycles=8, credits=credits, period=period)
+            if design_mode:
+                assert nx == ny == 1
+                config.update(design_mode=design_mode, nodes=[dict(model=str(model),
+                    x=3, y=4, width=width, height=height)], links=[])
             config_path = directory / 'config.json'
             config_path.write_text(json.dumps(config))
             result = subprocess.run([ROOT / 'runtime/target/debug/elasticy-dam', 'fabric', config_path],
                                     capture_output=True, text=True, timeout=15,
                                     env=dict(os.environ, FABRIC_FAKE_MODE=mode, DAM_NODE_TIMEOUT_SECS='3'))
             logs = [path.read_text() for path in run_dir.glob('chip_*.log')]
+            if design_mode:
+                expected = '(0, 0)' if design_mode == 'non-chiplet' else '(3, 4)'
+                self.assertIn(f'TOPOLOGY node=(3, 4) corner={expected}', ''.join(logs))
             pids = [int(pid) for log in logs for pid in re.findall(r'FAKE_NODE_PID=(\d+)', log)]
             self.assertEqual(len(pids), nx*ny, result.stderr)
             for pid in pids:
@@ -71,6 +78,10 @@ class RuntimeTest(unittest.TestCase):
                     self.assertIn('FAKE_NODE_FAILURE', ''.join(logs))
                 if mode == 'error_log':
                     self.assertIn('intentional hardware error', result.stderr)
+
+    def test_planned_chip_corner_is_independent_of_node_origin(self):
+        self.run_case('success', nx=1, ny=1, design_mode='non-chiplet')
+        self.run_case('success', nx=1, ny=1, design_mode='chiplet')
 
     def test_stops_collectively_after_quiet_epoch(self):
         self.run_case('success')

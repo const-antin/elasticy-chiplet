@@ -1,0 +1,91 @@
+# Fabric designs
+
+A **design** is the single source of truth for one simulated fabric: the whole
+chip as a tile map, plus how that chip is cut into DAM node processes.
+
+```
+designs/
+  design.py                  loader, validator, partition + mesh-link derivation
+  generate.py                emits a design from the standard elasticy motif
+  monolithic-n4-4x4.json     DEFAULT: one chip, 4x4 DAM nodes, local motif n=1
+  chiplet-4x4-n1.json        4x4 genuinely separate chiplets (historical layout)
+```
+
+## Format
+
+```json
+{
+  "name": "monolithic-n4-4x4",
+  "description": "...",
+  "mode": "non-chiplet",
+  "grid": [["Rsv", "IO", "Rsv", ...], ...],
+  "partition": {"col_widths": [3, 2, 2, 2], "row_heights": [3, 2, 2, 3]}
+}
+```
+
+`grid` uses the same tile codes as `hwsim/fabrics/*.json` (`IO`, `MMU`, `PMU`,
+`CU`, `MU`, `Rsv`), so hwsim loads a design directly and the placer and the
+compiled nodes can never disagree about the fabric. `Rsv` is switch-only: the
+router exists and forwards traffic, but no unit is attached.
+
+`partition` is a **rectangular block grid**: `col_widths` per node column and
+`row_heights` per node row, each summing to the grid's extent. Full-length cuts
+are required, not a stylistic choice -- they are what guarantees that
+horizontally adjacent nodes share a height and vertically adjacent ones share a
+width, so the DAM mesh links pair lane-for-lane even though the nodes differ
+in size.
+
+## The two modes
+
+`mode` does not change geometry; it changes what a seam *means*.
+
+| | `non-chiplet` (default) | `chiplet` |
+| --- | --- | --- |
+| A seam is | an arbitrary cut through on-chip wiring | a package boundary |
+| Off-chip credits | one chip-wide pool | one pool per chiplet |
+| Boundary bandwidth | unthrottled (on-chip wires) | throttled per side/direction |
+| PMU neighbor mesh | crosses seams | stops at the chiplet edge |
+| Placement | flat fabric | chiplet-aware annealing |
+
+In non-chiplet mode the composite is exactly the monolithic fabric: a 4x4 mesh
+of `n=1` nodes reproduces `hwsim/fabrics/default.json` tile for tile (12 IO,
+16 MMU, 36 PMU, 16 CU, 10 Rsv), because the IO row and column belong to the
+*chip*, not to every node. Interior nodes are the bare `2n x 2n` motif with no
+IO and no blanks; only nodes on a chip edge carry IO units.
+
+```
+      0  1  2|  3  4|  5  6|  7  8        6 node classes:
+  0  .. IO ..| IO ..| IO ..| IO ..          3x3 corner  (0,0)
+  1  IO MM PM| MM PM| MM PM| MM PM          2x3 top     (1..3,0)
+  2  .. PM CU| PM CU| PM CU| PM CU          3x2 left    (0,1..2)
+     ------------------------------         2x2 interior(1..3,1..2)
+  3  IO MM PM| MM PM| MM PM| MM PM          3x3 corner  (0,3)
+  ...                                       2x3 bottom  (1..3,3)
+  9  .. IO PM| IO PM| IO PM| IO PM
+```
+
+Nodes with identical local tile maps compile to the same model, so a 4x4
+non-chiplet mesh builds 6 models rather than 1. Absolute position is applied at
+runtime by `set_location` and deliberately does not fork the build.
+
+## Using it
+
+```sh
+# Regenerate the checked-in defaults (a test asserts they match).
+python3 designs/generate.py --mode non-chiplet --grid-n 1 --chips 4x4 --render \
+    -o designs/monolithic-n4-4x4.json
+python3 designs/generate.py --mode chiplet --grid-n 1 --chips 4x4 \
+    -o designs/chiplet-4x4-n1.json
+
+python3 -m pytest designs/test_design.py
+```
+
+A run that asks for a `(grid_n, chips)` combination with no checked-in design
+gets one generated on demand into a gitignored cache; the design's fingerprint
+is hashed into the DAM node-cache key, so a changed fabric can never reuse a
+stale model.
+
+Hand-editing a checked-in design is allowed -- the format is explicit precisely
+so unusual fabrics are expressible -- but `test_checked_in_designs_match_the
+_generator` will then fail for the two defaults, which are meant to stay
+generator-equivalent.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol-v3 peer for testing DAM epoch completion and failure propagation."""
+"""Protocol-v4 peer for testing DAM epoch completion and failure propagation."""
 import json
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ def write(values):
     stream.sendall(struct.pack('<' + 'I' * len(values), *values))
 
 print(f'FAKE_NODE_PID={os.getpid()}', flush=True)
-write([MAGIC, 3, lanes, 34, 64, model['width'], model['height']])
+write([MAGIC, 4, lanes, 34, 64, model['width'], model['height']])
 cycle = 0
 started = False
 location = None
@@ -52,7 +52,9 @@ while True:
     status = 1 | (2 if started and mode != 'never_done' else 0)
     if opcode == 4:
         assert cycle == 0
-        location = config
+        assert len(config) == 4
+        location = config[:2]
+        print(f"TOPOLOGY node={location} corner={config[2:]}", flush=True)
         status = 32
     elif opcode == 1:
         status |= 8

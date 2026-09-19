@@ -16,6 +16,7 @@ Self-gates: silently exits 0 if the file does not contain writeInstruction.
 
 import re
 import sys
+import json
 import os
 import shlex
 from collections import defaultdict
@@ -46,6 +47,23 @@ def hardware_geometry(build_definitions):
 # grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
 # (cx * per-chip-width, cy * per-chip-height).
 GRID_N, CHIPS_X, CHIPS_Y, CHIPLET_MODE = hardware_geometry(os.environ.get("BSC_DEFS", ""))
+
+# A design file states the fabric outright instead of deriving it from GRID_N, which
+# cannot express a chip whose nodes are not all copies of one tile. When one is
+# selected, it -- not the formulas below -- is what the hardware was built from.
+DESIGN_PATH = os.environ.get("ELASTICY_DESIGN") or None
+
+
+def design_tile_coords(path):
+    """Tile type -> coordinates, straight from a design's tile map."""
+    with open(path) as handle:
+        grid = json.load(handle)["grid"]
+    coords = {}
+    for y, row in enumerate(grid):
+        for x, tile in enumerate(row):
+            if tile != "Rsv":
+                coords.setdefault(tile, set()).add((x, y))
+    return coords
 
 # ---------------------------------------------------------------------------
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
@@ -348,12 +366,16 @@ def parse_configs(text):
 
 def check_placements(configs, n):
     errors = []
-    valid = {
-        "IO":  expand_multichip(gen_io_coords(n), n),
-        "PMU": expand_multichip(gen_pmu_coords(n), n),
-        "MMU": expand_multichip(gen_mmu_coords(n), n),
-        "CU":  expand_multichip(gen_cu_coords(n), n),
-    }
+    if DESIGN_PATH:
+        found = design_tile_coords(DESIGN_PATH)
+        valid = {kind: found.get(kind, set()) for kind in ("IO", "PMU", "MMU", "CU")}
+    else:
+        valid = {
+            "IO":  expand_multichip(gen_io_coords(n), n),
+            "PMU": expand_multichip(gen_pmu_coords(n), n),
+            "MMU": expand_multichip(gen_mmu_coords(n), n),
+            "CU":  expand_multichip(gen_cu_coords(n), n),
+        }
     coord_types = {}
     for tile_type, coords in valid.items():
         for c in coords:
