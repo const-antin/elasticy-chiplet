@@ -386,6 +386,10 @@ pub fn run(path: &Path) -> Result<()> {
         serde_json::from_slice(&fs::read(path)?).context("fabric configuration")?;
     let planned = !config.nodes.is_empty();
     ensure!(
+        !planned || matches!(config.design_mode.as_deref(), Some("non-chiplet" | "chiplet")),
+        "design-driven plan requires an explicit non-chiplet or chiplet design_mode"
+    );
+    ensure!(
         planned || config.model.is_some(),
         "configuration needs either a design-derived node plan or a model"
     );
@@ -446,7 +450,7 @@ pub fn run(path: &Path) -> Result<()> {
             serde_json::from_slice(&fs::read(path.parent().unwrap().join("model.json"))?)?;
         let geometry = geometries[if planned { index } else { 0 }];
         ensure!(
-            candidate.protocol_version == 3
+            candidate.protocol_version == 4
                 && (planned || candidate.grid_n == Some(config.grid_n))
                 && (candidate.width, candidate.height, candidate.lanes)
                     == (geometry.width, geometry.height, geometry.lanes),
@@ -625,7 +629,13 @@ pub fn run(path: &Path) -> Result<()> {
                     for cycle in begin..end {
                         group.check()?;
                         let reply = if cycle == 0 {
-                            let reply = worker.set_location(x as u32, y as u32)?;
+                            let (corner_x, corner_y) =
+                                if cfg.design_mode.as_deref() == Some("non-chiplet") {
+                                    (0, 0)
+                                } else {
+                                    (x as u32, y as u32)
+                                };
+                            let reply = worker.set_topology(x as u32, y as u32, corner_x, corner_y)?;
                             ensure!(reply.status & 32 != 0, "hardware location not accepted");
                             ack.enqueue(time, ChannelElement::new(time.tick() + 1, true))?;
                             report.location_acknowledged = true;

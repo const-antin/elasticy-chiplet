@@ -92,6 +92,6 @@ fn main() -> anyhow::Result<()> {
         drop(worker);
         assert_eq!(sockets(), 0);
     }
-    println!("PASS v2 lanes0/31/32/63/64/75, geometry, location/config/start, malformed replies, shutdown and cleanup");
+    println!("PASS v4 lanes0/31/32/63/64/75, geometry, location/config/start, malformed replies, shutdown and cleanup");
     Ok(())
 }

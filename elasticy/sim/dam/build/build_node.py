@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an isolated, runtime-positioned GRID_N model using node protocol v3."""
+"""Build an isolated, runtime-positioned GRID_N model using node protocol v4."""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
 DESIGNS = ELASTICY.parent / 'designs'
-PROTOCOL = 3
+PROTOCOL = 4
 
 sys.path.insert(0, str(DESIGNS))
 

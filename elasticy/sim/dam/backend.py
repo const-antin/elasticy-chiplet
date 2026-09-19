@@ -136,7 +136,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
     # map, which is exactly what the generated layout encodes. The design's own
     # fingerprint is deliberately absent, so a class shared by several designs
     # or mesh sizes is compiled once, as the GRID_N models already were.
-    identity = {'schema': 2, 'protocol': 3, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+    identity = {'schema': 2, 'protocol': 4, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
     # Added only for design builds, so GRID_N models keep the keys they were
@@ -169,7 +169,7 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
             if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode, node_class=node_class) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
-            expected = {'protocol_version': 3, 'scalar_bits': scalar_bits,
+            expected = {'protocol_version': 4, 'scalar_bits': scalar_bits,
                         'opt_level': opt_level, 'link_mode': link_mode}
             if design_path is not None:
                 # design_fingerprint in model.json records which design first

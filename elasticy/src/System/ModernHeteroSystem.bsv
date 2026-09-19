@@ -44,6 +44,9 @@ interface ModernHeteroSystem;
     // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY to disable the file backend.
     interface Vector#(NUM_IO, Get#(AddressRequest)) memory_requests;
     interface Vector#(NUM_IO, Put#(Tile)) memory_responses;
+    // A simulation node may be a slice of a chip. Its scheduler corner is
+    // independent of its router origin. set_location retains whole-chip semantics.
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y);
     method Action set_location(UInt#(32) x, UInt#(32) y);
     method Location location;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
@@ -485,12 +488,11 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
     function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
 
-    interface decoder = instruction_decoder;
-
     // Location is a one-time transaction propagated before any configuration.
     // Constructor arguments above remain static: no Reg is passed through a
     // synthesized module boundary (which Bluesim does not support).
-    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+    function Action relocate(UInt#(32) x, UInt#(32) y, UInt#(32) scheduler_x, UInt#(32) scheduler_y);
+      action
         if (x > fromInteger(64 - valueOf(HETERO_IC_WIDTH)) ||
             y > fromInteger(64 - valueOf(HETERO_IC_HEIGHT))) begin
             $display("FAIL: chiplet location exceeds coordinate capacity (%0d,%0d)", x, y);
@@ -498,7 +500,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         end
         runtime_location <= tagged Valid Location { x: truncate(x), y: truncate(y) };
         location_set <= True;
-        vc_interconnect.set_location(x, y);
+        vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
         for (Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(io_x(i)), y: truncate(y) + to_yloc(io_y(i)) };
             io_units[i].set_location(loc);
@@ -523,6 +525,16 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
                 pmu_bridges[i][p].set_location(loc);
         end
+      endaction
+    endfunction
+
+    interface decoder = instruction_decoder;
+
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        relocate(x, y, x, y);
+    endmethod
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y) if (!location_set);
+        relocate(x, y, corner_x, corner_y);
     endmethod
     method Location location = fromMaybe(Location { x: truncate(x_off), y: truncate(y_off) }, runtime_location);
 

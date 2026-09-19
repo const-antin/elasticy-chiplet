@@ -83,29 +83,33 @@ module mkChipletDataLaneScenario#(Bool negativeControl)(Empty);
     ChipletBandwidth#(1) revEgress <- mkChipletBandwidth(1, 3, False);
     ChipletBandwidth#(1) revIngress <- mkChipletBandwidth(2, 1, False);
 
-    function Action putFwd0(VCDataFlit flit);
-        action
+    function ActionValue#(Bool) putFwd0(VCDataFlit flit);
+        actionvalue
             fwdSink0.enq(flit);
             fwdAccepted0 <= fwdAccepted0 + 1;
-        endaction
+            return True;
+        endactionvalue
     endfunction
-    function Action putFwd1(VCDataFlit flit);
-        action
+    function ActionValue#(Bool) putFwd1(VCDataFlit flit);
+        actionvalue
             fwdSink1.enq(flit);
             fwdAccepted1 <= fwdAccepted1 + 1;
-        endaction
+            return True;
+        endactionvalue
     endfunction
-    function Action putFwd2(VCDataFlit flit);
-        action
+    function ActionValue#(Bool) putFwd2(VCDataFlit flit);
+        actionvalue
             fwdSink2.enq(flit);
             fwdAccepted2 <= fwdAccepted2 + 1;
-        endaction
+            return True;
+        endactionvalue
     endfunction
-    function Action putRev(VCDataFlit flit);
-        action
+    function ActionValue#(Bool) putRev(VCDataFlit flit);
+        actionvalue
             revSink.enq(flit);
             revAccepted <= revAccepted + 1;
-        endaction
+            return True;
+        endactionvalue
     endfunction
 
     // These are the production lanes under test.

@@ -110,9 +110,13 @@ interface VCRouterIfc#(type data_t, numeric type num_vcs);
     interface SendCommit#(VCFlit#(data_t)) out_ext_2;
     interface SendCommit#(VCFlit#(data_t)) out_ext_3;
 
+    method ActionValue#(Bool) try_put_top_a(VCFlit#(data_t) flit);
     method Action put_top_a(VCFlit#(data_t) flit);
+    method ActionValue#(Bool) try_put_bottom_a(VCFlit#(data_t) flit);
     method Action put_bottom_a(VCFlit#(data_t) flit);
+    method ActionValue#(Bool) try_put_left_a(VCFlit#(data_t) flit);
     method Action put_left_a(VCFlit#(data_t) flit);
+    method ActionValue#(Bool) try_put_right_a(VCFlit#(data_t) flit);
     method Action put_right_a(VCFlit#(data_t) flit);
 
     interface Vector#(num_vcs, FIFOF#(VCFlit#(data_t))) ext_in;
@@ -136,12 +140,14 @@ endinterface
 interface VCRouterEdge#(type data_t);
     interface SendCommit#(VCFlit#(data_t)) out_0;
     method Action put_a(VCFlit#(data_t) flit);
+    method ActionValue#(Bool) try_put_a(VCFlit#(data_t) flit);
 endinterface
 
 function VCRouterEdge#(data_t) mkRouterEdgeLeft(VCRouterIfc#(data_t, np) r);
     return interface VCRouterEdge;
         interface out_0 = r.out_left_0;
         method Action put_a(VCFlit#(data_t) f) = r.put_left_a(f);
+        method ActionValue#(Bool) try_put_a(VCFlit#(data_t) f) = r.try_put_left_a(f);
     endinterface;
 endfunction
 
@@ -149,6 +155,7 @@ function VCRouterEdge#(data_t) mkRouterEdgeRight(VCRouterIfc#(data_t, np) r);
     return interface VCRouterEdge;
         interface out_0 = r.out_right_0;
         method Action put_a(VCFlit#(data_t) f) = r.put_right_a(f);
+        method ActionValue#(Bool) try_put_a(VCFlit#(data_t) f) = r.try_put_right_a(f);
     endinterface;
 endfunction
 
@@ -156,6 +163,7 @@ function VCRouterEdge#(data_t) mkRouterEdgeTop(VCRouterIfc#(data_t, np) r);
     return interface VCRouterEdge;
         interface out_0 = r.out_top_0;
         method Action put_a(VCFlit#(data_t) f) = r.put_top_a(f);
+        method ActionValue#(Bool) try_put_a(VCFlit#(data_t) f) = r.try_put_top_a(f);
     endinterface;
 endfunction
 
@@ -163,8 +171,21 @@ function VCRouterEdge#(data_t) mkRouterEdgeBottom(VCRouterIfc#(data_t, np) r);
     return interface VCRouterEdge;
         interface out_0 = r.out_bottom_0;
         method Action put_a(VCFlit#(data_t) f) = r.put_bottom_a(f);
+        method ActionValue#(Bool) try_put_a(VCFlit#(data_t) f) = r.try_put_bottom_a(f);
     endinterface;
 endfunction
+
+// The physical input accepts or rejects a flit using its selected VC. An
+// implicit enq guard would AND all VC notFull signals at the method boundary.
+module mkVCIngressFIFO(FIFOF#(t)) provisos(Bits#(t, tw));
+    FIFOF#(t) q <- mkUGFIFOF;
+    method Action enq(t value); q.enq(value); endmethod
+    method Action deq if(q.notEmpty); q.deq; endmethod
+    method t first if(q.notEmpty) = q.first;
+    method Bool notEmpty = q.notEmpty;
+    method Bool notFull = q.notFull;
+    method Action clear; q.clear; endmethod
+endmodule
 
 module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int, Bool y_first,
                     function Bool is_priv(data_t d)) (VCRouterIfc#(data_t, 4))
@@ -177,22 +198,22 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int, Bool y_first,
     Reg#(Bool) location_set <- mkReg(False);
 
     // 20 input FIFOs: 4 directions x 4 VCs + 4 external ports.
-    FIFOF#(VCFlit#(data_t)) t0a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) t1a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) t2a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) t3a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) b0a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) b1a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) b2a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) b3a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) l0a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) l1a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) l2a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) l3a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) r0a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) r1a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) r2a <- mkFIFOF;
-    FIFOF#(VCFlit#(data_t)) r3a <- mkFIFOF;
+    FIFOF#(VCFlit#(data_t)) t0a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) t1a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) t2a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) t3a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) b0a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) b1a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) b2a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) b3a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) l0a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) l1a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) l2a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) l3a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) r0a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) r1a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) r2a <- mkVCIngressFIFO;
+    FIFOF#(VCFlit#(data_t)) r3a <- mkVCIngressFIFO;
     FIFOF#(VCFlit#(data_t)) e0  <- mkFIFOF; FIFOF#(VCFlit#(data_t)) e1  <- mkFIFOF;
     FIFOF#(VCFlit#(data_t)) e2  <- mkFIFOF; FIFOF#(VCFlit#(data_t)) e3  <- mkFIFOF;
 
@@ -782,10 +803,42 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int, Bool y_first,
     endinterface
 
     // ---- Single-lane input methods ----
-    method Action put_top_a(VCFlit#(data_t) flit);    trace_arrive("T", 0, flit); enq_by_vc(t0a, t1a, t2a, t3a, flit); endmethod
-    method Action put_bottom_a(VCFlit#(data_t) flit);  trace_arrive("B", 0, flit); enq_by_vc(b0a, b1a, b2a, b3a, flit); endmethod
-    method Action put_left_a(VCFlit#(data_t) flit);    trace_arrive("L", 0, flit); enq_by_vc(l0a, l1a, l2a, l3a, flit); endmethod
-    method Action put_right_a(VCFlit#(data_t) flit);   trace_arrive("R", 0, flit); enq_by_vc(r0a, r1a, r2a, r3a, flit); endmethod
+    method Action put_top_a(VCFlit#(data_t) flit) if (t0a.notFull && t1a.notFull && t2a.notFull && t3a.notFull);    trace_arrive("T", 0, flit); enq_by_vc(t0a, t1a, t2a, t3a, flit); endmethod
+    method ActionValue#(Bool) try_put_top_a(VCFlit#(data_t) flit);
+        Bool accepted = flit.vc == 0 ? t0a.notFull : flit.vc == 1 ? t1a.notFull : flit.vc == 2 ? t2a.notFull : t3a.notFull;
+        if (accepted) begin
+            trace_arrive("T", 0, flit);
+            enq_by_vc(t0a, t1a, t2a, t3a, flit);
+        end
+        return accepted;
+    endmethod
+    method Action put_bottom_a(VCFlit#(data_t) flit) if (b0a.notFull && b1a.notFull && b2a.notFull && b3a.notFull);  trace_arrive("B", 0, flit); enq_by_vc(b0a, b1a, b2a, b3a, flit); endmethod
+    method ActionValue#(Bool) try_put_bottom_a(VCFlit#(data_t) flit);
+        Bool accepted = flit.vc == 0 ? b0a.notFull : flit.vc == 1 ? b1a.notFull : flit.vc == 2 ? b2a.notFull : b3a.notFull;
+        if (accepted) begin
+            trace_arrive("B", 0, flit);
+            enq_by_vc(b0a, b1a, b2a, b3a, flit);
+        end
+        return accepted;
+    endmethod
+    method Action put_left_a(VCFlit#(data_t) flit) if (l0a.notFull && l1a.notFull && l2a.notFull && l3a.notFull);    trace_arrive("L", 0, flit); enq_by_vc(l0a, l1a, l2a, l3a, flit); endmethod
+    method ActionValue#(Bool) try_put_left_a(VCFlit#(data_t) flit);
+        Bool accepted = flit.vc == 0 ? l0a.notFull : flit.vc == 1 ? l1a.notFull : flit.vc == 2 ? l2a.notFull : l3a.notFull;
+        if (accepted) begin
+            trace_arrive("L", 0, flit);
+            enq_by_vc(l0a, l1a, l2a, l3a, flit);
+        end
+        return accepted;
+    endmethod
+    method Action put_right_a(VCFlit#(data_t) flit) if (r0a.notFull && r1a.notFull && r2a.notFull && r3a.notFull);   trace_arrive("R", 0, flit); enq_by_vc(r0a, r1a, r2a, r3a, flit); endmethod
+    method ActionValue#(Bool) try_put_right_a(VCFlit#(data_t) flit);
+        Bool accepted = flit.vc == 0 ? r0a.notFull : flit.vc == 1 ? r1a.notFull : flit.vc == 2 ? r2a.notFull : r3a.notFull;
+        if (accepted) begin
+            trace_arrive("R", 0, flit);
+            enq_by_vc(r0a, r1a, r2a, r3a, flit);
+        end
+        return accepted;
+    endmethod
 
     interface ext_in = cons(e0, cons(e1, cons(e2, cons(e3, nil))));
 
@@ -998,18 +1051,10 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
     YLoc yl = unpack(truncate(pack(current_y)));
 
     FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
-    // WORKAROUND, not a sizing decision. See GH issue on off-chip/egress credit
-    // accounting. A full data_out head-of-line blocks the control traffic that
-    // shares its VC, so a Tag_Response can never reach the consumer whose stall
-    // is keeping the queue full -- a hard deadlock. The queue must therefore be
-    // large enough that it never fills, but there is no static bound on its
-    // occupancy: mkVCInputUnit's `handle_input` admits a flit with no credit
-    // whenever `is_new_target` holds, so a source alternating targets can inject
-    // past its allowance. num_credits*MAX_FANIN+10 (=66) was tried and is not
-    // enough for flash decode. This value is "large enough for the workloads we
-    // run", which is why it is a workaround: ~1038 entries x ~136 B x 4 ports on
-    // every router is far past anything synthesisable.
-    FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 1024);
+    // Keep the bounded egress storage used before the issue-64 workaround.
+    // Scheduler exemption follows the physical chip corner, and directional
+    // admission checks only the selected VC. See investigations/issue64.
+    FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 10);
     // Privileged control traffic (Tag_Response) is demuxed here at ingress so it
     // never queues behind data in data_out. It is credit-free, so this lane needs
     // no credit_fifo interaction.
@@ -1160,6 +1205,9 @@ endmodule
 // ============================================================================
 
 interface VCInterconnectIfc#(numeric type width, numeric type height, numeric type num_ports);
+    // A simulation node may be a slice of a chip. Its scheduler corner is
+    // independent of its router origin. set_location retains whole-chip semantics.
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y);
     method Action set_location(UInt#(32) x, UInt#(32) y);
     method Bool location_initialized;
     interface Vector#(height, Vector#(width, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
@@ -1296,28 +1344,36 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
         for (Int#(32) x = 0; x < fromInteger(valueOf(width)) - 1; x = x + 1) begin
             rule connect_data_right_0;
                 let f = data_routers[y][x].out_right_0.dataout();
-                data_routers[y][x].out_right_0.ack();
-                data_routers[y][x+1].put_left_a(f);
-                if (`DEBUG_IC_STATS != 0) right_util_a[y][x] <= right_util_a[y][x] + 1;
+                let accepted <- data_routers[y][x+1].try_put_left_a(f);
+                if (accepted) begin
+                    data_routers[y][x].out_right_0.ack();
+                    if (`DEBUG_IC_STATS != 0) right_util_a[y][x] <= right_util_a[y][x] + 1;
+                end
             endrule
 
             rule connect_data_left_0;
                 let f = data_routers[y][x+1].out_left_0.dataout();
-                data_routers[y][x+1].out_left_0.ack();
-                data_routers[y][x].put_right_a(f);
-                if (`DEBUG_IC_STATS != 0) left_util_a[y][x+1] <= left_util_a[y][x+1] + 1;
+                let accepted <- data_routers[y][x].try_put_right_a(f);
+                if (accepted) begin
+                    data_routers[y][x+1].out_left_0.ack();
+                    if (`DEBUG_IC_STATS != 0) left_util_a[y][x+1] <= left_util_a[y][x+1] + 1;
+                end
             endrule
 
             rule connect_credit_right_0;
                 let f = credit_routers[y][x].out_right_0.dataout();
-                credit_routers[y][x].out_right_0.ack();
-                credit_routers[y][x+1].put_left_a(f);
+                let accepted <- credit_routers[y][x+1].try_put_left_a(f);
+                if (accepted) begin
+                    credit_routers[y][x].out_right_0.ack();
+                end
             endrule
 
             rule connect_credit_left_0;
                 let f = credit_routers[y][x+1].out_left_0.dataout();
-                credit_routers[y][x+1].out_left_0.ack();
-                credit_routers[y][x].put_right_a(f);
+                let accepted <- credit_routers[y][x].try_put_right_a(f);
+                if (accepted) begin
+                    credit_routers[y][x+1].out_left_0.ack();
+                end
             endrule
 
         end
@@ -1328,28 +1384,36 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
         for (Int#(32) x = 0; x < fromInteger(valueOf(width)); x = x + 1) begin
             rule connect_data_down_0;
                 let f = data_routers[y][x].out_bottom_0.dataout();
-                data_routers[y][x].out_bottom_0.ack();
-                data_routers[y+1][x].put_top_a(f);
-                if (`DEBUG_IC_STATS != 0) down_util_a[y][x] <= down_util_a[y][x] + 1;
+                let accepted <- data_routers[y+1][x].try_put_top_a(f);
+                if (accepted) begin
+                    data_routers[y][x].out_bottom_0.ack();
+                    if (`DEBUG_IC_STATS != 0) down_util_a[y][x] <= down_util_a[y][x] + 1;
+                end
             endrule
 
             rule connect_data_up_0;
                 let f = data_routers[y+1][x].out_top_0.dataout();
-                data_routers[y+1][x].out_top_0.ack();
-                data_routers[y][x].put_bottom_a(f);
-                if (`DEBUG_IC_STATS != 0) up_util_a[y+1][x] <= up_util_a[y+1][x] + 1;
+                let accepted <- data_routers[y][x].try_put_bottom_a(f);
+                if (accepted) begin
+                    data_routers[y+1][x].out_top_0.ack();
+                    if (`DEBUG_IC_STATS != 0) up_util_a[y+1][x] <= up_util_a[y+1][x] + 1;
+                end
             endrule
 
             rule connect_credit_down_0;
                 let f = credit_routers[y][x].out_bottom_0.dataout();
-                credit_routers[y][x].out_bottom_0.ack();
-                credit_routers[y+1][x].put_top_a(f);
+                let accepted <- credit_routers[y+1][x].try_put_top_a(f);
+                if (accepted) begin
+                    credit_routers[y][x].out_bottom_0.ack();
+                end
             endrule
 
             rule connect_credit_up_0;
                 let f = credit_routers[y+1][x].out_top_0.dataout();
-                credit_routers[y+1][x].out_top_0.ack();
-                credit_routers[y][x].put_bottom_a(f);
+                let accepted <- credit_routers[y][x].try_put_bottom_a(f);
+                if (accepted) begin
+                    credit_routers[y+1][x].out_top_0.ack();
+                end
             endrule
 
         end
@@ -1413,7 +1477,8 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
 
     // Only method arguments carry runtime coordinates down the hierarchy.
     // Child constructors above deliberately retain the static x_off/y_off.
-    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+    function Action relocate(UInt#(32) x, UInt#(32) y, UInt#(32) scheduler_x, UInt#(32) scheduler_y);
+      action
         for (Integer iy = 0; iy < valueOf(height); iy = iy + 1)
             for (Integer ix = 0; ix < valueOf(width); ix = ix + 1) begin
                 UInt#(32) absolute_x = x + fromInteger(ix);
@@ -1421,11 +1486,19 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
                 data_routers[iy][ix].set_location(absolute_x, absolute_y);
                 credit_routers[iy][ix].set_location(absolute_x, absolute_y);
                 for (Integer ip = 0; ip < valueOf(num_ports); ip = ip + 1) begin
-                    input_units[iy][ix][ip].set_location(absolute_x, absolute_y, x, y, x, y);
+                    input_units[iy][ix][ip].set_location(absolute_x, absolute_y, x, y, scheduler_x, scheduler_y);
                     output_units[iy][ix][ip].set_location(absolute_x, absolute_y, x, y);
                 end
             end
         location_set <= True;
+      endaction
+    endfunction
+
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        relocate(x, y, x, y);
+    endmethod
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y) if (!location_set);
+        relocate(x, y, corner_x, corner_y);
     endmethod
     method Bool location_initialized = location_set;
 

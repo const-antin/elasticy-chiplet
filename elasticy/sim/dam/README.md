@@ -76,7 +76,7 @@ architecture. Compile once on each target platform; Mac binaries do not run on L
 
 | Path | Responsibility |
 | --- | --- |
-| `node/` | Bluespec node wrapper and native protocol-v3 bridge |
+| `node/` | Bluespec node wrapper and native protocol-v4 bridge |
 | `runtime/` | Rust worker lifecycle, mesh, bandwidth and collective completion |
 | `build/`, `backend.py`, `cli.py` | Build/cache management and standalone execution |
 | `tests/` | Cache, transport, hardware location, bandwidth and runtime checks |
@@ -164,3 +164,8 @@ scalar width also requires re-encoding and setting `scalar_bits` in the JSON.
 locations before global instruction loading and start.
 
 For shape/control validation with tensor-file output deferred, set `DAM_MOCK_TENSOR_WRITES=1`. Workers receive `+mock-tensor-writes`: the address engine still accepts every write and emits AW events with the original file ID, but the file adapter discards write payloads. Real metadata/selector reads and the default file-writing behavior are unchanged. This switch does not validate output tensor files.
+
+Protocol v4 relocates a node with four words: node x/y and scheduler-corner
+x/y. Non-chiplet plans pass the global chip origin; chiplet and legacy uniform
+plans pass each chip's origin. Cached v3 models must be rebuilt. Router ingress
+returns acceptance for the selected VC; rejected flits remain at their source.
