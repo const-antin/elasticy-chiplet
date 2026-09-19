@@ -9,12 +9,12 @@ typedef enum { HClosed, HOpening, HE2E, HPrivate, HFence, HClosing }
 
 interface HybridSource;
     method Action open(HybridCounter generation);
-    method Action mode_ready(Bool private_mode);
-    method Action endpoint_ready;
+    method Action mode_ready(HybridCounter generation, Bool private_mode);
+    method Action endpoint_ready(HybridCounter generation);
     method Action grant(HybridCounter generation, HybridCounter mode_epoch, HybridCounter total);
     method Bool can_send;
     method Action admit(Bool end_token);
-    method Action upgrade_ready;
+    method Action upgrade_ready(HybridCounter generation, HybridCounter mode_epoch);
     method Action fence_ack(HybridCounter generation, HybridCounter old_epoch,
                             HybridCounter arrived_count);
     method Action close;
@@ -56,15 +56,19 @@ module mkHybridSource(HybridSource);
             granted <= 0;
         end
     endmethod
-    method Action mode_ready(Bool private_mode) if (state == HOpening);
-        state <= private_mode ? HPrivate : HE2E;
-        private_path <= private_mode;
+    method Action mode_ready(HybridCounter g, Bool private_mode);
+        if (g == gen && state == HOpening) begin
+            state <= private_mode ? HPrivate : HE2E;
+            private_path <= private_mode;
+        end
     endmethod
-    method Action endpoint_ready if (state != HClosed && state != HClosing);
-        endpoint_is_ready <= True;
+    method Action endpoint_ready(HybridCounter g);
+        if (g == gen && state != HClosed && state != HClosing)
+            endpoint_is_ready <= True;
     endmethod
     method Action grant(HybridCounter g, HybridCounter e, HybridCounter total);
-        if (g == gen && e == mode_epoch && (state == HE2E || state == HFence) && total > granted)
+        if (g == gen && e == mode_epoch &&
+            (state == HOpening || state == HE2E || state == HFence) && total > granted)
             granted <= total;
     endmethod
     method Bool can_send = eligible;
@@ -77,9 +81,9 @@ module mkHybridSource(HybridSource);
             if (end_token) state <= HClosing;
         end
     endmethod
-    method Action upgrade_ready if (state == HE2E);
+    method Action upgrade_ready(HybridCounter g, HybridCounter e);
         // Mutual exclusion with admit establishes an atomic admission boundary.
-        state <= HFence;
+        if (g == gen && e == mode_epoch && state == HE2E) state <= HFence;
     endmethod
     method Action fence_ack(HybridCounter g, HybridCounter e, HybridCounter n);
         if (state == HFence && g == gen && e == mode_epoch && n == admitted) begin
@@ -147,6 +151,9 @@ module mkHybridLocalCredits(HybridLocalCredits#(capacity))
     endmethod
     // Independent pulses merge both events into one counter update, allowing
     // return and consume in either one atomic rule or independent link rules.
+    // Readiness uses beginning-of-cycle credits: an exhausted link restarts
+    // next cycle after return. Capacity >= 2 can then sustain one flit/cycle;
+    // capacity 1 alternates spend/return. No combinational return bypass.
     method Action spend if (owned && credits > 0);
         spent.send;
     endmethod
@@ -163,17 +170,17 @@ module mkHybridLocalCredits(HybridLocalCredits#(capacity))
     method Bool available = owned && credits > 0;
     method UInt#(TLog#(TAdd#(capacity, 1))) count = credits;
 endmodule
-interface HybridDestination#(numeric type capacity);
-    method Action open(HybridCounter generation, Bool private_mode,
+interface HybridDestination#(type key_t, numeric type capacity);
+    method Action open(key_t key, Bool private_mode,
         UInt#(TLog#(TAdd#(capacity, 1))) window);
     method Bool can_arrive(Bool private_mode);
-    method Action arrive(HybridCounter generation, HybridCounter epoch,
+    method Action arrive(key_t key, HybridCounter epoch,
         HybridCounter sequence_number, Bool private_mode);
     method Action retire;
-    method Action fence(HybridCounter generation, HybridCounter epoch, HybridCounter boundary);
+    method Action fence(key_t key, HybridCounter epoch, HybridCounter boundary);
     method Bool fence_ready;
     method Action ack_fence;
-    method Action close(HybridCounter generation, HybridCounter epoch, HybridCounter boundary);
+    method Action close(key_t key, HybridCounter epoch, HybridCounter boundary);
     method Bool close_ready;
     method Action ack_close;
     method Bool reusable;
@@ -184,12 +191,12 @@ endinterface
 
 // Queue accounting accompanies the existing payload FIFO; it does not allocate
 // a second FIFO. Arrival and retirement are independent, merged once per cycle.
-module mkHybridDestination(HybridDestination#(capacity))
-    provisos (Add#(1, spare, capacity),
+module mkHybridDestination(HybridDestination#(key_t, capacity))
+    provisos (Bits#(key_t, key_sz), Eq#(key_t), Add#(1, spare, capacity),
               Add#(TLog#(TAdd#(capacity, 1)), pad, 64));
     Reg#(Bool) live <- mkReg(False);
     Reg#(Bool) private_mode <- mkReg(False);
-    Reg#(HybridCounter) gen <- mkReg(0);
+    Reg#(key_t) active_key <- mkRegU;
     Reg#(HybridCounter) mode_epoch <- mkReg(0);
     Reg#(HybridCounter) received <- mkReg(0);
     Reg#(HybridCounter) total_granted <- mkReg(0);
@@ -205,8 +212,41 @@ module mkHybridDestination(HybridDestination#(capacity))
     PulseWire retired <- mkPulseWire;
     PulseWire finish_fence <- mkPulseWire;
     PulseWire finish_close <- mkPulseWire;
+    RWire#(Tuple3#(key_t, HybridCounter, HybridCounter)) fence_event <- mkRWire;
+    RWire#(Tuple3#(key_t, HybridCounter, HybridCounter)) close_event <- mkRWire;
 
     rule account (live || q > 0);
+        // All destination state transitions share the accounting update. In
+        // particular, a management write must not suppress a retirement pulse.
+        let next_received = received + (arrived ? 1 : 0);
+        Bool new_fence = False;
+        Bool new_close = False;
+        Bool next_fence_seen = fence_seen;
+        if (fence_event.wget matches tagged Valid {.k, .e, .n}) begin
+            if (live && !private_mode && !close_seen && k == active_key && e == mode_epoch) begin
+                if (n < next_received || (fence_seen && n != fence_count)) begin
+                    $display("FATAL inconsistent hybrid fence"); $finish(1);
+                end else begin
+                    new_fence = True;
+                    next_fence_seen = True;
+                    fence_count <= n;
+                end
+            end
+        end
+        if (close_event.wget matches tagged Valid {.k, .e, .n}) begin
+            if (live && !fence_seen && k == active_key && e == mode_epoch) begin
+                if (n < next_received || (close_seen && n != close_count)) begin
+                    $display("FATAL inconsistent hybrid close"); $finish(1);
+                end else begin
+                    new_close = True;
+                    close_seen <= True;
+                    close_count <= n;
+                end
+            end
+        end
+        if (new_fence && new_close) begin
+            $display("FATAL simultaneous hybrid fence and close"); $finish(1);
+        end
         let next_q = q + (arrived ? 1 : 0) - (retired ? 1 : 0);
         let next_r = r - (arrived_e2e ? 1 : 0);
         if (finish_fence || finish_close) begin
@@ -217,10 +257,10 @@ module mkHybridDestination(HybridDestination#(capacity))
             end else begin
                 private_mode <= True;
                 mode_epoch <= mode_epoch + 1;
-                fence_seen <= False;
+                next_fence_seen = False;
             end
         end
-        else if (live && !private_mode && !fence_seen && !close_seen) begin
+        else if (live && !private_mode && !fence_seen && !close_seen && !new_fence && !new_close) begin
             let used = next_q + next_r;
             let extra = window > used ? window - used : 0;
             HybridCounter increment = zeroExtend(extra);
@@ -231,20 +271,22 @@ module mkHybridDestination(HybridDestination#(capacity))
         end
         q <= next_q;
         r <= next_r;
+        received <= next_received;
+        fence_seen <= next_fence_seen;
     endrule
 
     function Bool space(Bool p) = live && p == private_mode &&
         (p ? q + r < fromInteger(valueOf(capacity)) : r > 0);
 
-    method Action open(HybridCounter g, Bool p,
+    method Action open(key_t k, Bool p,
         UInt#(TLog#(TAdd#(capacity, 1))) w) if (!live && q == 0);
-        // Generation is source scoped. Comparing numerically with the former
-        // source's generation is invalid; the integration also checks its key.
+        // Full ownership identity is supplied by integration (source and
+        // generation), because generations alone are only source scoped.
         if (w > fromInteger(valueOf(capacity))) begin
             $display("FATAL hybrid destination window exceeds capacity"); $finish(1);
         end else begin
             live <= True;
-            gen <= g;
+            active_key <= k;
             private_mode <= p;
             mode_epoch <= 0;
             received <= 0;
@@ -256,43 +298,31 @@ module mkHybridDestination(HybridDestination#(capacity))
         end
     endmethod
     method Bool can_arrive(Bool p) = space(p);
-    method Action arrive(HybridCounter g, HybridCounter e, HybridCounter sequence_number, Bool p)
+    // The external payload FIFO must use this same admission decision. Full
+    // occupancy requires one retire cycle before arrival can restart; reading
+    // the retire pulse here would make an atomic arrive+retire caller cyclic.
+    method Action arrive(key_t k, HybridCounter e, HybridCounter sequence_number, Bool p)
         if (live && q < fromInteger(valueOf(capacity)));
-        if (!space(p) || g != gen || e != mode_epoch || sequence_number != received || received == maxBound ||
+        if (!space(p) || k != active_key || e != mode_epoch || sequence_number != received || received == maxBound ||
             (fence_seen && received >= fence_count) || (close_seen && received >= close_count)) begin
             $display("FATAL hybrid stale, reordered or unadmitted arrival"); $finish(1);
         end else begin
             arrived.send;
             if (!p) arrived_e2e.send;
-            received <= received + 1;
         end
     endmethod
     method Action retire if (q > 0);
         retired.send;
     endmethod
-    method Action fence(HybridCounter g, HybridCounter e, HybridCounter n);
-        if (live && !private_mode && !close_seen && g == gen && e == mode_epoch) begin
-            if (n < received || (fence_seen && n != fence_count)) begin
-                $display("FATAL inconsistent hybrid fence"); $finish(1);
-            end else begin
-                fence_seen <= True;
-                fence_count <= n;
-            end
-        end
+    method Action fence(key_t k, HybridCounter e, HybridCounter n);
+        fence_event.wset(tuple3(k, e, n));
     endmethod
     method Bool fence_ready = live && fence_seen && received == fence_count;
     method Action ack_fence if (live && fence_seen && received == fence_count);
         finish_fence.send;
     endmethod
-    method Action close(HybridCounter g, HybridCounter e, HybridCounter n);
-        if (live && g == gen && e == mode_epoch && !fence_seen) begin
-            if (n < received || (close_seen && n != close_count)) begin
-                $display("FATAL inconsistent hybrid close"); $finish(1);
-            end else begin
-                close_seen <= True;
-                close_count <= n;
-            end
-        end
+    method Action close(key_t k, HybridCounter e, HybridCounter n);
+        close_event.wset(tuple3(k, e, n));
     endmethod
     method Bool close_ready = live && close_seen && received == close_count;
     method Action ack_close if (live && close_seen && received == close_count);

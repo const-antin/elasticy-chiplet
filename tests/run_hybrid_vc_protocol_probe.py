@@ -10,39 +10,107 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-port', action='store_true')
+    fixture_group = parser.add_mutually_exclusive_group()
+    fixture_group.add_argument('--source-port', action='store_true')
+    fixture_group.add_argument('--allocation', action='store_true')
+    fixture_group.add_argument('--control', action='store_true')
+    fixture_group.add_argument('--boundary', action='store_true')
+    parser.add_argument('--define', action='append', default=[])
     parser.add_argument('--bsc-contrib', type=Path)
+    parser.add_argument('--build-dir', type=Path)
+    parser.add_argument('--top', help='Select a module in HybridVCProtocolProbe.bsv')
+    parser.add_argument('--compile-timeout', type=float, default=180)
+    parser.add_argument('--sim-arg', action='append', default=[])
+    parser.add_argument('--expect-diagnostic', help='Expected simulation rejection instead of a PASS verdict')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     bsc = shutil.which('bsc')
     if not bsc:
         raise SystemExit('bsc is required')
-    with tempfile.TemporaryDirectory(prefix='hybrid-vc-protocol-') as directory:
-        out = Path(directory)
+
+    def fail(message, output, log):
+        tail = '\n'.join(output.splitlines()[-60:])[-12000:]
+        raise SystemExit(f'{message}\nFull log: {log}\n{tail}')
+
+    def run(out, selected_top=None, sim_args=(), diagnostic=None):
+        out.mkdir(parents=True, exist_ok=True)
+        directory = str(out)
         paths = {str(p.parent) for p in (root / 'elasticy/src').rglob('*.bsv')}
         if args.bsc_contrib:
             paths.update(str(p.parent) for p in args.bsc_contrib.rglob('*.bsv'))
         common = [bsc, '-sim', '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
-                  '-aggressive-conditions', '-bdir', directory,
+                  '-aggressive-conditions', '-show-schedule', '-show-elab-progress', '-bdir', directory,
                   '-simdir', directory, '-info-dir', directory,
                   '-p', '+:' + ':'.join(sorted(paths))]
-        name = 'SourcePortCreditProbe' if args.source_port else 'HybridVCProtocolProbe'
-        verdict = ('PASS independent source port credit addressing' if args.source_port else
+        for define in args.define:
+            common += ['-D', define]
+        name = ('HybridVCBoundaryProbe' if args.boundary else
+                'HybridVCControlProbe' if args.control else
+                'HybridVCAllocationProbe' if args.allocation else
+                'SourcePortCreditProbe' if args.source_port else 'HybridVCProtocolProbe')
+        verdict = ('PASS hybrid boundary reserved staging' if args.boundary else
+                   'PASS hybrid isolated control classes and four endpoint ports' if args.control else
+                   'PASS hybrid allocation ownership and local queue' if args.allocation else
+                   'PASS independent source port credit addressing' if args.source_port else
                    'PASS hybrid source lifecycle and local credits')
         fixture = root / f'tests/fixtures/vc_transport/{name}.bsv'
-        for flags in (['-u', '-g', 'mk' + name, str(fixture)],
-                      ['-e', 'mk' + name, '-o', str(out / 'probe')]):
-            run = subprocess.run(common + flags, cwd=out, env=dict(os.environ, LC_ALL='C'),
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if run.returncode:
-                raise SystemExit(run.stdout)
-        run = subprocess.run([str(out / 'probe')], cwd=out, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, timeout=60)
-        if run.returncode or any(word in run.stdout for word in ('FAIL', 'FATAL', 'TIMEOUT')):
-            raise SystemExit(run.stdout)
-        if verdict not in run.stdout:
-            raise SystemExit('missing verdict:\n' + run.stdout)
-        print(run.stdout.strip())
+        top = selected_top or 'mk' + name
+        if selected_top and selected_top != 'mk' + name:
+            verdict = 'PASS ' + selected_top
+        def command(label, argv, timeout, expected=None):
+            (out / (label + '.command')).write_text('\n'.join(argv) + '\n')
+            log = out / (label + '.log')
+            try:
+                with log.open('w') as stream:
+                    result = subprocess.run(argv, cwd=out, env=dict(os.environ, LC_ALL='C'),
+                                            stdout=stream, stderr=subprocess.STDOUT,
+                                            text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                with log.open('a') as stream:
+                    stream.write(f'\nTIMEOUT {label} after {timeout}s\n')
+                fail(f'{label} timed out', log.read_text(), log)
+            output = log.read_text()
+            if result.returncode:
+                fail(f'{label} exited {result.returncode}', output, log)
+            if expected:
+                if (expected not in output or any(word in output for word in ('PASS', 'FAIL', 'TIMEOUT')) or
+                    any('FATAL' in line and expected not in line for line in output.splitlines())):
+                    fail('missing expected diagnostic', output, log)
+            elif any(word in output for word in ('FAIL', 'FATAL', 'TIMEOUT')):
+                fail(f'{label} reported failure', output, log)
+            return output
+        command('compile', common + ['-u', '-g', top, str(fixture)], args.compile_timeout)
+        command('link', common + ['-e', top, '-o', str(out / 'probe')], args.compile_timeout)
+        output = command('simulate', [str(out / 'probe'), *sim_args], 60, diagnostic)
+        if not diagnostic and verdict not in output:
+            fail('missing verdict', output, out / 'simulate.log')
+        if diagnostic:
+            print(f'PASS {top} rejected {" ".join(sim_args)}')
+        else:
+            print(output.strip())
+
+    def run_selected(out):
+        run(out, args.top, args.sim_arg, args.expect_diagnostic)
+        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.expect_diagnostic:
+            return
+        for suffix in ('Management', 'ArrivalManagement', 'EarlyGrant', 'SourceIdentity',
+                       'DestinationIdentity', 'Throughput'):
+            top = 'mkHybridVC' + suffix + 'Probe'
+            run(out / suffix, top)
+        for case, diagnostic in (('invalid-fence', 'FATAL inconsistent hybrid fence'),
+                                 ('invalid-close', 'FATAL inconsistent hybrid close'),
+                                 ('invalid-independent-fence', 'FATAL inconsistent hybrid fence'),
+                                 ('invalid-independent-close', 'FATAL inconsistent hybrid close')):
+            run(out / case, 'mkHybridVCArrivalManagementProbe', ['+' + case], diagnostic)
+        for case in ('invalid-arrival', 'invalid-epoch', 'invalid-generation'):
+            run(out / case, 'mkHybridVCDestinationIdentityProbe', ['+' + case],
+                'FATAL hybrid stale, reordered or unadmitted arrival')
+
+    if args.build_dir:
+        run_selected(args.build_dir.resolve())
+    else:
+        with tempfile.TemporaryDirectory(prefix='hybrid-vc-protocol-') as directory:
+            run_selected(Path(directory))
 
 
 if __name__ == '__main__':
