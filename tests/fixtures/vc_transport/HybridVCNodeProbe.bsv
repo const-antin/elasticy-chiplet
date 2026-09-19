@@ -69,6 +69,14 @@ module mkHybridVCNodeProbe(Empty);
     rule consume(received<33);
         let f=nodes[2].data.local_out[2].dataout; nodes[2].data.local_out[2].ack;
         if(f.key!=key || f.sequence_number!=zeroExtend(received)) begin $display("FAIL node ordered private route"); $finish(1); end
+        ChannelMessage cm=unpack(f.payload);
+        if(received==32) begin
+            if(cm.body!=tagged Tag_EndToken) begin $display("FAIL node ordered end payload"); $finish(1); end
+        end else if(cm.body matches tagged Tag_Data {.d,.a,.b}) begin
+            if(d matches tagged Tag_Scalar .value) begin
+                if(pack(value)!=truncate(pack(received))) begin $display("FAIL node scalar payload"); $finish(1); end
+            end else begin $display("FAIL node non-scalar payload"); $finish(1); end
+        end else begin $display("FAIL node early end payload"); $finish(1); end
         if(received==0) first<=cycle;
         if(received==32 && cycle-first!=32) begin $display("FAIL node throughput span=%0d",cycle-first); $finish(1); end
         received<=received+1;

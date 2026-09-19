@@ -17,6 +17,11 @@ def main():
     fixture_group.add_argument('--control', action='store_true')
     fixture_group.add_argument('--boundary', action='store_true')
     fixture_group.add_argument('--source-endpoint', action='store_true')
+    fixture_group.add_argument('--node', action='store_true')
+    fixture_group.add_argument('--destination-endpoint', action='store_true')
+    fixture_group.add_argument('--transport-node', action='store_true')
+    fixture_group.add_argument('--transport-mesh', action='store_true')
+    fixture_group.add_argument('--hybrid-bridge', action='store_true')
     parser.add_argument('--define', action='append', default=[])
     parser.add_argument('--bsc-contrib', type=Path)
     parser.add_argument('--build-dir', type=Path)
@@ -40,18 +45,28 @@ def main():
         paths = {str(p.parent) for p in (root / 'elasticy/src').rglob('*.bsv')}
         if args.bsc_contrib:
             paths.update(str(p.parent) for p in args.bsc_contrib.rglob('*.bsv'))
-        common = [bsc, '-sim', '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
+        common = [bsc, '+RTS', '-K256M', '-RTS', '-sim', '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
                   '-aggressive-conditions', '-show-schedule', '-show-elab-progress', '-bdir', directory,
                   '-simdir', directory, '-info-dir', directory,
                   '-p', '+:' + ':'.join(sorted(paths))]
         for define in args.define:
             common += ['-D', define]
-        name = ('HybridVCSourceEndpointProbe' if args.source_endpoint else
+        name = ('HybridHandshakeBridgeProbe' if args.hybrid_bridge else
+                'HybridVCTransportMeshProbe' if args.transport_mesh else
+                'HybridVCTransportNodeProbe' if args.transport_node else
+                'HybridVCDestinationEndpointProbe' if args.destination_endpoint else
+                'HybridVCNodeProbe' if args.node else
+                'HybridVCSourceEndpointProbe' if args.source_endpoint else
                 'HybridVCBoundaryProbe' if args.boundary else
                 'HybridVCControlProbe' if args.control else
                 'HybridVCAllocationProbe' if args.allocation else
                 'SourcePortCreditProbe' if args.source_port else 'HybridVCProtocolProbe')
-        verdict = ('PASS hybrid source endpoint lifecycle' if args.source_endpoint else
+        verdict = ('PASS hybrid original handshake bridge' if args.hybrid_bridge else
+                   'PASS hybrid routed fallback promotion and close' if args.transport_mesh else
+                   'PASS hybrid four-port transport node' if args.transport_node else
+                   'PASS hybrid destination endpoint lifecycle' if args.destination_endpoint else
+                   'PASS hybrid node routed setup data cleanup' if args.node else
+                   'PASS hybrid source endpoint lifecycle' if args.source_endpoint else
                    'PASS hybrid boundary reserved staging' if args.boundary else
                    'PASS hybrid isolated control classes and four endpoint ports' if args.control else
                    'PASS hybrid allocation ownership and local queue' if args.allocation else
@@ -135,7 +150,7 @@ def main():
             for suffix in ('Race', 'Busy', 'Grant'):
                 run(out / suffix, 'mkHybridVCSourceEndpoint' + suffix + 'Probe')
             return
-        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.source_endpoint or args.expect_diagnostic:
+        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.source_endpoint or args.node or args.destination_endpoint or args.transport_node or args.transport_mesh or args.hybrid_bridge or args.expect_diagnostic:
             return
         for suffix in ('Management', 'ArrivalManagement', 'EarlyGrant', 'SourceIdentity',
                        'DestinationIdentity', 'Throughput'):

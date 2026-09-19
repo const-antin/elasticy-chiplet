@@ -10,6 +10,9 @@ import HybridVCTypes::*;
 
 interface HybridSourceEndpoint;
     method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age);
+    // Preserve legacy raw scheduler forwarding; Terminate does not acquire,
+    // cancel or otherwise mutate a transport connection.
+    method Action forward_termination(Location target, GlobalPortID target_port, UInt#(8) request_ctr);
     method Bool idle;
     method Bool can_put;
     method Action put(ChannelMessageBits payload);
@@ -172,6 +175,13 @@ module mkHybridSourceEndpoint#(Location here, PortID source_port)(HybridSourceEn
         close_done <= False; cancel_sent <= False;
     endmethod
     method Bool idle = life.idle;
+    method Action forward_termination(Location target,GlobalPortID target_port,UInt#(8) request_ctr);
+        let k=HybridConnectionKey{source:here,source_port:source_port,target:target,
+            target_port:target_port,generation:life.generation};
+        outgoing.enq(HybridControl{tag:HEndpointTerminate,key:k,setup_id:0,
+            mode_epoch:0,count:0,age:0,allocation_epoch:0,vc:0,target:target,
+            waiter:here,request_ctr:request_ctr,private_possible:False,upgrade:False,reverse_path:False});
+    endmethod
     method Bool can_put = life.can_send && stage.notFull;
     method Action put(ChannelMessageBits payload) if (life.can_send && stage.notFull);
         ChannelMessage cm = unpack(payload);
