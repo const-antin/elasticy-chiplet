@@ -16,6 +16,7 @@ def main():
     fixture_group.add_argument('--allocation-oversized', action='store_true')
     fixture_group.add_argument('--control', action='store_true')
     fixture_group.add_argument('--boundary', action='store_true')
+    fixture_group.add_argument('--source-endpoint', action='store_true')
     parser.add_argument('--define', action='append', default=[])
     parser.add_argument('--bsc-contrib', type=Path)
     parser.add_argument('--build-dir', type=Path)
@@ -45,11 +46,13 @@ def main():
                   '-p', '+:' + ':'.join(sorted(paths))]
         for define in args.define:
             common += ['-D', define]
-        name = ('HybridVCBoundaryProbe' if args.boundary else
+        name = ('HybridVCSourceEndpointProbe' if args.source_endpoint else
+                'HybridVCBoundaryProbe' if args.boundary else
                 'HybridVCControlProbe' if args.control else
                 'HybridVCAllocationProbe' if args.allocation else
                 'SourcePortCreditProbe' if args.source_port else 'HybridVCProtocolProbe')
-        verdict = ('PASS hybrid boundary reserved staging' if args.boundary else
+        verdict = ('PASS hybrid source endpoint lifecycle' if args.source_endpoint else
+                   'PASS hybrid boundary reserved staging' if args.boundary else
                    'PASS hybrid isolated control classes and four endpoint ports' if args.control else
                    'PASS hybrid allocation ownership and local queue' if args.allocation else
                    'PASS independent source port credit addressing' if args.source_port else
@@ -128,7 +131,11 @@ def main():
             reject_oversized_allocation(out)
             return
         run(out, args.top, args.sim_arg, args.expect_diagnostic)
-        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.expect_diagnostic:
+        if args.source_endpoint and not args.top and not args.expect_diagnostic:
+            for suffix in ('Race', 'Busy', 'Grant'):
+                run(out / suffix, 'mkHybridVCSourceEndpoint' + suffix + 'Probe')
+            return
+        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.source_endpoint or args.expect_diagnostic:
             return
         for suffix in ('Management', 'ArrivalManagement', 'EarlyGrant', 'SourceIdentity',
                        'DestinationIdentity', 'Throughput'):
