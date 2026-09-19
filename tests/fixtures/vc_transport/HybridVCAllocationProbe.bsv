@@ -17,6 +17,7 @@ endfunction
 
 module mkHybridVCAllocationProbe(Empty);
     HybridAllocationBank#(1) bank <- mkHybridAllocationBank;
+    HybridAllocationBank#(3) max_bank <- mkHybridAllocationBank;
     HybridPendingQueue#(4) pending <- mkHybridPendingQueue;
     Reg#(HybridCounter) old_epoch <- mkReg(0);
     Reg#(UInt#(32)) cycles <- mkReg(0);
@@ -72,6 +73,25 @@ module mkHybridVCAllocationProbe(Empty);
         endaction
         pending.cancel(key(1));
         check(pending.count == 0, "cancel left pending waiter");
+        action
+            let g <- max_bank.reserve(key(0), 1);
+            check(isValid(g) && fromMaybe(?, g).vc == 0,
+                  "first maximum-bank VC was not private VC 0");
+        endaction
+        action
+            let g <- max_bank.reserve(key(1), 1);
+            check(isValid(g) && fromMaybe(?, g).vc == 1,
+                  "second maximum-bank VC was not private VC 1");
+        endaction
+        action
+            let g <- max_bank.reserve(key(2), 1);
+            check(isValid(g) && fromMaybe(?, g).vc == 2,
+                  "third maximum-bank VC was not private VC 2");
+        endaction
+        action
+            let g <- max_bank.reserve(key(3), 1);
+            check(!isValid(g), "maximum private bank allocated fallback VC");
+        endaction
         action $display("PASS hybrid allocation ownership and local queue"); $finish(0); endaction
     endseq;
     mkAutoFSM(test);

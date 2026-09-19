@@ -13,6 +13,7 @@ def main():
     fixture_group = parser.add_mutually_exclusive_group()
     fixture_group.add_argument('--source-port', action='store_true')
     fixture_group.add_argument('--allocation', action='store_true')
+    fixture_group.add_argument('--allocation-oversized', action='store_true')
     fixture_group.add_argument('--control', action='store_true')
     fixture_group.add_argument('--boundary', action='store_true')
     parser.add_argument('--define', action='append', default=[])
@@ -89,7 +90,43 @@ def main():
         else:
             print(output.strip())
 
+    def reject_oversized_allocation(out):
+        out.mkdir(parents=True, exist_ok=True)
+        directory = str(out)
+        paths = {str(p.parent) for p in (root / 'elasticy/src').rglob('*.bsv')}
+        if args.bsc_contrib:
+            paths.update(str(p.parent) for p in args.bsc_contrib.rglob('*.bsv'))
+        command = [bsc, '-sim', '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
+                   '-aggressive-conditions', '-show-schedule', '-show-elab-progress',
+                   '-bdir', directory, '-simdir', directory, '-info-dir', directory,
+                   '-p', '+:' + ':'.join(sorted(paths))]
+        for define in args.define:
+            command += ['-D', define]
+        fixture = root / 'tests/fixtures/vc_transport/HybridVCAllocationOversizedProbe.bsv'
+        command += ['-u', '-g', 'mkHybridVCAllocationOversizedProbe', str(fixture)]
+        (out / 'compile.command').write_text('\n'.join(command) + '\n')
+        log = out / 'compile.log'
+        try:
+            with log.open('w') as stream:
+                result = subprocess.run(command, cwd=out, env=dict(os.environ, LC_ALL='C'),
+                                        stdout=stream, stderr=subprocess.STDOUT,
+                                        text=True, timeout=args.compile_timeout)
+        except subprocess.TimeoutExpired:
+            with log.open('a') as stream:
+                stream.write(f'\nTIMEOUT compile after {args.compile_timeout}s\n')
+            fail('oversized allocation compilation timed out', log.read_text(), log)
+        output = log.read_text()
+        if result.returncode == 0:
+            fail('oversized allocation unexpectedly compiled', output, log)
+        if ('HybridVCAllocationOversizedProbe.bsv' not in output or
+                'provisos for this expression could not be resolved' not in output):
+            fail('oversized allocation failed for an unrelated reason', output, log)
+        print('PASS oversized hybrid allocation rejected at elaboration')
+
     def run_selected(out):
+        if args.allocation_oversized:
+            reject_oversized_allocation(out)
+            return
         run(out, args.top, args.sim_arg, args.expect_diagnostic)
         if args.top or args.source_port or args.allocation or args.control or args.boundary or args.expect_diagnostic:
             return

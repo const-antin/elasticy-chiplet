@@ -29,7 +29,7 @@ endinterface
 // no knowledge of availability at other routers. Caller separately queues a
 // failed request and rolls back its prefix before waking the source transport.
 module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
-    provisos (Add#(1, spare, private_vcs), Add#(private_vcs, rest, HybridDataVCs));
+    provisos (Add#(1, spare, private_vcs), Add#(private_vcs, rest, HybridPrivateVCs));
     Vector#(private_vcs, Reg#(Maybe#(HybridAllocation))) slots <- replicateM(mkReg(tagged Invalid));
     Vector#(private_vcs, Reg#(HybridCounter)) epochs <- replicateM(mkReg(0));
 
