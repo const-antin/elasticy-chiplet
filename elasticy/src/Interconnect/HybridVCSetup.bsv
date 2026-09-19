@@ -1,6 +1,7 @@
 package HybridVCSetup;
 import Vector::*;
 import FIFOF::*;
+import RWire::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
@@ -55,6 +56,38 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
     HybridPendingQueue#(pending_capacity) pending <- mkHybridPendingQueue;
     Vector#(2, FIFOF#(HybridSetupUpdate)) updates <- replicateM(mkSizedFIFOF(1));
     Vector#(2, Reg#(Bool)) applied <- replicateM(mkReg(False));
+    Vector#(2, RWire#(HybridSetupUpdate)) update_heads <- replicateM(mkRWire);
+    PulseWire binding_acked <- mkPulseWire;
+    for (Integer cls = 0; cls < 2; cls = cls + 1)
+        rule snapshot_update;
+            update_heads[cls].wset(updates[cls].first);
+        endrule
+    Bool reverse_update = isValid(update_heads[1].wget) && !applied[1];
+    Bool forward_update = isValid(update_heads[0].wget) && !applied[0];
+
+    // The public ACK is always-ready. Apply its unconditional local metadata
+    // work in a rule, avoiding a method/rule scheduling cycle with allocation
+    // readers. These assertions require every accepted pulse to be serviced.
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule acknowledge_binding (binding_acked && (reverse_update || forward_update));
+        if (reverse_update) begin
+            let op = fromMaybe(?, update_heads[1].wget);
+            for (Integer d = 0; d < 4; d = d + 1)
+                if (op.update.incoming == unpack(fromInteger(d))) begin
+                    if (op.update.binding matches tagged Valid .binding)
+                        banks[d].commit(op.continuation.key, op.continuation.setup_id,
+                                        binding.next_vc, binding.next_allocation_epoch);
+                    else banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
+                end
+            applied[1] <= True;
+        end else if (forward_update) begin
+            let op = fromMaybe(?, update_heads[0].wget);
+            for (Integer d = 0; d < 4; d = d + 1)
+                if (op.update.incoming == unpack(fromInteger(d)))
+                    banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
+            applied[0] <= True;
+        end
+    endrule
 
     for (Integer p = 0; p < 4; p = p + 1) begin
         rule source_forward (commands[p].first.tag == HSetup || commands[p].first.tag == HCancel);
@@ -101,12 +134,16 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
             if (reservation matches tagged Valid .r) begin
                 if (here == c.key.target) begin
                     let reply = setupReverse(c, here, HCommit);
-                    // Feed the destination through the same acknowledged
-                    // reverse-commit handler as every preceding hop.
-                    reply.target = here;
                     reply.vc = r.vc;
                     reply.allocation_epoch = r.allocation_epoch;
-                    outputs[1].enq(reply);
+                    // Install locally, then depart toward the previous hop.
+                    // A self-addressed reverse packet would create a bounded
+                    // output -> input -> continuation -> output dependency.
+                    updates[1].enq(HybridSetupUpdate {
+                        update: HybridBindingUpdate {incoming: unpack(fromInteger(d)), vc: r.vc,
+                            binding: tagged Valid HybridBinding {owner: c.key, allocation_epoch: r.allocation_epoch,
+                                next_vc: r.vc, next_allocation_epoch: r.allocation_epoch}},
+                        continuation: reply });
                 end else begin
                     c.target = hybridStep(here, c.key.target, False);
                     outputs[0].enq(c);
@@ -126,7 +163,6 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
             let reservation = banks[d].lookup(c.key, c.setup_id);
             let reply = setupReverse(c, here, HCommit);
             if (reservation matches tagged Valid .r) begin
-                banks[d].commit(c.key, c.setup_id, c.vc, c.allocation_epoch);
                 reply.vc = r.vc;
                 reply.allocation_epoch = r.allocation_epoch;
                 updates[1].enq(HybridSetupUpdate {
@@ -200,8 +236,6 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
     // Metadata acknowledgement never needs network-output space. Each class
     // owns its continuation slot until it can forward; reverse work retains
     // independent storage when class 0 is backpressured.
-    Bool reverse_update = updates[1].notEmpty && !applied[1];
-    Bool forward_update = updates[0].notEmpty && !applied[0];
 
     interface network_in = inputs;
     interface network_out = outputs;
@@ -209,24 +243,11 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
     interface source_events = events;
     interface SendCommit binding_update;
         method HybridBindingUpdate dataout if (reverse_update || forward_update);
-            if (reverse_update) return updates[1].first.update;
-            else return updates[0].first.update;
+            if (reverse_update) return fromMaybe(?, update_heads[1].wget).update;
+            else return fromMaybe(?, update_heads[0].wget).update;
         endmethod
-        method Action ack if (reverse_update || forward_update);
-            if (reverse_update) begin
-                let op = updates[1].first;
-                if (!isValid(op.update.binding))
-                    for (Integer d = 0; d < 4; d = d + 1)
-                        if (op.update.incoming == unpack(fromInteger(d)))
-                            banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
-                applied[1] <= True;
-            end else begin
-                let op = updates[0].first;
-                for (Integer d = 0; d < 4; d = d + 1)
-                    if (op.update.incoming == unpack(fromInteger(d)))
-                        banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
-                applied[0] <= True;
-            end
+        method Action ack;
+            binding_acked.send;
         endmethod
     endinterface
 endmodule

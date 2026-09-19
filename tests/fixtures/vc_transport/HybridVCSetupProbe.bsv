@@ -33,7 +33,7 @@ endfunction
 module mkHybridVCSetupProbe(Empty);
     Vector#(4, HybridSetupNode#(8)) nodes;
     for (Integer n = 0; n < 4; n = n + 1)
-        nodes[n] <- mkHybridSetupNode(Location {x: fromInteger(n), y: 0});
+        nodes[n] <- mkHybridVCSetupSynthProbe(Location {x: fromInteger(n), y: 0});
     Reg#(UInt#(32)) cycles <- mkReg(0);
     Reg#(Bool) acknowledge <- mkReg(False);
     Vector#(4, Reg#(UInt#(8))) installed <- replicateM(mkReg(0));
@@ -293,5 +293,105 @@ module mkHybridVCSetupClassProbe(Empty);
         action $display("PASS hybrid setup independent acknowledged control continuations"); $finish(0); endaction
     endseq;
     mkAutoFSM(test);
+endmodule
+// Reproduce the bounded reverse self-loop: one held transit continuation,
+// two terminal self-commits in reverse input, and two more in reverse output.
+// Independent timed release avoids making the test's producer wait for the
+// very acknowledgement that the implementation needs to accept more setup.
+(* synthesize *)
+module mkHybridVCSetupSynthProbe#(Location here)(HybridSetupNode#(8));
+    let node <- mkHybridSetupNode(here);
+    return node;
+endmodule
+
+module mkHybridVCSetupDestinationCongestionProbe(Empty);
+    Location here = Location {x: 1, y: 0};
+    HybridSetupNode#(8) node <- mkHybridVCSetupSynthProbe(here);
+    Reg#(UInt#(16)) cycles <- mkReg(0);
+    Reg#(Bool) start_terminals <- mkReg(False);
+    Reg#(UInt#(3)) injected <- mkReg(0);
+    Reg#(UInt#(3)) completed <- mkReg(0);
+    Reg#(Bit#(5)) acknowledged <- mkReg(0);
+    Reg#(Bit#(5)) returned <- mkReg(0);
+    Reg#(UInt#(3)) self_delivered <- mkReg(0);
+
+    rule tick;
+        cycles <= cycles + 1;
+    endrule
+    rule timeout (cycles == 250);
+        $display("FAIL destination reverse congestion timeout completed=%0d acknowledged=%b self_delivered=%0d",
+                 completed, acknowledged, self_delivered);
+        $finish(1);
+    endrule
+    rule discard_forward;
+        node.network_out[0].deq;
+    endrule
+    rule inject_terminals (start_terminals && injected < 4);
+        HybridControl c = request(0, 1, 1, 201);
+        case (injected)
+            1: c = request(0, 1, 2, 202);
+            2: c = request(2, 1, 1, 203);
+            3: c = request(2, 1, 2, 204);
+        endcase
+        node.network_in[0].enq(c);
+        injected <= injected + 1;
+    endrule
+    rule local_loop (node.network_out[1].first.target == here);
+        node.network_in[1].enq(node.network_out[1].first);
+        node.network_out[1].deq;
+        self_delivered <= self_delivered + 1;
+    endrule
+    rule apply_binding (cycles >= 70);
+        let b = node.binding_update.dataout;
+        let owner = fromMaybe(?, b.binding).owner;
+        Bit#(5) mask = 0;
+        for (Integer i = 0; i < 5; i = i + 1)
+            if (owner.generation == fromInteger(200 + i)) mask[i] = 1;
+        if (!isValid(b.binding) || mask == 0 || (acknowledged & mask) != 0) begin
+            $display("FAIL unexpected or repeated destination binding"); $finish(1);
+        end
+        acknowledged <= acknowledged | mask;
+        node.binding_update.ack;
+    endrule
+    rule receive_completion (node.network_out[1].first.target != here);
+        let c = node.network_out[1].first;
+        Bit#(5) mask = 0;
+        for (Integer i = 0; i < 5; i = i + 1)
+            if (c.key.generation == fromInteger(200 + i)) mask[i] = 1;
+        if (c.tag != HCommit || mask == 0 || (acknowledged & mask) == 0 ||
+            (returned & mask) != 0 || c.allocation_epoch == 0) begin
+            $display("FAIL destination completed before binding ACK or with wrong identity"); $finish(1);
+        end
+        returned <= returned | mask;
+        completed <= completed + 1;
+        node.network_out[1].deq;
+    endrule
+    rule success (completed == 5);
+        if (acknowledged != 31 || returned != 31) begin
+            $display("FAIL destination congestion lost a completion"); $finish(1);
+        end
+        $display("PASS hybrid setup bounded destination reverse congestion with acknowledged mappings");
+        $finish(0);
+    endrule
+    Stmt test = seq
+        node.network_in[0].enq(request(0, 2, 0, 200));
+        delay(10);
+        action
+            let c = request(0, 2, 0, 200);
+            c.tag = HCommit;
+            c.vc = 2;
+            c.allocation_epoch = 7;
+            node.network_in[1].enq(c);
+        endaction
+        delay(10);
+        start_terminals <= True;
+    endseq;
+    // mkAutoFSM would finish when injection completes, before congestion drain.
+    FSM producer <- mkFSM(test);
+    Reg#(Bool) started <- mkReg(False);
+    rule start (!started);
+        producer.start;
+        started <= True;
+    endrule
 endmodule
 endpackage
