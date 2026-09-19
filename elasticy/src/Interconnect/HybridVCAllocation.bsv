@@ -22,6 +22,8 @@ interface HybridAllocationBank#(numeric type private_vcs);
     method Action rollback(HybridConnectionKey owner, HybridCounter setup_id);
     method Action free_vc(HybridConnectionKey owner, HybridCounter allocation_epoch, Bool data_empty);
     method Maybe#(HybridBinding) binding(HybridVCID vc);
+    method Maybe#(HybridVCReservation) lookup(HybridConnectionKey owner, HybridCounter setup_id);
+    method Action cleanup(HybridConnectionKey owner, HybridCounter setup_id);
     method Bool available;
 endinterface
 
@@ -106,12 +108,28 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
             free = free || !isValid(slots[i]);
         return free;
     endmethod
+    method Maybe#(HybridVCReservation) lookup(HybridConnectionKey owner, HybridCounter attempt);
+        Maybe#(HybridVCReservation) result = tagged Invalid;
+        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&& a.setup_id == attempt)
+                result = tagged Valid HybridVCReservation {vc: fromInteger(i), allocation_epoch: a.binding.allocation_epoch};
+        return result;
+    endmethod
+    // Caller acknowledges data-router unbind (including its drain checks) first.
+    method Action cleanup(HybridConnectionKey owner, HybridCounter attempt);
+        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&& a.setup_id == attempt)
+                slots[i] <= tagged Invalid;
+    endmethod
 endmodule
 
 typedef struct {
     HybridConnectionKey key;
     HybridCounter setup_id;
     HybridCounter age;
+    HybridDirection incoming;
+    Bool armed;
+    HybridControl control;
 } HybridPending deriving (Bits, Eq, FShow);
 
 interface HybridPendingQueue#(numeric type capacity);
@@ -120,6 +138,10 @@ interface HybridPendingQueue#(numeric type capacity);
     method ActionValue#(HybridPending) oldest;
     method Action cancel(HybridConnectionKey key);
     method UInt#(TLog#(TAdd#(capacity, 1))) count;
+    method Maybe#(HybridPending) eligible(Bit#(4) available);
+    method Action arm(HybridConnectionKey key, HybridCounter setup_id);
+    method Action remove(HybridConnectionKey key, HybridCounter setup_id);
+    method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id);
 endinterface
 
 module mkHybridPendingQueue(HybridPendingQueue#(capacity))
@@ -152,6 +174,10 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
                     // Preserve age even if an internal attempt number changes.
                     HybridPending updated = e;
                     updated.setup_id = request.setup_id;
+                    updated.incoming = request.incoming;
+                    updated.armed = request.armed;
+                    updated.control = request.control;
+                    updated.control.age = e.age;
                     entries[i] <= tagged Valid updated;
                 end
             end
@@ -175,5 +201,39 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
                 entries[i] <= tagged Invalid;
     endmethod
     method UInt#(TLog#(TAdd#(capacity, 1))) count = occupancy;
+    method Maybe#(HybridPending) eligible(Bit#(4) available);
+        Maybe#(HybridPending) result = tagged Invalid;
+        HybridPending selected = ?;
+        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
+            if (entries[i] matches tagged Valid .e &&& e.armed) begin
+                Bool free = False;
+                for (Integer d = 0; d < 4; d = d + 1)
+                    free = free || (e.incoming == unpack(fromInteger(d)) && available[d] == 1);
+                if (free && (!isValid(result) || e.age < selected.age ||
+                    (e.age == selected.age && pack(e.key) < pack(selected.key)))) begin
+                    selected = e;
+                    result = tagged Valid e;
+                end
+            end
+        return result;
+    endmethod
+    method Action arm(HybridConnectionKey key, HybridCounter attempt);
+        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
+            if (entries[i] matches tagged Valid .e &&& e.key == key &&& e.setup_id == attempt) begin
+                HybridPending updated = e;
+                updated.armed = True;
+                entries[i] <= tagged Valid updated;
+            end
+    endmethod
+    method Action remove(HybridConnectionKey key, HybridCounter attempt);
+        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
+            if (entries[i] matches tagged Valid .e &&& e.key == key &&& e.setup_id == attempt)
+                entries[i] <= tagged Invalid;
+    endmethod
+    method Action cancel_through(HybridConnectionKey key, HybridCounter attempt);
+        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
+            if (entries[i] matches tagged Valid .e &&& e.key == key &&& e.setup_id <= attempt)
+                entries[i] <= tagged Invalid;
+    endmethod
 endmodule
 endpackage

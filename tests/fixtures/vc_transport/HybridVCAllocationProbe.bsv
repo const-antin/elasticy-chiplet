@@ -63,9 +63,9 @@ module mkHybridVCAllocationProbe(Empty);
         bank.commit(key(2), 2, 0, 10);
         bank.free_vc(key(3), old_epoch, True);
         check(isValid(bank.binding(0)), "stale release freed new owner");
-        pending.enq(HybridPending {key: key(1), setup_id: 1, age: 20});
-        pending.enq(HybridPending {key: key(2), setup_id: 1, age: 10});
-        pending.enq(HybridPending {key: key(1), setup_id: 1, age: 20});
+        pending.enq(HybridPending {key: key(1), setup_id: 1, age: 20, incoming: HWest, armed: True, control: ?});
+        pending.enq(HybridPending {key: key(2), setup_id: 1, age: 10, incoming: HWest, armed: True, control: ?});
+        pending.enq(HybridPending {key: key(1), setup_id: 1, age: 20, incoming: HWest, armed: True, control: ?});
         action
             check(pending.count == 2, "duplicate pending record");
             let request <- pending.oldest;
@@ -73,6 +73,26 @@ module mkHybridVCAllocationProbe(Empty);
         endaction
         pending.cancel(key(1));
         check(pending.count == 0, "cancel left pending waiter");
+        pending.enq(HybridPending {key: key(0), setup_id: 2, age: 1, incoming: HWest, armed: True, control: ?});
+        pending.enq(HybridPending {key: key(1), setup_id: 2, age: 2, incoming: HNorth, armed: True, control: ?});
+        pending.enq(HybridPending {key: key(2), setup_id: 2, age: 0, incoming: HNorth, armed: False, control: ?});
+        action
+            let e = pending.eligible(1);
+            check(isValid(e) && fromMaybe(?, e).key == key(1),
+                  "unavailable or unarmed older waiter blocked eligible bank");
+        endaction
+        pending.arm(key(2), 1);
+        check(fromMaybe(?, pending.eligible(1)).key == key(1), "old attempt armed a newer waiter");
+        pending.cancel_through(key(2), 1);
+        check(pending.count == 3, "old cleanup cancelled newer waiter");
+        pending.arm(key(2), 2);
+        check(fromMaybe(?, pending.eligible(1)).key == key(2), "arming missed already-free bank");
+        pending.remove(key(2), 1);
+        check(pending.count == 3, "old retry pop removed newer waiter");
+        pending.remove(key(2), 2);
+        pending.cancel(key(0));
+        pending.cancel(key(1));
+        check(pending.count == 0, "qualified queue cleanup leaked entry");
         action
             let g <- max_bank.reserve(key(0), 1);
             check(isValid(g) && fromMaybe(?, g).vc == 0,
