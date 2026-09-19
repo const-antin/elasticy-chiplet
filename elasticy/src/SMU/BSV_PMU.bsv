@@ -1891,8 +1891,28 @@ module mkBSV_PMU#(
 
             // Only a completed page changes the eviction list. Split that
             // case so ordinary tile stores can overlap retirement cleanup.
+            //
+            // Passthrough is excluded, and that exclusion is a THROUGHPUT fix, not
+            // a tidy-up. ec_write plus the fifo_ec_patch enqueue put the eviction
+            // bookkeeping in phase7_store's own readiness, and it lands on the last
+            // frame of every set. Measured cost: a fixed 4-cycle bubble at each
+            // 8-frame set crossing -- 8 stores then 4 idle cycles, i.e. 12 cycles
+            // per 8 tiles, exactly the 0.66 tiles/cycle a passthrough stream shows
+            // once anything has gone down the spill path (GH #63). It is invisible
+            // whenever the reader trails the writer by several frames, because the
+            // reader is not waiting on the store; it bites precisely in the
+            // lockstep regime a cut-through buffer lives in.
+            //
+            // The list is dead weight here regardless. It exists to choose a victim
+            // page to migrate off-chip, and a passthrough page is never a victim:
+            // the reader deallocs behind itself, so pages turn over on their own.
+            // Absorbing under sustained backpressure does not depend on it either
+            // -- phase6_alloc allocates new pages straight from oc_freelist once
+            // the on-chip list is empty, so the unbounded-spill contract holds
+            // without ever evicting a resident page.
             (* split *)
-            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill) begin
+            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill
+                && !rg_passthrough) begin
                 StopToken evict_rank = effectiveEvictRank();
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                     ec_write(loc_map.set, EvictListEntry {
