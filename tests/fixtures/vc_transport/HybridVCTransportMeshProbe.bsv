@@ -109,7 +109,7 @@ module mkHybridVCTransportMeshProbe(Empty);
             received[target]<=received[target]+1;
         endrule
     end
-    rule finish(received[0]==257 && received[1]==9 && received[2]==9 && received[3]==9 && nodes[0].idle && nodes[1].idle);
+    rule finish(received[0]==257 && received[1]==9 && received[2]==9 && received[3]==9 && nodes[0].endpoints_idle && nodes[1].endpoints_idle);
         let stats=nodes[1].delivered(0);
         if(stats.e2e_tokens<8 || stats.private_tokens==0 || stats.e2e_tokens+stats.private_tokens!=257) begin
             $display("FAIL missing real E2E to private promotion"); $finish(1);

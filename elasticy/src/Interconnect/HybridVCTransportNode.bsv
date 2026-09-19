@@ -26,7 +26,10 @@ interface HybridTransportNode#(numeric type source_slots);
     // endpoint_response/data_out/idle. Network-side methods are owned below.
     interface Vector#(4,HybridSourceEndpoint) sources;
     interface Vector#(4,HybridDestinationEndpoint#(source_slots)) destinations;
-    method Bool idle;
+    // Source/destination data-connection lifetimes only. Transit payload,
+    // reservations, setup/control and raw termination may remain in flight.
+    // This is not fabric quiescence and must not determine global shutdown.
+    method Bool endpoints_idle;
     // Cumulative committed destination arrivals, including ordered end tokens.
     // Eight counters/node add512 metadata bits, never payload capacity.
     method HybridDeliveryStats delivered(PortID port);
@@ -109,7 +112,7 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
     interface fabric=node;
     interface sources=source;
     interface destinations=destination;
-    method Bool idle;
+    method Bool endpoints_idle;
         Bool result=True;
         for(Integer p=0;p<4;p=p+1) result=result && source[p].idle && destination[p].idle;
         return result;

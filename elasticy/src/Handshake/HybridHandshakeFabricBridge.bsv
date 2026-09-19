@@ -15,7 +15,12 @@ import HybridVCSourceEndpoint::*;
 import HybridVCDestinationEndpoint::*;
 
 interface HybridHandshakeBridge;
+    // Call once before traffic, matching both endpoints' active coordinates.
+    // Endpoint coordinates are supplied by the enclosing relocated fabric.
     method Action set_location(Location location);
+    // Configuration-safe data lifetime, including the registered payload stage.
+    // Pending original readiness/termination control is deliberately excluded:
+    // it must remain deliverable while the scheduler activates its first group.
     method Bool idle;
 endinterface
 
@@ -33,6 +38,10 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
     PortID pid=fromInteger(port);
     Reg#(HybridCounter) age <- mkReg(0);
     FIFOF#(DataWithPTarget) send_buffer <- mkBypassFIFOF;
+    // The legacy bridge also had one metadata-only original-control stage.
+    // Register the tag before dispatch so BSC does not conjoin the implicit
+    // readiness of source.open and source.forward_termination in one rule.
+    FIFOF#(RequestChannel) pending_control <- mkSizedFIFOF(1);
     // Lifetime observes registered occupancy, not the bypass FIFO's post-enq
     // notEmpty: feeding the latter into producer reconfiguration is a cycle.
     // This bit is metadata only; simultaneous bypass enqueue/dequeue leaves it
@@ -48,17 +57,19 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
     // The original handshake bypasses responses into its request-producing
     // rule. Drain a response before considering a new open on the same source;
     // the reverse urgency creates a combinational scheduling cycle.
-    (* descending_urgency = "forward_response, request" *)
-    rule request(output_handshake.has_next_request_to_scheduler);
+    (* descending_urgency = "forward_response, capture_control" *)
+    rule capture_control(output_handshake.has_next_request_to_scheduler);
         let control <- output_handshake.get_next_request_to_scheduler;
-        case(control) matches
-            tagged Tag_Request .r: begin
-                if(age==maxBound) begin $display("FATAL hybrid request age overflow"); $finish(1); end
-                source.open(r.target_location,r.request_id,r.ctr,age);
-            end
-            tagged Tag_Terminate .r:
-                source.forward_termination(r.target_location,r.request_id,r.ctr);
-        endcase
+        pending_control.enq(control);
+    endrule
+    rule dispatch_request(pending_control.first matches tagged Tag_Request .r);
+        if(age==maxBound) begin $display("FATAL hybrid request age overflow"); $finish(1); end
+        source.open(r.target_location,r.request_id,r.ctr,age);
+        pending_control.deq;
+    endrule
+    rule dispatch_termination(pending_control.first matches tagged Tag_Terminate .r);
+        source.forward_termination(r.target_location,r.request_id,r.ctr);
+        pending_control.deq;
     endrule
     rule forward_request;
         ChannelMessage cm=unpack(destination.requests.dataout);

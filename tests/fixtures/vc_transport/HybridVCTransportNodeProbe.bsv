@@ -109,7 +109,7 @@ module mkHybridVCTransportNodeProbe(Empty);
             received[destination]<=received[destination]+1;
         endrule
     end
-    rule finished(received[0]==33 && received[1]==33 && received[2]==33 && received[3]==33 && node.idle);
+    rule finished(received[0]==33 && received[1]==33 && received[2]==33 && received[3]==33 && node.endpoints_idle);
         if(first[0]!=first[1] || first[0]!=first[2] || first[0]!=first[3]) begin
             $display("FAIL transport ports serialized"); $finish(1);
         end

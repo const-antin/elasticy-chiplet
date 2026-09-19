@@ -4,6 +4,7 @@ import FIFOF::*;
 import SpecialFIFOs::*;
 import GetPut::*;
 import RWire::*;
+import ConfigReg::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
@@ -42,15 +43,21 @@ endmodule
 
 // Real output handshake and real transport. The scheduler-facing boundary is a
 // controlled queue: respond only to its original Request, never to promotion.
-// Test raw Terminate forwarding before and after the transport generation.
+// Test raw Terminate before, during and after the transport generation. The
+// outer end waits for the active-generation termination to reach the scheduler.
 module mkHybridHandshakeBridgeProbe(Empty);
-    Location here=Location{x:1,y:1};
+    Reg#(Bool) relocated <- mkReg(False);
+    Location initial_location=Location{x:1,y:1};
+    // Bluesim requires static synthesized module arguments. The endpoints are
+    // already at the selected coordinate; bridge and handshake relocate to it
+    // before traffic. Full runtime fabric relocation is a system-level test.
+    Location here=Location{x:8,y:12};
     GlobalPortID target=GlobalPortID{sid:unpack(1),pid:2};
     let setup <- mkBridgeProbeSetup(here);
     HybridVCNode#(4) fabric <- mkHybridVCNodeWithSetup(here,setup);
     Vector#(4,HybridSourceEndpoint) sources=newVector;
     Vector#(4,HybridDestinationEndpoint#(4)) destinations=newVector;
-    Vector#(4,OutputHandshake_IFC) handshakes <- replicateM(mkOutputHandshake(here));
+    Vector#(4,OutputHandshake_IFC) handshakes <- replicateM(mkOutputHandshake(initial_location));
     Vector#(4,FIFOF#(RequestChannel)) scheduler <- replicateM(mkSizedFIFOF(2));
     Vector#(4,FIFOF#(ResponseChannel)) responses <- replicateM(mkSizedFIFOF(2));
     Vector#(4,FIFOF#(ChannelMessageBits)) captured <- replicateM(mkSizedFIFOF(2));
@@ -64,7 +71,15 @@ module mkHybridHandshakeBridgeProbe(Empty);
     for(Integer p=0;p<4;p=p+1) begin
         let recv <- mkBridgeCapture(captured[p]);
         PublicOutputHandshake output_view=interface PublicOutputHandshake;
-            method Action put_response(ResponseChannel r); handshakes[p].put_response(r); endmethod
+            method Action put_response(ResponseChannel r);
+                if(r matches tagged Tag_Response .value) begin
+                    if(value.request.location!=here || value.location!=here ||
+                       value.request.requester_port!=fromInteger(p) || value.request.request_id!=target) begin
+                        $display("FAIL relocated original response identity"); $finish(1);
+                    end
+                end
+                handshakes[p].put_response(r);
+            endmethod
             method Bool has_next_request_to_scheduler;
                 return (p==3 && manual_control.notEmpty) || handshakes[p].has_next_request_to_scheduler;
             endmethod
@@ -81,7 +96,7 @@ module mkHybridHandshakeBridgeProbe(Empty);
                 let value=responses[p].first; responses[p].deq; return value;
             endmethod
         endinterface;
-        bridges[p] <- mkHybridHandshakeFabricBridge(here,p,handshakes[p].snd,recv,
+        bridges[p] <- mkHybridHandshakeFabricBridge(initial_location,p,handshakes[p].snd,recv,
             output_view,input_view,toPut(scheduler[p]),sources[p],destinations[p]);
         rule lifetime;
             handshakes[p].transport_idle(bridges[p].idle);
@@ -91,12 +106,22 @@ module mkHybridHandshakeBridgeProbe(Empty);
     Reg#(UInt#(3)) phase <- mkReg(0);
     Reg#(UInt#(8)) terminations <- mkReg(0);
     Reg#(UInt#(8)) requests <- mkReg(0);
+    Reg#(Bool) active_termination_sent <- mkReg(False);
     Reg#(UInt#(32)) sent <- mkReg(0);
     Reg#(UInt#(32)) received <- mkReg(0);
     Reg#(UInt#(32)) first <- mkReg(0);
+    Reg#(Bool) retired <- mkConfigReg(False);
+    rule relocate(!relocated);
+        Location moved=Location{x:8,y:12};
+        for(Integer p=0;p<4;p=p+1) begin
+            bridges[p].set_location(moved);
+            handshakes[p].set_location(moved);
+        end
+        relocated<=True;
+    endrule
     rule tick; cycle<=cycle+1; endrule
     rule timeout(cycle==1000); $display("FAIL hybrid bridge timeout phase=%0d sent=%0d recv=%0d requests=%0d terms=%0d",phase,sent,received,requests,terminations); $finish(1); endrule
-    rule initial_terminate(phase==0);
+    rule initial_terminate(phase==0 && relocated);
         manual_control.enq(tagged Tag_Terminate RequestType{request_id:target,location:Location{x:7,y:7},
             ctr:9,requester_port:0,target_location:here});
         phase<=1;
@@ -104,6 +129,13 @@ module mkHybridHandshakeBridgeProbe(Empty);
     rule configure(phase==1 && terminations==1);
         handshakes[3].reconfigure(tagged Valid TargetLoc{gpid:target,location:here});
         phase<=2;
+    endrule
+    // Acceptance requires original readiness, hence an opened generation.
+    // The end below cannot be accepted until this termination is delivered.
+    rule active_terminate(phase==2 && sent>=1 && !active_termination_sent);
+        manual_control.enq(tagged Tag_Terminate RequestType{request_id:target,location:Location{x:7,y:7},
+            ctr:10,requester_port:0,target_location:here});
+        active_termination_sent<=True;
     endrule
     rule schedule;
         let c=scheduler[2].first; scheduler[2].deq;
@@ -123,12 +155,12 @@ module mkHybridHandshakeBridgeProbe(Empty);
             end
         endcase
     endrule
-    rule present(phase==2 && sent<33);
+    rule present(phase==2 && sent<33 && (sent<32 || terminations==2));
         ChannelMessage cm=ChannelMessage{id:target,body:tagged Tag_Data tuple3(tagged Tag_Scalar unpack(truncate(pack(sent))),?,?)};
         if(sent==32) cm.body=tagged Tag_EndToken;
         handshakes[3].rcv.datain(pack(cm));
     endrule
-    rule accepted(phase==2 && sent<33 && handshakes[3].rcv.accept);
+    rule accepted(phase==2 && sent<33 && (sent<32 || terminations==2) && handshakes[3].rcv.accept);
         sent<=sent+1;
     endrule
     rule consume(received<33);
@@ -145,13 +177,18 @@ module mkHybridHandshakeBridgeProbe(Empty);
         else if(cycle-first!=received) begin $display("FAIL bridge throughput span=%0d count=%0d",cycle-first,received); $finish(1); end
         received<=received+1;
     endrule
-    rule final_terminate(phase==2 && received==33 && bridges[3].idle && node.idle);
+    // Read/write conflict-free metadata keeps observing retirement separate
+    // from enqueueing the next original control into the handshake adapter.
+    rule observe_retirement(received==33 && bridges[3].idle && node.endpoints_idle);
+        retired<=True;
+    endrule
+    rule final_terminate(phase==2 && retired);
         manual_control.enq(tagged Tag_Terminate RequestType{request_id:target,location:Location{x:7,y:7},
-            ctr:10,requester_port:0,target_location:here});
+            ctr:11,requester_port:0,target_location:here});
         phase<=3;
     endrule
-    rule finish(phase==3 && terminations==2 && node.idle && bridges[2].idle && bridges[3].idle);
-        $display("BRIDGE original request=1 terminations=2 payload count=33 span=32");
+    rule finish(phase==3 && terminations==3 && node.endpoints_idle && bridges[2].idle && bridges[3].idle);
+        $display("BRIDGE original request=1 terminations=3 (before/during/after) payload count=33 span=32");
         $display("PASS hybrid original handshake bridge"); $finish(0);
     endrule
 endmodule
