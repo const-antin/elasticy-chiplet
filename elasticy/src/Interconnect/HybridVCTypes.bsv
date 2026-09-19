@@ -57,10 +57,16 @@ typedef struct {
     HybridCounter next_allocation_epoch;
 } HybridBinding deriving (Bits, Eq, FShow);
 
+typedef struct {
+    HybridDirection incoming;
+    HybridVCID vc;
+    Maybe#(HybridBinding) binding;
+} HybridBindingUpdate deriving (Bits, Eq, FShow);
+
 typedef enum {
     HSetup, HCommit, HFallback, HRetry, HCancel, HCancelAck,
     HGrant, HFenceRequest, HFenceResponse, HCloseRequest, HCloseResponse,
-    HEndpointRequest, HEndpointResponse
+    HEndpointRequest, HEndpointResponse, HArm, HInitialMode, HEndpointTerminate
 } HybridControlTag deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -73,6 +79,8 @@ typedef struct {
     HybridCounter allocation_epoch;
     HybridVCID vc;
     Location target;
+    Location waiter;
+    UInt#(8) request_ctr;
     Bool private_possible;
     Bool upgrade;
     Bool reverse_path;

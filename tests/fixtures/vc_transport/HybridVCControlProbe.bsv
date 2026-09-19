@@ -24,9 +24,10 @@ module mkHybridVCControlProbe(Empty);
         return HybridControl { tag: HGrant,
             key: HybridConnectionKey { source: here, source_port: fromInteger(port),
                 target: here, target_port: GlobalPortID {
-                    sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: fromInteger(port) }, generation: 1 },
+                    sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: fromInteger((port + 1) % 4) }, generation: 1 },
             setup_id: 1, mode_epoch: 0, count: count, age: 1, allocation_epoch: 0,
-            vc: 0, target: target, private_possible: False, upgrade: False, reverse_path: False };
+            vc: 0, target: target, waiter: here, request_ctr: 0,
+            private_possible: False, upgrade: False, reverse_path: False };
     endfunction
     rule tick;
         cycles <= cycles + 1;
@@ -75,6 +76,19 @@ module mkHybridVCControlProbe(Empty);
             stream <= True;
         endaction
         await(received[0] == 32 && received[1] == 32 && received[2] == 32 && received[3] == 32 && xy_seen && yx_seen);
+        action
+            let request = packet(0, 99, here);
+            request.tag = HEndpointRequest;
+            router.planes[2].local_in[0].enq(request);
+        endaction
+        action
+            let request = router.planes[2].local_out[1].dataout;
+            if (request.tag != HEndpointRequest || request.key.source_port != 0 ||
+                request.key.target_port.pid != 1 || request.count != 99) begin
+                $display("FAIL request/response endpoint port semantics"); $finish(1);
+            end
+            router.planes[2].local_out[1].ack;
+        endaction
         action
             for (Integer p = 0; p < 4; p = p + 1)
                 if (last_cycle[p] - first_cycle[p] != 31 || first_cycle[p] != first_cycle[0]) begin

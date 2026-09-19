@@ -16,6 +16,7 @@ interface HybridControlPlane;
     interface Vector#(4, SendCommit#(HybridControl)) mesh_out;
     interface Vector#(5, FIFOF#(HybridControl)) local_in;
     interface Vector#(5, SendCommit#(HybridControl)) local_out;
+    // Supply permission masks every cycle; omitted calls permit no transfer.
     method Action mesh_ready(Bit#(4) mask);
     method Action local_ready(Bit#(5) mask);
 endinterface
@@ -29,13 +30,14 @@ function UInt#(32) hybridControlPort(HybridControl f);
     case (f.tag)
         HGrant, HFenceResponse, HCloseResponse, HEndpointResponse:
             port = zeroExtend(f.key.source_port);
-        HFenceRequest, HCloseRequest, HEndpointRequest:
+        HFenceRequest, HCloseRequest, HEndpointRequest, HInitialMode, HEndpointTerminate:
             port = zeroExtend(f.key.target_port.pid);
         default: port = 4;
     endcase
     return port;
 endfunction
 
+(* synthesize *)
 module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlane);
     staticAssert(valueOf(HybridControlDepth) >= 2, "Hybrid control queues need depth >= 2 for sustained service");
     Vector#(9, FIFOF#(HybridControl)) queues <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
@@ -104,7 +106,7 @@ module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlan
             method HybridControl dataout if (isValid(outputs[o].wget));
                 return fromMaybe(?, outputs[o].wget);
             endmethod
-            method Action ack if (isValid(outputs[o].wget));
+            method Action ack;
                 accepted[o].send;
             endmethod
         endinterface;

@@ -1,6 +1,7 @@
 package HybridVCRouter;
 import Vector::*;
 import FIFOF::*;
+import GetPut::*;
 import RWire::*;
 import Assert::*;
 import CommitIfc::*;
@@ -9,8 +10,29 @@ import Types::*;
 import HybridVCTypes::*;
 
 interface HybridDataIngress;
+    // Direct links must test ready[flit.vc] before unguarded put. Permissions
+    // are conservative (beginning of cycle), so direct links cannot form an
+    // unbounded combinational credit chain.
     method Bit#(HybridDataVCs) ready;
     method Action put(HybridDataFlit flit);
+    // A boundary stage reserves the receiver's slot BEFORE storing a flit.
+    // reservation_ready includes this bank's committed dequeue this cycle;
+    // the stage breaks the data dependency, keeping that bypass local.
+    method Bit#(HybridDataVCs) reservation_ready;
+    method Action reserve(HybridVCID vc);
+    method Action put_reserved(HybridDataFlit flit);
+endinterface
+
+// Distinct physical permission ports preserve four-way concurrency across a
+// synthesis boundary. The public wrapper keeps the direction-valued helper.
+interface HybridVCRouterCore;
+    interface Vector#(4, HybridDataIngress) mesh_in;
+    interface Vector#(4, SendCommit#(HybridDataFlit)) mesh_out;
+    interface Vector#(4, FIFOF#(HybridDataFlit)) local_in;
+    interface Vector#(4, SendCommit#(HybridDataFlit)) local_out;
+    interface Vector#(4, Put#(Bit#(HybridDataVCs))) downstream_permissions;
+    method Action destination_ready(Bit#(4) mask);
+    method Action set_binding(HybridDirection incoming, HybridVCID vc, Maybe#(HybridBinding) binding);
 endinterface
 
 interface HybridVCRouter;
@@ -32,7 +54,8 @@ function Bool validClass(HybridDataFlit f);
         (f.private_mode == (vc < fromInteger(valueOf(HybridPrivateVCs))));
 endfunction
 
-module mkHybridVCRouter#(Location location)(HybridVCRouter);
+(* synthesize *)
+module mkHybridVCRouterCore#(Location location)(HybridVCRouterCore);
     staticAssert(valueOf(HybridPrivateVCs) > 0 && valueOf(HybridE2EVCs) > 0,
                  "Hybrid router requires both private and fallback VCs");
     staticAssert(valueOf(HybridVCDepth) > 0 &&
@@ -46,6 +69,14 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
     Vector#(4, Vector#(HybridPrivateVCs, Wire#(Bool))) occupied <-
         replicateM(replicateM(mkDWire(False)));
     Vector#(4, RWire#(HybridDataFlit)) incoming <- replicateM(mkRWire);
+    Vector#(4, RWire#(HybridVCID)) reservations <- replicateM(mkRWire);
+    Vector#(4, Wire#(Bool)) reserved_arrival <- replicateM(mkDWire(False));
+    Vector#(4, Vector#(HybridDataVCs, Reg#(UInt#(TLog#(TAdd#(HybridVCDepth, 1)))))) used_slots <-
+        replicateM(replicateM(mkReg(0)));
+    Vector#(4, Vector#(HybridDataVCs, Reg#(UInt#(TLog#(TAdd#(HybridVCDepth, 1)))))) promised_slots <-
+        replicateM(replicateM(mkReg(0)));
+    Vector#(4, Vector#(HybridDataVCs, PulseWire)) enqueued <- replicateM(replicateM(mkPulseWire));
+    Vector#(4, Vector#(HybridDataVCs, PulseWire)) dequeued <- replicateM(replicateM(mkPulseWire));
     Vector#(4, Wire#(Bit#(HybridDataVCs))) permissions <- replicateM(mkDWire(0));
     Wire#(Bit#(4)) destination <- mkDWire(0);
 
@@ -84,7 +115,24 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
                 if (!valid) begin
                     $display("HYBRID_ROUTER_INVALID owner_or_epoch direction=%0d vc=%0d", d, v);
                     $finish(1);
-                end else banks[d][v].enq(f);
+                end else begin
+                    banks[d][v].enq(f);
+                    enqueued[d][v].send;
+                end
+            endrule
+            rule account_slots;
+                Bool reserve_now = False;
+                if (reservations[d].wget matches tagged Valid .vc)
+                    reserve_now = vc == fromInteger(v);
+                Bool consume_promise = enqueued[d][v] && reserved_arrival[d];
+                UInt#(32) total = zeroExtend(used_slots[d][v]) + zeroExtend(promised_slots[d][v]);
+                if ((reserve_now && total >= fromInteger(valueOf(HybridVCDepth)) && !dequeued[d][v]) ||
+                    (consume_promise && promised_slots[d][v] == 0)) begin
+                    $display("FATAL hybrid boundary reservation violation direction=%0d vc=%0d", d, v);
+                    $finish(1);
+                end
+                used_slots[d][v] <= used_slots[d][v] + (enqueued[d][v] ? 1 : 0) - (dequeued[d][v] ? 1 : 0);
+                promised_slots[d][v] <= promised_slots[d][v] + (reserve_now ? 1 : 0) - (consume_promise ? 1 : 0);
             endrule
             rule snapshot_bank;
                 let f = banks[d][v].first;
@@ -101,7 +149,10 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
                 for (Integer o = 0; o < 8; o = o + 1)
                     if (selected[o].wget matches tagged Valid {.source, .f})
                         take = take || (committed[o] && source == fromInteger(index));
-                if (take) banks[d][v].deq;
+                if (take) begin
+                    banks[d][v].deq;
+                    dequeued[d][v].send;
+                end
             endrule
         end
         Integer local_index = 4 * valueOf(HybridDataVCs) + d;
@@ -161,17 +212,40 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
     end
 
     Vector#(4, HybridDataIngress) ingress_ifc = newVector;
+    Vector#(4, Put#(Bit#(HybridDataVCs))) permission_ifc = newVector;
     Vector#(8, SendCommit#(HybridDataFlit)) output_ifc = newVector;
     for (Integer d = 0; d < 4; d = d + 1) begin
+        permission_ifc[d] = interface Put;
+            method Action put(Bit#(HybridDataVCs) mask);
+                permissions[d] <= mask;
+            endmethod
+        endinterface;
         ingress_ifc[d] = interface HybridDataIngress;
             method Bit#(HybridDataVCs) ready;
                 Bit#(HybridDataVCs) mask = 0;
-                for (Integer v = 0; v < valueOf(HybridDataVCs); v = v + 1)
-                    mask[v] = pack(banks[d][v].notFull);
+                for (Integer v = 0; v < valueOf(HybridDataVCs); v = v + 1) begin
+                    UInt#(32) total = zeroExtend(used_slots[d][v]) + zeroExtend(promised_slots[d][v]);
+                    mask[v] = pack(banks[d][v].notFull && total < fromInteger(valueOf(HybridVCDepth)));
+                end
                 return mask;
             endmethod
             method Action put(HybridDataFlit f);
                 incoming[d].wset(f);
+            endmethod
+            method Bit#(HybridDataVCs) reservation_ready;
+                Bit#(HybridDataVCs) mask = 0;
+                for (Integer v = 0; v < valueOf(HybridDataVCs); v = v + 1) begin
+                    UInt#(32) total = zeroExtend(used_slots[d][v]) + zeroExtend(promised_slots[d][v]);
+                    mask[v] = pack(total < fromInteger(valueOf(HybridVCDepth)) || dequeued[d][v]);
+                end
+                return mask;
+            endmethod
+            method Action reserve(HybridVCID vc);
+                reservations[d].wset(vc);
+            endmethod
+            method Action put_reserved(HybridDataFlit f);
+                incoming[d].wset(f);
+                reserved_arrival[d] <= True;
             endmethod
         endinterface;
     end
@@ -180,7 +254,7 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
             method HybridDataFlit dataout if (isValid(selected[o].wget));
                 return tpl_2(fromMaybe(?, selected[o].wget));
             endmethod
-            method Action ack if (isValid(selected[o].wget));
+            method Action ack;
                 committed[o].send;
             endmethod
         endinterface;
@@ -189,10 +263,7 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
     interface mesh_out = take(output_ifc);
     interface local_in = injection;
     interface local_out = drop(output_ifc);
-    method Action downstream_ready(HybridDirection direction, Bit#(HybridDataVCs) mask);
-        for (Integer d = 0; d < 4; d = d + 1)
-            if (direction == unpack(fromInteger(d))) permissions[d] <= mask;
-    endmethod
+    interface downstream_permissions = permission_ifc;
     method Action destination_ready(Bit#(4) mask);
         destination <= mask;
     endmethod
@@ -209,12 +280,30 @@ module mkHybridVCRouter#(Location location)(HybridVCRouter);
                         // occupied bank would reinterpret payload ownership.
                         let arrival = incoming[d].wget;
                         Bool arriving = isValid(arrival) && fromMaybe(?, arrival).vc == fromInteger(v);
-                        if ((occupied[d][v] || arriving) && binding != bindings[d][v]) begin
+                        Bool promised_now = False;
+                        if (reservations[d].wget matches tagged Valid .rv)
+                            promised_now = rv == fromInteger(v);
+                        if ((occupied[d][v] || arriving || promised_slots[d][v] != 0 || promised_now) && binding != bindings[d][v]) begin
                             $display("HYBRID_ROUTER_INVALID binding_not_empty direction=%0d vc=%0d", d, v);
                             $finish(1);
                         end else if (binding != bindings[d][v]) bindings[d][v] <= binding;
                     end
         end
     endmethod
+endmodule
+
+module mkHybridVCRouter#(Location location)(HybridVCRouter);
+    HybridVCRouterCore core <- mkHybridVCRouterCore(location);
+    interface mesh_in = core.mesh_in;
+    interface mesh_out = core.mesh_out;
+    interface local_in = core.local_in;
+    interface local_out = core.local_out;
+    method Action downstream_ready(HybridDirection direction, Bit#(HybridDataVCs) mask);
+        for (Integer d = 0; d < 4; d = d + 1)
+            if (direction == unpack(fromInteger(d))) core.downstream_permissions[d].put(mask);
+    endmethod
+    method Action destination_ready(Bit#(4) mask) = core.destination_ready(mask);
+    method Action set_binding(HybridDirection incoming, HybridVCID vc, Maybe#(HybridBinding) binding)
+        = core.set_binding(incoming, vc, binding);
 endmodule
 endpackage
