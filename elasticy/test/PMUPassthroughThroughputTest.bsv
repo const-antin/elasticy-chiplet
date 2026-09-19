@@ -60,7 +60,7 @@ typedef 300 PT_INPUT_DEPTH;
 // the run checks the thing the ideal case cannot -- that handing a stream over
 // from the bypass to the linked-list store mid-flight preserves order and
 // boundaries, and still terminates.
-module mkPassthroughThroughput#(UInt#(32) stall_period)(Empty);
+module mkPassthroughThroughput#(UInt#(32) stall_period, UInt#(32) stall_after_tiles)(Empty);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <-
         replicateM(mkUGSizedFIFOF(valueOf(PT_INPUT_DEPTH)));
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
@@ -134,9 +134,33 @@ module mkPassthroughThroughput#(UInt#(32) stall_period)(Empty);
     Reg#(UInt#(32)) order_errors <- mkReg(0);
     Reg#(Bool) saw_end <- mkReg(False);
 
+    // Single-stall instrumentation (stall_after_tiles != 0). Splits the stream
+    // into a pre-stall and a post-stall window so the two rates can be compared
+    // within ONE run, on one stream through one PMU under one configuration.
+    Reg#(Bool)      stall_taken    <- mkReg(False);
+    Reg#(UInt#(32)) stall_cycle    <- mkReg(0);
+    Reg#(UInt#(32)) tiles_at_stall <- mkReg(0);
+
     // Sink. Checks order and boundary transparency alongside the timing, so a fast
     // run that corrupts the stream cannot read as a good result.
-    Bool sink_ready = (stall_period == 0) || ((cycle_ctr % stall_period) != 0);
+    // Exactly ONE refusal, taken the first time `stall_after_tiles` tiles have
+    // drained *and* a tile is actually waiting. Refusing an idle cycle would cost
+    // nothing and would not hand a beat to the store path, so it would not
+    // exercise the disarm at all.
+    Bool want_single_stall = (stall_after_tiles != 0) && !stall_taken
+                             && (tile_count == stall_after_tiles)
+                             && out_fifos[1].notEmpty;
+    Bool sink_ready = ((stall_period == 0) || ((cycle_ctr % stall_period) != 0))
+                      && !want_single_stall;
+
+    (* fire_when_enabled *)
+    rule take_single_stall (want_single_stall);
+        stall_taken    <= True;
+        stall_cycle    <= cycle_ctr;
+        tiles_at_stall <= tile_count;
+        $display("[cc %0d] SINGLE STALL: sink refuses for exactly one cycle, after %0d tiles",
+                 cycle_ctr, tile_count);
+    endrule
 
     rule drain_data (sink_ready && out_fifos[1].notEmpty);
         out_fifos[1].deq;
@@ -225,6 +249,23 @@ module mkPassthroughThroughput#(UInt#(32) stall_period)(Empty);
             if (elapsed > 0)
                 $display("Drain rate:        %0d / 1000 tiles per cycle",
                          (tile_count * 1000) / elapsed);
+            if (stall_after_tiles != 0) begin
+                // The refusal cycle itself is excluded from BOTH windows: the
+                // pre window ends at stall_cycle and the post window starts
+                // after it. So the one lost cycle cannot account for any
+                // difference between the two rates.
+                UInt#(32) pre_cycles  = stall_cycle - first_tile_cycle;
+                UInt#(32) post_cycles = last_tile_cycle - stall_cycle;
+                UInt#(32) post_tiles  = tile_count - tiles_at_stall;
+                $display("Single stall at:   cycle %0d (after %0d tiles)",
+                         stall_cycle, tiles_at_stall);
+                if (pre_cycles > 0)
+                    $display("Pre-stall rate:    %0d / 1000 tiles per cycle (%0d tiles / %0d cycles)",
+                             (tiles_at_stall * 1000) / pre_cycles, tiles_at_stall, pre_cycles);
+                if (post_cycles > 0)
+                    $display("Post-stall rate:   %0d / 1000 tiles per cycle (%0d tiles / %0d cycles)",
+                             (post_tiles * 1000) / post_cycles, post_tiles, post_cycles);
+            end
             $display("Order errors:      %0d", order_errors);
             $display("Boundary errors:   %0d", boundary_errors);
             $display("");
@@ -233,6 +274,14 @@ module mkPassthroughThroughput#(UInt#(32) stall_period)(Empty);
                          tile_count, total_tiles, pack(saw_end));
             else if (order_errors != 0 || boundary_errors != 0)
                 $display("FAILED: passthrough did not preserve the stream");
+            else if (stall_after_tiles != 0
+                     && (stall_cycle - first_tile_cycle) > 0
+                     && ((tiles_at_stall * 1000) / (stall_cycle - first_tile_cycle)) < 950)
+                $display("FAILED (INCONCLUSIVE): pre-stall rate below 950/1000, so the bypass was never armed; the harness, not the PMU, is being measured");
+            else if (stall_after_tiles != 0
+                     && (last_tile_cycle - stall_cycle) > 0
+                     && (((tile_count - tiles_at_stall) * 1000) / (last_tile_cycle - stall_cycle)) < 950)
+                $display("FAILED: one refusal cycle permanently disarmed the cut-through bypass -- the post-stall window never recovers, though the spill list has long since drained. Expected the bypass to re-arm once the PMU is empty (rg_pt_bypass_armed, ReconfigurableMemoryUnit.bsv).");
             else
                 $display("PASSED");
             $finish(0);
@@ -243,12 +292,37 @@ endmodule
 // Ideal case: measures the cut-through rate.
 (* synthesize *)
 module mkPMUPassthroughThroughputTest(Empty);
-    Empty inner <- mkPassthroughThroughput(0);
+    Empty inner <- mkPassthroughThroughput(0, 0);
 endmodule
 
 // Backpressured case: forces the bypass -> spill handover mid-stream. This one is
 // a correctness test; its rate is bounded by the sink, not by the PMU.
 (* synthesize *)
 module mkPMUPassthroughBackpressureTest(Empty);
-    Empty inner <- mkPassthroughThroughput(4);
+    Empty inner <- mkPassthroughThroughput(4, 0);
+endmodule
+
+// Single-stall case: proves that ONE refusal cycle costs the fast path for the
+// whole remainder of the stream.
+//
+// The sink accepts every cycle except one: the first cycle after 64 tiles have
+// drained on which a tile is actually waiting. That single refusal hands one
+// beat to the linked-list store path, which sets `rg_pt_bypass_armed <= False`
+// (ReconfigurableMemoryUnit.bsv:450). Nothing ever re-arms it -- the only other
+// write is in `set_config` (:695) -- so the remaining 192 tiles run on the spill
+// path even though the PMU drains empty again almost immediately.
+//
+// The refusal cycle is excluded from both measurement windows, so it can account
+// for at most 0 cycles of the difference. A single stall cannot cost more than
+// one cycle of throughput on its own; if the post-stall window is materially
+// slower than the pre-stall window, the only available explanation is the
+// permanent disarm.
+//
+// EXPECTED TO FAIL on current RTL: pre-stall ~1000/1000, post-stall ~660/1000.
+// This is the regression test for making the bypass re-arm once the PMU is
+// empty, which preserves the ordering invariant the disarm exists to protect
+// (nothing can be overtaken when there is nothing left to overtake).
+(* synthesize *)
+module mkPMUPassthroughSingleStallTest(Empty);
+    Empty inner <- mkPassthroughThroughput(0, 64);
 endmodule

@@ -29,9 +29,12 @@ TOPFILE = "test/PMUPassthroughThroughputTest.bsv"
 MIN_DRAIN_PER_MILLE = 990
 DRAIN = re.compile(r"^Drain rate:\s+(\d+) / 1000", re.M)
 COUNTS = re.compile(r"^(Order|Boundary) errors:\s+(\d+)", re.M)
+PRE = re.compile(r"^Pre-stall rate:\s+(\d+) / 1000", re.M)
+POST = re.compile(r"^Post-stall rate:\s+(\d+) / 1000", re.M)
 
 
-def run_case(root, build_root, module, gate_rate, timeout):
+def build_and_sim(root, build_root, module, timeout):
+    """Build and simulate one top module. Returns (stdout, sim_log_path)."""
     build = build_root / module
     build.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, LC_ALL="C", LANG="C")
@@ -48,6 +51,11 @@ def run_case(root, build_root, module, gate_rate, timeout):
                             timeout=timeout)
     log = build / "sim.log"
     log.write_text(result.stdout)
+    return result, log
+
+
+def run_case(root, build_root, module, gate_rate, timeout):
+    result, log = build_and_sim(root, build_root, module, timeout)
     if result.returncode or "FAIL" in result.stdout or "PASSED" not in result.stdout:
         raise SystemExit(f"{module}: simulation did not pass; see {log}")
     # The module's own PASSED already covers count/order/boundary, but check the
@@ -68,16 +76,57 @@ def run_case(root, build_root, module, gate_rate, timeout):
           f"{'' if gate_rate else ' (sink-bound, not gated)'}", flush=True)
 
 
+def run_single_stall(root, build_root, module, gate, timeout):
+    """One refusal cycle mid-stream, then an always-ready sink again.
+
+    Proves that a single backpressure event costs the cut-through fast path for
+    the whole remainder of the stream: `rg_pt_bypass_armed` is cleared the first
+    time a beat takes the store path (ReconfigurableMemoryUnit.bsv:450) and the
+    only write that ever sets it again is in `set_config` (:695).
+
+    The refusal cycle is excluded from both measurement windows, so it cannot
+    account for the difference. EXPECTED TO FAIL on current RTL; a pass means the
+    bypass now re-arms and the defect is fixed.
+    """
+    result, log = build_and_sim(root, build_root, module, timeout)
+    out = result.stdout
+    pre, post = PRE.search(out), POST.search(out)
+    if pre is None or post is None:
+        raise SystemExit(f"{module}: pre/post-stall rates not reported; see {log}")
+    pre_rate, post_rate = int(pre[1]), int(post[1])
+    for name, value in COUNTS.findall(out):
+        if int(value):
+            raise SystemExit(f"{module}: {name} errors = {value} -- the stream was "
+                             f"corrupted, so the rates are meaningless; see {log}")
+    passed = "PASSED" in out and "FAIL" not in out
+    print(f"{module}: pre-stall {pre_rate}/1000, post-stall {post_rate}/1000", flush=True)
+    if passed:
+        print(f"{module}: PASSED -- the bypass re-armed after the stall; "
+              f"the permanent-disarm defect is FIXED", flush=True)
+        return True
+    print(f"{module}: FAILED AS EXPECTED -- one refusal cycle cost "
+          f"{pre_rate - post_rate}/1000 tiles/cycle for the rest of the stream. "
+          f"See {log}", flush=True)
+    if gate:
+        raise SystemExit(f"{module}: gated and did not pass; see {log}")
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     root = Path(__file__).resolve().parents[1]
     parser.add_argument("--build-root", type=Path,
                         default=root / "build/pmu-passthrough")
     parser.add_argument("--timeout", type=float, default=300)
+    parser.add_argument("--gate-single-stall", action="store_true",
+                        help="fail the suite if the single-stall case does not pass "
+                             "(enable once the bypass re-arms)")
     args = parser.parse_args()
     build_root = args.build_root.resolve()
     run_case(root, build_root, "mkPMUPassthroughThroughputTest", True, args.timeout)
     run_case(root, build_root, "mkPMUPassthroughBackpressureTest", False, args.timeout)
+    run_single_stall(root, build_root, "mkPMUPassthroughSingleStallTest",
+                     args.gate_single_stall, args.timeout)
     print("PASS: passthrough cut-through rate and spill-path handover")
     return 0
 
