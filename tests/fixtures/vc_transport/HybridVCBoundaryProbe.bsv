@@ -74,6 +74,14 @@ module mkHybridVCBoundaryProbe(Empty);
         got_e2e <= got_e2e + 1;
         sink.local_out[1].ack;
     endrule
+    // Observe the forbidden result downstream, without reading link.transferred
+    // or link.wants_bandwidth in the phase-3 observation window.  This rule's
+    // schedule must remain independent of the boundary transfer rule.
+    rule reject_unpermitted_arrival (phase == 3);
+        let f = sink.local_out[1].dataout;
+        $display("FAIL boundary ignored bandwidth permission sequence=%0d", f.sequence_number);
+        $finish(1);
+    endrule
     mkAutoFSM(seq
         sink.set_binding(HWest, 0, tagged Valid HybridBinding {
             owner: key(0), allocation_epoch: 1, next_vc: 0, next_allocation_epoch: 1 });
@@ -89,11 +97,7 @@ module mkHybridVCBoundaryProbe(Empty);
         phase <= 3;
         source.local_in[1].enq(packet(False, 32));
         await(link.wants_bandwidth);
-        repeat (4) action
-            if (link.transferred || !link.wants_bandwidth) begin
-                $display("FAIL boundary ignored bandwidth permission"); $finish(1);
-            end
-        endaction
+        repeat (4) noAction;
         phase <= 4;
         await(got_e2e == 33);
         action
