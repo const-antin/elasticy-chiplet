@@ -30,6 +30,7 @@ endfunction
 
 interface OutputHandshake_IFC;
     method Action set_location(Location new_location);
+    method Action transport_idle(Bool idle);
 
     // Important: This one has to be called with the TARGET (gpid + location), not with the unit itself.
     method Action reconfigure(Maybe#(TargetLoc) new_target);
@@ -56,6 +57,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     Location active_location = fromMaybe(location, relocated_location);
 
     PulseWire reconfigure_pulse <- mkPulseWire;
+    // Local drain precedes remote close; legacy callers have no extra lifetime.
+    Wire#(Bool) transport_idle_wire <- mkDWire(True);
 
     PulseWire deq_from_response_fifo <- mkPulseWireOR;
     PulseWire may_deq_from_response_fifo <- mkPulseWireOR;
@@ -130,7 +133,11 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         relocated_location <= tagged Valid new_location;
     endmethod
 
-    method Action reconfigure(Maybe#(TargetLoc) new_target) if (state[0] == Idle);
+    method Action transport_idle(Bool idle);
+        transport_idle_wire <= idle;
+    endmethod
+
+    method Action reconfigure(Maybe#(TargetLoc) new_target) if (state[0] == Idle && transport_idle_wire);
         location_locked <= True;
         case (new_target) matches
             tagged Valid .t: begin

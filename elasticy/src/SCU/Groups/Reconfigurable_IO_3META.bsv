@@ -46,6 +46,8 @@ interface ReconfigurableIO_3META;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
+    interface Vector#(NUM_PORTS, Put#(RequestChannel)) scheduler_requests;
+    method Action transport_idle(Bool idle);
 
     method Action write_config(ReconfigurableIO_3META_Config cfg, Bool ready);
     method Action start();
@@ -88,6 +90,15 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     // traffic is arbitrated onto the scheduler's single request input.
     FIFO_Nto1_IFC#(NUM_PORTS, RequestChannel) scheduler_request_arbiter <- mkFairFIFO_Nto1;
 
+    // Hybrid control enters the existing per-port arbiter independently of data.
+    function Put#(RequestChannel) scheduler_request_port(Integer p);
+        return interface Put;
+            method Action put(RequestChannel request);
+                scheduler_request_arbiter.inputs_fifo[p].enq(request);
+            endmethod
+        endinterface;
+    endfunction
+
     function mkHandshakeTest(Integer i) = actionvalue
         let x <- mkInputHandshake(handshake_input_fifos[i], input_fifos[i], location);
         return x;
@@ -97,6 +108,14 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     // Data into output: output_fifo -> output_units -> output_handshakes
     let output_fifo = internal_fifos[4];
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
+
+    // Default True keeps legacy callers unchanged. Hybrid wrappers include
+    // bridge staging, remote arrival-close, and allocation cleanup here.
+    Wire#(Bool) transport_idle_wire <- mkDWire(True);
+    rule drive_output_transport_idle;
+        for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1)
+            output_handshakes[p].transport_idle(transport_idle_wire);
+    endrule
 
     /****** Configuration State ******/
     Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
@@ -145,7 +164,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     endrule
 `endif
 
-    rule detect_done if (configured && !done_sent
+    rule detect_done if (transport_idle_wire && configured && !done_sent
         && io1.all_outputs_end_token_dequeued()
         && mu1.all_outputs_end_token_dequeued()
         && mu2.all_outputs_end_token_dequeued()
@@ -428,7 +447,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     // The always-enabled credit snapshot reads the address engine's config.
     // Configuration must win their conflict or the snapshot starves it forever.
     (* preempts = "apply_scheduler_config, (snapshot_credit_wants, attach_out, accept_deq)" *)
-    rule apply_scheduler_config;
+    rule apply_scheduler_config if (transport_idle_wire);
         let cfg <- scheduler.next_config.get();
         targets <= cfg.targets;
         let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
@@ -468,7 +487,13 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         location_locked <= True;
         scheduler.start();
     endmethod
-    method Bool is_finished() = scheduler.is_finished();
+    method Bool is_finished() = transport_idle_wire && scheduler.is_finished();
+
+    method Action transport_idle(Bool idle);
+        transport_idle_wire <= idle;
+    endmethod
+
+    interface scheduler_requests = genWith(scheduler_request_port);
 
     method Bool offchip_read_credit_wanted();
         return rg_oc_rd_want[1];
