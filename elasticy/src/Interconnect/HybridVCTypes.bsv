@@ -15,6 +15,9 @@ import HybridVCProtocol::*;
 `ifndef HYBRID_DESTINATION_SLOTS
 `define HYBRID_DESTINATION_SLOTS 24
 `endif
+`ifndef HYBRID_CONTROL_DEPTH
+`define HYBRID_CONTROL_DEPTH 2
+`endif
 
 typedef `HYBRID_DATA_VCS HybridDataVCs;
 typedef `HYBRID_E2E_VCS HybridE2EVCs;
@@ -22,6 +25,7 @@ typedef TSub#(HybridDataVCs, HybridE2EVCs) HybridPrivateVCs;
 typedef `HYBRID_DIRECTION_SLOTS HybridDirectionSlots;
 typedef TDiv#(HybridDirectionSlots, HybridDataVCs) HybridVCDepth;
 typedef `HYBRID_DESTINATION_SLOTS HybridDestinationSlots;
+typedef `HYBRID_CONTROL_DEPTH HybridControlDepth;
 typedef Bit#(TMax#(1, TLog#(HybridDataVCs))) HybridVCID;
 
 // Router directions are local resource indices, never endpoint port numbers.
@@ -75,18 +79,19 @@ typedef struct {
 } HybridControl deriving (Bits, Eq, FShow);
 
 function HybridDirection hybridRoute(Location here, Location target, Bool reverse_path);
+    HybridDirection result = HLocal;
     if (reverse_path) begin
-        if (target.y < here.y) return HNorth;
-        if (target.y > here.y) return HSouth;
-        if (target.x < here.x) return HWest;
-        if (target.x > here.x) return HEast;
+        if (target.y < here.y) result = HNorth;
+        else if (target.y > here.y) result = HSouth;
+        else if (target.x < here.x) result = HWest;
+        else if (target.x > here.x) result = HEast;
     end else begin
-        if (target.x < here.x) return HWest;
-        if (target.x > here.x) return HEast;
-        if (target.y < here.y) return HNorth;
-        if (target.y > here.y) return HSouth;
+        if (target.x < here.x) result = HWest;
+        else if (target.x > here.x) result = HEast;
+        else if (target.y < here.y) result = HNorth;
+        else if (target.y > here.y) result = HSouth;
     end
-    return HLocal;
+    return result;
 endfunction
 
 endpackage

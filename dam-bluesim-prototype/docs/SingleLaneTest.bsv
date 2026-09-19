@@ -20,7 +20,7 @@ module mkSingleLaneTest(Empty);
     endrule
     rule inject (sent < 8);
         // This source maps to lane 1 in the old design.
-        router.ext_in[1].enq(VCFlit {vc: 1, eject_port: 1, src_x: 0, src_y: 0, x: 1, y: 0, data: zeroExtend(pack(sent))});
+        router.ext_in[1].enq(VCFlit {vc: 1, source_port: 1, eject_port: 1, src_x: 0, src_y: 0, x: 1, y: 0, data: zeroExtend(pack(sent))});
         sent <= sent + 1;
     endrule
     rule receive (cycle >= 8 && cycle % 3 == 0);
