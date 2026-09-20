@@ -1,6 +1,7 @@
-//! Protocol-v3 process-local Bluesim runtime, controlled through a Unix socket.
+//! Versioned process-local Bluesim runtime, controlled through a Unix socket.
 //! Frames use little-endian u32 words. Hello: magic/version/lanes/data_words/
-//! config_words/width/height. Request: opcode/config_count/input_count/mask_words,
+//! config_words/width/height, plus nine transport descriptor words in v4.
+//! Request: opcode/config_count/input_count/mask_words,
 //! packed ready mask, config, then (lane,payload) records. Reply: magic/cycle_lo/
 //! cycle_hi/status/mask_words/output_count, received mask, then output records.
 //! Masks use ceil(lanes/32) words and zero padding; lane i is word i/32 bit i%32.
@@ -19,11 +20,50 @@ static NEXT_SOCKET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct NodeHello {
+    pub protocol_version: u32,
     pub lanes: u32,
     pub data_words: u32,
     pub config_words: u32,
     pub width: u32,
     pub height: u32,
+    pub transport_mode: u32,
+    pub data_bits: u32,
+    pub control_bits: u32,
+    pub data_vcs: u32,
+    pub data_depth: u32,
+    pub control_depth: u32,
+    pub skid_slots: u32,
+    pub grid_x: u32,
+    pub grid_y: u32,
+}
+impl NodeHello {
+    fn lane_bits(&self, lane: u32) -> u32 {
+        if self.protocol_version == 3 {
+            return 1086;
+        }
+        let plane = lane / (2 * (self.width + self.height));
+        if plane == 0 {
+            self.data_bits
+        } else if self.transport_mode == 1 && plane == 4 {
+            self.data_vcs + 3
+        } else {
+            self.control_bits
+        }
+    }
+
+    fn validate_payload(&self, lane: u32, payload: &[u32]) -> Result<()> {
+        let bits = self.lane_bits(lane) as usize;
+        let used_words = bits.div_ceil(32);
+        ensure!(
+            bits % 32 == 0 || payload[used_words - 1] >> (bits % 32) == 0,
+            "nonzero lane padding"
+        );
+        ensure!(
+            payload[used_words..].iter().all(|word| *word == 0),
+            "nonzero lane padding"
+        );
+        Ok(())
+    }
 }
 #[derive(Debug)]
 pub struct NodeReply {
@@ -139,17 +179,39 @@ impl NodeWorker {
             stream.set_read_timeout(Some(timeout))?;
             stream.set_write_timeout(Some(timeout))?;
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
+            let version = read_word(&mut stream)?;
             ensure!(
-                read_word(&mut stream)? == 3,
+                version == 3 || version == 4,
                 "unsupported node protocol version"
             );
-            let hello = NodeHello {
+            let mut hello = NodeHello {
+                protocol_version: version,
                 lanes: read_word(&mut stream)?,
                 data_words: read_word(&mut stream)?,
                 config_words: read_word(&mut stream)?,
                 width: read_word(&mut stream)?,
                 height: read_word(&mut stream)?,
+                transport_mode: 0,
+                data_bits: 1086,
+                control_bits: 1086,
+                data_vcs: 0,
+                data_depth: 0,
+                control_depth: 0,
+                skid_slots: 0,
+                grid_x: 0,
+                grid_y: 0,
             };
+            if version == 4 {
+                hello.transport_mode = read_word(&mut stream)?;
+                hello.data_bits = read_word(&mut stream)?;
+                hello.control_bits = read_word(&mut stream)?;
+                hello.data_vcs = read_word(&mut stream)?;
+                hello.data_depth = read_word(&mut stream)?;
+                hello.control_depth = read_word(&mut stream)?;
+                hello.skid_slots = read_word(&mut stream)?;
+                hello.grid_x = read_word(&mut stream)?;
+                hello.grid_y = read_word(&mut stream)?;
+            }
             ensure!(
                 hello.width >= 3
                     && hello.width <= 63
@@ -158,14 +220,72 @@ impl NodeWorker {
                 "invalid node geometry"
             );
             ensure!(
-                hello.lanes == 4 * (hello.width + hello.height) && hello.lanes <= MAX_LANES,
+                hello.lanes
+                    == (if hello.transport_mode == 1 { 10 } else { 4 })
+                        * (hello.width + hello.height)
+                    && hello.lanes <= MAX_LANES,
                 "invalid node lane count {}",
                 hello.lanes
             );
             ensure!(
-                hello.data_words == 34 && (1..=4096).contains(&hello.config_words),
-                "unsupported node packed vector widths"
+                (1..=4096).contains(&hello.config_words),
+                "invalid config width"
             );
+            if version == 3 {
+                ensure!(
+                    hello.data_words == 34,
+                    "unsupported node packed vector widths"
+                );
+            } else {
+                ensure!(hello.transport_mode <= 1, "invalid transport mode");
+                ensure!(
+                    (1..=4096).contains(&hello.data_words),
+                    "invalid data envelope"
+                );
+                let capacity = hello.data_words * 32;
+                ensure!(
+                    (1..=capacity).contains(&hello.data_bits)
+                        && (1..=capacity).contains(&hello.control_bits),
+                    "invalid v4 lane widths"
+                );
+                ensure!(
+                    hello.grid_x > 0
+                        && hello.grid_y > 0
+                        && hello.grid_x <= 64 / hello.width
+                        && hello.grid_y <= 64 / hello.height,
+                    "invalid v4 mesh bounds"
+                );
+                if hello.transport_mode == 0 {
+                    ensure!(
+                        hello.data_vcs == 0
+                            && hello.data_depth == 0
+                            && hello.control_depth == 0
+                            && hello.skid_slots == 0,
+                        "invalid legacy transport descriptor"
+                    );
+                } else {
+                    ensure!(
+                        (2..=32).contains(&hello.data_vcs)
+                            && hello.data_depth > 0
+                            && hello.control_depth >= 2
+                            && hello.skid_slots == hello.data_vcs,
+                        "invalid hybrid transport descriptor"
+                    );
+                }
+                let maximum =
+                    hello
+                        .data_bits
+                        .max(hello.control_bits)
+                        .max(if hello.transport_mode == 1 {
+                            hello.data_vcs + 3
+                        } else {
+                            0
+                        });
+                ensure!(
+                    hello.data_words == maximum.div_ceil(32),
+                    "nonminimal v4 data envelope"
+                );
+            }
             Ok((stream, hello))
         })();
         let (stream, hello) = match startup {
@@ -270,7 +390,7 @@ impl NodeWorker {
                 payload.len() == self.hello.data_words as usize,
                 "invalid payload width"
             );
-            ensure!(payload.last().unwrap() >> 30 == 0, "nonzero data padding");
+            self.hello.validate_payload(*lane, payload)?;
             input_mask[*lane as usize] = true;
             append_word(&mut bytes, *lane);
             for &word in payload {
@@ -298,7 +418,9 @@ impl NodeWorker {
             };
             let context = format!(
                 "worker pid {} after cycle {:?}, status before cleanup: {}",
-                self.child.id(), self.previous_cycle, exit
+                self.child.id(),
+                self.previous_cycle,
+                exit
             );
             self.terminate();
             return Err(error.context(context));
@@ -359,6 +481,12 @@ impl NodeWorker {
             }
         }
         ensure!(
+            self.hello.protocol_version != 4
+                || self.hello.transport_mode != 1
+                || received == inputs,
+            "hybrid input was not acknowledged"
+        );
+        ensure!(
             cycle == self.previous_cycle.map_or(0, |previous| previous + 1),
             "non-consecutive node cycle {cycle}"
         );
@@ -376,7 +504,7 @@ impl NodeWorker {
             for _ in 0..self.hello.data_words {
                 payload.push(read_word(&mut self.stream)?);
             }
-            ensure!(payload.last().unwrap() >> 30 == 0, "nonzero output padding");
+            self.hello.validate_payload(lane, &payload)?;
             outputs.push((lane, payload));
         }
         self.previous_cycle = Some(cycle);

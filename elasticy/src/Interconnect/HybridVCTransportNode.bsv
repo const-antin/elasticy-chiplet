@@ -19,6 +19,8 @@ typedef struct {
 } HybridDeliveryStats deriving(Bits,Eq,FShow);
 
 interface HybridTransportNode#(numeric type source_slots);
+    // Atomic, one-time identity change through synthesized components before traffic.
+    method Action set_location(Location location);
     // Mesh edges belong to the enclosing fabric. Local data/control ports and
     // setup command/event ports are wired exclusively by this composition.
     interface HybridVCNode#(source_slots) fabric;
@@ -109,6 +111,13 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
             endrule
         end
     end
+    method Action set_location(Location location);
+        node.set_location(location);
+        for(Integer p=0;p<4;p=p+1) begin
+            source[p].set_location(location);
+            destination[p].set_location(location);
+        end
+    endmethod
     interface fabric=node;
     interface sources=source;
     interface destinations=destination;

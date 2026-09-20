@@ -15,7 +15,9 @@ HERE = Path(__file__).resolve().parent
 class RuntimeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run(['cargo', 'build', '--offline', '--manifest-path', str(ROOT / 'runtime/Cargo.toml')],
+        cls.target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'runtime/target')).resolve()
+        subprocess.run(['cargo', 'build', '--offline', '--locked', '--manifest-path', str(ROOT / 'runtime/Cargo.toml')],
+                       env=dict(os.environ, CARGO_TARGET_DIR=str(cls.target)),
                        check=True, capture_output=True, timeout=120)
 
     def run_case(self, mode, grid_n=1, nx=2, ny=2, credits=1, period=1, max_cycles=80):
@@ -35,7 +37,7 @@ class RuntimeTest(unittest.TestCase):
                           max_cycles=max_cycles, epoch_cycles=16, quiet_cycles=8, credits=credits, period=period)
             config_path = directory / 'config.json'
             config_path.write_text(json.dumps(config))
-            result = subprocess.run([ROOT / 'runtime/target/debug/elasticy-dam', 'fabric', config_path],
+            result = subprocess.run([self.target / 'debug/elasticy-dam', 'fabric', config_path],
                                     capture_output=True, text=True, timeout=15,
                                     env=dict(os.environ, FABRIC_FAKE_MODE=mode, DAM_NODE_TIMEOUT_SECS='3'))
             logs = [path.read_text() for path in run_dir.glob('chip_*.log')]

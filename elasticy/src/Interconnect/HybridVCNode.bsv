@@ -12,6 +12,8 @@ import HybridVCControl::*;
 import HybridVCSetup::*;
 
 interface HybridVCNode#(numeric type pending_capacity);
+    // Call once before traffic, together with attached endpoint relocation.
+    method Action set_location(Location location);
     // Parent may enqueue local_in and consume local_out, and wire the mesh.
     // set_binding is owned exclusively by this node's setup controller.
     interface HybridVCRouterCore data;
@@ -54,6 +56,11 @@ module mkHybridVCNodeWithSetup#(Location here, HybridSetupNode#(pending_capacity
         permission_ports[c]=interface Put;
             method Action put(Bit#(4) mask); endpoint_ready[c]<=mask; endmethod
         endinterface;
+    method Action set_location(Location location);
+        router.set_location(location);
+        management.set_location(location);
+        setup.set_location(location);
+    endmethod
     interface data=router;
     interface control=management;
     interface endpoint_permissions=permission_ports;

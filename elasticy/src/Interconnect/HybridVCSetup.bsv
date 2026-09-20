@@ -2,14 +2,18 @@ package HybridVCSetup;
 import Vector::*;
 import FIFOF::*;
 import RWire::*;
+import ConfigReg::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
 import HybridVCTypes::*;
 import HybridVCProtocol::*;
 import HybridVCAllocation::*;
+import HybridVCSetupPending::*;
 
 interface HybridSetupNode#(numeric type pending_capacity);
+    // Optional once before any setup/control is accepted.
+    method Action set_location(Location location);
     interface Vector#(3, FIFOF#(HybridControl)) network_in;
     interface Vector#(3, FIFOF#(HybridControl)) network_out;
     interface Vector#(4, FIFOF#(HybridControl)) source_commands;
@@ -46,14 +50,16 @@ typedef struct {
     HybridControl continuation;
 } HybridSetupUpdate deriving (Bits, Eq, FShow);
 
-module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
+module mkHybridSetupNodeWithPending#(Location initial_location,
+        HybridSetupPending#(pending_capacity) pending)(HybridSetupNode#(pending_capacity))
     provisos (Add#(1, spare, pending_capacity));
+    Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
+    Location here=fromMaybe(initial_location,relocated);
     Vector#(3, FIFOF#(HybridControl)) inputs <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
     Vector#(3, FIFOF#(HybridControl)) outputs <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
     Vector#(4, FIFOF#(HybridControl)) commands <- replicateM(mkSizedFIFOF(2));
     Vector#(4, FIFOF#(HybridControl)) events <- replicateM(mkSizedFIFOF(2));
     Vector#(4, HybridAllocationBank#(HybridPrivateVCs)) banks <- replicateM(mkHybridAllocationBank);
-    HybridPendingQueue#(pending_capacity) pending <- mkHybridPendingQueue;
     Vector#(2, FIFOF#(HybridSetupUpdate)) updates <- replicateM(mkSizedFIFOF(1));
     Vector#(2, Reg#(Bool)) applied <- replicateM(mkReg(False));
     Vector#(2, RWire#(HybridSetupUpdate)) update_heads <- replicateM(mkRWire);
@@ -237,6 +243,9 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
     // owns its continuation slot until it can forward; reverse work retains
     // independent storage when class 0 is backpressured.
 
+    method Action set_location(Location location) if(!isValid(relocated));
+        relocated<=tagged Valid location;
+    endmethod
     interface network_in = inputs;
     interface network_out = outputs;
     interface source_commands = commands;
@@ -250,5 +259,12 @@ module mkHybridSetupNode#(Location here)(HybridSetupNode#(pending_capacity))
             binding_acked.send;
         endmethod
     endinterface
+endmodule
+
+module mkHybridSetupNode#(Location initial_location)(HybridSetupNode#(pending_capacity))
+    provisos (Add#(1, spare, pending_capacity));
+    HybridSetupPending#(pending_capacity) pending <- mkHybridSetupPending;
+    let node <- mkHybridSetupNodeWithPending(initial_location, pending);
+    return node;
 endmodule
 endpackage

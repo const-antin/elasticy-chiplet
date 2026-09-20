@@ -3,6 +3,7 @@ import Vector::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import RWire::*;
+import ConfigReg::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
@@ -10,6 +11,8 @@ import HybridVCProtocol::*;
 import HybridVCTypes::*;
 
 interface HybridDestinationEndpoint#(numeric type source_slots);
+    // Optional once before traffic; pending control also belongs to the old identity.
+    method Action set_location(Location location);
     interface Vector#(3, FIFOF#(HybridControl)) network_in;
     // Consume-only output: callers may inspect status/head and dequeue.
     // Calling enq or clear is unsupported; external enq competes with ACKs.
@@ -22,7 +25,11 @@ interface HybridDestinationEndpoint#(numeric type source_slots);
     method Bool idle;
 endinterface
 
-// One entry per possible physical source port, including a generation tombstone.
+// One entry per tracked physical source port, including a generation tombstone.
+// The configurable checked bound may be smaller than the topology. Exhaustion
+// is an unsupported-workload error, NOT silently dropped control or transparent
+// backpressure (which could block an admitted connection's close behind a new
+// connection's initial-mode message in class2). Tombstones are not evicted.
 // The active accounting key is separate: a new generation may be waiting here
 // after arrival-close while old payload is still in the consumer FIFO.
 typedef struct {
@@ -54,9 +61,16 @@ function HybridDestinationEntry emptyDestinationEntry;
         management_upgraded:False,management_count:0};
 endfunction
 
-module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer window)
+typedef TMin#(source_slots,HybridDestinationConnections)
+    HybridDestinationTableSlots#(numeric type source_slots);
+
+module mkHybridDestinationEndpoint#(Location initial_location, PortID input_port, Integer window)
     (HybridDestinationEndpoint#(source_slots))
     provisos (Add#(1, spare_sources, source_slots));
+    if (valueOf(HybridDestinationConnections) < 1)
+        error("HYBRID_DESTINATION_CONNECTIONS must be positive");
+    Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
+    Location here=fromMaybe(initial_location,relocated);
     Vector#(3, FIFOF#(HybridControl)) incoming <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
     FIFOF#(HybridControl) outgoing <- mkSizedFIFOF(valueOf(HybridControlDepth));
     FIFOF#(Tuple3#(HybridConnectionKey,UInt#(8),Bool)) original_requests <- mkUGSizedFIFOF(2);
@@ -67,7 +81,7 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
     FIFOF#(Tuple3#(HybridConnectionKey,UInt#(8),HybridCounter)) terminations <- mkUGSizedFIFOF(2);
     FIFOF#(ChannelMessageBits) payload <- mkUGSizedFIFOF(valueOf(HybridDestinationSlots));
     HybridDestination#(HybridConnectionKey, HybridDestinationSlots) accounting <- mkHybridDestination;
-    Vector#(source_slots, Reg#(HybridDestinationEntry)) entries <- replicateM(mkReg(emptyDestinationEntry));
+    Vector#(HybridDestinationTableSlots#(source_slots), Reg#(HybridDestinationEntry)) entries <- replicateM(mkReg(emptyDestinationEntry));
     Reg#(HybridCounter) next_request <- mkReg(0);
     Reg#(HybridCounter) next_response <- mkReg(0);
     Reg#(Bool) active <- mkReg(False);
@@ -114,9 +128,9 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
     // including while a full terminate queue stalls original control ingress.
     (* fire_when_enabled, no_implicit_conditions *)
     rule metadata;
-        Vector#(source_slots, HybridDestinationEntry) next = readVReg(entries);
+        Vector#(HybridDestinationTableSlots#(source_slots), HybridDestinationEntry) next = readVReg(entries);
         Bool new_response = False;
-        for (Integer i=0; i<valueOf(source_slots); i=i+1) begin
+        for (Integer i=0; i<valueOf(HybridDestinationTableSlots#(source_slots)); i=i+1) begin
             if (request_sent.wget matches tagged Valid .k &&& next[i].key == k)
                 next[i].request_sent = True;
             if (response_sent.wget matches tagged Valid .k &&& next[i].key == k)
@@ -134,7 +148,7 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
         end
         if (response_received.wget matches tagged Valid {.requester,.target_port,.requester_port}) begin
             Bool found = False;
-            for (Integer i=0; i<valueOf(source_slots); i=i+1) begin
+            for (Integer i=0; i<valueOf(HybridDestinationTableSlots#(source_slots)); i=i+1) begin
                 if (next[i].valid && next[i].requested && next[i].request_sent &&
                     next[i].key.source == requester && next[i].key.source_port == requester_port &&
                     next[i].key.target_port == target_port && !next[i].completed) begin
@@ -165,9 +179,9 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
                         $display("FATAL hybrid destination request order overflow"); $finish(1);
                     end
                 end else begin
-                Maybe#(UInt#(TMax#(1,TLog#(source_slots)))) chosen = tagged Invalid;
-                Maybe#(UInt#(TMax#(1,TLog#(source_slots)))) unused = tagged Invalid;
-                for (Integer i=0; i<valueOf(source_slots); i=i+1) begin
+                Maybe#(UInt#(TMax#(1,TLog#(HybridDestinationTableSlots#(source_slots))))) chosen = tagged Invalid;
+                Maybe#(UInt#(TMax#(1,TLog#(HybridDestinationTableSlots#(source_slots))))) unused = tagged Invalid;
+                for (Integer i=0; i<valueOf(HybridDestinationTableSlots#(source_slots)); i=i+1) begin
                     if (next[i].valid && next[i].key.source == c.key.source && next[i].key.source_port == c.key.source_port)
                         chosen = tagged Valid fromInteger(i);
                     if (!next[i].valid) unused = tagged Valid fromInteger(i);
@@ -213,12 +227,13 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
                         next[index] = e;
                     end
                 end else begin
-                    $display("FATAL hybrid destination source_slots capacity exceeded"); $finish(1);
+                    $display("FATAL hybrid destination source_slots capacity exceeded limit=%0d topology=%0d",
+                        valueOf(HybridDestinationTableSlots#(source_slots)),valueOf(source_slots)); $finish(1);
                 end
                 end
             end
         end
-        for (Integer i=0; i<valueOf(source_slots); i=i+1) entries[i] <= next[i];
+        for (Integer i=0; i<valueOf(HybridDestinationTableSlots#(source_slots)); i=i+1) entries[i] <= next[i];
     endrule
 
     rule unused_class (incoming[1].notEmpty); incoming[1].deq; endrule
@@ -227,7 +242,7 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
     HybridDestinationEntry response_candidate = emptyDestinationEntry;
     HybridDestinationEntry open_candidate = emptyDestinationEntry;
     HybridDestinationEntry active_entry = emptyDestinationEntry;
-    for (Integer i=0; i<valueOf(source_slots); i=i+1) begin
+    for (Integer i=0; i<valueOf(HybridDestinationTableSlots#(source_slots)); i=i+1) begin
         let e = entries[i];
         if (e.valid && e.requested && !e.request_sent &&
             (!request_candidate.valid || e.request_order < request_candidate.request_order)) request_candidate=e;
@@ -310,6 +325,10 @@ module mkHybridDestinationEndpoint#(Location here, PortID input_port, Integer wi
             method Action clear; noAction; endmethod
         endinterface;
     end
+    method Action set_location(Location location)
+        if(!isValid(relocated) && !active && !payload.notEmpty && next_request==0 && next_response==0);
+        relocated<=tagged Valid location;
+    endmethod
     interface network_in = input_interfaces;
     interface network_out = outgoing;
     interface SendCommit requests;

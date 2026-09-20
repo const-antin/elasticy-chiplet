@@ -51,6 +51,25 @@ module mkHybridVCTransportMeshProbe(Empty);
     Vector#(4,Reg#(UInt#(32))) received <- replicateM(mkReg(0));
     Vector#(4,Reg#(UInt#(8))) requests <- replicateM(mkReg(0));
     Reg#(UInt#(32)) tail_first <- mkReg(0);
+    Reg#(Bool) random_initialized <- mkReg(False);
+    Reg#(Bool) random_stalls <- mkReg(False);
+    Reg#(Bit#(32)) random_state <- mkReg(1);
+    rule initialize_random(!random_initialized);
+        let enabled <- $test$plusargs("random-stalls");
+        let bit0 <- $test$plusargs("seed-bit0");
+        let bit1 <- $test$plusargs("seed-bit1");
+        let bit2 <- $test$plusargs("seed-bit2");
+        Bit#(3) seed={pack(bit2),pack(bit1),pack(bit0)};
+        random_state <= 32'hb79f3a21 ^ (zeroExtend(seed)*32'h10204081);
+        random_stalls <= enabled;
+        random_initialized <= True;
+        if(enabled) $display("RANDOM_STALL_SEED %0d",seed);
+    endrule
+    rule advance_random(random_initialized);
+        Bit#(32) x=random_state;
+        x=x^(x<<13); x=x^(x>>17); x=x^(x<<5);
+        random_state<=x;
+    endrule
     rule tick; cycle<=cycle+1; endrule
     rule timeout(cycle==4000);
         $display("FAIL routed transport timeout received=%0d,%0d,%0d,%0d",received[0],received[1],received[2],received[3]); $finish(1);
@@ -92,7 +111,11 @@ module mkHybridVCTransportMeshProbe(Empty);
         endrule
         // Pause the fallback consumer after some arrivals. Fence/close depend
         // on ordered arrival, not immediate application consumption.
-        rule consume(received[target]<fromInteger(count) && !(p==3 && cycle>=90 && cycle<120));
+        // Seeded stalls vary arrival/retirement/fence overlap. Remove offered
+        // backpressure before the measured private tail, whose exact rate is
+        // still checked independently of this stimulus generator.
+        rule consume(received[target]<fromInteger(count) && !(p==3 && cycle>=90 && cycle<120) &&
+            !(random_stalls && received[target]<220 && random_state[p]==1));
             ChannelMessage cm=unpack(nodes[1].destinations[target].data_out.dataout);
             if(received[target]==fromInteger(count-1)) begin
                 if(cm.body!=tagged Tag_EndToken) begin $display("FAIL routed end order"); $finish(1); end

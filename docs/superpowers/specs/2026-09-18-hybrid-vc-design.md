@@ -1,6 +1,6 @@
 # Hybrid private/E2E transport integrated with link establishment
 
-Status: design for review; RTL implementation and throughput proof are not complete.
+Status: approved design, implementation in progress; full system/chiplet integration and application throughput proof are not complete. Current component evidence is in `docs/validation/hybrid-vc/component-status.md`.
 
 Base: local `main`, commit `baec1452fb3843de6bd30368575e1ea9f27a7c88`, branch `codex/interconnect-optimization`.
 
@@ -85,14 +85,14 @@ Bound the supported live connections by physical source ports. A simple correctn
 1. At each hop, allocate a free private VC tentatively after older locally waiting contenders have had their turn. Record owner, attempt, and reverse-path context.
 2. At the first blocking hop, register the pending request before completing rollback. Release the tentative prefix; continue E2E-mode establishment to the target if this is the initial attempt.
 3. Once rollback is acknowledged, the blocker may service that record when local capacity is available. It requests a new attempt through the source-side transport engine, which restarts traversal from the path origin. The application handshake never retransmits its initial request; existing E2E traffic and grants remain active.
-4. If another hop blocks, transfer the pending record there using an acknowledged ownership handoff. Preserve age and release the new tentative prefix. At most one attempt per connection is active; a superseded queue entry is never eligible.
-5. On full success, remove the pending record and return promotion-ready. Keep the complete private path reserved until the fence or a cancellation/close cleanup finishes.
+4. Atomically remove the old pending record when retaining its internal retry notification. If another hop blocks, register the request there, preserve age, and release the new tentative prefix. At most one attempt per connection is active; no old eligible queue entry coexists with the new attempt.
+5. On full success, return promotion-ready. Keep the complete private path reserved until the fence or a cancellation/close cleanup finishes.
 
-Queue ownership uses a handoff version and an acknowledged source-side owner locator. During transfer, the old owner keeps a forwarding tombstone until the new owner and locator update are acknowledged. Cancellation follows the locator/forwarding chain and completes only when queued records, in-flight attempts, and reservations are gone. Duplicate handoff or cancellation messages are idempotent.
+Implementation refinement: the source transport serializes attempts and disables new retries once closing. Cleanup waits for the outstanding attempt's result, then traverses the connection's fixed XY route, cancelling pending records and clearing reservations before reverse acknowledgement. This replaces the originally proposed owner locator and forwarding-tombstone chain. A popped but delayed retry is harmless because closing/reused sources reject its qualified identity. Cost: cleanup visits the full route and serialized source management can delay opportunistic promotion; there is still no fabric-wide availability or ownership lookup.
 
 Service is locally oldest-first, skipping records whose local resource is unavailable. Preserve original age across handoffs; ties use source location/port/generation. Age can use a checked source timestamp in the current common-clock simulation. It is a priority label, not an availability broadcast.
 
-Use a local availability version and register-then-recheck protocol to avoid a release racing with enqueue. Queue service is bounded and fair. An attempt must not continually wake itself from its own rollback: suppress that self-notification; wake on relevant external availability changes or completion of another local contender. Availability already present at registration is serviced once after rollback. Resource changes during an attempt are latched for re-evaluation after it completes.
+Register unarmed, arm only after rollback reaches the source, and recheck local availability as a level after arming so a release before arm cannot be lost. Queue service is bounded and fair among eligible records. An XY path never revisits its blocking receiving bank, so releasing its own prefix cannot free that blocking bank and create a self-triggered retry storm. Availability already present when armed is serviced once; atomically popping the record prevents repeat notifications while the attempt is active.
 
 This policy does not guarantee immediate discovery of every newly feasible full path, globally oldest selection, or eventual private service under adversarial competition. E2E remains valid throughout. No partial path is retained indefinitely while waiting. Instrument missed opportunities and internal attempts rather than claiming optimality.
 
@@ -183,4 +183,41 @@ Instrument mode traffic, setup/internal-attempt counts, blocking hop, tentative/
 5. Integrate fences and scheduler/group lifecycle guards; run adversarial protocol tests and applicable existing application regressions.
 6. Verify sustained cycle rates and elaborated capacity; report synthesis timing, control overhead, and remaining progress assumptions.
 
-This design has been checked against the named source paths. No hybrid RTL, executable model, or new throughput benchmark has been implemented or run as part of this design draft. The ordering argument is a protocol argument; actual scheduling, credit timing, boundary isolation, and control-network progress still require implementation evidence. Claims of universal application deadlock freedom or guaranteed promotion under arbitrary contention are explicitly outside this contract.
+This design was checked against the named source paths before implementation. The ordering argument is a protocol argument; actual scheduling, credit timing, boundary isolation, and control-network progress require the separately recorded implementation evidence. Claims of universal application deadlock freedom or guaranteed promotion under arbitrary contention are explicitly outside this contract.
+
+## 12. Approved Bluesim/DAM boundary exception (September 18–19)
+
+The user subsequently approved a small extra boundary FIFO and approximately
+one cycle of extra latency if sustained throughput is retained, and explicitly
+selected Bluesim rather than Verilator. This exception applies only to the
+registered split-worker boundary; it does not enlarge interior/router banks,
+source-port buffers or destination queues. The original raw boundary remains
+available with its unchanged single stage and reservation semantics.
+
+The candidate registered receiver adds `HybridDataVCs` shared skid-pool payload
+slots (four at defaults), with oldest-eligible removal rather than head-only
+service. Its per-VC outstanding allowance is bank depth plus one, including
+forward in-flight data. Credits return on actual receiving-bank dequeue and
+are reusable after one reverse communication cycle. The physical forward
+transport stage remains separately counted. A shared pool replaces the first
+per-VC-slot candidate because mixed-VC arbitration could leave a VC's slot
+occupied while that VC still had valid outstanding credits.
+
+The implementation must show every valid arrival fits, strict per-VC ordering,
+fair service after blocked VCs recover under continuing competition, and one
+token/cycle on eligible data links. Report physical slots and latency explicitly;
+do not infer full-system or promotion/close correctness from the isolated data
+adapter. Receiver-local empty is not an in-flight drain or rebind fence.
+
+## 13. Interim connection-metadata compile limit
+
+The user requested a grid-independent storage-table limit starting at 20 to
+reduce compilation cost. `HYBRID_DESTINATION_CONNECTIONS` now bounds the
+destination's tracked physical source records per input, clamped to the
+topology source count. Unlike a payload buffer, these records cover both
+private/E2E modes and retain completed-generation history. Exceeding the bound
+is an explicit simulation failure; transparent waiting, eviction and record
+reclamation are not implemented. A workload using more distinct sources per
+input must compile with a larger limit. This interim checked restriction was
+disclosed during implementation; it is not a claim of a general 20-live-E2E
+admission policy. Setup pending storage still covers the full topology.

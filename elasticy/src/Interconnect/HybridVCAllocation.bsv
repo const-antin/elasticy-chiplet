@@ -132,8 +132,14 @@ typedef struct {
     HybridControl control;
 } HybridPending deriving (Bits, Eq, FShow);
 
+typedef struct {
+    UInt#(TMax#(1, TLog#(capacity))) slot;
+    HybridPending request;
+} HybridPendingChoice#(numeric type capacity) deriving (Bits);
+
 interface HybridPendingQueue#(numeric type capacity);
     method Bool can_enq(HybridConnectionKey key);
+    method Bool contains(HybridConnectionKey key);
     method Action enq(HybridPending request);
     method ActionValue#(HybridPending) oldest;
     method Action cancel(HybridConnectionKey key);
@@ -147,23 +153,46 @@ endinterface
 module mkHybridPendingQueue(HybridPendingQueue#(capacity))
     provisos (Add#(1, spare, capacity));
     Vector#(capacity, Reg#(Maybe#(HybridPending))) entries <- replicateM(mkReg(tagged Invalid));
-    Maybe#(UInt#(TMax#(1, TLog#(capacity)))) winner = tagged Invalid;
-    HybridPending best = ?;
-    UInt#(TLog#(TAdd#(capacity, 1))) occupancy = 0;
-    for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-        if (entries[i] matches tagged Valid .candidate) begin
-            occupancy = occupancy + 1;
-            if (!isValid(winner) || candidate.age < best.age ||
-                (candidate.age == best.age && pack(candidate.key) < pack(best.key))) begin
-                winner = tagged Valid fromInteger(i);
-                best = candidate;
+    function Maybe#(HybridPendingChoice#(capacity)) pickOlder(
+        Maybe#(HybridPendingChoice#(capacity)) left,
+        Maybe#(HybridPendingChoice#(capacity)) right);
+        Maybe#(HybridPendingChoice#(capacity)) result = right;
+        if (left matches tagged Valid .l) begin
+            result = left;
+            if (right matches tagged Valid .r) begin
+                let a = l.request;
+                let b = r.request;
+                if (b.age < a.age ||
+                    (b.age == a.age && pack(b.key) < pack(a.key)) ||
+                    (b.age == a.age && pack(b.key) == pack(a.key) &&
+                     r.slot < l.slot))
+                    result = right;
             end
         end
+        return result;
+    endfunction
+    Vector#(capacity, Maybe#(HybridPendingChoice#(capacity))) oldest_choices = newVector;
+    UInt#(TLog#(TAdd#(capacity, 1))) occupancy = 0;
+    for (Integer i = 0; i < valueOf(capacity); i = i + 1) begin
+        oldest_choices[i] = tagged Invalid;
+        if (entries[i] matches tagged Valid .candidate) begin
+            occupancy = occupancy + 1;
+            oldest_choices[i] = tagged Valid HybridPendingChoice {
+                slot: fromInteger(i), request: candidate };
+        end
+    end
+    let oldest_winner = fold(pickOlder, oldest_choices);
     method Bool can_enq(HybridConnectionKey key);
         Bool space = occupancy < fromInteger(valueOf(capacity));
         for (Integer i = 0; i < valueOf(capacity); i = i + 1)
             if (entries[i] matches tagged Valid .e &&& e.key == key) space = True;
         return space;
+    endmethod
+    method Bool contains(HybridConnectionKey key);
+        Bool found = False;
+        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
+            if (entries[i] matches tagged Valid .e &&& e.key == key) found = True;
+        return found;
     endmethod
     method Action enq(HybridPending request);
         Bool found = False;
@@ -190,10 +219,11 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
             $display("FATAL hybrid pending queue overflow: admission contract violated"); $finish(1);
         end
     endmethod
-    method ActionValue#(HybridPending) oldest if (isValid(winner));
+    method ActionValue#(HybridPending) oldest if (isValid(oldest_winner));
+        let choice = fromMaybe(?, oldest_winner);
         for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (fromMaybe(?, winner) == fromInteger(i)) entries[i] <= tagged Invalid;
-        return best;
+            if (choice.slot == fromInteger(i)) entries[i] <= tagged Invalid;
+        return choice.request;
     endmethod
     method Action cancel(HybridConnectionKey key);
         for (Integer i = 0; i < valueOf(capacity); i = i + 1)
@@ -202,19 +232,22 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
     endmethod
     method UInt#(TLog#(TAdd#(capacity, 1))) count = occupancy;
     method Maybe#(HybridPending) eligible(Bit#(4) available);
+        Vector#(capacity, Maybe#(HybridPendingChoice#(capacity))) eligible_choices = newVector;
         Maybe#(HybridPending) result = tagged Invalid;
-        HybridPending selected = ?;
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
+        for (Integer i = 0; i < valueOf(capacity); i = i + 1) begin
+            eligible_choices[i] = tagged Invalid;
             if (entries[i] matches tagged Valid .e &&& e.armed) begin
                 Bool free = False;
                 for (Integer d = 0; d < 4; d = d + 1)
                     free = free || (e.incoming == unpack(fromInteger(d)) && available[d] == 1);
-                if (free && (!isValid(result) || e.age < selected.age ||
-                    (e.age == selected.age && pack(e.key) < pack(selected.key)))) begin
-                    selected = e;
-                    result = tagged Valid e;
-                end
+                if (free)
+                    eligible_choices[i] = tagged Valid HybridPendingChoice {
+                        slot: fromInteger(i), request: e };
             end
+        end
+        let selected = fold(pickOlder, eligible_choices);
+        if (selected matches tagged Valid .choice)
+            result = tagged Valid choice.request;
         return result;
     endmethod
     method Action arm(HybridConnectionKey key, HybridCounter attempt);

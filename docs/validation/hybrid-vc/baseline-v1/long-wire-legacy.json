@@ -1,0 +1,21 @@
+{
+  "messages": 512,
+  "first_cycle": 691,
+  "last_cycle": 1418,
+  "trimmed_each_end": 32,
+  "measured_messages": 448,
+  "transfers_per_cycle": 0.6995305164319249,
+  "gap_histogram": {
+    "1": 415,
+    "7": 32
+  },
+  "one_per_cycle": false,
+  "distance_hops": 8,
+  "start_to_first_output_cycles": 687,
+  "program_cycles_including_setup_close": 1417,
+  "source_nic_gap_cycles": 216,
+  "first_window_reuse_cycles": 20,
+  "backend": "baseline",
+  "short": false,
+  "instructions_sha256": "a6d452e5be46e539e39b7f44a6670f21ad18487d2f11a2d5ad8d8dbf1a04d98c"
+}

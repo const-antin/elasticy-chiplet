@@ -387,4 +387,38 @@ module mkHybridVCDestinationResponderIdentityProbe(Empty);
         check(False,"wrong physical responder accepted for matching request");
     endseq);
 endmodule
+// The advertised topology bound remains larger than the configurable metadata
+// pool. A third distinct source must be rejected with a limit of two, even
+// though the topology itself supports four sources. This is a checked workload
+// limit, not transparent backpressure/reclamation of completed tombstones.
+`ifndef LIMIT_PROBE_SOURCES
+`define LIMIT_PROBE_SOURCES 4
+`endif
+`ifndef LIMIT_PROBE_RECORDS
+`define LIMIT_PROBE_RECORDS 3
+`endif
+module mkHybridDestinationConnectionLimitProbe(Empty);
+    Location here = Location{x:1,y:1};
+    HybridDestinationEndpoint#(`LIMIT_PROBE_SOURCES) dut <- mkHybridDestinationEndpoint(here,0,14);
+    Reg#(UInt#(32)) offered <- mkReg(0);
+    Reg#(Bool) overflow <- mkReg(False);
+    rule offer(offered < fromInteger(`LIMIT_PROBE_RECORDS) + (overflow ? 1 : 0));
+        HybridControl c = unpack(0);
+        c.tag = HInitialMode;
+        c.key.source = Location{x:truncate(offered+2),y:0};
+        c.key.target = here; c.key.generation = 1;
+        c.key.target_port.pid = 0;
+        c.target = here;
+        c.private_possible = unpack(pack(offered)[0]);
+        dut.network_in[2].enq(c);
+        offered <= offered+1;
+    endrule
+    mkAutoFSM(seq
+        action let extra <- $test$plusargs("overflow"); overflow <= extra; endaction
+        await(offered == fromInteger(`LIMIT_PROBE_RECORDS) + (overflow ? 1 : 0));
+        repeat(8) noAction;
+        $display("PASS mkHybridDestinationConnectionLimitProbe admitted=%0d",offered);
+        $finish(0);
+    endseq);
+endmodule
 endpackage

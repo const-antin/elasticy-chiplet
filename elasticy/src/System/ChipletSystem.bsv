@@ -9,7 +9,9 @@ import Parameters::*;
 import Types::*;
 import InterconnectTypes::*;
 import CommitIfc::*;
+`ifndef HYBRID_VC
 import VCInterconnect::*;
+`endif
 import MultiChipSystem::*;
 import ModernHeteroSystem::*;
 import ModernHeteroSystemImports::*;
@@ -19,8 +21,11 @@ import ChipletBandwidth::*;
 import SynthChipletBandwidth::*;
 import GetPut::*;
 import AddressStream::*;
+`ifdef HYBRID_VC
+import HybridChipletLinks::*;
+`endif
 
-typedef TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT) CHIPLET_SIDE_PORTS;
+typedef CHIPLET_BW_PORTS CHIPLET_SIDE_PORTS;
 
 interface ChipletSystem;
     // External memory ports indexed [cy * CHIPS_X + cx][io].
@@ -37,6 +42,7 @@ endinterface
 // The staging FIFO is on the source side. Only its dequeue/neighbor enqueue
 // constitutes a boundary transfer and spends bandwidth permission. Normal
 // fabric flow-control credits remain distinct and travel on ungated links.
+`ifndef HYBRID_VC
 module mkChipletDataLane#(
     SendCommit#(VCFlit#(ChannelMessageBits)) source,
     function Action put(VCFlit#(ChannelMessageBits) flit),
@@ -58,6 +64,7 @@ module mkChipletDataLane#(
         ingress.take();
     endrule
 endmodule
+`endif
 
 module mkChipletSystem(ChipletSystem);
     Integer nx = valueOf(CHIPS_X);
@@ -122,11 +129,18 @@ module mkChipletSystem(ChipletSystem);
             Integer a = cy*nx + cx;
             Integer b = a + 1;
             for (Integer y = 0; y < h; y = y + 1) begin
+`ifdef HYBRID_VC
+                mkHybridBudgetedLane(chips[a].hybrid_edge_right[y], chips[b].hybrid_edge_left[y],
+                    budgets[a][3].ports[y], budgets[b][6].ports[y]);
+                mkHybridBudgetedLane(chips[b].hybrid_edge_left[y], chips[a].hybrid_edge_right[y],
+                    budgets[b][7].ports[y], budgets[a][2].ports[y]);
+`else
                 mkChipletDataLane(chips[a].data_edge_right[y].out_0, chips[b].data_edge_left[y].put_a,
                     budgets[a][3].ports[y], budgets[b][6].ports[y]);
                 mkChipletDataLane(chips[b].data_edge_left[y].out_0, chips[a].data_edge_right[y].put_a,
                     budgets[b][7].ports[y], budgets[a][2].ports[y]);
                 mkVCEdgeFifoLink(chips[a].credit_edge_right[y], chips[b].credit_edge_left[y]);
+`endif
             end
         end
 
@@ -136,11 +150,18 @@ module mkChipletSystem(ChipletSystem);
             Integer a = cy*nx + cx;
             Integer b = a + nx;
             for (Integer x = 0; x < w; x = x + 1) begin
+`ifdef HYBRID_VC
+                mkHybridBudgetedLane(chips[a].hybrid_edge_bottom[x], chips[b].hybrid_edge_top[x],
+                    budgets[a][5].ports[x], budgets[b][0].ports[x]);
+                mkHybridBudgetedLane(chips[b].hybrid_edge_top[x], chips[a].hybrid_edge_bottom[x],
+                    budgets[b][1].ports[x], budgets[a][4].ports[x]);
+`else
                 mkChipletDataLane(chips[a].data_edge_bottom[x].out_0, chips[b].data_edge_top[x].put_a,
                     budgets[a][5].ports[x], budgets[b][0].ports[x]);
                 mkChipletDataLane(chips[b].data_edge_top[x].out_0, chips[a].data_edge_bottom[x].put_a,
                     budgets[b][1].ports[x], budgets[a][4].ports[x]);
                 mkVCEdgeFifoLink(chips[a].credit_edge_bottom[x], chips[b].credit_edge_top[x]);
+`endif
             end
         end
 

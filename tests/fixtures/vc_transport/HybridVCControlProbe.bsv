@@ -2,6 +2,7 @@ package HybridVCControlProbe;
 import Vector::*;
 import FIFOF::*;
 import StmtFSM::*;
+import RWire::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
@@ -99,5 +100,70 @@ module mkHybridVCControlProbe(Empty);
             $finish(0);
         endaction
     endseq);
+endmodule
+
+// Return one credit for each committed receiving-bank dequeue, independently
+// of class/direction and even after all queues have filled under backpressure.
+module mkHybridControlCreditProbe(Empty);
+    Location here = Location {x: 1, y: 1};
+    HybridControlRouter router <- mkHybridControlRouter(here);
+    Reg#(UInt#(32)) cycle <- mkReg(0);
+    Vector#(3, Vector#(4, Reg#(UInt#(8)))) sent <- replicateM(replicateM(mkReg(0)));
+    Vector#(3, Vector#(4, Reg#(UInt#(8)))) got <- replicateM(replicateM(mkReg(0)));
+    Vector#(3, Vector#(4, PulseWire)) accepted <- replicateM(replicateM(mkPulseWire));
+    Vector#(3, Reg#(UInt#(32))) credit_count <- replicateM(mkReg(0));
+    rule tick;
+        cycle <= cycle + 1;
+        if (cycle > 200) begin $display("FAIL control-credit timeout"); $finish(1); end
+    endrule
+    for (Integer c = 0; c < 3; c = c + 1) begin
+        rule permissions;
+            router.planes[c].local_ready(cycle >= 7 && !(cycle >= 20 && cycle < 25) ? 5'b01111 : 0);
+        endrule
+        for (Integer p = 0; p < 4; p = p + 1) begin
+            rule inject (sent[c][p] < 32);
+                HybridControl f = unpack(0);
+                f.tag = HGrant;
+                f.key.source = here;
+                f.key.source_port = fromInteger(p);
+                f.key.target_port.pid = fromInteger(p);
+                f.target = here;
+                f.count = zeroExtend(sent[c][p]);
+                router.planes[c].mesh_in[p].enq(f);
+                sent[c][p] <= sent[c][p] + 1;
+            endrule
+            rule drain;
+                let f = router.planes[c].local_out[p].dataout;
+                if (f.count != zeroExtend(got[c][p])) begin
+                    $display("FAIL control-credit payload order"); $finish(1);
+                end
+                router.planes[c].local_out[p].ack;
+                accepted[c][p].send;
+                got[c][p] <= got[c][p] + 1;
+            endrule
+        end
+        rule observe;
+            Bit#(4) expected = 0;
+            for (Integer p = 0; p < 4; p = p + 1)
+                expected[p] = pack(accepted[c][p]);
+            let actual = router.planes[c].mesh_returned;
+            if (actual != expected) begin
+                $display("FAIL control-credit events class=%0d expected=%b actual=%b", c, expected, actual);
+                $finish(1);
+            end
+            credit_count[c] <= credit_count[c] + zeroExtend(countOnes(actual));
+        endrule
+    end
+    Bool complete = True;
+    for (Integer c = 0; c < 3; c = c + 1)
+        for (Integer p = 0; p < 4; p = p + 1) complete = complete && got[c][p] == 32;
+    rule finish (complete);
+        for (Integer c = 0; c < 3; c = c + 1)
+            if (credit_count[c] != 128) begin
+                $display("FAIL control-credit count class=%0d count=%0d", c, credit_count[c]); $finish(1);
+            end
+        $display("PASS mkHybridControlCreditProbe");
+        $finish(0);
+    endrule
 endmodule
 endpackage

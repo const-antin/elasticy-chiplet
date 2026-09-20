@@ -51,7 +51,7 @@ struct Config {
     #[serde(default = "quiet_cycles")]
     quiet_cycles: u64,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Model {
     grid_n: usize,
     width: usize,
@@ -60,6 +60,24 @@ struct Model {
     data_words: usize,
     config_words: usize,
     protocol_version: u32,
+    #[serde(default)]
+    transport_mode: u32,
+    #[serde(default)]
+    data_bits: u32,
+    #[serde(default)]
+    control_bits: u32,
+    #[serde(default)]
+    data_vcs: u32,
+    #[serde(default)]
+    data_depth: u32,
+    #[serde(default)]
+    control_depth: u32,
+    #[serde(default)]
+    skid_slots: u32,
+    #[serde(default)]
+    grid_x: usize,
+    #[serde(default)]
+    grid_y: usize,
 }
 #[derive(Clone, Debug, Default)]
 struct Control {
@@ -102,6 +120,8 @@ struct Report {
     grid: (usize, usize),
     grid_n: usize,
     channel_depth: usize,
+    host_ticks_per_cycle: u64,
+    transport_mode: u32,
     directed_channels: usize,
     instructions: usize,
     simulated_cycles: u64,
@@ -352,7 +372,6 @@ fn check_log(path: &Path) -> Result<()> {
 pub fn run(path: &Path) -> Result<()> {
     let config: Config =
         serde_json::from_slice(&fs::read(path)?).context("fabric configuration")?;
-    let geometry = Geometry::new(config.grid_n, config.grid_x, config.grid_y)?;
     ensure!(config.period > 0, "bandwidth period must be positive");
     ensure!(
         (1..=4096).contains(&config.epoch_cycles),
@@ -381,13 +400,26 @@ pub fn run(path: &Path) -> Result<()> {
     let model: Model = serde_json::from_slice(&fs::read(
         config.model.parent().unwrap().join("model.json"),
     )?)?;
+    let geometry = if model.transport_mode == 0 {
+        Geometry::new(config.grid_n, config.grid_x, config.grid_y)?
+    } else {
+        Geometry::with_mode(config.grid_n, config.grid_x, config.grid_y, model.transport_mode)?
+    };
     ensure!(
-        model.protocol_version == 3
+        (model.protocol_version == 3 || model.protocol_version == 4)
+            && (model.protocol_version == 4 || model.transport_mode == 0)
             && model.grid_n == config.grid_n
             && (model.width, model.height, model.lanes)
                 == (geometry.width, geometry.height, geometry.lanes),
         "model geometry/protocol does not match requested fabric"
     );
+    if model.protocol_version == 4 {
+        ensure!((model.grid_x, model.grid_y) == (config.grid_x, config.grid_y),
+                "compiled model topology differs from requested fabric");
+    }
+    let hybrid = model.transport_mode == 1;
+    let clock_scale = if hybrid { 2 } else { 1 };
+    let channel_depth = if hybrid { 1 } else { 20 };
     ensure!(
         (1..=4096).contains(&model.data_words) && (1..=4096).contains(&model.config_words),
         "invalid model ABI widths"
@@ -402,7 +434,7 @@ pub fn run(path: &Path) -> Result<()> {
     let bandwidth_start = 8 * count as u64;
     let start_cycle = (9 + configs.len() as u64).max(bandwidth_start + 1);
     ensure!(
-        config.max_cycles < u64::MAX - config.epoch_cycles
+        config.max_cycles < u64::MAX / clock_scale - config.epoch_cycles
             && config.max_cycles > start_cycle
             && config.quiet_cycles < config.max_cycles - start_cycle,
         "max_cycles too short for startup and completion, or too large"
@@ -431,7 +463,7 @@ pub fn run(path: &Path) -> Result<()> {
         .map(|_| (0..geometry.lanes).map(|_| None).collect())
         .collect();
     for &(a, ap, b, bp) in &mesh {
-        let (tx, rx) = program.bounded::<Flit>(20);
+        let (tx, rx) = program.bounded::<Flit>(channel_depth);
         outputs[a][ap] = Some(tx);
         inputs[b][bp] = Some(rx);
     }
@@ -460,6 +492,7 @@ pub fn run(path: &Path) -> Result<()> {
         let instruction_count = configs.len();
         let data_words = model.data_words;
         let config_words = model.config_words;
+        let expected_model = model.clone();
         context.set_run(move |time| {
             checked_context(time, &group, &format!("chiplet {index}"), |time| {
                 let log = cfg.run_dir.join(format!("chip_{index}.log"));
@@ -480,6 +513,18 @@ pub fn run(path: &Path) -> Result<()> {
                     ),
                     "worker hello differs from model ABI"
                 );
+                let hello = &worker.hello;
+                ensure!(hello.protocol_version == expected_model.protocol_version &&
+                        hello.transport_mode == expected_model.transport_mode,
+                        "worker transport/protocol differs from model ABI");
+                if expected_model.protocol_version == 4 {
+                    ensure!((hello.data_bits, hello.control_bits, hello.data_vcs, hello.data_depth,
+                             hello.control_depth, hello.skid_slots, hello.grid_x as usize, hello.grid_y as usize)
+                        == (expected_model.data_bits, expected_model.control_bits, expected_model.data_vcs,
+                            expected_model.data_depth, expected_model.control_depth, expected_model.skid_slots,
+                            expected_model.grid_x, expected_model.grid_y),
+                        "worker transport descriptor differs from model ABI");
+                }
                 let x = (index % cfg.grid_x) * geometry.width;
                 let y = (index / cfg.grid_x) * geometry.height;
                 let mut report = NodeReport {
@@ -517,14 +562,14 @@ pub fn run(path: &Path) -> Result<()> {
                         let reply = if cycle == 0 {
                             let reply = worker.set_location(x as u32, y as u32)?;
                             ensure!(reply.status & 32 != 0, "hardware location not accepted");
-                            ack.enqueue(time, ChannelElement::new(time.tick() + 1, true))?;
+                            ack.enqueue(time, ChannelElement::new(Time::new(clock_scale), true))?;
                             report.location_acknowledged = true;
                             reply
                         } else {
                             let command = match control.peek() {
                                 PeekResult::Something(element) if element.time <= time.tick() => {
                                     ensure!(
-                                        element.time.time() == cycle,
+                                        element.time.time() == cycle * clock_scale,
                                         "late configuration message"
                                     );
                                     Some(control.dequeue(time)?.data)
@@ -558,6 +603,15 @@ pub fn run(path: &Path) -> Result<()> {
                                         && budgets[side].1.available(port)
                                 })
                                 .collect();
+                            // Guaranteed credit-backed inputs are removed before output
+                            // capacity queries. No hardware clock occurs between pop and
+                            // step; missing ACK is fatal, never a silently lost flit.
+                            if hybrid {
+                                for (lane, _) in &incoming {
+                                    input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                }
+                                time.advance(Time::new(cycle * clock_scale + 1));
+                            }
                             let mut ready = vec![false; geometry.lanes];
                             for (lane, tx) in output.iter().enumerate() {
                                 if let Some(tx) = tx {
@@ -594,8 +648,12 @@ pub fn run(path: &Path) -> Result<()> {
                             }
                             let mut used = vec![vec![false; geometry.side_ports()]; 4];
                             for (lane, _) in &incoming {
+                                ensure!(!hybrid || reply.received[*lane as usize],
+                                        "credit-backed hybrid input was not acknowledged");
                                 if reply.received[*lane as usize] {
-                                    input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                    if !hybrid {
+                                        input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                    }
                                     report.received += 1;
                                     if (*lane as usize) < geometry.data_lanes() {
                                         let (side, port) = geometry.side_port(*lane as usize);
@@ -617,14 +675,14 @@ pub fn run(path: &Path) -> Result<()> {
                                 );
                                 output[lane].as_ref().unwrap().enqueue(
                                     time,
-                                    ChannelElement::new(time.tick() + 1, Flit(words.clone())),
+                                    ChannelElement::new(Time::new((cycle+1)*clock_scale), Flit(words.clone())),
                                 )?;
                                 report.sent += 1;
                             }
                             reply
                         };
                         ensure!(
-                            reply.cycle == cycle && time.tick().time() == cycle,
+                            reply.cycle == cycle && time.tick().time() == cycle*clock_scale + if hybrid && cycle != 0 {1} else {0},
                             "hardware/DAM clock drift"
                         );
                         if cycle < 2 {
@@ -636,11 +694,11 @@ pub fn run(path: &Path) -> Result<()> {
                             sent: reply.outputs.len() as u64,
                             received: reply.received.iter().filter(|&&v| v).count() as u64,
                         });
-                        time.incr_cycles(1);
+                        time.advance(Time::new((cycle+1)*clock_scale));
                     }
                     // Publishing E before the coordination wait is essential for causality.
                     ensure!(
-                        time.tick().time() == end,
+                        time.tick().time() == end*clock_scale,
                         "epoch ended at wrong logical tick"
                     );
                     if group.arrive(index, begin, history)? {
@@ -675,13 +733,13 @@ pub fn run(path: &Path) -> Result<()> {
                 );
             }
             writer_group.check()?;
-            time.advance(Time::new(8));
+            time.advance(Time::new(8*clock_scale));
             for words in configs {
                 for tx in &broadcasts {
                     tx.enqueue(
                         time,
                         ChannelElement::new(
-                            time.tick() + 1,
+                            time.tick() + clock_scale,
                             Control {
                                 opcode: 1,
                                 config: words.clone(),
@@ -689,14 +747,14 @@ pub fn run(path: &Path) -> Result<()> {
                         ),
                     )?;
                 }
-                time.incr_cycles(1);
+                time.incr_cycles(clock_scale);
             }
-            time.advance(Time::new(start_cycle - 1));
+            time.advance(Time::new((start_cycle - 1)*clock_scale));
             for tx in &broadcasts {
                 tx.enqueue(
                     time,
                     ChannelElement::new(
-                        time.tick() + 1,
+                        time.tick() + clock_scale,
                         Control {
                             opcode: 2,
                             config: Vec::new(),
@@ -724,7 +782,8 @@ pub fn run(path: &Path) -> Result<()> {
     ensure!(nodes.len() == count, "missing node completion reports");
     let nodes = std::mem::take(&mut *nodes);
     let report = Report { grid: (config.grid_x, config.grid_y), grid_n: config.grid_n,
-        channel_depth: 20, directed_channels: mesh.len(), instructions: config_count,
+        channel_depth, host_ticks_per_cycle: clock_scale, transport_mode: model.transport_mode,
+        directed_channels: mesh.len(), instructions: config_count,
         simulated_cycles, global_done_cycle, execution_cycles: global_done_cycle - start_cycle, start_cycle,
         observed_quiet_cycles: simulated_cycles - global_done_cycle, wall_seconds: start.elapsed().as_secs_f64(),
         boundary_transfers: nodes.iter().map(|n| n.sent).sum(), credits: config.credits, period: config.period,

@@ -18,6 +18,12 @@ import HybridVCProtocol::*;
 `ifndef HYBRID_CONTROL_DEPTH
 `define HYBRID_CONTROL_DEPTH 2
 `endif
+// Temporary checked workload bound, independent of mesh size. Counts tracked
+// physical source connections per destination input, including private mode
+// and completed-generation tombstones; it is not a payload-buffer depth.
+`ifndef HYBRID_DESTINATION_CONNECTIONS
+`define HYBRID_DESTINATION_CONNECTIONS 20
+`endif
 
 typedef `HYBRID_DATA_VCS HybridDataVCs;
 typedef `HYBRID_E2E_VCS HybridE2EVCs;
@@ -26,6 +32,7 @@ typedef `HYBRID_DIRECTION_SLOTS HybridDirectionSlots;
 typedef TDiv#(HybridDirectionSlots, HybridDataVCs) HybridVCDepth;
 typedef `HYBRID_DESTINATION_SLOTS HybridDestinationSlots;
 typedef `HYBRID_CONTROL_DEPTH HybridControlDepth;
+typedef `HYBRID_DESTINATION_CONNECTIONS HybridDestinationConnections;
 typedef Bit#(TMax#(1, TLog#(HybridDataVCs))) HybridVCID;
 
 // Router directions are local resource indices, never endpoint port numbers.

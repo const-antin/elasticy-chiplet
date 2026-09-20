@@ -3,6 +3,7 @@ import Vector::*;
 import FIFOF::*;
 import GetPut::*;
 import RWire::*;
+import ConfigReg::*;
 import Assert::*;
 import CommitIfc::*;
 import Parameters::*;
@@ -21,11 +22,17 @@ interface HybridDataIngress;
     method Bit#(HybridDataVCs) reservation_ready;
     method Action reserve(HybridVCID vc);
     method Action put_reserved(HybridDataFlit flit);
+    // Optional registered boundary: one pulse per committed bank dequeue.
+    // The adapter, not a remote readiness snapshot, accounts outstanding flits.
+    method Bit#(HybridDataVCs) returned;
+    method Action boundary_held(Bit#(HybridDataVCs) mask);
 endinterface
 
 // Distinct physical permission ports preserve four-way concurrency across a
 // synthesis boundary. The public wrapper keeps the direction-valued helper.
 interface HybridVCRouterCore;
+    // Optional once before bindings, reservations or payload traffic.
+    method Action set_location(Location location);
     interface Vector#(4, HybridDataIngress) mesh_in;
     interface Vector#(4, SendCommit#(HybridDataFlit)) mesh_out;
     interface Vector#(4, FIFOF#(HybridDataFlit)) local_in;
@@ -36,6 +43,7 @@ interface HybridVCRouterCore;
 endinterface
 
 interface HybridVCRouter;
+    method Action set_location(Location location);
     interface Vector#(4, HybridDataIngress) mesh_in;
     interface Vector#(4, SendCommit#(HybridDataFlit)) mesh_out;
     interface Vector#(4, FIFOF#(HybridDataFlit)) local_in;
@@ -55,7 +63,9 @@ function Bool validClass(HybridDataFlit f);
 endfunction
 
 (* synthesize *)
-module mkHybridVCRouterCore#(Location location)(HybridVCRouterCore);
+module mkHybridVCRouterCore#(Location initial_location)(HybridVCRouterCore);
+    Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
+    Location location=fromMaybe(initial_location,relocated);
     staticAssert(valueOf(HybridPrivateVCs) > 0 && valueOf(HybridE2EVCs) > 0,
                  "Hybrid router requires both private and fallback VCs");
     staticAssert(valueOf(HybridVCDepth) > 0 &&
@@ -78,6 +88,7 @@ module mkHybridVCRouterCore#(Location location)(HybridVCRouterCore);
     Vector#(4, Vector#(HybridDataVCs, PulseWire)) enqueued <- replicateM(replicateM(mkPulseWire));
     Vector#(4, Vector#(HybridDataVCs, PulseWire)) dequeued <- replicateM(replicateM(mkPulseWire));
     Vector#(4, Wire#(Bit#(HybridDataVCs))) permissions <- replicateM(mkDWire(0));
+    Vector#(4, Wire#(Bit#(HybridDataVCs))) boundary_occupancy <- replicateM(mkDWire(0));
     Wire#(Bit#(4)) destination <- mkDWire(0);
 
     // These wires are combinational snapshots, not additional payload slots.
@@ -247,6 +258,15 @@ module mkHybridVCRouterCore#(Location location)(HybridVCRouterCore);
                 incoming[d].wset(f);
                 reserved_arrival[d] <= True;
             endmethod
+            method Bit#(HybridDataVCs) returned;
+                Bit#(HybridDataVCs) mask = 0;
+                for (Integer v = 0; v < valueOf(HybridDataVCs); v = v + 1)
+                    mask[v] = pack(dequeued[d][v]);
+                return mask;
+            endmethod
+            method Action boundary_held(Bit#(HybridDataVCs) mask);
+                boundary_occupancy[d] <= mask;
+            endmethod
         endinterface;
     end
     for (Integer o = 0; o < 8; o = o + 1) begin
@@ -259,6 +279,9 @@ module mkHybridVCRouterCore#(Location location)(HybridVCRouterCore);
             endmethod
         endinterface;
     end
+    method Action set_location(Location here) if(!isValid(relocated));
+        relocated<=tagged Valid here;
+    endmethod
     interface mesh_in = ingress_ifc;
     interface mesh_out = take(output_ifc);
     interface local_in = injection;
@@ -283,7 +306,7 @@ module mkHybridVCRouterCore#(Location location)(HybridVCRouterCore);
                         Bool promised_now = False;
                         if (reservations[d].wget matches tagged Valid .rv)
                             promised_now = rv == fromInteger(v);
-                        if ((occupied[d][v] || arriving || promised_slots[d][v] != 0 || promised_now) && binding != bindings[d][v]) begin
+                        if ((occupied[d][v] || arriving || promised_slots[d][v] != 0 || promised_now || boundary_occupancy[d][v] == 1) && binding != bindings[d][v]) begin
                             $display("HYBRID_ROUTER_INVALID binding_not_empty direction=%0d vc=%0d", d, v);
                             $finish(1);
                         end else if (binding != bindings[d][v]) bindings[d][v] <= binding;
@@ -294,6 +317,7 @@ endmodule
 
 module mkHybridVCRouter#(Location location)(HybridVCRouter);
     HybridVCRouterCore core <- mkHybridVCRouterCore(location);
+    method Action set_location(Location here)=core.set_location(here);
     interface mesh_in = core.mesh_in;
     interface mesh_out = core.mesh_out;
     interface local_in = core.local_in;

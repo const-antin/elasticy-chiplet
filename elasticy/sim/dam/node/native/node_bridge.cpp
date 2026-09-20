@@ -20,6 +20,8 @@ namespace {
 constexpr uint32_t magic = 0x43484c54, max_lanes = 1024, mask_capacity = 32;
 int socket_fd = -1;
 uint32_t dw = 0, cw = 0, grid_w = 0, grid_h = 0, lanes = 0, mask_words = 0;
+uint32_t protocol_version = 0, plane_lanes = 0;
+uint32_t descriptor[9]{};
 uint32_t input_mask[mask_capacity]{}, ready_mask[mask_capacity]{}, staged_mask[mask_capacity]{};
 bool frame_open = false, location_seen = false, start_seen = false;
 uint32_t frame_opcode = 0;
@@ -71,13 +73,51 @@ void write_word(uint32_t word) {
     unsigned char p[4] = {static_cast<unsigned char>(word), static_cast<unsigned char>(word >> 8), static_cast<unsigned char>(word >> 16), static_cast<unsigned char>(word >> 24)};
     transfer(p, 4, true);
 }
-void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
-    if (data_words != 34 || config_words == 0 || config_words > 4096 || width < 3 || width > 63 ||
+uint32_t lane_bits(uint32_t lane) {
+    if (protocol_version == 3) return 1086;
+    const uint32_t plane = lane / plane_lanes;
+    if (plane == 0) return descriptor[1];
+    if (descriptor[0] == 1 && plane == 4) return descriptor[3] + 3;
+    return descriptor[2];
+}
+void validate_payload(const uint32_t* payload, uint32_t lane) {
+    const uint32_t bits = lane_bits(lane);
+    const uint32_t used_words = (bits + 31) / 32;
+    if ((bits % 32 && (payload[used_words - 1] >> (bits % 32))) != 0)
+        fail("lane padding is nonzero");
+    for (uint32_t word = used_words; word < dw; ++word)
+        if (payload[word]) fail("lane padding is nonzero");
+}
+void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words,
+                    uint32_t width, uint32_t height, const uint32_t* fields) {
+    if (config_words == 0 || config_words > 4096 || width < 3 || width > 63 ||
         !(width & 1u) || height != width + 1 || height > 64) fail("invalid geometry/vector size");
-    lanes = 4 * (width + height);
+    plane_lanes = 2 * (width + height);
+    if (version == 3) {
+        if (data_words != 34) fail("invalid geometry/vector size");
+        lanes = 2 * plane_lanes;
+    } else if (version == 4 && fields) {
+        const uint32_t mode = fields[0], data_bits = fields[1], control_bits = fields[2];
+        const uint32_t vcs = fields[3], depth = fields[4], control_depth = fields[5];
+        const uint32_t skid = fields[6], grid_x = fields[7], grid_y = fields[8];
+        if (mode > 1 || data_words == 0 || data_words > 4096 || data_bits == 0 ||
+            control_bits == 0 || data_bits > data_words * 32 || control_bits > data_words * 32 ||
+            grid_x == 0 || grid_y == 0 || grid_x > 64 / width || grid_y > 64 / height)
+            fail("invalid v4 descriptor");
+        if ((mode == 0 && (vcs || depth || control_depth || skid)) ||
+            (mode == 1 && (vcs < 2 || vcs > 32 || depth == 0 || control_depth < 2 || skid != vcs)))
+            fail("invalid v4 transport descriptor");
+        const uint32_t feedback_bits = mode == 1 ? vcs + 3 : 0;
+        const uint32_t maximum = data_bits > control_bits ?
+            (data_bits > feedback_bits ? data_bits : feedback_bits) :
+            (control_bits > feedback_bits ? control_bits : feedback_bits);
+        if (data_words != (maximum + 31) / 32) fail("nonminimal v4 data envelope");
+        lanes = (mode == 1 ? 5 : 2) * plane_lanes;
+        std::memcpy(descriptor, fields, sizeof(descriptor));
+    } else fail("unsupported node protocol version");
     if (lanes > max_lanes) fail("lane capacity exceeded");
     mask_words = (lanes + 31) / 32;
-    dw = data_words; cw = config_words; grid_w = width; grid_h = height;
+    protocol_version = version; dw = data_words; cw = config_words; grid_w = width; grid_h = height;
     const char* path = std::getenv("DAM_NODE_SOCKET");
     sockaddr_un address{}; address.sun_family = AF_UNIX;
     if (!path || !*path || std::strlen(path) >= sizeof(address.sun_path)) fail("invalid DAM_NODE_SOCKET");
@@ -92,19 +132,24 @@ void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, 
         ::setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) fail("socket timeout setup failed");
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) fail("socket connect failed");
     config.resize(cw); inputs.resize(lanes * dw); outputs.resize(lanes * dw);
-    for (uint32_t word : {magic, 3u, lanes, dw, cw, width, height}) write_word(word);
+    for (uint32_t word : {magic, version, lanes, dw, cw, width, height}) write_word(word);
+    if (version == 4) for (uint32_t i = 0; i < 9; ++i) write_word(descriptor[i]);
 }
 }
-extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
+void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t config_words,
+           uint32_t width, uint32_t height, const uint32_t* fields) {
     if (socket_fd < 0) {
 #ifdef __APPLE__
         std::fprintf(stderr, "DAM_NODE_STACK bytes=%zu\n", pthread_get_stacksize_np(pthread_self()));
 #endif
         wall_start_ns = clock_ns(CLOCK_MONOTONIC);
         cpu_start_ns = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
-        connect_socket(data_words, config_words, width, height);
+        connect_socket(version, data_words, config_words, width, height, fields);
     }
-    if (frame_open || dw != data_words || cw != config_words || grid_w != width || grid_h != height) fail("invalid begin sequence/geometry");
+    if (frame_open || protocol_version != version || dw != data_words || cw != config_words ||
+        grid_w != width || grid_h != height ||
+        (version == 4 && std::memcmp(descriptor, fields, sizeof(descriptor)) != 0))
+        fail("invalid begin sequence/geometry/descriptor");
     uint32_t opcode = read_word(), count = read_word(), input_count = read_word(), masks = read_word();
     if (opcode > 4 || masks != mask_words || input_count > lanes ||
         count != (opcode == 1 ? cw : opcode == 4 ? 2u : 0u)) fail("invalid request header");
@@ -136,13 +181,26 @@ extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t confi
         if (lane >= lanes || bit(input_mask, lane)) fail("invalid/duplicate input lane");
         set_bit(input_mask, lane);
         for (uint32_t j = 0; j < dw; ++j) inputs[lane * dw + j] = read_word();
-        if (inputs[(lane + 1) * dw - 1] >> 30) fail("data padding is nonzero");
+        validate_payload(inputs.data() + lane * dw, lane);
     }
     // Fixed wide BDPI result: u32 opcode, reserved, 32 input words, 32 ready words.
     result[0] = opcode; result[1] = 0;
     std::memcpy(result + 2, input_mask, sizeof(input_mask));
     std::memcpy(result + 34, ready_mask, sizeof(ready_mask));
     frame_open = true;
+}
+extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t config_words,
+                            uint32_t width, uint32_t height) {
+    begin(result, 3, data_words, config_words, width, height, nullptr);
+}
+extern "C" void node_begin_v4(uint32_t* result, uint32_t data_words, uint32_t config_words,
+                               uint32_t width, uint32_t height, uint32_t transport_mode,
+                               uint32_t data_bits, uint32_t control_bits, uint32_t data_vcs,
+                               uint32_t data_depth, uint32_t control_depth, uint32_t skid_slots,
+                               uint32_t grid_x, uint32_t grid_y) {
+    const uint32_t fields[9] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
+                                 control_depth, skid_slots, grid_x, grid_y};
+    begin(result, 4, data_words, config_words, width, height, fields);
 }
 extern "C" void node_input(uint32_t* result, uint32_t lane) {
     if (!frame_open || lane >= lanes || !bit(input_mask, lane)) fail("invalid input read");
@@ -158,11 +216,15 @@ extern "C" uint64_t node_location() {
 }
 extern "C" void node_output(uint32_t lane, const uint32_t* data) {
     if (!frame_open || lane >= lanes || !bit(ready_mask, lane) || bit(staged_mask, lane)) fail("invalid/duplicate output write");
+    validate_payload(data, lane);
     set_bit(staged_mask, lane);
     std::memcpy(outputs.data() + lane * dw, data, dw * sizeof(uint32_t));
 }
 extern "C" void node_end(uint64_t cycle, uint32_t flags, const uint32_t* rxmask, const uint32_t* txmask) {
     if (!frame_open || (flags & ~63u)) fail("invalid response state/status");
+    if (protocol_version == 4 && descriptor[0] == 1)
+        for (uint32_t i = 0; i < mask_capacity; ++i)
+            if (rxmask[i] != input_mask[i]) fail("hybrid input was not acknowledged");
     for (uint32_t i = 0; i < mask_capacity; ++i)
         if ((rxmask[i] & ~input_mask[i]) || txmask[i] != staged_mask[i]) fail("invalid response masks");
     uint32_t count = 0;

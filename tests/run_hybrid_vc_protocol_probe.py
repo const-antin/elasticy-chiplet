@@ -16,6 +16,7 @@ def main():
     fixture_group.add_argument('--allocation-oversized', action='store_true')
     fixture_group.add_argument('--control', action='store_true')
     fixture_group.add_argument('--boundary', action='store_true')
+    fixture_group.add_argument('--registered-boundary', action='store_true')
     fixture_group.add_argument('--source-endpoint', action='store_true')
     fixture_group.add_argument('--node', action='store_true')
     fixture_group.add_argument('--destination-endpoint', action='store_true')
@@ -28,8 +29,11 @@ def main():
     parser.add_argument('--top', help='Select a module in HybridVCProtocolProbe.bsv')
     parser.add_argument('--compile-timeout', type=float, default=180)
     parser.add_argument('--sim-arg', action='append', default=[])
+    parser.add_argument('--mesh-seeds', action='store_true', help='Run eight reproducible consumer-stall seeds after the transport-mesh check')
     parser.add_argument('--expect-diagnostic', help='Expected simulation rejection instead of a PASS verdict')
     args = parser.parse_args()
+    if args.mesh_seeds and not args.transport_mesh:
+        parser.error('--mesh-seeds requires --transport-mesh')
     root = Path(__file__).resolve().parents[1]
     bsc = shutil.which('bsc')
     if not bsc:
@@ -57,6 +61,7 @@ def main():
                 'HybridVCDestinationEndpointProbe' if args.destination_endpoint else
                 'HybridVCNodeProbe' if args.node else
                 'HybridVCSourceEndpointProbe' if args.source_endpoint else
+                'HybridVCRegisteredBoundaryProbe' if args.registered_boundary else
                 'HybridVCBoundaryProbe' if args.boundary else
                 'HybridVCControlProbe' if args.control else
                 'HybridVCAllocationProbe' if args.allocation else
@@ -67,6 +72,7 @@ def main():
                    'PASS hybrid destination endpoint lifecycle' if args.destination_endpoint else
                    'PASS hybrid node routed setup data cleanup' if args.node else
                    'PASS hybrid source endpoint lifecycle' if args.source_endpoint else
+                   'PASS mkHybridVCRegisteredBoundaryProbe' if args.registered_boundary else
                    'PASS hybrid boundary reserved staging' if args.boundary else
                    'PASS hybrid isolated control classes and four endpoint ports' if args.control else
                    'PASS hybrid allocation ownership and local queue' if args.allocation else
@@ -107,6 +113,13 @@ def main():
             print(f'PASS {top} rejected {" ".join(sim_args)}')
         else:
             print(output.strip())
+        if args.mesh_seeds:
+            for seed in range(8):
+                seed_args = ['+random-stalls'] + [f'+seed-bit{bit}' for bit in range(3) if seed & (1 << bit)]
+                seeded = command(f'simulate-seed{seed}', [str(out / 'probe'), *seed_args], 60)
+                if verdict not in seeded or f'RANDOM_STALL_SEED {seed}' not in seeded:
+                    fail('missing seeded mesh verdict', seeded, out / f'simulate-seed{seed}.log')
+                print(seeded.strip())
 
     def reject_oversized_allocation(out):
         out.mkdir(parents=True, exist_ok=True)
@@ -150,7 +163,7 @@ def main():
             for suffix in ('Race', 'Busy', 'Grant'):
                 run(out / suffix, 'mkHybridVCSourceEndpoint' + suffix + 'Probe')
             return
-        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.source_endpoint or args.node or args.destination_endpoint or args.transport_node or args.transport_mesh or args.hybrid_bridge or args.expect_diagnostic:
+        if args.top or args.source_port or args.allocation or args.control or args.boundary or args.registered_boundary or args.source_endpoint or args.node or args.destination_endpoint or args.transport_node or args.transport_mesh or args.hybrid_bridge or args.expect_diagnostic:
             return
         for suffix in ('Management', 'ArrivalManagement', 'EarlyGrant', 'SourceIdentity',
                        'DestinationIdentity', 'Throughput'):

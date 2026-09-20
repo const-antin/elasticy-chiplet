@@ -2,6 +2,7 @@ package HybridVCControl;
 import Vector::*;
 import FIFOF::*;
 import RWire::*;
+import ConfigReg::*;
 import Assert::*;
 import CommitIfc::*;
 import Types::*;
@@ -12,6 +13,8 @@ import HybridVCTypes::*;
 // 0: forward setup XY; 1: reverse-path completion YX; 2: addressed events XY.
 // Local ports 0..3 are endpoint accounting; port 4 is local allocation control.
 interface HybridControlPlane;
+    // Optional once before enqueuing control; constructor remains the fallback.
+    method Action set_location(Location location);
     interface Vector#(4, FIFOF#(HybridControl)) mesh_in;
     interface Vector#(4, SendCommit#(HybridControl)) mesh_out;
     interface Vector#(5, FIFOF#(HybridControl)) local_in;
@@ -19,9 +22,13 @@ interface HybridControlPlane;
     // Supply permission masks every cycle; omitted calls permit no transfer.
     method Action mesh_ready(Bit#(4) mask);
     method Action local_ready(Bit#(5) mask);
+    // Registered boundaries use these committed receiving-bank dequeue
+    // pulses. External owners may enqueue mesh_in, never dequeue/clear it.
+    method Bit#(4) mesh_returned;
 endinterface
 
 interface HybridControlRouter;
+    method Action set_location(Location location);
     interface Vector#(3, HybridControlPlane) planes;
 endinterface
 
@@ -38,7 +45,9 @@ function UInt#(32) hybridControlPort(HybridControl f);
 endfunction
 
 (* synthesize *)
-module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlane);
+module mkHybridControlPlane#(Location initial_location, Bool reverse_path)(HybridControlPlane);
+    Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
+    Location here=fromMaybe(initial_location,relocated);
     staticAssert(valueOf(HybridControlDepth) >= 2, "Hybrid control queues need depth >= 2 for sustained service");
     Vector#(9, FIFOF#(HybridControl)) queues <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
     Vector#(9, RWire#(HybridControl)) heads <- replicateM(mkRWire);
@@ -46,6 +55,7 @@ module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlan
     Vector#(9, RWire#(UInt#(4))) chosen <- replicateM(mkRWire);
     Vector#(9, RWire#(HybridControl)) outputs <- replicateM(mkRWire);
     Vector#(9, PulseWire) accepted <- replicateM(mkPulseWire);
+    Vector#(4, PulseWire) mesh_dequeued <- replicateM(mkPulseWire);
     Vector#(9, Reg#(UInt#(4))) turn <- replicateM(mkReg(0));
     Wire#(Bit#(4)) mesh_permissions <- mkDWire(0);
     Wire#(Bit#(5)) local_permissions <- mkDWire(0);
@@ -63,7 +73,10 @@ module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlan
             for (Integer o = 0; o < 9; o = o + 1)
                 if (chosen[o].wget matches tagged Valid .index)
                     take = take || (index == fromInteger(i) && accepted[o]);
-            if (take) queues[i].deq;
+            if (take) begin
+                queues[i].deq;
+                if (i < 4) mesh_dequeued[i].send;
+            end
         endrule
     end
     for (Integer o = 0; o < 9; o = o + 1) begin
@@ -110,12 +123,20 @@ module mkHybridControlPlane#(Location here, Bool reverse_path)(HybridControlPlan
                 accepted[o].send;
             endmethod
         endinterface;
+    method Action set_location(Location location) if(!isValid(relocated));
+        relocated<=tagged Valid location;
+    endmethod
     interface mesh_in = take(queues);
     interface local_in = drop(queues);
     interface mesh_out = take(sends);
     interface local_out = drop(sends);
     method Action mesh_ready(Bit#(4) mask); mesh_permissions <= mask; endmethod
     method Action local_ready(Bit#(5) mask); local_permissions <= mask; endmethod
+    method Bit#(4) mesh_returned;
+        Bit#(4) mask = 0;
+        for (Integer d = 0; d < 4; d = d + 1) mask[d] = pack(mesh_dequeued[d]);
+        return mask;
+    endmethod
 endmodule
 
 module mkHybridControlRouter#(Location here)(HybridControlRouter);
@@ -123,6 +144,9 @@ module mkHybridControlRouter#(Location here)(HybridControlRouter);
     networks[0] <- mkHybridControlPlane(here, False);
     networks[1] <- mkHybridControlPlane(here, True);
     networks[2] <- mkHybridControlPlane(here, False);
+    method Action set_location(Location location);
+        for(Integer c=0;c<3;c=c+1) networks[c].set_location(location);
+    endmethod
     interface planes = networks;
 endmodule
 endpackage

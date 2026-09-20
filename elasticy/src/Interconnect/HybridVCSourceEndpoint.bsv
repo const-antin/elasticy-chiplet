@@ -2,6 +2,7 @@ package HybridVCSourceEndpoint;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import RWire::*;
+import ConfigReg::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
@@ -9,6 +10,8 @@ import HybridVCProtocol::*;
 import HybridVCTypes::*;
 
 interface HybridSourceEndpoint;
+    // Optional once, before any control or data traffic; otherwise constructor identity.
+    method Action set_location(Location location);
     method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age);
     // Preserve legacy raw scheduler forwarding; Terminate does not acquire,
     // cancel or otherwise mutate a transport connection.
@@ -29,7 +32,9 @@ endinterface
 // One payload stage, matching the legacy source NIC. All other storage below
 // holds only management metadata. Original endpoint readiness and path setup
 // are independent; only their conjunction permits payload admission.
-module mkHybridSourceEndpoint#(Location here, PortID source_port)(HybridSourceEndpoint);
+module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(HybridSourceEndpoint);
+    Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
+    Location here=fromMaybe(initial_location,relocated);
     HybridSource life <- mkHybridSource;
     FIFOF#(HybridDataFlit) stage <- mkPipelineFIFOF;
     FIFOF#(HybridControl) commands <- mkSizedFIFOF(2);
@@ -157,6 +162,10 @@ module mkHybridSourceEndpoint#(Location here, PortID source_port)(HybridSourceEn
         cancel_sent <= True;
     endrule
 
+    method Action set_location(Location location)
+        if(!isValid(relocated) && life.idle && life.generation==0 && !outgoing.notEmpty && !commands.notEmpty);
+        relocated<=tagged Valid location;
+    endmethod
     method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter request_age)
         if (life.idle && !stage.notEmpty && !responses.notEmpty && !isValid(mode_pending) && !isValid(arm_pending));
         HybridCounter generation = life.generation + 1;

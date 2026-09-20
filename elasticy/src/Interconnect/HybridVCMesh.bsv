@@ -10,8 +10,9 @@ import HybridVCControl::*;
 import HybridVCNode::*;
 
 // A boundary exports exactly the same receiving bank and control queues as an
-// internal link. Staging, when present, must use reserve/put_reserved and supply
-// staged permissions; there is no off-chip credit exemption.
+// internal link. Raw staging uses reserve/put_reserved. Registered split-worker
+// staging instead uses the explicit credit-backed boundary adapter; there is
+// no off-chip credit exemption in either case.
 interface HybridMeshEdge;
     interface HybridDataIngress data_in;
     interface SendCommit#(HybridDataFlit) data_out;
@@ -19,6 +20,7 @@ interface HybridMeshEdge;
     interface Vector#(3,FIFOF#(HybridControl)) control_in;
     interface Vector#(3,SendCommit#(HybridControl)) control_out;
     interface Put#(Bit#(3)) control_permissions;
+    method Bit#(3) control_returned;
 endinterface
 
 interface HybridMeshEdges#(numeric type width,numeric type height);
@@ -41,6 +43,12 @@ function HybridMeshEdge hybridMeshEdge(HybridVCNode#(slots) node,Integer d,Wire#
         interface data_permissions=node.data.downstream_permissions[d];
         interface control_in=incoming;
         interface control_out=outgoing;
+        method Bit#(3) control_returned;
+            Bit#(3) mask = 0;
+            for (Integer c = 0; c < 3; c = c + 1)
+                mask[c] = node.control.planes[c].mesh_returned[d];
+            return mask;
+        endmethod
         interface Put control_permissions;
             method Action put(Bit#(3) value); permissions<=value; endmethod
         endinterface

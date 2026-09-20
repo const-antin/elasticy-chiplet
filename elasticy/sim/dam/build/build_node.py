@@ -1,19 +1,66 @@
 #!/usr/bin/env python3
-"""Build an isolated, runtime-positioned GRID_N model using node protocol v3."""
+"""Build a runtime-positioned Bluesim chiplet with a checked v4 descriptor."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import shlex
 import shutil
+import socket
+import struct
 import subprocess
-import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
-PROTOCOL = 3
+PROTOCOL = 4
+
+
+def descriptor(build, helper):
+    """Read compiled widths, rather than guessing BSV type packing in Python."""
+    with tempfile.TemporaryDirectory(prefix='dam-abi-', dir='/tmp') as temporary:
+        path = Path(temporary) / 's'
+        # The production decoder opens its memory image at simulator startup,
+        # before the host sends any configuration. The ABI-only run has zero
+        # instructions and must not depend on the build directory's contents.
+        (Path(temporary)/'instructions.hex').write_text('00000000\n')
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path))
+            server.listen(1)
+            server.settimeout(60)
+            preload = 'DYLD_INSERT_LIBRARIES' if platform.system() == 'Darwin' else 'LD_PRELOAD'
+            env = dict(os.environ, DAM_NODE_SOCKET=str(path))
+            env[preload] = str(helper) + (':' + env[preload] if env.get(preload) else '')
+            with (build/'abi-probe.log').open('w') as log:
+                process = subprocess.Popen([str(build/'node')], cwd=temporary, env=env, stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    conn, _ = server.accept()
+                    with conn:
+                        conn.settimeout(60)
+                        data = bytearray()
+                        while len(data) < 64:
+                            chunk = conn.recv(64-len(data))
+                            if not chunk:
+                                raise RuntimeError('worker closed before v4 hello')
+                            data.extend(chunk)
+                        hello = struct.unpack('<16I', data)
+                        if hello[:2] != (0x43484c54, PROTOCOL):
+                            raise RuntimeError('compiled worker protocol mismatch')
+                        nm = (hello[2]+31)//32
+                        conn.sendall(struct.pack(f'<{4+nm}I',3,0,0,nm,*([0]*nm)))
+                        if process.wait(timeout=30):
+                            raise RuntimeError('compiled ABI probe failed')
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+    probe_log = (build/'abi-probe.log').read_text()
+    if any(marker in probe_log for marker in ('Error:', 'ERROR:', 'FATAL', 'FAIL:')):
+        raise RuntimeError('compiled ABI probe reported a hardware error: ' + probe_log)
+    keys = ('lanes','data_words','config_words','width','height','transport_mode',
+            'data_bits','control_bits','data_vcs','data_depth','control_depth','skid_slots','grid_x','grid_y')
+    return dict(zip(keys, hello[2:]))
 
 
 def sha256(path):
@@ -23,6 +70,9 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--grid-n', type=int, required=True)
+    parser.add_argument('--grid-x', type=int, default=2)
+    parser.add_argument('--grid-y', type=int, default=2)
+    parser.add_argument('--transport-mode', choices=('legacy','hybrid'), default='legacy')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--opt-level', type=int, choices=range(4), default=2)
     parser.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
@@ -33,6 +83,8 @@ def main():
         parser.error('--grid-n must be 1..31 (local geometry must fit 64x64)')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    if args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
+        parser.error('compiled global topology must fit 64x64')
     bsc = os.environ.get('BSC') or shutil.which('bsc')
     if not bsc:
         parser.error('Put bsc on PATH or set BSC')
@@ -45,7 +97,8 @@ def main():
     config_bits = 8192
     inputs = {'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
-              'architecture': platform.machine()}
+              'architecture': platform.machine(), 'transport_mode': int(args.transport_mode == 'hybrid'),
+              'grid_x': args.grid_x, 'grid_y': args.grid_y}
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:
         parser.error('build directory belongs to a different hardware/compiler configuration')
@@ -76,19 +129,14 @@ def main():
               '-info-dir', str(bsv), '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
               '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n}',
-              '-D', 'CHIPLET_GRID_X=2', '-D', 'CHIPLET_GRID_Y=2',
+              '-D', f'CHIPLET_GRID_X={args.grid_x}', '-D', f'CHIPLET_GRID_Y={args.grid_y}',
               '-p', ':'.join(['+', str(ROOT), *paths])]
+    if args.transport_mode == 'hybrid':
+        common += ['-D', 'HYBRID_VC']
     source = ROOT / 'NodeWorker.bsv'
     top = 'mkDamNode'
-    deps = build / 'bsv_deps.mk'
-    with deps.open('w') as output:
-        subprocess.run([sys.executable, str(ELASTICY / 'res/gen_bsv_deps.py'),
-                        str(bsv), str(source), *map(str, source_roots), '--top', top],
-                       stdout=output, check=True)
-    # gen_bsv_deps includes the explicitly named top even outside source_roots.
-    command = shlex.join([bsc, *common, '-aggressive-conditions'])
-    subprocess.run(['make', f'-j{args.jobs}', '-f', str(deps), f'BSC_CMD={command}', 'all'],
-                   cwd=build, check=True)
+    # Let BSC follow preprocessed imports. The regex dependency generator also
+    # follows inactive HYBRID_VC branches and compiles unnecessary modules.
     subprocess.run([bsc, *common, '-u', '-aggressive-conditions', '-g', top, str(source)],
                    cwd=build, check=True)
     obj = build / 'node_bridge.o'
@@ -99,13 +147,15 @@ def main():
     subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', str(obj)],
                    cwd=build, env=env, check=True)
-    width, height = 2*args.grid_n+1, 2*args.grid_n+2
+    compiled = descriptor(build, helper)
+    if (compiled['width'], compiled['height'], compiled['transport_mode'], compiled['grid_x'], compiled['grid_y']) != (
+            2*args.grid_n+1, 2*args.grid_n+2, inputs['transport_mode'], args.grid_x, args.grid_y):
+        raise RuntimeError('compiled descriptor differs from requested hardware')
     artifacts = [build / 'node', build / 'node.so', helper]
     for artifact in artifacts:
         if not artifact.is_file():
             raise SystemExit(f'build did not produce {artifact}')
-    model = {**inputs, 'width': width, 'height': height, 'lanes': 4*(width+height),
-             'data_words': 34, 'config_words': config_bits//32, 'data_bits': 1086, 'config_bits': config_bits,
+    model = {**inputs, **compiled, 'config_bits': config_bits,
              'artifact_sha256': {p.name: sha256(p) for p in artifacts}}
     (build / 'model.json').write_text(json.dumps(model, indent=2) + '\n')
     print(json.dumps(model, indent=2))
