@@ -1,0 +1,9 @@
+{
+  "baseline": "mobile32-pmu-fifo",
+  "relay_group": 25,
+  "relay_port": 3,
+  "logical_channel": 591,
+  "new_output_channel": 10001,
+  "placement_changed": false,
+  "note": "FIFO uses unused PMU and port3 in existing g25; existing port0/1/2 control functions preserved."
+}

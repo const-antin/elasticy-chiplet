@@ -1,0 +1,8 @@
+{
+  "status": "PASS",
+  "program_byte_exact": true,
+  "prepared_source_matches_built_source_files": 234,
+  "scope": "Program reconstruction and source preparation executed. Hardware build and plain replay separately verified from identical prepared sources; the all-in-one rebuild entry point is not rerun end-to-end.",
+  "fresh_instruction_encoding_byte_exact": true,
+  "instruction_sha256": "75163ab9f43bd23239403121e19deac0fe1a01d975569370cac9015c2a0af205"
+}

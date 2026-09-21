@@ -1,0 +1,50 @@
+[
+  {
+    "before": "compiler",
+    "after": "mobile32",
+    "patch": "01-mobile32.patch",
+    "before_sha256": "55f83c3806e16e6e441bca76ccce6398ea3ca3e6b00eefc9496d98c6989f0792",
+    "after_sha256": "912abeb9aec0e0b399e63ef874bb2840b030a26887a60b93167b762630defb89",
+    "empty": false
+  },
+  {
+    "before": "mobile32",
+    "after": "mobile32-pmu-fifo",
+    "patch": "02-mobile32-pmu-fifo.patch",
+    "before_sha256": "912abeb9aec0e0b399e63ef874bb2840b030a26887a60b93167b762630defb89",
+    "after_sha256": "9f931c0dbe9ed7d740e6cb9c5de77f59168d9730ba2faaeaa7301f8e94281e26",
+    "empty": false
+  },
+  {
+    "before": "mobile32-pmu-fifo",
+    "after": "fifo-score-relay",
+    "patch": "03-fifo-score-relay.patch",
+    "before_sha256": "9f931c0dbe9ed7d740e6cb9c5de77f59168d9730ba2faaeaa7301f8e94281e26",
+    "after_sha256": "8f307222daa1d9bf6d3c1cdd9d0cd122e63f0ba870cce71d73444f0a884ea4eb",
+    "empty": false
+  },
+  {
+    "before": "fifo-score-relay",
+    "after": "upstream-fifo-score-relay",
+    "patch": "04-upstream-fifo-score-relay.patch",
+    "before_sha256": "8f307222daa1d9bf6d3c1cdd9d0cd122e63f0ba870cce71d73444f0a884ea4eb",
+    "after_sha256": "8f307222daa1d9bf6d3c1cdd9d0cd122e63f0ba870cce71d73444f0a884ea4eb",
+    "empty": true
+  },
+  {
+    "before": "upstream-fifo-score-relay",
+    "after": "upstream-fifo-score-feedback-near",
+    "patch": "05-upstream-fifo-score-feedback-near.patch",
+    "before_sha256": "8f307222daa1d9bf6d3c1cdd9d0cd122e63f0ba870cce71d73444f0a884ea4eb",
+    "after_sha256": "cd10e0bbfaef6b7062cc65dd739f8868d61a3ce0710bb41a4557bfe12b22f476",
+    "empty": false
+  },
+  {
+    "before": "upstream-fifo-score-feedback-near",
+    "after": "hybrid-five-vc-c16-length128",
+    "patch": "06-hybrid-five-vc-c16-length128.patch",
+    "before_sha256": "cd10e0bbfaef6b7062cc65dd739f8868d61a3ce0710bb41a4557bfe12b22f476",
+    "after_sha256": "6d49ff24926226917b93700b8882a67b4f1926587f305d911450e9ee751deb48",
+    "empty": false
+  }
+]
