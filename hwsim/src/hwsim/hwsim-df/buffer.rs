@@ -157,8 +157,8 @@ impl BufferNode {
     ///   Ignored by the retile sub-phase; that phase uses `retile_config.rank`.
     /// * `self_loop_repeat` — number of times to replay each `Ref` on
     ///   `token_response`. `0` means "no PMU replay activity"; any value
-    ///   `>= 1` means PMU replay is active (and the value `1` is the
-    ///   identity, one Ref per token request, same as today's `.max(1)`).
+    ///   `>= 1` means RepeatStatic replay is active and adds an axis, even
+    ///   for count 1. With count 0 references pass through without promotion.
     /// * `retile_config` — when set, a retile sub-phase runs. When also
     ///   combined with active PMU (`self_loop_repeat > 0` or
     ///   `accum_rank.is_some()`), the node enters **fused** mode and the
@@ -595,18 +595,10 @@ impl BufferNode {
         let mut rr = base.clone();
         if last {
             rr.stop = true;
-            // Only a genuine multi-way repeat (num_repeats > 1) introduces a
-            // new outer "repeat" dimension that needs its own closing level
-            // on the final copy. `num_repeats == 1` is the documented
-            // identity case (one Ref per token request) and must pass
-            // `base.st` through unchanged — bumping it here would silently
-            // re-add a level an accumulator upstream had just reduced away,
-            // leaving a phantom singleton dimension in the inferred shape.
-            rr.st = if num_repeats > 1 {
-                base.st.saturating_add(1)
-            } else {
-                base.st
-            };
+            // Every configured RepeatStatic adds an axis, including count 1.
+            // The identity case is count 0 and bypasses this helper entirely.
+            // Match the external RepeatStatic operator and BSV repeat_promotes.
+            rr.st = base.st.saturating_add(1);
             rr.dealloc = base.dealloc;
         } else {
             rr.stop = false;
@@ -1421,6 +1413,36 @@ use super::*;
 use crate::hwsim::hwsim_df::test_utils::test_utils::*;
 
     #[test]
+    fn internal_repeat_preserves_singleton_axis() {
+        // RepeatStatic(1) adds an axis just like RepeatStatic(2). Zero is
+        // the separate identity/no-repeat configuration.
+        for count in [1u8, 2] {
+            let mut pb = ProgramBuilder::default();
+            let (sd, rd) = pb.unbounded::<Message>();
+            let (so, ro) = pb.unbounded::<Message>();
+            let (st, rt) = pb.unbounded::<Message>();
+            pb.add_child(GeneratorContext::new(
+                || Box::new(data_then_end(gen_stream(&[2, 2, 4])).into_iter()), sd,
+            ));
+            let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            pb.add_child(Collector::new(ro, results.clone()));
+            pb.add_child(BufferNode::new(2, rd, so, rt, st, count, None, None, false, true));
+            let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+            assert!(executed.passed());
+            let results = results.lock().unwrap();
+            let got = extract_tiles_with_st(&results);
+            assert_eq!(got.len(), 16 * count as usize);
+            for (i, (_, st)) in got.iter().enumerate() {
+                let expected = if (i + 1) % (8 * count as usize) == 0 {
+                    if i + 1 == got.len() { 4 } else { 3 }
+                } else if (i + 1) % 8 == 0 { 2 }
+                else if (i + 1) % 4 == 0 { 1 } else { 0 };
+                assert_eq!(*st, expected, "count={count}, tile={i}");
+            }
+        }
+    }
+
+    #[test]
     fn empty_buffer_waits_for_external_replay_end() {
         use crate::hwsim::hwsim_df::operators::RepeatStatic;
         let mut pb = ProgramBuilder::default();
@@ -1487,7 +1509,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
             s_out,
             r_tok,       // self-loop token_request
             s_tok,       // self-loop token_response
-            1,           // self_loop_repeat = 1 (one replay per drain)
+            0,           // no repeat axis: drain each accumulation once
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
             false,       // accum_reduces_t_st_level (physical accum in test)
@@ -2430,7 +2452,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
             s_out,
             r_tok,       // self-loop token_request
             s_tok,       // self-loop token_response
-            1,
+            0,           // accumulation only; no repeat axis
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
             false,       // accum_reduces_t_st_level (physical accum in test)
@@ -2485,7 +2507,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
             s_out,
             r_tok,       // self-loop token_request
             s_tok,       // self-loop token_response
-            1,
+            0,           // accumulation only; no repeat axis
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
             true,       // accum_reduces_t_st_level (physical accum in test)
@@ -2535,7 +2557,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
             s_out,
             r_tok,       // self-loop token_request
             s_tok,       // self-loop token_response
-            1,
+            0,           // accumulation only; no repeat axis
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
             true,       // accum_reduces_t_st_level (physical accum in test)
@@ -2585,7 +2607,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
             s_out,
             r_tok,       // self-loop token_request
             s_tok,       // self-loop token_response
-            1,
+            0,           // accumulation only; no repeat axis
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
             true,       // accum_reduces_t_st_level (physical accum in test)
