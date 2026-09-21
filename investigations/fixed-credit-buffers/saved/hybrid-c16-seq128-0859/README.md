@@ -50,6 +50,11 @@ DAM builder flags `--grid-n 2 --grid-x 2 --grid-y 2 --scalar-bits 4 --opt-level 
 accept changed binary hashes while retaining the exact window-count check.
 The passive native profiling build is optional for reader-rate reproduction.
 
+## Remaining bottleneck
+
+See [BOTTLENECK.md](BOTTLENECK.md) for the confirmed14-credit fallback limit,
+measured pending-payload stalls, link utilization, and the next program-only lever.
+
 ## Measurement scope
 
 These are intentionally bounded18000-cycle runs. The recorded
