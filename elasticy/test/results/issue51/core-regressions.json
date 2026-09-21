@@ -1,0 +1,34 @@
+[
+  {
+    "test": "PMUSmallAccumSweepTest",
+    "passed": true
+  },
+  {
+    "test": "PMUSmallPoolCapacityTest",
+    "passed": true
+  },
+  {
+    "test": "PMUAccumForceDrainTest",
+    "passed": true
+  },
+  {
+    "test": "PMUTokenRetirementTest",
+    "passed": true
+  },
+  {
+    "test": "PMUAccumShortChunkBackpressureTest",
+    "passed": true
+  },
+  {
+    "test": "PMURetileB2LMultiMatrixTest",
+    "passed": true,
+    "tiles": 32,
+    "matrices": 2,
+    "end_tokens": 1,
+    "oracle": "Exact two-matrix deinterleave, payloads, physical and logical stops, terminal End."
+  },
+  {
+    "test": "PMUSmallPoolSharingTest",
+    "passed": true
+  }
+]

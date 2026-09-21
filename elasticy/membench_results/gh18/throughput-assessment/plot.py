@@ -2,6 +2,13 @@
 from pathlib import Path
 import hashlib, json, os, time
 DEST=Path(__file__).resolve().parent; ROOT=DEST.parents[2]; GH=ROOT/'membench_results/gh18'
+# After migration, the default regeneration uses only the fresh DAM sweep for
+# current timings. The original implementation below remains an archive path.
+if (DEST/'latest-dam.json').exists():
+ import subprocess, sys
+ latest=json.loads((DEST/'latest-dam.json').read_text())
+ raise SystemExit(subprocess.call([sys.executable,str(DEST/'plot_dam.py'),
+  '--results',str(DEST/latest['results']),'--shuffle',str(DEST/latest['shuffle'])]))
 os.environ['MPLCONFIGDIR']=str(ROOT/'build/gh18-graphs/mpl-cache')
 import matplotlib
 matplotlib.use('Agg')

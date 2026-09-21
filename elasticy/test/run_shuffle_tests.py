@@ -15,13 +15,15 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent / "golden_model"))
-from pmu_shuffle_model import Tile, shuffle
+from pmu_shuffle_model import Tile, shuffle, local_mask
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def lower(tiles, rows, cols):
+    if rows == cols == 0:  # Scalar/control streams are not downtiled.
+        return [(t.st << 132) | (t.st << 128) | t.payload for t in tiles]
     result = []
     for tile in tiles:
         for row in range(rows):
@@ -34,7 +36,17 @@ def lower(tiles, rows, cols):
     return result
 
 
-def cases():
+# Global masks are replayed from a fixed-width hex record. 512 bits covers the
+# offset windows exercised below while keeping the fixture RegFiles small.
+MASK_RECORD_BITS = 512
+
+
+def zero_offset_cases():
+    yield "scalar_rank_one", [Tile(0, 0), Tile(1, 0), Tile(2, 1), Tile(3, 0), Tile(4, 2)], [4, 1, 0, 0, 4], 1, 0, 0, 3, 2
+    yield "scalar_rank_two", [Tile(i, 2 if i == 7 else i % 2) for i in range(8)], [10, 6, 12, 10], 2, 0, 0, 3, 2
+    yield "empty_streams", [], [], 1, 1, 1, 0, 0
+    yield "dropped_items", [Tile(0, 0), Tile(1, 0), Tile(2, 1), Tile(3, 0), Tile(4, 2)], [4, 1, 0, 0, 4], 1, 2, 3, 3, 2
+    yield "dropped_segments", [Tile(i, 3 if i == 11 else (2 if i % 3 == 2 else 0)) for i in range(12)], [0, 8, 1, 0], 3, 2, 2, 3, 2
     # One selector per logical tile, never one per physical piece. Distinct
     # adjacent masks expose premature selector advancement under backpressure.
     yield "logical_tile_masks", [Tile(i, 1 if i == 7 else 0) for i in range(8)], [1 << b for b in (127, 0, 64, 1, 127, 63, 0, 64)], 1, 2, 3, 3, 2
@@ -68,6 +80,40 @@ def cases():
         yield f"random_{case}", tiles, masks, rank, rng.randrange(1, 4), rng.randrange(1, 5), 3, 5
 
 
+def offset_cases():
+    """An index offset is a pure translation of the 128 local buckets.
+
+    Local bucket b holds global expert index offset + b. Each fixture below
+    reuses a zero-offset fixture's masks shifted up by the offset, and adds
+    global indices below the window and at or above offset + 128 -- the experts
+    owned by the other shuffles partitioning the same global mask stream. The
+    expected output is therefore identical to the zero-offset case it mirrors.
+    """
+    def framed(mask, offset):
+        # Frame the window with the experts owned by the neighbouring shuffles:
+        # everything below it, and the first index above it.
+        assert offset + 128 < MASK_RECORD_BITS, "window and its frame must fit one record"
+        return (mask << offset) | ((1 << offset) - 1) | (1 << (offset + 128))
+
+    spec_tiles = [Tile(i, 2 if i == 7 else i % 2) for i in range(8)]
+    for offset in (1, 64, 128):
+        yield (f"offset_spec_{offset}", spec_tiles,
+               [framed(m, offset) for m in (10, 6, 12, 10)], 2, 2, 2, 0, 0, offset)
+    # Local buckets 0 and 127 are the first and last expert of the window.
+    for offset in (128, 383):
+        yield (f"offset_edges_{offset}", [Tile(1, 2)],
+               [framed(1 | (1 << 127), offset)], 2, 1, 1, 0, 0, offset)
+    # One mask per logical tile, with independent input and output stalls.
+    yield ("offset_logical_tile_masks", [Tile(i, 1 if i == 7 else 0) for i in range(8)],
+           [framed(1 << b, 64) for b in (127, 0, 64, 1, 127, 63, 0, 64)], 1, 2, 3, 3, 2, 64)
+
+
+def cases():
+    for case in zero_offset_cases():
+        yield (*case, 0)
+    yield from offset_cases()
+
+
 def write_hex(path, values, width):
     path.write_text("".join(f"{value:0{width}x}\n" for value in values))
 
@@ -97,21 +143,45 @@ def main():
                   ROOT / "test/PMUShuffleWrapper.bsv", ROOT / "test/golden_model/pmu_shuffle_model.py"]
         hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
         (args.output / "provenance.json").write_text(json.dumps(hashes, indent=2) + "\n")
-    for name, tiles, masks, rank, rows, cols, in_gap, out_gap in selected:
+    for name, tiles, masks, rank, rows, cols, in_gap, out_gap, offset in selected:
         directory = args.output.resolve() / name
         directory.mkdir(parents=True, exist_ok=True)
         inputs = lower(tiles, rows, cols)
-        expected = lower(shuffle(tiles, masks, rank), rows, cols)
+        expected = lower(shuffle(tiles, masks, rank, offset), rows, cols)
         if max(len(inputs), len(expected), len(masks)) > 65536:
             raise ValueError("fixture exceeds hardware test address range")
+        if any(mask >= 1 << MASK_RECORD_BITS for mask in masks):
+            # A wider record would silently load as a malformed (zero) mask.
+            raise ValueError("mask exceeds the fixture mask record width")
         write_hex(directory / "shuffle_input.hex", inputs, 34)
-        write_hex(directory / "shuffle_masks.hex", masks, 32)
+        index_records, bucket_records = [], []
+        buckets, mask_index, total = {}, 0, 0
+        for tile in tiles:
+            global_mask = masks[mask_index]
+            mask = local_mask(global_mask, offset)
+            for bucket in range(128):
+                if mask & (1 << bucket):
+                    buckets[bucket] = buckets.get(bucket, 0) + max(1, rows * cols)
+            if tile.st >= rank - 1:
+                stop = tile.st - (rank - 1)
+                index_records.append((stop << 516) | (stop << 512) | global_mask)
+                mask_index += 1
+            if tile.st >= rank:
+                for bucket in sorted(buckets):
+                    stop = tile.st - (rank - 1) if bucket == max(buckets) else 0
+                    total += buckets[bucket]
+                    bucket_records.append((total << 136) | (stop << 132) | (stop << 128) | (1 << bucket))
+                buckets = {}
+        write_hex(directory / "shuffle_masks.hex", index_records, 130)
+        write_hex(directory / "shuffle_expected_masks.hex", bucket_records, 42)
         write_hex(directory / "shuffle_expected.hex", expected, 34)
         expect_neighbor = args.neighbor and name.startswith("throughput") and len(expected) > 1024
         expect_offchip = name.startswith("throughput") and len(expected) > (2048 if args.neighbor else 1024)
-        config = [len(inputs), len(masks), len(expected), rank, in_gap, out_gap,
-                  int(expect_neighbor) | (int(expect_offchip) << 1)]
-        write_hex(directory / "shuffle_config.hex", [sum(v << (32 * i) for i, v in enumerate(config))], 64)
+        bucket_count = max(1, max((local_mask(m, offset) for m in masks), default=0).bit_length())
+        physical_rank = rank if rows == cols == 0 else rank + 2
+        config = [len(inputs), len(masks), len(expected), rank | (physical_rank << 16) | (bucket_count << 24), in_gap, out_gap,
+                  int(expect_neighbor) | (int(expect_offchip) << 1), len(bucket_records), offset]
+        write_hex(directory / "shuffle_config.hex", [sum(v << (32 * i) for i, v in enumerate(config))], 72)
         if args.generate_only:
             continue
         with (directory / "simulation.log").open("w") as log:

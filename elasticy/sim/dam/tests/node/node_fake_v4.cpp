@@ -2,7 +2,7 @@
 #include <cstdlib>
 #include <vector>
 
-extern "C" void node_begin_v4(uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t,
+extern "C" void node_begin_v5(uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t,
                                 uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
                                 uint32_t, uint32_t, uint32_t, uint32_t);
 extern "C" void node_input(uint32_t*, uint32_t);
@@ -20,7 +20,7 @@ int main() {
     for (uint64_t cycle = 0;; ++cycle) {
         uint32_t command[66]{}, rx[32]{}, tx[32]{};
         const uint32_t control_bits = hybrid ? 472 : 30;
-        node_begin_v4(command, words, 64, 9, 10, hybrid ? 1 : 0,
+        node_begin_v5(command, words, 64, 9, 10, hybrid ? 1 : 0,
                       hybrid ? 1364 : 1088, control_bits + (mutate && cycle ? 1 : 0),
                       hybrid ? 4 : 0, hybrid ? 2 : 0, hybrid ? 2 : 0,
                       hybrid ? 4 : 0, 2, 2);

@@ -94,16 +94,17 @@ module mkUnifiedMetaGatherCoverageTest(Empty);
  endrule
  rule sel(cycle>0 && tx[0]<3); dut.recv[0].datain(tx[0]==2?ending(999):datum(tx[0]==0?13:5,3,0)); endrule
  rule lane1(cycle>0 && tx[1]<2); dut.recv[1].datain(tx[1]==1?ending(199):datum(100,0,3)); endrule
- rule lane2(cycle>0 && tx[2]<6); dut.recv[2].datain(datum(200+tx[2],tx[2]%2==1?2:1,3)); endrule
+ rule lane2(cycle>0 && tx[2]<7); dut.recv[2].datain(tx[2]==6?ending(299):datum(200+tx[2],tx[2]%2==1?2:1,3)); endrule
  for(Integer p=0;p<3;p=p+1)begin rule monitor(cycle>0); if(dut.recv[p].accept)tx[p]<=tx[p]+1; endrule end
  rule drain(cycle>0);
   if(dut.send[0].dataout matches tagged Valid .bits)begin
-   UInt#(16) v=rx==0?100:199+rx; StopToken st=rx==0?0:(rx%2==0?4:1);
+   UInt#(16) v=rx==0?100:199+rx; // The first lane-2 block still has another selected bit in its bucket.
+   StopToken st=rx==0?0:(rx==2?2:(rx%2==0?4:1));
    check(bits==(rx==7?ending(999):datum(v,st,3)),"gather multibit early End trace");
    if(cycle%3==0)begin dut.send[0].ack; rx<=rx+1; end
   end
  endrule
- rule finish(cycle==80); check(rx==8 && tx[0]==3 && tx[1]==2 && tx[2]==6 && dut.all_outputs_end_token_dequeued,"gather coverage completion"); $display("PASS UnifiedMetaGatherCoverage multi-hot same/different bucket multitoken blocks early data End stalls"); $finish(0); endrule
+ rule finish(cycle==80); check(rx==8 && tx[0]==3 && tx[1]==2 && tx[2]==7 && dut.all_outputs_end_token_dequeued,"gather coverage completion"); $display("PASS UnifiedMetaGatherCoverage multi-hot same/different bucket multitoken blocks early data End stalls"); $finish(0); endrule
 endmodule
 module mkUnifiedMetaMergeCoverageTest(Empty);
  let dut <- mkUnifiedMeta(0);

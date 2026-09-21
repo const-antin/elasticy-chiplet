@@ -13,7 +13,13 @@ import HybridVCTransportNode::*;
 
 // Every supported physical source port across every chip can be live at once.
 // Empty mesh locations retain NIC capacity but do not create source units.
+`ifdef HYBRID_SYSTEM_SOURCE_SLOTS
+// Design-driven node classes can have different local resource counts. The
+// builder supplies the total physical source-port bound across the design.
+typedef `HYBRID_SYSTEM_SOURCE_SLOTS HybridSystemSourceSlots;
+`else
 typedef TMul#(TMul#(NUM_RESOURCES, NUM_PORTS), TMul#(CHIPS_X, CHIPS_Y)) HybridSystemSourceSlots;
+`endif
 
 (* synthesize *)
 module mkHybridSystemPending(HybridSetupPending#(HybridSystemSourceSlots));
@@ -55,17 +61,22 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
     Vector#(HETERO_IC_HEIGHT, Vector#(HETERO_IC_WIDTH,
         HybridTransportNode#(HybridSystemSourceSlots))) transport = newVector;
     for(Integer y=0; y<valueOf(HETERO_IC_HEIGHT); y=y+1) begin
+        // Explicit rows and a direct local alias avoid the observed BSC
+        // elaboration blow-up while constructing this interface matrix.
+        routers[y] = newVector;
+        transport[y] = newVector;
         for(Integer x=0; x<valueOf(HETERO_IC_WIDTH); x=x+1) begin
             Location here = Location{x:offset.x+fromInteger(x), y:offset.y+fromInteger(y)};
             let setup <- mkHybridSystemSetup(here);
-            routers[y][x] <- mkHybridVCNodeWithSetup(here, setup);
+            let router <- mkHybridVCNodeWithSetup(here, setup);
+            routers[y][x] = router;
             Vector#(4,HybridSourceEndpoint) sources = newVector;
             Vector#(4,HybridDestinationEndpoint#(HybridSystemSourceSlots)) destinations = newVector;
             for(Integer p=0; p<4; p=p+1) begin
                 sources[p] <- mkHybridSystemSource(here, fromInteger(p));
                 destinations[p] <- mkHybridSystemDestination(here, fromInteger(p));
             end
-            transport[y][x] <- mkHybridTransportNodeWithEndpoints(routers[y][x],sources,destinations);
+            transport[y][x] <- mkHybridTransportNodeWithEndpoints(router,sources,destinations);
         end
     end
     let mesh <- mkHybridVCMeshConnections(routers);

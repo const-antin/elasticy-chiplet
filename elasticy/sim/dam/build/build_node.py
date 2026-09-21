@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a runtime-positioned Bluesim chiplet with a checked v4 descriptor."""
+"""Build a runtime-positioned Bluesim node with a checked v5 descriptor."""
 import argparse
 import hashlib
 import json
@@ -10,11 +10,19 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
-PROTOCOL = 4
+DESIGNS = ELASTICY.parent / 'designs'
+PROTOCOL = 5
+sys.path.insert(0, str(DESIGNS))
+
+
+def system_source_slots(design):
+    """Four physical source ports per instantiated resource; Rsv has none."""
+    return 4 * sum(sum(node.counts().values()) for node in design.nodes())
 
 
 def descriptor(build, helper):
@@ -42,7 +50,7 @@ def descriptor(build, helper):
                         while len(data) < 64:
                             chunk = conn.recv(64-len(data))
                             if not chunk:
-                                raise RuntimeError('worker closed before v4 hello')
+                                raise RuntimeError('worker closed before v5 hello')
                             data.extend(chunk)
                         hello = struct.unpack('<16I', data)
                         if hello[:2] != (0x43484c54, PROTOCOL):
@@ -69,22 +77,54 @@ def sha256(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--grid-n', type=int, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--grid-n', type=int,
+                        help='legacy GRID_N-derived layout: every node is one (2n+1)x(2n+2) tile')
+    source.add_argument('--design', type=Path,
+                        help='design file whose tile map defines the layout (designs/README.md)')
+    parser.add_argument('--node-class', help='which node class of --design to compile; '
+                                             'required when the design has more than one')
     parser.add_argument('--grid-x', type=int, default=2)
     parser.add_argument('--grid-y', type=int, default=2)
-    parser.add_argument('--transport-mode', choices=('legacy','hybrid'), default='legacy')
+    parser.add_argument('--transport-mode', choices=('legacy', 'hybrid'), default='legacy')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--opt-level', type=int, choices=range(4), default=2)
     parser.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
     parser.add_argument('--link-mode', choices=('ordinary', 'symbolic'), default='ordinary')
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     args = parser.parse_args()
-    if not 1 <= args.grid_n <= 31:
+    if args.grid_n is not None and not 1 <= args.grid_n <= 31:
         parser.error('--grid-n must be 1..31 (local geometry must fit 64x64)')
+    if args.node_class and not args.design:
+        parser.error('--node-class only applies to --design')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
-    if args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
+    design = node = None
+    if args.design:
+        import design as design_lib
+        try:
+            design = design_lib.Design.load(args.design)
+        except design_lib.DesignError as error:
+            parser.error(str(error))
+        classes = design.node_classes()
+        if args.node_class:
+            if args.node_class not in classes:
+                parser.error(f'{args.design}: no node class {args.node_class!r}; '
+                             f'it has {", ".join(classes)}')
+            node = classes[args.node_class][0]
+        elif len(classes) == 1:
+            node = next(iter(classes.values()))[0]
+        else:
+            parser.error(f'{args.design} has {len(classes)} node classes '
+                         f'({", ".join(classes)}); pass --node-class')
+        args.grid_x, args.grid_y = design.grid_x, design.grid_y
+        if args.transport_mode == 'hybrid' and system_source_slots(design) == 0:
+            parser.error('hybrid designs require at least one resource unit (source ports)')
+    elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
         parser.error('compiled global topology must fit 64x64')
+    width, height = (node.width, node.height) if node else (2*args.grid_n+1, 2*args.grid_n+2)
+    if (10 if args.transport_mode == 'hybrid' else 4)*(width+height) > 1024:
+        parser.error('node exceeds 1024 boundary lanes')
     bsc = os.environ.get('BSC') or shutil.which('bsc')
     if not bsc:
         parser.error('Put bsc on PATH or set BSC')
@@ -95,10 +135,18 @@ def main():
     # Unified IO includes its ragged table: AnyGroupConfig exceeds 4096 bits.
     # The bridge and runtime negotiate this separate programming envelope.
     config_bits = 8192
+    # The design fingerprint and node class are part of the cache key: a changed
+    # tile map produces different hardware, and reusing a model across classes
+    # would silently place the wrong units at the wrong coordinates.
     inputs = {'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
-              'architecture': platform.machine(), 'transport_mode': int(args.transport_mode == 'hybrid'),
-              'grid_x': args.grid_x, 'grid_y': args.grid_y}
+              'architecture': platform.machine(),
+              'transport_mode': int(args.transport_mode == 'hybrid'),
+              'grid_x': args.grid_x, 'grid_y': args.grid_y,
+              'design': design.name if design else None,
+              'design_fingerprint': design.fingerprint() if design else None,
+              'design_mode': design.mode if design else None,
+              'node_class': node.class_key() if node else None}
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:
         parser.error('build directory belongs to a different hardware/compiler configuration')
@@ -118,6 +166,14 @@ def main():
                     str(ROOT / 'native/stackfix.c'), '-lpthread',
                     *([] if darwin else ['-ldl'])], check=True)
     source_roots = [ELASTICY / tree for tree in ['src', 'res', 'bsc-contrib/Libraries']]
+    layout_flags = []
+    if design is not None:
+        import emit_bsv
+        layout_dir = build / 'layout'
+        layout_dir.mkdir(exist_ok=True)
+        (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
+        source_roots.append(layout_dir)
+        layout_flags = ['-D', 'NODE_LAYOUT']
     # Never add old chiplet build directories to the import path: their .bo
     # artifacts may have been compiled for a different GRID_N.
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})
@@ -128,11 +184,13 @@ def main():
               '-steps', '20000000', '-steps-warn-interval', '5000000',
               '-info-dir', str(bsv), '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
-              '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n}',
-              '-D', f'CHIPLET_GRID_X={args.grid_x}', '-D', f'CHIPLET_GRID_Y={args.grid_y}',
+              '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n or 1}',
+              '-D', f'CHIPLET_GRID_X={args.grid_x}', '-D', f'CHIPLET_GRID_Y={args.grid_y}', *layout_flags,
               '-p', ':'.join(['+', str(ROOT), *paths])]
     if args.transport_mode == 'hybrid':
         common += ['-D', 'HYBRID_VC']
+        if design is not None:
+            common += ['-D', f'HYBRID_SYSTEM_SOURCE_SLOTS={system_source_slots(design)}']
     source = ROOT / 'NodeWorker.bsv'
     top = 'mkDamNode'
     # Let BSC follow preprocessed imports. The regex dependency generator also
@@ -149,7 +207,7 @@ def main():
                    cwd=build, env=env, check=True)
     compiled = descriptor(build, helper)
     if (compiled['width'], compiled['height'], compiled['transport_mode'], compiled['grid_x'], compiled['grid_y']) != (
-            2*args.grid_n+1, 2*args.grid_n+2, inputs['transport_mode'], args.grid_x, args.grid_y):
+            width, height, inputs['transport_mode'], args.grid_x, args.grid_y):
         raise RuntimeError('compiled descriptor differs from requested hardware')
     artifacts = [build / 'node', build / 'node.so', helper]
     for artifact in artifacts:

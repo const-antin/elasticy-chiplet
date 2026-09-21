@@ -27,6 +27,22 @@ impl Geometry {
             lanes,
         })
     }
+    /// Geometry of one node of a design, whose size comes from its tile map
+    /// rather than from GRID_N. Nodes of a design differ in size: only the
+    /// facing edges of neighbours must agree, which the partition guarantees.
+    pub fn of(width: usize, height: usize) -> Result<Self> {
+        Self::of_mode(width, height, 0)
+    }
+    pub fn of_mode(width: usize, height: usize, mode: u32) -> Result<Self> {
+        ensure!(mode <= 1, "unsupported transport mode");
+        ensure!(
+            (1..=64).contains(&width) && (1..=64).contains(&height),
+            "node geometry {width}x{height} must fit the 64x64 coordinate space"
+        );
+        let lanes = 2 * (width + height) * if mode == 1 { 5 } else { 2 };
+        ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
+        Ok(Self { width, height, lanes })
+    }
     pub fn data_lanes(self) -> usize {
         2 * (self.width + self.height)
     }
@@ -87,6 +103,25 @@ pub fn links(g: Geometry, nx: usize, ny: usize) -> Vec<(usize, usize, usize, usi
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn per_node_geometry_accepts_ragged_shapes_and_rejects_impossible_ones() {
+        // The default non-chiplet design's four shapes, none of them uniform.
+        for (w, h, lanes) in [(3, 3, 24), (2, 3, 20), (3, 2, 20), (2, 2, 16)] {
+            let g = Geometry::of(w, h).unwrap();
+            assert_eq!((g.width, g.height, g.lanes), (w, h, lanes));
+            // Lane numbering must stay inside the side map the node ABI uses.
+            for lane in 0..g.data_lanes() {
+                let (side, port) = g.side_port(lane);
+                assert!(side < 4 && port < g.side_ports());
+            }
+        }
+        assert!(Geometry::of(0, 4).is_err());
+        assert!(Geometry::of(4, 65).is_err());
+        assert!(Geometry::of_mode(64, 64, 1).is_err());
+        assert_eq!(Geometry::of_mode(2, 3, 1).unwrap().lanes, 50);
+    }
+
     #[test]
     fn hybrid_five_planes_keep_the_same_physical_side_mapping() {
         let g = Geometry::with_mode(2, 2, 2, 1).unwrap();

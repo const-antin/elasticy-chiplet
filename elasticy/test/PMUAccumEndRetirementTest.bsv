@@ -1,0 +1,124 @@
+import Vector::*;
+import FIFOF::*;
+import Types::*;
+import Parameters::*;
+import BSV_PMU::*;
+import CommitIfc::*;
+import FShow::*;
+
+// Rank2/accum_rank4: eight inputs reduce to one output.
+// Default delay 6 reproduces simultaneous stream close and final retirement.
+// Use +sweep with +d001/+d002/.../+d128 to select another delay, including zero.
+// Timed stimuli do not add a combinational scheduling dependency from the
+// output acknowledgment back into data input presentation. Each run must
+// preserve the payload and produce exactly one data End and one reference End.
+(* synthesize *)
+module mkPMUAccumEndRetirementTest(Empty);
+    let pmu <- mkBSV_PMU(0, 0, replicate(False), 0);
+    FIFOF#(ChannelMessageBits) refs <- mkFIFOF;
+    Reg#(UInt#(32)) cycle <- mkReg(0);
+    UInt#(32) testcase = 0;
+    Reg#(UInt#(32)) close_cycle <- mkReg(6);
+    rule set_close_cycle (cycle == 0);
+        let d1 <- $test$plusargs("d001");
+        let d2 <- $test$plusargs("d002");
+        let d4 <- $test$plusargs("d004");
+        let d8 <- $test$plusargs("d008");
+        let d16 <- $test$plusargs("d016");
+        let d32 <- $test$plusargs("d032");
+        let d64 <- $test$plusargs("d064");
+        let d128 <- $test$plusargs("d128");
+
+        let sweep <- $test$plusargs("sweep");
+        close_cycle <= (sweep ? 0 : 6)
+            + (d1 ? 1 : 0)
+            + (d2 ? 2 : 0)
+            + (d4 ? 4 : 0)
+            + (d8 ? 8 : 0)
+            + (d16 ? 16 : 0)
+            + (d32 ? 32 : 0)
+            + (d64 ? 64 : 0)
+            + (d128 ? 128 : 0);
+    endrule
+    Reg#(Bool) configured <- mkReg(False);
+    Reg#(Bool) sent <- mkReg(False);
+    Reg#(UInt#(4)) sent_count <- mkReg(0);
+    Reg#(UInt#(32)) last_input_cycle <- mkReg(0);
+    Reg#(Bool) sent_end <- mkReg(False);
+    Reg#(Bool) got_data <- mkReg(False);
+    Reg#(Bool) got_end <- mkReg(False);
+    Reg#(Bool) got_ref_end <- mkReg(False);
+    Reg#(UInt#(32)) data_cycle <- mkReg(0);
+    GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_PMU}, pid: 0};
+
+    rule tick;
+        cycle <= cycle + 1;
+    endrule
+    rule timeout (cycle > 3000);
+        $display("FAIL: End retirement timeout case=%0d configured=%0d sent=%0d data=%0d data_end=%0d ref_end=%0d", testcase, configured, sent, got_data, got_end, got_ref_end);
+        $finish(1);
+    endrule
+    rule configure (!configured);
+        pmu.reconfigure(tagged Valid 2, tagged Valid 4, tagged Valid 4,
+            // The RMU maps a one-shot replay to internal_repeat=0. The value
+            // 1 is not an initialized internal-repeat mode in the PMU.
+            0, 2, False, tagged Invalid, True, False, False);
+        configured <= True;
+        $display("CONFIG case=%0d cycle=%0d",testcase,cycle);
+        sent <= False; sent_end <= False; got_data <= False;
+        got_end <= False; got_ref_end <= False;
+    endrule
+    rule offer_data (configured && !sent);
+        pmu.data_in.datain(pack(ChannelMessage {body:tagged Tag_Data tuple3(
+            tagged Tag_Tile 0, sent_count == 7 ? 5 : 2, sent_count == 7 ? 3 : 1),id:gid}));
+    endrule
+    rule accept_data (configured && !sent && pmu.data_in.accept);
+        sent_count <= sent_count + 1;
+        if (sent_count == 7) begin sent <= True; last_input_cycle <= cycle; end
+    endrule
+    Bool end_ready = configured && sent && !sent_end &&
+        cycle >= last_input_cycle + 1 + close_cycle;
+    rule offer_end (end_ready);
+        pmu.data_in.datain(pack(ChannelMessage {body:tagged Tag_EndToken,id:gid}));
+    endrule
+    rule accept_end (end_ready && pmu.data_in.accept);
+        sent_end <= True;
+        $display("END_ACCEPT case=%0d cycle=%0d",testcase,cycle);
+    endrule
+    rule capture_ref (pmu.token_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        if (cm.body matches tagged Tag_Data {.d,.st,.tst} &&& d matches tagged Tag_Ref {.addr,.*})
+            cm.body = tagged Tag_Data tuple3(tagged Tag_Ref tuple2(addr,True),st,tst);
+        if (cm.body matches tagged Tag_EndToken) got_ref_end <= True;
+        refs.enq(pack(cm));
+        pmu.token_out.ack;
+    endrule
+    rule replay_ref (refs.notEmpty);
+        pmu.token_in.datain(refs.first);
+    endrule
+    rule retire_ref (refs.notEmpty && pmu.token_in.accept);
+        refs.deq;
+    endrule
+    rule consume (pmu.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        pmu.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d,.st,.tst}: begin
+                if (got_data || d != tagged Tag_Tile 0 || st != 4) begin
+                    $display("FAIL payload/count/stop case=%0d: ",testcase,fshow(cm)); $finish(1);
+                end
+                got_data <= True; data_cycle <= cycle;
+                $display("DATA_ACK case=%0d cycle=%0d",testcase,cycle);
+            end
+            tagged Tag_EndToken: begin
+                if (!got_data || got_end) begin $display("FAIL duplicate/early End"); $finish(1); end
+                got_end <= True;
+            end
+            default: begin $display("FAIL unexpected data output"); $finish(1); end
+        endcase
+    endrule
+    rule complete (configured && got_end && got_ref_end && !refs.notEmpty);
+        $display("PASS: PMU End retirement close_cycle=%0d data_cycle=%0d",close_cycle,data_cycle);
+        $finish(0);
+    endrule
+endmodule

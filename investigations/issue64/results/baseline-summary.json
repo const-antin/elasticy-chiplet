@@ -1,0 +1,963 @@
+{
+  "events": 708,
+  "last_cycle": 729,
+  "counts": {
+    "HCONFIG": 36,
+    "HREQUEST": 7,
+    "IN": 249,
+    "QUEUE": 228,
+    "OUT": 124,
+    "HREADY": 7,
+    "HRESPONSE": 6,
+    "CREDIT": 51
+  },
+  "source_modes": [
+    {
+      "source": [
+        0,
+        3,
+        0
+      ],
+      "credit_free_control": 1,
+      "credit_exempt_data": 59
+    },
+    {
+      "source": [
+        0,
+        5,
+        0
+      ],
+      "credit_free_control": 1,
+      "credit_exempt_data": 69
+    },
+    {
+      "source": [
+        1,
+        4,
+        0
+      ],
+      "credit_free_control": 2,
+      "credit_controlled": 21
+    },
+    {
+      "source": [
+        1,
+        5,
+        0
+      ],
+      "credit_free_control": 2
+    },
+    {
+      "source": [
+        1,
+        5,
+        1
+      ],
+      "credit_free_control": 1
+    },
+    {
+      "source": [
+        1,
+        6,
+        0
+      ],
+      "credit_free_control": 2,
+      "credit_controlled": 21
+    },
+    {
+      "source": [
+        2,
+        3,
+        1
+      ],
+      "credit_free_control": 1
+    },
+    {
+      "source": [
+        2,
+        9,
+        0
+      ],
+      "credit_free_control": 2,
+      "credit_controlled": 17
+    },
+    {
+      "source": [
+        3,
+        7,
+        1
+      ],
+      "credit_free_control": 1
+    },
+    {
+      "source": [
+        3,
+        9,
+        0
+      ],
+      "credit_free_control": 1,
+      "credit_controlled": 48
+    }
+  ],
+  "resets": [],
+  "credits": {
+    "accepted": 51
+  },
+  "input_credit_values": {
+    "14": 4,
+    "13": 4,
+    "12": 4,
+    "11": 4,
+    "10": 4,
+    "9": 11,
+    "8": 4,
+    "7": 33,
+    "6": 4,
+    "5": 4,
+    "4": 4,
+    "3": 7,
+    "2": 4,
+    "1": 16
+  },
+  "queues": [
+    {
+      "destination": [
+        1,
+        4,
+        0
+      ],
+      "peak_end_of_cycle": 24,
+      "final": 24,
+      "final_sources": [
+        {
+          "source": [
+            0,
+            3,
+            0
+          ],
+          "count": 24
+        }
+      ]
+    },
+    {
+      "destination": [
+        1,
+        6,
+        0
+      ],
+      "peak_end_of_cycle": 24,
+      "final": 24,
+      "final_sources": [
+        {
+          "source": [
+            0,
+            5,
+            0
+          ],
+          "count": 24
+        }
+      ]
+    },
+    {
+      "destination": [
+        2,
+        9,
+        0
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14,
+      "final_sources": [
+        {
+          "source": [
+            3,
+            9,
+            0
+          ],
+          "count": 14
+        }
+      ]
+    },
+    {
+      "destination": [
+        1,
+        5,
+        0
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14,
+      "final_sources": [
+        {
+          "source": [
+            1,
+            4,
+            0
+          ],
+          "count": 14
+        }
+      ]
+    },
+    {
+      "destination": [
+        1,
+        5,
+        1
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14,
+      "final_sources": [
+        {
+          "source": [
+            1,
+            6,
+            0
+          ],
+          "count": 14
+        }
+      ]
+    },
+    {
+      "destination": [
+        3,
+        7,
+        1
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14,
+      "final_sources": [
+        {
+          "source": [
+            2,
+            9,
+            0
+          ],
+          "count": 14
+        }
+      ]
+    },
+    {
+      "destination": [
+        2,
+        3,
+        1
+      ],
+      "peak_end_of_cycle": 0,
+      "final": 0,
+      "final_sources": []
+    }
+  ],
+  "outstanding": [
+    {
+      "source": [
+        0,
+        3,
+        0
+      ],
+      "destination": [
+        1,
+        4,
+        0
+      ],
+      "peak_end_of_cycle": 31,
+      "final": 31
+    },
+    {
+      "source": [
+        0,
+        5,
+        0
+      ],
+      "destination": [
+        1,
+        6,
+        0
+      ],
+      "peak_end_of_cycle": 31,
+      "final": 31
+    },
+    {
+      "source": [
+        3,
+        9,
+        0
+      ],
+      "destination": [
+        2,
+        9,
+        0
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14
+    },
+    {
+      "source": [
+        1,
+        4,
+        0
+      ],
+      "destination": [
+        1,
+        5,
+        0
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14
+    },
+    {
+      "source": [
+        2,
+        9,
+        0
+      ],
+      "destination": [
+        3,
+        7,
+        1
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14
+    },
+    {
+      "source": [
+        1,
+        6,
+        0
+      ],
+      "destination": [
+        1,
+        5,
+        1
+      ],
+      "peak_end_of_cycle": 14,
+      "final": 14
+    }
+  ],
+  "handshakes": [
+    {
+      "t": 131,
+      "x": 3,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 9
+    },
+    {
+      "t": 131,
+      "x": 3,
+      "y": 9,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 11
+    },
+    {
+      "t": 131,
+      "x": 3,
+      "y": 9,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 13
+    },
+    {
+      "t": 131,
+      "x": 3,
+      "y": 9,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 15
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 3,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 10
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 3,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 12
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 3,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 14
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 3,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 16
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 5,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 10
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 5,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 12
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 5,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 14
+    },
+    {
+      "t": 131,
+      "x": 0,
+      "y": 5,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 16
+    },
+    {
+      "t": 142,
+      "x": 3,
+      "y": 9,
+      "p": 0,
+      "dx": 2,
+      "dy": 9,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_13.log",
+      "line": 17
+    },
+    {
+      "t": 142,
+      "x": 0,
+      "y": 3,
+      "p": 0,
+      "dx": 1,
+      "dy": 4,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_4.log",
+      "line": 18
+    },
+    {
+      "t": 142,
+      "x": 0,
+      "y": 5,
+      "p": 0,
+      "dx": 1,
+      "dy": 6,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_8.log",
+      "line": 18
+    },
+    {
+      "t": 642,
+      "x": 2,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_12.log",
+      "line": 13
+    },
+    {
+      "t": 642,
+      "x": 2,
+      "y": 9,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_12.log",
+      "line": 15
+    },
+    {
+      "t": 642,
+      "x": 2,
+      "y": 9,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_12.log",
+      "line": 17
+    },
+    {
+      "t": 642,
+      "x": 2,
+      "y": 9,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_12.log",
+      "line": 19
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 4,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 34
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 4,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 36
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 4,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 38
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 4,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 40
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 34
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 6,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 36
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 6,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 38
+    },
+    {
+      "t": 642,
+      "x": 1,
+      "y": 6,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 40
+    },
+    {
+      "t": 646,
+      "x": 2,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "sx": 3,
+      "sy": 9,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_12.log",
+      "line": 22
+    },
+    {
+      "t": 646,
+      "x": 1,
+      "y": 4,
+      "p": 0,
+      "sid": 0,
+      "sx": 0,
+      "sy": 3,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_4.log",
+      "line": 44
+    },
+    {
+      "t": 646,
+      "x": 1,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "sx": 0,
+      "sy": 5,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_8.log",
+      "line": 44
+    },
+    {
+      "t": 652,
+      "x": 3,
+      "y": 9,
+      "p": 0,
+      "dx": 2,
+      "dy": 9,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HRESPONSE",
+      "log": "chip_13.log",
+      "line": 26
+    },
+    {
+      "t": 652,
+      "x": 0,
+      "y": 3,
+      "p": 0,
+      "dx": 1,
+      "dy": 4,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HRESPONSE",
+      "log": "chip_4.log",
+      "line": 53
+    },
+    {
+      "t": 652,
+      "x": 0,
+      "y": 5,
+      "p": 0,
+      "dx": 1,
+      "dy": 6,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HRESPONSE",
+      "log": "chip_8.log",
+      "line": 53
+    },
+    {
+      "t": 669,
+      "x": 1,
+      "y": 4,
+      "p": 0,
+      "dx": 1,
+      "dy": 5,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_4.log",
+      "line": 286
+    },
+    {
+      "t": 671,
+      "x": 2,
+      "y": 9,
+      "p": 0,
+      "dx": 3,
+      "dy": 7,
+      "dp": 1,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_12.log",
+      "line": 127
+    },
+    {
+      "t": 671,
+      "x": 1,
+      "y": 6,
+      "p": 0,
+      "dx": 1,
+      "dy": 5,
+      "dp": 1,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_8.log",
+      "line": 317
+    },
+    {
+      "t": 677,
+      "x": 1,
+      "y": 5,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 431
+    },
+    {
+      "t": 677,
+      "x": 1,
+      "y": 5,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 433
+    },
+    {
+      "t": 677,
+      "x": 1,
+      "y": 5,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 435
+    },
+    {
+      "t": 677,
+      "x": 1,
+      "y": 5,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_8.log",
+      "line": 437
+    },
+    {
+      "t": 681,
+      "x": 3,
+      "y": 7,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 217
+    },
+    {
+      "t": 681,
+      "x": 3,
+      "y": 7,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 219
+    },
+    {
+      "t": 681,
+      "x": 3,
+      "y": 7,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 221
+    },
+    {
+      "t": 681,
+      "x": 3,
+      "y": 7,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_13.log",
+      "line": 223
+    },
+    {
+      "t": 681,
+      "x": 1,
+      "y": 5,
+      "p": 0,
+      "sid": 0,
+      "sx": 1,
+      "sy": 4,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_8.log",
+      "line": 504
+    },
+    {
+      "t": 686,
+      "x": 3,
+      "y": 7,
+      "p": 1,
+      "sid": 0,
+      "sx": 2,
+      "sy": 9,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_13.log",
+      "line": 260
+    },
+    {
+      "t": 687,
+      "x": 1,
+      "y": 4,
+      "p": 0,
+      "dx": 1,
+      "dy": 5,
+      "dp": 0,
+      "sid": 0,
+      "kind": "HRESPONSE",
+      "log": "chip_4.log",
+      "line": 500
+    },
+    {
+      "t": 693,
+      "x": 1,
+      "y": 5,
+      "p": 1,
+      "sid": 0,
+      "sx": 1,
+      "sy": 6,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_8.log",
+      "line": 649
+    },
+    {
+      "t": 694,
+      "x": 2,
+      "y": 9,
+      "p": 0,
+      "dx": 3,
+      "dy": 7,
+      "dp": 1,
+      "sid": 0,
+      "kind": "HRESPONSE",
+      "log": "chip_12.log",
+      "line": 243
+    },
+    {
+      "t": 699,
+      "x": 1,
+      "y": 6,
+      "p": 0,
+      "dx": 1,
+      "dy": 5,
+      "dp": 1,
+      "sid": 0,
+      "kind": "HRESPONSE",
+      "log": "chip_8.log",
+      "line": 728
+    },
+    {
+      "t": 708,
+      "x": 1,
+      "y": 5,
+      "p": 0,
+      "dx": 2,
+      "dy": 3,
+      "dp": 1,
+      "sid": 0,
+      "kind": "HREQUEST",
+      "log": "chip_8.log",
+      "line": 940
+    },
+    {
+      "t": 718,
+      "x": 2,
+      "y": 3,
+      "p": 0,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 898
+    },
+    {
+      "t": 718,
+      "x": 2,
+      "y": 3,
+      "p": 1,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 900
+    },
+    {
+      "t": 718,
+      "x": 2,
+      "y": 3,
+      "p": 2,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 902
+    },
+    {
+      "t": 718,
+      "x": 2,
+      "y": 3,
+      "p": 3,
+      "sid": 0,
+      "kind": "HCONFIG",
+      "log": "chip_4.log",
+      "line": 904
+    },
+    {
+      "t": 723,
+      "x": 2,
+      "y": 3,
+      "p": 1,
+      "sid": 0,
+      "sx": 1,
+      "sy": 5,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_4.log",
+      "line": 922
+    }
+  ]
+}

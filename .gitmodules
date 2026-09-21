@@ -10,9 +10,6 @@
 [submodule "hwsim/bluespec"]
 	path = hwsim/bluespec
 	url = git@github.com:const-antin/hwsim-bluespec.git
-[submodule "step_tl/step_perf_ir"]
-	path = step_tl/step_perf_ir
-	url = https://github.com/stanford-ppl/step_perf_ir.git
-[submodule "step_tl/step-perf"]
-	path = step_tl/step-perf
-	url = https://github.com/gina7484/step-perf.git
+[submodule "step_tl"]
+	path = step_tl
+	url = https://github.com/stanford-ppl/step_tl.git

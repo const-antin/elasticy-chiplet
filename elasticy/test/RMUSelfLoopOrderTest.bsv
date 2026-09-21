@@ -55,7 +55,7 @@ module mkRMUSelfLoopOrderTest(Empty);
     // repeat_cfg.count == 1: RMU-level self-loop only, matching config_23.
     // storage_limit small-ish (like config_23's 5) so the store side isn't
     // trivially throttled to one-in-flight-at-a-time by input backpressure.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

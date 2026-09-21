@@ -59,11 +59,17 @@ module mkVCEdgeFifoLink#(VCRouterEdge#(data_t) ea, VCRouterEdge#(data_t) eb) (Em
 
     // ea -> eb
     rule push_ab0; ab0.enq(ea.out_0.dataout()); ea.out_0.ack(); endrule
-    rule pop_ab0;  eb.put_a(ab0.first); ab0.deq; endrule
+    rule pop_ab0;
+        let accepted <- eb.try_put_a(ab0.first);
+        if (accepted) ab0.deq;
+    endrule
 
     // eb -> ea
     rule push_ba0; ba0.enq(eb.out_0.dataout()); eb.out_0.ack(); endrule
-    rule pop_ba0;  ea.put_a(ba0.first); ba0.deq; endrule
+    rule pop_ba0;
+        let accepted <- ea.try_put_a(ba0.first);
+        if (accepted) ba0.deq;
+    endrule
 endmodule
 `endif
 

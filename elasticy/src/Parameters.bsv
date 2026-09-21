@@ -10,6 +10,12 @@
 #define OFFCHIP_SETS_C  512
 #define BFS_DEPTH_C     2
 #define OFFCHIP_LATENCY_C  4
+`ifdef NODE_LAYOUT
+// A design's tile map, compiled per node class (see designs/README.md).
+// NodeLayout imports nothing, so importing it here introduces no cycle.
+import NodeLayout::*;
+`endif
+
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
@@ -21,8 +27,15 @@ typedef `CHIPLET_GRID_N GRID_N;
 `else
 typedef 4 GRID_N;
 `endif
+`ifdef NODE_LAYOUT
+// This node's slice of the chip-wide PMU neighbour mesh. An interior node owns
+// a sub-rectangle of it, which GRID_N cannot express.
+typedef LAYOUT_NUM_PMUS_X NUM_PMUS_X;
+typedef LAYOUT_NUM_PMUS_Y NUM_PMUS_Y;
+`else
 typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
+`endif
 
 // Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
 // Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
@@ -52,6 +65,11 @@ typedef 256 ReconfigFragmentBits;
 
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+// Shuffle subtracts this many positions from every incoming expert index, so a
+// single PMU's 128 buckets can cover one slice of a larger global expert count.
+// The index tile carries the global multihot mask, so the largest usable offset
+// is one bit short of the tile width.
+typedef UInt#(TLog#(SizeOf#(Tile))) ShuffleOffset;
 typedef Bit#(128) Selector;
 
 typedef 128 NUM_PCU_INSTRUCTIONS;

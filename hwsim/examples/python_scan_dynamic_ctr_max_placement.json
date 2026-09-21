@@ -1,0 +1,559 @@
+{
+  "rows": 10,
+  "cols": 9,
+  "tiles": [
+    {
+      "row": 0,
+      "col": 0,
+      "type": "--"
+    },
+    {
+      "row": 0,
+      "col": 1,
+      "type": "IO"
+    },
+    {
+      "row": 0,
+      "col": 2,
+      "type": "--"
+    },
+    {
+      "row": 0,
+      "col": 3,
+      "type": "IO"
+    },
+    {
+      "row": 0,
+      "col": 4,
+      "type": "--"
+    },
+    {
+      "row": 0,
+      "col": 5,
+      "type": "IO"
+    },
+    {
+      "row": 0,
+      "col": 6,
+      "type": "--"
+    },
+    {
+      "row": 0,
+      "col": 7,
+      "type": "IO"
+    },
+    {
+      "row": 0,
+      "col": 8,
+      "type": "--"
+    },
+    {
+      "row": 1,
+      "col": 0,
+      "type": "IO"
+    },
+    {
+      "row": 1,
+      "col": 1,
+      "type": "MM"
+    },
+    {
+      "row": 1,
+      "col": 2,
+      "type": "PM"
+    },
+    {
+      "row": 1,
+      "col": 3,
+      "type": "MM"
+    },
+    {
+      "row": 1,
+      "col": 4,
+      "type": "PM"
+    },
+    {
+      "row": 1,
+      "col": 5,
+      "type": "MM"
+    },
+    {
+      "row": 1,
+      "col": 6,
+      "type": "PM"
+    },
+    {
+      "row": 1,
+      "col": 7,
+      "type": "MM"
+    },
+    {
+      "row": 1,
+      "col": 8,
+      "type": "PM"
+    },
+    {
+      "row": 2,
+      "col": 0,
+      "type": "--"
+    },
+    {
+      "row": 2,
+      "col": 1,
+      "type": "PM"
+    },
+    {
+      "row": 2,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 3,
+      "type": "PM"
+    },
+    {
+      "row": 2,
+      "col": 4,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 5,
+      "type": "PM"
+    },
+    {
+      "row": 2,
+      "col": 6,
+      "type": "CU"
+    },
+    {
+      "row": 2,
+      "col": 7,
+      "type": "PM"
+    },
+    {
+      "row": 2,
+      "col": 8,
+      "type": "CU"
+    },
+    {
+      "row": 3,
+      "col": 0,
+      "type": "IO"
+    },
+    {
+      "row": 3,
+      "col": 1,
+      "type": "MM"
+    },
+    {
+      "row": 3,
+      "col": 2,
+      "type": "PM"
+    },
+    {
+      "row": 3,
+      "col": 3,
+      "type": "MM"
+    },
+    {
+      "row": 3,
+      "col": 4,
+      "type": "PM"
+    },
+    {
+      "row": 3,
+      "col": 5,
+      "type": "MM"
+    },
+    {
+      "row": 3,
+      "col": 6,
+      "type": "PM"
+    },
+    {
+      "row": 3,
+      "col": 7,
+      "type": "MM"
+    },
+    {
+      "row": 3,
+      "col": 8,
+      "type": "PM"
+    },
+    {
+      "row": 4,
+      "col": 0,
+      "type": "--"
+    },
+    {
+      "row": 4,
+      "col": 1,
+      "type": "PM"
+    },
+    {
+      "row": 4,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 4,
+      "col": 3,
+      "type": "PM"
+    },
+    {
+      "row": 4,
+      "col": 4,
+      "type": "CU"
+    },
+    {
+      "row": 4,
+      "col": 5,
+      "type": "PM"
+    },
+    {
+      "row": 4,
+      "col": 6,
+      "type": "CU"
+    },
+    {
+      "row": 4,
+      "col": 7,
+      "type": "PM"
+    },
+    {
+      "row": 4,
+      "col": 8,
+      "type": "CU"
+    },
+    {
+      "row": 5,
+      "col": 0,
+      "type": "IO"
+    },
+    {
+      "row": 5,
+      "col": 1,
+      "type": "MM"
+    },
+    {
+      "row": 5,
+      "col": 2,
+      "type": "PM"
+    },
+    {
+      "row": 5,
+      "col": 3,
+      "type": "MM"
+    },
+    {
+      "row": 5,
+      "col": 4,
+      "type": "PM"
+    },
+    {
+      "row": 5,
+      "col": 5,
+      "type": "MM"
+    },
+    {
+      "row": 5,
+      "col": 6,
+      "type": "PM"
+    },
+    {
+      "row": 5,
+      "col": 7,
+      "type": "MM"
+    },
+    {
+      "row": 5,
+      "col": 8,
+      "type": "PM"
+    },
+    {
+      "row": 6,
+      "col": 0,
+      "type": "--"
+    },
+    {
+      "row": 6,
+      "col": 1,
+      "type": "PM"
+    },
+    {
+      "row": 6,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 6,
+      "col": 3,
+      "type": "PM"
+    },
+    {
+      "row": 6,
+      "col": 4,
+      "type": "CU"
+    },
+    {
+      "row": 6,
+      "col": 5,
+      "type": "PM"
+    },
+    {
+      "row": 6,
+      "col": 6,
+      "type": "CU"
+    },
+    {
+      "row": 6,
+      "col": 7,
+      "type": "PM"
+    },
+    {
+      "row": 6,
+      "col": 8,
+      "type": "CU"
+    },
+    {
+      "row": 7,
+      "col": 0,
+      "type": "IO"
+    },
+    {
+      "row": 7,
+      "col": 1,
+      "type": "MM"
+    },
+    {
+      "row": 7,
+      "col": 2,
+      "type": "PM"
+    },
+    {
+      "row": 7,
+      "col": 3,
+      "type": "MM"
+    },
+    {
+      "row": 7,
+      "col": 4,
+      "type": "PM"
+    },
+    {
+      "row": 7,
+      "col": 5,
+      "type": "MM"
+    },
+    {
+      "row": 7,
+      "col": 6,
+      "type": "PM"
+    },
+    {
+      "row": 7,
+      "col": 7,
+      "type": "MM"
+    },
+    {
+      "row": 7,
+      "col": 8,
+      "type": "PM"
+    },
+    {
+      "row": 8,
+      "col": 0,
+      "type": "--"
+    },
+    {
+      "row": 8,
+      "col": 1,
+      "type": "PM"
+    },
+    {
+      "row": 8,
+      "col": 2,
+      "type": "CU"
+    },
+    {
+      "row": 8,
+      "col": 3,
+      "type": "PM"
+    },
+    {
+      "row": 8,
+      "col": 4,
+      "type": "CU"
+    },
+    {
+      "row": 8,
+      "col": 5,
+      "type": "PM"
+    },
+    {
+      "row": 8,
+      "col": 6,
+      "type": "CU"
+    },
+    {
+      "row": 8,
+      "col": 7,
+      "type": "PM"
+    },
+    {
+      "row": 8,
+      "col": 8,
+      "type": "CU"
+    },
+    {
+      "row": 9,
+      "col": 0,
+      "type": "--"
+    },
+    {
+      "row": 9,
+      "col": 1,
+      "type": "IO"
+    },
+    {
+      "row": 9,
+      "col": 2,
+      "type": "PM"
+    },
+    {
+      "row": 9,
+      "col": 3,
+      "type": "IO"
+    },
+    {
+      "row": 9,
+      "col": 4,
+      "type": "PM"
+    },
+    {
+      "row": 9,
+      "col": 5,
+      "type": "IO"
+    },
+    {
+      "row": 9,
+      "col": 6,
+      "type": "PM"
+    },
+    {
+      "row": 9,
+      "col": 7,
+      "type": "IO"
+    },
+    {
+      "row": 9,
+      "col": 8,
+      "type": "PM"
+    }
+  ],
+  "chiplets": null,
+  "initial": {
+    "cost": 1120.0,
+    "groups": [
+      {
+        "id": 0,
+        "row": 0,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 1,
+        "row": 0,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 2,
+        "row": 2,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 3,
+        "row": 0,
+        "col": 5,
+        "owner": null
+      },
+      {
+        "id": 4,
+        "row": 0,
+        "col": 7,
+        "owner": null
+      }
+    ]
+  },
+  "final": {
+    "cost": 55.0,
+    "groups": [
+      {
+        "id": 0,
+        "row": 7,
+        "col": 0,
+        "owner": null
+      },
+      {
+        "id": 1,
+        "row": 9,
+        "col": 3,
+        "owner": null
+      },
+      {
+        "id": 2,
+        "row": 8,
+        "col": 2,
+        "owner": null
+      },
+      {
+        "id": 3,
+        "row": 9,
+        "col": 1,
+        "owner": null
+      },
+      {
+        "id": 4,
+        "row": 9,
+        "col": 5,
+        "owner": null
+      }
+    ]
+  },
+  "connections": [
+    {
+      "src": 1,
+      "dst": 4,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 1,
+      "dst": 2,
+      "weight": 1,
+      "traffic_volume": 1
+    },
+    {
+      "src": 2,
+      "dst": 1,
+      "weight": 1,
+      "traffic_volume": 4
+    },
+    {
+      "src": 0,
+      "dst": 2,
+      "weight": 1,
+      "traffic_volume": 4
+    },
+    {
+      "src": 2,
+      "dst": 3,
+      "weight": 1,
+      "traffic_volume": 4
+    }
+  ]
+}

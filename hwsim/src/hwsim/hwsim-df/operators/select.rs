@@ -953,7 +953,7 @@ mod tests {
         let xv = unpack(&x);
         // st/t_st must mirror the data tile, or the downstream zip's own
         // shape check trips (`map.rs` BinaryMap) exactly as it did for the
-        // synthesized-boundary experiment in START_HERE.md §3.
+        // synthesized-boundary experiment in docs/flashdecode/START_HERE.md §3.
         let tags_match = dv.iter().zip(xv.iter()).all(|(d, i)| d.1 == i.1 && d.2 == i.2);
 
         (dv.iter().map(|t| t.0).collect(), xv.iter().map(|t| t.0).collect(), tags_match)

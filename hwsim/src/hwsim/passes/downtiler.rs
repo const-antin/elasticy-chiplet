@@ -44,8 +44,78 @@ pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) 
 }
 
 #[cfg(test)]
+mod size_hint_tests {
+    use super::*;
+
+    #[test]
+    fn pmu_size_hint_counts_physical_entries_without_truncation() {
+        let graph = vec![];
+        let pass = Downtiler::new(16, &graph);
+        for (rank, rows, cols, expected) in [
+            (1, 32, 48, Some(3)), (2, 32, 48, Some(6)),
+            (1, 17, 33, Some(3)), (2, 17, 33, Some(6)),
+            (2, 1, 1, Some(1)), (0, 32, 48, None), (3, 32, 48, None),
+            (2, 0, 48, None), (1, 32, 0, None),
+            (1, 16, 1_048_560, Some(65535)), (1, 16, 1_048_576, None),
+            (2, 4096, 4096, None), (2, usize::MAX, usize::MAX, None),
+        ] {
+            assert_eq!(pass.bufferize_size_hint(rank, &[Static(rows), Static(cols)]), expected,
+                "rank {rank}, logical {rows}x{cols}");
+        }
+        let dynamic = SymTileDim::Dynamic(symbolica::parse!("size_hint_extent"));
+        for rank in [1, 2] {
+            assert_eq!(pass.bufferize_size_hint(rank, &[dynamic.clone(), Static(48)]), None);
+            assert_eq!(pass.bufferize_size_hint(rank, &[Static(32), dynamic.clone()]), None);
+        }
+    }
+}
+
+#[cfg(test)]
 mod kv_cache_metadata_tests {
     use super::*;
+
+    fn scalar_triggered_reader(transposed: bool) -> Vec<Box<dyn Node>> {
+        let input = ChannelID::new(); let output = ChannelID::new();
+        vec![
+            Box::new(nodes::SelectGen::new_with_tile_size(input, 0, [Static(1),Static(1)], vec![Static(6)], true)),
+            Box::new(nodes::AddressReaderRef::new_with_tile_size(input, output, 1, [Static(32),Static(16)], transposed,
+                vec![Static(0)], vec![Static(0)], vec![Static(0)], 0, Scalar::FP32(0.0))),
+        ]
+    }
+
+    #[test]
+    fn shuffle_scalar_addresses_trigger_every_weight_tile() {
+        let lowered = Downtiler::downtile_heterogeneous(scalar_triggered_reader(false), 16);
+        let reader = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReaderRef>()).unwrap();
+        assert_eq!(reader.trigger_rank, 0, "scalar address st0 must trigger a full tile load");
+        assert_eq!(reader.out_shape_tiled, vec![Static(0), Static(2), Static(1)]);
+    }
+
+    #[test]
+    fn shuffle_transposed_weight_reader_swaps_physical_walk_axes() {
+        let lowered = Downtiler::downtile_heterogeneous(scalar_triggered_reader(true), 16);
+        let reader = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReaderRef>()).unwrap();
+        assert_eq!(reader.out_shape_tiled, vec![Static(0), Static(1), Static(2)]);
+        assert_eq!(reader.tensor_shape_tiled, vec![Static(0), Static(1), Static(2)]);
+        assert_eq!(reader.stride_tiled, vec![Static(0), Static(1), Static(16)]);
+    }
+
+    #[test]
+    fn shuffle_scalar_expert_ids_repeat_without_tensor_buffering() {
+        let data = ChannelID::new(); let count = ChannelID::new(); let output = ChannelID::new();
+        let scalar = [Static(1), Static(1)]; let tensor = [Static(16), Static(16)];
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::SelectGen::new_with_tile_size(data, 0, scalar.clone(), vec![Static(3)], true)),
+            Box::new(nodes::AddressReader::new_with_tile_size(count, 1, tensor.clone(), vec![Static(1), Static(3)], vec![Static(1), Static(1)], vec![Static(1), Static(3)], false, Scalar::FP32(0.0))),
+            Box::new(nodes::RepeatRef::new_with_tile_size(data, count, output, 0, scalar.clone())),
+        ];
+        assert!(compute_select_channels(&graph).contains(&output));
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::Bufferize>()));
+        let repeat = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::RepeatRef>()).unwrap();
+        assert_eq!(repeat.rank, 2);
+        assert_eq!(repeat.tile_size, Some(scalar));
+    }
 
     #[test]
     fn data_repeat_ref_rewrites_replayed_logical_boundaries() {
@@ -581,6 +651,7 @@ pub(crate) fn derive_chunked_finals_bufferize_ranks(
                         b.id, b.rank
                     );
                     b.rank = 1;
+                    b.size_hint = None;
                     // Keep the feeder convention `evict_priority = rank + 2`.
                     b.evict_priority = Some(3);
                 }
@@ -838,6 +909,8 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                     }
                 }
             }
+        } else if let Some(sh) = consumer.as_any().downcast_ref::<nodes::Shuffle>() {
+            if ch == sh.input && ref_chs.insert(sh.output) { queue.push(sh.output); }
         } else if let Some(rr) = consumer.as_any().downcast_ref::<nodes::RepeatRef>() {
             // Only the data input propagates its type to the output.
             if ch == rr.input {
@@ -998,6 +1071,9 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     let mut queue: Vec<ChannelID> = Vec::new();
 
     for n in nodes.iter() {
+        if let Some(sh) = n.as_any().downcast_ref::<nodes::Shuffle>() {
+            for ch in [sh.index, sh.index_output] { if sel_chs.insert(ch) { queue.push(ch); } }
+        }
         if let Some(em) = n.as_any().downcast_ref::<EagerMerge>() {
             if sel_chs.insert(em.index_output) {
                 queue.push(em.index_output);
@@ -1027,10 +1103,18 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                     }
                 }
             }
+        } else if let Some(rr) = consumer.as_any().downcast_ref::<nodes::RepeatRef>() {
+            // A reference decides how often to repeat; only the data input
+            // determines whether the repeated payload is scalar metadata.
+            if ch == rr.input && sel_chs.insert(rr.output) { queue.push(rr.output); }
         } else if consumer.as_any().downcast_ref::<nodes::Scan>().is_some() {
             // A scalar trip count controls the recurrence; it does not turn
             // the recurrence's data outputs into selector/control streams.
             continue;
+        } else if let Some(sh) = consumer.as_any().downcast_ref::<nodes::Shuffle>() {
+            // Scalar data remains scalar after reordering. The index input never
+            // turns a tensor data output into a selector stream.
+            if ch == sh.input && sel_chs.insert(sh.output) { queue.push(sh.output); }
         } else if consumer.as_any().downcast_ref::<nodes::Partition>().is_some() {
             // Partition consumes select at `sel` — stop propagation.
             continue;
@@ -1253,6 +1337,7 @@ impl<'a> Downtiler<'a> {
                 || n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
                 || n.as_any().downcast_ref::<nodes::InlineOuterEnd>().is_some()
                 || n.as_any().downcast_ref::<nodes::Partition>().is_some()
+                || n.as_any().downcast_ref::<nodes::Shuffle>().is_some()
                 || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
@@ -1412,6 +1497,24 @@ impl<'a> Downtiler<'a> {
         ]);
 
         new_dim
+    }
+
+    /// Exact PMU chunk length in physical tile entries. The two axes introduced
+    /// by downtiling close a row at rank 1 and the logical tile at rank 2.
+    /// Never infer from the cropped hardware tile size or truncate an oversized
+    /// count: zero is reserved for "unknown" in the hardware configuration.
+    fn bufferize_size_hint(&self, rank: usize, logical_tile: &[SymTileDim; 2]) -> Option<u16> {
+        let [Static(rows), Static(cols)] = logical_tile else { return None };
+        let hw = self.hardware_tile_size;
+        if hw == 0 || *rows == 0 || *cols == 0 { return None; }
+        let tile_rows = rows / hw + usize::from(rows % hw != 0);
+        let tile_cols = cols / hw + usize::from(cols % hw != 0);
+        let count = match rank {
+            1 => tile_cols,
+            2 => tile_rows.checked_mul(tile_cols)?,
+            _ => return None,
+        };
+        u16::try_from(count).ok()
     }
 
     /// Apply [`Self::scale_shape`] to the last two entries of `shape` (logical LR/LC in
@@ -2330,6 +2433,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let mut copy = node.clone();
             copy.tile_size = Some(cropped.clone());
             copy.rank += 2;
+            copy.size_hint = self.bufferize_size_hint(copy.rank, &node.get_tile_size().unwrap());
             ctx.wire_copy(&mut copy, par_idx);
             result.push(Box::new(copy) as Box<dyn Node>);
         }
@@ -2365,6 +2469,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::Silu(_)
             | Operation::Rsqrt(_)
             | Operation::IsEqual(_, _)
+            | Operation::ToConstInt(_)
+            | Operation::MultihotToU64(_)
+            | Operation::U64ToMultihot(_)
             | Operation::Identity(_)
             | Operation::MaskRow(_)
             | Operation::Modulo(_, _)
@@ -2898,6 +3005,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
                         partial_sum.storage_limit = Some(10);
                         if needs_input_retile {
+                            // The systolic gather closes each accumulated chain after p
+                            // physical tiles, independent of the full output matrix size.
+                            if matches!((&a_tile, &b_tile),
+                                ([Static(_), Static(_)], [Static(_), Static(_)])) {
+                                partial_sum.size_hint = u16::try_from(p).ok();
+                            }
                             partial_sum.retile = Some(RetileConfig {
                                 n_heads: scatter_n_heads,
                                 burst: 1,
@@ -2992,6 +3105,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![a_in], vec![a_buf_tok_out], vec![a_buf_tok_rcv], vec![a_rpt_out],
                         1, vec![], false, None, next_id(), Downtiler::crop_shape(&a_shape),
                     );
+                    a_buf.size_hint = self.bufferize_size_hint(a_buf.rank, &a_tile);
                     a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                     a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
 
@@ -3050,6 +3164,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![b_in], vec![b_tkn_out], vec![b_tkn_in], vec![b_rpt],
                         2, vec![], false, None, next_id(), Downtiler::crop_shape(&b_shape),
                     );
+                    b_buf.size_hint = self.bufferize_size_hint(b_buf.rank, &b_tile);
                     b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
                     b_formatting_nodes.push(Box::new(b_buf) as Box<dyn Node>);
 
@@ -3357,6 +3472,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     SymTileDim::Static(self.hardware_tile_size),
                 ],
             );
+            partial_sum.size_hint = self.bufferize_size_hint(partial_sum.rank, &node.get_tile_size().unwrap());
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
             // `accum_rank` is the t_st level at which the PMU flushes its
             // partial sum. The `rank + 2` constant assumes the UNCHUNKED
@@ -3968,6 +4084,26 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    fn visit_shuffle(&mut self, node: &nodes::Shuffle) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Shuffle");
+        let old = node.get_tile_size().unwrap();
+        let scalar_data = self.select_channels.contains(&node.input);
+        let (tile, added) = if scalar_data {
+            (old.clone(), 0)
+        } else {
+            let scaled = self.scale_shape(&old);
+            (Downtiler::crop_shape(&scaled), scaled.len() - old.len())
+        };
+        assert!(node.rank + added < 15, "Shuffle physical rank must leave room for its output bucket dimension");
+        let (ctx, mut result) = self.begin_visit(node, tile.clone());
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone(); copy.tile_size = Some(tile.clone()); copy.rank += added;
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
     fn visit_partition(&mut self, node: &nodes::Partition) -> Box<dyn std::any::Any> {
         self.validate_node_tile_sizes(node, "Partition");
         let old_tile_size = node.get_tile_size().unwrap();
@@ -4058,6 +4194,19 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     fn visit_repeat_ref(&mut self, node: &nodes::RepeatRef) -> Box<dyn std::any::Any> {
         self.validate_node_tile_sizes(node, "RepeatRef");
+        if self.select_channels.contains(&node.input) {
+            let scalar_tile = node.get_tile_size().unwrap();
+            let count_is_scalar = self.select_channels.contains(&node.count)
+                || self.token_channels.contains(&node.count);
+            let (ctx, mut result) = self.begin_visit(node, scalar_tile.clone());
+            for par_idx in 0..ctx.pf {
+                let mut copy = node.clone();
+                if !count_is_scalar { copy.rank += 2; }
+                ctx.wire_copy(&mut copy, par_idx);
+                result.push(Box::new(copy) as Box<dyn Node>);
+            }
+            return Box::new(result);
+        }
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -4093,6 +4242,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![par_node.output], 2, vec![], false, None,
                         next_id(), cropped.clone(),
                     );
+                    buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                     buf.evict_priority = Some(buf.rank as u8 + 2);
                     // Replaying data adds a logical loop: suppress the stored
                     // tile boundary until the reference deallocates it.
@@ -4112,6 +4262,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![par_node.output], 2, vec![], false, None,
                         next_id(), cropped.clone(),
                     );
+                    buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                     buf.evict_priority = Some(buf.rank as u8 + 2);
                     // Replaying data adds a logical loop: suppress the stored
                     // tile boundary until the reference deallocates it.
@@ -4179,6 +4330,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     vec![par_node.output], replay_rank, vec![], false, None,
                     next_id(), cropped.clone(),
                 );
+                buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                 buf.evict_priority = Some(buf.rank as u8 + 2);
                 buf.token_promotes_t_st_level = true;
                 buf.self_loop_repeat = par_node.count as u8;
@@ -4220,16 +4372,21 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 SymTileDim::Static(1),
             ]);
 
-            // if r.transposed_read {
-            //     let len = r.stride_tiled.len();
-            //     if len >= 2 { r.stride_tiled.swap(len - 2, len - 1); }
-            //     let len = r.out_shape_tiled.len();
-            //     if len >= 2 { r.out_shape_tiled.swap(len - 2, len - 1); }
-            //     let len = r.tensor_shape_tiled.len();
-            //     if len >= 2 { r.tensor_shape_tiled.swap(len - 2, len - 1); }
-            // }
+            // Match the ordinary reader: transpose both physical walk axes
+            // and their strides, so MatmulT receives K as its inner dimension.
+            if r.transposed_read {
+                let len = r.stride_tiled.len();
+                if len >= 2 { r.stride_tiled.swap(len - 2, len - 1); }
+                let len = r.out_shape_tiled.len();
+                if len >= 2 { r.out_shape_tiled.swap(len - 2, len - 1); }
+                let len = r.tensor_shape_tiled.len();
+                if len >= 2 { r.tensor_shape_tiled.swap(len - 2, len - 1); }
+            }
 
-            if !self.token_channels.contains(&node.input) {
+            // Scalar addresses retain their logical stop ranks. They do not
+            // acquire the two physical axes added to tensor data streams.
+            if !self.token_channels.contains(&node.input)
+                && !self.select_channels.contains(&node.input) {
                 r.trigger_rank += 2;
             }
 
@@ -4375,6 +4532,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     vec![par_node.input], vec![self_loop], vec![self_loop],
                     vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
                 );
+                bufferize.size_hint = self.bufferize_size_hint(bufferize.rank, &input_tile_size.map(Static));
                 bufferize.self_loop_repeat = input_dimension_to_tile_per_tile as u8;
 
                 let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
@@ -5131,6 +5289,8 @@ impl<'a> Downtiler<'a> {
 
                 buf_pmu.retile_tile_dims = Some([(out_x) as u8, (out_y) as u8]);
                 
+                buf_pmu.size_hint = self.bufferize_size_hint(
+                    buf_pmu.rank, &self.get_original_shape_of_input(node.input).unwrap());
                 buf_pmu.evict_priority = Some(buf_pmu.rank as u8 + 2);
                 buf_pmu.storage_limit = Some(8);
 
@@ -5183,6 +5343,8 @@ impl<'a> Downtiler<'a> {
                 feedback_loop,
                 2,
                 [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+            accum_bufferize.size_hint = self.get_original_shape_of_input(node.input)
+                .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![par_node.output];
             // accum_bufferize.data_outputs = vec![buf_out];
@@ -5235,6 +5397,8 @@ impl<'a> Downtiler<'a> {
                 feedback_loop, 
                 2, 
                 [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+            accum_bufferize.size_hint = self.get_original_shape_of_input(node.input)
+                .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![pmu_data_output];
             accum_bufferize.accum_rank = Some(self.retile_accum_rank(node));
@@ -5344,6 +5508,13 @@ mod par_tests {
 
         // Downtile with par_factor=2
         let graph = Downtiler::downtile_uniform(nodes, tile_size, par_factor);
+        let chunks: Vec<_> = graph.iter()
+            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Bufferize>())
+            .filter(|b| b.rank == 2).collect();
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|b| b.size_hint == Some(2)),
+            "systolic accumulator chunks follow the gather's two-tile chains");
+
 
         // Generate DOT for the downtiled graph
         let mut dot_after = DotGenerator::new(false);

@@ -19,13 +19,13 @@ class RuntimeV4Test(unittest.TestCase):
         subprocess.run(['cargo', 'build', '--offline', '--locked', '--manifest-path', str(DAM/'runtime/Cargo.toml')],
                        env=dict(os.environ, CARGO_TARGET_DIR=str(cls.target)), check=True, capture_output=True, timeout=120)
 
-    def run_case(self, credits=1, mismatch=False):
+    def run_case(self, credits=1, mismatch=False, archived_v4=False):
         with tempfile.TemporaryDirectory(prefix='dam-v4-fabric-') as directory:
             out = Path(directory)
             shutil.copy2(HERE/'fake_node_v4.py', out/'node')
             (out/'node').chmod(0o755)
             model = dict(grid_n=2, width=5, height=6, lanes=110, data_words=43,
-                         config_words=256, protocol_version=4, transport_mode=1,
+                         config_words=256, protocol_version=4 if archived_v4 else 5, transport_mode=1,
                          data_bits=1364, control_bits=472, data_vcs=4, data_depth=2,
                          control_depth=2, skid_slots=4, grid_x=2, grid_y=2 if mismatch else 1)
             (out/'model.json').write_text(json.dumps(model))
@@ -36,6 +36,11 @@ class RuntimeV4Test(unittest.TestCase):
             (out/'config.json').write_text(json.dumps(config))
             result = subprocess.run([self.target/'debug/elasticy-dam', 'fabric', out/'config.json'],
                                     text=True, capture_output=True, timeout=25)
+            if archived_v4:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('pre-merge typed-v4 model is ambiguous', result.stderr)
+                self.assertFalse((out/'run/chip_0.log').exists())
+                return
             if mismatch:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('topology', result.stderr)
@@ -67,6 +72,9 @@ class RuntimeV4Test(unittest.TestCase):
 
     def test_compiled_pending_bound_topology_must_match(self):
         self.run_case(mismatch=True)
+
+    def test_archived_typed_v4_is_rejected_before_worker_launch(self):
+        self.run_case(archived_v4=True)
 
 
 if __name__ == '__main__':

@@ -47,10 +47,12 @@ def test_parent_prepares_inputs_and_delegates_to_elasticy(tmp_path, monkeypatch)
         assert 'model' not in config  # Standalone backend owns model selection/caching.
         return True, kwargs['log_path']
     monkeypatch.setattr(dam, 'load_backend', lambda root: SimpleNamespace(run_config=run_config))
-    chiplets = flow.ChipletConfig(grid_x=4, grid_y=8, credits=2, period=8)
+    # Boundary bandwidth is a chiplet-only setting, so this case is separate chiplets.
+    chiplets = flow.ChipletConfig(grid_x=4, grid_y=8, credits=2, period=8, separate=True)
     assert dam.run(repo / 'out', chiplets, repo_root=repo, timeout_secs=90)[0]
     config, kwargs = calls[0]
     assert (config['grid_x'], config['grid_y'], config['credits'], config['period']) == (4, 8, 2, 8)
+    assert config['chiplet'] is True
     assert kwargs['elasticy_root'] == elasticy
     assert kwargs['timeout_secs'] == 90
     assert kwargs['log_path'] == repo / 'out/hwsim/elasticy_bluesim.log'

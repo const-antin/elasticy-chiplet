@@ -30,11 +30,17 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
     runs = output.parent / 'dam'
     runs.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=runs))
+    # The fabric must be the one the placer used, or the program's absolute
+    # coordinates name units that do not exist in the compiled nodes.
     config = {'scalar_bits': scalar_bits, 'opt_level': opt_level, 'link_mode': link_mode, 'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
+              'chiplet': chiplets.separate,
               'instructions': str(data_dir / 'instructions.hex'), 'data_dir': str(data_dir),
               'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,
-              'bypass': chiplets.bypass, 'max_cycles': max_cycles, 'epoch_cycles': 256,
+              'bypass': chiplets.bypass or not chiplets.separate,
+              'max_cycles': max_cycles, 'epoch_cycles': 256,
               'quiet_cycles': 20}
+    if chiplets.design:
+        config['design'] = chiplets.design
     path = run_dir / 'config.json'
     path.write_text(json.dumps(config, indent=2) + '\n')
     return backend.run_config(path, timeout_secs=timeout_secs, log_path=output,

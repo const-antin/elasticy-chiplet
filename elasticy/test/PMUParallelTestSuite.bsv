@@ -96,7 +96,7 @@ module mkGenericL2BTest#(
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,
@@ -249,7 +249,7 @@ module mkGenericB2LTest#(
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,
@@ -409,7 +409,7 @@ module mkGenericL2BRepeatPromotesTest#(
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 1,
         data_input_idx: 0,

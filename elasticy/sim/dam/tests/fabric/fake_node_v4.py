@@ -25,7 +25,7 @@ def write(values):
 fields = ['lanes', 'data_words', 'config_words', 'width', 'height', 'transport_mode',
           'data_bits', 'control_bits', 'data_vcs', 'data_depth', 'control_depth',
           'skid_slots', 'grid_x', 'grid_y']
-write([0x43484c54, 4, *[model[key] for key in fields]])
+write([0x43484c54, 5, *[model[key] for key in fields]])
 ports = 2*(model['width']+model['height'])
 nm = (model['lanes']+31)//32
 sent = [0]*5
@@ -58,7 +58,7 @@ while True:
         started = True
         status |= 16
     outputs = []
-    if started and opcode == 0 and location == (0, 0):
+    if started and opcode == 0 and location[:2] == (0, 0):
         for plane in range(5):
             lane = plane*ports+model['height']
             if sent[plane] < 32 and ready[lane//32] & (1 << (lane%32)):

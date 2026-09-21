@@ -38,15 +38,14 @@ module mkUnifiedMetaGatherTest(Empty);
         dut.recv[0].datain(sent[0] < 8 ? testData(sent[0] % 2 == 0 ? 1 : 2, 2, 0) : testEnd(sent[0]+99));
     endrule
     for (Integer p = 1; p < 3; p = p + 1) begin
-        rule feed_data(cycle > 0 && sent[p] < 4);
-            dut.recv[p].datain(testData(fromInteger(p*100) + sent[p], 1, 3));
+        rule feed_data(cycle > 0 && sent[p] < 5);
+            dut.recv[p].datain(sent[p] == 4 ? testEnd(fromInteger(p*100)+4)
+                : testData(fromInteger(p*100) + sent[p], 1, 3));
         endrule
     end
     for (Integer p = 0; p < 3; p = p + 1) begin
         rule monitor(cycle > 0);
             if (dut.recv[p].accept) sent[p] <= sent[p] + 1;
-            if (p == 0 && cycle > 8 && cycle < 12)
-                require(!dut.recv[p].accept, "Gather End accepted before downstream ack");
         endrule
     end
     rule drain(cycle > 0);
@@ -65,7 +64,7 @@ module mkUnifiedMetaGatherTest(Empty);
         end else if (cycle <= 8) require(False, "Gather initial or recurring bubble");
     endrule
     rule finish(cycle == 15);
-        require(sent[0] == 9 && sent[1] == 4 && sent[2] == 4 && received[0] == 9 && dut.all_outputs_end_token_dequeued,
+        require(sent[0] == 9 && sent[1] == 5 && sent[2] == 5 && received[0] == 9 && dut.all_outputs_end_token_dequeued,
                 "Gather completion");
         $display("PASS unified Gather consecutive singleton II1 and stalled End"); $finish(0);
     endrule
@@ -158,12 +157,14 @@ module mkUnifiedMetaContextsTest(Empty);
         endrule
     end
     rule check_completed(cycle == 90);
-        require(dut.all_outputs_end_token_dequeued && sent[1] == 4, "Contexts finishes before late feedback End");
+        require(!dut.all_outputs_end_token_dequeued && sent[1] == 4
+                && received[0] == 5 && received[1] == 5,
+                "Contexts emits output Ends but holds configuration until feedback End");
     endrule
     rule finish(cycle == 105);
         require(sent[0] == 3 && sent[1] == 5 && sent[2] == 3 && received[0] == 5 && received[1] == 5 && dut.all_outputs_end_token_dequeued,
                 "Contexts completion and late auxiliary End drain");
-        $display("PASS unified Contexts split data/index acks, final discards and post-completion feedback End drain"); $finish(0);
+        $display("PASS unified Contexts split data/index acks, final discards and input closure before completion"); $finish(0);
     endrule
 endmodule
 

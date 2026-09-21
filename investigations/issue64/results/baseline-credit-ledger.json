@@ -1,0 +1,100 @@
+{
+  "recurrence_errors": [],
+  "counter_above_initial": [],
+  "sources": [
+    {
+      "source": [
+        0,
+        3,
+        0
+      ],
+      "final_counter": 14,
+      "exempt_data": 59
+    },
+    {
+      "source": [
+        0,
+        5,
+        0
+      ],
+      "final_counter": 14,
+      "exempt_data": 69
+    },
+    {
+      "source": [
+        1,
+        4,
+        0
+      ],
+      "final_counter": 0,
+      "spent": 21,
+      "returned": 7,
+      "accepted_returns": 7
+    },
+    {
+      "source": [
+        1,
+        5,
+        0
+      ],
+      "final_counter": 14
+    },
+    {
+      "source": [
+        1,
+        5,
+        1
+      ],
+      "final_counter": 14
+    },
+    {
+      "source": [
+        1,
+        6,
+        0
+      ],
+      "final_counter": 0,
+      "spent": 21,
+      "returned": 7,
+      "accepted_returns": 7
+    },
+    {
+      "source": [
+        2,
+        3,
+        1
+      ],
+      "final_counter": 14
+    },
+    {
+      "source": [
+        2,
+        9,
+        0
+      ],
+      "final_counter": 0,
+      "spent": 17,
+      "returned": 3,
+      "accepted_returns": 3
+    },
+    {
+      "source": [
+        3,
+        7,
+        1
+      ],
+      "final_counter": 14
+    },
+    {
+      "source": [
+        3,
+        9,
+        0
+      ],
+      "final_counter": 0,
+      "spent": 48,
+      "returned": 34,
+      "accepted_returns": 34
+    }
+  ]
+}

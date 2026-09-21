@@ -102,8 +102,8 @@ def _npy_path_for_reader(out_dir: Path, oid: int, reader_kind: str) -> Path:
 
 
 def _multihot_row_to_hex(row: np.ndarray, hex_width: int = SELECT_GEN_HEX_WIDTH) -> str:
-    bits = "".join("1" if int(v) > 0 else "0" for v in row.ravel())
-    value = int(bits, 2) if bits else 0
+    # PMU bucket i and step-perf selection i both use bit i.
+    value = sum(1 << i for i, v in enumerate(row.ravel()) if int(v) > 0)
     return f"{value:0{hex_width}x}"
 
 

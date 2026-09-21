@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise protocol v3 at 76 lanes without compiling a chiplet model."""
+"""Exercise protocol v4 at 76 lanes without compiling a chiplet model."""
 import os
 from pathlib import Path
 import socket
@@ -53,7 +53,7 @@ def read(n):
  b=b''
  while len(b)<4*n:b+=s.recv(4*n-len(b))
  return struct.unpack('<%dI'%n,b)
-send([0x43484c54,3,76,34,64,9,10]);read(9)
+send([0x43484c54,4,76,34,64,9,10]);read(11)
 send([0x43484c54,0,0,32,3,0,0,0,0]);read(7)
 name=os.path.basename(__file__)
 r=[0x43484c54,1,0,1,3,0,0,0,0]
@@ -73,6 +73,53 @@ time.sleep(60)
             script.chmod(0o755)
         subprocess.run(['cargo', 'run', '--offline', '--manifest-path', str(crate / 'Cargo.toml'),
                         '--', str(self.directory)], check=True, timeout=120)
+
+    def test_one_word_configuration_abi_supports_topology(self):
+        # The transport accepts any positive config width. Topology has its own
+        # four-word payload and must not borrow space from that configuration.
+        source = self.directory / 'one-word.cpp'
+        source.write_text(r'''#include <cstdint>
+extern "C" void node_begin(uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t);
+extern "C" uint64_t node_corner();
+extern "C" void node_end(uint64_t, uint32_t, const uint32_t*, const uint32_t*);
+int main() {
+    uint32_t command[66]{}, mask[32]{};
+    node_begin(command, 34, 1, 1, 1);
+    if (node_corner() != 0) return 1;
+    node_end(0, 32, mask, mask);
+    node_begin(command, 34, 1, 1, 1); // shutdown exits in the bridge
+    return 1;
+}
+''')
+        worker = self.directory / 'one-word'
+        subprocess.run(['c++', '-std=c++17', '-fsanitize=address',
+                        str(ROOT / 'node/native/node_bridge.cpp'), str(source),
+                        '-o', str(worker)], check=True)
+        path = self.directory / 'one-word-socket'
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(path)); listener.listen(1); listener.settimeout(5)
+            child = subprocess.Popen([str(worker)],
+                env=dict(os.environ, DAM_NODE_SOCKET=str(path)),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(5)
+                    self.assertEqual(words(conn, 7), (MAGIC, 4, 8, 34, 1, 1, 1))
+                    conn.sendall(struct.pack('<9I', 4, 4, 0, 1, 0, 1, 1, 0, 0))
+                    try:
+                        reply = words(conn, 7)
+                    except EOFError:
+                        _, stderr = child.communicate(timeout=5)
+                        self.fail(stderr.decode())
+                    self.assertEqual(reply, (MAGIC, 0, 0, 32, 1, 0, 0))
+                    conn.sendall(struct.pack('<5I', 3, 0, 0, 1, 0))
+                    _, stderr = child.communicate(timeout=5)
+                    self.assertEqual(child.returncode, 0, stderr)
+            finally:
+                if child.poll() is None:
+                    child.kill(); child.communicate()
+        path.unlink()
 
     def test_native_rejects_bad_frames_after_location(self):
         frames = [
@@ -96,8 +143,8 @@ time.sleep(60)
                         conn, _ = listener.accept()
                         with conn:
                             conn.settimeout(3)
-                            self.assertEqual(words(conn,7),(MAGIC,3,76,34,64,9,10))
-                            conn.sendall(struct.pack('<9I',4,2,0,3,0,0,0,0,0))
+                            self.assertEqual(words(conn,7),(MAGIC,4,76,34,64,9,10))
+                            conn.sendall(struct.pack('<11I',4,4,0,3,0,0,0,0,0,0,0))
                             self.assertEqual(words(conn,9),(MAGIC,0,0,32,3,0,0,0,0))
                             conn.sendall(struct.pack(f'<{len(frame)}I',*frame))
                             _, stderr=child.communicate(timeout=3)

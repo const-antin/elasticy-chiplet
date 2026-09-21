@@ -32,7 +32,7 @@ module mkPMUReplayOrderTest(Empty);
     endrule
     rule configure (!configured);
         my_id <= tagged Valid gid;
-        let unused <- memory.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+        let unused <- memory.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
             rank: 2, data_input_idx: 0, data_output_idx: 0,
             token_input_idx: 1, token_output_idx: 1, storage_limit: 5,
             evict_priority: tagged Valid 4, accum_rank: tagged Invalid,

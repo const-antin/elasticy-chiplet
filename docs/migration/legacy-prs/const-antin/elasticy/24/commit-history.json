@@ -1,6 +1,0 @@
-[
-  {
-    "sha": "6c629f79864fe0223c4c922c0a1d6187cd9be37d",
-    "raw_git_commit": "tree ff6c34fb1721f020a7a09cc5c171123948808a1c\nparent 7c9e3640fbefcbc0b3b58ef1f5b15ba960a9f6d0\nauthor Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789016429 -0700\ncommitter Konstantin Ho\u00dffeld <konstantin@hossfeld.cc> 1789016429 -0700\n\nUnify BSV readers and writers behind an address stream engine\n"
-  }
-]

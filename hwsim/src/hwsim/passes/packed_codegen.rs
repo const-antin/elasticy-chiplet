@@ -292,8 +292,17 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
             format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
                 bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
 
-        ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
-            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} => {
+            if matches!(opc_tok.as_str(), "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "MUL_CONST_U64" | "TO_CONST_U64") {
+                assert!(constant.is_finite() && *constant >= 0.0 && *constant <= 65535.0 && constant.fract() == 0.0,
+                    "Scalar routing immediate must fit an unsigned 16-bit integer");
+                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: 16'h{:04x} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), *constant as u16)
+            } else {
+                // Numerical ALUs intentionally remain stubs. Only routing
+                // metadata needs executable opcodes and integer immediates.
+                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx))
+            }
+        },
         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1,skip_stop_token_check} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {}, skip_stop_token_check: {} }})",
@@ -342,7 +351,10 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
+        PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
+            format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
+        }
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
             let par_str = match parallel {
                 Some(pc) => format!(
                     "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
@@ -355,12 +367,13 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                storage_limit: {sl}, evict_priority: {ep}, \
+                storage_limit: {sl}, size_hint: {sh}, evict_priority: {ep}, \
                 accum_rank: {ar}, \
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
                 parallel: {par}, \
                 accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt}, \
                 passthrough: {pt} }})",
+                sh  = size_hint.unwrap_or(0),
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),
@@ -497,7 +510,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
         || n.as_any().downcast_ref::<nodes::Literal>().is_some()
     }
-    fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
+    fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() || n.as_any().downcast_ref::<nodes::Shuffle>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
         if n.as_any().downcast_ref::<nodes::SystolicArray>().is_some() { return true; }
@@ -593,9 +606,11 @@ impl ConvertPackedToDynamicBluespecPass {
         // Schedulers are local to physical resources, so stream slots are
         // dense per location, not per compute type across the whole fabric.
         // Graph/config-map keys remain global group/node IDs.
-        let chiplet_mode = std::env::var("HWSIM_CHIPLET_MODE").is_ok_and(|v| v == "1")
-            || ["HWSIM_CHIPLET_GRID_X", "HWSIM_CHIPLET_GRID_Y", "HWSIM_CHIPLET_GRID_N"]
-                .iter().any(|key| std::env::var_os(key).is_some());
+        // Stream slots follow the hardware build, not the fabric's semantics:
+        // DAM node models compile with CHIPLET_SYSTEM, whose
+        // MAX_STREAM_IDS_PER_TYPE is 10, and a design run targets those models.
+        let chiplet_mode = super::fabric::chiplet_mode_enabled()
+            || super::fabric::design_path().is_some();
         let stream_capacity = std::env::var("HWSIM_STREAM_SLOTS")
             .map(|s| s.parse::<u32>().expect("HWSIM_STREAM_SLOTS must be a positive integer"))
             .unwrap_or(if chiplet_mode { 10 } else { 105 });
@@ -1015,6 +1030,111 @@ endpackage
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn routing_unary_codegen_emits_raw_integer_immediates_only() {
+        for (opcode, constant, bits) in [
+            ("MULTIHOT_TO_U64", 0.0, "16'h0000"),
+            ("U64_TO_MULTIHOT", 0.0, "16'h0000"),
+            ("MUL_CONST_U64", 2.0, "16'h0002"),
+            ("TO_CONST_U64", 65535.0, "16'hffff"),
+        ] {
+            let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+                opc_tok: opcode.into(), input_idx: 1, output_idx: 3, constant,
+            });
+            assert!(rendered.contains(&format!("opc: {opcode}")), "{rendered}");
+            assert!(rendered.contains(&format!("constant: {bits}")), "{rendered}");
+            assert!(rendered.contains("input_idx: 1"), "{rendered}");
+            assert!(rendered.contains("output_idx: 3"), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn pmu_size_hint_matmul_uses_each_operands_logical_shape() {
+        use crate::hwsim::{passes::downtiler::Downtiler, scalar::Scalar};
+        use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+        let a = ChannelID::new();
+        let b = ChannelID::new();
+        let output = ChannelID::new();
+        let tile_a = [SymTileDim::Static(32), SymTileDim::Static(48)];
+        let tile_b = [SymTileDim::Static(64), SymTileDim::Static(48)];
+        let reader = |ch, id, tile| nodes::AddressReader::new_with_tile_size(ch, id, tile,
+            vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0));
+        let matmul = nodes::Map::new_with_tile_size(vec![a, b], output, TypelessFunction {
+            operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float),
+                BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1,
+        }, tile_a.clone());
+        let graph = Downtiler::downtile_uniform(vec![Box::new(reader(a, 0, tile_a)),
+            Box::new(reader(b, 1, tile_b)), Box::new(matmul)], 16, 1);
+        let ids: Vec<_> = (0..graph.len()).collect();
+        let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
+        assert_eq!(configs.len(), 2);
+        for cfg in configs.values() {
+            let PMUCfg::Bufferize { rank, .. } = cfg else {
+                panic!("expected a matmul buffer config");
+            };
+            let expected = match rank { 1 => 3, 2 => 12, other => panic!("unexpected rank {other}") };
+            let emitted = emit_pmu_union(cfg);
+            assert!(emitted.contains(&format!("size_hint: {expected},")), "{emitted}");
+        }
+    }
+
+    // A lost downtiler hint must be observable in the generated hardware config.
+    #[test]
+    fn pmu_size_hint_survives_downtiling_and_bsv_codegen() {
+        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::hwsim::scalar::Scalar;
+        for (rows, cols, rank, expected) in [
+            (32, 48, 0, 6), (1, 1, 0, 1),
+            (32, 48, 1, 0), (4096, 4096, 0, 0),
+        ] {
+            let input = ChannelID::new();
+            let output = ChannelID::new();
+            let feedback = ChannelID::new();
+            let tile = [SymTileDim::Static(rows), SymTileDim::Static(cols)];
+            let reader = nodes::AddressReader::new_with_tile_size(input, 0, tile.clone(),
+                vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0));
+            let buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                vec![input], vec![feedback], vec![feedback], vec![output], rank,
+                vec![], false, None, nodes::next_id(), tile);
+            let graph = Downtiler::downtile_uniform(vec![Box::new(reader), Box::new(buffer)], 16, 1);
+            let ids: Vec<_> = (0..graph.len()).collect();
+            let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
+            assert_eq!(configs.len(), 1);
+            let emitted = emit_pmu_union(configs.values().next().unwrap());
+            assert!(emitted.contains(&format!("size_hint: {expected},")),
+                "logical {rows}x{cols}, original rank {rank}: {emitted}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "must fit an unsigned 16-bit integer")]
+    fn routing_unary_codegen_rejects_truncated_immediate() {
+        super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+            opc_tok: "TO_CONST_U64".into(), input_idx: 0, output_idx: 1, constant: 65536.0,
+        });
+    }
+
+    #[test]
+    fn numerical_unary_codegen_preserves_alu_stub_configuration() {
+        let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
+            opc_tok: "MUL_CONST_BF16".into(), input_idx: 1, output_idx: 3, constant: 1.5,
+        });
+        assert!(!rendered.contains("opc:"));
+        assert!(!rendered.contains("constant:"));
+    }
+
+    #[test]
+    fn shuffle_emits_both_routes_and_distinct_physical_logical_ranks() {
+        let cfg = super::PMUCfg::Shuffle { data_input_idx: 0, index_input_idx: 1, data_output_idx: 2, index_output_idx: 3, rank: 4, logical_rank: 2, num_buckets: 8 };
+        let out = super::emit_pmu_union(&cfg);
+        assert!(out.contains("Tag_Shuffle ShuffleConfig"));
+        assert!(out.contains("index_offset: 0"));
+        for field in ["data_input_idx: 0", "index_input_idx: 1", "data_output_idx: 2", "index_output_idx: 3", "rank: 4", "logical_rank: 2", "num_buckets: 8"] { assert!(out.contains(field), "missing {field}: {out}"); }
+    }
+
     #[test]
     #[should_panic(expected = "was not lowered into hardware operators")]
     fn rejects_unlowered_scan_instead_of_omitting_its_compute_slot() {

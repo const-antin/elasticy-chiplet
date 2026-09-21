@@ -47,7 +47,7 @@ def main():
                  '-parallel-sim-link', '4', '-Xc++', '-O0', str(out/'bridge.o')])
     run('runtime-build', ['cargo', 'build', '--offline', '--locked', '--manifest-path', str(dam/'runtime/Cargo.toml')])
     model = dict(grid_n=2, width=5, height=6, lanes=110, data_words=43, config_words=256,
-                 protocol_version=4, transport_mode=1, data_bits=1364, control_bits=472,
+                 protocol_version=5, transport_mode=1, data_bits=1364, control_bits=472,
                  data_vcs=4, data_depth=2, control_depth=2, skid_slots=4, grid_x=2, grid_y=1)
     (out/'model.json').write_text(json.dumps(model))
     (out/'instructions.hex').write_text('00000000\n')

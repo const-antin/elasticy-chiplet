@@ -3,7 +3,8 @@ package SynthChipletBandwidth;
 import ChipletBandwidth::*;
 import ModernHeteroSystemImports::*;
 
-typedef TMul#(2, TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT)) CHIPLET_BW_PORTS;
+// One physical lane per boundary router. Match ChipletSystem side ports.
+typedef TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT) CHIPLET_BW_PORTS;
 
 interface ChipletSideBandwidth;
     (* always_ready, always_enabled *)

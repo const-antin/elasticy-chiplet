@@ -44,10 +44,12 @@ interface BSV_PMU_IFC;
     interface Put#(PMUNocBits) noc_in;
 
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
     method Action set_default();
     // Select shuffle after ordinary reconfigure has installed the physical rank.
-    // token_in carries 128-bit masks in Tag_Tile; only data_out is produced.
-    method Action configure_shuffle(StopToken logical_rank);
+    // token_in carries global multihot masks; token_out emits local one-hot
+    // bucket masks. Local bucket b represents global index index_offset + b.
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset);
     method Bool is_active();
     method Action print_stats();
     method Bool offchip_read_credit_wanted();
@@ -168,6 +170,23 @@ module mkBSV_PMU#(
         Bit#(4) stage_position)(BSV_PMU_IFC);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(UInt#(8)) rg_small_repeats <- mkReg(1);
+    Reg#(UInt#(8)) rg_small_read_iteration <- mkConfigReg(1);
+    Reg#(Bool) rg_small_requested <- mkReg(False);
+    Reg#(Bool) rg_small_setup <- mkReg(False);
+    Reg#(Bool) rg_small_checked <- mkReg(False);
+    Reg#(Bool) rg_small_ready <- mkReg(False);
+    Reg#(Bool) rg_small_releasing <- mkReg(False);
+    Reg#(PMUSetCount) rg_small_slots <- mkReg(0);
+    Reg#(PMUSetCount) rg_small_count <- mkReg(0);
+    Reg#(PMUSetId) rg_small_release_idx <- mkReg(0);
+    Reg#(PMUFrameId) rg_small_store_idx <- mkReg(0);
+    Reg#(UInt#(16)) rg_small_length <- mkReg(2);
+    Reg#(Tile) rg_small_sum <- mkReg(0);
+    Reg#(UInt#(2)) rg_small_read_wait <- mkReg(0);
+    FIFOF#(VPStorageLoc) small_free <- mkSizedFIFOF(valueOf(SETS));
+    RegFile#(Bit#(SETS_LOG), Tuple2#(VirtualPointer, PMUSetId)) small_reservations <- mkRegFileFull;
+
 
     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
@@ -285,7 +304,15 @@ module mkBSV_PMU#(
     Vector#(128, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
     Reg#(StopToken) rg_shuffle_logical_rank <- mkConfigReg(0);
+    Reg#(ShuffleOffset) rg_shuffle_index_offset <- mkConfigReg(0);
     Reg#(Bit#(128)) rg_shuffle_mask <- mkReg(0);
+    Reg#(Bool) rg_shuffle_mask_present <- mkReg(False);
+    Reg#(Bool) rg_shuffle_group_open <- mkReg(False);
+    Reg#(StopToken) rg_shuffle_index_st <- mkReg(0);
+    Reg#(UInt#(8)) rg_shuffle_num_buckets <- mkConfigReg(128);
+    Reg#(Maybe#(ChannelMessageBits)) rg_shuffle_index_out <- mkReg(tagged Invalid);
+    Reg#(Bool) rg_shuffle_announced <- mkReg(False);
+    PulseWire pw_shuffle_index_ack <- mkPulseWire;
     Reg#(Bit#(128)) rg_shuffle_remaining <- mkReg(0);
     Reg#(Bit#(128)) rg_shuffle_valid <- mkReg(0);
     Reg#(UInt#(7)) rg_shuffle_bucket <- mkReg(0);
@@ -822,7 +849,7 @@ module mkBSV_PMU#(
         Bool partial = False;
         if (rg_next_free matches tagged Valid .nf &&& nf.idx != 0)
             partial = True;
-        return data_pending || partial;
+        return (!rg_small_ready && data_pending) || partial;
     endfunction
 
     // ================================================================
@@ -912,23 +939,76 @@ module mkBSV_PMU#(
         endaction
     endfunction
 
-    rule shuffle_accept_mask (rg_shuffle && !rg_shuffle_draining && rg_shuffle_mask == 0
+    rule shuffle_accept_mask (rg_shuffle && !rg_shuffle_draining && !rg_shuffle_mask_present
             && !rg_space_req_in_flight && !rg_evicting && !w_reconfiguring
             &&& w_token_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_Data {.payload, .st, .t_st}
             &&& payload matches tagged Tag_Tile .bits);
-        Bit#(128) mask = truncate(bits);
-        if (mask == 0)
-            $fatal(1, "shuffle requires a nonzero mask");
+        // Select the 128-bit global index window before validating local width.
+        // An empty local window drops this item, including global masks whose
+        // selected indices all belong to another shuffle's offset window.
+        Bit#(128) mask = truncate(bits >> rg_shuffle_index_offset);
+        if ((mask >> rg_shuffle_num_buckets) != 0)
+            $fatal(1, "shuffle mask exceeds configured bucket count");
+        rg_shuffle_mask_present <= True;
+        rg_shuffle_group_open <= True;
+        rg_shuffle_index_st <= st;
         rg_shuffle_mask <= mask;
         rg_shuffle_remaining <= mask;
         UInt#(7) bucket = firstShuffleBucket(mask);
-        selectShuffleBucket(bucket, True, True);
+        if (mask != 0) selectShuffleBucket(bucket, True, True);
         rg_shuffle_segment_start <= True;
         w_token_in_accept <= True;
     endrule
 
-    rule shuffle_begin_bucket (rg_shuffle && rg_shuffle_draining && !rg_shuffle_reading
+    // Keep mask publication and acknowledgement outside ordinary PMU rules.
+    // Start the read only after the consumer has accepted its bucket selector.
+    rule shuffle_announce_bucket (rg_shuffle && rg_shuffle_draining && !rg_shuffle_reading
+            && !rg_shuffle_announced && !isValid(rg_shuffle_index_out));
+        UInt#(7) bucket = firstShuffleBucket(rg_shuffle_valid);
+        Bool final_bucket = (rg_shuffle_valid & ~(1 << bucket)) == 0;
+        StopToken stop = final_bucket ? rg_shuffle_region_st - (rg_rank - 1) : 0;
+        TileSt tile_stop = final_bucket ? rg_shuffle_region_t_st - (rg_shuffle_logical_rank - 1) : 0;
+        Bit#(128) mask = 1 << bucket;
+        rg_shuffle_index_out <= tagged Valid pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(mask), stop, tile_stop),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+        });
+    endrule
+
+    rule shuffle_ack_index (pw_shuffle_index_ack);
+        if (isValid(rg_shuffle_index_out)) begin
+            rg_shuffle_index_out <= tagged Invalid;
+            rg_shuffle_announced <= True;
+        end else
+            rg_token_et_pending[1] <= False;
+    endrule
+
+    rule shuffle_drop_item (rg_shuffle && rg_shuffle_mask_present && rg_shuffle_mask == 0
+            && !rg_shuffle_draining && !w_reconfiguring
+            &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data {.payload, .st, .t_st}
+            &&& payload matches tagged Tag_Tile .bits);
+        w_data_in_accept <= True;
+        rg_shuffle_logical_start <= st >= rg_rank - rg_shuffle_logical_rank;
+        if (st >= rg_rank - 1) begin
+            if (st - (rg_rank - 1) != rg_shuffle_index_st)
+                $fatal(1, "shuffle input and index stop levels do not match");
+            rg_shuffle_mask_present <= False;
+        end
+        if (st >= rg_rank) begin
+            if (st == maxBound || t_st == maxBound)
+                $fatal(1, "shuffle stop level overflow");
+            if (rg_shuffle_valid == 0)
+                $fatal(1, "entirely empty shuffle groups are unsupported");
+            rg_shuffle_draining <= True;
+            rg_shuffle_region_st <= st;
+            rg_shuffle_region_t_st <= t_st;
+            rg_shuffle_context <= False;
+        end
+    endrule
+
+    rule shuffle_begin_bucket (rg_shuffle && rg_shuffle_draining && !rg_shuffle_reading && rg_shuffle_announced
             && !isValid(rg_next_to_dequeue) && !isValid(rg_next_pending_load)
             && !rg_emit_cooldown && !isValid(rg_pending_nk_none_on[0])
             && !isValid(rg_pending_nk_none_oc[0]));
@@ -1122,7 +1202,7 @@ module mkBSV_PMU#(
     // endrule
 
     // If we allocated off-chip but local on-chip space is now available, swap back
-    rule phase6b_prefer_onchip (rg_next_free matches tagged Valid .nf
+    rule phase6b_prefer_onchip ((!rg_small_requested || rg_small_ready) &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                                 &&& nf.idx == 0
                                 &&& vpLocIsLocal(nf, px, py)
                                 &&& w_nf_vp_map.kind == LOC_OFFCHIP
@@ -1155,13 +1235,30 @@ module mkBSV_PMU#(
     function StopToken npDrain(StopToken ar) = (ar >= 2) ? (ar - 1) : 1; // dfsim drain_at
     function StopToken npSub(StopToken ar)   = (ar >= 3) ? (ar - 2) : 0; // dfsim subpiece_at
 
+    // Does the pooled accumulator collapse a whole chunk onto ONE result tile?
+    //
+    // accum_rank 2 -> npDrain == 1: the chunk close is itself the drain, so the
+    //   chunk reduces to a single tile. The pool sums it in rg_small_sum and
+    //   writes that one tile at frame 0; nothing else in the PMU is involved.
+    // accum_rank 3 -> npDrain == 2: the chunk close only ends the FILL pass and
+    //   the drain sits one level up, so a whole chunk of partial sums stays
+    //   live. For framing, link chaining and read chaining the pool must then
+    //   treat the set exactly like an ordinary buffered chunk; the existing
+    //   phase7_accum_rmw_* / phase7_accum_drain_* rules reduce it in place.
+    //
+    // Guarding the pool's one-tile assumptions on this (rather than on
+    // isValid(rg_accum_rank)) is what lets grouped accumulation reuse the
+    // reservation without changing the accumulate machinery itself.
+    Bool small_accum_collapses = isValid(rg_accum_rank)
+                                 && npDrain(fromMaybe(0, rg_accum_rank)) <= 1;
+
     // ================================================================
     // Store tile
     // ================================================================
     // During the previous chunk's link-finalization cycle, a fresh local
     // nonterminal first tile needs only the data port. Keep this rule separate
     // so it has no potential metadata-bank or cooldown-register writes.
-    rule phase7_store_during_cooldown (
+    rule phase7_store_during_cooldown (!rg_small_requested &&&
             rg_emit_cooldown && !rg_evicting && !w_reconfiguring && !w_restoring
             && !rg_shuffle
             && !isValid(rg_accum_rank) && !rg_parallel_active && !rg_passthrough
@@ -1192,6 +1289,104 @@ module mkBSV_PMU#(
         `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_COOLDOWN_OVERLAP vp=%0d", $time, px, py, loc.vp));
     endrule
 
+    rule small_check_capacity (rg_small_setup && !rg_small_checked && !w_reconfiguring);
+        if (freelist.num_free() >= rg_small_slots
+            && vp_freelist.num_free() >= zeroExtend(rg_small_slots))
+        begin
+            rg_small_checked <= True;
+            // The pool issues repeats as chained reads, retaining per-read metadata.
+            rg_internal_repeat_max <= 0;
+        end
+        else begin
+            rg_small_requested <= False;
+            rg_small_setup <= False;
+        end
+    endrule
+
+    rule small_reserve (rg_small_setup && rg_small_checked && !w_reconfiguring);
+        let phys <- freelist.alloc();
+        let virt <- vp_freelist.alloc();
+        if (phys matches tagged Valid .ps &&& virt matches tagged Valid .vp) begin
+            v2p_write(pack(vp), tagged Valid VPMapping {kind: LOC_ONCHIP, set: ps});
+            mem_nk_head.upd(truncate(pack(ps)), small_accum_collapses ? NEXT_NONE : NEXT_FRAME);
+            mem_nk_body.upd(onAddr(ps, truncate(rg_small_length - 1)), NEXT_NONE);
+            small_free.enq(makeVPLoc(px, py, vp, 0));
+            small_reservations.upd(truncate(pack(rg_small_count)), tuple2(vp, ps));
+            rg_small_count <= rg_small_count + 1;
+            cnt_sets_allocated <= cnt_sets_allocated + 1;
+            if (rg_small_count + 1 == rg_small_slots) begin
+                rg_small_setup <= False;
+                rg_small_ready <= True;
+            end
+        end else $fatal(1, "small-chunk reservation lost capacity during setup");
+    endrule
+
+    rule small_store (rg_small_ready && !rg_small_releasing && !w_reconfiguring && !w_restoring
+                  &&& !(isValid(rg_accum_rank) && rg_accum_filled)
+                  &&& w_data_in_msg matches tagged Valid .cm
+                  &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                  &&& inner_data matches tagged Tag_Tile .tile_data
+                  &&& (rg_small_store_idx != truncate(rg_small_length - 1) || !isValid(rg_pending_token_out[0])));
+        VPStorageLoc head = small_free.first;
+        VPMapping mapping = resolveA(head.vp);
+        PMUFrameId idx = rg_small_store_idx;
+        Bool last = idx == truncate(rg_small_length - 1);
+        StopEval se = processStopToken(st_val, rg_rank);
+        if (se.emit != last)
+            $fatal(1, "small-chunk size_hint mismatch: boundary=%0d idx=%0d length=%0d", se.emit, idx, rg_small_length);
+        // collapse: accum_rank 2, the chunk reduces to one tile here.
+        // fill:     accum_rank 3, store the chunk verbatim and let the ordinary
+        //           accumulate rules reduce it in place across the group. The
+        //           fill must store exactly what phase7_store would have
+        //           (store_st = st_val), because phase7_accum_rmw_rsp carries
+        //           old_tt.st through every subsequent chunk.
+        Bool collapse = small_accum_collapses;
+        Bool fill     = isValid(rg_accum_rank) && !collapse;
+        Tile value = collapse && idx != 0 ? add_tile(rg_small_sum, tile_data) : tile_data;
+        StopToken stored_st = collapse ? (last ? st_val - 1 : se.new_st)
+                                       : (fill ? st_val : se.new_st);
+        TileSt stored_t_st = collapse && rg_accum_reduces_t_st ? satSubTileSt(t_st_val, 1) : t_st_val;
+        PMUFrameId stored_idx = collapse ? 0 : idx;
+        PMUTaggedTile tt = PMUTaggedTile {t: value, st: stored_st, t_st: stored_t_st, et: 0};
+        if (!collapse || last) begin
+            mem_bram.portA.request.put(BRAMRequest {write: True, responseOnWrite: False,
+                address: onAddr(mapping.set, stored_idx), datain: pack(tt)});
+            rg_last_stored_loc <= tagged Valid makeVPLoc(px, py, head.vp, stored_idx);
+            rg_last_store_retired[1] <= False;
+            rg_last_store_st <= stored_st;
+            rg_last_store_t_st <= stored_t_st;
+            cnt_tiles_stored_onchip <= cnt_tiles_stored_onchip + 1;
+        end
+        rg_small_sum <= value;
+        w_data_in_accept <= True;
+        rg_small_store_idx <= last ? 0 : idx + 1;
+        if (rg_data_stream_closed) begin
+            rg_data_stream_closed <= False;
+            rg_et_last_loc <= tagged Invalid;
+            rg_release_closed <= False;
+        end
+        if (last) begin
+            small_free.deq;
+            if (fill) begin
+                // Publish the reserved set exactly as the general fill pass does
+                // at BSV_PMU.bsv:1618, so phase7_accum_rmw_req addresses it via
+                // rg_accum_sets. rg_accum_set_count is 0 here: the drain clears
+                // it after every group.
+                rg_accum_sets[rg_accum_set_count] <= mapping.set;
+                rg_accum_set_count <= rg_accum_set_count + 1;
+                rg_accum_head   <= vpLocToRef(head);
+                rg_accum_filled <= True;
+                rg_accum_pos    <= 0;
+            end else begin
+                rg_pending_token_out[0] <= tagged Valid TokenOut {
+                    head: vpLocToRef(head), st: stored_st, t_st: stored_t_st, et: 0};
+                cnt_tokens_out <= cnt_tokens_out + 1;
+            end
+            cnt_lines_written <= cnt_lines_written + 1;
+            cnt_local_lines_written <= cnt_local_lines_written + 1;
+        end
+    endrule
+
     (* preempts = "phase7_store, phase6b_prefer_onchip" *)
     // Retired pages must leave the eviction chain even under continuous stores.
     // Otherwise the removal queue fills and backpressures read retirement.
@@ -1200,7 +1395,7 @@ module mkBSV_PMU#(
     (* descending_urgency = "phase7_store, apply_ec_patch" *)
     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
-    rule phase7_store (w_data_in_msg matches tagged Valid .cm
+    rule phase7_store (!rg_small_requested &&& w_data_in_msg matches tagged Valid .cm
                        &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
@@ -1461,11 +1656,16 @@ module mkBSV_PMU#(
                     rg_shuffle_segment_start <= False;
                     rg_shuffle_logical_start <= st_val >= rg_rank - rg_shuffle_logical_rank;
                     if (st_val >= rg_rank - 1) begin
+                        if (st_val - (rg_rank - 1) != rg_shuffle_index_st)
+                            $fatal(1, "shuffle input and index stop levels do not match");
+                        rg_shuffle_mask_present <= False;
                         rg_shuffle_mask <= 0;
                         rg_shuffle_remaining <= 0;
                     end else
                         rg_shuffle_remaining <= rg_shuffle_mask;
                     if (st_val >= rg_rank) begin
+                        if (st_val == maxBound || t_st_val == maxBound)
+                            $fatal(1, "shuffle stop level overflow");
                         rg_shuffle_draining <= True;
                         rg_shuffle_region_st <= st_val;
                         rg_shuffle_region_t_st <= t_st_val;
@@ -1691,8 +1891,28 @@ module mkBSV_PMU#(
 
             // Only a completed page changes the eviction list. Split that
             // case so ordinary tile stores can overlap retirement cleanup.
+            //
+            // Passthrough is excluded, and that exclusion is a THROUGHPUT fix, not
+            // a tidy-up. ec_write plus the fifo_ec_patch enqueue put the eviction
+            // bookkeeping in phase7_store's own readiness, and it lands on the last
+            // frame of every set. Measured cost: a fixed 4-cycle bubble at each
+            // 8-frame set crossing -- 8 stores then 4 idle cycles, i.e. 12 cycles
+            // per 8 tiles, exactly the 0.66 tiles/cycle a passthrough stream shows
+            // once anything has gone down the spill path (GH #63). It is invisible
+            // whenever the reader trails the writer by several frames, because the
+            // reader is not waiting on the store; it bites precisely in the
+            // lockstep regime a cut-through buffer lives in.
+            //
+            // The list is dead weight here regardless. It exists to choose a victim
+            // page to migrate off-chip, and a passthrough page is never a victim:
+            // the reader deallocs behind itself, so pages turn over on their own.
+            // Absorbing under sustained backpressure does not depend on it either
+            // -- phase6_alloc allocates new pages straight from oc_freelist once
+            // the on-chip list is empty, so the unbounded-spill contract holds
+            // without ever evicting a resident page.
             (* split *)
-            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill) begin
+            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill
+                && !rg_passthrough) begin
                 StopToken evict_rank = effectiveEvictRank();
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                     ec_write(loc_map.set, EvictListEntry {
@@ -2150,15 +2370,67 @@ module mkBSV_PMU#(
         return fromMaybe(fromMaybe(?, rg_next_to_dequeue), rg_chained_issue_context);
     endfunction
 
+    // A short chunk can reach terminal issuance just before its next token.
+    // Give lookahead at most two cycles to catch up, without waiting when an
+    // ordinary stream's End is already arriving. The bound lets a feedback
+    // producer observe this result before it supplies another chunk.
+    Bool small_input_closing = False;
+    if (w_data_in_msg matches tagged Valid .closing_msg
+        &&& closing_msg.body matches tagged Tag_EndToken)
+        small_input_closing = True;
+    Bool small_terminal = small_accum_collapses
+        || (fromMaybe(?, rg_next_pending_load).idx == truncate(rg_small_length - 1));
+    Bool small_terminal_waiting = rg_small_ready && small_terminal
+        && rg_small_length <= 3 && rg_small_repeats == 1
+        && isValid(rg_next_pending_load) && !isValid(rg_token_lookahead_loc)
+        && (small_accum_collapses || (!small_input_closing && !isValid(w_accepted_lookahead)))
+        && !rg_token_stream_closed && !rg_data_stream_closed && rg_small_read_wait < 2;
+    rule small_terminal_delay (small_terminal_waiting && !w_reconfiguring);
+        rg_small_read_wait <= rg_small_read_wait + 1;
+    endrule
+
+    // Passthrough tail-guard livelock (companion to pt_stall in the body below).
+    //
+    // phase8_issue_load_req's guard used to test only isValid(rg_next_pending_load);
+    // the tail guard was checked inside the body. So once the passthrough reader
+    // caught up to the write tail it re-fired EVERY cycle while issuing nothing --
+    // and the scheduler lists phase8_issue_load_req as a blocking rule for
+    // phase7_accept_data_end_token. The reader therefore spun waiting for an end
+    // token whose acceptance its own spinning prevented, and the final tile of every
+    // passthrough stream never drained (mkPMUPassthroughStreamTest stalls at 39/40).
+    //
+    // Hoisting the condition into the guard fixes it: a reader that cannot make
+    // progress simply does not fire, leaving the end-token rule free to run. This
+    // only removes no-op firings -- when the guard is True the body behaved
+    // identically before -- so no other mode's behavior changes.
+    Bool pt_issue_stalled = False;
+    if (rg_passthrough &&& rg_next_pending_load matches tagged Valid .pt_loc) begin
+        VPMapping pt_map = w_pending_load_vp_map;
+        if (vpLocIsLocal(pt_loc, px, py) && pt_map.kind == LOC_ONCHIP) begin
+            NextKind pt_nk = rg_small_ready
+                ? (small_accum_collapses || pt_loc.idx == truncate(rg_small_length - 1)
+                       ? NEXT_NONE : NEXT_FRAME)
+                : readNextKind(onAddr(pt_map.set, pt_loc.idx));
+            Bool pt_tail = !isValid(rg_last_written)
+                || (rg_last_written.Valid.x == pt_loc.x
+                    && rg_last_written.Valid.y == pt_loc.y
+                    && rg_last_written.Valid.vp == pt_loc.vp
+                    && rg_last_written.Valid.idx == pt_loc.idx);
+            pt_issue_stalled = pt_tail && !(rg_pt_end_stored && pt_nk == NEXT_NONE);
+        end
+    end
+
     (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
     (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
-    rule phase8_issue_load_req (isValid(rg_next_pending_load)
+    rule phase8_issue_load_req (!small_terminal_waiting && !pt_issue_stalled
+                            &&& isValid(rg_next_pending_load)
                             &&& !rg_load_bram_pending[1]
                             &&& !rg_accum_bram_pending[1]
                             &&& !rg_nbr_bram_pending
                             &&& !rg_evict_bram_pending
                             &&& load_queue.hasReadSpace
                             &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
+        rg_small_read_wait <= 0;
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
         StopToken issue_lookahead_st = rg_token_lookahead_st;
@@ -2180,7 +2452,9 @@ module mkBSV_PMU#(
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
         if (is_local && loc_map.kind == LOC_ONCHIP) begin
-            NextKind nk_val = readNextKind(onAddr(loc_map.set, loc.idx));
+            NextKind nk_val = rg_small_ready
+                ? (small_accum_collapses || loc.idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
+                : readNextKind(onAddr(loc_map.set, loc.idx));
             // Passthrough tail guard: never read the current tail frame
             // (rg_last_written) while the stream is still growing -- its NextKind is
             // written by a deferred update and would race the concurrent store. Only
@@ -2212,7 +2486,11 @@ module mkBSV_PMU#(
 
                 Bool req_load_dealloc;
                 StopToken req_load_st;
-                if (rg_pr_reading) begin
+                if (rg_small_ready) begin
+                    Bool final_repeat = rg_small_read_iteration == rg_small_repeats;
+                    req_load_dealloc = final_repeat && issueContext().dealloc;
+                    req_load_st = final_repeat ? issueContext().st : 0;
+                end else if (rg_pr_reading) begin
                     // Free storage incrementally AS the parallel read drains:
                     // a row's frames live in one set, so once a read reaches the
                     // row's last frame (nk != NEXT_FRAME -> end-of-set/stream) on
@@ -2264,6 +2542,15 @@ module mkBSV_PMU#(
                         &&& vpLocIsLocal(nloc, px, py)) begin
                         rg_next_pending_load <= nxt;
                         next_issued = True;
+                    end else if (nk_val == NEXT_NONE && rg_small_ready
+                                 && rg_small_read_iteration < rg_small_repeats) begin
+                        VPStorageLoc head = makeVPLoc(loc.x, loc.y, loc.vp, 0);
+                        rg_next_pending_load <= tagged Valid head;
+                        rg_chained_issue_context <= tagged Valid issueContext();
+                        rg_small_read_iteration <= rg_small_read_iteration + 1;
+                        pw_chunk_chained.send();
+                        cnt_local_lines_read <= cnt_local_lines_read + 1;
+                        cnt_lines_read <= cnt_lines_read + 1;
                     end else if (!isValid(nxt) && rg_internal_repeat_max > 0
                                  && rg_loads_initiated < rg_internal_repeat_max) begin
                         rg_next_pending_load <= tagged Valid rg_repeat_base;
@@ -2274,6 +2561,7 @@ module mkBSV_PMU#(
                                  && !rg_passthrough && isValid(issue_lookahead_loc)
                                  && rg_chained_chunks < maxBound) begin
                         VPStorageLoc la = fromMaybe(?, issue_lookahead_loc);
+                        if (rg_small_ready) rg_small_read_iteration <= 1;
                         rg_next_pending_load <= tagged Valid la;
                         rg_chained_issue_context <= tagged Valid PMUReadReq {
                             x: la.x, y: la.y, vp: la.vp, idx: la.idx,
@@ -2399,7 +2687,7 @@ module mkBSV_PMU#(
     // cursor to the section start and re-emits the section-start ref (self-loop),
     // which the accept-token rules below consume to replay the section.
 
-    rule phase8_accept_token (!isValid(rg_next_to_dequeue)
+    rule phase8_accept_token (!w_reconfiguring && !isValid(rg_next_to_dequeue)
                               && !isValid(rg_token_lookahead_loc)
                               && !repeat_in_progress
                               && !rg_pr_reading
@@ -2409,6 +2697,7 @@ module mkBSV_PMU#(
                               &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
+        if (rg_small_ready) rg_small_read_iteration <= 1;
         rg_chained_issue_context <= tagged Invalid;
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc));
@@ -2540,6 +2829,8 @@ module mkBSV_PMU#(
                      && !w_accum_wb && !isValid(rg_pending_token_out[0])))
             &&& (!et_needs_release_close || !isValid(rg_pending_token_out[0])));
 
+        if (rg_small_requested && rg_small_store_idx != 0)
+            $fatal(1, "small-chunk size_hint mismatch: End in partial chunk");
         w_data_in_accept    <= True;
         rg_data_stream_closed <= True;
         // The read side needs the FINAL stored tile's location: `dealloc` marks the
@@ -2548,7 +2839,12 @@ module mkBSV_PMU#(
         rg_et_last_loc      <= rg_last_stored_loc;
         // Normal retirement arms End below. If retirement preceded this close,
         // there will be no further do_ack event to do so.
-        if (!rg_parallel_active && rg_last_store_retired[0])
+        // Empty streams have no stored tile whose retirement could arm End.
+        // This applies to the general path as well as reserved small pools.
+        // Observe do_ack retirement through the later CReg port: close and
+        // retirement may coincide, and neither may miss the other event.
+        if (!rg_parallel_active && (rg_last_store_retired[1]
+            || !isValid(rg_last_stored_loc)))
             rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
         rg_par_matrix_et    <= 1;
@@ -2619,13 +2915,28 @@ module mkBSV_PMU#(
         end
     endrule
 
-    rule shuffle_end (rg_shuffle && rg_token_stream_closed && !rg_shuffle_draining && rg_shuffle_mask == 0
+    rule shuffle_end (rg_shuffle && rg_token_stream_closed && !rg_shuffle_draining && !rg_shuffle_mask_present
             && !isValid(rg_next_to_dequeue) && !w_reconfiguring
             &&& w_data_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_EndToken);
+        if (rg_shuffle_group_open)
+            $fatal(1, "shuffle input ended before a group boundary");
         w_data_in_accept <= True;
         rg_data_stream_closed <= True;
         rg_data_et_pending[0] <= True;
+        rg_token_et_pending[0] <= True;
+    endrule
+
+    rule shuffle_truncated_item (rg_shuffle && rg_shuffle_mask_present && !rg_shuffle_draining
+            &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_EndToken);
+        $fatal(1, "shuffle input ended before selected item was complete");
+    endrule
+
+    rule shuffle_missing_index (rg_shuffle && rg_token_stream_closed && !rg_shuffle_mask_present
+            && !rg_shuffle_draining &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data .data);
+        $fatal(1, "shuffle input outlived index stream");
     endrule
 
     // Token/ref-side end token: nothing downstream keys off it (the read side is
@@ -2671,6 +2982,7 @@ module mkBSV_PMU#(
                                    &&& !w_reconfiguring
                                    &&& configured == CONFIGURED);
         rg_chained_issue_context <= tagged Invalid;
+        if (rg_small_ready) rg_small_read_iteration <= 1;
         if (rg_parallel_active) begin
             UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
                                         ? rg_par_rows_per_mgroup
@@ -3237,7 +3549,7 @@ module mkBSV_PMU#(
     // ================================================================
     // Handle incoming space requests
     // ================================================================
-    rule phase6c_space_req;
+    rule phase6c_space_req (!rg_small_setup && !w_reconfiguring);
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
         for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
             if (!isValid(found_dir) && fifo_in_req_space[i].notEmpty && fifo_out_rsp_space[i].notFull)
@@ -3295,7 +3607,7 @@ module mkBSV_PMU#(
 
     (* preempts = "phase6d_handle_space_rsp, drain_pending_vp_free" *)
     (* preempts = "phase6d_handle_space_rsp, phase6c_space_req" *)
-    rule phase6d_handle_space_rsp (rg_space_req_in_flight &&& hasSpaceResponse);
+    rule phase6d_handle_space_rsp (!rg_small_setup &&& rg_space_req_in_flight &&& hasSpaceResponse);
 
         Maybe#(Bit#(2)) best_dir = tagged Invalid;
         UInt#(8) best_dist = 255;
@@ -3412,7 +3724,8 @@ module mkBSV_PMU#(
     (* preempts = "phase6_alloc, phase6c_space_req" *)
     // An unsuccessful attempt must not starve the VP-free rule it preempts.
     // Remote allocation can still proceed without a free local VP.
-    rule phase6_alloc ((!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+    rule phase6_alloc ((!rg_small_requested || (rg_small_ready
+                            && !freelist.is_empty() && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                       &&& !isValid(rg_next_free) &&& !rg_space_req_in_flight
                       &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
         Bool have_vp = !vp_freelist.is_empty();
@@ -3486,7 +3799,7 @@ module mkBSV_PMU#(
     // fifo_pending_ack_dealloc fills -> do_ack blocks -> the reader halts
     // permanently (GH issue #2: scratch PMU froze once its unread backlog
     // covered all 128 on-chip sets).
-    rule prefetch_next_set ((!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+    rule prefetch_next_set (!rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                             &&& !isValid(rg_prefetch_free)
                             &&& isValid(rg_next_free)
                             &&& !rg_space_req_in_flight
@@ -3525,7 +3838,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
     (* preempts = "phase6_alloc, phase6e_repoll" *)
     (* preempts = "phase6e_repoll, phase6c_space_req" *)
-    rule phase6e_repoll (rg_next_free matches tagged Valid .nf
+    rule phase6e_repoll ((!rg_small_requested || rg_small_ready) &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                                    &&& nf.idx == 0
                                    &&& !rg_space_req_in_flight
                                    &&& !rg_evicting
@@ -3611,7 +3924,7 @@ module mkBSV_PMU#(
     (* preempts = "start_eviction, apply_nbr_evict_insert" *)
     (* preempts = "start_eviction, apply_ec_patch" *)
     (* preempts = "start_eviction, drain_ec_patch_overflow" *)
-    rule start_eviction (rg_next_free matches tagged Valid .nf
+    rule start_eviction (!rg_small_requested &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
                          &&& vpLocIsLocal(nf, px, py)
                          &&& w_nf_vp_map.kind == LOC_OFFCHIP
@@ -3755,6 +4068,8 @@ module mkBSV_PMU#(
     (* descending_urgency = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_handle_req_data" *)
     (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
+    (* preempts = "drain_pending_vp_free, small_check_capacity" *)
+    (* preempts = "drain_pending_ack_dealloc, small_check_capacity" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
         VirtualPointer vp = fifo_pending_ack_dealloc.first;
         let vp_entry = v2p_read_C(vp);
@@ -3874,7 +4189,9 @@ module mkBSV_PMU#(
         Bit#(128) remaining = rg_shuffle_valid & ~(1 << rg_shuffle_bucket);
         rg_shuffle_valid <= remaining;
         rg_shuffle_reading <= False;
+        rg_shuffle_announced <= False;
         if (remaining == 0) begin
+            rg_shuffle_group_open <= False;
             rg_shuffle_draining <= False;
             rg_shuffle_logical_start <= True;
         end
@@ -4064,6 +4381,7 @@ module mkBSV_PMU#(
                 Bool retire_dealloc = rg_token_lookahead_dealloc;
                 StopToken retire_st = rg_token_lookahead_st;
                 if (retire_lookahead matches tagged Valid .la_loc) begin
+                    if (rg_small_ready) rg_small_read_iteration <= 1;
                     rg_chained_issue_context <= tagged Invalid;
                     Bool la_dealloc = retire_dealloc;
                     StopToken la_st = retire_st;
@@ -4157,7 +4475,9 @@ module mkBSV_PMU#(
                     || !isValid(e.next)
                     || (isValid(e.next) && !vpLocSamePage(fromMaybe(?, e.next), e.loc));
                 if (last_frame && e_local) begin
-                    fifo_pending_ack_dealloc.enq(e.loc.vp);
+                    if (rg_small_ready)
+                        small_free.enq(makeVPLoc(px, py, e.loc.vp, 0));
+                    else fifo_pending_ack_dealloc.enq(e.loc.vp);
                 end else if (last_frame && !e_local) begin
                     fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
                 end
@@ -4263,6 +4583,32 @@ module mkBSV_PMU#(
         rg_oc_wr_want_snap <= wr_w;
     endrule
 
+    rule small_begin_release (rg_small_ready && rg_data_stream_closed && rg_token_stream_closed
+                          && !isValid(rg_token_lookahead_loc) && rg_chained_chunks == 0
+                          && !isValid(rg_next_to_dequeue) && !isValid(rg_next_pending_load)
+                          && !retire_q.notEmpty && !load_buf.notEmpty
+                          && !rg_load_bram_pending[1] && !w_reconfiguring);
+        rg_small_ready <= False;
+        rg_small_releasing <= True;
+        rg_small_release_idx <= 0;
+    endrule
+
+    rule small_release (rg_small_releasing && rg_small_count != 0 && !w_reconfiguring);
+        match {.vp, .ps} = small_reservations.sub(truncate(pack(rg_small_release_idx)));
+        freelist.free_safe(ps);
+        vp_freelist.free_safe(vp);
+        v2p_write(pack(vp), tagged Invalid);
+        mem_nk_head.upd(truncate(pack(ps)), NEXT_PENDING);
+        rg_small_count <= rg_small_count - 1;
+        rg_small_release_idx <= rg_small_release_idx + 1;
+        cnt_sets_freed <= cnt_sets_freed + 1;
+        if (rg_small_count == 1) begin
+            rg_small_releasing <= False;
+            rg_small_requested <= False;
+            rg_internal_repeat_max <= rg_small_repeats > 1 ? rg_small_repeats : 0;
+        end
+    endrule
+
     // Debug-only stall probe: dump the pending-load state periodically so a
     // silently-wedged read path (GH #2) is visible in the log.
     Reg#(UInt#(32)) rg_stall_probe_ctr <- mkReg(0);
@@ -4325,7 +4671,8 @@ module mkBSV_PMU#(
             // which is why it can only be presented when there is no real message
             // to present. Ordering is safe because isFinalDataBeat only arms it
             // once that final message has been acked.
-            if (!retire_q.notEmpty && !isValid(w_data_out_msg) && rg_data_et_pending[0])
+            if (!retire_q.notEmpty && !isValid(w_data_out_msg) && rg_data_et_pending[0]
+                    && (!rg_shuffle || !rg_token_et_pending[0]))
                 result = tagged Valid pack(ChannelMessage {
                     body: tagged Tag_EndToken,
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
@@ -4345,7 +4692,9 @@ module mkBSV_PMU#(
             Maybe#(TokenOut) tok_val = rg_pending_token_out[0];
             if (!isValid(tok_val))
                 tok_val = rg_par_pending_token;
-            if (tok_val matches tagged Valid .tok) begin
+            if (rg_shuffle && isValid(rg_shuffle_index_out))
+                return rg_shuffle_index_out;
+            else if (tok_val matches tagged Valid .tok) begin
                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
                     body: tagged Tag_Data tuple3(
@@ -4375,7 +4724,8 @@ module mkBSV_PMU#(
                 return tagged Invalid;
         endmethod
         method Action ack();
-            ack_token_out.send();
+            if (rg_shuffle) pw_shuffle_index_ack.send();
+            else ack_token_out.send();
         endmethod
     endinterface
 
@@ -4394,7 +4744,7 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -4403,6 +4753,7 @@ module mkBSV_PMU#(
         rg_token_promotes_t_st <= token_promotes_t_st_level;
         rg_passthrough <= passthrough_in;
         rg_shuffle <= False;
+        rg_shuffle_index_offset <= 0;
         // Sentinel rank selects blocking (release-on-end-token) mode.
         if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
             rg_release_on_et <= True;
@@ -4498,14 +4849,18 @@ module mkBSV_PMU#(
         rg_par_pending_token <= tagged Invalid;
     endmethod
 
-    method Action configure_shuffle(StopToken logical_rank) if (configured == CONFIGURED);
-        if (logical_rank == 0 || rg_rank <= logical_rank || rg_rank == maxBound
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset) if (configured == CONFIGURED);
+        if (logical_rank == 0 || rg_rank < logical_rank || rg_rank == maxBound
             || rg_parallel_active || isValid(rg_accum_rank) || rg_passthrough
             || rg_internal_repeat_max != 0)
             $fatal(1, "invalid shuffle configuration");
         w_reconfiguring <= True;
+        if (num_buckets == 0 || num_buckets > 128)
+            $fatal(1, "invalid shuffle bucket count");
         rg_shuffle <= True;
         rg_shuffle_logical_rank <= logical_rank;
+        rg_shuffle_num_buckets <= num_buckets;
+        rg_shuffle_index_offset <= index_offset;
         // Dynamic bucket state returns to empty when its region retires. Do
         // not reset it here: ordinary registers must retain read-before-write
         // ordering between mask acceptance, stores, and bucket retirement.
@@ -4522,6 +4877,23 @@ module mkBSV_PMU#(
         rg_prefetch_vp_ref <= tagged Invalid;
     endmethod
 
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length) if (rg_small_count == 0);
+        rg_small_repeats <= repeats;
+        rg_small_read_iteration <= 1;
+        rg_small_requested <= enabled;
+        rg_small_setup <= enabled;
+        rg_small_checked <= False;
+        rg_small_ready <= False;
+        rg_small_releasing <= False;
+        rg_small_slots <= truncate(slots);
+        rg_small_store_idx <= 0;
+        rg_small_length <= length;
+        rg_small_sum <= 0;
+        rg_small_read_wait <= 0;
+        rg_small_release_idx <= 0;
+        small_free.clear;
+    endmethod
+
     method Action set_default();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             rg_last_written <= tagged Invalid;
@@ -4533,7 +4905,7 @@ module mkBSV_PMU#(
     endmethod
 
     method Bool is_active();
-        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
+        return rg_small_setup || rg_small_releasing || w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack;
     endmethod
 
     method Action print_stats();

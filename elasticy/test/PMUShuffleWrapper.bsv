@@ -50,8 +50,8 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
         endmethod
     endinterface
     interface SendCommit token_out;
-        method Maybe#(ChannelMessageBits) dataout = tagged Invalid;
-        method Action ack = noAction;
+        method Maybe#(ChannelMessageBits) dataout = outputs[1].notEmpty ? tagged Valid outputs[1].first : tagged Invalid;
+        method Action ack = outputs[1].deq;
     endinterface
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) eviction_priority,
         Maybe#(StopToken) accum_rank, UInt#(8) repeat_count, StopToken repeat_rank,
@@ -59,10 +59,14 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
         Bool accum_t_st, Bool promote_t_st, Bool passthrough);
         rank <= fromMaybe(0, new_rank);
     endmethod
-    method Action configure_shuffle(StopToken logical_rank);
+    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset);
         unit.set_new_config(tagged Valid tagged Tag_Shuffle ShuffleConfig {
-            data_input_idx: 0, index_input_idx: 1, data_output_idx: 0,
-            rank: rank, logical_rank: logical_rank, evict_priority: tagged Valid 1 });
+            data_input_idx: 0, index_input_idx: 1, data_output_idx: 0, index_output_idx: 1, num_buckets: num_buckets,
+            rank: rank, logical_rank: logical_rank, index_offset: index_offset, evict_priority: tagged Valid 1 });
+    endmethod
+    // Shuffle's production wrapper configures its backend with pooling disabled.
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
+        if (enabled) $fatal(1, "shuffle test adapter does not support small-chunk pooling");
     endmethod
     method Action set_default = noAction;
     method Bool is_active = data_accepted || index_accepted;

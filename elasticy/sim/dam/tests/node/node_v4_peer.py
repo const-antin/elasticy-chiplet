@@ -8,7 +8,7 @@ import time
 case = os.path.basename(__file__)
 hybrid = 'hybrid' in case or 'feedback' in case
 lanes, words = (190, 43) if hybrid else (76, 34)
-hello = [0x43484c54, 4, lanes, words, 64, 9, 10,
+hello = [0x43484c54, 5, lanes, words, 64, 9, 10,
          1 if hybrid else 0, 1364 if hybrid else 1088,
          472 if hybrid else 30, 4 if hybrid else 0,
          2 if hybrid else 0, 2 if hybrid else 0,
@@ -24,7 +24,7 @@ if case == 'bad_mode':
 if case == 'bad_zero_width':
     hello[8] = 0
 if case == 'bad_grid_product':
-    hello[14] = 8
+    hello[14] = 65
 if case == 'bad_legacy_vcs':
     hello[10] = 4
 if case == 'bad_hybrid_skid':

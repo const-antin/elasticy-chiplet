@@ -173,7 +173,7 @@ module mkGemmPassthroughLatencyTest(Empty);
         pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig wt_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig wt_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 2,
         data_input_idx: 0,

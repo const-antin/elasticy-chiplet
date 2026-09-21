@@ -43,7 +43,7 @@ module mkPMUAccumTimingProbe(Empty);
     endrule
     for (Integer i=0; i<3; i=i+1) begin
         rule configure(!configured[i]);
-            let result <- units[i].set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+            let result <- units[i].set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                 rank: 2, data_input_idx: 0, token_input_idx: 1, token_output_idx: 0,
                 data_output_idx: 1, storage_limit: 10, evict_priority: tagged Valid 4,
                 accum_rank: tagged Valid 4, repeat_cfg: RepeatConfig {count: 0, rank: 2, promotes: False},

@@ -1,0 +1,16 @@
+{
+  "grid_x": 4,
+  "grid_y": 4,
+  "grid_n": 1,
+  "scalar_bits": 4,
+  "instructions": "/tmp/pmu-sharing-n1-retile-data/instructions.hex",
+  "data_dir": "/tmp/pmu-sharing-n1-retile-data",
+  "run_dir": "/tmp/pmu-sharing-n1-retile-run",
+  "model": "/tmp/pmu-sharing-n1-observer-v2/node",
+  "credits": 1,
+  "period": 1,
+  "bypass": false,
+  "max_cycles": 2000000,
+  "epoch_cycles": 256,
+  "quiet_cycles": 1100
+}

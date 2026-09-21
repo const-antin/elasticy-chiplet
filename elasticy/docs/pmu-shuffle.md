@@ -1,18 +1,65 @@
 # PMU shuffle implementation notes
 
-Shuffle accepts data and a separate stream of nonzero 128-bit multihot masks.
-Bit i selects bucket i. There is one data output and no index/reference output.
-Padding is downstream. The maximum bucket count is 128.
+Shuffle accepts data and a separate stream of global multihot masks.
+It shifts each mask right by `index_offset` and takes the low 128 bits;
+local bit i selects bucket i, representing global index `index_offset + i`.
+Bits outside that window are ignored. Within the window, bits above the
+configured bucket count must be zero. Compiler-generated graphs use offset zero.
+A zero local mask drops its complete item without storing it. Entirely empty groups
+are rejected, matching step-perf. Padding is downstream. The bucket count is
+configured from 1 through 128. Both input ports use `Tag_Tile` data followed by
+`Tag_EndToken`; the compiler enforces stream datatypes. Arbitrary payload tags
+such as references on these ports are outside this typed hardware contract.
+
+There are separate data and bucket-mask outputs. Each nonempty bucket emits a
+local one-hot mask before its data, in ascending bucket order. All masks except the
+last in a group have stop zero. The last has input group stop minus (rank - 1).
+The mask stream is scalar: its physical and logical stops match. The PMU waits
+for mask acceptance before starting that bucket's reads. Both output streams
+end with an end token. Input index stops must equal the completed item's input
+physical stop minus (physical rank - 1); masks are not downtiled.
 
 This mode uses the linked-storage BSV_PMU backend. CachePMU rejects shuffle
-configuration. Compiler operator lowering is a separate follow-up; the hardware
-configuration is available as Tag_Shuffle. Re-encode instruction files when
+configuration. The hardware configuration is available as Tag_Shuffle with
+separate data/index input and output ports, physical rank, logical rank, bucket
+count, index offset and eviction priority. Re-encode instruction files when
 rebuilding this version because adding the tag changes the configuration union
-encoding.
+encoding. Adding `index_offset` afterwards changed only the Tag_Shuffle payload
+layout -- BufferizeConfig still sets the union width -- so saved shuffle
+instruction files must be re-encoded, but other modes' encodings are unaffected.
+
+## Index offset
+
+`ShuffleConfig.index_offset` is subtracted from every incoming expert index, so
+local bucket b holds global expert `index_offset + b`. The hardware implements
+this as one right shift of the index tile before the 128-bit truncation in
+`shuffle_accept_mask`; nothing else in the datapath sees the offset. Global
+indices below `index_offset`, and at or above `index_offset + 128`, belong to
+another shuffle over the same global mask stream and are ignored. Several
+shuffles can therefore partition a larger global expert count -- 256 experts as
+two 128-bucket shuffles at offsets 0 and 128 -- while each PMU keeps addressing
+only 128 local buckets.
+
+The offset is a plain configuration constant of `ShuffleOffset` width
+(`TLog#(SizeOf#(Tile))`, 10 bits at the default four-bit scalar), so the usable
+range is bounded by the index tile that delivers the global mask: 1024 global
+experts at the default scalar width.
+
+Cost: the shift is a full dynamic barrel shift of the index tile, evaluated once
+per segment mask rather than per flit. If its area ever matters, restricting the
+offset to multiples of 128 would reduce it to a 128-bit slice select, at the
+price of no longer supporting the arbitrary offsets the fixtures below cover.
+
+Limitation: the nonzero-mask contract still applies, and it is now checked after
+the shift. A global mask whose only set bits fall outside this shuffle's window
+leaves it with no destination and traps, exactly as an all-zero mask always did.
+A partitioned deployment must therefore route each token to a shuffle that owns
+at least one of its experts; dropping a whole segment is not implemented.
 
 The physical rank R includes the dimensions introduced by downtiling. The
-logical rank r is retained separately. With the current two-dimensional
-downtiler, R = r + 2. One mask covers data through st >= R - 1. A boundary
+logical rank r is retained separately. Scalar/control streams are not
+downtiled and use R = r. With the current two-dimensional tensor downtiler,
+R = r + 2. One mask covers data through st >= R - 1. A boundary
 st >= R closes the region, which is buffered before draining nonempty buckets
 in ascending order. Within each bucket, input segment order is stable.
 
@@ -32,7 +79,8 @@ cost 6,720 bits, excluding validity masks and control registers.
 
 Each segment's last page is sealed, as for ordinary PMU chunks. Later segments
 append a new page through the existing page-successor metadata. Consequently a
-short segment can leave unused frames in its final page. Multihot fanout k
+short segment can leave unused frames in its final page. In particular, a
+scalar rank-1 item occupies one page in each selected bucket. Multihot fanout k
 requires k payload stores for each physical input tile. Local storage, neighbor
 storage, and off-chip storage use the existing allocation/read/retirement paths.
 
@@ -49,17 +97,26 @@ File-driven hardware checks (run from elasticy/):
 ```sh
 make b_compile b_link TOPFILE=test/PMUShuffleTest.bsv TOPMODULE=mkPMUShuffleTest
 python3 test/run_shuffle_tests.py
+python3 test/run_shuffle_invalid_tests.py
 make b_compile b_link TOPFILE=test/PMUShuffleTest.bsv TOPMODULE=mkPMUShuffleNeighborTest
 python3 test/run_shuffle_tests.py --neighbor --output build/shuffle-neighbor-tests
 make b_compile b_link TOPFILE=test/PMUShuffleTest.bsv TOPMODULE=mkPMUShuffleWrapperTest
 python3 test/run_shuffle_tests.py --wrapper --output build/shuffle-wrapper-tests
 ```
 
-The hardware checks compare payload order, physical stops, logical stops, and
-the trailing end token. Each simulation has private fixture files. They include
+Fabric-harness and comparison unit tests (run from `elasticy/test/`):
+
+```sh
+python3 -m unittest test_dam_shuffle test_compare_membench -v
+```
+
+The hardware checks compare payload order, physical stops, logical stops,
+bucket masks, mask-before-data ordering, and both trailing end tokens. Each simulation has private fixture files. They include
 bucket indices 0/63/64/127, all 128 buckets, repeated regions, randomized masks,
-independent input/output gaps, and long streams requiring spill. Timing records
-separate input, duplicated stores, and output flits per cycle. These commands
+independent input/output gaps, long streams requiring spill, and index offsets
+1/64/128/383 whose expected output is byte-identical to the zero-offset fixture
+it mirrors. Timing records separate input, duplicated stores, and output flits
+per cycle. These commands
 describe the verification harness; passing results must be recorded separately.
 
 The wrapper fixture uses the same pipeline FIFOs as the production PMU stage.
@@ -70,17 +127,30 @@ at each logical tile while splitting each tile into six physical beats, with
 independent input and output stalls. The spec fixture covers masks held across
 multiple logical tiles in a rank-2 segment.
 
-There are 40 cases, including two complete configuration/run cycles per case,
-the spec example, independent backpressure, and asserted spill. Resident
-fanout-1/2/4 cases require at least 0.90 destination copies per store cycle and
-0.90 output flits per read cycle, and assert that no spill occurred. Input
+Cases include empty streams, dropped items and segments, two complete
+configuration/run cycles per case, the spec example, independent backpressure,
+asserted spill, and index-offset cases. Case counts are derived from
+`run_shuffle_tests.cases()` rather than
+hardcoded, so the harness and the assessment entry point track new fixtures.
+Resident fanout-1/2/4 cases require at least 0.90 destination copies per store
+cycle and 0.90 output flits per read cycle, and assert that no spill occurred. Input
 throughput alone is not the replication efficiency: fanout k requires k
 destination copies per accepted input. Results and source/binary fingerprints
 are written to the selected output directory.
 
 ## Existing-mode throughput gate
 
-The current reference is the solid "Current verified" curves in
+For new issue #33 assessments, use only **4×4 DAM chiplets with `GRID_N=1`**,
+including shuffle. The reproducible combined entry point is
+`python3 test/run_throughput_assessment.py --work /tmp/pmu-assessment-FRESH --tag FRESH`
+(run from `elasticy/`). It runs 104 existing-mode cases and every fabric shuffle
+case (46 as of the index-offset change). See
+`membench_results/gh18/throughput-assessment/README.md` for the test source/sink
+adapter, correctness limits, and interpretation of timing windows.
+The isolated test commands above remain historical/unit-test utilities; their
+timings are not the current assessment baseline.
+
+The historical pre-shuffle reference is the solid "Current verified" curves in
 membench_results/gh18/throughput-assessment/throughput.pdf: 104 cases and
 142 target rates. Retile N=512/1024 are outside that saved matrix. The
 comparison reproduces plot.py's per-point selection of the newest passing
@@ -106,6 +176,28 @@ metadata writes do not constrain ordinary retirement. Preserve the main-branch
 reference-order fix as well: a fresh reference must not bypass occupied
 lookahead, and consuming lookahead must not wait for an empty token input.
 PMUReplayOrderTest checks this ordering under sparse reference arrivals.
+
+## Index-offset validation (2026-09-16)
+
+- The 19 shuffle-model tests pass, including randomized equivalence between a
+  mask stream and the same stream shifted by a shared offset, under downtiling.
+- The six fabric-harness tests and four comparison tests pass; the offset
+  reaches the real `Tag_Shuffle` instruction encoding.
+- `mkPMUShuffleWrapperTest` and `mkPMUShuffleTest` each passed all 46 cases,
+  checking payloads, physical stops, logical stops and end tokens.
+- Resident throughput is unchanged. The wrapper build reported 0.992/0.941/0.945
+  destination copies per store cycle and 1.008/0.988/0.979 output flits per read
+  cycle, matching the pre-offset main measurements exactly; the direct build
+  reported 1.008/0.948/0.946 and 1.008/0.988/0.979.
+- Each offset fixture matched its zero-offset mirror cycle for cycle on both
+  builds: offset_spec_1/64/128 and spec at 963 cycles on the wrapper and 960 on
+  the direct build, offset_logical_tile_masks and logical_tile_masks at 1019 and
+  1033 respectively. The offset costs no cycles.
+- Not run: the full-fabric DAM sweep. The archived `shuffle-dam-2026-09-16`
+  results predate the offset fixtures and hold 40 cases, so `--revalidate-only`
+  against them reports the six new cases as missing. A fresh
+  `run_throughput_assessment.py` run is still needed to cover the offset on the
+  4x4 GRID_N=1 fabric and to re-record the assessment plots.
 
 ## Validation on main 8d71a5c0 (2026-09-16)
 
@@ -143,3 +235,59 @@ executed graphs and every input sidecar byte-for-byte.
 | 2 | 73323 | 1.84x |
 | 4 | 41914 | 3.21x |
 | 8 | 33603 | 4.01x |
+
+## Step-perf stream-contract extension validation (2026-09-16)
+
+Both the direct and production-wrapper Bluesim suites passed all 45 cases
+(two configuration/run cycles per
+case), including scalar rank-1/rank-2 streams without downtiling, zero-mask
+drops, moved group endings, empty streams, all 128
+buckets, independent mask/data stalls and off-chip spill. Both fixtures rejected all eight malformed
+stream cases: empty groups, mismatched index stops, incomplete
+items, missing indices, unclosed groups with retained or only dropped items,
+stop overflow and masks above the configured bucket count. The 17 functional
+model tests and the ordinary-mode replay-order regression (768 outputs) also
+passed.
+
+Direct resident fanout 1/2/4 measured 1.008/0.948/0.946 destination copies per
+store cycle and 1.008/0.981/0.966 output flits per read cycle. The production
+wrapper measured 0.992/0.941/0.945 copies per store cycle and
+1.008/0.981/0.968 output flits per read cycle. All exceed the existing 0.90 floors
+without spill. Results and source/binary fingerprints are under
+`build/shuffle-step-perf-direct` and `build/shuffle-step-perf-wrapper`; invalid
+fixtures are under `build/shuffle-invalid` and `build/shuffle-invalid-wrapper`.
+This extension's validation did not rerun the neighbor topology or the full
+historical ordinary-mode throughput matrix described above.
+
+## Combined index-offset validation (2026-09-17)
+
+After merging main `5f29ef98`, both direct and production-wrapper Bluesim
+suites passed all 51 cases and rejected all nine malformed cases. The 23
+functional model tests passed. Offset fixtures cover 1, 64, 128 and 383,
+ignored out-of-window bits, local one-hot outputs and selectors spanning
+multiple physical tiles. Results and binary fingerprints are under
+`build/shuffle-merge-direct` and `build/shuffle-merge-wrapper`.
+The compiler's offset-zero configuration regression and encoding of all 35
+Mixtral packed configs also passed. The full-fabric MoE/Mixtral runs recorded
+in the migration notes predate this merge.
+
+## Integer routing arithmetic
+
+Routing uses dedicated `MUL_CONST_U64`, `TO_CONST_U64` and `ADD_U64` opcodes.
+Scalar values occupy the low 64 payload bits; arithmetic wraps at 64 bits and
+clears the remaining tile bits. `UnaryMapConfig.constant` holds a raw unsigned
+16-bit immediate for these metadata operations. UnaryMap retains that immediate
+across input beats and preserves stop tokens and message IDs. Tensor ALU stubs
+retain their existing behavior; tensor immediate opcodes do not use this path.
+
+`MetadataArithmeticTest` passed eight real Bluesim cases covering configured
+integer multiplication/constants, wrapping addition/multiplication, high-bit
+clearing, and unchanged tensor stubs. `ShuffleMaskConversionTest` passed all
+128 bucket round trips after these additions.
+
+```sh
+make b_compile b_link TOPFILE=test/MetadataArithmeticTest.bsv TOPMODULE=mkMetadataArithmeticTest
+build/bin/mkMetadataArithmeticTest_b_sim
+make b_compile b_link TOPFILE=test/ShuffleMaskConversionTest.bsv TOPMODULE=mkShuffleMaskConversionTest
+build/bin/mkShuffleMaskConversionTest_b_sim
+```

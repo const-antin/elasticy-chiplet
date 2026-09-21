@@ -1,6 +1,6 @@
 # elasticy-integrated
 
-Monorepo containing **step_tl** (STeP), **hwsim** (elasticy-compiler), and **elasticy** for end-to-end accelerator simulation. Component histories are retained; external build dependencies remain submodules.
+Integration repository containing **hwsim** (elasticy-compiler) and **elasticy**, with **step_tl** (STeP) as a submodule, for end-to-end accelerator simulation. External build dependencies also remain submodules.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ cd elasticy-integrated
 ./scripts/bootstrap.sh
 ```
 
-> Use `./scripts/bootstrap.sh` to initialize build dependencies. Optional `hwsim/bluespec` and `elasticy_fpga` checkouts are not needed for the standard simulation flow.
+> Use `./scripts/bootstrap.sh` to initialize `step_tl`, its nested dependencies, and the other build dependencies. Optional `hwsim/bluespec` and `elasticy_fpga` checkouts are not needed for the standard simulation flow.
 
 ### Prerequisites
 
@@ -109,8 +109,10 @@ controls used during profiling (defaults: `2`, `ordinary`). Scalar width, compil
 link settings and schedule build parallelism are included in the cache identity.
 Mesh dimensions and bandwidth remain runtime settings. Prepared instructions
 must match the placement and hardware configuration; rerun placement when changing
-the fabric used by a workload. Profilers, historical measurements and reports are
-preserved in [`dam-bluesim-prototype`](dam-bluesim-prototype/README.md).
+the fabric used by a workload. The profilers, historical measurements and reports
+that led to this implementation lived in `dam-bluesim-prototype/` and were removed
+after `9f8cbcc4`; they are Lagos-era reproduction recipes that no longer apply to
+the integrated source, and git history retains them.
 
 The standalone backend, build/cache tooling and tests live in
 [`elasticy/sim/dam`](elasticy/sim/dam/README.md). The parent flow only prepares
@@ -227,10 +229,10 @@ make doctor                  # check toolchain availability
 
 ## Submodules
 
-| Submodule | Branch |
-|-----------|--------|
-| `step_tl` | `hwsim` |
-| `hwsim` | `feature/parallel-downtiler-with-placer` |
-| `elasticy` | `feature/throughput_focused` |
+`step_tl` is pinned to a commit in [stanford-ppl/step_tl](https://github.com/stanford-ppl/step_tl). Its `step_perf_ir` and `step-perf` dependencies are managed by its own `.gitmodules`.
+
+`hwsim` and `elasticy` are ordinary directories in this repository.
 
 After changing the parent revision, run `./scripts/bootstrap.sh` to select its pinned, compatible dependencies.
+
+See [Shuffle integration](docs/migration/step-tl-submodule-restoration.md) for the merged ISCA dependency history, rank lowering, and the tiny MoE/static Mixtral examples.

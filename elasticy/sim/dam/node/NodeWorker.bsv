@@ -21,7 +21,7 @@ interface LaneReport;
 endinterface
 
 module mkNodeExternalLane#(Integer index, SendCommit#(VCFlit#(t)) source,
-    function Action put(VCFlit#(t) flit), RWire#(Bit#(2112)) frame)(LaneReport)
+    function ActionValue#(Bool) put(VCFlit#(t) flit), RWire#(Bit#(2112)) frame)(LaneReport)
     provisos (Bits#(t, tw), Bits#(VCFlit#(t), fw), Add#(fw, pad, WireBits));
     PulseWire didReceive <- mkPulseWire;
     PulseWire didSend <- mkPulseWire;
@@ -31,8 +31,8 @@ module mkNodeExternalLane#(Integer index, SendCommit#(VCFlit#(t)) source,
     // not suppress either the socket exchange or another lane's transfer.
     rule receive (isValid(frame.wget) && command[64 + index] == 1);
         let bits <- node_input(fromInteger(index));
-        put(unpack(truncate(bits)));
-        didReceive.send;
+        let accepted <- put(unpack(truncate(bits)));
+        if (accepted) didReceive.send;
     endrule
     rule send (isValid(frame.wget) && command[1088 + index] == 1);
         let value = source.dataout;
@@ -83,7 +83,9 @@ module mkDamNode(Empty);
     Bit#(8) opcode = truncate(fromMaybe(0, frame.wget));
     rule set_location (isValid(frame.wget) && opcode == 4);
         let xy <- node_location;
-        sys.set_location(unpack(xy[31:0]), unpack(xy[63:32]));
+        let corner <- node_corner;
+        sys.set_topology(unpack(xy[31:0]), unpack(xy[63:32]),
+            unpack(corner[31:0]), unpack(corner[63:32]));
         located.send;
     endrule
     rule write_config (isValid(frame.wget) && opcode == 1);
@@ -101,10 +103,10 @@ module mkDamNode(Empty);
         edges[y] <- mkDamHybridEdge(y,sys.hybrid_edge_left[y],frame);
         edges[h+y] <- mkDamHybridEdge(h+y,sys.hybrid_edge_right[y],frame);
 `else
-        lanes[y] <- mkNodeExternalLane(y, sys.data_edge_left[y].out_0, sys.data_edge_left[y].put_a, frame);
-        lanes[h+y] <- mkNodeExternalLane(h+y, sys.data_edge_right[y].out_0, sys.data_edge_right[y].put_a, frame);
-        lanes[credits+y] <- mkNodeExternalLane(credits+y, sys.credit_edge_left[y].out_0, sys.credit_edge_left[y].put_a, frame);
-        lanes[credits+h+y] <- mkNodeExternalLane(credits+h+y, sys.credit_edge_right[y].out_0, sys.credit_edge_right[y].put_a, frame);
+        lanes[y] <- mkNodeExternalLane(y, sys.data_edge_left[y].out_0, sys.data_edge_left[y].try_put_a, frame);
+        lanes[h+y] <- mkNodeExternalLane(h+y, sys.data_edge_right[y].out_0, sys.data_edge_right[y].try_put_a, frame);
+        lanes[credits+y] <- mkNodeExternalLane(credits+y, sys.credit_edge_left[y].out_0, sys.credit_edge_left[y].try_put_a, frame);
+        lanes[credits+h+y] <- mkNodeExternalLane(credits+h+y, sys.credit_edge_right[y].out_0, sys.credit_edge_right[y].try_put_a, frame);
 `endif
     end
 
@@ -113,10 +115,10 @@ module mkDamNode(Empty);
         edges[2*h+x] <- mkDamHybridEdge(2*h+x,sys.hybrid_edge_top[x],frame);
         edges[2*h+w+x] <- mkDamHybridEdge(2*h+w+x,sys.hybrid_edge_bottom[x],frame);
 `else
-        lanes[2*h+x] <- mkNodeExternalLane(2*h+x, sys.data_edge_top[x].out_0, sys.data_edge_top[x].put_a, frame);
-        lanes[2*h+w+x] <- mkNodeExternalLane(2*h+w+x, sys.data_edge_bottom[x].out_0, sys.data_edge_bottom[x].put_a, frame);
-        lanes[credits+2*h+x] <- mkNodeExternalLane(credits+2*h+x, sys.credit_edge_top[x].out_0, sys.credit_edge_top[x].put_a, frame);
-        lanes[credits+2*h+w+x] <- mkNodeExternalLane(credits+2*h+w+x, sys.credit_edge_bottom[x].out_0, sys.credit_edge_bottom[x].put_a, frame);
+        lanes[2*h+x] <- mkNodeExternalLane(2*h+x, sys.data_edge_top[x].out_0, sys.data_edge_top[x].try_put_a, frame);
+        lanes[2*h+w+x] <- mkNodeExternalLane(2*h+w+x, sys.data_edge_bottom[x].out_0, sys.data_edge_bottom[x].try_put_a, frame);
+        lanes[credits+2*h+x] <- mkNodeExternalLane(credits+2*h+x, sys.credit_edge_top[x].out_0, sys.credit_edge_top[x].try_put_a, frame);
+        lanes[credits+2*h+w+x] <- mkNodeExternalLane(credits+2*h+w+x, sys.credit_edge_bottom[x].out_0, sys.credit_edge_bottom[x].try_put_a, frame);
 `endif
     end
 

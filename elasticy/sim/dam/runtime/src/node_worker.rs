@@ -1,9 +1,10 @@
 //! Versioned process-local Bluesim runtime, controlled through a Unix socket.
 //! Frames use little-endian u32 words. Hello: magic/version/lanes/data_words/
-//! config_words/width/height, plus nine transport descriptor words in v4.
+//! config_words/width/height, plus nine transport descriptor words in v5.
 //! Request: opcode/config_count/input_count/mask_words,
 //! packed ready mask, config, then (lane,payload) records. Reply: magic/cycle_lo/
 //! cycle_hi/status/mask_words/output_count, received mask, then output records.
+//! Protocol v4/v5 location payload: node x/y, then scheduler-corner x/y.
 //! Masks use ceil(lanes/32) words and zero padding; lane i is word i/32 bit i%32.
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::{self, File};
@@ -38,7 +39,7 @@ pub struct NodeHello {
 }
 impl NodeHello {
     fn lane_bits(&self, lane: u32) -> u32 {
-        if self.protocol_version == 3 {
+        if self.protocol_version < 5 {
             return 1086;
         }
         let plane = lane / (2 * (self.width + self.height));
@@ -181,7 +182,7 @@ impl NodeWorker {
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             let version = read_word(&mut stream)?;
             ensure!(
-                version == 3 || version == 4,
+                version == 3 || version == 4 || version == 5,
                 "unsupported node protocol version"
             );
             let mut hello = NodeHello {
@@ -201,7 +202,7 @@ impl NodeWorker {
                 grid_x: 0,
                 grid_y: 0,
             };
-            if version == 4 {
+            if version == 5 {
                 hello.transport_mode = read_word(&mut stream)?;
                 hello.data_bits = read_word(&mut stream)?;
                 hello.control_bits = read_word(&mut stream)?;
@@ -213,11 +214,10 @@ impl NodeWorker {
                 hello.grid_y = read_word(&mut stream)?;
             }
             ensure!(
-                hello.width >= 3
-                    && hello.width <= 63
-                    && hello.width % 2 == 1
-                    && hello.height == hello.width + 1,
-                "invalid node geometry"
+                (1..=64).contains(&hello.width) && (1..=64).contains(&hello.height),
+                "invalid node geometry {}x{}",
+                hello.width,
+                hello.height
             );
             ensure!(
                 hello.lanes
@@ -231,7 +231,7 @@ impl NodeWorker {
                 (1..=4096).contains(&hello.config_words),
                 "invalid config width"
             );
-            if version == 3 {
+            if version < 5 {
                 ensure!(
                     hello.data_words == 34,
                     "unsupported node packed vector widths"
@@ -246,14 +246,14 @@ impl NodeWorker {
                 ensure!(
                     (1..=capacity).contains(&hello.data_bits)
                         && (1..=capacity).contains(&hello.control_bits),
-                    "invalid v4 lane widths"
+                    "invalid v5 lane widths"
                 );
                 ensure!(
                     hello.grid_x > 0
                         && hello.grid_y > 0
-                        && hello.grid_x <= 64 / hello.width
-                        && hello.grid_y <= 64 / hello.height,
-                    "invalid v4 mesh bounds"
+                        && hello.grid_x <= 64
+                        && hello.grid_y <= 64,
+                    "invalid v5 mesh bounds"
                 );
                 if hello.transport_mode == 0 {
                     ensure!(
@@ -283,7 +283,7 @@ impl NodeWorker {
                         });
                 ensure!(
                     hello.data_words == maximum.div_ceil(32),
-                    "nonminimal v4 data envelope"
+                    "nonminimal v5 data envelope"
                 );
             }
             Ok((stream, hello))
@@ -313,8 +313,24 @@ impl NodeWorker {
 
     /// The first hardware cycle is a one-time acknowledged coordinate update.
     pub fn set_location(&mut self, x: u32, y: u32) -> Result<NodeReply> {
+        self.set_topology(x, y, x, y)
+    }
+
+    /// Relocate a node slice without treating its origin as a scheduler port.
+    pub fn set_topology(
+        &mut self,
+        x: u32,
+        y: u32,
+        corner_x: u32,
+        corner_y: u32,
+    ) -> Result<NodeReply> {
         let ready = vec![false; self.hello.lanes as usize];
-        self.step(4, &[x, y], &[], &ready)
+        if self.hello.protocol_version == 3 {
+            ensure!(corner_x == x && corner_y == y, "v3 cannot relocate a chip slice");
+            self.step(4, &[x, y], &[], &ready)
+        } else {
+            self.step(4, &[x, y, corner_x, corner_y], &[], &ready)
+        }
     }
 
     pub fn step(
@@ -346,7 +362,7 @@ impl NodeWorker {
                 == if opcode == 1 {
                     self.hello.config_words as usize
                 } else if opcode == 4 {
-                    2
+                    if self.hello.protocol_version == 3 { 2 } else { 4 }
                 } else {
                     0
                 },
@@ -357,6 +373,10 @@ impl NodeWorker {
             "invalid input count/opcode"
         );
         if opcode == 4 {
+            ensure!(
+                self.hello.protocol_version == 3 || (config[2] <= config[0] && config[3] <= config[1]),
+                "scheduler corner exceeds node origin"
+            );
             ensure!(
                 !ready.iter().any(|b| *b),
                 "location request must have zero ready mask"
@@ -481,7 +501,7 @@ impl NodeWorker {
             }
         }
         ensure!(
-            self.hello.protocol_version != 4
+            self.hello.protocol_version != 5
                 || self.hello.transport_mode != 1
                 || received == inputs,
             "hybrid input was not acknowledged"

@@ -386,6 +386,11 @@ impl NodeVisitor for EliminateStreamify{
         Box::new(())
     }
 
+    fn visit_shuffle(&mut self, node: &crate::hwsim::graph::nodes::Shuffle) -> Box<dyn std::any::Any> {
+        self.input_channel_to_output_channel.insert(node.input, vec![node.output]);
+        Box::new(())
+    }
+
     fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
         // Reference streams are only allowed in Data input.
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());

@@ -43,7 +43,7 @@ fn v4_hello_and_lane_payloads() -> anyhow::Result<()> {
         ("valid_hybrid_alt", 190, 43, 152, 4),
     ] {
         let mut worker = fixture.worker(case)?;
-        assert_eq!(worker.hello.protocol_version, 4);
+        assert_eq!(worker.hello.protocol_version, 5);
         assert_eq!(worker.hello.transport_mode, u32::from(lanes == 190));
         assert_eq!(
             (worker.hello.lanes, worker.hello.data_words),

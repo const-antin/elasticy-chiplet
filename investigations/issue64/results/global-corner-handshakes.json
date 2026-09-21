@@ -1,0 +1,557 @@
+{
+  "readiness_grants": [
+    {
+      "t": 646,
+      "x": 2,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "sx": 3,
+      "sy": 9,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_12.log",
+      "line": 22
+    },
+    {
+      "t": 646,
+      "x": 1,
+      "y": 4,
+      "p": 0,
+      "sid": 0,
+      "sx": 0,
+      "sy": 3,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_4.log",
+      "line": 44
+    },
+    {
+      "t": 646,
+      "x": 1,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "sx": 0,
+      "sy": 5,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_8.log",
+      "line": 44
+    },
+    {
+      "t": 681,
+      "x": 1,
+      "y": 5,
+      "p": 0,
+      "sid": 0,
+      "sx": 1,
+      "sy": 4,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_8.log",
+      "line": 526
+    },
+    {
+      "t": 686,
+      "x": 3,
+      "y": 7,
+      "p": 1,
+      "sid": 0,
+      "sx": 2,
+      "sy": 9,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_13.log",
+      "line": 260
+    },
+    {
+      "t": 693,
+      "x": 1,
+      "y": 5,
+      "p": 1,
+      "sid": 0,
+      "sx": 1,
+      "sy": 6,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_8.log",
+      "line": 670
+    },
+    {
+      "t": 722,
+      "x": 2,
+      "y": 3,
+      "p": 1,
+      "sid": 0,
+      "sx": 1,
+      "sy": 5,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_4.log",
+      "line": 825
+    },
+    {
+      "t": 783,
+      "x": 2,
+      "y": 3,
+      "p": 0,
+      "sid": 0,
+      "sx": 2,
+      "sy": 3,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_4.log",
+      "line": 1838
+    },
+    {
+      "t": 813,
+      "x": 3,
+      "y": 4,
+      "p": 0,
+      "sid": 0,
+      "sx": 2,
+      "sy": 3,
+      "sp": 1,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_5.log",
+      "line": 24
+    },
+    {
+      "t": 917,
+      "x": 3,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "sx": 3,
+      "sy": 4,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_9.log",
+      "line": 24
+    },
+    {
+      "t": 952,
+      "x": 3,
+      "y": 7,
+      "p": 0,
+      "sid": 0,
+      "sx": 3,
+      "sy": 6,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_13.log",
+      "line": 495
+    },
+    {
+      "t": 984,
+      "x": 5,
+      "y": 6,
+      "p": 1,
+      "sid": 0,
+      "sx": 3,
+      "sy": 7,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_10.log",
+      "line": 22
+    },
+    {
+      "t": 1047,
+      "x": 5,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "sx": 5,
+      "sy": 6,
+      "sp": 0,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_10.log",
+      "line": 184
+    },
+    {
+      "t": 1078,
+      "x": 5,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "sx": 5,
+      "sy": 6,
+      "sp": 1,
+      "cached": 0,
+      "kind": "HREADY",
+      "log": "chip_14.log",
+      "line": 188
+    }
+  ],
+  "end_consumptions": [
+    {
+      "t": 1178,
+      "x": 1,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_8.log",
+      "line": 16179
+    },
+    {
+      "t": 1197,
+      "x": 1,
+      "y": 4,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_4.log",
+      "line": 11328
+    },
+    {
+      "t": 1236,
+      "x": 1,
+      "y": 5,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_8.log",
+      "line": 17566
+    },
+    {
+      "t": 1236,
+      "x": 1,
+      "y": 5,
+      "p": 1,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_8.log",
+      "line": 17568
+    },
+    {
+      "t": 1247,
+      "x": 2,
+      "y": 3,
+      "p": 1,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_4.log",
+      "line": 11925
+    },
+    {
+      "t": 1259,
+      "x": 2,
+      "y": 3,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_4.log",
+      "line": 11956
+    },
+    {
+      "t": 1279,
+      "x": 3,
+      "y": 4,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_5.log",
+      "line": 2079
+    },
+    {
+      "t": 1444,
+      "x": 2,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_12.log",
+      "line": 5344
+    },
+    {
+      "t": 1460,
+      "x": 3,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_9.log",
+      "line": 6582
+    },
+    {
+      "t": 1499,
+      "x": 3,
+      "y": 7,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_13.log",
+      "line": 14887
+    },
+    {
+      "t": 1499,
+      "x": 3,
+      "y": 7,
+      "p": 1,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_13.log",
+      "line": 14889
+    },
+    {
+      "t": 1511,
+      "x": 5,
+      "y": 6,
+      "p": 1,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_10.log",
+      "line": 2216
+    },
+    {
+      "t": 1523,
+      "x": 5,
+      "y": 6,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_10.log",
+      "line": 2250
+    },
+    {
+      "t": 1544,
+      "x": 5,
+      "y": 9,
+      "p": 0,
+      "sid": 0,
+      "kind": "HEND",
+      "log": "chip_14.log",
+      "line": 2035
+    }
+  ],
+  "overlapping_grants_without_end": [],
+  "data_without_matching_observed_reply": [],
+  "still_active": [],
+  "targets_per_source": [
+    {
+      "source": [
+        0,
+        3,
+        0
+      ],
+      "destinations": [
+        [
+          1,
+          4,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        0,
+        5,
+        0
+      ],
+      "destinations": [
+        [
+          1,
+          6,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        1,
+        4,
+        0
+      ],
+      "destinations": [
+        [
+          1,
+          5,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        1,
+        5,
+        0
+      ],
+      "destinations": [
+        [
+          2,
+          3,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        1,
+        6,
+        0
+      ],
+      "destinations": [
+        [
+          1,
+          5,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        2,
+        3,
+        0
+      ],
+      "destinations": [
+        [
+          2,
+          3,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        2,
+        3,
+        1
+      ],
+      "destinations": [
+        [
+          3,
+          4,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        2,
+        9,
+        0
+      ],
+      "destinations": [
+        [
+          3,
+          7,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        3,
+        4,
+        0
+      ],
+      "destinations": [
+        [
+          3,
+          6,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        3,
+        6,
+        0
+      ],
+      "destinations": [
+        [
+          3,
+          7,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        3,
+        7,
+        0
+      ],
+      "destinations": [
+        [
+          5,
+          6,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        3,
+        9,
+        0
+      ],
+      "destinations": [
+        [
+          2,
+          9,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        5,
+        6,
+        0
+      ],
+      "destinations": [
+        [
+          5,
+          6,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "source": [
+        5,
+        6,
+        1
+      ],
+      "destinations": [
+        [
+          5,
+          9,
+          0,
+          0
+        ]
+      ]
+    }
+  ]
+}

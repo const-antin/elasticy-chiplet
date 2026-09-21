@@ -18,9 +18,11 @@ Throughput uses the unchanged first-to-last-data-flit window, including gaps.
 A correctness pass does not imply that the point exceeds 0.9 tiles/cycle.
 
 Each result JSON records source, simulator, and harness SHA256 fingerprints.
-Per-point BSV programs and encoded instructions are retained. Encoding and
-simulation logs are losslessly compressed as `.log.gz`; runtime directories
-and machine-specific binaries are omitted.
+Per-point encoded instructions (`instructions.hex`) are retained so a point can
+be replayed without a rebuild. Generated BSV programs, encoding and simulation
+logs, runtime directories, and machine-specific binaries are omitted -- a run
+regenerates them, and the fingerprints above are what tie a result to its
+source.
 
 `provenance.json` identifies the base commit. `measured-hardware.patch` records
 the PMU/RMU source changes used for these measurements, before the separately

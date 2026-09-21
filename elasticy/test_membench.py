@@ -35,7 +35,7 @@ class MeasurementTests(unittest.TestCase):
         lines += [f"[CC: {cycle}] Printer received message: ChannelMessage {{ {body} }}"
                   for cycle in (20, 21)]
         lines.append("Printer received end token")
-        self.assertEqual(membench.measure(lines)["save"]["throughput"], 2.0)
+        self.assertEqual(membench.measure(lines)["save"]["throughput"], 1.0)
 
     def test_filters_ports_and_control_but_includes_interchunk_gaps(self):
         lines = [save(1, port=1), save(2, xy=(2, 9)), save(3, payload="Tag_Ref 12"),
@@ -44,8 +44,8 @@ class MeasurementTests(unittest.TestCase):
                  "[CC: 121] Printer received end token\n", read(130)]
         result = membench.measure(lines)
         self.assertEqual(result["save"], {"count": 3, "first_cycle": 10,
-                         "last_cycle": 110, "throughput": 0.03})
-        self.assertEqual(result["read"]["throughput"], 0.03)
+                         "last_cycle": 110, "throughput": 3 / 101})
+        self.assertEqual(result["read"]["throughput"], 3 / 101)
 
     def test_rejects_incomplete_or_mismatched_logs(self):
         for lines in ([save(1), save(2), read(3), read(4)],
@@ -62,12 +62,12 @@ class MeasurementTests(unittest.TestCase):
         lines = [read(c) for c in cycles] + [membench.END]
         groups = membench.measure_retile_groups(lines, 2)["groups"]
         self.assertEqual(len(groups), 2)
-        self.assertEqual(groups[0]["throughput"], 32 / 31)
+        self.assertEqual(groups[0]["throughput"], 1.0)
         self.assertEqual(groups[0]["idle_cycles_within_group"], 0)
         self.assertIsNone(groups[0]["idle_cycles_before_group"])
         self.assertEqual(groups[1]["idle_cycles_before_group"], 968)
         full = membench.measure([save(c) for c in range(64)] + lines)
-        self.assertEqual(full["read"]["throughput"], 64 / 1031)
+        self.assertEqual(full["read"]["throughput"], 64 / 1032)
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             membench.measure_retile_groups(lines[:-2] + [membench.END], 2)
 
@@ -104,6 +104,39 @@ class RunnerTests(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(ValueError, "payload mismatch"):
                     membench.validate_payloads(lines, 2, "repeat")
+
+    def test_passthrough_oracles_are_the_identity_on_payloads_and_boundaries(self):
+        """Cut-through forwards each tile once, keeping its own st and t_st.
+
+        That makes both oracles the identity, so the only thing worth pinning is
+        that they still reject a run which reorders tiles or rewrites a boundary
+        -- otherwise "passthrough passed" would be unfalsifiable.
+        """
+        def flit(cycle, value, st, tst, port):
+            body = f"Tag_Data <tagged Tag_Tile 'h{value:x}, {st}, {tst}>"
+            if port == "save":
+                return (f"[CC: {cycle}] VC Interconnect -> CU [Port  0] (5, 9) to (4, 9): "
+                        f"Flit: ChannelMessage {{ body: {body} }}\n")
+            return f"[CC: {cycle}] Printer received message: ChannelMessage {{ body: {body} }}\n"
+
+        # One tile per chunk, so 32 saves is a whole stream; st closes every chunk.
+        stream = [(value, 1 if value % 4 == 3 else 0, 1 if value % 4 == 3 else 0)
+                  for value in range(membench.CHUNKS)]
+        saves = [flit(i, *tile, "save") for i, tile in enumerate(stream)]
+        reads = [flit(100 + i, *tile, "read") for i, tile in enumerate(stream)]
+        lines = saves + reads + [f"[CC: 200] {membench.END}\n"]
+        self.assertEqual(membench.validate_payloads(lines, 1, "passthrough")["checked_flits"],
+                         membench.CHUNKS)
+        self.assertEqual(membench.validate_boundaries(lines, 1, "passthrough")["checked_flits"],
+                         membench.CHUNKS)
+        swapped = saves + [reads[1], reads[0]] + reads[2:] + [f"[CC: 200] {membench.END}\n"]
+        with self.assertRaisesRegex(ValueError, "payload mismatch"):
+            membench.validate_payloads(swapped, 1, "passthrough")
+        # A boundary the PMU invented or dropped is a failure, not a slow run.
+        promoted = saves + reads[:-1] + [flit(131, stream[-1][0], 2, 1, "read")]
+        promoted.append(f"[CC: 200] {membench.END}\n")
+        with self.assertRaisesRegex(ValueError, "Stop-token mismatch"):
+            membench.validate_boundaries(promoted, 1, "passthrough")
 
     def test_unknown_payload_oracle_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "No payload oracle"):
@@ -147,13 +180,13 @@ class RunnerTests(unittest.TestCase):
                 membench.validate_payloads(lines, 2, mode)
 
     def test_large_retile_oracle_uses_four_column_blocks(self):
-        # Decode flattened [2,4,16,128] positions with arithmetic, independently
+        # Decode flattened [4,4,8,128] positions with arithmetic, independently
         # of the traversal loops in retile_indices.
         total = 32 * 512
         linear = list(range(total))
-        blocked = [((i // 8192) * 16 + (i // 128) % 16) * 512
-                   + ((i // 2048) % 4) * 128 + i % 128 for i in range(total)]
-        self.assertEqual(blocked[2048], 128)
+        blocked = [((i // 4096) * 8 + (i // 128) % 8) * 512
+                   + ((i // 1024) % 4) * 128 + i % 128 for i in range(total)]
+        self.assertEqual(blocked[1024], 128)
         for mode, inputs, outputs in (("retile_l2b", linear, blocked),
                                       ("retile_b2l", blocked, linear)):
             lines = [save(i, payload=f"Tag_Tile 'h{x:x}") for i, x in enumerate(inputs)]
@@ -274,6 +307,9 @@ class ModeTests(unittest.TestCase):
                 if mode.startswith("retile"):
                     self.assertIn("parallel: tagged Valid ParallelConfig", out)
                     self.assertNotIn("parallel: tagged Invalid", out)
+                # Passthrough is the only mode that turns the flag on; every other
+                # mode must leave the program's plain-bufferize path alone.
+                self.assertIn("passthrough: True" if mode == "passthrough" else "passthrough: False", out)
 
     def test_modes_that_reshape_rewrite_both_shapes_consistently(self):
         for mode, spec in membench.MODES.items():
@@ -300,6 +336,7 @@ class ModeTests(unittest.TestCase):
             "accum_chunk": (32 * 8, 32),                       # N tiles -> 1, per chunk
             "accum_group": (32 * 8, membench.ACCUM_GROUPS * 8),  # 4 chunks -> 1, per group
             "repeat":      (32 * 8, membench.REPEAT_COUNT * 32 * 8),
+            "passthrough": (32 * 8, 32 * 8),                   # one tile in, one out
             "retile_l2b":  (32 * 8, 32 * 8),                   # a permutation
             "retile_b2l":  (32 * 8, 32 * 8),
         }
@@ -337,18 +374,19 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(membench.MODES["retile_b2l"]["shape"], [2, 2, 16, membench.HALF_TILES])
 
     def test_large_retile_geometry_fits_encoded_fields(self):
-        for tiles, chunks in ((256, 2), (512, 4), (1024, 8)):
+        for tiles, chunks, groups, rows in ((256, 2, 2, 16), (512, 4, 4, 8),
+                                            (1024, 8, 8, 4)):
             geometry = membench.retile_geometry(tiles)
-            self.assertEqual(geometry, {"n": chunks, "m": 2,
-                                       "rows_per_mgroup": 16, "cols_per_chunk": 128})
+            self.assertEqual(geometry, {"n": chunks, "m": groups,
+                                       "rows_per_mgroup": rows, "cols_per_chunk": 128})
             for mode in ("retile_l2b", "retile_b2l"):
                 out = membench.parameterize(self.source, tiles, 20, mode)
-                self.assertIn(f"n: {chunks}, m: 2", out)
+                self.assertIn(f"n: {chunks}, m: {groups}", out)
                 if tiles > 256:
                     self.assertIn("cols_per_chunk: 128", out)
                     if mode == "retile_b2l":
                         self.assertIn("tensor_shape: " + membench.shape_literal(
-                            [2, chunks, 16, 128]), out)
+                            [groups, chunks, rows, 128]), out)
         self.assertEqual(membench.MODES["retile_b2l"]["shape"],
                          [2, 2, 16, membench.HALF_TILES])
 
@@ -358,6 +396,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(membench.MODES["accum_chunk"]["targets"], ("save",))
         self.assertEqual(membench.MODES["accum_group"]["targets"], ("save",))
         self.assertEqual(membench.MODES["repeat"]["targets"], ("read",))
+        self.assertEqual(membench.MODES["passthrough"]["targets"], ("save", "read"))
         self.assertEqual(membench.MODES["retile_l2b"]["targets"], ("save", "read"))
         self.assertEqual(membench.MODES["retile_b2l"]["targets"], ("save", "read"))
 

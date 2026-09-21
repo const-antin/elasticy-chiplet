@@ -7,7 +7,10 @@ build/
 .DS_Store
 .vscode/
 test_results/
-logs/*.log
+# Run logs, anywhere under elasticy/ -- 29 of these (146 MB) were committed at
+# this directory's root because the old rule only covered logs/.
+*.log
+*.log.gz
 *.txt
 *.out
 *.so
@@ -38,5 +41,3 @@ verilog_RTL/
 .worktrees/
 *.hex
 interconnect_viz.html
-# Bluesim sweep logs (large, regenerable)
-fa_runs/*.log

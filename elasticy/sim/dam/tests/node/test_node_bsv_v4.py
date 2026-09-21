@@ -59,9 +59,9 @@ class NodeBluesimV4Test(unittest.TestCase):
                             self.fail('worker did not connect: ' + (out / 'run.log').read_text())
                         with conn:
                             conn.settimeout(10)
-                            self.assertEqual(words(conn, 16), (MAGIC, 4, lanes, dw, 256, 5, 6, *descriptor))
+                            self.assertEqual(words(conn, 16), (MAGIC, 5, lanes, dw, 256, 5, 6, *descriptor))
                             nm = (lanes + 31) // 32
-                            conn.sendall(struct.pack(f'<{6+nm}I', 4, 2, 0, nm, *([0] * nm), 5, 6))
+                            conn.sendall(struct.pack(f'<{8+nm}I', 4, 4, 0, nm, *([0] * nm), 5, 6, 0, 0))
                             self.assertEqual(words(conn, 6+nm), (MAGIC, 0, 0, 32, nm, 0, *([0] * nm)))
                             indices = [0, 21, 22, 43, 44, 65, 66, 87, 88, 109] if hybrid else [0, 21, 22, 43]
                             masks = [sum(1 << (lane % 32) for lane in indices if lane // 32 == w) for w in range(nm)]

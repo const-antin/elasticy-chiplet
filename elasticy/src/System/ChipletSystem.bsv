@@ -45,7 +45,7 @@ endinterface
 `ifndef HYBRID_VC
 module mkChipletDataLane#(
     SendCommit#(VCFlit#(ChannelMessageBits)) source,
-    function Action put(VCFlit#(ChannelMessageBits) flit),
+    function ActionValue#(Bool) put(VCFlit#(ChannelMessageBits) flit),
     ChipletBandwidthPort egress,
     ChipletBandwidthPort ingress)(Empty);
     FIFOF#(VCFlit#(ChannelMessageBits)) pending <- mkPipelineFIFOF;
@@ -58,10 +58,12 @@ module mkChipletDataLane#(
         ingress.request();
     endrule
     rule transfer (egress.available && ingress.available);
-        put(pending.first);
-        pending.deq();
-        egress.take();
-        ingress.take();
+        let accepted <- put(pending.first);
+        if (accepted) begin
+            pending.deq();
+            egress.take();
+            ingress.take();
+        end
     endrule
 endmodule
 `endif
@@ -135,9 +137,9 @@ module mkChipletSystem(ChipletSystem);
                 mkHybridBudgetedLane(chips[b].hybrid_edge_left[y], chips[a].hybrid_edge_right[y],
                     budgets[b][7].ports[y], budgets[a][2].ports[y]);
 `else
-                mkChipletDataLane(chips[a].data_edge_right[y].out_0, chips[b].data_edge_left[y].put_a,
+                mkChipletDataLane(chips[a].data_edge_right[y].out_0, chips[b].data_edge_left[y].try_put_a,
                     budgets[a][3].ports[y], budgets[b][6].ports[y]);
-                mkChipletDataLane(chips[b].data_edge_left[y].out_0, chips[a].data_edge_right[y].put_a,
+                mkChipletDataLane(chips[b].data_edge_left[y].out_0, chips[a].data_edge_right[y].try_put_a,
                     budgets[b][7].ports[y], budgets[a][2].ports[y]);
                 mkVCEdgeFifoLink(chips[a].credit_edge_right[y], chips[b].credit_edge_left[y]);
 `endif
@@ -156,9 +158,9 @@ module mkChipletSystem(ChipletSystem);
                 mkHybridBudgetedLane(chips[b].hybrid_edge_top[x], chips[a].hybrid_edge_bottom[x],
                     budgets[b][1].ports[x], budgets[a][4].ports[x]);
 `else
-                mkChipletDataLane(chips[a].data_edge_bottom[x].out_0, chips[b].data_edge_top[x].put_a,
+                mkChipletDataLane(chips[a].data_edge_bottom[x].out_0, chips[b].data_edge_top[x].try_put_a,
                     budgets[a][5].ports[x], budgets[b][0].ports[x]);
-                mkChipletDataLane(chips[b].data_edge_top[x].out_0, chips[a].data_edge_bottom[x].put_a,
+                mkChipletDataLane(chips[b].data_edge_top[x].out_0, chips[a].data_edge_bottom[x].try_put_a,
                     budgets[b][1].ports[x], budgets[a][4].ports[x]);
                 mkVCEdgeFifoLink(chips[a].credit_edge_bottom[x], chips[b].credit_edge_top[x]);
 `endif

@@ -37,9 +37,10 @@ One-bit tiny-linear output SHA-256:
 `4c8db3d0d3cae3bde7d4d8111e62e01fab522e91ffc7ceb14c7cde34a8db08f0`.
 
 Fresh full-model coverage in this integration is GRID_N=1. Earlier GRID_N=2
-Linux build/performance experiments are preserved in the parent repository's
-`dam-bluesim-prototype/docs`; those measured earlier shared-meta commit `b57d857`,
-not this final integration. Other supported local sizes use the generic builder.
+Linux build/performance experiments lived in the parent repository's
+`dam-bluesim-prototype/docs`, removed after `9f8cbcc4` and recoverable from git
+history; those measured earlier shared-meta commit `b57d857`, not this final
+integration. Other supported local sizes use the generic builder.
 One-bit numerical results are not claimed equivalent to four-bit arithmetic.
 
 ## Reproduce

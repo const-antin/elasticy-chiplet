@@ -32,6 +32,9 @@ import HandshakeTypes::*;
 import HandshakeFabricBridge::*;
 `endif
 import ModernHeteroSystemImports::*;
+`ifdef NODE_LAYOUT
+import NodeLayout::*;
+`endif
 `ifndef HYBRID_VC
 import SynthInterconnect::*;
 `endif
@@ -54,6 +57,9 @@ interface ModernHeteroSystem;
     // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY to disable the file backend.
     interface Vector#(NUM_IO, Get#(AddressRequest)) memory_requests;
     interface Vector#(NUM_IO, Put#(Tile)) memory_responses;
+    // A simulation node may be a slice of a chip. Its scheduler corner is
+    // independent of its router origin. set_location retains whole-chip semantics.
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y);
     method Action set_location(UInt#(32) x, UInt#(32) y);
     method Location location;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
@@ -99,7 +105,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Reg#(Bool) location_set <- mkReg(False);
     Reg#(Maybe#(Location)) runtime_location <- mkConfigReg(tagged Invalid);
 
+`ifndef NODE_LAYOUT
     Integer n = valueOf(GRID_N);
+`endif
 
     // Add the chip offset to a locally-computed coordinate to get its absolute coordinate.
     function XLoc abs_x(XLoc lx) = lx + truncate(x_off);
@@ -164,6 +172,24 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fnOcWriteCost
     );
 
+`ifdef NODE_LAYOUT
+    // Grid positions read from the design's tile map (designs/emit_bsv.py).
+    // These are local to the node; set_location adds the chip-wide offset, so
+    // one compiled class serves every mesh position with the same local shape.
+    function XLoc io_x(Integer i)   = fromInteger(layout_io_x(i));
+    function YLoc io_y(Integer i)   = fromInteger(layout_io_y(i));
+    function XLoc mmu_x(Integer i)  = fromInteger(layout_mmu_x(i));
+    function YLoc mmu_y(Integer i)  = fromInteger(layout_mmu_y(i));
+    function XLoc mu_x(Integer i)   = fromInteger(layout_mu_x(i));
+    function YLoc mu_y(Integer i)   = fromInteger(layout_mu_y(i));
+    function XLoc cu_x(Integer i)   = fromInteger(layout_cu_x(i));
+    function YLoc cu_y(Integer i)   = fromInteger(layout_cu_y(i));
+    // PMU index order follows the neighbour mesh row-major, so that the
+    // (i % NUM_PMUS_X, i / NUM_PMUS_X) arithmetic below still names the right
+    // mesh cell; designs/emit_bsv.py enforces that ordering.
+    function XLoc pmu_gx(Integer i) = fromInteger(layout_pmu_x(i));
+    function YLoc pmu_gy(Integer i) = fromInteger(layout_pmu_y(i));
+`else
     // Grid position helpers (derived from GRID_N)
     function XLoc io_x(Integer i);
         if (i < n)       return fromInteger(2*i + 1);
@@ -184,6 +210,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     function XLoc cu_x(Integer i);   return fromInteger(2*(i % n) + 2);  endfunction
     function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
+`endif
 
     // IO units (off-chip credit client ids 0 .. n_io-1)
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
@@ -571,12 +598,11 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
     function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
 
-    interface decoder = instruction_decoder;
-
     // Location is a one-time transaction propagated before any configuration.
     // Constructor arguments above remain static: no Reg is passed through a
     // synthesized module boundary (which Bluesim does not support).
-    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+    function Action relocate(UInt#(32) x, UInt#(32) y, UInt#(32) scheduler_x, UInt#(32) scheduler_y);
+      action
         if (x > fromInteger(64 - valueOf(HETERO_IC_WIDTH)) ||
             y > fromInteger(64 - valueOf(HETERO_IC_HEIGHT))) begin
             $display("FAIL: chiplet location exceeds coordinate capacity (%0d,%0d)", x, y);
@@ -587,7 +613,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `ifdef HYBRID_VC
         hybrid_interconnect.set_location(Location{x:truncate(x),y:truncate(y)});
 `else
-        vc_interconnect.set_location(x, y);
+        vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
 `endif
         for (Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(io_x(i)), y: truncate(y) + to_yloc(io_y(i)) };
@@ -613,6 +639,16 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
                 pmu_bridges[i][p].set_location(loc);
         end
+      endaction
+    endfunction
+
+    interface decoder = instruction_decoder;
+
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        relocate(x, y, x, y);
+    endmethod
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y) if (!location_set);
+        relocate(x, y, corner_x, corner_y);
     endmethod
     method Location location = fromMaybe(Location { x: truncate(x_off), y: truncate(y_off) }, runtime_location);
 

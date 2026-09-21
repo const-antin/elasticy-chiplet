@@ -95,7 +95,13 @@ pub use step_parallelize::StepParallelize;
 pub use tiled_reshape::TiledReshape;
 pub use tiled_retile_streamify::TiledRetileStreamify;
 pub use threshold::Threshold;
-pub use unary_map::UnaryMap;
+pub use unary_map::{UnaryMap, ScalarUnaryOp};
 pub use reassemble::Reassemble;
 
 pub use types::{BinaryTileFn, UnaryTileFn};
+
+mod shuffle;
+pub use shuffle::Shuffle;
+
+mod flatmap_counter;
+pub use flatmap_counter::FlatmapCounter;

@@ -51,7 +51,7 @@ module mkBSVPMUTest(Test);
         action
             my_id <= tagged Valid gid;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize
-                BufferizeConfig {
+                BufferizeConfig { size_hint: 0,
                     passthrough: False,
                     rank: 1,
                     data_input_idx: 0,
@@ -154,7 +154,7 @@ module mkBSVPMUMultiSetTest(Test);
         action
             my_id <= tagged Valid gid;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize
-                BufferizeConfig {
+                BufferizeConfig { size_hint: 0,
                     passthrough: False,
                     rank: unpack(truncate(pack(total_tiles))),
                     data_input_idx: 0,
@@ -273,7 +273,7 @@ module mkBSVPMUPassthroughStopTokenTest(Test);
         action
             my_id <= tagged Valid gid;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize
-                BufferizeConfig {
+                BufferizeConfig { size_hint: 0,
                     passthrough: True,          // <-- the mode under test
                     rank: 1,
                     data_input_idx: 0,

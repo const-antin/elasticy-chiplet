@@ -67,13 +67,13 @@ class NodeV4NativeTest(unittest.TestCase):
         self.addCleanup(lambda: (child.kill(), child.communicate()) if child.poll() is None else None)
         self.addCleanup(conn.close)
         self.assertEqual(read_words(conn, 16),
-                         (MAGIC, 4, 190 if hybrid else 76, 43 if hybrid else 34,
+                         (MAGIC, 5, 190 if hybrid else 76, 43 if hybrid else 34,
                           64, 9, 10, 1 if hybrid else 0, 1364 if hybrid else 1088,
                           472 if hybrid else 30, 4 if hybrid else 0, 2 if hybrid else 0,
                           2 if hybrid else 0, 4 if hybrid else 0, 2, 2))
         lanes = 190 if hybrid else 76
         masks = (lanes + 31) // 32
-        send_words(conn, [4, 2, 0, masks] + [0] * masks + [0, 0])
+        send_words(conn, [4, 4, 0, masks] + [0] * masks + [0, 0, 0, 0])
         self.assertEqual(read_words(conn, 6 + masks),
                          (MAGIC, 0, 0, 32, masks, 0) + (0,) * masks)
         return conn, child

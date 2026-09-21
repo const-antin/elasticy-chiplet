@@ -23,7 +23,32 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def source_files(repo: Path):
+# `designs/` sits at the repository root, beside hwsim, which reads the same
+# files. It belongs to the checkout rather than to the `repo` argument callers
+# pass for hardware-source hashing, so it is resolved from this file.
+DESIGNS_DIR = Path(__file__).resolve().parents[3] / 'designs'
+
+
+def design_modules():
+    if str(DESIGNS_DIR) not in sys.path:
+        sys.path.insert(0, str(DESIGNS_DIR))
+    import resolve as resolve_lib
+    return resolve_lib
+
+
+def resolve_design(config: dict):
+    """The design this configuration runs on, and the file it lives in.
+
+    Default is non-chiplet: a mesh of nodes composing one chip. `"chiplet": true`
+    selects the historical layout where every node is a separate chip with its
+    own IO ring. An explicit `"design"` (name or path) overrides both.
+    """
+    return design_modules().resolve(
+        grid_n=config['grid_n'], grid_x=config['grid_x'], grid_y=config['grid_y'],
+        chiplet=bool(config.get('chiplet')), name=config.get('design'))
+
+
+def source_files(repo: Path, design_build: bool = False):
     elasticy = repo
     files = []
     for tree in ('src', 'res', 'bsc-contrib/Libraries'):
@@ -34,7 +59,20 @@ def source_files(repo: Path):
     files.extend(node.rglob('*.bsv'))
     files.extend(node / name for name in ('native/node_bridge.cpp', 'native/stackfix.c'))
     files.extend((repo / 'sim/dam/build').glob('*.py'))
+    if design_build:
+        # The layout emitter and loader generate BSV, so a change to them
+        # changes the hardware even when no .bsv file moved. They have no
+        # effect on a GRID_N build and do not enter its source identity.
+        files.extend(DESIGNS_DIR.glob('*.py'))
     return sorted(set(files))
+
+
+def source_key(path: Path, repo: Path) -> str:
+    """Stable identity name; designs/ lives outside the elasticy root."""
+    try:
+        return str(path.relative_to(repo))
+    except ValueError:
+        return f'designs/{path.name}'
 
 
 def tool_identity():
@@ -84,32 +122,78 @@ def valid_cache(directory: Path, key: str):
         return False
 
 
-def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary', *, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2):
+def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
+                design_path: Path | None = None, node_class: str | None = None, *,
+                transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2):
+    shape = (['--design', str(design_path), '--node-class', node_class] if design_path
+             else ['--grid-n', str(grid_n)])
     subprocess.run([sys.executable, str(repo / 'sim/dam/build/build_node.py'),
-                    '--grid-n', str(grid_n), '--build-dir', str(directory),
+                    *shape, '--build-dir', str(directory),
                     '--opt-level', str(opt_level), '--scalar-bits', str(scalar_bits),
                     '--link-mode', link_mode, '--transport-mode', transport_mode,
                     '--grid-x', str(grid_x), '--grid-y', str(grid_y),
                     '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
 
 
-def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary', *, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2):
-    return {'schema': 3, 'protocol': 4, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
+                   node_class: str | None = None, *, design_path: Path | None = None,
+                   transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2):
+    design, _ = load_build_design(design_path, node_class)
+    if design is not None:
+        grid_x, grid_y = design.grid_x, design.grid_y
+    identity = {'schema': 5, 'protocol': 5, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
-                'sources': {str(p.relative_to(repo)): digest(p) for p in source_files(repo)}}
+                'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
+    if node_class is not None:
+        identity['node_class'] = node_class
+        # Global source capacity and compiled topology depend on the design,
+        # even when two designs contain the same local class.
+        identity['design_fingerprint'] = design.fingerprint()
+        identity['design_mode'] = design.mode
+    return identity
+
+
+def load_build_design(design_path, node_class):
+    if (design_path is None) != (node_class is None):
+        raise ValueError('design_path and node_class must be supplied together')
+    if design_path is None:
+        return None, None
+    design = design_modules().Design.load(design_path)
+    classes = design.node_classes()
+    if node_class not in classes:
+        raise ValueError(f'design has no node class {node_class!r}')
+    return design, classes[node_class][0]
+
+
+def design_links(design, transport_mode):
+    """Expand physical data links using each endpoint's own plane stride."""
+    if transport_mode == 'legacy':
+        return [list(link) for link in design.links()]
+    strides = [2*(node.width+node.height) for node in design.nodes()]
+    physical = [link for link in design.links() if link[1] < strides[link[0]]]
+    return [[src, sl+plane*strides[src], dst, dl+plane*strides[dst]]
+            for src, sl, dst, dl in physical for plane in range(5)]
 
 
 def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,
-                            link_mode: str, transport_mode: str, grid_x: int, grid_y: int):
-    """Reject a compiled descriptor that cannot describe the requested v4 worker."""
+                            link_mode: str, transport_mode: str, grid_x: int, grid_y: int,
+                            *, design=None, node=None):
+    """Reject a compiled descriptor that cannot describe the requested v5 worker."""
+    if not isinstance(metadata, dict):
+        raise ValueError('built model descriptor must be an object')
     hybrid = transport_mode == 'hybrid'
-    width, height = 2*grid_n+1, 2*grid_n+2
-    expected = {'grid_n': grid_n, 'protocol_version': 4, 'scalar_bits': scalar_bits,
+    width, height = (node.width, node.height) if node else (2*grid_n+1, 2*grid_n+2)
+    expected = {'protocol_version': 5, 'scalar_bits': scalar_bits,
                 'opt_level': opt_level, 'link_mode': link_mode,
                 'transport_mode': int(hybrid), 'grid_x': grid_x, 'grid_y': grid_y,
                 'width': width, 'height': height,
                 'lanes': (10 if hybrid else 4)*(width+height)}
+    if design is not None:
+        expected.update(node_class=node.class_key(), design_fingerprint=design.fingerprint(),
+                        design_mode=design.mode)
+    else:
+        expected['grid_n'] = grid_n
     if any(type(metadata.get(name)) is not type(value) or metadata[name] != value
            for name, value in expected.items()):
         raise ValueError('built model metadata does not match requested hardware')
@@ -125,7 +209,7 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
         raise ValueError('built model descriptor has an inconsistent config envelope')
     if not (1 <= data_words <= 4096 and 1 <= config_words <= 4096 and
             1 <= data_bits <= data_words*32 and 1 <= control_bits <= data_words*32 and
-            metadata['lanes'] <= 1024):
+            1 <= width <= 64 and 1 <= height <= 64 and metadata['lanes'] <= 1024):
         raise ValueError('built model descriptor has invalid widths or lane count')
     if hybrid:
         if not (2 <= data_vcs <= 32 and data_depth > 0 and
@@ -138,37 +222,47 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
         raise ValueError('built model descriptor has a nonminimal data envelope')
 
 
-def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2) -> Path:
-    if type(grid_n) is not int or not 1 <= grid_n <= 31:
+def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
+                 design_path: Path | None = None, node_class: str | None = None) -> Path:
+    design, node = load_build_design(design_path, node_class)
+    if design is None and (type(grid_n) is not int or not 1 <= grid_n <= 31):
         raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 64x64 coordinates')
     if type(scalar_bits) is not int or scalar_bits not in (1, 4) or type(opt_level) is not int or opt_level not in range(4) or link_mode not in ('ordinary', 'symbolic'):
         raise ValueError('invalid DAM scalar width, optimization level or link mode')
     if transport_mode not in ('legacy', 'hybrid'):
         raise ValueError('invalid DAM transport mode')
-    if (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
+    if design is not None:
+        grid_x, grid_y = design.grid_x, design.grid_y
+        if (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) > 1024:
+            raise ValueError('DAM node exceeds 1024 boundary lanes')
+    elif (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
             grid_x*(2*grid_n+1) > 64 or grid_y*(2*grid_n+2) > 64):
         raise ValueError('DAM compiled topology exceeds six-bit global coordinates (64x64)')
     identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
+                              design_path=design_path, node_class=node_class,
                               transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = repo / 'sim/dam/artifacts/node-cache'
     destination = cache / key
+    label = f'node class {node_class}' if node_class else f'GRID_N={grid_n}'
     with locked(cache / f'{key}.lock'):
         if not force_rebuild and valid_cache(destination, key):
-            print(f'  [dam] reusing GRID_N={grid_n} model {key[:12]}', flush=True)
+            print(f'  [dam] reusing {label} model {key[:12]}', flush=True)
             return destination
-        print(f'  [dam] building GRID_N={grid_n} model {key[:12]}', flush=True)
+        print(f'  [dam] building {label} model {key[:12]}', flush=True)
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=f'.{key[:12]}-', dir=cache) as temporary:
             staging = Path(temporary)
             build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode,
+                        design_path=design_path, node_class=node_class,
                         transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y)
             if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
+                              design_path=design_path, node_class=node_class,
                               transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
             validate_model_metadata(metadata, grid_n, opt_level, scalar_bits, link_mode,
-                                    transport_mode, grid_x, grid_y)
+                                    transport_mode, grid_x, grid_y, design=design, node=node)
             artifacts = {name: digest(staging / name) for name in artifact_names()}
             if metadata.get('artifact_sha256') != {name: sha for name, sha in artifacts.items()
                                                    if name != 'model.json'}:
@@ -234,7 +328,10 @@ def run_process(command, cwd: Path, log_path: Path, timeout_secs: float):
         finally:
             # The driver can exit on SIGTERM while a worker ignores it. Always
             # clean the isolated group, including after a premature driver exit.
-            with contextlib.suppress(ProcessLookupError):
+            # Best-effort: once the driver has been waited on, a group we can no
+            # longer signal (gone, or its pgid recycled to another owner) must
+            # not turn a finished run into a reported failure.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
 
@@ -281,8 +378,6 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     n, nx, ny = (config[key] for key in ('grid_n', 'grid_x', 'grid_y'))
     if any(type(v) is not int or v <= 0 for v in (n, nx, ny)):
         raise ValueError('DAM grid dimensions must be positive integers')
-    if nx * (2*n+1) > 64 or ny * (2*n+2) > 64:
-        raise ValueError('DAM mesh exceeds six-bit global coordinates (64x64)')
     if type(config.get('max_cycles', 1000000)) is not int or config.get('max_cycles', 1000000) <= 0:
         raise ValueError('DAM cycle limit must be positive')
     for key in ('instructions', 'data_dir', 'run_dir', 'model'):
@@ -291,9 +386,42 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             config[key] = str((config_path.parent / path).resolve())
     if force_rebuild and 'model' in config:
         raise ValueError('force_rebuild requires an automatically built model')
-    if 'model' not in config:
-        config['model'] = str(ensure_model(root, n, config.get('opt_level', 2), config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'), force_rebuild=force_rebuild, transport_mode=config.get('transport_mode', 'legacy'), grid_x=nx, grid_y=ny) / 'node')
-    model_dir = Path(config['model']).parent
+    if 'model' in config:
+        # A precompiled single model can only describe a fabric of identical
+        # nodes; that is the GRID_N layout, which is the chiplet design.
+        design, design_path = None, None
+        if config.get('design') or not config.get('chiplet'):
+            raise ValueError('an explicit model only applies to a uniform chiplet fabric; '
+                             'set "chiplet": true and drop "design", or omit "model"')
+        if nx * (2*n+1) > 64 or ny * (2*n+2) > 64:
+            raise ValueError('DAM mesh exceeds six-bit global coordinates (64x64)')
+        model_dirs = [Path(config['model']).parent]
+    else:
+        design, design_path = resolve_design(config)
+        if (design.grid_x, design.grid_y) != (nx, ny):
+            raise ValueError(f'design {design.name} is cut into {design.grid_x}x{design.grid_y} '
+                             f'nodes but the configuration asks for {nx}x{ny}')
+        models = {key: ensure_model(root, n, config.get('opt_level', 2),
+                                    config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'),
+                                    force_rebuild=force_rebuild, design_path=design_path,
+                                    node_class=key, transport_mode=config.get('transport_mode', 'legacy'),
+                                    grid_x=design.grid_x, grid_y=design.grid_y)
+                  for key in design.node_classes()}
+        config['nodes'] = [{'model': str(models[node.class_key()] / 'node'),
+                            'class': node.class_key(), 'x': node.x0, 'y': node.y0,
+                            'width': node.width, 'height': node.height}
+                           for node in design.nodes()]
+        config['links'] = design_links(design, config.get('transport_mode', 'legacy'))
+        config['design'], config['design_mode'] = design.name, design.mode
+        config.pop('model', None)
+        if design.mode == 'non-chiplet':
+            # Node seams are cuts through on-chip wiring, not package boundaries:
+            # throttling them would charge chiplet bandwidth for an ordinary wire.
+            if config.get('bypass') is False:
+                raise ValueError('non-chiplet seams are on-chip wires and are never throttled; '
+                                 'use a chiplet design to study boundary bandwidth')
+            config['bypass'] = True
+        model_dirs = sorted({Path(entry['model']).parent for entry in config['nodes']})
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -301,7 +429,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     output.parent.mkdir(parents=True, exist_ok=True)
     resolved_config = run_dir / 'runtime-config.json'
     resolved_config.write_text(json.dumps(config, indent=2) + '\n')
-    print(f'  [dam] {nx}x{ny} GRID_N={n}; artifacts {run_dir}', flush=True)
+    shape = f'design {design.name} ({design.mode})' if design else f'GRID_N={n}'
+    print(f'  [dam] {nx}x{ny} {shape}; artifacts {run_dir}', flush=True)
     error = None
     try:
         rc = run_process([str(driver), 'fabric', str(resolved_config)], Path(config['data_dir']),
@@ -321,13 +450,14 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         markers = re.findall(r'^CHIPLET_EXECUTION_CYCLES=(\d+)\s*$', completion, re.MULTILINE)
         if markers != [str(report['execution_cycles'])] or completion.splitlines().count('Chiplet test complete') != 1:
             raise ValueError('DAM completion marker is missing or inconsistent with report')
-        if (model_dir / 'cache.json').exists():
-            intact = valid_cache(model_dir, model_dir.name)
-        else:
-            artifacts = json.loads((model_dir / 'model.json').read_text())['artifact_sha256']
-            intact = bool(artifacts) and all(digest(model_dir / name) == sha for name, sha in artifacts.items())
-        if not intact:
-            raise ValueError('DAM model artifacts changed during execution')
+        for model_dir in model_dirs:
+            if (model_dir / 'cache.json').exists():
+                intact = valid_cache(model_dir, model_dir.name)
+            else:
+                artifacts = json.loads((model_dir / 'model.json').read_text())['artifact_sha256']
+                intact = bool(artifacts) and all(digest(model_dir / name) == sha for name, sha in artifacts.items())
+            if not intact:
+                raise ValueError('DAM model artifacts changed during execution')
     except (OSError, ValueError, KeyError, TypeError) as exc:
         error = error or str(exc)
     if error or errors:

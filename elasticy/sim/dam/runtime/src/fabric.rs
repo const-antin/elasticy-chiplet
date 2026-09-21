@@ -29,12 +29,38 @@ fn epoch_cycles() -> u64 {
 fn quiet_cycles() -> u64 {
     20
 }
+/// One node of a design-driven fabric: which model to launch, where the node
+/// sits in the chip's absolute coordinates, and how large it is. Nodes of a
+/// design differ in size, so none of this can be derived from GRID_N.
+#[derive(Clone, Deserialize)]
+struct NodePlan {
+    model: PathBuf,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    #[serde(default)]
+    class: Option<String>,
+}
 #[derive(Clone, Deserialize)]
 struct Config {
     grid_x: usize,
     grid_y: usize,
     grid_n: usize,
-    model: PathBuf,
+    #[serde(default)]
+    model: Option<PathBuf>,
+    /// Design-driven plan. When present it replaces the uniform GRID_N geometry:
+    /// the backend derives it from the design's tile map and partition, so the
+    /// runtime never re-implements that arithmetic.
+    #[serde(default)]
+    nodes: Vec<NodePlan>,
+    /// Directed (source node, source lane, destination node, destination lane).
+    #[serde(default)]
+    links: Vec<(usize, usize, usize, usize)>,
+    #[serde(default)]
+    design: Option<String>,
+    #[serde(default)]
+    design_mode: Option<String>,
     instructions: PathBuf,
     data_dir: PathBuf,
     run_dir: PathBuf,
@@ -53,7 +79,11 @@ struct Config {
 }
 #[derive(Clone, Deserialize)]
 struct Model {
-    grid_n: usize,
+    /// Absent for design-built models, whose shape comes from a tile map.
+    #[serde(default)]
+    grid_n: Option<usize>,
+    #[serde(default)]
+    node_class: Option<String>,
     width: usize,
     height: usize,
     lanes: usize,
@@ -119,6 +149,8 @@ struct NodeReport {
 struct Report {
     grid: (usize, usize),
     grid_n: usize,
+    design: Option<String>,
+    design_mode: Option<String>,
     channel_depth: usize,
     host_ticks_per_cycle: u64,
     transport_mode: u32,
@@ -372,6 +404,34 @@ fn check_log(path: &Path) -> Result<()> {
 pub fn run(path: &Path) -> Result<()> {
     let config: Config =
         serde_json::from_slice(&fs::read(path)?).context("fabric configuration")?;
+    let planned = !config.nodes.is_empty();
+    ensure!(
+        !planned || matches!(config.design_mode.as_deref(), Some("non-chiplet" | "chiplet")),
+        "design-driven plan requires an explicit non-chiplet or chiplet design_mode"
+    );
+    ensure!(
+        planned || config.model.is_some(),
+        "configuration needs either a design-derived node plan or a model"
+    );
+    ensure!(
+        !planned || config.nodes.len() == config.grid_x * config.grid_y,
+        "node plan has {} entries but the mesh is {}x{}",
+        config.nodes.len(),
+        config.grid_x,
+        config.grid_y
+    );
+    // One geometry per node: a design's nodes differ in size, and only the
+    // facing edges of neighbours have to agree.
+    let mut geometries: Vec<Geometry> = if planned {
+        config
+            .nodes
+            .iter()
+            .map(|n| Geometry::of(n.width, n.height))
+            .collect::<Result<_>>()?
+    } else {
+        let uniform = Geometry::new(config.grid_n, config.grid_x, config.grid_y)?;
+        vec![uniform; config.grid_x * config.grid_y]
+    };
     ensure!(config.period > 0, "bandwidth period must be positive");
     ensure!(
         (1..=4096).contains(&config.epoch_cycles),
@@ -381,12 +441,16 @@ pub fn run(path: &Path) -> Result<()> {
         config.quiet_cycles > 0 && config.quiet_cycles <= config.max_cycles,
         "invalid quiet_cycles"
     );
-    for p in [
-        &config.model,
-        &config.instructions,
-        &config.data_dir,
-        &config.run_dir,
-    ] {
+    let model_paths: Vec<&Path> = if planned {
+        config.nodes.iter().map(|n| n.model.as_path()).collect()
+    } else {
+        vec![config.model.as_deref().unwrap()]
+    };
+    for p in model_paths
+        .iter()
+        .copied()
+        .chain([&config.instructions, &config.data_dir, &config.run_dir].map(|p| p.as_path()))
+    {
         ensure!(
             p.is_absolute(),
             "fabric paths must be absolute: {}",
@@ -394,29 +458,62 @@ pub fn run(path: &Path) -> Result<()> {
         );
     }
     ensure!(
-        config.model.is_file() && config.data_dir.is_dir(),
+        model_paths.iter().all(|p| p.is_file()) && config.data_dir.is_dir(),
         "model or data directory missing"
     );
-    let model: Model = serde_json::from_slice(&fs::read(
-        config.model.parent().unwrap().join("model.json"),
-    )?)?;
-    let geometry = if model.transport_mode == 0 {
-        Geometry::new(config.grid_n, config.grid_x, config.grid_y)?
-    } else {
-        Geometry::with_mode(config.grid_n, config.grid_x, config.grid_y, model.transport_mode)?
-    };
-    ensure!(
-        (model.protocol_version == 3 || model.protocol_version == 4)
-            && (model.protocol_version == 4 || model.transport_mode == 0)
-            && model.grid_n == config.grid_n
-            && (model.width, model.height, model.lanes)
-                == (geometry.width, geometry.height, geometry.lanes),
-        "model geometry/protocol does not match requested fabric"
-    );
-    if model.protocol_version == 4 {
-        ensure!((model.grid_x, model.grid_y) == (config.grid_x, config.grid_y),
+    // Every node's model is checked against the geometry that node is supposed
+    // to have. Reusing one class's model at another class's position would put
+    // the wrong units at the wrong coordinates without any runtime complaint.
+    let mut model: Option<Model> = None;
+    let mut node_models = Vec::new();
+    for (index, path) in model_paths.iter().enumerate() {
+        let candidate: Model =
+            serde_json::from_slice(&fs::read(path.parent().unwrap().join("model.json"))?)?;
+        ensure!(
+            !(candidate.protocol_version == 4 && (candidate.control_bits != 0 || candidate.transport_mode != 0)),
+            "pre-merge typed-v4 model is ambiguous; rebuild it with protocol5"
+        );
+        let expected = geometries[if planned { index } else { 0 }];
+        let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?;
+        if planned { geometries[index] = geometry; } else { geometries.fill(geometry); }
+        ensure!(
+            matches!(candidate.protocol_version, 3 | 4 | 5)
+                && (candidate.protocol_version == 5 || candidate.transport_mode == 0)
+                && (planned || candidate.grid_n == Some(config.grid_n))
+                && (candidate.width, candidate.height, candidate.lanes)
+                    == (geometry.width, geometry.height, geometry.lanes),
+            "model geometry/protocol does not match requested fabric: {}",
+            path.display()
+        );
+        if candidate.protocol_version == 5 {
+            ensure!((candidate.grid_x, candidate.grid_y) == (config.grid_x, config.grid_y),
                 "compiled model topology differs from requested fabric");
+        }
+        if planned {
+            if let Some(expected) = config.nodes[index].class.as_deref() {
+                ensure!(
+                    candidate.node_class.as_deref() == Some(expected),
+                    "node {index} expects class {expected} but its model reports {:?}",
+                    candidate.node_class
+                );
+            }
+        }
+        if let Some(first) = &model {
+            ensure!(
+                (first.data_words, first.config_words, first.protocol_version, first.transport_mode,
+                 first.data_bits, first.control_bits, first.data_vcs, first.data_depth,
+                 first.control_depth, first.skid_slots, first.grid_x, first.grid_y)
+                    == (candidate.data_words, candidate.config_words, candidate.protocol_version, candidate.transport_mode,
+                        candidate.data_bits, candidate.control_bits, candidate.data_vcs, candidate.data_depth,
+                        candidate.control_depth, candidate.skid_slots, candidate.grid_x, candidate.grid_y),
+                "node models disagree about the protocol ABI widths"
+            );
+        }
+        node_models.push(candidate.clone());
+        model = Some(candidate);
     }
+    let model = model.unwrap();
+    if !planned { node_models.resize(config.grid_x * config.grid_y, model.clone()); }
     let hybrid = model.transport_mode == 1;
     let clock_scale = if hybrid { 2 } else { 1 };
     let channel_depth = if hybrid { 1 } else { 20 };
@@ -447,7 +544,25 @@ pub fn run(path: &Path) -> Result<()> {
             fs::remove_file(old)?;
         }
     }
-    let mesh = links(geometry, config.grid_x, config.grid_y);
+    // A planned mesh carries its own link table, derived from the design's
+    // partition; the uniform GRID_N path still computes one here.
+    let mesh: Vec<(usize, usize, usize, usize)> = if planned {
+        let mut sources = std::collections::HashSet::new();
+        let mut destinations = std::collections::HashSet::new();
+        for &(a, ap, b, bp) in &config.links {
+            ensure!(
+                a < count && b < count && ap < geometries[a].lanes && bp < geometries[b].lanes,
+                "link ({a},{ap}) -> ({b},{bp}) is outside the planned mesh"
+            );
+            ensure!(ap / geometries[a].data_lanes() == bp / geometries[b].data_lanes(),
+                "planned link crosses transport planes");
+            ensure!(sources.insert((a, ap)) && destinations.insert((b, bp)),
+                "duplicate planned link endpoint");
+        }
+        config.links.clone()
+    } else {
+        links(geometries[0], config.grid_x, config.grid_y)
+    };
     let epochs = Arc::new(Epochs::new(
         count,
         start_cycle,
@@ -457,10 +572,10 @@ pub fn run(path: &Path) -> Result<()> {
     let summaries = Arc::new(Mutex::new(Vec::new()));
     let mut program = ProgramBuilder::default();
     let mut inputs: Vec<Vec<Option<Receiver<Flit>>>> = (0..count)
-        .map(|_| (0..geometry.lanes).map(|_| None).collect())
+        .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
     let mut outputs: Vec<Vec<Option<Sender<Flit>>>> = (0..count)
-        .map(|_| (0..geometry.lanes).map(|_| None).collect())
+        .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
     for &(a, ap, b, bp) in &mesh {
         let (tx, rx) = program.bounded::<Flit>(channel_depth);
@@ -487,16 +602,32 @@ pub fn run(path: &Path) -> Result<()> {
             tx.attach_sender(&context);
         }
         let cfg = config.clone();
+        let geometry = geometries[index];
+        let model_path = if planned {
+            config.nodes[index].model.clone()
+        } else {
+            config.model.clone().unwrap()
+        };
+        // Absolute placement: a design gives it per node, because ragged tiles
+        // make it something other than index * uniform width.
+        let (x, y) = if planned {
+            (config.nodes[index].x, config.nodes[index].y)
+        } else {
+            (
+                (index % config.grid_x) * geometry.width,
+                (index / config.grid_x) * geometry.height,
+            )
+        };
         let group = epochs.clone();
         let reports = summaries.clone();
         let instruction_count = configs.len();
         let data_words = model.data_words;
         let config_words = model.config_words;
-        let expected_model = model.clone();
+        let expected_model = node_models[index].clone();
         context.set_run(move |time| {
             checked_context(time, &group, &format!("chiplet {index}"), |time| {
                 let log = cfg.run_dir.join(format!("chip_{index}.log"));
-                let mut worker = NodeWorker::spawn(&cfg.model, &cfg.data_dir, &log)?;
+                let mut worker = NodeWorker::spawn(&model_path, &cfg.data_dir, &log)?;
                 ensure!(
                     (
                         worker.hello.lanes as usize,
@@ -517,7 +648,7 @@ pub fn run(path: &Path) -> Result<()> {
                 ensure!(hello.protocol_version == expected_model.protocol_version &&
                         hello.transport_mode == expected_model.transport_mode,
                         "worker transport/protocol differs from model ABI");
-                if expected_model.protocol_version == 4 {
+                if expected_model.protocol_version == 5 {
                     ensure!((hello.data_bits, hello.control_bits, hello.data_vcs, hello.data_depth,
                              hello.control_depth, hello.skid_slots, hello.grid_x as usize, hello.grid_y as usize)
                         == (expected_model.data_bits, expected_model.control_bits, expected_model.data_vcs,
@@ -525,8 +656,6 @@ pub fn run(path: &Path) -> Result<()> {
                             expected_model.grid_x, expected_model.grid_y),
                         "worker transport descriptor differs from model ABI");
                 }
-                let x = (index % cfg.grid_x) * geometry.width;
-                let y = (index / cfg.grid_x) * geometry.height;
                 let mut report = NodeReport {
                     index,
                     pid: worker.pid(),
@@ -560,7 +689,13 @@ pub fn run(path: &Path) -> Result<()> {
                     for cycle in begin..end {
                         group.check()?;
                         let reply = if cycle == 0 {
-                            let reply = worker.set_location(x as u32, y as u32)?;
+                            let (corner_x, corner_y) =
+                                if cfg.design_mode.as_deref() == Some("non-chiplet") {
+                                    (0, 0)
+                                } else {
+                                    (x as u32, y as u32)
+                                };
+                            let reply = worker.set_topology(x as u32, y as u32, corner_x, corner_y)?;
                             ensure!(reply.status & 32 != 0, "hardware location not accepted");
                             ack.enqueue(time, ChannelElement::new(Time::new(clock_scale), true))?;
                             report.location_acknowledged = true;
@@ -782,6 +917,7 @@ pub fn run(path: &Path) -> Result<()> {
     ensure!(nodes.len() == count, "missing node completion reports");
     let nodes = std::mem::take(&mut *nodes);
     let report = Report { grid: (config.grid_x, config.grid_y), grid_n: config.grid_n,
+        design: config.design.clone(), design_mode: config.design_mode.clone(),
         channel_depth, host_ticks_per_cycle: clock_scale, transport_mode: model.transport_mode,
         directed_channels: mesh.len(), instructions: config_count,
         simulated_cycles, global_done_cycle, execution_cycles: global_done_cycle - start_cycle, start_cycle,

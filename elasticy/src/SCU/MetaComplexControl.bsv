@@ -191,7 +191,29 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     d.next_state = d.idle_state;
                 end
             end else if (w.mask == 0 && d.idle_consume == 0 && h[0].valid && h[0].end_token) begin
-                d = metaEndDecision(w, outputs, h[0].id); d.consume = 1;
+                d.idle_consume[0] = 1;
+                d.idle_state.ended[0] = 1;
+                d.idle_state.saved_id = h[0].id;
+                d.next_state = d.idle_state;
+            end
+            // Match DFSIM Reassemble: trailing Ends belong to every data
+            // lane, even lanes the final selector did not select. Consume
+            // only Ends, independently of a different lane's output ack.
+            // Preserve closure in both states so a stalled/accepted payload
+            // cannot overwrite an unrelated input's End in this cycle.
+            Bit#(NUM_PORTS) enabled = metaEnabled(c.inputs);
+            for (Integer p = 1; p < valueOf(NUM_PORTS); p = p + 1) begin
+                if (enabled[p] == 1 && h[p].valid && h[p].end_token) begin
+                    d.idle_consume[p] = 1;
+                    d.idle_state.ended[p] = 1;
+                    d.next_state.ended[p] = 1;
+                end
+            end
+            if (!d.valid && !d.idle_state.locked && d.idle_state.mask == 0
+                && (d.idle_state.ended & enabled) == enabled) begin
+                MetaDecision terminal_decision = metaEndDecision(d.idle_state, outputs, d.idle_state.saved_id);
+                terminal_decision.idle_consume = d.idle_consume;
+                d = terminal_decision;
             end
         end
         // r0: round-robin priority; r1: selected data lane; locked: block

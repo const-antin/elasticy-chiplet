@@ -53,7 +53,7 @@ module mkPMUOutputBufDrainTest(Empty);
 
     // config_8 verbatim: rank 4, data in on port 2, token in AND out on port 0
     // (the self-loop), data out on port 1.
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 4,
         data_input_idx: 2,
@@ -217,7 +217,7 @@ module mkPMUOutOfSpaceTest(Empty);
         pid: 0
     };
 
-    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
         passthrough: False,
         rank: 4,
         data_input_idx: 2,

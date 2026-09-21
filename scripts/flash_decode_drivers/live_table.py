@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate SWEEP_RESULTS.md. Fast: reads only the tail of each bsim log.
+"""Regenerate docs/flashdecode/SWEEP_RESULTS.md. Fast: reads only the tail of each bsim log.
 
 The shell version grepped whole 12MB logs for every cell on every call, which
 made it slow enough to be worth avoiding mid-sweep. Terminators and the last
@@ -31,7 +31,7 @@ except Exception:
     pass
 
 
-# Old baseline, BASELINE_STATS.md section 1 (pre-fix fabric). Scale 1 never had C=8/16.
+# Old baseline, docs/flashdecode/BASELINE_STATS.md section 1 (pre-fix fabric). Scale 1 never had C=8/16.
 REF = {(1,1):183432,(2,1):73457,(4,1):66933,
        (1,2):302725,(2,2):136370,(4,2):111977,(8,2):114122,(16,2):134512,
        (1,4):515434,(2,4):316748,(4,4):176635,(8,4):185878,(16,4):202997}

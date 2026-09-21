@@ -24,6 +24,21 @@ Desktop.ini
 *.swp
 *.swo
 
+# Run logs and captured command output anywhere in the tree.
+*.log
+*.log.gz
+# ...except the validation evidence under docs/, which is committed on purpose.
+!docs/validation/**
+
+# Compiled shared libraries -- machine-specific, rebuild from source.
+*.dylib
+*.so
+
+# Merge and editor leftovers.
+*.orig
+*.rej
+*.bak
+
 # Build artifacts
 graph.pb
 qkv_gen_attention_*.svg
@@ -33,3 +48,8 @@ docs/superpowers
 # git worktrees checked out inside the superproject (mask WIP, merges)
 hwsim-mask/
 step_tl-merge/
+
+# Designs generated on demand for a (grid_n, chips) combination with no
+# checked-in file. The fingerprint is in the DAM node-cache key, so these are
+# reproducible build inputs, not artifacts worth reviewing.
+designs/.generated/

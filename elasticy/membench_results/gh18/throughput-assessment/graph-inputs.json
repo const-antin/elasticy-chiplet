@@ -1,9 +1,9 @@
 {
-  "scope": "issue-opening vs current, full fabric only",
-  "updated_unix": 1789157385.2548668,
+  "scope": "Fresh 104-case DAM + 40 shuffle cases; historical reference explicitly labeled",
+  "updated_unix": 1789603755.6626801,
   "issue_opening_cases": 77,
   "issue_opening_reproduced": 75,
-  "latest_candidate_cases": 68,
+  "latest_candidate_cases": 104,
   "short_sweep_cases": 58,
   "store_overlap_cases": 98,
   "matrix_cases": 104,
@@ -70,5 +70,43 @@
     "membench_results/gh18/issue-open/full/storage_limit_20/results.json": "29d57f3fb4043c8ebece66436470eea4ef8873978ea65c3ea26f9073369bd9c5",
     "membench_results/gh18/issue-open/progress.json": "6f5c7a6942cf7773a2b805ea2cf72070f0197f85c8cfb88f9073db9e068a4e92",
     "membench_results/gh18/short-profile/cleanup/attempt2/short-sweep/full-progress.json": "fb0c495e97c7ce12b1d9fe27cc4e1aaad5a5c1b64271e5b50474299a00323274"
-  }
+  },
+  "shuffle_cases": 40,
+  "assessment_cases": 144,
+  "latest_candidate_revision": "fc268e3d099ead413d10fbbd2378f62897406432",
+  "current_topology": {
+    "grid_x": 4,
+    "grid_y": 4,
+    "grid_n": 1,
+    "backend": "DAM"
+  },
+  "dam_input_sha256": {
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/repeat/storage_limit_2/results.json": "7bc8fa5cbca7d30f0ed16df43c698298505e9ecef4a37e6afdc5c6fce5756cea",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/repeat/storage_limit_20/results.json": "59efed37df8e946447bda768a4e2d3f60acb01eb8b9763ca2c0fc137160b5b5a",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_chunk/storage_limit_2/results.json": "8b8542054c9f2f88cd9b824df1059f0021e81b64eefcee5a67445db638ff312d",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_chunk/storage_limit_20/results.json": "fc53e1f13bba9e6e5781b7e92bc680e1ae2f8293ca71a959a2437f039183bd97",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/storage_limit_2/results.json": "3872ab4fa047eff65b8d89eb70bae507c4017cd2f2f582318194bf9b96e6c4e0",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/storage_limit_20/results.json": "43df9c4228becebcfd00a1b7e6f46973bcefefa07495fa78620562634c6d84e6",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_group/storage_limit_2/results.json": "d5b1cfbb06635b952bd30d9ed0b5165b72dd5d7480acbe1d9e541971739c9769",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/accum_group/storage_limit_20/results.json": "b5e50ccb81c9b0f912fce5475b83eab9e5141164b555f196d80817f180e5b6c9",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/retile_l2b/storage_limit_20/results.json": "fe8228051d5b4c47a80295732b2709784f6ff5cf64c377b16cfc2ef4d58a75d3",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/retile_b2l/storage_limit_20/results.json": "1c17902fc8253c99e79ecd8cbb0745919629b0830622eaa3759660474320847c",
+    "membench_results/gh18/throughput-assessment/dam-2026-09-16-v2/provenance.json": "f53b99c43a5fcf2a068e713d8bc99e17bdc46372b99bdf07c25c634fe7ff9caf",
+    "membench_results/gh18/throughput-assessment/shuffle-dam-2026-09-16/results.json": "e48eed86be5fc22a85417e5b475b8830a9d5e4f664a69f89bf554577142dcb42",
+    "membench_results/gh18/throughput-assessment/shuffle-dam-2026-09-16/provenance.json": "e45edc70c0638bcedcf733662c00d40148819e7c89c3225c93d58420f521b9b6",
+    "membench_results/storage_limit_2/results.json": "76f799dbed425ca5ff956dd80efb9f4e04283ff708f76fc0c8a7dca887a6763a",
+    "membench_results/storage_limit_20/results.json": "d1ce3a28913b324470bcc37aa543992b339885eb21e63418ef0d470783cb4e07",
+    "membench_results/gh18/issue-open/full/accum_chunk/storage_limit_2/results.json": "ce71748e565095799001ca6650bab0b692c34512ef7ca2e8bd2ad7b35d4ede84",
+    "membench_results/gh18/issue-open/full/accum_chunk/storage_limit_20/results.json": "56404610814a4fa90e9a10ed0e67f1276f692abb518cb70b7bea789149f7c069",
+    "membench_results/gh18/issue-open/full/accum_group/storage_limit_2/results.json": "9e35a27c5c8ca975ee5cb46b7390c2e5300aa83fb574d135330751b79a526426",
+    "membench_results/gh18/issue-open/full/accum_group/storage_limit_20/results.json": "bcdc144217a9ffeea292fd6b3ae0f41cd6ac7dba6ba60f330f88dd553eb97dcf",
+    "membench_results/gh18/issue-open/full/repeat/storage_limit_2/results.json": "b35b7abee6c912a5e1feebcefaee2aa10d9326b2a6bd794226a14b3725e935d2",
+    "membench_results/gh18/issue-open/full/repeat/storage_limit_20/results.json": "3d8046e11318c64d9f2b13833e27d1435896d6cdaaaa32041bc51469d0a908a3",
+    "membench_results/gh18/issue-open/full/retile_b2l/storage_limit_20/results.json": "d69e5d1f49de4d14eac6160c79549a9fed62c6ef4aa155bf6c22dba73b3e42dc",
+    "membench_results/gh18/issue-open/full/storage_limit_2/results.json": "5e856c04ce8508be34a44a52cbe4ec98daca149982c1e73e42f28cabc135418c",
+    "membench_results/gh18/issue-open/full/storage_limit_20/results.json": "29d57f3fb4043c8ebece66436470eea4ef8873978ea65c3ea26f9073369bd9c5"
+  },
+  "latest_dam_results": "dam-2026-09-16-v2",
+  "latest_shuffle_results": "shuffle-dam-2026-09-16",
+  "shuffle_window": "per-run first-to-last; both runs shown separately"
 }
