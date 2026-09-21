@@ -53,13 +53,15 @@ def descriptor(build, helper):
                         while len(data) < 64:
                             chunk = conn.recv(64-len(data))
                             if not chunk:
-                                raise RuntimeError('worker closed before v5 hello')
+                                raise RuntimeError('worker closed before the hello')
                             data.extend(chunk)
                         hello = struct.unpack('<16I', data)
                         if hello[:2] != (0x43484c54, PROTOCOL):
                             raise RuntimeError('compiled worker protocol mismatch')
                         nm = (hello[2]+31)//32
-                        conn.sendall(struct.pack(f'<{4+nm}I',3,0,0,nm,*([0]*nm)))
+                        # v6 request headers carry the off-chip grants word,
+                        # shutdown included; without it the node blocks here.
+                        conn.sendall(struct.pack(f'<{5+nm}I',3,0,0,nm,0,*([0]*nm)))
                         if process.wait(timeout=30):
                             raise RuntimeError('compiled ABI probe failed')
                 finally:
