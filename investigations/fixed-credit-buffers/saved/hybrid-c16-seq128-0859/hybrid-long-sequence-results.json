@@ -1,0 +1,643 @@
+{
+  "status": "VALIDATED_BUSY_WINDOW",
+  "sequence_lengths": [
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128,
+    128
+  ],
+  "trip_counts": {
+    "8": 16,
+    "16": 8
+  },
+  "runs": {
+    "8": {
+      "window": {
+        "window": [
+          10000,
+          15000
+        ],
+        "readers": [
+          {
+            "file_id": 104,
+            "counts": {
+              "issue": 3202,
+              "response": 3202,
+              "output": 3202
+            },
+            "rates": {
+              "issue": 0.6404,
+              "response": 0.6404,
+              "output": 0.6404
+            }
+          },
+          {
+            "file_id": 120,
+            "counts": {
+              "issue": 3206,
+              "response": 3205,
+              "output": 3205
+            },
+            "rates": {
+              "issue": 0.6412,
+              "response": 0.641,
+              "output": 0.641
+            }
+          }
+        ]
+      },
+      "last_event_by_chip": {
+        "chip_2.log.gz": 18000,
+        "chip_0.log.gz": 18000,
+        "chip_3.log.gz": 18000,
+        "chip_1.log.gz": 18000
+      },
+      "reader_issues": {
+        "104": 8335,
+        "120": 8016
+      },
+      "join129": {
+        "operand116_minus_feedback": {
+          "n": 1646,
+          "mean": -5.911907654921021,
+          "min": -10,
+          "max": -2,
+          "p50": -5,
+          "p95": -4,
+          "positive_fraction": 0.0
+        },
+        "operand125_minus_feedback": {
+          "n": 1646,
+          "mean": -2.1846901579586877,
+          "min": -12,
+          "max": 4,
+          "p50": 1,
+          "p95": 2,
+          "positive_fraction": 0.5364520048602673
+        },
+        "last_operand_to_feedback_source_put": {
+          "n": 1646,
+          "mean": 6,
+          "min": 6,
+          "max": 6,
+          "p50": 6,
+          "p95": 6,
+          "positive_fraction": 1.0
+        },
+        "context_emission_spacing": {
+          "n": 1646,
+          "mean": 24.30133657351154,
+          "min": 23,
+          "max": 28,
+          "p50": 25,
+          "p95": 26,
+          "positive_fraction": 1.0
+        },
+        "feedback_loop_put_to_next_feedback_operand": {
+          "n": 1646,
+          "mean": 17.403402187120292,
+          "min": 17,
+          "max": 22,
+          "p50": 17,
+          "p95": 18,
+          "positive_fraction": 1.0
+        },
+        "feedback_select_accept_to_next_put": {
+          "n": 1646,
+          "mean": 7,
+          "min": 7,
+          "max": 7,
+          "p50": 7,
+          "p95": 7,
+          "positive_fraction": 1.0
+        },
+        "feedback_return_put_to_accept": {
+          "n": 1646,
+          "mean": 5.270352369380316,
+          "min": 5,
+          "max": 9,
+          "p50": 5,
+          "p95": 6,
+          "positive_fraction": 1.0
+        },
+        "feedback_forward_put_to_accept": {
+          "n": 1646,
+          "mean": 5.132442284325638,
+          "min": 5,
+          "max": 8,
+          "p50": 5,
+          "p95": 6,
+          "positive_fraction": 1.0
+        },
+        "addend_positive_wait": {
+          "n": 1646,
+          "mean": 0.8985419198055893,
+          "min": 0,
+          "max": 4,
+          "p50": 1,
+          "p95": 2,
+          "positive_fraction": 0.5364520048602673
+        },
+        "recurrence_identity_error": {
+          "n": 1646,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_counts": {
+          "128": 688,
+          "125,128": 75,
+          "125": 883
+        }
+      },
+      "join127": {
+        "context_emission_spacing": {
+          "n": 1616,
+          "mean": 24.791460396039604,
+          "min": 22,
+          "max": 39,
+          "p50": 25,
+          "p95": 26,
+          "positive_fraction": 1.0
+        },
+        "last_operand_to_put": {
+          "n": 1616,
+          "mean": 6.033415841584159,
+          "min": 6,
+          "max": 22,
+          "p50": 6,
+          "p95": 6,
+          "positive_fraction": 1.0
+        },
+        "selector_accept_to_put": {
+          "n": 1616,
+          "mean": 8,
+          "min": 8,
+          "max": 8,
+          "p50": 8,
+          "p95": 8,
+          "positive_fraction": 1.0
+        },
+        "additional_operand_wait": {
+          "n": 1616,
+          "mean": 2.739480198019802,
+          "min": 0,
+          "max": 5,
+          "p50": 3,
+          "p95": 4,
+          "positive_fraction": 0.9368811881188119
+        },
+        "forward_put_to_accept": {
+          "n": 1616,
+          "mean": 4.018564356435643,
+          "min": 4,
+          "max": 15,
+          "p50": 4,
+          "p95": 4,
+          "positive_fraction": 1.0
+        },
+        "return_put_to_accept": {
+          "n": 1616,
+          "mean": 4,
+          "min": 4,
+          "max": 4,
+          "p50": 4,
+          "p95": 4,
+          "positive_fraction": 1.0
+        }
+      },
+      "busiest_links": [
+        {
+          "location": [
+            2,
+            5,
+            0
+          ],
+          "transfers": 3383,
+          "utilization": 0.6766,
+          "max_full_256_bucket": 0.71875,
+          "flows": {
+            "128->129:0": 1647,
+            "116->129:1": 1632,
+            "120->121:1": 104
+          }
+        },
+        {
+          "location": [
+            1,
+            4,
+            1
+          ],
+          "transfers": 3363,
+          "utilization": 0.6726,
+          "max_full_256_bucket": 0.703125,
+          "flows": {
+            "129->128:1": 1646,
+            "112->115:0": 1600,
+            "114->120:0": 104,
+            "9->17:0": 13
+          }
+        },
+        {
+          "location": [
+            7,
+            5,
+            0
+          ],
+          "transfers": 3304,
+          "utilization": 0.6608,
+          "max_full_256_bucket": 0.6796875,
+          "flows": {
+            "25->107:0": 3200,
+            "25->110:0": 104
+          }
+        },
+        {
+          "location": [
+            7,
+            6,
+            0
+          ],
+          "transfers": 3304,
+          "utilization": 0.6608,
+          "max_full_256_bucket": 0.67578125,
+          "flows": {
+            "25->107:0": 3200,
+            "25->110:0": 104
+          }
+        },
+        {
+          "location": [
+            7,
+            7,
+            0
+          ],
+          "transfers": 3304,
+          "utilization": 0.6608,
+          "max_full_256_bucket": 0.6796875,
+          "flows": {
+            "25->107:0": 3200,
+            "25->110:0": 104
+          }
+        }
+      ],
+      "scope": "Cycle-capped, incomplete application run; window and matched-prefix measurements only."
+    },
+    "16": {
+      "window": {
+        "window": [
+          10000,
+          15000
+        ],
+        "readers": [
+          {
+            "file_id": 104,
+            "counts": {
+              "issue": 4296,
+              "response": 4296,
+              "output": 4296
+            },
+            "rates": {
+              "issue": 0.8592,
+              "response": 0.8592,
+              "output": 0.8592
+            }
+          },
+          {
+            "file_id": 120,
+            "counts": {
+              "issue": 4290,
+              "response": 4290,
+              "output": 4291
+            },
+            "rates": {
+              "issue": 0.858,
+              "response": 0.858,
+              "output": 0.8582
+            }
+          }
+        ]
+      },
+      "last_event_by_chip": {
+        "chip_2.log.gz": 18000,
+        "chip_0.log.gz": 18000,
+        "chip_3.log.gz": 18000,
+        "chip_1.log.gz": 18000
+      },
+      "reader_issues": {
+        "104": 10885,
+        "120": 10397
+      },
+      "join129": {
+        "operand116_minus_feedback": {
+          "n": 2149,
+          "mean": -0.01675197766402978,
+          "min": -3,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "operand125_minus_feedback": {
+          "n": 2149,
+          "mean": -0.01675197766402978,
+          "min": -3,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_to_feedback_source_put": {
+          "n": 2149,
+          "mean": 11.378780828292228,
+          "min": 8,
+          "max": 17,
+          "p50": 11,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "context_emission_spacing": {
+          "n": 2149,
+          "mean": 37.23266635644486,
+          "min": 30,
+          "max": 49,
+          "p50": 37,
+          "p95": 44,
+          "positive_fraction": 1.0
+        },
+        "feedback_loop_put_to_next_feedback_operand": {
+          "n": 2149,
+          "mean": 25.854816193578408,
+          "min": 24,
+          "max": 32,
+          "p50": 26,
+          "p95": 29,
+          "positive_fraction": 1.0
+        },
+        "feedback_select_accept_to_next_put": {
+          "n": 2149,
+          "mean": 7,
+          "min": 7,
+          "max": 7,
+          "p50": 7,
+          "p95": 7,
+          "positive_fraction": 1.0
+        },
+        "feedback_return_put_to_accept": {
+          "n": 2149,
+          "mean": 6.615635179153094,
+          "min": 5,
+          "max": 15,
+          "p50": 6,
+          "p95": 13,
+          "positive_fraction": 1.0
+        },
+        "feedback_forward_put_to_accept": {
+          "n": 2149,
+          "mean": 12.238250348999534,
+          "min": 5,
+          "max": 15,
+          "p50": 13,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "addend_positive_wait": {
+          "n": 2149,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "recurrence_identity_error": {
+          "n": 2149,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_counts": {
+          "116,125,128": 2125,
+          "128": 24
+        }
+      },
+      "join127": {
+        "context_emission_spacing": {
+          "n": 2147,
+          "mean": 37.24080111783884,
+          "min": 22,
+          "max": 69,
+          "p50": 36,
+          "p95": 65,
+          "positive_fraction": 1.0
+        },
+        "last_operand_to_put": {
+          "n": 2147,
+          "mean": 7.288309268747089,
+          "min": 6,
+          "max": 33,
+          "p50": 6,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "selector_accept_to_put": {
+          "n": 2147,
+          "mean": 8,
+          "min": 8,
+          "max": 8,
+          "p50": 8,
+          "p95": 8,
+          "positive_fraction": 1.0
+        },
+        "additional_operand_wait": {
+          "n": 2147,
+          "mean": 2.927806241266884,
+          "min": 0,
+          "max": 7,
+          "p50": 3,
+          "p95": 6,
+          "positive_fraction": 0.7792268281322776
+        },
+        "forward_put_to_accept": {
+          "n": 2147,
+          "mean": 15.024685607824871,
+          "min": 4,
+          "max": 47,
+          "p50": 14,
+          "p95": 42,
+          "positive_fraction": 1.0
+        },
+        "return_put_to_accept": {
+          "n": 2147,
+          "mean": 4,
+          "min": 4,
+          "max": 4,
+          "p50": 4,
+          "p95": 4,
+          "positive_fraction": 1.0
+        }
+      },
+      "busiest_links": [
+        {
+          "location": [
+            1,
+            4,
+            1
+          ],
+          "transfers": 4586,
+          "utilization": 0.9172,
+          "max_full_256_bucket": 0.9296875,
+          "flows": {
+            "112->115:0": 2148,
+            "129->128:1": 2149,
+            "9->17:0": 17,
+            "114->120:0": 272
+          }
+        },
+        {
+          "location": [
+            2,
+            5,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.92578125,
+          "flows": {
+            "128->129:0": 2148,
+            "116->129:1": 2149,
+            "120->121:1": 272
+          }
+        },
+        {
+          "location": [
+            7,
+            5,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.953125,
+          "flows": {
+            "25->107:0": 4305,
+            "25->110:0": 264
+          }
+        },
+        {
+          "location": [
+            7,
+            6,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.953125,
+          "flows": {
+            "25->110:0": 265,
+            "25->107:0": 4304
+          }
+        },
+        {
+          "location": [
+            7,
+            7,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.94921875,
+          "flows": {
+            "25->107:0": 4304,
+            "25->110:0": 265
+          }
+        }
+      ],
+      "scope": "Cycle-capped, incomplete application run; window and matched-prefix measurements only."
+    }
+  },
+  "matched_work": {
+    "104": {
+      "ordered_request_prefix_equal": 8335,
+      "ordinals": [
+        3207,
+        6409
+      ],
+      "timing": {
+        "8": {
+          "start_cycle": 10006,
+          "end_cycle": 15006,
+          "intervals": 3202,
+          "span": 5000,
+          "rate": 0.6404
+        },
+        "16": {
+          "start_cycle": 9082,
+          "end_cycle": 12814,
+          "intervals": 3202,
+          "span": 3732,
+          "rate": 0.8579849946409432
+        }
+      }
+    },
+    "120": {
+      "ordered_request_prefix_equal": 8016,
+      "ordinals": [
+        2881,
+        6086
+      ],
+      "timing": {
+        "8": {
+          "start_cycle": 10000,
+          "end_cycle": 15000,
+          "intervals": 3205,
+          "span": 5000,
+          "rate": 0.641
+        },
+        "16": {
+          "start_cycle": 9290,
+          "end_cycle": 13003,
+          "intervals": 3205,
+          "span": 3713,
+          "rate": 0.8631834096417991
+        }
+      }
+    }
+  },
+  "hardware_changed": false,
+  "model_sha256": "c8f4adf8e9abcb8e5651f944191a92a5892713c5a748ef908620d6fb85e8799e",
+  "scope": "Same longer-sequence workload and placement; contexts/counters/repeats/trip counts differ. Both stop deliberately at18000cycles. Mocked tensors; no full-job completion or numerical equivalence claim."
+}

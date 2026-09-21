@@ -1,0 +1,13 @@
+PASS hybrid mixed executable
+PASS hybrid injection continuous count=32 span=31 ports=4
+PASS hybrid ejection continuous count=32 span=31 ports=4
+PASS hybrid bounded capacity slots=10 vcs=5 depth=2
+PASS hybrid full start continuous count=32 span=31
+PASS hybrid router transport
+PASS hybrid rejects invalid-owner vcs=5
+PASS hybrid rejects invalid-epoch vcs=5
+PASS hybrid rejects invalid-class vcs=5
+PASS hybrid rejects protected-binding vcs=5
+PASS hybrid rejects live-release vcs=5
+PASS hybrid rejects live-rebind vcs=5
+PASS hybrid rejects invalid-vc vcs=5

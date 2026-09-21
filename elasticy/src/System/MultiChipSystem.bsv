@@ -19,7 +19,9 @@ import Types::*;
 import Parameters::*;
 import InterconnectTypes::*;
 import CommitIfc::*;
+`ifndef HYBRID_VC
 import VCInterconnect::*;
+`endif
 import SerDesInstruction::*;
 import Reconfigurable_Any::*;
 import Reconfigurable_IO_3META::*;
@@ -29,6 +31,9 @@ import Reconfigurable_PMU_3META_COMPUTE::*;
 import ModernHeteroSystem::*;
 import ModernHeteroSystemImports::*;
 import AddressStream::*;
+`ifdef HYBRID_VC
+import HybridChipletLinks::*;
+`endif
 
 interface MultiChipSystem;
     // Indexed [cy * CHIPS_X + cx][io], preserving each chip's IO port order.
@@ -45,6 +50,7 @@ endinterface
 
 // Bidirectional cross-chip link between two router edges (one per chip), buffered by
 // FIFOs. Each direction has one physical lane (out_0 -> put_a).
+`ifndef HYBRID_VC
 module mkVCEdgeFifoLink#(VCRouterEdge#(data_t) ea, VCRouterEdge#(data_t) eb) (Empty)
     provisos (Bits#(data_t, sz));
 
@@ -65,6 +71,7 @@ module mkVCEdgeFifoLink#(VCRouterEdge#(data_t) ea, VCRouterEdge#(data_t) eb) (Em
         if (accepted) ba0.deq;
     endrule
 endmodule
+`endif
 
 module mkMultiChipSystem (MultiChipSystem);
 
@@ -99,7 +106,12 @@ module mkMultiChipSystem (MultiChipSystem);
             Integer a = cy * cx_n + cx;
             Integer b = cy * cx_n + (cx + 1);
             for (Integer y = 0; y < h; y = y + 1) begin
+`ifdef HYBRID_VC
+                mkHybridUnlimitedLane(chips[a].hybrid_edge_right[y], chips[b].hybrid_edge_left[y]);
+                mkHybridUnlimitedLane(chips[b].hybrid_edge_left[y], chips[a].hybrid_edge_right[y]);
+`else
                 mkVCEdgeFifoLink(chips[a].data_edge_right[y],   chips[b].data_edge_left[y]);
+`endif
             end
         end
 
@@ -109,7 +121,12 @@ module mkMultiChipSystem (MultiChipSystem);
             Integer a = cy * cx_n + cx;
             Integer b = (cy + 1) * cx_n + cx;
             for (Integer x = 0; x < w; x = x + 1) begin
+`ifdef HYBRID_VC
+                mkHybridUnlimitedLane(chips[a].hybrid_edge_bottom[x], chips[b].hybrid_edge_top[x]);
+                mkHybridUnlimitedLane(chips[b].hybrid_edge_top[x], chips[a].hybrid_edge_bottom[x]);
+`else
                 mkVCEdgeFifoLink(chips[a].data_edge_bottom[x],   chips[b].data_edge_top[x]);
+`endif
             end
         end
 

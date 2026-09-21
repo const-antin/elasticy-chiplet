@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol-v5 peer for testing DAM epoch completion and failure propagation."""
+"""Protocol-v6 peer for testing DAM epoch completion and failure propagation."""
 import json
 import os
 from pathlib import Path
@@ -26,7 +26,11 @@ def write(values):
     stream.sendall(struct.pack('<' + 'I' * len(values), *values))
 
 print(f'FAKE_NODE_PID={os.getpid()}', flush=True)
-write([MAGIC, 5, lanes, 34, 64, model['width'], model['height']])
+# v6 hello: the legacy transport descriptor follows the fixed seven words.
+descriptor = ['transport_mode', 'data_bits', 'control_bits', 'data_vcs', 'data_depth',
+              'control_depth', 'skid_slots', 'grid_x', 'grid_y']
+write([MAGIC, 6, lanes, model['data_words'], model['config_words'],
+       model['width'], model['height'], *[model[key] for key in descriptor]])
 cycle = 0
 started = False
 location = None

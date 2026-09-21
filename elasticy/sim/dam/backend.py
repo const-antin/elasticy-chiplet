@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 
+MODEL_CONFIG_BITS = 8192
+
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -54,13 +56,13 @@ def source_files(repo: Path, design_build: bool = False):
             if path.is_file() and path.suffix in ('.bsv', '.h', '.c', '.cpp', '.sh', '.py', '.defines', '.bsh', '.vh'):
                 files.append(path)
     node = repo / 'sim/dam/node'
-    files.extend(node / name for name in ('NodeWorker.bsv', 'native/node_bridge.cpp',
-                                         'native/stackfix.c'))
+    files.extend(node.rglob('*.bsv'))
+    files.extend(node / name for name in ('native/node_bridge.cpp', 'native/stackfix.c'))
     files.extend((repo / 'sim/dam/build').glob('*.py'))
     if design_build:
         # The layout emitter and loader generate BSV, so a change to them
         # changes the hardware even when no .bsv file moved. They have no
-        # effect on a GRID_N build, which must keep its existing cache key.
+        # effect on a GRID_N build and do not enter its source identity.
         files.extend(DESIGNS_DIR.glob('*.py'))
     return sorted(set(files))
 
@@ -121,38 +123,124 @@ def valid_cache(directory: Path, key: str):
 
 
 def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
-                design_path: Path | None = None, node_class: str | None = None):
+                design_path: Path | None = None, node_class: str | None = None, *,
+                transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2):
     shape = (['--design', str(design_path), '--node-class', node_class] if design_path
              else ['--grid-n', str(grid_n)])
     subprocess.run([sys.executable, str(repo / 'sim/dam/build/build_node.py'),
                     *shape, '--build-dir', str(directory),
                     '--opt-level', str(opt_level), '--scalar-bits', str(scalar_bits),
-                    '--link-mode', link_mode, '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
+                    '--link-mode', link_mode, '--transport-mode', transport_mode,
+                    '--grid-x', str(grid_x), '--grid-y', str(grid_y),
+                    '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
 
 
 def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
-                   node_class: str | None = None):
-    # The node class is the hardware identity: it hashes the node's local tile
-    # map, which is exactly what the generated layout encodes. The design's own
-    # fingerprint is deliberately absent, so a class shared by several designs
-    # or mesh sizes is compiled once, as the GRID_N models already were.
-    identity = {'schema': 2, 'protocol': 4, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+                   node_class: str | None = None, *, design_path: Path | None = None,
+                   transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2):
+    design, _ = load_build_design(design_path, node_class)
+    if design is not None:
+        grid_x, grid_y = design.grid_x, design.grid_y
+    identity = {'schema': 5, 'protocol': 5, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+                'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
-    # Added only for design builds, so GRID_N models keep the keys they were
-    # cached under: their hardware is untouched by any of this.
     if node_class is not None:
         identity['node_class'] = node_class
+        # Global source capacity and compiled topology depend on the design,
+        # even when two designs contain the same local class.
+        identity['design_fingerprint'] = design.fingerprint()
+        identity['design_mode'] = design.mode
     return identity
 
 
-def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False,
+def load_build_design(design_path, node_class):
+    if (design_path is None) != (node_class is None):
+        raise ValueError('design_path and node_class must be supplied together')
+    if design_path is None:
+        return None, None
+    design = design_modules().Design.load(design_path)
+    classes = design.node_classes()
+    if node_class not in classes:
+        raise ValueError(f'design has no node class {node_class!r}')
+    return design, classes[node_class][0]
+
+
+def design_links(design, transport_mode):
+    """Expand physical data links using each endpoint's own plane stride."""
+    if transport_mode == 'legacy':
+        return [list(link) for link in design.links()]
+    strides = [2*(node.width+node.height) for node in design.nodes()]
+    physical = [link for link in design.links() if link[1] < strides[link[0]]]
+    return [[src, sl+plane*strides[src], dst, dl+plane*strides[dst]]
+            for src, sl, dst, dl in physical for plane in range(5)]
+
+
+def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,
+                            link_mode: str, transport_mode: str, grid_x: int, grid_y: int,
+                            *, design=None, node=None):
+    """Reject a compiled descriptor that cannot describe the requested v6 worker."""
+    if not isinstance(metadata, dict):
+        raise ValueError('built model descriptor must be an object')
+    hybrid = transport_mode == 'hybrid'
+    width, height = (node.width, node.height) if node else (2*grid_n+1, 2*grid_n+2)
+    expected = {'protocol_version': 6, 'scalar_bits': scalar_bits,
+                'opt_level': opt_level, 'link_mode': link_mode,
+                'transport_mode': int(hybrid), 'grid_x': grid_x, 'grid_y': grid_y,
+                'width': width, 'height': height,
+                'lanes': (10 if hybrid else 4)*(width+height)}
+    if design is not None:
+        expected.update(node_class=node.class_key(), design_fingerprint=design.fingerprint(),
+                        design_mode=design.mode)
+    else:
+        expected['grid_n'] = grid_n
+    if any(type(metadata.get(name)) is not type(value) or metadata[name] != value
+           for name, value in expected.items()):
+        raise ValueError('built model metadata does not match requested hardware')
+    fields = ('data_words', 'config_words', 'data_bits', 'control_bits',
+              'data_vcs', 'data_depth', 'control_depth', 'skid_slots')
+    if any(type(metadata.get(name)) is not int for name in fields):
+        raise ValueError('built model descriptor is incomplete')
+    data_words, config_words, data_bits, control_bits = (metadata[name] for name in fields[:4])
+    data_vcs, data_depth, control_depth, skid_slots = (metadata[name] for name in fields[4:])
+    config_bits = metadata.get('config_bits')
+    if (type(config_bits) is not int or config_bits != MODEL_CONFIG_BITS or
+            config_words != (config_bits+31)//32):
+        raise ValueError('built model descriptor has an inconsistent config envelope')
+    if not (1 <= data_words <= 4096 and 1 <= config_words <= 4096 and
+            1 <= data_bits <= data_words*32 and 1 <= control_bits <= data_words*32 and
+            1 <= width <= 64 and 1 <= height <= 64 and metadata['lanes'] <= 1024):
+        raise ValueError('built model descriptor has invalid widths or lane count')
+    if hybrid:
+        if not (2 <= data_vcs <= 32 and data_depth > 0 and
+                control_depth >= 2 and skid_slots == data_vcs):
+            raise ValueError('built model descriptor has invalid hybrid capacities')
+    elif any((data_vcs, data_depth, control_depth, skid_slots)):
+        raise ValueError('built model descriptor has invalid legacy capacities')
+    maximum = max(data_bits, control_bits, data_vcs+3 if hybrid else 0)
+    if data_words != (maximum+31)//32:
+        raise ValueError('built model descriptor has a nonminimal data envelope')
+
+
+def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
                  design_path: Path | None = None, node_class: str | None = None) -> Path:
-    if design_path is None and (type(grid_n) is not int or not 1 <= grid_n <= 31):
+    design, node = load_build_design(design_path, node_class)
+    if design is None and (type(grid_n) is not int or not 1 <= grid_n <= 31):
         raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 64x64 coordinates')
     if type(scalar_bits) is not int or scalar_bits not in (1, 4) or type(opt_level) is not int or opt_level not in range(4) or link_mode not in ('ordinary', 'symbolic'):
         raise ValueError('invalid DAM scalar width, optimization level or link mode')
-    identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode, node_class=node_class)
+    if transport_mode not in ('legacy', 'hybrid'):
+        raise ValueError('invalid DAM transport mode')
+    if design is not None:
+        grid_x, grid_y = design.grid_x, design.grid_y
+        if (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) > 1024:
+            raise ValueError('DAM node exceeds 1024 boundary lanes')
+    elif (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
+            grid_x*(2*grid_n+1) > 64 or grid_y*(2*grid_n+2) > 64):
+        raise ValueError('DAM compiled topology exceeds six-bit global coordinates (64x64)')
+    identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
+                              design_path=design_path, node_class=node_class,
+                              transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = repo / 'sim/dam/artifacts/node-cache'
     destination = cache / key
@@ -165,22 +253,21 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=f'.{key[:12]}-', dir=cache) as temporary:
             staging = Path(temporary)
-            build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode, design_path, node_class)
-            if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode, node_class=node_class) != identity:
+            build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode,
+                        design_path=design_path, node_class=node_class,
+                        transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y)
+            if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
+                              design_path=design_path, node_class=node_class,
+                              transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
-            expected = {'protocol_version': 5, 'scalar_bits': scalar_bits,
-                        'opt_level': opt_level, 'link_mode': link_mode}
-            if design_path is not None:
-                # design_fingerprint in model.json records which design first
-                # built this class; it is provenance, not part of the identity.
-                expected['node_class'] = node_class
-            else:
-                expected['grid_n'] = grid_n
-            if any(metadata.get(name) != value for name, value in expected.items()):
-                raise ValueError('built model metadata does not match requested hardware')
-            record = {'key': key, 'identity': identity,
-                      'artifacts': {name: digest(staging / name) for name in artifact_names()}}
+            validate_model_metadata(metadata, grid_n, opt_level, scalar_bits, link_mode,
+                                    transport_mode, grid_x, grid_y, design=design, node=node)
+            artifacts = {name: digest(staging / name) for name in artifact_names()}
+            if metadata.get('artifact_sha256') != {name: sha for name, sha in artifacts.items()
+                                                   if name != 'model.json'}:
+                raise ValueError('built model artifact hashes do not match manifest')
+            record = {'key': key, 'identity': identity, 'artifacts': artifacts}
             (staging / 'cache.json').write_text(json.dumps(record, indent=2) + '\n')
             if destination.exists():
                 shutil.rmtree(destination)  # Replace only this locked key after a successful validated build.
@@ -317,13 +404,14 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         models = {key: ensure_model(root, n, config.get('opt_level', 2),
                                     config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'),
                                     force_rebuild=force_rebuild, design_path=design_path,
-                                    node_class=key)
+                                    node_class=key, transport_mode=config.get('transport_mode', 'legacy'),
+                                    grid_x=design.grid_x, grid_y=design.grid_y)
                   for key in design.node_classes()}
         config['nodes'] = [{'model': str(models[node.class_key()] / 'node'),
                             'class': node.class_key(), 'x': node.x0, 'y': node.y0,
                             'width': node.width, 'height': node.height}
                            for node in design.nodes()]
-        config['links'] = [list(link) for link in design.links()]
+        config['links'] = design_links(design, config.get('transport_mode', 'legacy'))
         config['design'], config['design_mode'] = design.name, design.mode
         config.pop('model', None)
         if design.mode == 'non-chiplet':

@@ -19,6 +19,7 @@ def main():
     build.add_argument('--opt-level', type=int, choices=range(4), default=2)
     build.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
     build.add_argument('--link-mode', choices=('ordinary', 'symbolic'), default='ordinary')
+    build.add_argument('--transport-mode', choices=('legacy', 'hybrid'), default='legacy')
     run = sub.add_parser('run')
     run.add_argument('config', type=Path)
     run.add_argument('--timeout-secs', type=float, default=600)
@@ -33,11 +34,15 @@ def main():
             chiplet=args.chiplet, name=args.design)
         models = {key: str(backend.ensure_model(
                       root, args.grid_n, args.opt_level, args.scalar_bits, args.link_mode,
-                      design_path=design_path, node_class=key) / 'node')
+                      design_path=design_path, node_class=key,
+                      transport_mode=args.transport_mode, grid_x=design.grid_x,
+                      grid_y=design.grid_y) / 'node')
                   for key in design.node_classes()}
         driver = backend.ensure_driver(root)
         print(json.dumps({'design': design.name, 'design_file': str(design_path),
-                          'mode': design.mode, 'models': models, 'driver': str(driver)},
+                          'mode': design.mode, 'transport_mode': args.transport_mode,
+                          'grid_x': design.grid_x, 'grid_y': design.grid_y,
+                          'models': models, 'driver': str(driver)},
                          indent=2))
     else:
         success, log = backend.run_config(args.config, timeout_secs=args.timeout_secs,

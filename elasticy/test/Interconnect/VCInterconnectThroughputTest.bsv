@@ -8,12 +8,12 @@ import CommitIfc::*;
 import Parameters::*;
 import VCInterconnect::*;
 
-typedef 2 TEST_WIDTH;
+typedef 3 TEST_WIDTH;
 typedef 1 TEST_HEIGHT;
 typedef 4 TEST_PORTS;
-typedef 14 TEST_CREDITS;
+typedef 4 TEST_CREDITS;
 
-typedef 200 NUM_TILES;
+typedef 32 NUM_TILES;
 
 (* synthesize *)
 module mkVCInterconnectThroughputTest(Empty);
@@ -35,47 +35,71 @@ module mkVCInterconnectThroughputTest(Empty);
         $finish(1);
     endrule
 
-    // Inject at (1,0) port 0, destined for (0,0), starting at CC 5
+    function ChannelMessageBits numbered_message(UInt#(32) index);
+        Tile payload = extend(pack(index));
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile payload, 0, 0),
+            id: GlobalPortID {
+                sid: StreamID { id: 23, compute_type: ComputeType_CU },
+                pid: 0
+            }
+        });
+    endfunction
+
+    // Source (2,0) and destination (1,0) are both non-corner endpoints.  This
+    // deliberately exceeds the four-credit window to prove credit recycling.
     rule inject if (cc >= 5 && inject_count < fromInteger(valueOf(NUM_TILES)));
-        XLoc dst_x = 0;
+        XLoc dst_x = 1;
         YLoc dst_y = 0;
-        ChannelMessageBits payload = zeroExtend(pack(inject_count));
+        ChannelMessageBits payload = numbered_message(inject_count);
         DataWithTarget dt = DataWithTarget { x: dst_x, y: dst_y, data: payload };
-        ic.recv[0][1][0].datain(dt);
+        ic.recv[0][2][0].datain(dt);
     endrule
 
     rule inject_ack if (cc >= 5 && inject_count < fromInteger(valueOf(NUM_TILES)));
-        if (ic.recv[0][1][0].accept()) begin
+        if (ic.recv[0][2][0].accept()) begin
             inject_count <= inject_count + 1;
             $display("[CC %0d] INJECT tile %0d", cc, inject_count);
         end
     endrule
 
-    // Drain at (0,0) port 0 as fast as possible
+    // Drain at non-corner destination (1,0) port 0 as fast as possible.
     rule drain;
-        let data = ic.get[0][0][0].dataout();
-        ic.get[0][0][0].ack();
+        let bits = ic.get[0][1][0].dataout();
+        ic.get[0][1][0].ack();
+        ChannelMessage message = unpack(bits);
+        Bool valid = False;
+        UInt#(32) actual = 0;
+        if (message.body matches tagged Tag_Data {.data, .stop, .tile_stop}) begin
+            if (data matches tagged Tag_Tile .tile) begin
+                actual = unpack(truncate(tile));
+                valid = True;
+            end
+        end
+        if (!valid || actual != recv_count) begin
+            $display("FAIL payload mismatch index=%0d actual=%0d valid=%0d", recv_count, actual, valid);
+            $finish(1);
+        end
         recv_count <= recv_count + 1;
         last_recv_cc <= cc;
         if (!started) begin
             first_recv_cc <= cc;
             started <= True;
         end
-        $display("[CC %0d] RECV  tile %0d  data=%0h", cc, recv_count, data);
+        $display("[CC %0d] RECV tile %0d", cc, recv_count);
     endrule
 
     rule done if (recv_count >= fromInteger(valueOf(NUM_TILES)));
         UInt#(32) span = last_recv_cc - first_recv_cc;
         $display("===================================");
-        $display("DONE: received %0d tiles", recv_count);
+        $display("DONE: received %0d numbered tiles", recv_count);
         $display("  first recv CC: %0d", first_recv_cc);
         $display("  last  recv CC: %0d", last_recv_cc);
         $display("  span: %0d cycles for %0d tiles", span, recv_count);
-        $display("  throughput: %0d tiles / %0d cycles", recv_count - 1, span);
-        if (span <= fromInteger(valueOf(NUM_TILES)))
-            $display("  PASS: >= 1 tile/CC throughput");
-        else
-            $display("  FAIL: < 1 tile/CC throughput (%.2f tiles/CC)", recv_count, span);
+        $display("MEASURE non-corner credit window: %0d intervals / %0d cycles", recv_count - 1, span);
+        $display("MEASURE is window-limited; not a full-rate proof");
+        $display("PASS non-corner credit window count=%0d credits=%0d span=%0d",
+                 recv_count, valueOf(TEST_CREDITS), span);
         $display("===================================");
         $finish(0);
     endrule

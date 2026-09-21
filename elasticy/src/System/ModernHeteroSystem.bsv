@@ -1,5 +1,7 @@
 import Interconnect::*;
+`ifndef HYBRID_VC
 import VCInterconnect::*;
+`endif
 import NeighborInterconnect::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -21,20 +23,31 @@ import SerDesInstruction::*;
 import GetPut::*;
 import DReg::*;
 import ConfigReg::*;
+import RWire::*;
 import Parameters::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 import HandshakeTypes::*;
+`ifndef HYBRID_VC
 import HandshakeFabricBridge::*;
+`endif
 import ModernHeteroSystemImports::*;
 `ifdef NODE_LAYOUT
 import NodeLayout::*;
 `endif
+`ifndef HYBRID_VC
 import SynthInterconnect::*;
+`endif
 import SynthInvalidationArbiter::*;
 import PMUTypes::*;
 import OffChipCredit::*;
 import AddressStream::*;
+`ifdef HYBRID_VC
+import HybridSystemFabric::*;
+import HybridVCMesh::*;
+import HybridVCTransportNode::*;
+import HybridHandshakeFabricBridge::*;
+`endif
 
 // Includes the count header; keep DAM runtime instruction capacity in sync.
 typedef 1024 NUM_MAX_INSTRUCTIONS;
@@ -70,6 +83,12 @@ interface ModernHeteroSystem;
 `endif
     // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
     // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
+`ifdef HYBRID_VC
+    interface Vector#(HETERO_IC_HEIGHT, HybridMeshEdge) hybrid_edge_left;
+    interface Vector#(HETERO_IC_HEIGHT, HybridMeshEdge) hybrid_edge_right;
+    interface Vector#(HETERO_IC_WIDTH, HybridMeshEdge) hybrid_edge_top;
+    interface Vector#(HETERO_IC_WIDTH, HybridMeshEdge) hybrid_edge_bottom;
+`else
     interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_left;
     interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_right;
     interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_top;
@@ -78,6 +97,7 @@ interface ModernHeteroSystem;
     interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_right;
     interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_top;
     interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_bottom;
+`endif
 endinterface
 
 Integer n_io  = valueOf(NUM_IO);
@@ -112,7 +132,11 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Integer n_resources = valueOf(NUM_RESOURCES);
     Integer n_oci = valueOf(OFFCHIP_CREDIT_CLIENTS);
 
+`ifdef HYBRID_VC
+    HybridSystemFabric hybrid_interconnect <- mkHybridSystemFabric(Location{x:truncate(x_off),y:truncate(y_off)});
+`else
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
+`endif
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
 
@@ -314,6 +338,91 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // Wire units into the VC interconnect through per-(unit,port) handshake bridges.
     // Each bridge carries data transparently and additionally injects/intercepts the
     // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
+`ifdef HYBRID_VC
+    Vector#(NUM_IO, Vector#(NUM_PORTS, HybridHandshakeBridge)) io_bridges = newVector;
+    Vector#(NUM_CU, Vector#(NUM_PORTS, HybridHandshakeBridge)) cu_bridges = newVector;
+    Vector#(NUM_MMU, Vector#(NUM_PORTS, HybridHandshakeBridge)) mmu_bridges = newVector;
+    Vector#(NUM_PMU, Vector#(NUM_PORTS, HybridHandshakeBridge)) pmu_bridges = newVector;
+    for(Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
+        Location loc=Location{x:abs_x(io_x(i)),y:abs_y(io_y(i))};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            io_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                io_units[i].sends[p],io_units[i].recvs[p],io_units[i].public_output_handshakes[p],
+                io_units[i].get_port_responses[p],io_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[io_y(i)][io_x(i)].sources[p],
+                hybrid_interconnect.nodes[io_y(i)][io_x(i)].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && io_bridges[i][p].idle;
+            io_units[i].transport_idle(idle);
+        endrule
+    end
+    for(Integer i=0; i<valueOf(NUM_CU); i=i+1) begin
+        Location loc=Location{x:abs_x(cu_x(i)),y:abs_y(cu_y(i))};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            cu_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                compute_units[i].sends[p],compute_units[i].recvs[p],compute_units[i].public_output_handshakes[p],
+                compute_units[i].get_port_responses[p],compute_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[cu_y(i)][cu_x(i)].sources[p],
+                hybrid_interconnect.nodes[cu_y(i)][cu_x(i)].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && cu_bridges[i][p].idle;
+            compute_units[i].transport_idle(idle);
+        endrule
+    end
+    for(Integer i=0; i<valueOf(NUM_MMU); i=i+1) begin
+        Location loc=Location{x:abs_x(mmu_x(i)),y:abs_y(mmu_y(i))};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            mmu_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                matmul_units[i].sends[p],matmul_units[i].recvs[p],matmul_units[i].public_output_handshakes[p],
+                matmul_units[i].get_port_responses[p],matmul_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[mmu_y(i)][mmu_x(i)].sources[p],
+                hybrid_interconnect.nodes[mmu_y(i)][mmu_x(i)].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && mmu_bridges[i][p].idle;
+            matmul_units[i].transport_idle(idle);
+        endrule
+    end
+    for(Integer i=0; i<valueOf(NUM_PMU); i=i+1) begin
+        XLoc x=pmu_gx(fromInteger(i)); YLoc y=pmu_gy(fromInteger(i));
+        Location loc=Location{x:abs_x(x),y:abs_y(y)};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            pmu_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                pmu_units[i].sends[p],pmu_units[i].recvs[p],pmu_units[i].public_output_handshakes[p],
+                pmu_units[i].get_port_responses[p],pmu_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[y][x].sources[p],hybrid_interconnect.nodes[y][x].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && pmu_bridges[i][p].idle;
+            pmu_units[i].transport_idle(idle);
+        endrule
+    end
+    // Metadata snapshots count committed arrivals, including identical payloads.
+    // A stalled flit never changes these counters and cannot mask a deadlock.
+    Vector#(HETERO_IC_HEIGHT,Vector#(HETERO_IC_WIDTH,PulseWire)) hybrid_progress <- replicateM(replicateM(mkPulseWire));
+    for(Integer y=0; y<valueOf(HETERO_IC_HEIGHT); y=y+1)
+        for(Integer x=0; x<valueOf(HETERO_IC_WIDTH); x=x+1) begin
+            Vector#(NUM_PORTS,Reg#(HybridDeliveryStats)) previous <- replicateM(mkReg(unpack(0)));
+            rule detect_hybrid_progress;
+                Bool changed=False;
+                for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) begin
+                    let now=hybrid_interconnect.nodes[y][x].delivered(fromInteger(p));
+                    previous[p]<=now;
+                    changed=changed || now!=previous[p];
+                end
+                if(changed) hybrid_progress[y][x].send;
+            endrule
+        end
+    rule collect_hybrid_progress;
+        Bool changed=False;
+        for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
+            for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1)
+                changed=changed || hybrid_progress[y][x];
+        if(changed) rg_act_inject<=True;
+    endrule
+`else
     Vector#(NUM_IO, Vector#(NUM_PORTS, HandshakeFabricBridge)) io_bridges = newVector;
     for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
         io_bridges[i] = newVector;
@@ -433,6 +542,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             rg_act_egress_cu <= True;
     endrule
 
+`endif
     // Wire PMU neighbor ports into the neighbor interconnect.
     // NOTE: NUM_PMU (actual unit count) can be smaller than NUM_PMUS_X*NUM_PMUS_Y (the
     // conceptual full grid the neighbor/BFS fabrics are sized for -- pre-existing since the
@@ -524,7 +634,11 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         end
         runtime_location <= tagged Valid Location { x: truncate(x), y: truncate(y) };
         location_set <= True;
+`ifdef HYBRID_VC
+        hybrid_interconnect.set_location(Location{x:truncate(x),y:truncate(y)});
+`else
         vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
+`endif
         for (Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(io_x(i)), y: truncate(y) + to_yloc(io_y(i)) };
             io_units[i].set_location(loc);
@@ -596,6 +710,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     interface memory_requests = map(io_memory_requests, io_units);
     interface memory_responses = map(io_memory_responses, io_units);
 
+`ifdef HYBRID_VC
+    interface hybrid_edge_left = hybrid_interconnect.edges.left;
+    interface hybrid_edge_right = hybrid_interconnect.edges.right;
+    interface hybrid_edge_top = hybrid_interconnect.edges.top;
+    interface hybrid_edge_bottom = hybrid_interconnect.edges.bottom;
+`else
     interface data_edge_left   = vc_interconnect.data_edge_left;
     interface data_edge_right  = vc_interconnect.data_edge_right;
     interface data_edge_top    = vc_interconnect.data_edge_top;
@@ -604,6 +724,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     interface credit_edge_right  = vc_interconnect.credit_edge_right;
     interface credit_edge_top    = vc_interconnect.credit_edge_top;
     interface credit_edge_bottom = vc_interconnect.credit_edge_bottom;
+`endif
 
     method Bool is_initialized = location_set;
 

@@ -28,6 +28,7 @@ endfunction
 function VCDataFlit numberedFlit(ChannelMessageBits payload);
     return VCFlit {
         vc: 0,
+        source_port: 0,
         eject_port: 0,
         src_x: 0,
         src_y: 0,

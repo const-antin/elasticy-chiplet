@@ -974,8 +974,9 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
                      data_in.first.x, data_in.first.y,
                      vc_flit_fp(data_in.first.data), fshow(cm));
         return VCDataFlit {
-            vc: vc_id,                        // source output port i (unchanged)
-            eject_port: pack(cm.id.pid),      // destination input port j = target gpid.pid
+            vc: vc_id,
+            source_port: unpack(truncate(port_id)),
+            eject_port: cm.id.pid,
             data: data_in.first.data,
             src_x: xl, src_y: yl,
             x: data_in.first.x, y: data_in.first.y
@@ -1096,7 +1097,8 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
         if (!vc_data_is_credit_free(data.data) && !off_chip_source)
             credit_fifo.enq(VCCreditFlit {
                 vc: vc_id,
-                eject_port: data.vc,   // return credit to the source's output port i (data flit's vc)
+                source_port: unpack(truncate(port_id)),
+                eject_port: data.source_port,
                 src_x: xl, src_y: yl,
                 x: data.src_x, y: data.src_y, data: ?
             });

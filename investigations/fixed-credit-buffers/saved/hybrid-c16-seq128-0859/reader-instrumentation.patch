@@ -1,0 +1,73 @@
+--- a/src/SCU/elements/AddressStream.bsv
++++ b/src/SCU/elements/AddressStream.bsv
+@@ -379,6 +379,11 @@
+                 // pipelined path computes stops here rather than in put.
+                 if (cfg.scalar_metadata) lt = 0;
+                 readMetadata.enq(tuple2(st, lt));
++                `ifndef SYNTHESIS
++                let traceTicks <- $time;
++                $display("[READER_ISSUE CC:%0d instance:%m file_path_id:%0d sid:%0d pid:%0d addr:%0d bits:%0d st:%0d lt:%0d last:%0d]",
++                    traceTicks/10, cfg.file_path_id, id.sid, id.pid, address, cfg.bits_per_beat, st, lt, pack(last));
++                `endif
+                 occupied[1] <= occupied[1] + 1;
+                 advance();
+             end
+@@ -414,6 +419,11 @@
+             if (cfg.bits_per_beat < fromInteger(valueOf(SizeOf#(Tile)))) mask = (1 << cfg.bits_per_beat)-1;
+             outputQueue.enq(pack(ChannelMessage {id: id, body: tagged Tag_Data tuple3(tagged Tag_Tile (t & mask), st, lt)}));
+             readMetadata.deq;
++            `ifndef SYNTHESIS
++            let traceTicks <- $time;
++            $display("[READER_RESPONSE CC:%0d instance:%m file_path_id:%0d sid:%0d pid:%0d st:%0d lt:%0d]",
++                traceTicks/10, cfg.file_path_id, id.sid, id.pid, st, lt);
++            `endif
+         endmethod
+     endinterface
+ 
+@@ -435,6 +445,11 @@
+             if (outputQueue.notEmpty) begin
+                 ChannelMessage m = unpack(outputQueue.first);
+                 outputQueue.deq;
++                `ifndef SYNTHESIS
++                let traceTicks <- $time;
++                $display("[READER_OUTPUT CC:%0d instance:%m file_path_id:%0d sid:%0d pid:%0d end:%0d]",
++                    traceTicks/10, cfg.file_path_id, id.sid, id.pid, pack(m.body == tagged Tag_EndToken));
++                `endif
+                 if (m.body == tagged Tag_EndToken) finished <= True;
+                 else occupied[0] <= occupied[0] - 1;
+             end
+@@ -463,8 +478,18 @@
+             PortID port = 0;
+             if (c.direction matches tagged Read .r) port = r.output_idx;
+             id <= GlobalPortID {sid: sid, pid: port};
++            `ifndef SYNTHESIS
++            let traceTicks <- $time;
++            $display("[READER_CONFIG CC:%0d instance:%m file_path_id:%0d sid:%0d pid:%0d read:%0d self:%0d bits:%0d]",
++                traceTicks/10, c.file_path_id, sid, port, pack(addressStreamReads(c)), pack(selfStart), c.bits_per_beat);
++            `endif
+         end else begin
+             enabled <= False; active[1] <= False; finished <= True;
++            `ifndef SYNTHESIS
++            let traceTicks <- $time;
++            $display("[READER_CLEAR CC:%0d instance:%m old_file_path_id:%0d old_sid:%0d]",
++                traceTicks/10, cfg.file_path_id, id.sid);
++            `endif
+             controlEnded <= True; dataEnded <= True;
+         end
+     endmethod
+--- a/src/SCU/elements/ReconfigurableIOUnit.bsv
++++ b/src/SCU/elements/ReconfigurableIOUnit.bsv
+@@ -269,6 +269,13 @@
+   if (r > zeroExtend(UInt#(32)'(maxBound)) || w > zeroExtend(UInt#(32)'(maxBound)))
+    $fatal(1, "IO credit accounting overflow/underflow");
+   readCredits <= truncate(r); writeCredits <= truncate(w);
++  `ifndef SYNTHESIS
++  if (r != zeroExtend(readCredits)) begin
++   let traceTicks <- $time;
++   $display("[READER_CREDIT CC:%0d instance:%m before:%0d after:%0d grant:%0d spent:%0d]",
++       traceTicks/10, readCredits, r, pack(readGrant), pack(readSpent));
++  end
++  `endif
+  endrule
+ 
+  function Bool claimed(Integer p, ChannelMessage m);

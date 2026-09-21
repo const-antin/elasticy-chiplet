@@ -43,19 +43,18 @@ class NodeBluesimTest(unittest.TestCase):
                         conn,_=listener.accept()
                         with conn:
                             conn.settimeout(10)
-                            self.assertEqual(words(conn,7),(MAGIC,5,76,34,256,9,10))
-                            # opcode, count, inputs, mask words, off-chip grants, masks, x, y, corner
-                            conn.sendall(struct.pack('<12I',4,4,0,3,0,0,0,0,9,10,3,4))
+                            self.assertEqual(words(conn,7),(MAGIC,4,76,34,256,9,10))
+                            conn.sendall(struct.pack('<11I',4,4,0,3,0,0,0,9,10,3,4))
                             self.assertEqual(words(conn,9),(MAGIC,0,0,32,3,0,0,0,0))
                             lanes=[0,31,32,63,64,75]
                             masks=[0x80000001,0x80000001,0x00000801]
                             data=[0xf1230000+i for i in range(33)]+[0x31230021]
-                            frame=[0,0,len(lanes),3,0,*masks]
+                            frame=[0,0,len(lanes),3,*masks]
                             for lane in lanes:frame += [lane,*data]
                             conn.sendall(struct.pack(f'<{len(frame)}I',*frame))
                             self.assertEqual(words(conn,9),(MAGIC,1,0,1,3,6,*masks))
                             for lane in lanes:self.assertEqual(words(conn,35),(lane,*data))
-                            conn.sendall(struct.pack('<8I',3,0,0,3,0,0,0,0))
+                            conn.sendall(struct.pack('<7I',3,0,0,3,0,0,0))
                             self.assertEqual(child.wait(timeout=10),0)
                     finally:
                         if child.poll() is None:child.kill();child.wait()

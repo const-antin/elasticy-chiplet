@@ -15,7 +15,9 @@ HERE = Path(__file__).resolve().parent
 class RuntimeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run(['cargo', 'build', '--offline', '--manifest-path', str(ROOT / 'runtime/Cargo.toml')],
+        cls.target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'runtime/target')).resolve()
+        subprocess.run(['cargo', 'build', '--offline', '--locked', '--manifest-path', str(ROOT / 'runtime/Cargo.toml')],
+                       env=dict(os.environ, CARGO_TARGET_DIR=str(cls.target)),
                        check=True, capture_output=True, timeout=120)
 
     def run_case(self, mode, grid_n=1, nx=2, ny=2, credits=1, period=1, max_cycles=80,
@@ -27,7 +29,10 @@ class RuntimeTest(unittest.TestCase):
             model.chmod(0o755)
             width, height = 2 * grid_n + 1, 2 * grid_n + 2
             (directory / 'model.json').write_text(json.dumps(dict(grid_n=grid_n, width=width,
-                height=height, lanes=4*(width+height), data_words=34, config_words=64, protocol_version=5)))
+                height=height, lanes=4*(width+height), data_words=34, config_words=64,
+                protocol_version=6, transport_mode=0, data_bits=1086, control_bits=1086,
+                data_vcs=0, data_depth=0, control_depth=0, skid_slots=0,
+                grid_x=nx, grid_y=ny)))
             instructions = directory / 'instructions.hex'
             instructions.write_text('00000000\n')
             run_dir = directory / 'run'
@@ -45,7 +50,7 @@ class RuntimeTest(unittest.TestCase):
                 config.update(offchip)
             config_path = directory / 'config.json'
             config_path.write_text(json.dumps(config))
-            result = subprocess.run([ROOT / 'runtime/target/debug/elasticy-dam', 'fabric', config_path],
+            result = subprocess.run([self.target / 'debug/elasticy-dam', 'fabric', config_path],
                                     capture_output=True, text=True, timeout=15,
                                     env=dict(os.environ, FABRIC_FAKE_MODE=mode, DAM_NODE_TIMEOUT_SECS='3'))
             logs = [path.read_text() for path in run_dir.glob('chip_*.log')]

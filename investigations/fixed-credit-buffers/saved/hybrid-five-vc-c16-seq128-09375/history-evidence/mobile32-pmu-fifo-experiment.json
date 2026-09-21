@@ -1,0 +1,10 @@
+{
+  "baseline": "mobile32",
+  "group": 113,
+  "input_port": 1,
+  "output_port": 1,
+  "channel": 601,
+  "mode": "passthrough",
+  "storage_limit": 65535,
+  "note": "Not an eight-tile FIFO. High reference-accounting limit isolates existing FIFO datapath throughput. Placement and other operators identical."
+}

@@ -76,15 +76,24 @@ hardware rate. `report.json` records `offchip_read_grants` and
 1000000, 256, and 20. `--timeout-secs` defaults to 600 and terminates the whole
 driver/worker process group on timeout. `--log` chooses the merged log path.
 
-Hardware/source/tool changes, local `GRID_N` changes and the node class select a
-new cache entry under `artifacts/node-cache/`. Mesh dimensions, program inputs,
-locations and bandwidth do not: a node class is identified by its local tile map,
-so two designs or two mesh sizes that contain the same class share one model. Builds use dependency-aware parallel BSV compilation and parallel
+Hardware/source/tool changes, local `GRID_N`, transport mode, topology and the
+complete design fingerprint select a new cache entry under `artifacts/node-cache/`.
+The hybrid pending-request bound depends on all source ports in the design, so
+identical local node classes in different designs cannot share cached models.
+Program inputs and runtime bandwidth do not select a new model.
+Builds use dependency-aware parallel BSV compilation and parallel
 native linking. Incomplete builds are not published; reused artifacts are hashed.
 For direct uncached builds, use `build/build_node.py --grid-n N --build-dir DIR`.
 
 The model launcher and companion `.so` need a compatible Bluespec runtime and host
 architecture. Compile once on each target platform; Mac binaries do not run on Linux.
+
+New models use protocol 5: a typed 16-word descriptor and four-word location
+command (node origin plus scheduler corner). The runtime also accepts original
+protocol 3 and upstream's short-descriptor protocol 4 legacy models. The archived
+hybrid baseline independently used version 4 for an incompatible typed format;
+those models require their archived runtime or a rebuild, and are rejected by
+the merged runtime before launch.
 
 ## Ownership
 

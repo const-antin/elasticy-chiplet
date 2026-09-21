@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise protocol v5 at 76 lanes without compiling a chiplet model."""
+"""Exercise protocol v4 at 76 lanes without compiling a chiplet model."""
 import os
 from pathlib import Path
 import socket
@@ -53,8 +53,8 @@ def read(n):
  b=b''
  while len(b)<4*n:b+=s.recv(4*n-len(b))
  return struct.unpack('<%dI'%n,b)
-send([0x43484c54,5,76,34,64,9,10]);read(12)
-send([0x43484c54,0,0,32,3,0,0,0,0]);read(8)
+send([0x43484c54,4,76,34,64,9,10]);read(11)
+send([0x43484c54,0,0,32,3,0,0,0,0]);read(7)
 name=os.path.basename(__file__)
 r=[0x43484c54,1,0,1,3,0,0,0,0]
 if name=='bad_magic':r[0]=0
@@ -105,16 +105,15 @@ int main() {
                 conn, _ = listener.accept()
                 with conn:
                     conn.settimeout(5)
-                    self.assertEqual(words(conn, 7), (MAGIC, 5, 8, 34, 1, 1, 1))
-                    # opcode, count, inputs, mask words, off-chip grants, mask, x, y, corner
-                    conn.sendall(struct.pack('<10I', 4, 4, 0, 1, 0, 0, 1, 1, 0, 0))
+                    self.assertEqual(words(conn, 7), (MAGIC, 4, 8, 34, 1, 1, 1))
+                    conn.sendall(struct.pack('<9I', 4, 4, 0, 1, 0, 1, 1, 0, 0))
                     try:
                         reply = words(conn, 7)
                     except EOFError:
                         _, stderr = child.communicate(timeout=5)
                         self.fail(stderr.decode())
                     self.assertEqual(reply, (MAGIC, 0, 0, 32, 1, 0, 0))
-                    conn.sendall(struct.pack('<6I', 3, 0, 0, 1, 0, 0))
+                    conn.sendall(struct.pack('<5I', 3, 0, 0, 1, 0))
                     _, stderr = child.communicate(timeout=5)
                     self.assertEqual(child.returncode, 0, stderr)
             finally:
@@ -133,9 +132,6 @@ int main() {
             [4, 2, 0, 3, 0, 0, 0],
             [0, 0, 1, 3, 0, 0, 0, 64] + [0]*33 + [1 << 31],
         ]
-        # Each entry is a v4-shaped frame; the v5 grants word is spliced in
-        # after the mask count so the rejection under test stays the first fault.
-        frames = [frame[:4] + [0] + frame[4:] for frame in frames]
         for i, frame in enumerate(frames):
             with self.subTest(frame=frame[:7]):
                 path = self.directory / f's{i}'
@@ -147,8 +143,8 @@ int main() {
                         conn, _ = listener.accept()
                         with conn:
                             conn.settimeout(3)
-                            self.assertEqual(words(conn,7),(MAGIC,5,76,34,64,9,10))
-                            conn.sendall(struct.pack('<12I',4,4,0,3,0,0,0,0,0,0,0,0))
+                            self.assertEqual(words(conn,7),(MAGIC,4,76,34,64,9,10))
+                            conn.sendall(struct.pack('<11I',4,4,0,3,0,0,0,0,0,0,0))
                             self.assertEqual(words(conn,9),(MAGIC,0,0,32,3,0,0,0,0))
                             conn.sendall(struct.pack(f'<{len(frame)}I',*frame))
                             _, stderr=child.communicate(timeout=3)

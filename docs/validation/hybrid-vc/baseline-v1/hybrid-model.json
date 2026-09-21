@@ -1,0 +1,31 @@
+{
+  "scalar_bits": 4,
+  "link_mode": "ordinary",
+  "cxx": "/usr/bin/clang++",
+  "jobs": 4,
+  "grid_n": 2,
+  "opt_level": 0,
+  "protocol_version": 4,
+  "config_bits": 8192,
+  "bsc": "/Users/konstantinhossfeld/bluespec_compiler/bin/bsc",
+  "architecture": "arm64",
+  "transport_mode": 1,
+  "grid_x": 2,
+  "grid_y": 2,
+  "lanes": 110,
+  "data_words": 43,
+  "config_words": 256,
+  "width": 5,
+  "height": 6,
+  "data_bits": 1364,
+  "control_bits": 472,
+  "data_vcs": 4,
+  "data_depth": 2,
+  "control_depth": 2,
+  "skid_slots": 4,
+  "artifact_sha256": {
+    "node": "32e2bff4f70ad17efff75ad221335c21ba23413acabbeffb951c746296c63abe",
+    "node.so": "f75af7623b4b2bb4db7568f5a0e6b59135802860d1cb6aadfd5569cc5b1eb5cf",
+    "stackfix.dylib": "797564ec0dbc1199ca6d90726bfa4bf1d0a4a9473e6bbf436fa2b4a3f732f32d"
+  }
+}

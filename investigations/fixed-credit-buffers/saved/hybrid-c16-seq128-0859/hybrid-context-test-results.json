@@ -1,0 +1,168 @@
+{
+  "runs": {
+    "8": {
+      "status": "PRUNED",
+      "last_trace_cycle": 29853,
+      "window": {
+        "window": [
+          10000,
+          15000
+        ],
+        "readers": [
+          {
+            "file_id": 104,
+            "counts": {
+              "issue": 3200,
+              "response": 3200,
+              "output": 3200
+            },
+            "rates": {
+              "issue": 0.64,
+              "response": 0.64,
+              "output": 0.64
+            }
+          },
+          {
+            "file_id": 120,
+            "counts": {
+              "issue": 3200,
+              "response": 3200,
+              "output": 3200
+            },
+            "rates": {
+              "issue": 0.64,
+              "response": 0.64,
+              "output": 0.64
+            }
+          }
+        ]
+      },
+      "reader_issue_counts": {
+        "104": 15827,
+        "120": 15506
+      },
+      "reason": "Complete critical window measured; stopped after isolated Select one-iteration throughput deficiency was confirmed, as requested. No full-run correctness or completion claim."
+    },
+    "16": {
+      "status": "PRUNED",
+      "last_trace_cycle": 30902,
+      "window": {
+        "window": [
+          10000,
+          15000
+        ],
+        "readers": [
+          {
+            "file_id": 104,
+            "counts": {
+              "issue": 1002,
+              "response": 1002,
+              "output": 1002
+            },
+            "rates": {
+              "issue": 0.2004,
+              "response": 0.2004,
+              "output": 0.2004
+            }
+          },
+          {
+            "file_id": 120,
+            "counts": {
+              "issue": 1002,
+              "response": 1002,
+              "output": 1002
+            },
+            "rates": {
+              "issue": 0.2004,
+              "response": 0.2004,
+              "output": 0.2004
+            }
+          }
+        ]
+      },
+      "reader_issue_counts": {
+        "104": 3893,
+        "120": 3621
+      },
+      "reason": "Complete critical window measured; stopped after isolated Select one-iteration throughput deficiency was confirmed, as requested. No full-run correctness or completion claim."
+    }
+  },
+  "matched_reader_prefix": {
+    "104": {
+      "identical_request_prefix": 3893,
+      "first512": {
+        "8": {
+          "first_cycle": 4519,
+          "last_cycle": 5778,
+          "span": 1260,
+          "rate": 0.40634920634920635
+        },
+        "16": {
+          "first_cycle": 4519,
+          "last_cycle": 6637,
+          "span": 2119,
+          "rate": 0.24162340726757905
+        }
+      }
+    },
+    "120": {
+      "identical_request_prefix": 3621,
+      "first512": {
+        "8": {
+          "first_cycle": 4479,
+          "last_cycle": 6554,
+          "span": 2076,
+          "rate": 0.2466281310211946
+        },
+        "16": {
+          "first_cycle": 4479,
+          "last_cycle": 10202,
+          "span": 5724,
+          "rate": 0.08944793850454227
+        }
+      }
+    }
+  },
+  "component_probe": [
+    {
+      "contexts": 16,
+      "trip": 2,
+      "feedback_delay": 16,
+      "outputs": 32,
+      "first": 1,
+      "last": 32,
+      "span": 32,
+      "max_gap": 1,
+      "rate": 1.0
+    },
+    {
+      "contexts": 16,
+      "trip": 1,
+      "feedback_delay": 16,
+      "outputs": 16,
+      "first": 1,
+      "last": 241,
+      "span": 241,
+      "max_gap": 16,
+      "rate": 0.06639004149377593
+    }
+  ],
+  "component_source_identical_to_hybrid_main": {
+    "SCU/Operators/UnifiedMeta.bsv": "3688041ce837efc0539699ed7039fb516d6b621fb3e04ec970ae31e0913ab95e",
+    "SCU/MetaComplexControl.bsv": "6bff5857cf04d694accb67e8cc6c976f872274dba785eb7668a490ad84114fac",
+    "SCU/MetaControl.bsv": "acee3729267e260d055247442d5446e1b191fc329e92929f50365fa399d7b75c",
+    "SCU/MetaControlTypes.bsv": "f7a11cce9eea856139b2a1171697684c9f500974b55bfb502e840a344938a9d0"
+  },
+  "probe_log": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/example/out/issue52-study/component-probe-mkSelectShortTripProbe/run.log",
+  "hardware_changed": false,
+  "context32_simulated": false,
+  "scope": "Rejected partial application trials with complete fixed critical windows, exact matched reader prefixes, and completed isolated component tests; mocked tensors, no numerical result claim.",
+  "application_serialized_select_segment": {
+    "start_ordinal": 131,
+    "end_ordinal_exclusive": 257,
+    "outputs": 126,
+    "first": 9123,
+    "last": 12373,
+    "every_gap": 26
+  }
+}

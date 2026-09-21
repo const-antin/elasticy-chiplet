@@ -1,0 +1,18 @@
+{
+  "messages": 512,
+  "first_cycle": 751,
+  "last_cycle": 1262,
+  "trimmed_each_end": 32,
+  "measured_messages": 448,
+  "transfers_per_cycle": 1.0,
+  "gap_histogram": {
+    "1": 447
+  },
+  "one_per_cycle": true,
+  "distance_hops": 8,
+  "start_to_first_output_cycles": 747,
+  "program_cycles_including_setup_close": 1358,
+  "backend": "hybrid",
+  "short": false,
+  "instructions_sha256": "a6d452e5be46e539e39b7f44a6670f21ad18487d2f11a2d5ad8d8dbf1a04d98c"
+}

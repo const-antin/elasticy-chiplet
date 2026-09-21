@@ -37,13 +37,13 @@ module mkSwitchBoxTest(Empty);
 
     rule inject if (cc == 1);
         // from north, dest south (4,7) — lane a only
-        sb.put_top_a(VCFlit { vc: 0, eject_port: 0, src_x: 4, src_y: 4, x: 4, y: 7, data: 0 });
+        sb.put_top_a(VCFlit { vc: 0, source_port: 0, eject_port: 0, src_x: 4, src_y: 4, x: 4, y: 7, data: 0 });
         // from south, dest north (4,3) — lane a only
-        sb.put_bottom_a(VCFlit { vc: 0, eject_port: 0, src_x: 4, src_y: 6, x: 4, y: 3, data: 0 });
+        sb.put_bottom_a(VCFlit { vc: 0, source_port: 0, eject_port: 0, src_x: 4, src_y: 6, x: 4, y: 3, data: 0 });
         // from east, dest west (2,5) — lane a only
-        sb.put_right_a(VCFlit { vc: 0, eject_port: 0, src_x: 5, src_y: 5, x: 2, y: 5, data: 0 });
+        sb.put_right_a(VCFlit { vc: 0, source_port: 0, eject_port: 0, src_x: 5, src_y: 5, x: 2, y: 5, data: 0 });
         // from west, dest east (6,5) — lane a only
-        sb.put_left_a(VCFlit { vc: 0, eject_port: 0, src_x: 3, src_y: 5, x: 6, y: 5, data: 0 });
+        sb.put_left_a(VCFlit { vc: 0, source_port: 0, eject_port: 0, src_x: 3, src_y: 5, x: 6, y: 5, data: 0 });
         $display("[CC %0d] injected 4 flits: N->S, S->N, E->W, W->E", cc);
     endrule
 

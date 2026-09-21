@@ -8,6 +8,10 @@ pub struct Geometry {
 }
 impl Geometry {
     pub fn new(grid_n: usize, nx: usize, ny: usize) -> Result<Self> {
+        Self::with_mode(grid_n, nx, ny, 0)
+    }
+    pub fn with_mode(grid_n: usize, nx: usize, ny: usize, mode: u32) -> Result<Self> {
+        ensure!(mode <= 1, "unsupported transport mode");
         ensure!((1..=31).contains(&grid_n), "GRID_N must be 1..31");
         let width = 2 * grid_n + 1;
         let height = 2 * grid_n + 2;
@@ -15,28 +19,32 @@ impl Geometry {
             nx > 0 && ny > 0 && nx <= 64 / width && ny <= 64 / height,
             "mesh exceeds 64x64 hardware coordinates"
         );
+        let lanes = 2 * (width + height) * if mode == 1 { 5 } else { 2 };
+        ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
         Ok(Self {
             width,
             height,
-            lanes: 4 * (width + height),
+            lanes,
         })
     }
     /// Geometry of one node of a design, whose size comes from its tile map
     /// rather than from GRID_N. Nodes of a design differ in size: only the
     /// facing edges of neighbours must agree, which the partition guarantees.
     pub fn of(width: usize, height: usize) -> Result<Self> {
+        Self::of_mode(width, height, 0)
+    }
+    pub fn of_mode(width: usize, height: usize, mode: u32) -> Result<Self> {
+        ensure!(mode <= 1, "unsupported transport mode");
         ensure!(
             (1..=64).contains(&width) && (1..=64).contains(&height),
             "node geometry {width}x{height} must fit the 64x64 coordinate space"
         );
-        Ok(Self {
-            width,
-            height,
-            lanes: 4 * (width + height),
-        })
+        let lanes = 2 * (width + height) * if mode == 1 { 5 } else { 2 };
+        ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
+        Ok(Self { width, height, lanes })
     }
     pub fn data_lanes(self) -> usize {
-        self.lanes / 2
+        2 * (self.width + self.height)
     }
     pub fn side_ports(self) -> usize {
         self.width.max(self.height)
@@ -62,7 +70,7 @@ pub fn links(g: Geometry, nx: usize, ny: usize) -> Vec<(usize, usize, usize, usi
     for y in 0..ny {
         for x in 0..nx {
             let a = y * nx + x;
-            for base in [0, g.data_lanes()] {
+            for base in (0..g.lanes).step_by(g.data_lanes()) {
                 if x + 1 < nx {
                     for p in 0..g.height {
                         result.push((a, base + g.height + p, a + 1, base + p));
@@ -110,8 +118,24 @@ mod tests {
         }
         assert!(Geometry::of(0, 4).is_err());
         assert!(Geometry::of(4, 65).is_err());
+        assert!(Geometry::of_mode(64, 64, 1).is_err());
+        assert_eq!(Geometry::of_mode(2, 3, 1).unwrap().lanes, 50);
     }
 
+    #[test]
+    fn hybrid_five_planes_keep_the_same_physical_side_mapping() {
+        let g = Geometry::with_mode(2, 2, 2, 1).unwrap();
+        assert_eq!(g.lanes, 110);
+        assert_eq!(g.data_lanes(), 22);
+        assert_eq!(g.side_port(21), (2, 4));
+        let mesh = links(g, 2, 2);
+        assert_eq!(mesh.len(), 220);
+        for plane in 0..5 {
+            assert!(mesh.contains(&(0, plane*22+6, 1, plane*22)));
+            assert!(mesh.contains(&(0, plane*22+17, 2, plane*22+12)));
+        }
+        assert!(Geometry::with_mode(2, 2, 2, 2).is_err());
+    }
     #[test]
     fn geometry_beyond_u64_and_unique_complete_links() {
         for n in [1, 2, 3, 4] {

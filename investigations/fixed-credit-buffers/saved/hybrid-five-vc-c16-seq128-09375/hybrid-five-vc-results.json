@@ -1,0 +1,541 @@
+{
+  "status": "VALIDATED_BUSY_WINDOW",
+  "variants": {
+    "4": {
+      "window": {
+        "window": [
+          10000,
+          15000
+        ],
+        "readers": [
+          {
+            "file_id": 104,
+            "counts": {
+              "issue": 4296,
+              "response": 4296,
+              "output": 4296
+            },
+            "rates": {
+              "issue": 0.8592,
+              "response": 0.8592,
+              "output": 0.8592
+            }
+          },
+          {
+            "file_id": 120,
+            "counts": {
+              "issue": 4290,
+              "response": 4290,
+              "output": 4291
+            },
+            "rates": {
+              "issue": 0.858,
+              "response": 0.858,
+              "output": 0.8582
+            }
+          }
+        ]
+      },
+      "mean_reader_output_rate": 0.8587,
+      "critical_edge": {
+        "edge": "129->123:1",
+        "counts": {
+          "PUT": 5083,
+          "INJ": 5083,
+          "ARR": 5076,
+          "CON": 5076
+        },
+        "aligned": false,
+        "prefix_aligned": true,
+        "prefix_length": 5076,
+        "total_window_injections": 2149,
+        "window_injections": 2149,
+        "private_fraction": 0.0,
+        "stage": {
+          "n": 2149,
+          "mean": 1,
+          "min": 1,
+          "max": 1,
+          "p50": 1,
+          "p95": 1,
+          "positive_fraction": 1.0
+        },
+        "transport": {
+          "n": 2149,
+          "mean": 13.079571893904141,
+          "min": 13,
+          "max": 15,
+          "p50": 13,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "destination_wait": {
+          "n": 2149,
+          "mean": 1,
+          "min": 1,
+          "max": 1,
+          "p50": 1,
+          "p95": 1,
+          "positive_fraction": 1.0
+        },
+        "total": {
+          "n": 2149,
+          "mean": 15.079571893904141,
+          "min": 15,
+          "max": 17,
+          "p50": 15,
+          "p95": 16,
+          "positive_fraction": 1.0
+        }
+      },
+      "busiest_links": [
+        {
+          "location": [
+            1,
+            4,
+            1
+          ],
+          "transfers": 4586,
+          "utilization": 0.9172,
+          "max_full_256_bucket": 0.9296875,
+          "flows": {
+            "112->115:0": 2148,
+            "129->128:1": 2149,
+            "9->17:0": 17,
+            "114->120:0": 272
+          }
+        },
+        {
+          "location": [
+            2,
+            5,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.92578125,
+          "flows": {
+            "128->129:0": 2148,
+            "116->129:1": 2149,
+            "120->121:1": 272
+          }
+        },
+        {
+          "location": [
+            7,
+            5,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.953125,
+          "flows": {
+            "25->107:0": 4305,
+            "25->110:0": 264
+          }
+        },
+        {
+          "location": [
+            7,
+            6,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.953125,
+          "flows": {
+            "25->110:0": 265,
+            "25->107:0": 4304
+          }
+        },
+        {
+          "location": [
+            7,
+            7,
+            0
+          ],
+          "transfers": 4569,
+          "utilization": 0.9138,
+          "max_full_256_bucket": 0.94921875,
+          "flows": {
+            "25->107:0": 4304,
+            "25->110:0": 265
+          }
+        }
+      ],
+      "join129": {
+        "operand116_minus_feedback": {
+          "n": 2149,
+          "mean": -0.01675197766402978,
+          "min": -3,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "operand125_minus_feedback": {
+          "n": 2149,
+          "mean": -0.01675197766402978,
+          "min": -3,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_to_feedback_source_put": {
+          "n": 2149,
+          "mean": 11.378780828292228,
+          "min": 8,
+          "max": 17,
+          "p50": 11,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "context_emission_spacing": {
+          "n": 2149,
+          "mean": 37.23266635644486,
+          "min": 30,
+          "max": 49,
+          "p50": 37,
+          "p95": 44,
+          "positive_fraction": 1.0
+        },
+        "feedback_loop_put_to_next_feedback_operand": {
+          "n": 2149,
+          "mean": 25.854816193578408,
+          "min": 24,
+          "max": 32,
+          "p50": 26,
+          "p95": 29,
+          "positive_fraction": 1.0
+        },
+        "feedback_select_accept_to_next_put": {
+          "n": 2149,
+          "mean": 7,
+          "min": 7,
+          "max": 7,
+          "p50": 7,
+          "p95": 7,
+          "positive_fraction": 1.0
+        },
+        "feedback_return_put_to_accept": {
+          "n": 2149,
+          "mean": 6.615635179153094,
+          "min": 5,
+          "max": 15,
+          "p50": 6,
+          "p95": 13,
+          "positive_fraction": 1.0
+        },
+        "feedback_forward_put_to_accept": {
+          "n": 2149,
+          "mean": 12.238250348999534,
+          "min": 5,
+          "max": 15,
+          "p50": 13,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "addend_positive_wait": {
+          "n": 2149,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "recurrence_identity_error": {
+          "n": 2149,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_counts": {
+          "116,125,128": 2125,
+          "128": 24
+        }
+      },
+      "last_event_by_chip": {
+        "chip_0.log.gz": 18000,
+        "chip_1.log.gz": 18000,
+        "chip_2.log.gz": 18000,
+        "chip_3.log.gz": 18000
+      }
+    },
+    "5": {
+      "window": {
+        "window": [
+          10000,
+          15000
+        ],
+        "readers": [
+          {
+            "file_id": 104,
+            "counts": {
+              "issue": 4689,
+              "response": 4689,
+              "output": 4689
+            },
+            "rates": {
+              "issue": 0.9378,
+              "response": 0.9378,
+              "output": 0.9378
+            }
+          },
+          {
+            "file_id": 120,
+            "counts": {
+              "issue": 4686,
+              "response": 4686,
+              "output": 4686
+            },
+            "rates": {
+              "issue": 0.9372,
+              "response": 0.9372,
+              "output": 0.9372
+            }
+          }
+        ]
+      },
+      "mean_reader_output_rate": 0.9375,
+      "critical_edge": {
+        "edge": "129->123:1",
+        "counts": {
+          "PUT": 5563,
+          "INJ": 5562,
+          "ARR": 5556,
+          "CON": 5555
+        },
+        "aligned": false,
+        "prefix_aligned": true,
+        "prefix_length": 5555,
+        "total_window_injections": 2340,
+        "window_injections": 2340,
+        "private_fraction": 1.0,
+        "stage": {
+          "n": 2340,
+          "mean": 1,
+          "min": 1,
+          "max": 1,
+          "p50": 1,
+          "p95": 1,
+          "positive_fraction": 1.0
+        },
+        "transport": {
+          "n": 2340,
+          "mean": 13.063247863247863,
+          "min": 13,
+          "max": 15,
+          "p50": 13,
+          "p95": 14,
+          "positive_fraction": 1.0
+        },
+        "destination_wait": {
+          "n": 2340,
+          "mean": 1,
+          "min": 1,
+          "max": 1,
+          "p50": 1,
+          "p95": 1,
+          "positive_fraction": 1.0
+        },
+        "total": {
+          "n": 2340,
+          "mean": 15.063247863247863,
+          "min": 15,
+          "max": 17,
+          "p50": 15,
+          "p95": 16,
+          "positive_fraction": 1.0
+        }
+      },
+      "busiest_links": [
+        {
+          "location": [
+            1,
+            4,
+            1
+          ],
+          "transfers": 5000,
+          "utilization": 1.0,
+          "max_full_256_bucket": 1.0,
+          "flows": {
+            "114->120:0": 299,
+            "129->128:1": 2342,
+            "112->115:0": 2341,
+            "9->17:0": 18
+          }
+        },
+        {
+          "location": [
+            2,
+            5,
+            0
+          ],
+          "transfers": 4986,
+          "utilization": 0.9972,
+          "max_full_256_bucket": 1.0,
+          "flows": {
+            "116->129:1": 2343,
+            "128->129:0": 2339,
+            "120->121:1": 304
+          }
+        },
+        {
+          "location": [
+            7,
+            5,
+            0
+          ],
+          "transfers": 4982,
+          "utilization": 0.9964,
+          "max_full_256_bucket": 1.0,
+          "flows": {
+            "25->107:0": 4694,
+            "25->110:0": 288
+          }
+        },
+        {
+          "location": [
+            7,
+            6,
+            0
+          ],
+          "transfers": 4982,
+          "utilization": 0.9964,
+          "max_full_256_bucket": 1.0,
+          "flows": {
+            "25->107:0": 4694,
+            "25->110:0": 288
+          }
+        },
+        {
+          "location": [
+            7,
+            7,
+            0
+          ],
+          "transfers": 4982,
+          "utilization": 0.9964,
+          "max_full_256_bucket": 1.0,
+          "flows": {
+            "25->107:0": 4694,
+            "25->110:0": 288
+          }
+        }
+      ],
+      "join129": {
+        "operand116_minus_feedback": {
+          "n": 2339,
+          "mean": -2.6806327490380504,
+          "min": -5,
+          "max": 0,
+          "p50": -3,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "operand125_minus_feedback": {
+          "n": 2339,
+          "mean": -3.51004702864472,
+          "min": -5,
+          "max": 0,
+          "p50": -4,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_to_feedback_source_put": {
+          "n": 2339,
+          "mean": 9.912783240701154,
+          "min": 8,
+          "max": 20,
+          "p50": 9,
+          "p95": 19,
+          "positive_fraction": 1.0
+        },
+        "context_emission_spacing": {
+          "n": 2339,
+          "mean": 34.14450619923044,
+          "min": 32,
+          "max": 48,
+          "p50": 32,
+          "p95": 45,
+          "positive_fraction": 1.0
+        },
+        "feedback_loop_put_to_next_feedback_operand": {
+          "n": 2339,
+          "mean": 24.24027362120564,
+          "min": 23,
+          "max": 28,
+          "p50": 24,
+          "p95": 28,
+          "positive_fraction": 1.0
+        },
+        "feedback_select_accept_to_next_put": {
+          "n": 2339,
+          "mean": 7,
+          "min": 7,
+          "max": 7,
+          "p50": 7,
+          "p95": 7,
+          "positive_fraction": 1.0
+        },
+        "feedback_return_put_to_accept": {
+          "n": 2339,
+          "mean": 10.65840102607952,
+          "min": 10,
+          "max": 15,
+          "p50": 10,
+          "p95": 15,
+          "positive_fraction": 1.0
+        },
+        "feedback_forward_put_to_accept": {
+          "n": 2339,
+          "mean": 6.5733219324497645,
+          "min": 5,
+          "max": 7,
+          "p50": 7,
+          "p95": 7,
+          "positive_fraction": 1.0
+        },
+        "addend_positive_wait": {
+          "n": 2339,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "recurrence_identity_error": {
+          "n": 2339,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "p50": 0,
+          "p95": 0,
+          "positive_fraction": 0.0
+        },
+        "last_operand_counts": {
+          "116,125,128": 250,
+          "128": 2089
+        }
+      },
+      "last_event_by_chip": {
+        "chip_0.log.gz": 18000,
+        "chip_1.log.gz": 18000,
+        "chip_2.log.gz": 18000,
+        "chip_3.log.gz": 18000
+      }
+    }
+  },
+  "identical_ordered_request_prefix": {
+    "104": 10885,
+    "120": 10397
+  },
+  "relative_throughput_change": 0.09176662396646096,
+  "scope": "Same C16 length128 program, inputs and runtime; 5 vs 4 total VCs, 10 vs 8 directional slots, depth2 unchanged. Capped at18000 cycles; mocked tensors; no full-job/numerical correctness claim."
+}
