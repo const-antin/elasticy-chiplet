@@ -154,7 +154,11 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     snapshot(hardware)
     os.environ.update(DAM_BUILD_JOBS='8', DAM_MOCK_TENSOR_READS='1', DAM_MOCK_TENSOR_WRITES='1')
-    model = backend.ensure_model(ROOT, 1, 2, 4)
+    # The model records the topology it was compiled for, and the runtime
+    # rejects a mismatch. Build for the 4x4 this sweep declares in TOPOLOGY
+    # and FLAGS, not the 2x2 default.
+    model = backend.ensure_model(ROOT, 1, 2, 4,
+                                 grid_x=TOPOLOGY['grid_x'], grid_y=TOPOLOGY['grid_y'])
     driver = backend.ensure_driver(ROOT)
     provenance = dict(**TOPOLOGY, revision=subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
