@@ -142,6 +142,7 @@ fn run_pipeline(
         }
 
         nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
+        nodes = hwsim::hwsim::passes::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
