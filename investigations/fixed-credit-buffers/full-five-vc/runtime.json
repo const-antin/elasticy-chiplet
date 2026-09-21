@@ -1,0 +1,16 @@
+{
+  "scalar_bits": 4,
+  "grid_x": 2,
+  "grid_y": 2,
+  "grid_n": 2,
+  "instructions": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/example/out/issue52-study/reverted_s1_c8/hybrid-five-vc-c16-length128-full/data/instructions.hex",
+  "data_dir": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/example/out/issue52-study/reverted_s1_c8/hybrid-five-vc-c16-length128-full/data",
+  "run_dir": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/example/out/issue52-study/reverted_s1_c8/hybrid-five-vc-c16-length128-full/sim",
+  "model": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/example/out/issue52-study/hybrid-five-vc-native-profile/node",
+  "credits": 1,
+  "period": 1,
+  "bypass": true,
+  "max_cycles": 500000,
+  "epoch_cycles": 256,
+  "quiet_cycles": 1100
+}
