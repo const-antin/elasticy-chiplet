@@ -19,7 +19,7 @@ round-robin allocation, parked grants, stopped requests, receiver backpressure,
 zero credits, bypass, and replacement of a consumed grant for the next cycle.
 Build outputs live in a temporary directory and do not touch chiplet model caches.
 
-Run the real DAM/process coordination tests with lightweight protocol-v4 peers:
+Run the real DAM/process coordination tests with lightweight protocol-v5 peers:
 
 ```sh
 python3 -m unittest discover -s sim/dam/tests/fabric -p test_runtime.py -v

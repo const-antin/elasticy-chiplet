@@ -76,6 +76,12 @@ module mkDamNode(Empty);
     Integer credits = 2 * (w + h);
     if (w > 64 || h > 64 || count > 1024)
         error("DAM node geometry exceeds the 64x64 coordinate/1024-lane capacity");
+`ifdef OFFCHIP_EXTERNAL_POOL
+    // Wants and grants ride 8 spare bits each way; a node with more off-chip
+    // clients than that would silently lose them.
+    if (valueOf(OFFCHIP_CREDIT_CLIENTS) > 8)
+        error("OFFCHIP_EXTERNAL_POOL carries at most 8 off-chip clients per node");
+`endif
     if (valueOf(SizeOf#(VCDataFlit)) > valueOf(WireBits) ||
         valueOf(SizeOf#(AnyGroupConfig)) > valueOf(ConfigBits))
         error("Hardware payload widths changed: update the checked BDPI ABI widths");
@@ -87,6 +93,17 @@ module mkDamNode(Empty);
         frame.wset(command);
     endrule
     Bit#(8) opcode = truncate(fromMaybe(0, frame.wget));
+`ifdef OFFCHIP_EXTERNAL_POOL
+    // One chip has one off-chip interface, but every DAM node used to own a
+    // whole token bucket, so aggregate bandwidth scaled with the node count
+    // (GH #49). The driver now arbitrates a single chip-wide pool: grants ride
+    // the begin frame's reserved word, wants ride spare status bits, so no
+    // extra round trip and no new BDPI entry points.
+    rule offchip_apply_grants (isValid(frame.wget));
+        Bit#(2112) cmd = fromMaybe(0, frame.wget);
+        sys.offchip_grants(extend(cmd[39:32]), extend(cmd[47:40]));
+    endrule
+`endif
     rule set_location (isValid(frame.wget) && opcode == 4);
         let xy <- node_location;
         let corner <- node_corner;
@@ -136,6 +153,12 @@ module mkDamNode(Empty);
             tx[i] = pack(lanes[i].sent);
         end
         Bit#(32) status = fromMaybe(0, status_snapshot.wget);
+`ifdef OFFCHIP_EXTERNAL_POOL
+        // Same want registers the local hub sampled, so the driver arbitrates
+        // on exactly the signal the in-node arbiter used to see.
+        status[15:8]  = truncate(sys.offchip_read_wants);
+        status[23:16] = truncate(sys.offchip_write_wants);
+`endif
         status[3] = pack(configured);
         status[4] = pack(started);
         status[5] = pack(located);

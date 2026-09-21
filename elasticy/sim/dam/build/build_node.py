@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
 DESIGNS = ELASTICY.parent / 'designs'
-PROTOCOL = 4
+PROTOCOL = 5
 
 sys.path.insert(0, str(DESIGNS))
 
@@ -109,6 +109,12 @@ def main():
         (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
         source_roots.append(layout_dir)
         layout_flags = ['-D', 'NODE_LAYOUT']
+        if design.mode == 'non-chiplet':
+            # One chip has one off-chip interface: the driver arbitrates a
+            # single credit pool instead of every node owning a bucket (GH #49).
+            # Separate chiplets legitimately have one pool each, so they keep
+            # the in-node arbiter.
+            layout_flags += ['-D', 'OFFCHIP_EXTERNAL_POOL']
     # Never add old chiplet build directories to the import path: their .bo
     # artifacts may have been compiled for a different GRID_N.
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})

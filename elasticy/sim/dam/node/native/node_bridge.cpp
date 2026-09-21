@@ -20,6 +20,10 @@ namespace {
 constexpr uint32_t magic = 0x43484c54, max_lanes = 1024, mask_capacity = 32;
 int socket_fd = -1;
 uint32_t dw = 0, cw = 0, grid_w = 0, grid_h = 0, lanes = 0, mask_words = 0;
+// Off-chip credit is arbitrated chip-wide by the driver (GH #49): one word of
+// grants per step, low 8 bits reads and next 8 writes, handed to the model in
+// the begin frame's reserved slot. Wants come back in spare status bits.
+uint32_t offchip_grants = 0;
 uint32_t input_mask[mask_capacity]{}, ready_mask[mask_capacity]{}, staged_mask[mask_capacity]{};
 bool frame_open = false, location_seen = false, start_seen = false;
 uint32_t frame_opcode = 0;
@@ -97,7 +101,7 @@ void connect_socket(uint32_t data_words, uint32_t config_words, uint32_t width, 
         ::setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) fail("socket timeout setup failed");
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) fail("socket connect failed");
     config.resize(cw); inputs.resize(lanes * dw); outputs.resize(lanes * dw);
-    for (uint32_t word : {magic, 4u, lanes, dw, cw, width, height}) write_word(word);
+    for (uint32_t word : {magic, 5u, lanes, dw, cw, width, height}) write_word(word);
 }
 }
 extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t config_words, uint32_t width, uint32_t height) {
@@ -111,6 +115,7 @@ extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t confi
     }
     if (frame_open || dw != data_words || cw != config_words || grid_w != width || grid_h != height) fail("invalid begin sequence/geometry");
     uint32_t opcode = read_word(), count = read_word(), input_count = read_word(), masks = read_word();
+    offchip_grants = read_word();
     if (opcode > 4 || masks != mask_words || input_count > lanes ||
         count != (opcode == 1 ? cw : opcode == 4 ? 4u : 0u)) fail("invalid request header");
     std::memset(ready_mask, 0, sizeof(ready_mask));
@@ -147,7 +152,7 @@ extern "C" void node_begin(uint32_t* result, uint32_t data_words, uint32_t confi
         if (inputs[(lane + 1) * dw - 1] >> 30) fail("data padding is nonzero");
     }
     // Fixed wide BDPI result: u32 opcode, reserved, 32 input words, 32 ready words.
-    result[0] = opcode; result[1] = 0;
+    result[0] = opcode; result[1] = offchip_grants;
     std::memcpy(result + 2, input_mask, sizeof(input_mask));
     std::memcpy(result + 34, ready_mask, sizeof(ready_mask));
     frame_open = true;
@@ -174,7 +179,8 @@ extern "C" void node_output(uint32_t lane, const uint32_t* data) {
     std::memcpy(outputs.data() + lane * dw, data, dw * sizeof(uint32_t));
 }
 extern "C" void node_end(uint64_t cycle, uint32_t flags, const uint32_t* rxmask, const uint32_t* txmask) {
-    if (!frame_open || (flags & ~63u)) fail("invalid response state/status");
+    // Bits 8..23 carry this node's off-chip wants; 6..7 and 24..31 stay reserved.
+    if (!frame_open || (flags & ~0x00FFFF3Fu)) fail("invalid response state/status");
     for (uint32_t i = 0; i < mask_capacity; ++i)
         if ((rxmask[i] & ~input_mask[i]) || txmask[i] != staged_mask[i]) fail("invalid response masks");
     uint32_t count = 0;

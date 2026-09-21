@@ -20,7 +20,7 @@ def cache(tmp_path, monkeypatch):
         builds.append((grid_n, opt) if design_path is None else (node_class, opt))
         for name in dam.artifact_names():
             (directory / name).write_text('compiled artifact')
-        metadata = {'grid_n': grid_n, 'protocol_version': 4, 'scalar_bits': scalar_bits,
+        metadata = {'grid_n': grid_n, 'protocol_version': 5, 'scalar_bits': scalar_bits,
                     'opt_level': opt, 'link_mode': link_mode}
         if design_path is not None:
             import design as design_lib

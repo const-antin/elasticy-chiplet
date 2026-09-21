@@ -169,7 +169,7 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
             if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode, node_class=node_class) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
-            expected = {'protocol_version': 4, 'scalar_bits': scalar_bits,
+            expected = {'protocol_version': 5, 'scalar_bits': scalar_bits,
                         'opt_level': opt_level, 'link_mode': link_mode}
             if design_path is not None:
                 # design_fingerprint in model.json records which design first
@@ -333,6 +333,20 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
                 raise ValueError('non-chiplet seams are on-chip wires and are never throttled; '
                                  'use a chiplet design to study boundary bandwidth')
             config['bypass'] = True
+            # One chip, one off-chip interface: the driver arbitrates a single
+            # token bucket (GH #49). These knobs exist so a run can be throttled
+            # below the stock rate to show the bound actually binds -- the stock
+            # rate is far above what most graphs ask for.
+            for key, name in (('offchip_read_refill', 'DAM_OFFCHIP_READ_REFILL'),
+                              ('offchip_write_refill', 'DAM_OFFCHIP_WRITE_REFILL'),
+                              ('offchip_refill_period', 'DAM_OFFCHIP_REFILL_PERIOD')):
+                value = os.environ.get(name)
+                if value is None:
+                    continue
+                if not value.isdigit() or (key.endswith('period') and int(value) < 1):
+                    raise ValueError(f'{name} must be a non-negative integer'
+                                     + (' >= 1' if key.endswith('period') else ''))
+                config[key] = int(value)
         model_dirs = sorted({Path(entry['model']).parent for entry in config['nodes']})
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])

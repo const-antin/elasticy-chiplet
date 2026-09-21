@@ -30,6 +30,10 @@ pub struct NodeHello {
 pub struct NodeReply {
     pub cycle: u64,
     pub status: u32,
+    /// Off-chip credit wants this node raised, bit j per client (IO first, then
+    /// PMU), carried in spare status bits. The chip-wide pool arbitrates them.
+    pub offchip_read_wants: u8,
+    pub offchip_write_wants: u8,
     pub received: Vec<bool>,
     pub outputs: Vec<(u32, Vec<u32>)>,
 }
@@ -141,7 +145,7 @@ impl NodeWorker {
             stream.set_write_timeout(Some(timeout))?;
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             ensure!(
-                read_word(&mut stream)? == 4,
+                read_word(&mut stream)? == 5,
                 "unsupported node protocol version"
             );
             let hello = NodeHello {
@@ -208,7 +212,7 @@ impl NodeWorker {
         corner_y: u32,
     ) -> Result<NodeReply> {
         let ready = vec![false; self.hello.lanes as usize];
-        self.step(4, &[x, y, corner_x, corner_y], &[], &ready)
+        self.step(4, &[x, y, corner_x, corner_y], &[], &ready, 0)
     }
 
     pub fn step(
@@ -217,6 +221,7 @@ impl NodeWorker {
         config: &[u32],
         inputs: &[(u32, Vec<u32>)],
         ready: &[bool],
+        offchip_grants: u32,
     ) -> Result<NodeReply> {
         ensure!(!self.finished, "node already finished");
         ensure!(
@@ -272,6 +277,7 @@ impl NodeWorker {
             config.len() as u32,
             inputs.len() as u32,
             mask_words as u32,
+            offchip_grants,
         ] {
             append_word(&mut bytes, word);
         }
@@ -344,7 +350,9 @@ impl NodeWorker {
         let lo = read_word(&mut self.stream)? as u64;
         let cycle = lo | ((read_word(&mut self.stream)? as u64) << 32);
         let status = read_word(&mut self.stream)?;
-        ensure!(status & !63 == 0, "unknown node status bits");
+        // Bits 8..23 carry off-chip credit wants for the chip-wide pool
+        // (GH #49); 6..7 and 24..31 remain reserved.
+        ensure!(status & !0x00FF_FF3F == 0, "unknown node status bits");
         let expected_ack = match opcode {
             1 => 8,
             2 => 16,
@@ -401,6 +409,8 @@ impl NodeWorker {
         Ok(NodeReply {
             cycle,
             status,
+            offchip_read_wants: ((status >> 8) & 0xFF) as u8,
+            offchip_write_wants: ((status >> 16) & 0xFF) as u8,
             received,
             outputs,
         })
@@ -420,7 +430,9 @@ impl NodeWorker {
     fn finish_inner(&mut self) -> Result<()> {
         let words = (self.hello.lanes + 31) / 32;
         let mut bytes = Vec::new();
-        for word in [3, 0, 0, words] {
+        // The off-chip grants word is part of every request header, shutdown
+        // included; omitting it desynchronises the frame and the node hangs.
+        for word in [3, 0, 0, words, 0] {
             append_word(&mut bytes, word);
         }
         for _ in 0..words {

@@ -29,6 +29,8 @@ Desktop.ini
 *.log.gz
 # ...except the validation evidence under docs/, which is committed on purpose.
 !docs/validation/**
+# That negation is broad enough to re-include bytecode caches; it should not.
+docs/validation/**/__pycache__/
 
 # Compiled shared libraries -- machine-specific, rebuild from source.
 *.dylib
