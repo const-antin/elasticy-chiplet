@@ -76,6 +76,25 @@ struct Config {
     epoch_cycles: u64,
     #[serde(default = "quiet_cycles")]
     quiet_cycles: u64,
+    /// Chip-wide off-chip refill per cycle, defaulting to the hardware's
+    /// OFFCHIP_READ/WRITE_REFILL_PER_CYCLE. Exposed so a sweep can throttle the
+    /// single pool and show the bound actually binds: at the stock rate this
+    /// fabric's workloads never approach one chip's bandwidth.
+    #[serde(default = "offchip_read_refill")]
+    offchip_read_refill: u32,
+    #[serde(default = "offchip_write_refill")]
+    offchip_write_refill: u32,
+    #[serde(default = "offchip_refill_period")]
+    offchip_refill_period: u64,
+}
+fn offchip_refill_period() -> u64 {
+    1
+}
+fn offchip_read_refill() -> u32 {
+    2
+}
+fn offchip_write_refill() -> u32 {
+    1
 }
 #[derive(Clone, Deserialize)]
 struct Model {
@@ -109,6 +128,168 @@ struct Model {
     #[serde(default)]
     grid_y: usize,
 }
+/// Chip-wide off-chip credit pool, shared by every DAM node.
+///
+/// One chip has one off-chip interface. Each `ModernHeteroSystem` used to
+/// instantiate its own token bucket, so a `CHIPS_X * CHIPS_Y` run had that many
+/// independent pools and aggregate off-chip bandwidth scaled with the node
+/// count -- 16x on the 4x4 fabric (GH #49). This replaces them with a single
+/// bucket arbitrated here.
+///
+/// Nodes advance independently inside an epoch, so the pool rendezvouses every
+/// cycle: each node deposits its wants, the last arrival arbitrates for all of
+/// them, and everyone reads its grants. Round-robin across a flattened client
+/// list gives the same fairness the in-node arbiter had, now chip-wide.
+struct OffChipPool {
+    state: Mutex<PoolState>,
+    ready: Condvar,
+    nodes: usize,
+    read_refill: u32,
+    write_refill: u32,
+    read_max: u32,
+    write_max: u32,
+    /// Refill every `period` cycles, so rates below one credit per cycle are
+    /// expressible. Needed to make the bound bind: at the stock rate these
+    /// workloads use ~10% of one chip and the cap never engages.
+    period: u64,
+}
+struct PoolState {
+    cycle: u64,
+    arrived: usize,
+    read_wants: Vec<u8>,
+    write_wants: Vec<u8>,
+    grants: Vec<u32>,
+    read_pool: u32,
+    write_pool: u32,
+    rr: usize,
+    read_grants: u64,
+    write_grants: u64,
+    failed: bool,
+}
+
+impl OffChipPool {
+    fn new(nodes: usize, read_refill: u32, write_refill: u32, read_max: u32, write_max: u32, period: u64) -> Self {
+        Self {
+            state: Mutex::new(PoolState {
+                cycle: 0,
+                arrived: 0,
+                read_wants: vec![0; nodes],
+                write_wants: vec![0; nodes],
+                grants: vec![0; nodes],
+                read_pool: read_max,
+                write_pool: write_max,
+                rr: 0,
+                read_grants: 0,
+                write_grants: 0,
+                failed: false,
+            }),
+            ready: Condvar::new(),
+            nodes,
+            read_refill,
+            write_refill,
+            read_max,
+            write_max,
+            period: period.max(1),
+        }
+    }
+
+    /// Deposit this node's wants for `cycle` and return its grants once every
+    /// node has reported. Returns zero grants if the run is being torn down, so
+    /// a failing peer cannot wedge the others here.
+    fn exchange(&self, index: usize, cycle: u64, read_wants: u8, write_wants: u8) -> u32 {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while state.cycle != cycle && !state.failed {
+            // A node reached the next cycle before the previous round closed.
+            state = self.ready.wait(state).unwrap_or_else(|p| p.into_inner());
+        }
+        if state.failed {
+            return 0;
+        }
+        state.read_wants[index] = read_wants;
+        state.write_wants[index] = write_wants;
+        state.arrived += 1;
+        if state.arrived == self.nodes {
+            self.arbitrate(&mut state);
+            state.arrived = 0;
+            state.cycle = cycle + 1;
+            self.ready.notify_all();
+            return state.grants[index];
+        }
+        let want_cycle = cycle;
+        while state.cycle == want_cycle && !state.failed {
+            state = self.ready.wait(state).unwrap_or_else(|p| p.into_inner());
+        }
+        if state.failed { 0 } else { state.grants[index] }
+    }
+
+    /// Round-robin over (node, client) pairs, debiting one shared bucket.
+    fn arbitrate(&self, state: &mut PoolState) {
+        if state.cycle % self.period == 0 {
+            state.read_pool = (state.read_pool + self.read_refill).min(self.read_max);
+            state.write_pool = (state.write_pool + self.write_refill).min(self.write_max);
+        }
+        for g in state.grants.iter_mut() {
+            *g = 0;
+        }
+        let slots = self.nodes * 8;
+        let start = state.rr;
+        let mut next_rr = start;
+        for k in 0..slots {
+            let slot = (start + k) % slots;
+            let (node, client) = (slot / 8, slot % 8);
+            if state.read_pool == 0 {
+                break;
+            }
+            if state.read_wants[node] >> client & 1 == 1 {
+                state.read_pool -= 1;
+                state.grants[node] |= 1 << client;
+                state.read_grants += 1;
+                next_rr = (slot + 1) % slots;
+            }
+        }
+        for k in 0..slots {
+            let slot = (start + k) % slots;
+            let (node, client) = (slot / 8, slot % 8);
+            if state.write_pool == 0 {
+                break;
+            }
+            if state.write_wants[node] >> client & 1 == 1 {
+                state.write_pool -= 1;
+                state.grants[node] |= 1 << (8 + client);
+                state.write_grants += 1;
+            }
+        }
+        state.rr = next_rr;
+    }
+
+    /// Release every waiter so a failing node cannot leave peers blocked.
+    fn abort(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.failed = true;
+        self.ready.notify_all();
+    }
+
+    /// Grants issued, plus the number of completed rendezvous rounds. The
+    /// round count is what an achieved rate must be divided by: it is the
+    /// window the bucket refilled over, not the run's cycle count.
+    fn totals(&self) -> (u64, u64, u64) {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (state.read_grants, state.write_grants, state.cycle)
+    }
+}
+
+/// Releases everyone waiting at the pool rendezvous when a node's context
+/// leaves, however it leaves. Without this an erroring node strands its peers
+/// in the condvar, where the epoch's abort check cannot reach them.
+struct PoolGuard(Option<Arc<OffChipPool>>);
+impl Drop for PoolGuard {
+    fn drop(&mut self) {
+        if let Some(pool) = &self.0 {
+            pool.abort();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Control {
     opcode: u32,
@@ -149,6 +330,13 @@ struct NodeReport {
 struct Report {
     grid: (usize, usize),
     grid_n: usize,
+    /// Chip-wide off-chip grants actually issued, and the pool that bounded
+    /// them. Zero pool fields mean per-node buckets (chiplet mode).
+    offchip_read_grants: u64,
+    offchip_write_grants: u64,
+    offchip_pool_cycles: u64,
+    offchip_read_refill: u32,
+    offchip_write_refill: u32,
     design: Option<String>,
     design_mode: Option<String>,
     channel_depth: usize,
@@ -471,24 +659,32 @@ pub fn run(path: &Path) -> Result<()> {
             serde_json::from_slice(&fs::read(path.parent().unwrap().join("model.json"))?)?;
         ensure!(
             !(candidate.protocol_version == 4 && (candidate.control_bits != 0 || candidate.transport_mode != 0)),
-            "pre-merge typed-v4 model is ambiguous; rebuild it with protocol5"
+            "pre-merge typed-v4 model is ambiguous; rebuild it with protocol6"
         );
         let expected = geometries[if planned { index } else { 0 }];
         let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?;
         if planned { geometries[index] = geometry; } else { geometries.fill(geometry); }
         ensure!(
-            matches!(candidate.protocol_version, 3 | 4 | 5)
-                && (candidate.protocol_version == 5 || candidate.transport_mode == 0)
+            matches!(candidate.protocol_version, 3 | 4 | 5 | 6)
+                && (candidate.protocol_version >= 5 || candidate.transport_mode == 0)
                 && (planned || candidate.grid_n == Some(config.grid_n))
                 && (candidate.width, candidate.height, candidate.lanes)
                     == (geometry.width, geometry.height, geometry.lanes),
             "model geometry/protocol does not match requested fabric: {}",
             path.display()
         );
-        if candidate.protocol_version == 5 {
+        if candidate.protocol_version >= 5 {
             ensure!((candidate.grid_x, candidate.grid_y) == (config.grid_x, config.grid_y),
                 "compiled model topology differs from requested fabric");
         }
+        // A pre-v6 model cannot report off-chip credit wants, so the chip-wide
+        // pool would see no demand and grant nothing -- silently strangling
+        // off-chip traffic instead of failing (GH #49).
+        ensure!(
+            candidate.protocol_version >= 6 || config.design_mode.as_deref() != Some("non-chiplet"),
+            "a one-chip design needs a protocol6 model for chip-wide off-chip credit: {}",
+            path.display()
+        );
         if planned {
             if let Some(expected) = config.nodes[index].class.as_deref() {
                 ensure!(
@@ -528,6 +724,21 @@ pub fn run(path: &Path) -> Result<()> {
         "data_dir/instructions.hex differs from configured instruction file"
     );
     let count = config.grid_x * config.grid_y;
+    // One chip means one off-chip interface. Separate chiplets legitimately
+    // have one pool each, so they keep the in-node arbiter (GH #49).
+    let offchip_pool: Option<Arc<OffChipPool>> =
+        if config.design_mode.as_deref() == Some("non-chiplet") {
+            Some(Arc::new(OffChipPool::new(
+                count,
+                config.offchip_read_refill,
+                config.offchip_write_refill,
+                config.offchip_read_refill.max(1),
+                config.offchip_write_refill.max(1),
+                config.offchip_refill_period,
+            )))
+        } else {
+            None
+        };
     let bandwidth_start = 8 * count as u64;
     let start_cycle = (9 + configs.len() as u64).max(bandwidth_start + 1);
     ensure!(
@@ -602,6 +813,7 @@ pub fn run(path: &Path) -> Result<()> {
             tx.attach_sender(&context);
         }
         let cfg = config.clone();
+        let pool = offchip_pool.clone();
         let geometry = geometries[index];
         let model_path = if planned {
             config.nodes[index].model.clone()
@@ -682,6 +894,12 @@ pub fn run(path: &Path) -> Result<()> {
                         )
                     })
                     .collect();
+                let _pool_guard = PoolGuard(pool.clone());
+                // Grants for cycle t are arbitrated from the wants every node
+                // reported for t-1, which sits inside the latency the in-node
+                // hub already had (it sampled wants and published grants
+                // through ConfigRegs).
+                let mut offchip_grants = 0u32;
                 let mut begin = 0;
                 loop {
                     let end = (begin + cfg.epoch_cycles).min(cfg.max_cycles);
@@ -764,7 +982,8 @@ pub fn run(path: &Path) -> Result<()> {
                                 opcode == 0 || incoming.is_empty(),
                                 "traffic during global configuration"
                             );
-                            let reply = worker.step(opcode, words, &incoming, &ready)?;
+                            let reply =
+                                worker.step(opcode, words, &incoming, &ready, offchip_grants)?;
                             ensure!(reply.status & 1 != 0, "hardware location uninitialized");
                             ensure!(
                                 reply.received.len() == geometry.lanes,
@@ -829,7 +1048,24 @@ pub fn run(path: &Path) -> Result<()> {
                             sent: reply.outputs.len() as u64,
                             received: reply.received.iter().filter(|&&v| v).count() as u64,
                         });
+                        // Publish this cycle BEFORE blocking at the rendezvous.
+                        // A peer waiting on a channel from this node needs our
+                        // time to advance to know nothing more is coming at the
+                        // old tick; blocking first deadlocks the pair, the same
+                        // rule Epochs::arrive documents for epoch boundaries.
                         time.advance(Time::new((cycle+1)*clock_scale));
+                        // Every node meets here each cycle so one shared bucket
+                        // can be arbitrated chip-wide; nodes otherwise run a
+                        // whole epoch independently.
+                        offchip_grants = match &pool {
+                            Some(p) => p.exchange(
+                                index,
+                                cycle,
+                                reply.offchip_read_wants,
+                                reply.offchip_write_wants,
+                            ),
+                            None => 0,
+                        };
                     }
                     // Publishing E before the coordination wait is essential for causality.
                     ensure!(
@@ -916,7 +1152,12 @@ pub fn run(path: &Path) -> Result<()> {
     nodes.sort_by_key(|n| n.index);
     ensure!(nodes.len() == count, "missing node completion reports");
     let nodes = std::mem::take(&mut *nodes);
+    let (oc_reads, oc_writes, oc_cycles) = offchip_pool.as_ref().map_or((0, 0, 0), |p| p.totals());
     let report = Report { grid: (config.grid_x, config.grid_y), grid_n: config.grid_n,
+        offchip_read_grants: oc_reads, offchip_write_grants: oc_writes,
+        offchip_pool_cycles: oc_cycles,
+        offchip_read_refill: offchip_pool.as_ref().map_or(0, |_| config.offchip_read_refill),
+        offchip_write_refill: offchip_pool.as_ref().map_or(0, |_| config.offchip_write_refill),
         design: config.design.clone(), design_mode: config.design_mode.clone(),
         channel_depth, host_ticks_per_cycle: clock_scale, transport_mode: model.transport_mode,
         directed_channels: mesh.len(), instructions: config_count,
@@ -943,6 +1184,87 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// Drive every node through one pool cycle and return each node's grants.
+    fn pool_cycle(pool: &Arc<OffChipPool>, cycle: u64, wants: &[(u8, u8)]) -> Vec<u32> {
+        let handles: Vec<_> = wants
+            .iter()
+            .enumerate()
+            .map(|(index, &(rd, wr))| {
+                let pool = Arc::clone(pool);
+                std::thread::spawn(move || pool.exchange(index, cycle, rd, wr))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    #[test]
+    fn pool_caps_aggregate_reads_across_nodes() {
+        // The #49 bug: sixteen nodes each owning a bucket served sixteen reads
+        // per cycle. One shared bucket must serve the chip's rate, no matter
+        // how many nodes ask.
+        let pool = Arc::new(OffChipPool::new(4, 2, 1, 2, 1, 1));
+        let wants = vec![(0b11u8, 0b1u8); 4];
+        for cycle in 0..8 {
+            let grants = pool_cycle(&pool, cycle, &wants);
+            let reads: u32 = grants.iter().map(|g| (g & 0xFF).count_ones()).sum();
+            let writes: u32 = grants.iter().map(|g| (g >> 8 & 0xFF).count_ones()).sum();
+            assert_eq!(reads, 2, "cycle {cycle}: eight clients asked, chip serves 2");
+            assert_eq!(writes, 1, "cycle {cycle}: chip serves 1 write");
+        }
+        assert_eq!(pool.totals(), (16, 8, 8));
+    }
+
+    #[test]
+    fn pool_period_expresses_sub_cycle_rates() {
+        // refill 1 every 16 cycles = 0.0625 reads/cycle, the setting used to
+        // show the cap binds on a workload that wants ~0.2/cycle.
+        let pool = Arc::new(OffChipPool::new(2, 1, 1, 1, 1, 16));
+        let wants = vec![(0xFFu8, 0u8); 2];
+        let mut granted = 0u32;
+        for cycle in 0..64 {
+            let grants = pool_cycle(&pool, cycle, &wants);
+            granted += grants.iter().map(|g| (g & 0xFF).count_ones()).sum::<u32>();
+        }
+        assert_eq!(granted, 4, "64 cycles at one credit per 16 is four reads");
+    }
+
+    #[test]
+    fn pool_round_robin_does_not_starve_a_node() {
+        // One credit per cycle and two permanently hungry nodes: each must get
+        // half, or a node behind a greedy peer never reaches memory.
+        let pool = Arc::new(OffChipPool::new(2, 1, 1, 1, 1, 1));
+        let wants = vec![(0b1u8, 0u8); 2];
+        let mut per_node = [0u32; 2];
+        for cycle in 0..20 {
+            for (node, grant) in pool_cycle(&pool, cycle, &wants).iter().enumerate() {
+                per_node[node] += grant & 0xFF;
+            }
+        }
+        assert_eq!(per_node, [10, 10]);
+    }
+
+    #[test]
+    fn pool_abort_releases_waiters() {
+        // A node that dies mid-cycle must not strand its peers in the condvar.
+        let pool = Arc::new(OffChipPool::new(2, 2, 1, 2, 1, 1));
+        let waiter = {
+            let pool = Arc::clone(&pool);
+            std::thread::spawn(move || pool.exchange(0, 0, 1, 0))
+        };
+        let (tx, rx) = mpsc::channel();
+        let closer = {
+            let pool = Arc::clone(&pool);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                pool.abort();
+                tx.send(()).unwrap();
+            })
+        };
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(waiter.join().unwrap(), 0, "aborted exchange grants nothing");
+        closer.join().unwrap();
+    }
 
     #[test]
     fn instruction_capacity_matches_hardware() {

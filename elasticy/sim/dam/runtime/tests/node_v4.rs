@@ -77,31 +77,32 @@ fn v4_hello_and_lane_payloads() -> anyhow::Result<()> {
         let mut narrow = vec![0; words as usize];
         narrow[0] = 1 << bit;
         let records = [(0, full), (credit_lane as u32, narrow)];
-        let reply = worker.step(0, &[], &records, &ready)?;
+        let reply = worker.step(0, &[], &records, &ready, 0)?;
         assert!(reply.received[0] && reply.received[credit_lane as usize]);
         assert_eq!(reply.outputs, records);
         let mut bad = vec![0; words as usize];
         bad[0] = 1 << (bit + 1);
         assert!(worker
-            .step(0, &[], &[(credit_lane as u32, bad)], &ready)
+            .step(0, &[], &[(credit_lane as u32, bad)], &ready, 0)
             .is_err());
         assert!(worker
             .step(
                 0,
                 &[],
                 &[(0, vec![0; words as usize]), (0, vec![0; words as usize])],
-                &ready
+                &ready,
+                0,
             )
             .is_err());
         if lanes == 190 {
             let mut bad_data = vec![0; words as usize];
             bad_data[42] = 1 << 20;
-            assert!(worker.step(0, &[], &[(0, bad_data)], &ready).is_err());
+            assert!(worker.step(0, &[], &[(0, bad_data)], &ready, 0).is_err());
             let mut bad_control = vec![0; words as usize];
             bad_control[15] = 1;
-            assert!(worker.step(0, &[], &[(38, bad_control)], &ready).is_err());
+            assert!(worker.step(0, &[], &[(38, bad_control)], &ready, 0).is_err());
         }
-        assert_eq!(worker.step(0, &[], &[], &ready)?.cycle, 2);
+        assert_eq!(worker.step(0, &[], &[], &ready, 0)?.cycle, 2);
         worker.finish()?;
     }
     Ok(())
@@ -136,9 +137,9 @@ fn bad_v4_replies_poison_worker() -> anyhow::Result<()> {
         worker.set_location(0, 0)?;
         let mut ready = vec![false; worker.hello.lanes as usize];
         ready[lane] = true;
-        let result = worker.step(0, &[], &[(lane as u32, vec![0; words])], &ready);
+        let result = worker.step(0, &[], &[(lane as u32, vec![0; words])], &ready, 0);
         assert!(result.is_err(), "accepted {case}");
-        assert!(worker.step(0, &[], &[], &ready).is_err());
+        assert!(worker.step(0, &[], &[], &ready, 0).is_err());
     }
     Ok(())
 }

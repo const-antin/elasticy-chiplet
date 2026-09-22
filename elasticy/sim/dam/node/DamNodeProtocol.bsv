@@ -32,7 +32,10 @@ typedef `DAM_CONFIG_BITS ConfigBits;
 
 import "BDPI" function ActionValue#(Bit#(64)) node_location();
 import "BDPI" function ActionValue#(Bit#(64)) node_corner();
-import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v5(
+// v6 = the v5 transport descriptor plus the chip-wide off-chip grants word in
+// the request header (GH #49). The two landed on "5" independently, so the
+// merged frame layout takes its own number rather than overloading theirs.
+import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v6(
     Bit#(32) dataWords, Bit#(32) configWords, Bit#(32) width, Bit#(32) height,
     Bit#(32) mode, Bit#(32) dataBits, Bit#(32) controlBits,
     Bit#(32) dataVCs, Bit#(32) dataDepth, Bit#(32) controlDepth,
@@ -53,7 +56,7 @@ function ActionValue#(Bit#(2112)) damBegin()
 `endif
     return actionvalue
 `ifdef HYBRID_VC
-        let command <- node_begin_v5(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v6(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
@@ -61,7 +64,7 @@ function ActionValue#(Bit#(2112)) damBegin()
             fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridDataVCs)),
             fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)));
 `else
-        let command <- node_begin_v5(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v6(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             0,fromInteger(valueOf(SizeOf#(VCDataFlit))),fromInteger(valueOf(SizeOf#(VCCreditFlit))),

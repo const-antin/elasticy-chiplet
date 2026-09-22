@@ -4,13 +4,13 @@ import Types::*;
 import HybridVCProtocol::*;
 
 `ifndef HYBRID_DATA_VCS
-`define HYBRID_DATA_VCS 4
+`define HYBRID_DATA_VCS 5
 `endif
 `ifndef HYBRID_E2E_VCS
 `define HYBRID_E2E_VCS 1
 `endif
 `ifndef HYBRID_DIRECTION_SLOTS
-`define HYBRID_DIRECTION_SLOTS 8
+`define HYBRID_DIRECTION_SLOTS 10
 `endif
 `ifndef HYBRID_DESTINATION_SLOTS
 `define HYBRID_DESTINATION_SLOTS 24

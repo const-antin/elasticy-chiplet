@@ -70,6 +70,10 @@ impl NodeHello {
 pub struct NodeReply {
     pub cycle: u64,
     pub status: u32,
+    /// Off-chip credit wants this node raised, bit j per client (IO first, then
+    /// PMU), carried in spare status bits. The chip-wide pool arbitrates them.
+    pub offchip_read_wants: u8,
+    pub offchip_write_wants: u8,
     pub received: Vec<bool>,
     pub outputs: Vec<(u32, Vec<u32>)>,
 }
@@ -182,7 +186,7 @@ impl NodeWorker {
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             let version = read_word(&mut stream)?;
             ensure!(
-                version == 3 || version == 4 || version == 5,
+                version == 3 || version == 4 || version == 5 || version == 6,
                 "unsupported node protocol version"
             );
             let mut hello = NodeHello {
@@ -202,7 +206,7 @@ impl NodeWorker {
                 grid_x: 0,
                 grid_y: 0,
             };
-            if version == 5 {
+            if version >= 5 {
                 hello.transport_mode = read_word(&mut stream)?;
                 hello.data_bits = read_word(&mut stream)?;
                 hello.control_bits = read_word(&mut stream)?;
@@ -327,9 +331,9 @@ impl NodeWorker {
         let ready = vec![false; self.hello.lanes as usize];
         if self.hello.protocol_version == 3 {
             ensure!(corner_x == x && corner_y == y, "v3 cannot relocate a chip slice");
-            self.step(4, &[x, y], &[], &ready)
+            self.step(4, &[x, y], &[], &ready, 0)
         } else {
-            self.step(4, &[x, y, corner_x, corner_y], &[], &ready)
+            self.step(4, &[x, y, corner_x, corner_y], &[], &ready, 0)
         }
     }
 
@@ -339,6 +343,7 @@ impl NodeWorker {
         config: &[u32],
         inputs: &[(u32, Vec<u32>)],
         ready: &[bool],
+        offchip_grants: u32,
     ) -> Result<NodeReply> {
         ensure!(!self.finished, "node already finished");
         ensure!(
@@ -389,13 +394,13 @@ impl NodeWorker {
         let mask_words = (self.hello.lanes as usize + 31) / 32;
         let mut input_mask = vec![false; ready.len()];
         let mut bytes = Vec::new();
-        for word in [
-            opcode,
-            config.len() as u32,
-            inputs.len() as u32,
-            mask_words as u32,
-        ] {
+        for word in [opcode, config.len() as u32, inputs.len() as u32, mask_words as u32] {
             append_word(&mut bytes, word);
+        }
+        // Only v6 has the chip-wide off-chip grants word. Older models predate
+        // the pool and would read it as part of the ready mask.
+        if self.hello.protocol_version >= 6 {
+            append_word(&mut bytes, offchip_grants);
         }
         for word in pack_mask(ready) {
             append_word(&mut bytes, word);
@@ -468,7 +473,12 @@ impl NodeWorker {
         let lo = read_word(&mut self.stream)? as u64;
         let cycle = lo | ((read_word(&mut self.stream)? as u64) << 32);
         let status = read_word(&mut self.stream)?;
-        ensure!(status & !63 == 0, "unknown node status bits");
+        // Bits 8..23 carry off-chip credit wants for the chip-wide pool
+        // (GH #49); 6..7 and 24..31 remain reserved.
+        // Bits 8..23 carry off-chip credit wants from v6 (GH #49); 6..7 and
+        // 24..31 remain reserved, and pre-v6 models must leave 6..31 clear.
+        let reserved = if self.hello.protocol_version >= 6 { !0x00FF_FF3F } else { !63 };
+        ensure!(status & reserved == 0, "unknown node status bits");
         let expected_ack = match opcode {
             1 => 8,
             2 => 16,
@@ -501,7 +511,7 @@ impl NodeWorker {
             }
         }
         ensure!(
-            self.hello.protocol_version != 5
+            self.hello.protocol_version < 5
                 || self.hello.transport_mode != 1
                 || received == inputs,
             "hybrid input was not acknowledged"
@@ -531,6 +541,8 @@ impl NodeWorker {
         Ok(NodeReply {
             cycle,
             status,
+            offchip_read_wants: if self.hello.protocol_version >= 6 { ((status >> 8) & 0xFF) as u8 } else { 0 },
+            offchip_write_wants: if self.hello.protocol_version >= 6 { ((status >> 16) & 0xFF) as u8 } else { 0 },
             received,
             outputs,
         })
@@ -550,8 +562,13 @@ impl NodeWorker {
     fn finish_inner(&mut self) -> Result<()> {
         let words = (self.hello.lanes + 31) / 32;
         let mut bytes = Vec::new();
+        // The off-chip grants word is part of every v6 request header, shutdown
+        // included; omitting it desynchronises the frame and the node hangs.
         for word in [3, 0, 0, words] {
             append_word(&mut bytes, word);
+        }
+        if self.hello.protocol_version >= 6 {
+            append_word(&mut bytes, 0);
         }
         for _ in 0..words {
             append_word(&mut bytes, 0);

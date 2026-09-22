@@ -70,6 +70,17 @@ interface ModernHeteroSystem;
     (* always_ready *)
     method Bool is_any_active;
     method Action print_all_pmu_stats();
+`ifdef OFFCHIP_EXTERNAL_POOL
+    // One chip cut into DAM nodes has ONE off-chip interface, but each node
+    // instantiated its own token bucket, so aggregate bandwidth scaled with the
+    // node count (GH #49). Here the node reports its clients' wants and consumes
+    // grants arbitrated chip-wide. Client j is IO j for j < NUM_IO, else
+    // PMU (j - NUM_IO), matching the local hub's numbering.
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_write_wants;
+    method Action offchip_grants(Bit#(OFFCHIP_HUB_MAX_CLIENTS) reads,
+                                 Bit#(OFFCHIP_HUB_MAX_CLIENTS) writes);
+`endif
     // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
     // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
 `ifdef HYBRID_VC
@@ -160,6 +171,16 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         return fromInteger(valueOf(OFFCHIP_WRITE_OC_TILE_CREDITS));
     endfunction
 
+`ifdef OFFCHIP_EXTERNAL_POOL
+    // Grants land one cycle after the wants that earned them, which is inside
+    // the latency the local hub already had: it samples wants into ConfigRegs
+    // and publishes grants through more ConfigRegs, so want->grant was never
+    // same-cycle here either.
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) ext_rd_grant <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) ext_wr_grant <- replicateM(mkConfigReg(False));
+    function Bool ocReadGranted(Integer j) = readReg(ext_rd_grant[j]);
+    function Bool ocWriteGranted(Integer j) = readReg(ext_wr_grant[j]);
+`else
     OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
         n_oci,
         fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
@@ -171,6 +192,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fnOcWriteWant,
         fnOcWriteCost
     );
+    function Bool ocReadGranted(Integer j) = oc_hub.read_granted(fromInteger(j));
+    function Bool ocWriteGranted(Integer j) = oc_hub.write_granted(fromInteger(j));
+`endif
 
 `ifdef NODE_LAYOUT
     // Grid positions read from the design's tile map (designs/emit_bsv.py).
@@ -272,14 +296,14 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     for (Integer i = 0; i < n_io; i = i + 1) begin
         rule oc_drive_io_grants;
-            io_units[i].offchip_read_credit_grant(oc_hub.read_granted(fromInteger(i)));
-            io_units[i].offchip_write_credit_grant(oc_hub.write_granted(fromInteger(i)));
+            io_units[i].offchip_read_credit_grant(ocReadGranted(i));
+            io_units[i].offchip_write_credit_grant(ocWriteGranted(i));
         endrule
     end
     for (Integer i = 0; i < n_pmu; i = i + 1) begin
         rule oc_drive_pmu_grants;
-            pmu_units[i].offchip_read_credit_grant(oc_hub.read_granted(fromInteger(n_io + i)));
-            pmu_units[i].offchip_write_credit_grant(oc_hub.write_granted(fromInteger(n_io + i)));
+            pmu_units[i].offchip_read_credit_grant(ocReadGranted(n_io + i));
+            pmu_units[i].offchip_write_credit_grant(ocWriteGranted(n_io + i));
         endrule
     end
 
@@ -295,8 +319,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         for (Integer j = 0; j < n_oci; j = j + 1) begin
             Bool rw = readReg(oc_rd_want[j]);
             Bool ww = readReg(oc_wr_want[j]);
-            Bool rg = oc_hub.read_granted(fromInteger(j));
-            Bool wg = oc_hub.write_granted(fromInteger(j));
+            Bool rg = ocReadGranted(j);
+            Bool wg = ocWriteGranted(j);
             if (rw && !rg) rd_s = rd_s + 1;
             if (ww && !wg) wr_s = wr_s + 1;
             if (rg) rd_g = rd_g + 1;
@@ -711,6 +735,28 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
             pmu_units[i].print_pmu_stats();
     endmethod
+
+`ifdef OFFCHIP_EXTERNAL_POOL
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
+        Bit#(OFFCHIP_HUB_MAX_CLIENTS) w = 0;
+        for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1)
+            w[j] = pack(readReg(oc_rd_want[j]));
+        return w;
+    endmethod
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_write_wants;
+        Bit#(OFFCHIP_HUB_MAX_CLIENTS) w = 0;
+        for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1)
+            w[j] = pack(readReg(oc_wr_want[j]));
+        return w;
+    endmethod
+    method Action offchip_grants(Bit#(OFFCHIP_HUB_MAX_CLIENTS) reads,
+                                 Bit#(OFFCHIP_HUB_MAX_CLIENTS) writes);
+        for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1) begin
+            ext_rd_grant[j] <= unpack(reads[j]);
+            ext_wr_grant[j] <= unpack(writes[j]);
+        end
+    endmethod
+`endif
 
 
 endmodule

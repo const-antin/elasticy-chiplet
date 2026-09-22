@@ -58,7 +58,21 @@ without changing the user's input configuration.
 `credits`, `period`, and `bypass` select runtime boundary bandwidth between
 chiplets. Defaults are 1, 1, and false. A one-chip fabric's node seams are cuts
 through on-chip wiring and are never throttled, so `bypass` is forced there and
-`"bypass": false` is rejected rather than quietly ignored. `max_cycles`, `epoch_cycles`, and `quiet_cycles` default to
+`"bypass": false` is rejected rather than quietly ignored.
+
+Off-chip bandwidth is separate. A chiplet owns its own memory interface, so each
+node keeps its in-hardware token bucket. A one-chip fabric has exactly one
+interface no matter how many nodes it is cut into, so the driver arbitrates a
+single chip-wide bucket instead (GH #49): nodes publish their clients' credit
+wants in the per-cycle frame and consume grants from the next one, with no extra
+round trip. `offchip_read_refill`, `offchip_write_refill` and
+`offchip_refill_period` (defaults 2, 1, 1 -- the hardware rate) set that bucket,
+and the environment variables `DAM_OFFCHIP_READ_REFILL`,
+`DAM_OFFCHIP_WRITE_REFILL` and `DAM_OFFCHIP_REFILL_PERIOD` override them for a
+run. A period above 1 expresses rates below one credit per cycle, which is what
+it takes to make the cap bind: current graphs ask for roughly a tenth of the
+hardware rate. `report.json` records `offchip_read_grants` and
+`offchip_write_grants` so the achieved rate can be checked against the cap. `max_cycles`, `epoch_cycles`, and `quiet_cycles` default to
 1000000, 256, and 20. `--timeout-secs` defaults to 600 and terminates the whole
 driver/worker process group on timeout. `--log` chooses the merged log path.
 

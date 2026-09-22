@@ -81,6 +81,16 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     rule forward_output if (!reconfigure_pulse);
         case (state[0]) matches
             tagged Idle: begin
+`ifdef HYBRID_VC
+                // Start the known connection on allocation, overlapping setup
+                // with upstream work. No payload is accepted before readiness.
+                if (!completed &&& current_config matches tagged Valid .target) begin
+                    state[0] <= tagged WaitingForResponse;
+                    request_to_scheduler.enq(tagged Tag_Request RequestType {
+                        request_id: target, location: active_location, ctr: 0,
+                        requester_port: 0, target_location: target_loc });
+                end
+`else
                 if (!completed &&& input_wire matches tagged Valid .in) begin
                     state[0] <= tagged WaitingForResponse;
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Idle -> WaitingForResponse"));
@@ -90,6 +100,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: active_location, ctr: 0, requester_port: 0, target_location: target_loc });
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
                 end
+`endif
             end
             tagged WaitingForResponse: begin
                 if (response_fifo.notEmpty &&&
@@ -138,6 +149,9 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     endmethod
 
     method Action reconfigure(Maybe#(TargetLoc) new_target) if (state[0] == Idle && transport_idle_wire);
+`ifdef HYBRID_VC
+        reconfigure_pulse.send;
+`endif
         location_locked <= True;
         case (new_target) matches
             tagged Valid .t: begin

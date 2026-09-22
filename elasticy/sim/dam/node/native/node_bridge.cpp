@@ -22,6 +22,10 @@ int socket_fd = -1;
 uint32_t dw = 0, cw = 0, grid_w = 0, grid_h = 0, lanes = 0, mask_words = 0;
 uint32_t protocol_version = 0, plane_lanes = 0;
 uint32_t descriptor[9]{};
+// Off-chip credit is arbitrated chip-wide by the driver (GH #49): one word of
+// grants per step, low 8 bits reads and next 8 writes, handed to the model in
+// the begin frame's reserved slot. Wants come back in spare status bits.
+uint32_t offchip_grants = 0;
 uint32_t input_mask[mask_capacity]{}, ready_mask[mask_capacity]{}, staged_mask[mask_capacity]{};
 bool frame_open = false, location_seen = false, start_seen = false;
 uint32_t frame_opcode = 0;
@@ -96,22 +100,22 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
     if (version == 3 || version == 4) {
         if (data_words != 34) fail("invalid geometry/vector size");
         lanes = 2 * plane_lanes;
-    } else if (version == 5 && fields) {
+    } else if ((version == 5 || version == 6) && fields) {
         const uint32_t mode = fields[0], data_bits = fields[1], control_bits = fields[2];
         const uint32_t vcs = fields[3], depth = fields[4], control_depth = fields[5];
         const uint32_t skid = fields[6], grid_x = fields[7], grid_y = fields[8];
         if (mode > 1 || data_words == 0 || data_words > 4096 || data_bits == 0 ||
             control_bits == 0 || data_bits > data_words * 32 || control_bits > data_words * 32 ||
             grid_x == 0 || grid_y == 0 || grid_x > 64 || grid_y > 64)
-            fail("invalid v5 descriptor");
+            fail("invalid transport descriptor");
         if ((mode == 0 && (vcs || depth || control_depth || skid)) ||
             (mode == 1 && (vcs < 2 || vcs > 32 || depth == 0 || control_depth < 2 || skid != vcs)))
-            fail("invalid v5 transport descriptor");
+            fail("invalid transport capacities");
         const uint32_t feedback_bits = mode == 1 ? vcs + 3 : 0;
         const uint32_t maximum = data_bits > control_bits ?
             (data_bits > feedback_bits ? data_bits : feedback_bits) :
             (control_bits > feedback_bits ? control_bits : feedback_bits);
-        if (data_words != (maximum + 31) / 32) fail("nonminimal v5 data envelope");
+        if (data_words != (maximum + 31) / 32) fail("nonminimal data envelope");
         lanes = (mode == 1 ? 5 : 2) * plane_lanes;
         std::memcpy(descriptor, fields, sizeof(descriptor));
     } else fail("unsupported node protocol version");
@@ -133,7 +137,7 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) fail("socket connect failed");
     config.resize(cw); inputs.resize(lanes * dw); outputs.resize(lanes * dw);
     for (uint32_t word : {magic, version, lanes, dw, cw, width, height}) write_word(word);
-    if (version == 5) for (uint32_t i = 0; i < 9; ++i) write_word(descriptor[i]);
+    if (version >= 5) for (uint32_t i = 0; i < 9; ++i) write_word(descriptor[i]);
 }
 }
 void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t config_words,
@@ -148,9 +152,12 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
     }
     if (frame_open || protocol_version != version || dw != data_words || cw != config_words ||
         grid_w != width || grid_h != height ||
-        (version == 5 && std::memcmp(descriptor, fields, sizeof(descriptor)) != 0))
+        (version >= 5 && std::memcmp(descriptor, fields, sizeof(descriptor)) != 0))
         fail("invalid begin sequence/geometry/descriptor");
     uint32_t opcode = read_word(), count = read_word(), input_count = read_word(), masks = read_word();
+    // v6 added the chip-wide off-chip grants word to every request header,
+    // shutdown included; omitting it would desynchronise the frame.
+    if (version >= 6) offchip_grants = read_word();
     if (opcode > 4 || masks != mask_words || input_count > lanes ||
         count != (opcode == 1 ? cw : opcode == 4 ? (version == 3 ? 2u : 4u) : 0u)) fail("invalid request header");
     std::memset(ready_mask, 0, sizeof(ready_mask));
@@ -188,7 +195,7 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
         validate_payload(inputs.data() + lane * dw, lane);
     }
     // Fixed wide BDPI result: u32 opcode, reserved, 32 input words, 32 ready words.
-    result[0] = opcode; result[1] = 0;
+    result[0] = opcode; result[1] = offchip_grants;
     std::memcpy(result + 2, input_mask, sizeof(input_mask));
     std::memcpy(result + 34, ready_mask, sizeof(ready_mask));
     frame_open = true;
@@ -205,6 +212,17 @@ extern "C" void node_begin_v5(uint32_t* result, uint32_t data_words, uint32_t co
     const uint32_t fields[9] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
                                  control_depth, skid_slots, grid_x, grid_y};
     begin(result, 5, data_words, config_words, width, height, fields);
+}
+// v6 is v5 plus the off-chip grants word (GH #49). Kept as its own entry point
+// so the v5 harnesses keep exercising the older frame.
+extern "C" void node_begin_v6(uint32_t* result, uint32_t data_words, uint32_t config_words,
+                               uint32_t width, uint32_t height, uint32_t transport_mode,
+                               uint32_t data_bits, uint32_t control_bits, uint32_t data_vcs,
+                               uint32_t data_depth, uint32_t control_depth, uint32_t skid_slots,
+                               uint32_t grid_x, uint32_t grid_y) {
+    const uint32_t fields[9] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
+                                 control_depth, skid_slots, grid_x, grid_y};
+    begin(result, 6, data_words, config_words, width, height, fields);
 }
 extern "C" void node_input(uint32_t* result, uint32_t lane) {
     if (!frame_open || lane >= lanes || !bit(input_mask, lane)) fail("invalid input read");
@@ -229,8 +247,11 @@ extern "C" void node_output(uint32_t lane, const uint32_t* data) {
     std::memcpy(outputs.data() + lane * dw, data, dw * sizeof(uint32_t));
 }
 extern "C" void node_end(uint64_t cycle, uint32_t flags, const uint32_t* rxmask, const uint32_t* txmask) {
-    if (!frame_open || (flags & ~63u)) fail("invalid response state/status");
-    if (protocol_version == 5 && descriptor[0] == 1)
+    // From v6, bits 8..23 carry this node's off-chip wants; 6..7 and 24..31
+    // stay reserved. Earlier peers must leave everything above bit 5 clear.
+    if (!frame_open || (flags & (protocol_version >= 6 ? ~0x00FFFF3Fu : ~63u)))
+        fail("invalid response state/status");
+    if (protocol_version >= 5 && descriptor[0] == 1)
         for (uint32_t i = 0; i < mask_capacity; ++i)
             if (rxmask[i] != input_mask[i]) fail("hybrid input was not acknowledged");
     for (uint32_t i = 0; i < mask_capacity; ++i)

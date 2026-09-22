@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol-v4 peer for testing DAM epoch completion and failure propagation."""
+"""Protocol-v6 peer for testing DAM epoch completion and failure propagation."""
 import json
 import os
 from pathlib import Path
@@ -26,16 +26,33 @@ def write(values):
     stream.sendall(struct.pack('<' + 'I' * len(values), *values))
 
 print(f'FAKE_NODE_PID={os.getpid()}', flush=True)
-write([MAGIC, 4, lanes, 34, 64, model['width'], model['height']])
+# v6 hello: the legacy transport descriptor follows the fixed seven words.
+descriptor = ['transport_mode', 'data_bits', 'control_bits', 'data_vcs', 'data_depth',
+              'control_depth', 'skid_slots', 'grid_x', 'grid_y']
+write([MAGIC, 6, lanes, model['data_words'], model['config_words'],
+       model['width'], model['height'], *[model[key] for key in descriptor]])
 cycle = 0
 started = False
 location = None
 mode = os.environ.get('FABRIC_FAKE_MODE', 'success')
 sent_count = 0
 received_count = 0
+read_grants = 0
+write_grants = 0
+step_frames = 0
 while True:
-    opcode, count, inputs, mask_words = read(4)
+    opcode, count, inputs, mask_words, grants = read(5)
     assert mask_words == words
+    if mode == 'offchip_saturate':
+        # Two readers and one writer that never stop asking, so the achieved
+        # rate is the pool's rate rather than anything about this workload.
+        read_grants += bin(grants & 0xFF).count('1')
+        write_grants += bin((grants >> 8) & 0xFF).count('1')
+        assert grants & ~0x3FF == 0, grants
+        assert grants & 0xFF & ~0b11 == 0, 'granted a client that never asked'
+    else:
+        # This peer reports no off-chip wants, so the chip-wide pool owes it none.
+        assert grants == 0, grants
     ready = read(words)
     config = read(count)
     accepted = [0] * words
@@ -46,6 +63,7 @@ while True:
         accepted[lane // 32] |= 1 << (lane % 32)
     if opcode == 3:
         print(f'FAKE_NODE_RECEIVED={received_count}', flush=True)
+        print(f'FAKE_NODE_OFFCHIP={read_grants} {write_grants} {step_frames}', flush=True)
         if mode == 'error_log':
             print('ERROR: intentional hardware error with successful exit', flush=True)
         raise SystemExit(0)
@@ -70,5 +88,11 @@ while True:
         if ready[lane // 32] & (1 << (lane % 32)):
             outgoing = [lane, sent_count] + [0] * 33
             sent_count += 1
+    if mode == 'offchip_saturate':
+        # Wants ride spare status bits: 8..15 reads, 16..23 writes. Raised on
+        # every frame, not just steps, so the frame count is exactly the number
+        # of pool rounds in which credit was actually asked for.
+        step_frames += 1
+        status |= 0b11 << 8 | 0b1 << 16
     write([MAGIC, cycle, 0, status, words, int(bool(outgoing))] + accepted + outgoing)
     cycle += 1

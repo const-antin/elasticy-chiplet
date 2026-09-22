@@ -35,7 +35,7 @@ def cache(tmp_path, monkeypatch):
             width, height = node.width, node.height
         hybrid = transport_mode == 'hybrid'
         metadata = {
-            'grid_n': grid_n, 'protocol_version': 5, 'scalar_bits': scalar_bits,
+            'grid_n': grid_n, 'protocol_version': 6, 'scalar_bits': scalar_bits,
             'opt_level': opt, 'link_mode': link_mode, 'transport_mode': int(hybrid),
             'grid_x': grid_x, 'grid_y': grid_y, 'width': width, 'height': height,
             'lanes': (10 if hybrid else 4)*(width+height),
@@ -503,7 +503,7 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     assert 'NODE_LAYOUT' in elaboration
     assert 'typedef 2 LAYOUT_IC_WIDTH;' in (output / 'layout/NodeLayout.bsv').read_text()
     manifest = json.loads((output / 'model.json').read_text())
-    assert manifest['protocol_version'] == 5
+    assert manifest['protocol_version'] == 6
     assert manifest['node_class'] == node.class_key()
 
 

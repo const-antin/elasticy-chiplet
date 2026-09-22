@@ -16,7 +16,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1] / 'node'
 ELASTICY = ROOT.parents[2]
 DESIGNS = ELASTICY.parent / 'designs'
-PROTOCOL = 5
+# 5 was claimed independently by the hybrid-transport hello descriptor and by
+# the off-chip grants word (GH #49); 6 is the first number that names exactly
+# one frame layout, so a pre-merge model is rejected at the handshake.
+PROTOCOL = 6
 sys.path.insert(0, str(DESIGNS))
 
 
@@ -50,13 +53,15 @@ def descriptor(build, helper):
                         while len(data) < 64:
                             chunk = conn.recv(64-len(data))
                             if not chunk:
-                                raise RuntimeError('worker closed before v5 hello')
+                                raise RuntimeError('worker closed before the hello')
                             data.extend(chunk)
                         hello = struct.unpack('<16I', data)
                         if hello[:2] != (0x43484c54, PROTOCOL):
                             raise RuntimeError('compiled worker protocol mismatch')
                         nm = (hello[2]+31)//32
-                        conn.sendall(struct.pack(f'<{4+nm}I',3,0,0,nm,*([0]*nm)))
+                        # v6 request headers carry the off-chip grants word,
+                        # shutdown included; without it the node blocks here.
+                        conn.sendall(struct.pack(f'<{5+nm}I',3,0,0,nm,0,*([0]*nm)))
                         if process.wait(timeout=30):
                             raise RuntimeError('compiled ABI probe failed')
                 finally:
@@ -174,6 +179,12 @@ def main():
         (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
         source_roots.append(layout_dir)
         layout_flags = ['-D', 'NODE_LAYOUT']
+        if design.mode == 'non-chiplet':
+            # One chip has one off-chip interface: the driver arbitrates a
+            # single credit pool instead of every node owning a bucket (GH #49).
+            # Separate chiplets legitimately have one pool each, so they keep
+            # the in-node arbiter.
+            layout_flags += ['-D', 'OFFCHIP_EXTERNAL_POOL']
     # Never add old chiplet build directories to the import path: their .bo
     # artifacts may have been compiled for a different GRID_N.
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})

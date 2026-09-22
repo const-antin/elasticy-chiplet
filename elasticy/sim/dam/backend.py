@@ -141,7 +141,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
     design, _ = load_build_design(design_path, node_class)
     if design is not None:
         grid_x, grid_y = design.grid_x, design.grid_y
-    identity = {'schema': 5, 'protocol': 5, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+    identity = {'schema': 6, 'protocol': 6, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
@@ -179,12 +179,12 @@ def design_links(design, transport_mode):
 def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,
                             link_mode: str, transport_mode: str, grid_x: int, grid_y: int,
                             *, design=None, node=None):
-    """Reject a compiled descriptor that cannot describe the requested v5 worker."""
+    """Reject a compiled descriptor that cannot describe the requested v6 worker."""
     if not isinstance(metadata, dict):
         raise ValueError('built model descriptor must be an object')
     hybrid = transport_mode == 'hybrid'
     width, height = (node.width, node.height) if node else (2*grid_n+1, 2*grid_n+2)
-    expected = {'protocol_version': 5, 'scalar_bits': scalar_bits,
+    expected = {'protocol_version': 6, 'scalar_bits': scalar_bits,
                 'opt_level': opt_level, 'link_mode': link_mode,
                 'transport_mode': int(hybrid), 'grid_x': grid_x, 'grid_y': grid_y,
                 'width': width, 'height': height,
@@ -421,6 +421,20 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
                 raise ValueError('non-chiplet seams are on-chip wires and are never throttled; '
                                  'use a chiplet design to study boundary bandwidth')
             config['bypass'] = True
+            # One chip, one off-chip interface: the driver arbitrates a single
+            # token bucket (GH #49). These knobs exist so a run can be throttled
+            # below the stock rate to show the bound actually binds -- the stock
+            # rate is far above what most graphs ask for.
+            for key, name in (('offchip_read_refill', 'DAM_OFFCHIP_READ_REFILL'),
+                              ('offchip_write_refill', 'DAM_OFFCHIP_WRITE_REFILL'),
+                              ('offchip_refill_period', 'DAM_OFFCHIP_REFILL_PERIOD')):
+                value = os.environ.get(name)
+                if value is None:
+                    continue
+                if not value.isdigit() or (key.endswith('period') and int(value) < 1):
+                    raise ValueError(f'{name} must be a non-negative integer'
+                                     + (' >= 1' if key.endswith('period') else ''))
+                config[key] = int(value)
         model_dirs = sorted({Path(entry['model']).parent for entry in config['nodes']})
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])
