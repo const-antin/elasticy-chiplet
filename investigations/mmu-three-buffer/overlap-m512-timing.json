@@ -1,0 +1,206 @@
+{
+  "run_dir": "example/out/mmu-three-buffer/overlap-m512/m512_k128_n256/hwsim/dam/run-fehds438",
+  "writer_tiles": 4096,
+  "first_write": 10604,
+  "last_write": 22791,
+  "all_mmu_payloads_issued": true,
+  "nodes": [
+    {
+      "node": 0,
+      "a_payloads": 16384,
+      "halfway_cycle": 10202,
+      "final_payload_cycle": 18400,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 1,
+      "a_payloads": 16384,
+      "halfway_cycle": 9963,
+      "final_payload_cycle": 18161,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 2,
+      "a_payloads": 16384,
+      "halfway_cycle": 10371,
+      "final_payload_cycle": 18569,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 3,
+      "a_payloads": 16384,
+      "halfway_cycle": 10528,
+      "final_payload_cycle": 18726,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 4,
+      "a_payloads": 16384,
+      "halfway_cycle": 10073,
+      "final_payload_cycle": 18271,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 5,
+      "a_payloads": 16384,
+      "halfway_cycle": 10091,
+      "final_payload_cycle": 18289,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 6,
+      "a_payloads": 16384,
+      "halfway_cycle": 9934,
+      "final_payload_cycle": 18132,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 7,
+      "a_payloads": 16384,
+      "halfway_cycle": 9917,
+      "final_payload_cycle": 18115,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 8,
+      "a_payloads": 16384,
+      "halfway_cycle": 10109,
+      "final_payload_cycle": 18307,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 9,
+      "a_payloads": 16384,
+      "halfway_cycle": 10419,
+      "final_payload_cycle": 18617,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 10,
+      "a_payloads": 16384,
+      "halfway_cycle": 10453,
+      "final_payload_cycle": 18651,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 11,
+      "a_payloads": 16384,
+      "halfway_cycle": 10317,
+      "final_payload_cycle": 18515,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 12,
+      "a_payloads": 16384,
+      "halfway_cycle": 9859,
+      "final_payload_cycle": 18057,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 13,
+      "a_payloads": 16384,
+      "halfway_cycle": 10243,
+      "final_payload_cycle": 18441,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 14,
+      "a_payloads": 16384,
+      "halfway_cycle": 10262,
+      "final_payload_cycle": 18460,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    },
+    {
+      "node": 15,
+      "a_payloads": 16384,
+      "halfway_cycle": 10605,
+      "final_payload_cycle": 18803,
+      "halfway_gaps": [
+        {
+          "after_payload": 8194,
+          "empty_cycles": 3
+        }
+      ]
+    }
+  ],
+  "caveat": "A-buffer output is an MMU issue proxy with a few cycles of pipeline lead; live logs are not simultaneous snapshots.",
+  "a_payloads_after_first_write": 124799,
+  "a_progress_at_first_write": 0.5239295959472656,
+  "last_a_payload_cycle": 18803,
+  "writer_tiles_before_last_a": 2106
+}

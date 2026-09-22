@@ -55,7 +55,7 @@ y=9    .      IO   PMU     IO   PMU     IO   PMU     IO   PMU
 | Tile type | Group module | Count | Grid positions |
 |-----------|-------------|-------|----------------|
 | IO | `Reconfigurable_IO_3META` | 12 (3×GRID_N) | Top edge (odd x, y=0), left edge (x=0, odd y), bottom edge (odd x, y=9) |
-| MMU | `Reconfigurable_MATMUL_0PRE_0POST` | 16 (GRID_N²) | Odd x, odd y in the interior (y=1,3,5,7) |
+| MMU | `Reconfigurable_MATMUL_2BUF_1BUF` | 16 (GRID_N²) | Odd x, odd y in the interior (y=1,3,5,7) |
 | CU | `Reconfigurable_COMPUTE_DIRECT` | 16 (GRID_N²) | Even x, even y in the interior (y=2,4,6,8) |
 | PMU | `Reconfigurable_PMU_3META_COMPUTE` | 36 (GRID_N × (2×GRID_N+1)) | All remaining interior positions — checkerboard complement of MMU/CU |
 | (0,0) | — | 1 | Scheduler injection point; all config packets enter the fabric here |

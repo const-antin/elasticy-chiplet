@@ -258,3 +258,73 @@ fn meta_chain_can_be_distributed_over_spare_slots() {
     assert_eq!(assigned, (0..8).collect::<Vec<_>>());
     port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
 }
+
+#[test]
+fn three_buffers_share_the_matmul_accum_group() {
+    use crate::hwsim::{
+        graph::{nodes::{Bufferize, Map, Accum}, tile::SymTileDim::Static,
+            function::{BaseOp, Operation, TypelessFunction, ValueType}},
+        scalar::Scalar, passes::fabric::CgraFabric,
+    };
+    let ch: Vec<_> = (0..8).map(|_| ChannelID::new()).collect();
+    let tile = [Static(16), Static(16)];
+    let f = |op| TypelessFunction { operations: vec![(op, vec![0])], n_inputs: 2, n_outputs: 1 };
+    let var = |i| BaseOp::Variable(i, ValueType::Float);
+    let nodes: NodeVec = vec![
+        Box::new(Bufferize::new_with_tile_size(ch[0], ch[2], 0, tile.clone())),
+        Box::new(Bufferize::new_with_tile_size(ch[1], ch[3], 0, tile.clone())),
+        Box::new(Map::new_with_tile_size(vec![ch[2], ch[3]], ch[4], f(Operation::MatmulT(var(0), var(1))), tile.clone())),
+        Box::new(Accum::new_with_tile_size(vec![ch[4]], ch[5], f(Operation::Add(var(0), var(1))), 1, Scalar::FP32(0.0), tile.clone())),
+        Box::new(Bufferize::new_with_tile_size(ch[5], ch[6], 0, tile)),
+    ];
+    let fabric = CgraFabric::new(vec![vec![TileType::MMU, TileType::PMU, TileType::PMU, TileType::PMU]]);
+    let packed = optimize(&nodes, &fabric);
+    assert_eq!(packed.len(), 1, "all three buffers must share the MMU group: {packed:?}");
+    assert_eq!(packed[0].1, vec![0, 1, 2, 3, 4]);
+    assert_eq!(packed[0].2, vec![NodeType::PMU, NodeType::PMU, NodeType::Matmul, NodeType::ElementWise, NodeType::PMU]);
+    port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+}
+
+#[test]
+fn lowered_gemm_core_is_seeded_and_codegen_keeps_all_five_slots() {
+    use crate::hwsim::{
+        graph::{nodes::{AddressReader, Bufferize, Map, Accum}, tile::SymTileDim::Static,
+            function::{BaseOp, Operation, TypelessFunction, ValueType}},
+        scalar::Scalar, passes::{downtiler::Downtiler, fabric::CgraFabric, codegen_config::*},
+    };
+    for size in [16, 32, 64] {
+        let ch: Vec<_> = (0..8).map(|_| ChannelID::new()).collect();
+        let tile = [Static(size), Static(size)];
+        let f = |op| TypelessFunction { operations: vec![(op, vec![0])], n_inputs: 2, n_outputs: 1 };
+        let var = |i| BaseOp::Variable(i, ValueType::Float);
+        let reader = |_input: ChannelID, output| AddressReader::new_with_tile_size(output, 0, tile.clone(),
+            vec![Static(1), Static(1), Static(1)], vec![Static(1); 3], vec![Static(1); 3], false, Scalar::FP32(0.0));
+        let graph: NodeVec = vec![
+            Box::new(reader(ch[0], ch[2])), Box::new(reader(ch[1], ch[3])),
+            Box::new(Map::new_with_tile_size(vec![ch[2], ch[3]], ch[4], f(Operation::MatmulT(var(0), var(1))), tile.clone())),
+            // A logical reduction after GEMM lowers to its own output PMU.
+            Box::new(Accum::new_with_tile_size(vec![ch[4]], ch[5], f(Operation::Add(var(0), var(1))), 1, Scalar::FP32(0.0), tile.clone())),
+        ];
+        let nodes = Downtiler::downtile_uniform(graph, 16, 1);
+        let fabric = CgraFabric::new(vec![vec![TileType::MMU, TileType::IO, TileType::IO, TileType::PMU, TileType::CU]]);
+        for iterations in [0, 1000] {
+            let packed = annealer::pack(&nodes, &fabric, &[], &annealer::PackingConfig { seed: 7, iterations }).unwrap().groups;
+            let core = packed.iter().find(|g| g.0 == "MATMUL_2BUF_1BUF" && g.1.len() == 5).expect("complete lowered core, even with no search budget");
+            let ports = port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+            let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
+            let cfgs = collect_pmu_cfg_for_group(&nodes, &core.1, &ports.ch_to_port, &in_lane, 0);
+            assert_eq!(cfgs.len(), 3);
+            for &id in &core.1[..2] {
+                let b = nodes[id].as_any().downcast_ref::<Bufferize>().unwrap();
+                assert_eq!(b.token_outputs, b.token_requests);
+                assert_eq!(b.self_loop_repeat, (size / 16) as u8);
+                let PMUCfg::Bufferize { repeat_count, repeat_promotes, token_input_idx, token_output_idx, .. } = cfgs[&nodes[id].get_id()] else { panic!("buffer config") };
+                assert_eq!(repeat_count, (size / 16) as u8);
+                assert!(repeat_promotes, "count-one replay must promote physical stop level");
+                assert_eq!((token_input_idx, token_output_idx), (DISABLED_PMU_TOKEN_PORT, DISABLED_PMU_TOKEN_PORT));
+            }
+            assert_eq!(collect_compute_cfg_for_group(&nodes, &core.1, &ports.ch_to_port, &in_lane).len(), 1);
+            assert_eq!(collect_mmu_cfg_for_group(&nodes, &core.1, &ports.ch_to_port, &ports.ch_to_dst, 0).len(), 1);
+        }
+    }
+}

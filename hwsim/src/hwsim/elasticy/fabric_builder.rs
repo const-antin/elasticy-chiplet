@@ -964,6 +964,8 @@ pub fn build_simulation_from_configs(
     // Process each group, matching on its precomputed canonical type
     for group_idx in 0..groups.len() {
         let group = &groups[group_idx];
+        assert!(group.name != "MATMUL_2BUF_1BUF",
+            "MATMUL_2BUF_1BUF requires the Bluespec DAM backend; the native Rust fabric model has no embedded MMU buffers");
         let location = placement.get(&(group_idx as usize)).copied().unwrap_or(Location { x: 0, y: 0 });
         let targets = build_targets_for_group(group_idx, all_nodes, groups, ch_k, ch_to_dst);
 

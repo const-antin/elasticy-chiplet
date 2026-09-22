@@ -18,7 +18,7 @@ module mkCUScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, Rec
 endmodule
 
 (* synthesize *)
-module mkMMUScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
+module mkMMUScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_2BUF_1BUF_Config));
     let sc <- mkSchedulerCore(location);
     return sc;
 endmodule

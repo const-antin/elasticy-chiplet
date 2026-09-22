@@ -1,0 +1,239 @@
+{
+  "run_dir": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/.worktrees/mmu-three-buffer/example/out/mmu-three-buffer/tail-placement-short-egress/m1024_k128_n256/hwsim/dam/run-tf7tledr",
+  "start_cycle": 129,
+  "latest_trace_cycle": 18978,
+  "elapsed_cycles": 18849,
+  "expected_matmul_tiles": 262144,
+  "issue_progress_lower": 0.9742546081542969,
+  "issue_progress_upper": 0.9744186401367188,
+  "issue_utilization_lower": 0.8468453233593294,
+  "issue_utilization_upper": 0.8469879038675792,
+  "nodes": [
+    {
+      "node": 0,
+      "local_mmu_xy": [
+        1,
+        1
+      ],
+      "a_output_events": 16385,
+      "issued_lower": 16382,
+      "issued_upper": 16384,
+      "first_cycle": 665,
+      "last_cycle": 18848,
+      "snapshot_log_bytes": 3199744
+    },
+    {
+      "node": 1,
+      "local_mmu_xy": [
+        0,
+        1
+      ],
+      "a_output_events": 15341,
+      "issued_lower": 15338,
+      "issued_upper": 15341,
+      "first_cycle": 665,
+      "last_cycle": 18909,
+      "snapshot_log_bytes": 3219479
+    },
+    {
+      "node": 2,
+      "local_mmu_xy": [
+        0,
+        1
+      ],
+      "a_output_events": 16102,
+      "issued_lower": 16099,
+      "issued_upper": 16102,
+      "first_cycle": 665,
+      "last_cycle": 18910,
+      "snapshot_log_bytes": 5185680
+    },
+    {
+      "node": 3,
+      "local_mmu_xy": [
+        0,
+        1
+      ],
+      "a_output_events": 15378,
+      "issued_lower": 15375,
+      "issued_upper": 15378,
+      "first_cycle": 711,
+      "last_cycle": 18913,
+      "snapshot_log_bytes": 3665296
+    },
+    {
+      "node": 4,
+      "local_mmu_xy": [
+        1,
+        0
+      ],
+      "a_output_events": 15723,
+      "issued_lower": 15720,
+      "issued_upper": 15723,
+      "first_cycle": 713,
+      "last_cycle": 18914,
+      "snapshot_log_bytes": 3734842
+    },
+    {
+      "node": 5,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 16385,
+      "issued_lower": 16382,
+      "issued_upper": 16384,
+      "first_cycle": 665,
+      "last_cycle": 18564,
+      "snapshot_log_bytes": 3042514
+    },
+    {
+      "node": 6,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 16247,
+      "issued_lower": 16244,
+      "issued_upper": 16247,
+      "first_cycle": 665,
+      "last_cycle": 18926,
+      "snapshot_log_bytes": 4110418
+    },
+    {
+      "node": 7,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 16112,
+      "issued_lower": 16109,
+      "issued_upper": 16112,
+      "first_cycle": 707,
+      "last_cycle": 18938,
+      "snapshot_log_bytes": 3462518
+    },
+    {
+      "node": 8,
+      "local_mmu_xy": [
+        1,
+        0
+      ],
+      "a_output_events": 16385,
+      "issued_lower": 16382,
+      "issued_upper": 16384,
+      "first_cycle": 665,
+      "last_cycle": 18864,
+      "snapshot_log_bytes": 3515671
+    },
+    {
+      "node": 9,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 15809,
+      "issued_lower": 15806,
+      "issued_upper": 15809,
+      "first_cycle": 665,
+      "last_cycle": 18943,
+      "snapshot_log_bytes": 2814668
+    },
+    {
+      "node": 10,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 16385,
+      "issued_lower": 16382,
+      "issued_upper": 16384,
+      "first_cycle": 665,
+      "last_cycle": 18594,
+      "snapshot_log_bytes": 2730671
+    },
+    {
+      "node": 11,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 15006,
+      "issued_lower": 15003,
+      "issued_upper": 15006,
+      "first_cycle": 665,
+      "last_cycle": 18955,
+      "snapshot_log_bytes": 3168838
+    },
+    {
+      "node": 12,
+      "local_mmu_xy": [
+        1,
+        0
+      ],
+      "a_output_events": 15790,
+      "issued_lower": 15787,
+      "issued_upper": 15790,
+      "first_cycle": 665,
+      "last_cycle": 18955,
+      "snapshot_log_bytes": 4848380
+    },
+    {
+      "node": 13,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 16174,
+      "issued_lower": 16171,
+      "issued_upper": 16174,
+      "first_cycle": 717,
+      "last_cycle": 18969,
+      "snapshot_log_bytes": 3645159
+    },
+    {
+      "node": 14,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 16385,
+      "issued_lower": 16382,
+      "issued_upper": 16384,
+      "first_cycle": 665,
+      "last_cycle": 18966,
+      "snapshot_log_bytes": 3813080
+    },
+    {
+      "node": 15,
+      "local_mmu_xy": [
+        0,
+        0
+      ],
+      "a_output_events": 15836,
+      "issued_lower": 15833,
+      "issued_upper": 15836,
+      "first_cycle": 665,
+      "last_cycle": 18978,
+      "snapshot_log_bytes": 3114312
+    }
+  ],
+  "config_sha256": "d8a8df6751d34c70478a59534292144f0d961e599891431aaf5850c0c3603fe2",
+  "caveats": [
+    "Snapshots of live logs are not simultaneous; buffering and epoch skew add uncertainty beyond the per-MMU two-entry bound.",
+    "Counts include at most one End per A stream, conservatively subtracted in lower bound.",
+    "This estimates issued tile multiplies; final completion includes output accumulation/reduction/drain.",
+    "BSV time units divided by10 for this legacy monolithic timing model."
+  ],
+  "steady_state": {
+    "warmup_tiles_per_mmu": 128,
+    "start_cycle_exclusive": 4074,
+    "end_cycle_inclusive": 18562,
+    "cycles": 14488,
+    "a_output_tiles": 231760,
+    "a_output_rate": 0.9997929320817228,
+    "issue_utilization_lower": 0.9995858641634456,
+    "issue_utilization_upper": 1,
+    "method": "Common interval after all MMUs emit 128 payloads, ending at earliest last observed payload; includes all intervening stalls. Issue proxy allows three tiles per MMU of endpoint uncertainty."
+  }
+}

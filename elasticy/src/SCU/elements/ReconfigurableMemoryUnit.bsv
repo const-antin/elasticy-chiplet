@@ -10,6 +10,7 @@ import Parameters::*;
 import Configs::*;
 import PMUTypes::*;
 import BSV_PMU::*;
+import SynthBSV_PMU::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
@@ -80,6 +81,7 @@ interface MemoryUnit;
     interface Put#(PMUNocBits) pmu_noc_in;
 
     method Action print_stats();
+    method Bool has_remote_output();
     method Bool offchip_read_credit_wanted();
     method Bool offchip_write_credit_wanted();
     (* always_ready, always_enabled *)
@@ -102,6 +104,8 @@ module mkMemoryUnit#(
 ) (MemoryUnit);
 
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
+    Reg#(Bool) rg_pmu_config_pending <- mkReg(False);
+    Reg#(Bool) rg_pmu_config_selected <- mkReg(False);
 
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_in_idx   <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_token_in_idx  <- mkReg(1);
@@ -181,7 +185,6 @@ module mkMemoryUnit#(
     Reg#(UInt#(8)) rg_par_credit_ref_ctr   <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
-    Reg#(Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset))) rg_shuffle_setup <- mkReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
     // Release-on-end-token counts its single chunk once, whether it was closed by a
     // max-rank stop token, by the trailing end token, or by both. Rearms per stream
@@ -227,13 +230,16 @@ module mkMemoryUnit#(
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
-    BSV_PMU_IFC pmu <- mkBSV_PMU(
-        unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
+    SynthBSV_PMU_IFC pmu <- mkSynthBSV_PMU(
+        unpack(truncate(pack(x))), unpack(truncate(pack(y))), pack(neighbor_flags), stage_position);
 
-    rule finish_shuffle_config (rg_shuffle_setup matches tagged Valid {.logical_rank, .num_buckets, .index_offset});
-        pmu.configure_shuffle(logical_rank, num_buckets, index_offset);
-        rg_shuffle_setup <= tagged Invalid;
-        configured <= CONFIGURED;
+    // Configuration crosses the synthesized core boundary atomically. Hold
+    // every lane until it is applied, including lanes that would otherwise
+    // pass through an unselected unit, so new-stream data cannot bypass setup.
+    rule finish_pmu_config (rg_pmu_config_pending && !reconfiguring);
+        pmu.configuration_applied();
+        configured <= rg_pmu_config_selected ? CONFIGURED : NOT_SELECTED;
+        rg_pmu_config_pending <= False;
     endrule
 
     rule drive_pmu_credit_grants;
@@ -576,7 +582,7 @@ module mkMemoryUnit#(
     (* conflict_free = "capture_self_loop_token, dequeue_and_pass" *)
     (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
     (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
-    rule dequeue_and_pass if (!reconfiguring && !isValid(rg_shuffle_setup) && dequeueAndPassHasWork());
+    rule dequeue_and_pass if (!reconfiguring && !rg_pmu_config_pending && dequeueAndPassHasWork());
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_for_ref_in = w_external_ref[i];
@@ -643,8 +649,11 @@ module mkMemoryUnit#(
     // ================================================================
     // Configuration methods
     // ================================================================
-    method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
+    method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg) if (!rg_pmu_config_pending);
         reconfiguring.send();
+        configured <= SELECTED_BUT_NOT_CONFIGURED;
+        rg_pmu_config_pending <= True;
+        rg_pmu_config_selected <= isValid(new_cfg);
 
         Maybe#(StopToken) new_rank = tagged Invalid;
         Maybe#(UInt#(8)) new_evict_priority = tagged Invalid;
@@ -678,7 +687,6 @@ module mkMemoryUnit#(
                     rg_par_credit_ref_ctr <= 0;
                     pw_rank_reset.send();
                     pw_release_counted_clr.send();
-                    configured <= SELECTED_BUT_NOT_CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     rg_ref_end_token_acked[0] <= False;
                     rg_data_input_ended[0] <= False;
@@ -729,7 +737,6 @@ module mkMemoryUnit#(
 
                     pw_rank_reset.send();
                     pw_release_counted_clr.send();
-                    configured <= CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     // A passthrough bufferize is a data-only self-draining FIFO: the
                     // PMU suppresses store-side token emit and the self-read drains
@@ -743,7 +750,6 @@ module mkMemoryUnit#(
                 end
             endcase
         end else begin
-            configured <= NOT_SELECTED;
             rg_pt_unbounded <= False;
             rg_pt_bypass_armed <= False;
             pw_release_counted_clr.send();
@@ -789,10 +795,24 @@ module mkMemoryUnit#(
                 pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
             end
         end
-        pmu.configure_small_chunk(small_pool, small_slots, small_repeats, small_length);
         rg_shuffle <= shuffle_enabled;
-        rg_shuffle_setup <= shuffle_setup;
-        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st, pmu_passthrough);
+        pmu.configure(SynthPMUConfig {
+            new_rank: new_rank,
+            new_evict_priority: new_evict_priority,
+            new_accum_rank: new_accum_rank,
+            internal_repeat: pmu_internal_repeat,
+            repeat_rank_in: pmu_repeat_rank,
+            repeat_promotes_in: pmu_repeat_promotes,
+            parallel_cfg: pmu_parallel,
+            accum_reduces_t_st_level: pmu_accum_reduces_t_st,
+            token_promotes_t_st_level: pmu_token_promotes_t_st,
+            passthrough_in: pmu_passthrough,
+            small_enabled: small_pool,
+            small_slots: small_slots,
+            small_repeats: small_repeats,
+            small_length: small_length,
+            shuffle_setup: shuffle_setup
+        });
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;
@@ -811,13 +831,16 @@ module mkMemoryUnit#(
     interface pmu_noc_in  = pmu.noc_in;
 
     method Bool all_outputs_end_token_dequeued();
-        return rg_data_end_token_acked[1] && rg_ref_end_token_acked[1]
+        return !rg_pmu_config_pending && pmu.streams_empty()
+            && rg_data_end_token_acked[1] && rg_ref_end_token_acked[1]
             && rg_data_input_ended[1] && rg_token_input_ended[1];
     endmethod
 
     method Action print_stats();
         pmu.print_stats();
     endmethod
+
+    method Bool has_remote_output() = pmu.has_remote_output();
 
     method Bool offchip_read_credit_wanted();
         return pmu.offchip_read_credit_wanted();

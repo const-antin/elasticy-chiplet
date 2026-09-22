@@ -3107,7 +3107,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     );
                     a_buf.size_hint = self.bufferize_size_hint(a_buf.rank, &a_tile);
                     a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
-                    a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
+
 
                     let repeat_n = if b_transposed {
                         &b_shape[b_shape.len() - 3]
@@ -3115,6 +3115,20 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         &b_shape[b_shape.len() - 4]
                     };
                     let repeat_m = &a_shape[a_shape.len() - 4];
+                    // A static token loop is PMU controller state, not a
+                    // pipeline operator. Keep dynamic/oversized loops explicit.
+                    let static_replays = match (repeat_n, repeat_m) {
+                        (SymTileDim::Static(n), SymTileDim::Static(m))
+                            if (1..=255).contains(n) && (1..=255).contains(m) =>
+                                Some((*n as u8, *m as u8)),
+                        _ => None,
+                    };
+                    if let Some((n, _)) = static_replays {
+                        a_buf.token_requests = vec![a_buf_tok_out];
+                        a_buf.self_loop_repeat = n;
+                    }
+                    a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
+
 
                     let (a_buf_tok_out1, a_buf_tok_out2) = match repeat_m {
                         SymTileDim::Static(_m) => (a_buf_tok_out, None),
@@ -3139,7 +3153,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             let a_rpt = nodes::RepeatStatic::new_with_tile_size(
                                 a_buf_tok_out1, *n, a_buf_tok_rcv, Downtiler::crop_shape(&a_shape),
                             );
-                            a_formatting_nodes.push(Box::new(a_rpt) as Box<dyn Node>);
+                            if static_replays.is_none() {
+                                a_formatting_nodes.push(Box::new(a_rpt) as Box<dyn Node>);
+                            }
                             b_tkn_out
                         }
                         SymTileDim::Dynamic(_) => {
@@ -3166,6 +3182,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     );
                     b_buf.size_hint = self.bufferize_size_hint(b_buf.rank, &b_tile);
                     b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
+                    if let Some((_, m)) = static_replays {
+                        b_buf.token_requests = vec![b_tkn_out];
+                        b_buf.self_loop_repeat = m;
+                    }
                     b_formatting_nodes.push(Box::new(b_buf) as Box<dyn Node>);
 
                     match repeat_m {
@@ -3173,7 +3193,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             let b_buf_rpt = nodes::RepeatStatic::new_with_tile_size(
                                 b_tkn_for_repeat, *m, b_tkn_in, Downtiler::crop_shape(&b_shape),
                             );
-                            b_formatting_nodes.push(Box::new(b_buf_rpt) as Box<dyn Node>);
+                            if static_replays.is_none() {
+                                b_formatting_nodes.push(Box::new(b_buf_rpt) as Box<dyn Node>);
+                            }
                         }
                         SymTileDim::Dynamic(_) => {
                             let b_rr = nodes::RepeatRef::new_with_tile_size(

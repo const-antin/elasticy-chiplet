@@ -128,7 +128,7 @@ typedef struct {
 } PromoteOuterConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
-    UInt#(8) chunk_size;
+    UInt#(16) chunk_size;
     UInt#(8) num_cols;
     UInt#(8) num_rows;
     Maybe#(Scalar) pad_value;

@@ -1,0 +1,42 @@
+[
+  {
+    "label": "M1024 original",
+    "cycles": 26948,
+    "utilization": 0.6079857503339765,
+    "flops_per_cycle": 79689.90826777497,
+    "read_bytes": 4194304,
+    "write_bytes": 2097152,
+    "global_done": 27077,
+    "result": "example/out/mmu-three-buffer/min-traffic-pr68/m1024_k128_n256/result.json"
+  },
+  {
+    "label": "M1024 improved",
+    "cycles": 25103,
+    "utilization": 0.652670995498546,
+    "flops_per_cycle": 85546.89272198542,
+    "read_bytes": 4194304,
+    "write_bytes": 2097152,
+    "global_done": 25232,
+    "result": "example/out/mmu-three-buffer/tail-placement-short-egress/m1024_k128_n256/result.json"
+  },
+  {
+    "label": "M512 original",
+    "cycles": 22665,
+    "utilization": 0.7228766821089786,
+    "flops_per_cycle": 94748.89247738804,
+    "read_bytes": 6291456,
+    "write_bytes": 2097152,
+    "global_done": 22794,
+    "result": "example/out/mmu-three-buffer/overlap-m512/m512_k128_n256/result.json"
+  },
+  {
+    "label": "M512 improved",
+    "cycles": 22245,
+    "utilization": 0.736525061811643,
+    "flops_per_cycle": 96537.81290177567,
+    "read_bytes": 6291456,
+    "write_bytes": 2097152,
+    "global_done": 22374,
+    "result": "example/out/mmu-three-buffer/overlap-m512-placed/m512_k128_n256/result.json"
+  }
+]
