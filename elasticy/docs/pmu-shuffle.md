@@ -84,6 +84,53 @@ scalar rank-1 item occupies one page in each selected bucket. Multihot fanout k
 requires k payload stores for each physical input tile. Local storage, neighbor
 storage, and off-chip storage use the existing allocation/read/retirement paths.
 
+## Neighbor link ordering (issue #72)
+
+The PMU mesh carries page-link updates separately from payloads on the buffered
+PMU NoC. A `NEXT_SET` update can overtake the predecessor page's final store.
+That store publishes `NEXT_NONE` for an item ending, so applying the update
+early loses the successor and truncates the bucket even though every payload
+was stored. The direct two-PMU test connection hid this ordering; the neighbor
+fixture now includes the production NoC's 16-entry bus and 8-entry destination
+queues.
+
+A one-bit completion table per on-chip set now holds incoming remote link
+updates until the predecessor page's final store commits. A local page grant
+clears the bit, so recycled pages cannot inherit completion. An evicted page
+is already complete and does not need to wait. Updates stay in the incoming
+mesh FIFO while waiting, leaving the store/link queue free to drain payloads.
+Shuffle retirement also checks that a terminal link matches the recorded
+bucket tail and reports a fatal error if the chain ends prematurely.
+
+The `row_spill_b4/b8/b12/b16` fixtures use issue #72's seed-42 routing masks,
+128 physical tiles per row, and distinct payloads. Additional fixtures cover
+independent input/output stalls and singleton pages in the head-link bank.
+Every case checks payload order, both stop levels, masks, end tokens and a
+second configuration/run cycle. Run them with the buffered neighbor topology:
+
+```sh
+make b_compile b_link TOPFILE=test/PMUShuffleTest.bsv TOPMODULE=mkPMUShuffleNeighborTest
+python3 test/run_shuffle_tests.py --neighbor --output build/shuffle-neighbor-tests
+```
+
+Validation on main `88ead75b` plus this repair: the buffered baseline passes
+batch 4 and fails batches 8/12/16 at output 1407/1919/2431 respectively, with
+an unexpected `st=3` where the oracle requires `st=2`. The repaired model
+passes all 57 neighbor Shuffle cases, each with two configuration/run cycles;
+the row cases deliver 1024/2048/3072/4096 data tiles plus four bucket masks.
+Resident fanout 1/2/4 store rates are 1.008/0.948/0.946 copies per cycle and
+read rates are 1.008/0.981/0.966 flits per cycle, above the 0.90 floors.
+The 23 functional-model tests pass. `mkPMUNeighborOffchipReplayTest` also
+passes all 4256 outputs, zero payload mismatches, and its end token. The
+Shuffle compile has the same 16 disabled out-of-bounds store variants as
+the baseline, with no newly disabled rules.
+
+Local logs and source/binary fingerprints are in
+`build/issue72-buffered-baseline`, `build/issue72-fixed-neighbor`, and
+`build/issue72-neighbor-offchip-replay.log`. These are isolated Bluesim
+checks with the buffered PMU transport; the full compiler/DAM flow from the
+issue was not rerun.
+
 ## Verification commands
 
 Functional model, including randomized downtiling equivalence:

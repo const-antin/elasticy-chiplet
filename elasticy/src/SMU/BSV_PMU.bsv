@@ -477,6 +477,11 @@ module mkBSV_PMU#(
         endaction
     endfunction
     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
+    // Payloads and NEXT_SET updates travel on independent networks. A link
+    // may arrive before its predecessor's terminal store, which publishes
+    // NEXT_NONE. Hold the update until that store has committed (issue #72).
+    // Reset on each local page grant, including reuse of a physical set.
+    RegFile#(Bit#(SETS_LOG), Bool) hosted_page_complete <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
     // Off-chip storage: all BRAM
@@ -3248,6 +3253,8 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
+        if (nbr_set_done)
+            hosted_page_complete.upd(truncate(pack(loc_map.set)), True);
         if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
             fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
     endrule
@@ -3332,17 +3339,13 @@ module mkBSV_PMU#(
             end
         endrule
 
-        rule phase4_transit_upd;
-            PMUUpdMsg m = unpack(fifo_in_upd[d].first);
-            if (m.hdr.target_x == px && m.hdr.target_y == py) begin
+        PMUUpdMsg transit_upd = unpack(fifo_in_upd[d].first);
+        rule phase4_transit_upd (transit_upd.hdr.target_x != px || transit_upd.hdr.target_y != py);
+            PMUUpdMsg m = transit_upd;
+            let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
+            if (next_dir matches tagged Valid .dd) begin
                 fifo_in_upd[d].deq;
-                link_upd_fifo.enq(pack(LinkUpdLocal { prev_vp: m.body.prev.vp, prev_idx: m.body.prev.idx, next_ref: m.body.next_ref, kind: NEXT_SET }));
-            end else begin
-                let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
-                if (next_dir matches tagged Valid .dd) begin
-                    fifo_in_upd[d].deq;
-                    fifo_out_upd[pack(dd)].enq(pack(m));
-                end
+                fifo_out_upd[pack(dd)].enq(pack(m));
             end
         endrule
 
@@ -3356,6 +3359,32 @@ module mkBSV_PMU#(
             end
         endrule
     end
+
+    // Arbitrate before resolving the VP so the four input directions share
+    // one mapping-table read port, just as they share the link-update FIFO.
+    Maybe#(Bit#(2)) local_upd_dir = tagged Invalid;
+    PMUUpdMsg local_upd_msg = ?;
+    for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
+        if (!isValid(local_upd_dir) && fifo_in_upd[d].notEmpty) begin
+            PMUUpdMsg m = unpack(fifo_in_upd[d].first);
+            if (m.hdr.target_x == px && m.hdr.target_y == py) begin
+                local_upd_dir = tagged Valid fromInteger(d);
+                local_upd_msg = m;
+            end
+        end
+    end
+    VPMapping local_upd_map = fromMaybe(unpack(0), v2p_read_C(local_upd_msg.body.prev.vp));
+    // Eviction only selects completed pages, so an off-chip predecessor has
+    // already received its terminal store. Keep readiness in the rule guard:
+    // an empty/waiting update must not compete with stores for link_upd_fifo.
+    rule phase4_receive_upd (isValid(local_upd_dir)
+            && (local_upd_map.kind == LOC_OFFCHIP
+                || hosted_page_complete.sub(truncate(pack(local_upd_map.set)))));
+        fifo_in_upd[fromMaybe(0, local_upd_dir)].deq;
+        link_upd_fifo.enq(pack(LinkUpdLocal {
+            prev_vp: local_upd_msg.body.prev.vp, prev_idx: local_upd_msg.body.prev.idx,
+            next_ref: local_upd_msg.body.next_ref, kind: NEXT_SET }));
+    endrule
 
     rule process_staged_dealloc;
         let vp = fifo_staged_dealloc.first;
@@ -3549,7 +3578,11 @@ module mkBSV_PMU#(
     // ================================================================
     // Handle incoming space requests
     // ================================================================
-    rule phase6c_space_req (!rg_small_setup && !w_reconfiguring);
+    Bool have_space_request = False;
+    for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
+        have_space_request = have_space_request
+            || (fifo_in_req_space[d].notEmpty && fifo_out_rsp_space[d].notFull);
+    rule phase6c_space_req (!rg_small_setup && !w_reconfiguring && have_space_request);
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
         for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
             if (!isValid(found_dir) && fifo_in_req_space[i].notEmpty && fifo_out_rsp_space[i].notFull)
@@ -3581,6 +3614,8 @@ module mkBSV_PMU#(
                              vpLocIsLocal(nf, px, py) ? "giving local" : "passing remote",
                              nf.vp, d));
                     fifo_out_rsp_space[d].enq(pack(msgRspYes(px, py, vpLocToRef(nf))));
+                    if (vpLocIsLocal(nf, px, py))
+                        hosted_page_complete.upd(truncate(pack(w_nf_vp_map.set)), False);
                     rg_next_free <= tagged Invalid;
                     rg_current_vp_ref <= tagged Invalid;
                     rg_space_found_dir <= tagged Invalid;
@@ -4199,8 +4234,11 @@ module mkBSV_PMU#(
 
     rule do_ack (retire_q.notEmpty);
         LoadBufEntry e = unpack(retire_q.first);
-        if (rg_shuffle && !isValid(e.next))
+        if (rg_shuffle && !isValid(e.next)) begin
+            if (e.loc != rg_shuffle_read_tail)
+                $fatal(1, "PMU[%0d,%0d] shuffle bucket %0d ended before its stored tail", px, py, rg_shuffle_bucket);
             pw_shuffle_bucket_retired.send();
+        end
         if (!e.par_read && e.dealloc &&& rg_last_stored_loc matches tagged Valid .last_loc
                 &&& vpLocSamePage(e.loc, last_loc) &&& e.loc.idx == last_loc.idx)
             rg_last_store_retired[0] <= True;

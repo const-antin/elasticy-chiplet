@@ -42,6 +42,21 @@ MASK_RECORD_BITS = 512
 
 
 def zero_offset_cases():
+    # Issue #72: multiple long rank-one items append to neighbor-hosted
+    # bucket chains, unlike the single-segment throughput fixtures below.
+    # Masks are torch.manual_seed(42), randperm(4)[:2], as in the report.
+    row_masks = [12, 6, 9, 6, 6, 9, 12, 5, 12, 6, 3, 10, 9, 12, 3, 9]
+    for batch in (4, 8, 12, 16):
+        yield (f"row_spill_b{batch}",
+               [Tile(i, 2 if i + 1 == batch else 0) for i in range(batch)],
+               row_masks[:batch],
+               1, 1, 128, 0, 0)
+    yield ("row_spill_backpressure", [Tile(i, 2 if i == 7 else 0) for i in range(8)],
+           row_masks[:8], 1, 1, 128, 3, 5)
+    # Scalar items seal frame zero, exercising the separate head-link bank.
+    # 160 one-frame pages exceed on-chip capacity despite only 160 payloads.
+    yield ("short_row_spill", [Tile(i, 2 if i == 79 else 0) for i in range(80)],
+           [3, 6, 12, 9] * 20, 1, 0, 0, 0, 3)
     yield "scalar_rank_one", [Tile(0, 0), Tile(1, 0), Tile(2, 1), Tile(3, 0), Tile(4, 2)], [4, 1, 0, 0, 4], 1, 0, 0, 3, 2
     yield "scalar_rank_two", [Tile(i, 2 if i == 7 else i % 2) for i in range(8)], [10, 6, 12, 10], 2, 0, 0, 3, 2
     yield "empty_streams", [], [], 1, 1, 1, 0, 0
@@ -175,8 +190,12 @@ def main():
         write_hex(directory / "shuffle_masks.hex", index_records, 130)
         write_hex(directory / "shuffle_expected_masks.hex", bucket_records, 42)
         write_hex(directory / "shuffle_expected.hex", expected, 34)
-        expect_neighbor = args.neighbor and name.startswith("throughput") and len(expected) > 1024
-        expect_offchip = name.startswith("throughput") and len(expected) > (2048 if args.neighbor else 1024)
+        spill_case = name.startswith(("throughput", "row_spill"))
+        expect_neighbor = args.neighbor and spill_case and len(expected) > 1024
+        expect_offchip = spill_case and len(expected) > (2048 if args.neighbor else 1024)
+        if name == "short_row_spill":
+            expect_neighbor = args.neighbor
+            expect_offchip = not args.neighbor
         bucket_count = max(1, max((local_mask(m, offset) for m in masks), default=0).bit_length())
         physical_rank = rank if rows == cols == 0 else rank + 2
         config = [len(inputs), len(masks), len(expected), rank | (physical_rank << 16) | (bucket_count << 24), in_gap, out_gap,

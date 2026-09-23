@@ -10,6 +10,7 @@ import RegFile::*;
 import StmtFSM::*;
 import GetPut::*;
 import Connectable::*;
+import FIFOF::*;
 import PMUShuffleWrapper::*;
 
 // File-driven checks let one hardware build run many independent fixtures.
@@ -44,9 +45,15 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         mkConnection(neighbor.out_req_data[2], pmu.in_req_data[3]);
         mkConnection(pmu.out_dealloc[3], neighbor.in_dealloc[2]);
         mkConnection(neighbor.out_dealloc[2], pmu.in_dealloc[3]);
+        // Match the production PMU NoC's bus and destination queues. Link
+        // updates use the separate mesh and can overtake buffered payloads.
+        FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
+        FIFOF#(PMUNocBits) noc_dst <- mkSizedFIFOF(8);
+        mkConnection(toGet(noc_bus), toPut(noc_dst));
+        mkConnection(toGet(noc_dst), neighbor.noc_in);
         rule route_neighbor_store;
             let raw <- pmu.noc_out.get;
-            neighbor.noc_in.put(raw);
+            noc_bus.enq(raw);
             PMUNocMsg message = unpack(raw);
             if (!message.is_load) neighbor_stores <= neighbor_stores + 1;
         endrule
