@@ -54,11 +54,14 @@ it does not hold memory while waiting for the network to accept that reply.
 
 ## Verification and performance scope
 
-The measurements below describe the candidate before the final slot-occupancy
-scheduling correction. That correction passes all33 End-retirement timings;
-its full requalification is in progress. See [the correction checkpoint](pmu-window-end-schedule.md)
-for exact source versions and outstanding gates. Earlier results are retained
-as comparisons, not relabeled as results from the corrected source.
+The corrected slot-occupancy candidate passes all33 End-retirement timings and
+reproduces the pipeline measurements below. Both full performance sweeps pass:
+all120 throughput cases and all57 shuffle cases match published step4/step5
+performance, with no correctness differences. Prior regression qualification is
+still in progress; see [the correction checkpoint](pmu-window-end-schedule.md)
+for exact source versions and outstanding gates. Corrected-source evidence uses
+the `*-slots.json` files in `test/results/issuer-window`; earlier results remain
+historical comparisons.
 
 `PMUAccumContentionTest` exercises same-address owner forwarding with replies
 withheld. `PMUAccumPipelineTimingTest` accepts replies continuously: the serial
@@ -79,7 +82,8 @@ Three contributions take 93 cycles on serial step 5 and 27 on step 6; four take
 141 and 44. Forced-End variants take 105 versus 41 and 153 versus 58. All eight
 runs check four output values, boundaries and End. This measures overlap across
 four known one-tile B2L heads, not arbitrary consecutive-frame pipelining.
-Evidence: `test/results/issuer-window/timing.json`.
+Serial comparison: `test/results/issuer-window/timing.json`. Corrected-source
+rerun: `test/results/issuer-window/timing-slots.json`.
 
 ## Reproducing focused checks
 
