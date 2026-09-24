@@ -10,6 +10,12 @@ reciprocal regression suites are still running; step6 is not yet published.
 Production source remains frozen in the manifest below. Earlier sections retain
 the investigation history and do not describe the current candidate's status.
 
+The five extra checks are also complete: empty parallel stream, archived
+compiler-stream replay, and reciprocal parallel traffic with ordinary replies,
+held replies, and held replies plus throttled off-chip credits. All pass on the
+unchanged corrected source; evidence is `extras-slots.json`. Current-compiler
+equivalence is not claimed by the archived replay.
+
 ## Investigation history
 
 The frozen combined candidate's PMUAccumEndRetirementTest fails elaboration with
