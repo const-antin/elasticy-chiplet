@@ -44,7 +44,9 @@ SUITES = {
          ["medium", "evict_overlap", "metadata"],
          ["medium", "evict_overlap", "force", "metadata", "credits"]]
       + [[size, "epochs", *finish, "metadata"] for size in ("one", "ragged", "medium")
-         for finish in ([], ["force"], ["fillonly"]) ]),
+         for finish in ([], ["force"], ["fillonly"])]
+      + [["medium", "epochs", "links", "metadata", *finish, *credits]
+         for finish in ([], ["force"]) for credits in ([], ["credits"])]),
     "wide": ("PMUAccumWideTest", [
         [*size, *finish, *credits]
         for size in (["small"], [], ["spill"])

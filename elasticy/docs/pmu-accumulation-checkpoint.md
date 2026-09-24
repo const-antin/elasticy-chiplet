@@ -1,6 +1,15 @@
 # Accumulation work checkpoint
 
-Updated 2026-09-24. This is an unpublished work checkpoint, not a qualified release.
+Updated 2026-09-24. Step 4 has passed final qualification.
+
+## Final status (supersedes progress entries below)
+
+All 279 focused cases pass. Full shuffle57 and throughput120 exactly match
+step3 performance. Evidence: `test/results/virtual-accum-owner/tail-validity/`.
+The remote runner includes all four delayed-link/page-reuse combinations;
+its final 54-case run passes. No step-4 tests remain running.
+Steps5/6 remain separate, and #54 remains open.
+
 
 ## Locations and published baseline
 
