@@ -627,11 +627,14 @@ module mkBSV_PMU#(
 
     // Issuer waits and owner execution are independent: reciprocal requests
     // cannot prevent either PMU from serving its peer.
-    Reg#(UInt#(3)) rg_accum_count[2] <- mkCReg(2, 0);
-    Bool rg_accum_waiting = rg_accum_count[0] != 0;
     Reg#(Bit#(2)) rg_accum_issue_slot <- mkReg(0);
     Reg#(Bit#(2)) rg_accum_retire_slot <- mkReg(0);
     Vector#(AccumWindow, Reg#(Maybe#(AccumPending))) vr_accum_pending <- replicateM(mkReg(tagged Invalid));
+    // The entries are the occupancy state. A separate late-port count would
+    // make End admission depend combinationally on completion retirement.
+    Bool rg_accum_waiting = False;
+    for (Integer i = 0; i < valueOf(AccumWindow); i = i + 1)
+        rg_accum_waiting = rg_accum_waiting || isValid(vr_accum_pending[i]);
     Vector#(AccumWindow, Reg#(Maybe#(PMUAccumCompletion))) vr_accum_completed <- replicateM(mkReg(tagged Invalid));
     Reg#(Bool) rg_accum_cursor_blocked <- mkReg(False);
     Reg#(UInt#(32)) cnt_accum_overlap <- mkReg(0);
@@ -2182,8 +2185,7 @@ module mkBSV_PMU#(
                 st: st, et: et };
             vr_accum_completed[rg_accum_issue_slot] <= tagged Invalid;
             rg_accum_issue_slot <= rg_accum_issue_slot + 1;
-            rg_accum_count[1] <= rg_accum_count[1] + 1;
-            if (rg_accum_count[1] != 0) cnt_accum_overlap <= cnt_accum_overlap + 1;
+            if (rg_accum_waiting) cnt_accum_overlap <= cnt_accum_overlap + 1;
             // Only known layout boundaries can advance before acknowledgement.
             // Unknown links and final publication remain completion barriers.
             rg_accum_cursor_blocked <= finish || request.needs_successor;
@@ -2209,7 +2211,7 @@ module mkBSV_PMU#(
         if (vr_accum_pending[i] matches tagged Valid .pending)
             accum_address_busy = accum_address_busy || pending.loc == rg_accum_cursor;
 
-    rule accum_slow_request (rg_accum_count[1] < fromInteger(valueOf(AccumWindow))
+    rule accum_slow_request (!isValid(vr_accum_pending[rg_accum_issue_slot])
             && !rg_accum_cursor_blocked && !accum_address_busy
             && rg_accum_filled && !rg_accum_singleton_ready
             && !rg_accum_bram_pending[1] && !rg_emit_cooldown
@@ -2291,7 +2293,6 @@ module mkBSV_PMU#(
             &&& (!pending.finish || !isValid(rg_pending_token_out[0])));
         vr_accum_pending[rg_accum_retire_slot] <= tagged Invalid;
         rg_accum_retire_slot <= rg_accum_retire_slot + 1;
-        rg_accum_count[0] <= rg_accum_count[0] - 1;
         if (pending.finish) begin
             if (rg_parallel_active)
                 publishParallelAccumResult(pending.st - 1, pending.et);
@@ -3348,7 +3349,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accept_data_end_token, phase7_store" *)
     (* preempts = "accum_owner_start, phase7_accept_data_end_token" *)
     rule phase7_accept_data_end_token (
-            rg_accum_owner_state == ACCUM_OWNER_IDLE && rg_accum_count[1] == 0 && !rg_accum_singleton_ready && !rg_shuffle &&&
+            rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting && !rg_accum_singleton_ready && !rg_shuffle &&&
             w_data_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_EndToken
             &&& !w_reconfiguring &&& !w_restoring

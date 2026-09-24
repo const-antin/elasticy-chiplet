@@ -21,3 +21,21 @@ Production source in the original window worktree remains frozen; its ongoing
 full sweeps and remaining regressions qualify only that older source. Any merge
 of the correction requires updated provenance and affected qualification. Do not
 publish step6 until the scheduling regression and final performance gates pass.
+
+## Counter-free candidate
+
+The explicit guard alone still failed G0041; the shorter cycle goes directly
+from capture_ref to accum_complete. The late count read in End admission remains
+the source of the completion-to-End combinational dependency.
+
+The next isolated candidate removes the redundant CReg occupancy counter.
+Waiting is the OR of the four pending-entry valid bits; admission checks that the
+next issue slot is invalid. Ordered retirement already invalidates that entry,
+and forced End requires every entry empty. Thus the ring itself enforces the
+four-request bound without separate count state. Availability is observed from
+registered entries; a full window reuses a retired slot on the following cycle.
+Ordinary resident operation still sees an empty window continuously.
+
+Current build: /private/tmp/pmu-step6-window-end-slots.log, artifacts under the
+same stem without .log. No passing result or performance claim yet. Original
+frozen-candidate sweeps continue separately and cannot qualify these source bytes.
