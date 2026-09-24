@@ -81,3 +81,12 @@ outputs and their stops pass, with no publication before required replies.
 Evidence: test/results/issuer-window/full-window.json. This establishes actual
 four-slot concurrency, ring reuse, same-address ordering across contributions,
 and final-update/End correctness for this focused fixture.
+
+## Combined performance freeze
+
+Production source hashes: /private/tmp/pmu-step6-window-source-hashes.json.
+Full throughput and shuffle are running in /private/tmp/pmu-step6-window-{throughput,shuffle},
+with .log and -work siblings. Do not edit production hardware during these builds.
+Additional empty-stream, archived replay, reciprocal held-output, and End-retirement
+checks run via /private/tmp/pmu-step6-window-extras.py (log with .log suffix).
+These complement the nine prior suites in pmu-step6-window-focused.log.
