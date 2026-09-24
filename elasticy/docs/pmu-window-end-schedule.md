@@ -77,3 +77,8 @@ Owner timing remains65 cycles versus serial213; same-address contention forwards
 and remote54; remaining prior suites, extras and full sweeps are still pending.
 Evidence: storage-slots.json, neighbor-slots.json, reordered-slots.json,
 full-window-slots.json, timing-slots.json and micro-slots.json.
+
+Final corrected-source shuffle qualification is complete: all57 cases pass and
+match step4/step5 in every result field, including counts, boundaries and cycles.
+Evidence: shuffle-slots.json. Throughput120 and remaining prior/extra suites are
+still pending; do not treat this shuffle milestone as full step6 qualification.
