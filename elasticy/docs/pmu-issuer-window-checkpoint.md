@@ -127,3 +127,9 @@ done, then be removed before step5 publication.
 Secondary PR review is checkpointed separately in pmu-pr-review.md. PR70 was
 closed at the user's request because main already contains its fix. No secondary
 PR production changes were applied to either frozen candidate.
+
+The superseded owner-only focused runner (/private/tmp/pmu-run-step6-focused.py,
+old branch without the final issuer window) was stopped deliberately to free CPU
+for final qualification. Its completed intermediate results remain available;
+its partial run is not final-candidate evidence. The combined runner and both
+full sweeps continue. Latest step5 sweep checkpoint: 103/120, no failures.
