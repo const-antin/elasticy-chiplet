@@ -2,8 +2,8 @@
 
 This is the original extension plan. Step5 is now qualified and published on
 main at c3a09e35; see pmu-parallel-accumulation.md for its final behavior and
-evidence. Step6 implementation and its latest scheduling correction are under
-qualification; see pmu-window-end-schedule.md for current status.
+evidence. Step6, including its final scheduling correction, is fully qualified;
+see pmu-accumulation-pipeline.md and pmu-window-end-schedule.md for final evidence.
 
 ## Invariants
 

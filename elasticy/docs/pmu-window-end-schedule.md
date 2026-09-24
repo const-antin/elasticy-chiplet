@@ -7,9 +7,9 @@ pending entries. Corrected-source qualification has passed End33, storage74,
 neighbor79, reordered10, pipeline10 and both full performance sweeps. All120
 throughput cases match the step4/step5 baseline in save/read counts and timing,
 payload/boundary correctness, and execution cycles. All57 shuffle cases match
-in every result field. The prior regression runner has passed host14, remote54,
-wide25, mixed17 and reciprocal4; resident/neighbor coexistence, owner, small and
-retention are still pending. Step6 is not yet published.
+in every result field. The full prior regression runner also passes all279 cases, with no changed
+result rows: host14, remote54, wide25, mixed17, reciprocal4, resident_neighbor1,
+owner1, small94 and retention69. Step6 qualification is complete.
 Production source remains frozen in the manifest below. Earlier sections retain
 the investigation history and do not describe the current candidate's status.
 
@@ -18,6 +18,10 @@ compiler-stream replay, and reciprocal parallel traffic with ordinary replies,
 held replies, and held replies plus throttled off-chip credits. All pass on the
 unchanged corrected source; evidence is `extras-slots.json`. Current-compiler
 equivalence is not claimed by the archived replay.
+
+Final regression evidence: `focused-slots.json`. The small/retention legacy
+runners do not emit provenance themselves; their source, fixture, binary and log
+hashes were recorded immediately after successful completion on the frozen source.
 
 Final performance evidence: `throughput-slots.json` and `shuffle-slots.json`.
 The throughput runner completed successfully (120/120, no failures), and the

@@ -57,9 +57,9 @@ it does not hold memory while waiting for the network to accept that reply.
 The corrected slot-occupancy candidate passes all33 End-retirement timings and
 reproduces the pipeline measurements below. Both full performance sweeps pass:
 all120 throughput cases and all57 shuffle cases match published step4/step5
-performance, with no correctness differences. Prior regression qualification is
-still in progress; see [the correction checkpoint](pmu-window-end-schedule.md)
-for exact source versions and outstanding gates. Corrected-source evidence uses
+performance, with no correctness differences. All279 prior regression cases
+also pass with unchanged result rows. See [the correction checkpoint](pmu-window-end-schedule.md)
+for exact source versions and qualification history. Corrected-source evidence uses
 the `*-slots.json` files in `test/results/issuer-window`; earlier results remain
 historical comparisons.
 
@@ -73,8 +73,8 @@ single-issuer remote throughput.
 places four one-tile heads on a real peer, withholds all four completions, then
 returns them backwards. Three/four contributions test slot reuse, and forced-End
 variants test final retirement. All four variants pass. The broader reordered
-spill, reciprocal traffic, prior regression and performance sweeps remain part
-of qualification; their current state is in [the checkpoint](pmu-issuer-window-checkpoint.md).
+spill, reciprocal traffic, prior regression and performance sweeps also pass;
+final results are in [the qualification checkpoint](pmu-window-end-schedule.md).
 
 The identical `PMUAccumWindowTimingTest` fixture measures the interval from first
 remote update to last returned completion with continuously accepted replies.
@@ -119,8 +119,9 @@ hashes distinguish the corrected implementation from earlier pipeline candidates
 | Bounded pipelined execution | Four independent issuer slots, known-successor admission, bounded owner SRAM bursts and full-tag forwarding. `full-window-slots.json`, `timing-slots.json` and `micro-slots.json` demonstrate actual overlap and correct outputs. |
 | Preserve ordinary performance | `throughput-slots.json`: all120 unchanged. `shuffle-slots.json`: all57 unchanged. Remote improvements are reported separately in the focused timing fixtures. |
 
-The full prior regression runner remains a publication gate until all279 cases
-complete. Four-bit scalar simulations validate addressing, ordering and metadata;
+The full prior regression runner passes all279 cases (`focused-slots.json`),
+including eviction-overlap, delayed-link and resident/neighbor coexistence checks.
+Four-bit scalar simulations validate addressing, ordering and metadata;
 these results do not constitute a new BF16 arithmetic qualification. General
 current-compiler/downtiling equivalence is outside the archived stream replay's
 scope, as documented in [the parallel semantics](pmu-parallel-accumulation.md).
