@@ -39,3 +39,17 @@ Its empty-window guard now uses the admission port consistently. Rebuild log:
 not a verified runtime result. Reorder build may need rerunning after its
 first elaboration finishes; do not mistake the initial error log for a live
 process. Keep the window candidate separate until tests pass.
+
+## First runtime results
+
+Corrected build passes the default neighbor smoke test and all 79 neighbor
+mode cases, including owner off-chip updates. Evidence: test/results/issuer-window/neighbor-v1.json.
+Local storage suite is building: /private/tmp/pmu-step6-window-storage.log.
+Reorder fixture is linking: /private/tmp/pmu-step6-window-reorder-v2-build.log.
+
+PMUAccumWindowFullTest additionally reserves all issuer SRAM, places four
+one-tile heads on a real peer, withholds all four acknowledgements, then returns
+them in reverse order. Three/four contributions exercise ring reuse and same-
+address serialization; +force adds a final forced-End update. Test requires
+all acknowledgements before output publication. Build: /private/tmp/pmu-step6-window-full-build.log.
+No full-window result is claimed until it passes.
