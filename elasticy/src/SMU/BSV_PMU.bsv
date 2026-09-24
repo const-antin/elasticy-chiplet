@@ -2283,7 +2283,10 @@ module mkBSV_PMU#(
         if (!matched) $fatal(1, "accumulator completion location mismatch");
     endrule
 
-    rule accum_complete (vr_accum_pending[rg_accum_retire_slot] matches tagged Valid .pending
+    // Make the pending-window invariant explicit to the scheduler: retirement
+    // cannot coincide with resident accumulation, which requires an empty window.
+    rule accum_complete (rg_accum_waiting
+            &&& vr_accum_pending[rg_accum_retire_slot] matches tagged Valid .pending
             &&& vr_accum_completed[rg_accum_retire_slot] matches tagged Valid .c
             &&& (!pending.finish || !isValid(rg_pending_token_out[0])));
         vr_accum_pending[rg_accum_retire_slot] <= tagged Invalid;
