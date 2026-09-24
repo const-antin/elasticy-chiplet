@@ -1,8 +1,8 @@
 # Parallel semantics debugging checkpoint
 
 Branch `fix/pmu-parallel-semantics`, worktree `/private/tmp/elasticy-pmu-parallel`,
-based on the step4 hardware checkpoint efcbf33c. Main's ongoing qualification
-must remain unaffected. This branch has no hardware fix yet.
+based on the step4 hardware checkpoint efcbf33c. Step4 is qualified and published at 387899b1. This branch contains the
+independent cursor-rewind fix; virtual parallel traversal is next.
 
 Reference regression `parallel_accumulation_input_contract` in buffer.rs passes
 all eight combinations: 1..4 contributions, whole-matrix ar6 and per-sub-block
@@ -36,3 +36,47 @@ The worktree's bsc-contrib path is a local symlink for building; never include
 it in commits. Cargo.lock was copied from the initialized checkout as an ignored
 build dependency. No cross-tier parallel storage or request pipelining changes
 have been made.
+
+## User correction: audit downtiling before changing thresholds
+
+The user recalls the rank offset being intentional. Do NOT assume matching
+numeric ranks on manually constructed streams establishes equivalence across
+backends. The new Rust tests establish only BufferNode's local convention;
+the eight BSV cases using that convention all fail, but this is not yet proof
+that compiler-generated parallel configurations are wrong.
+
+Historical codegen commit c7b457b71 explicitly reverted ar-1 compensation after
+it broke a downtiled layernorm (node44 output128 ->64 vs expected128). That work
+was on the compiled Rust-simulator path, so audit its applicability to BSV.
+Rust hardware-model commit ebc3a6587 separately replaced BSV-derived parallel
+expectations with BufferNode-derived expectations; its smu.rs tests at2217ff
+and2344ff show the distinction. Current prepack_df_sim passes Bufferize ar
+unchanged to BufferNode; codegen also forwards ar unchanged. Need a real
+post-downtiling trace and encoded configuration, not just a rank-number argument.
+
+Only the independent rewind repair is now applied in this branch: at the existing
+parallel ar-1 piece boundary, reset set/frame cursors instead of advancing past
+the partial. No rank thresholds changed. Build and test the new
+PMUAccumParallelRewindTest with 2/3/4 copies; prior baseline evidence is at
+/private/tmp/pmu-parallel-step3-copies{3,4}.log. Reference-convention fixture
+baseline results are /private/tmp/pmu-step5-semantics-before/results.json (0/8).
+
+## Verified rewind checkpoint
+
+The resident rewind fixture passes 2, 3, and 4 contributions on the narrow
+fix, with unchanged rank thresholds. Logs: /private/tmp/pmu-step5-rewind-fix-build.log
+and /private/tmp/pmu-step5-rewind-fixed-copies{3,4}.log.
+
+The attempted compiler DF trace is not a valid arithmetic oracle: the
+LargeGemmNode implementation is explicitly a passthrough stub and panics
+on Closed after forwarding End. Do not treat this run as an end-to-end
+proof, or alter production thresholds based on it. Diagnostic remains
+uncommitted. Historical system BSV fixtures also need modernization from
+the removed per-tile end-token representation.
+
+Implementation sequence: replace physical-set accumulation traversal with
+virtual chain traversal plus existing layout-head indices, preserving resident
+BRAM execution. Then use owner execution for nonresident addresses while
+preserving parallel stored stop metadata. Qualify local OC, neighbor, owner OC,
+forced/singleton completion, repeat and reuse separately. Parallel layout
+head-table bounds remain explicit; no per-page table bounded by local SRAM.

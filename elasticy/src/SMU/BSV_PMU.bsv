@@ -2351,8 +2351,16 @@ module mkBSV_PMU#(
 
         StopEval se = processStopToken(st_val, eff_rank);
         if (rg_parallel_active) begin
-            // Advance set at sub-block boundary or frame overflow; else frame++.
-            if (se.emit || frame_idx >= frpsMaxIdx(LOC_ONCHIP)) begin
+            // Intermediate contributions use the same piece boundary as the
+            // initial parallel fill. Rewind before advancing to another set;
+            // otherwise a third contribution walks past the captured partial.
+            // Keep the existing parallel rank convention pending the compiler
+            // and downtiling audit; this only repairs traversal within it.
+            StopToken piece_end = ar >= 1 ? ar - 1 : 0;
+            if (st_val >= piece_end) begin
+                rg_accum_set_idx <= 0;
+                rg_accum_frame <= 0;
+            end else if (se.emit || frame_idx >= frpsMaxIdx(LOC_ONCHIP)) begin
                 rg_accum_set_idx <= set_idx + 1;
                 rg_accum_frame   <= 0;
             end else
