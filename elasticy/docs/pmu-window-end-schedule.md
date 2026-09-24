@@ -39,3 +39,32 @@ Ordinary resident operation still sees an empty window continuously.
 Current build: /private/tmp/pmu-step6-window-end-slots.log, artifacts under the
 same stem without .log. No passing result or performance claim yet. Original
 frozen-candidate sweeps continue separately and cannot qualify these source bytes.
+
+## Correction verified and qualification restarted
+
+The counter-free candidate compiles and passes all33 End-close timings (0..32).
+Evidence: test/results/issuer-window/end-slots.json, including exact source,
+fixture and log hashes. The ring entries now supply occupancy; no new state or
+pipeline stage is added to ordinary resident operation.
+
+The older frozen candidate's runners were stopped deliberately after preserving
+completed results: host14, remote54, wide25, mixed17, reciprocal parallel3 and
+empty/replay checks passed; throughput73/120 and shuffle3/57 had no failures.
+These are partial results for superseded hardware, not final qualification.
+Stop metadata: /private/tmp/pmu-step6-window-superseded.json.
+
+Corrected hardware is frozen in /private/tmp/pmu-step6-slots-source-hashes.json.
+Current worktree is /private/tmp/elasticy-pmu-window-end. Do not modify production
+source during these runs:
+
+- /private/tmp/pmu-step6-slots-throughput{,.log,-work}: full120.
+- /private/tmp/pmu-step6-slots-shuffle{,.log,-work}: full57.
+- /private/tmp/pmu-step6-slots-focused.log: all279 prior cases via
+  /private/tmp/pmu-run-step6-slots-focused.py.
+- /private/tmp/pmu-step6-slots-targeted.log: storage74, neighbor79, reordered10,
+  followed by empty/replay/reciprocal extras via pmu-step6-slots-targeted.py.
+- /private/tmp/pmu-step6-slots-micro.log: full-window4, issuer timing4, same-address
+  contention and owner timing, via pmu-step6-slots-micro.py. End gate has passed.
+
+The original window worktree remains unchanged. Merge the correction only after
+reviewing these results; preserve the pre-correction evidence as historical.
