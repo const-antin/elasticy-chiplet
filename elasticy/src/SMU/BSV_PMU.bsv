@@ -3345,7 +3345,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accept_data_end_token, phase7_store" *)
     (* preempts = "accum_owner_start, phase7_accept_data_end_token" *)
     rule phase7_accept_data_end_token (
-            rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting && !rg_accum_singleton_ready && !rg_shuffle &&&
+            rg_accum_owner_state == ACCUM_OWNER_IDLE && rg_accum_count[1] == 0 && !rg_accum_singleton_ready && !rg_shuffle &&&
             w_data_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_EndToken
             &&& !w_reconfiguring &&& !w_restoring

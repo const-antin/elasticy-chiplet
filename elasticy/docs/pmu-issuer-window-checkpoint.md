@@ -31,3 +31,11 @@ Owner-only timing (same test on serial and owner-pipeline hardware): 35 same-add
 updates completed in 213 versus 65 cycles with correct readback. 26 pipelined
 admissions and forwards prove activity. This is a contention microbenchmark,
 not evidence for every remote workload or this issuer-window revision.
+
+First elaboration rejected mixed CReg ports inside forced-End admission: the
+rule checked the early outstanding-count port and incremented the later port.
+Its empty-window guard now uses the admission port consistently. Rebuild log:
+/private/tmp/pmu-step6-window-v2-build.log. This is a compiler scheduling fix,
+not a verified runtime result. Reorder build may need rerunning after its
+first elaboration finishes; do not mistake the initial error log for a live
+process. Keep the window candidate separate until tests pass.
