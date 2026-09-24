@@ -95,3 +95,14 @@ All ten reordered spill modes now pass with forced remote placement, including
 owner off-chip storage, metadata, forced End, repeats, reused matrices, held
 outputs and credit throttling. Each requires a later acknowledgement to overtake
 a held reply and then checks all data and metadata. Evidence: reordered-modes.json.
+
+## End-to-end issuer timing
+
+The full-window fixture body is now shared as PMUAccumWindowHarness. The existing
+full test selects reverse completion; PMUAccumWindowTimingTest accepts replies
+continuously and reports cycles from first remote update to last reply. Identical
+fixtures are building against final step5 and the combined candidate:
+/private/tmp/pmu-step6-issuer-timing-{serial,window}.log. These complement the
+35-issuer owner microbenchmark; no issuer speedup is claimed before measurement.
+Rebuild/recheck the reverse-completion wrapper after this test-only refactor.
+Production source remains frozen and unchanged.
