@@ -111,6 +111,7 @@ module mkPMUAccumContentionTest(Empty);
         await(readbacks == 1);
         delay(50);
         action
+            rmu.print_stats();
             if (errors != 0 || received != request_count || readbacks != 1) $display("FAIL contention sent=%0d received=%0d errors=%0d", sent, received, errors);
             else $display("PASS contention sent=%0d received=%0d readbacks=1 cycles=%0d", sent, received, cycle);
         endaction

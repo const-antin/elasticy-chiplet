@@ -632,6 +632,12 @@ module mkBSV_PMU#(
     Reg#(Bool) rg_owner_local <- mkReg(False);
     Reg#(Bool) rg_owner_prefer_remote <- mkReg(True);
     Reg#(Bool) rg_owner_yield <- mkReg(False);
+    // At most four SRAM operations per burst, then admit ordinary memory work.
+    // The next request is explicit and already queued; never predict a link.
+    Reg#(UInt#(3)) rg_owner_burst <- mkReg(0);
+    Reg#(Maybe#(PMUTaggedTile)) rg_owner_forwarded <- mkReg(tagged Invalid);
+    Reg#(UInt#(32)) cnt_owner_pipelined <- mkReg(0);
+    Reg#(UInt#(32)) cnt_owner_forwarded <- mkReg(0);
     FIFOF#(PMUNocBits) accum_local_work <- mkFIFOF;
     FIFOF#(PMUNocBits) accum_remote_work <- mkSizedFIFOF(valueOf(AccumRequesters));
     FIFOF#(PMUAccumCompletionBits) accum_local_done <- mkFIFOF;
@@ -968,13 +974,24 @@ module mkBSV_PMU#(
     PMUNocMsg owner_next_request = unpack(0);
     if (owner_next_remote) owner_next_request = unpack(accum_remote_work.first);
     else if (accum_local_work.notEmpty) owner_next_request = unpack(accum_local_work.first);
-    Bool owner_lookup_reserved = rg_accum_owner_state == ACCUM_OWNER_IDLE
+    Bool owner_pipeline_slot = rg_accum_owner_state == ACCUM_OWNER_RESPONSE
+        && rg_owner_mapping.kind == LOC_ONCHIP && rg_owner_burst < 3;
+    Bool owner_lookup_reserved = (rg_accum_owner_state == ACCUM_OWNER_IDLE || owner_pipeline_slot)
         && !rg_owner_yield && (accum_local_work.notEmpty || accum_remote_work.notEmpty);
     // Multiplex the existing cursor lookup; the mapping bank has five ports.
     let w_accum_vp_entry = v2p_read_C(owner_lookup_reserved
         ? owner_next_request.body.loc.vp : rg_accum_cursor.vp);
     VPMapping w_accum_vp_map = fromMaybe(unpack(0), w_accum_vp_entry);
     VPMapping w_accum_tail_map = fromMaybe(unpack(0), v2p_read_C(rg_accum_tail.vp));
+
+    // Owner reads, owner pipeline admission, and resident RMW admission are
+    // mutually exclusive. Share their metadata port just as they share BRAM B.
+    Bool owner_metadata_read = rg_accum_owner_state == ACCUM_OWNER_READ;
+    VPStorageLoc accum_metadata_loc = owner_metadata_read ? rg_owner_request.body.loc
+        : owner_lookup_reserved ? owner_next_request.body.loc : rg_accum_cursor;
+    VPMapping accum_metadata_map = owner_metadata_read ? rg_owner_mapping : w_accum_vp_map;
+    NextKind accum_metadata_kind = readNextKind(onAddr(accum_metadata_map.set, accum_metadata_loc.idx));
+    VPReference accum_metadata_next = mem_np.sub(truncate(pack(accum_metadata_map.set)));
 
     function Action installShuffleCursor(Maybe#(VPStorageLoc) cursor);
         action
@@ -2254,7 +2271,7 @@ module mkBSV_PMU#(
         rg_owner_yield <= False;
     endrule
 
-    rule accum_owner_start (owner_lookup_reserved
+    rule accum_owner_start (rg_accum_owner_state == ACCUM_OWNER_IDLE && owner_lookup_reserved
             && rg_v2p_inited
             && !rg_evicting && !rg_evict_bram_pending
             && !oc_read_active && !rg_accum_bram_pending[1]
@@ -2270,6 +2287,8 @@ module mkBSV_PMU#(
         else accum_local_work.deq;
         rg_owner_prefer_remote <= !owner_next_remote;
         rg_owner_latency <= fromInteger(valueOf(OFFCHIP_LATENCY));
+        rg_owner_burst <= 0;
+        rg_owner_forwarded <= tagged Invalid;
         rg_accum_owner_state <= w_accum_vp_map.kind == LOC_OFFCHIP
             ? ACCUM_OWNER_LATENCY : ACCUM_OWNER_READ;
     endrule
@@ -2304,9 +2323,9 @@ module mkBSV_PMU#(
         VPStorageLoc loc = rg_owner_request.body.loc;
         if (rg_owner_mapping.kind == LOC_ONCHIP) begin
             let addr = onAddr(rg_owner_mapping.set, loc.idx);
-            NextKind nk = readNextKind(addr);
+            NextKind nk = accum_metadata_kind;
             let next_loc = accumSuccessor(loc, nk,
-                mem_np.sub(truncate(pack(rg_owner_mapping.set))), LOC_ONCHIP);
+                accum_metadata_next, LOC_ONCHIP);
             // Links arrive on an independent channel. They must remain able
             // to commit while an owner waits for the requested successor.
             if (nk != NEXT_PENDING && (!rg_owner_request.needs_successor || isValid(next_loc))) begin
@@ -2345,11 +2364,61 @@ module mkBSV_PMU#(
         return result;
     endfunction
 
+    // These FIFOs are deliberately not bypass FIFOs. Their completions become
+    // visible on the cycle after the associated SRAM write has committed.
+    function Action depositOwnerResult(PMUTaggedTile result);
+        action
+            PMUAccumCompletion c = PMUAccumCompletion {
+                target_x: rg_owner_request.hdr.origin_x,
+                target_y: rg_owner_request.hdr.origin_y,
+                loc: rg_owner_request.body.loc, next: rg_owner_next,
+                st: result.st, t_st: result.t_st, et: result.et };
+            if (rg_owner_local) accum_local_done.enq(pack(c));
+            else accum_remote_done.enq(pack(c));
+        endaction
+    endfunction
+
     rule accum_owner_response (rg_accum_owner_state == ACCUM_OWNER_RESPONSE);
         if (rg_owner_mapping.kind == LOC_ONCHIP) begin
             let raw <- mem_bram.portB.response.get;
-            rg_owner_result <= accumUpdate(unpack(raw), rg_owner_request);
-            rg_accum_owner_state <= ACCUM_OWNER_WRITE;
+            PMUTaggedTile result = accumUpdate(fromMaybe(unpack(raw), rg_owner_forwarded), rg_owner_request);
+            let written_addr = onAddr(rg_owner_mapping.set, rg_owner_request.body.loc.idx);
+            mem_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False, address: written_addr, datain: pack(result) });
+            depositOwnerResult(result);
+
+            VPStorageLoc next_loc = owner_next_request.body.loc;
+            let next_addr = onAddr(w_accum_vp_map.set, next_loc.idx);
+            NextKind next_kind = accum_metadata_kind;
+            let successor = accumSuccessor(next_loc, next_kind,
+                accum_metadata_next, LOC_ONCHIP);
+            Bool pipeline = owner_pipeline_slot && owner_lookup_reserved
+                && isValid(w_accum_vp_entry) && vpLocIsLocal(next_loc, px, py)
+                && w_accum_vp_map.kind == LOC_ONCHIP
+                && next_kind != NEXT_PENDING
+                && (!owner_next_request.needs_successor || isValid(successor));
+            if (pipeline) begin
+                mem_bram.portB.request.put(BRAMRequest {
+                    write: False, responseOnWrite: False, address: next_addr, datain: ? });
+                // BRAM read-during-write behavior is unspecified for the same
+                // address. Forward the complete committed value, including tags.
+                rg_owner_forwarded <= next_addr == written_addr ? tagged Valid result : tagged Invalid;
+                if (next_addr == written_addr) cnt_owner_forwarded <= cnt_owner_forwarded + 1;
+                rg_owner_request <= owner_next_request;
+                rg_owner_mapping <= w_accum_vp_map;
+                rg_owner_next <= successor;
+                rg_owner_local <= !owner_next_remote;
+                rg_owner_prefer_remote <= !owner_next_remote;
+                if (owner_next_remote) accum_remote_work.deq;
+                else accum_local_work.deq;
+                rg_owner_burst <= rg_owner_burst + 1;
+                rg_owner_yield <= False;
+                rg_accum_owner_state <= ACCUM_OWNER_RESPONSE;
+                cnt_owner_pipelined <= cnt_owner_pipelined + 1;
+            end else begin
+                rg_owner_yield <= !rg_owner_local;
+                rg_accum_owner_state <= ACCUM_OWNER_IDLE;
+            end
         end else begin
             let old <- oc_bram.portB.response.get;
             let nk <- oc_nk_bram.portB.response.get;
@@ -2364,34 +2433,21 @@ module mkBSV_PMU#(
         end
     endrule
 
-    (* preempts = "accum_owner_write, small_store" *)
-    rule accum_owner_write (rg_accum_owner_state == ACCUM_OWNER_WRITE
-            && (rg_owner_mapping.kind == LOC_ONCHIP || oc_wr_grant_w));
-        if (rg_owner_mapping.kind == LOC_ONCHIP)
-            mem_bram.portA.request.put(BRAMRequest {
-                write: True, responseOnWrite: False,
-                address: onAddr(rg_owner_mapping.set, rg_owner_request.body.loc.idx),
-                datain: pack(rg_owner_result) });
-        else begin
-            oc_bram.portA.request.put(BRAMRequest {
-                write: True, responseOnWrite: False,
-                address: ocAddr(rg_owner_mapping.set, rg_owner_request.body.loc.idx),
-                datain: rg_owner_result });
-            cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
-        end
+    // Off-chip execution keeps its credit-controlled write/commit stages.
+    // SRAM writes are issued with the read response above.
+    rule accum_owner_write (rg_accum_owner_state == ACCUM_OWNER_WRITE && oc_wr_grant_w);
+        oc_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: ocAddr(rg_owner_mapping.set, rg_owner_request.body.loc.idx),
+            datain: rg_owner_result });
+        cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
         rg_accum_owner_state <= ACCUM_OWNER_DONE;
     endrule
 
     // Writeback has committed. Deposit its completion and release the owner
     // before waiting for the network or the local result-token slot.
     rule accum_owner_done (rg_accum_owner_state == ACCUM_OWNER_DONE);
-        PMUAccumCompletion c = PMUAccumCompletion {
-            target_x: rg_owner_request.hdr.origin_x,
-            target_y: rg_owner_request.hdr.origin_y,
-            loc: rg_owner_request.body.loc, next: rg_owner_next,
-            st: rg_owner_result.st, t_st: rg_owner_result.t_st, et: rg_owner_result.et };
-        if (rg_owner_local) accum_local_done.enq(pack(c));
-        else accum_remote_done.enq(pack(c));
+        depositOwnerResult(rg_owner_result);
         rg_owner_yield <= !rg_owner_local;
         rg_accum_owner_state <= ACCUM_OWNER_IDLE;
     endrule
@@ -2465,11 +2521,11 @@ module mkBSV_PMU#(
             // only head/tail metadata is initialized in SRAM.
             NextKind nk = rg_small_ready
                 ? (frame_idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
-                : readNextKind(addr);
+                : accum_metadata_kind;
             if (nk == NEXT_FRAME)
                 rg_accum_cursor <= vpRefToLoc(vpLocToRef(rg_accum_cursor), frame_idx + 1);
             else if (nk == NEXT_SET)
-                rg_accum_cursor <= vpRefToLoc(mem_np.sub(truncate(pack(phys_set))), 0);
+                rg_accum_cursor <= vpRefToLoc(accum_metadata_next, 0);
             else
                 $fatal(1, "accumulator addend exceeds buffered piece");
         end
@@ -5468,6 +5524,7 @@ module mkBSV_PMU#(
     endmethod
 
     method Action print_stats();
+        $display("OWNER_PIPELINE issued=%0d forwarded=%0d", cnt_owner_pipelined, cnt_owner_forwarded);
         if (`PMU_PERF_COUNTERS_DISPLAY != 0) begin
             UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
             UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
