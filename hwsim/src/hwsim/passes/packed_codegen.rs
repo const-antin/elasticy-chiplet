@@ -308,9 +308,9 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {}, skip_stop_token_check: {} }})",
                 opc_tok, lst, bsv_i32(*output_idx), bsv_bool(*tokens_from_input_1), bsv_bool(*skip_stop_token_check))
         }
-        ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} =>
-            format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: 0, input_idx: {}, output_idx: {} }})",
-                opc_tok, bsv_u32(*rank), bsv_u32((*input_idx).try_into().unwrap()), bsv_u32((*output_idx).try_into().unwrap())),
+        ComputeCfg::Accum{opc_tok,rank,init_value,input_idx,output_idx} =>
+            format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: unpack(truncate(16'h{:04x})), input_idx: {}, output_idx: {} }})",
+                opc_tok, bsv_u32(*rank), init_value, bsv_u32((*input_idx).try_into().unwrap()), bsv_u32((*output_idx).try_into().unwrap())),
         ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})",
                 opc_tok, bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*partial_input_idx), bsv_i32(*partial_output_idx), bsv_i32(*output_idx)),
@@ -1031,6 +1031,38 @@ endpackage
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn constant_accum_initializer_survives_parser_and_packed_codegen() {
+        use crate::proto_driver::proto_headers::step_perf_ir_proto::{self, operation::OpType, accum_func::AccumFn, init_func::InitFn};
+        use crate::simple_step_perf_parser::parse_to_nodes_graph;
+        use prost::Message;
+        use crate::hwsim::scalar::Scalar;
+        for (value, bits) in [(-1000.0f32, "c47a"), (f32::from_bits(0xff7f0000), "ff7f")] {
+            let bytes = std::fs::read("examples/attention_layernorm.pb").unwrap();
+            let mut proto = step_perf_ir_proto::ProgramGraph::decode(bytes.as_slice()).unwrap();
+            let op = proto.operators.iter_mut().find_map(|op| match op.op_type.as_mut() {
+                Some(OpType::Accum(a)) => Some(a), _ => None,
+            }).unwrap();
+            op.func = Some(step_perf_ir_proto::AccumFunc {
+                accum_fn: Some(AccumFn::Max(step_perf_ir_proto::Max {})),
+            });
+            op.init_func = Some(step_perf_ir_proto::InitFunc {
+                init_fn: Some(InitFn::Constant(step_perf_ir_proto::Constant { value })),
+            });
+            let parsed = parse_to_nodes_graph(&proto);
+            let accum = parsed.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Accum>())
+                .find(|a| a.init == Scalar::FP32(value)).expect("constant initializer lost in parser");
+            let input = accum.inputs[0];
+            let output = accum.output;
+            let graph: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = vec![Box::new(accum.clone())];
+            let configs = collect_compute_cfg_for_group(&graph, &[0],
+                &HashMap::from([(output, 1)]), &HashMap::from([(input, 0)]));
+            let emitted = emit_compute_union(configs.values().next().unwrap());
+            assert!(emitted.contains("opc: MAX_BF16"), "{emitted}");
+            assert!(emitted.contains(&format!("init: unpack(truncate(16'h{bits}))")), "{emitted}");
+        }
+    }
+
     #[test]
     fn routing_unary_codegen_emits_raw_integer_immediates_only() {
         for (opcode, constant, bits) in [

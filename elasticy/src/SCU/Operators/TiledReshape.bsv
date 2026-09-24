@@ -94,8 +94,9 @@ module mkTiledReshape#(
             output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(inner_data, st_, 0), id: input_message.id};
         end else if (st > 2) begin 
             if (!started_padding) begin 
-                if ((col_this_rank == 0 && row_this_rank == 0 && count_this_rank == 0) ||
-                    (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size)) begin 
+                // A real tile occupies this position, including the origin.
+                // Only the final position completes the chunk without padding.
+                if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size) begin 
                     next_dequeue_input.wset(True);
                     next_last_input_st.wset(st);
                     next_col_this_rank.wset(0);

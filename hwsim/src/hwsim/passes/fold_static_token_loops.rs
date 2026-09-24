@@ -32,7 +32,6 @@ pub fn fold_static_token_loops(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Nod
             continue;
         };
         if b.self_loop_repeat != 0
-            || b.passthrough
             || b.token_outputs.len() != 1
             || b.token_requests.len() != 1
             || b.data_inputs.len() != 1
@@ -61,13 +60,13 @@ pub fn fold_static_token_loops(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Nod
         };
         if r.input != token
             || r.output != request
-            || !(2..=255).contains(&r.count)
+            || !(if b.passthrough { r.count == 1 } else { (2..=255).contains(&r.count) })
             || !sole(&consumers, request, bi)
             || !sole(&producers, token, bi)
             || !sole(&producers, request, ri)
             || r.meta.context != b.meta.context
             || r.meta.chiplet_placement != b.meta.chiplet_placement
-            || (r.meta.placement_group != b.meta.placement_group
+            || (!b.passthrough && r.meta.placement_group != b.meta.placement_group
                 && r.meta
                     .placement_group
                     .is_some_and(|group| placement_uses[&group] > 1))
@@ -79,7 +78,11 @@ pub fn fold_static_token_loops(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Nod
     let mut removed = HashSet::new();
     for (bi, ri, count) in folds {
         let b = nodes[bi].as_any_mut().downcast_mut::<Bufferize>().unwrap();
-        b.self_loop_repeat = count;
+        // Passthrough never emits references. Leaving its singleton replay
+        // node in the packed graph strands that meta unit forever, even after
+        // all tensor outputs finish. The downtiler materializes its stop-axis
+        // effect on the data path; the reference node is therefore unused.
+        b.self_loop_repeat = if b.passthrough { 0 } else { count };
         b.token_requests[0] = b.token_outputs[0];
         removed.insert(ri);
     }

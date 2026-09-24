@@ -105,10 +105,9 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
                 Bool origin = state.r[0] == 0 && state.r[1] == 0 && state.r[2] == 0;
                 Bool last = state.r[0] + 1 == instruction.parameters[0] &&
                     state.r[1] + 1 == instruction.parameters[2] && state.r[2] + 1 == instruction.parameters[1];
-                // The origin/high-stop shortcut closes immediately without
-                // padding, just as the controller's origin-or-last branch does.
-                missing_pad = state.phase != 0 || (!origin && !last &&
-                    (headers[0].end_token || (headers[0].data_token && headers[0].st > 2)));
+                missing_pad = state.phase != 0 ||
+                    (headers[0].end_token && !origin && !last) ||
+                    (headers[0].data_token && headers[0].st > 2 && !last);
             end
             if (missing_pad) begin
                 $display("ERROR incomplete reshape requires a padding value");

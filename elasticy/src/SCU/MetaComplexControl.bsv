@@ -119,7 +119,9 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     d.next_state.r[1] = 0; d.next_state.r[2] = 0;
                     d.next_state.r[0] = metaWrap(s.r[0], c.parameters[0]);
                     if (s.r[0] + 1 == c.parameters[0]) d.results[0].st = 3;
-                end else if (origin || last) begin
+                // A real closing tile occupies the origin; it is not an
+                // empty boundary. Only the last grid position needs no pad.
+                end else if (last) begin
                     d.results[0].st = h[0].st + 1;
                     d.next_state.r[0] = 0; d.next_state.r[1] = 0; d.next_state.r[2] = 0;
                 end else begin

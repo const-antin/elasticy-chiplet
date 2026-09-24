@@ -101,9 +101,11 @@ module mkInputHandshake#(
                         if (output_data.notFull) begin
                             output_data.enq(pack(data));
                             input_data.deq();
-                            // In always-active mode there is no per-stream request to
-                            // re-arm, so the end token does not gate future data.
-                            if (!always_active && is_end_token_cm(data)) begin
+                            // Retire ordinary handshakes even on passthrough ports.
+                            // Otherwise a handshaked stream leaves state Active and
+                            // permanently blocks the next configuration. Credit-less
+                            // ingress still accepts data via always_active above.
+                            if (is_end_token_cm(data)) begin
                                 `DEBUG_HANDSHAKEINPUT_DISPLAY(("End token received, moving from Active to Idle"));
                                 state <= Idle;
                             end

@@ -48,6 +48,69 @@ mod size_hint_tests {
     use super::*;
 
     #[test]
+    fn chunk_merge_max_stays_on_cu_with_restored_tile_axes() {
+        let input = ChannelID::new();
+        let output = ChannelID::new();
+        let init = Scalar::FP32(f32::from_bits(0xff7f0000));
+        let accum = nodes::Accum::new_with_tile_size(
+            vec![input], output,
+            TypelessFunction {
+                operations: vec![(Operation::Max(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float)), vec![0])],
+                n_inputs: 2, n_outputs: 1,
+            },
+            1, init.clone(), [Static(1), Static(1)],
+        );
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(accum.clone())];
+        let mut pass = Downtiler::new(16, &graph);
+        let lowered = pass.visit_accum(&accum)
+            .downcast::<Vec<Box<dyn Node>>>().unwrap();
+        assert_eq!(lowered.len(), 3);
+        let max = lowered[0].as_any().downcast_ref::<nodes::Accum>().unwrap();
+        assert!(matches!(max.fold.operations[0].0, Operation::Max(..)));
+        assert_eq!(max.init, init);
+        assert_eq!(max.rank, 3);
+        let first = lowered[1].as_any().downcast_ref::<nodes::Promote>().unwrap();
+        let second = lowered[2].as_any().downcast_ref::<nodes::Promote>().unwrap();
+        assert_eq!(first.rank, 0);
+        assert_eq!(second.rank, 0);
+        assert_eq!(lowered[1].get_inputs(), vec![max.output]);
+        assert_eq!(lowered[2].get_inputs(), lowered[1].get_outputs());
+        assert_eq!(lowered[2].get_outputs(), pass.channel_map[&output]);
+    }
+
+    #[test]
+    fn passthrough_streamify_materializes_singleton_axis() {
+        let input = ChannelID::new();
+        let output = ChannelID::new();
+        let token = ChannelID::new();
+        let mut buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![input], vec![token], vec![token], vec![output], 1,
+            vec![], false, None, next_id(), [Static(1), Static(1)]);
+        buffer.passthrough = true;
+        buffer.token_promotes_t_st_level = true;
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(buffer.clone())];
+        let mut pass = Downtiler::new(16, &graph);
+        let lowered = pass.visit_bufferize(&buffer)
+            .downcast::<Vec<Box<dyn Node>>>().unwrap();
+        assert_eq!(lowered.len(), 2);
+        let fifo = lowered[0].as_any().downcast_ref::<nodes::Bufferize>().unwrap();
+        assert!(fifo.passthrough);
+        let promote = lowered[1].as_any().downcast_ref::<nodes::Promote>().unwrap();
+        assert_eq!(promote.rank, 3);
+        assert_eq!(lowered[1].get_inputs(), fifo.data_outputs);
+        assert_eq!(lowered[1].get_outputs(), pass.channel_map[&output]);
+        // The following frontend Flatten lowers to rank 3. Their composition
+        // must preserve every physical stop, including per-head boundaries.
+        for stop in 0..8 {
+            let promoted = stop + usize::from(stop >= promote.rank);
+            let flattened = promoted - usize::from(promoted >= 3);
+            assert_eq!(flattened, stop);
+        }
+    }
+
+    #[test]
     fn pmu_size_hint_counts_physical_entries_without_truncation() {
         let graph = vec![];
         let pass = Downtiler::new(16, &graph);
@@ -2435,6 +2498,21 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             copy.rank += 2;
             copy.size_hint = self.bufferize_size_hint(copy.rank, &node.get_tile_size().unwrap());
             ctx.wire_copy(&mut copy, par_idx);
+            // The hardware passthrough FIFO preserves st/t_st. Unlike a
+            // storing Bufferize, it cannot introduce Streamify's singleton
+            // replay axis. Materialize that axis explicitly so the frontend
+            // Bufferize -> Streamify([1]) -> Flatten idiom stays an identity.
+            if copy.passthrough && copy.token_promotes_t_st_level {
+                assert_eq!(copy.data_outputs.len(), 1);
+                let output = copy.data_outputs[0];
+                let raw = ChannelID::new();
+                copy.data_outputs[0] = raw;
+                let promote = nodes::Promote::new_with_tile_size(
+                    raw, output, copy.rank, cropped.clone());
+                result.push(Box::new(copy) as Box<dyn Node>);
+                result.push(Box::new(promote) as Box<dyn Node>);
+                continue;
+            }
             result.push(Box::new(copy) as Box<dyn Node>);
         }
         Box::new(result)
@@ -3368,6 +3446,29 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         for par_idx in 0..ctx.pf {
             let mut par_node = node.clone();
             ctx.wire_copy(&mut par_node, par_idx);
+
+            // PMU accumulation is add-only. A scalar/tile-sized maximum must
+            // retain its opcode on the CU accumulator instead of becoming a
+            // PMU sum (the FlashDecode chunk merge depends on this).
+            if matches!(node.fold.operations.first(), Some((Operation::Max(..), _))) {
+                assert!(node.tile_size.as_ref().unwrap().iter().all(|dim|
+                    matches!(dim, SymTileDim::Static(n) if *n <= self.hardware_tile_size)),
+                    "Max accumulation spanning multiple hardware tiles is not supported");
+                let reduced = ChannelID::new();
+                let promoted = ChannelID::new();
+                let output = par_node.output;
+                par_node.output = reduced;
+                par_node.rank = node.rank + 2;
+                par_node.tile_size = Some(cropped.clone());
+                result.push(Box::new(par_node) as Box<dyn Node>);
+                // Accum removes the reduced axis and the two physical tile
+                // axes. Restore the latter without changing logical t_st.
+                result.push(Box::new(nodes::Promote::new_with_tile_size(
+                    reduced, promoted, 0, cropped.clone())) as Box<dyn Node>);
+                result.push(Box::new(nodes::Promote::new_with_tile_size(
+                    promoted, output, 0, cropped.clone())) as Box<dyn Node>);
+                continue;
+            }
 
             let bufferize_loop = ChannelID::new();
             // The Bufferize rank is the REDUCTION BOUNDARY: how many innermost

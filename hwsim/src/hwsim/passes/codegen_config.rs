@@ -832,7 +832,7 @@ pub enum ComputeCfg {
 
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
-    Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
+    Accum    { opc_tok: String, rank: u32, init_value: u16, input_idx: i32, output_idx: i32 },
     AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
 
@@ -1046,7 +1046,7 @@ pub fn collect_compute_cfg_for_group(
             let ii = *in_lane.get(&a.get_inputs()[0]).expect("port missing") as i32;
             let oo = ch_k.get(&a.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let opc = opcode_tok(&a.fold.operations[0].0).to_string();
-            m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, input_idx: ii, output_idx: oo });
+            m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, init_value: scalar_to_bf16_bits(&a.init), input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {

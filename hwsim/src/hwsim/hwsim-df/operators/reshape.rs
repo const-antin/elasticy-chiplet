@@ -22,6 +22,7 @@ pub struct Reshape {
     input: Receiver<Message>,
     output: Sender<Message>,
     counter: u16,
+    pad: Option<Tile>,
 }
 
 impl Reshape {
@@ -31,12 +32,20 @@ impl Reshape {
         input: Receiver<Message>,
         output: Sender<Message>,
     ) -> Self {
+        Self::new_with_padding(split_dim, chunk_size, None, input, output)
+    }
+
+    pub fn new_with_padding(split_dim: u8, chunk_size: u16, pad: Option<Tile>,
+                            input: Receiver<Message>, output: Sender<Message>) -> Self {
+        assert!(chunk_size > 0);
+        assert!(pad.is_none() || split_dim == 0, "padding higher-rank Reshape is not supported");
         let s = Self {
             split_dim,
             chunk_size,
             input,
             output,
             counter: 0,
+            pad,
             context_info: ContextInfo::default(),
         };
         s.input.attach_receiver(&s);
@@ -75,6 +84,7 @@ impl Context for Reshape {
                                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                             } else {
                                 self.counter = self.counter.saturating_add(1);
+                                let stop = t.st;
                                 if self.counter == self.chunk_size {
                                     t.st = t.st.saturating_add(1);
                                     self.counter = 0;
@@ -82,6 +92,20 @@ impl Context for Reshape {
                                     t.st = 0;
                                 }
                                 enqueue_now(&self.time, &self.output, Message::Tile(t));
+                                if self.counter != 0 {
+                                    if let Some(pad) = self.pad {
+                                        while self.counter < self.chunk_size {
+                                            self.counter += 1;
+                                            self.time.incr_cycles(1);
+                                            enqueue_now(&self.time, &self.output, Message::Tile(TaggedTile {
+                                                tile: pad,
+                                                st: if self.counter == self.chunk_size { stop + 1 } else { 0 },
+                                                t_st: 0,
+                                            }));
+                                        }
+                                        self.counter = 0;
+                                    }
+                                }
                             }
                         } else {
                             enqueue_now(&self.time, &self.output, m);
@@ -111,5 +135,36 @@ impl Context for Reshape {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dam::{simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions},
+              utility_contexts::GeneratorContext};
+    use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
+    use std::sync::{Arc, Mutex};
+
+    fn tile(value: u128, st: u8, t_st: u8) -> Message {
+        Message::Tile(TaggedTile { tile: Tile { data: value }, st, t_st })
+    }
+
+    #[test]
+    fn reshape_padding_preserves_ragged_groups_and_end_with_backpressure() {
+        let mut builder = ProgramBuilder::default();
+        let (send, input) = builder.bounded(1);
+        let (output, recv) = builder.bounded(1);
+        let data = vec![tile(7, 1, 1), tile(8, 0, 1), tile(9, 2, 1), Message::End];
+        builder.add_child(GeneratorContext::new(move || Box::new(data.clone().into_iter()), send));
+        builder.add_child(Reshape::new_with_padding(0, 4, Some(Tile { data: 0 }), input, output));
+        let actual = Arc::new(Mutex::new(Vec::new()));
+        builder.add_child(Collector::new(recv, actual.clone()));
+        let result = builder.initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap().run(RunOptions::default());
+        assert!(result.passed());
+        assert_eq!(*actual.lock().unwrap(), vec![
+            tile(7, 0, 1), tile(0, 0, 0), tile(0, 0, 0), tile(0, 2, 0),
+            tile(8, 0, 1), tile(9, 0, 1), tile(0, 0, 0), tile(0, 3, 0), Message::End]);
     }
 }

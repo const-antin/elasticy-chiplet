@@ -503,11 +503,11 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 skip_stop_token_check: *skip_stop_token_check,
             })
         }
-        ComputeCfg::Accum { opc_tok, rank, input_idx, output_idx } => {
+        ComputeCfg::Accum { opc_tok, rank, init_value, input_idx, output_idx } => {
             ReconfigurableComputeUnitConfig::Accum(AccumulateConfig {
                 opc: string_to_opcode(opc_tok),
                 rank: (*rank as u8).min(255),
-                init: 0i64,
+                init: *init_value as i64,
                 input_idx: *input_idx as usize,
                 output_idx: *output_idx as usize,
             })

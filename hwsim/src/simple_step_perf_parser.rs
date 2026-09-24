@@ -1453,10 +1453,8 @@ fn parse_to_nodes_graph_inner(
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
                 // println!("Stream idx of rs_pad: {:?}", rs_pad.stream_idx);
-                let pad_channel = rs_pad
-                    .pad_func
-                    .as_ref()
-                    .map(|_| get_or_create_output!(operation.id, 1));
+                let pad_channel = rs_pad.have_pad_stream
+                    .then(|| get_or_create_output!(operation.id, 1));
 
                 let mut reshape_node = Reshape::new_with_tile_size(
                     input_channel,
@@ -1617,7 +1615,12 @@ fn parse_to_nodes_graph_inner(
                     output_channel,
                     func,
                     accum.rank as usize,
-                    Scalar::FP32(0.0),
+                    Scalar::FP32(match accum.init_func.as_ref().and_then(|f| f.init_fn.as_ref()) {
+                        Some(step_perf_ir_proto::init_func::InitFn::Constant(c)) => c.value,
+                        Some(step_perf_ir_proto::init_func::InitFn::DynEmpty(_)) =>
+                            panic!("Dynamic accumulator initialization is not supported"),
+                        _ => 0.0,
+                    }),
                     to_symbolic(&accum.dtype_b),
                 )))
             }

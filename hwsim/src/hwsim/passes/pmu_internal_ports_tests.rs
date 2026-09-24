@@ -54,6 +54,20 @@ fn fixture(repeats: u8, folded: bool, passthrough: bool) -> (NodeVec, PackedGrou
 }
 
 #[test]
+fn passthrough_singleton_reference_loop_is_removed_before_packing() {
+    let (graph, _, _) = fixture(1, true, true);
+    let count = graph.len();
+    let folded = crate::hwsim::passes::fold_static_token_loops::fold_static_token_loops(graph);
+    assert_eq!(folded.len(), count - 1);
+    assert!(!folded.iter().any(|n| n.as_any().is::<nodes::RepeatStatic>()),
+        "a passthrough PMU cannot retire an external reference consumer");
+    let buffer = folded.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()).unwrap();
+    assert!(buffer.passthrough);
+    assert_eq!(buffer.self_loop_repeat, 0, "passthrough does not replay payloads");
+    assert_eq!(buffer.token_requests, buffer.token_outputs);
+}
+
+#[test]
 fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
     for (repeats, folded) in [(1, false), (3, false), (1, true), (3, true)] {
         let (graph, groups, tokens) = fixture(repeats, folded, false);

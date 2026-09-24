@@ -207,7 +207,12 @@ impl TiledReshape {
 
         // BSV: st > 2 || et > 0 — padding / partial-tile walk.
         if !self.started_padding {
-            if self.grid_at_boundary() {
+            // A held tile occupies this position. Origin is an empty boundary
+            // only for End, not for a one-tile ragged group that still needs
+            // chunk_size-1 padding tiles.
+            if self.col_rank + 1 == self.num_cols
+                && self.row_rank + 1 == self.num_rows
+                && self.count_rank + 1 == self.chunk_size {
                 let out = TaggedTile {
                     tile: h.data,
                     st: st.saturating_add(1),
@@ -323,6 +328,53 @@ impl Context for TiledReshape {
                 self.emit_end_next = true;
             }
             self.time.incr_cycles(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dam::{simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions},
+              utility_contexts::GeneratorContext};
+    use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
+    use std::sync::{Arc, Mutex};
+
+    fn tile(value: u128, st: u8) -> Message {
+        Message::Tile(TaggedTile { tile: Tile { data: value }, st, t_st: 0 })
+    }
+
+    #[test]
+    fn tiled_reshape_pads_ragged_groups_at_origin_with_backpressure() {
+        for chunks in [2u8, 4, 8, 16] {
+            let mut builder = ProgramBuilder::default();
+            let (send, input) = builder.bounded(1);
+            let (output, recv) = builder.bounded(1);
+            let mut data = Vec::new();
+            let mut expected = Vec::new();
+            // Includes the former origin fast-path bug, aligned boundaries,
+            // multiple chunks and consecutive invocations of the same op.
+            for length in [1usize, 3, chunks as usize, chunks as usize + 1] {
+                for i in 0..length {
+                    data.push(tile((i + 1) as u128, if i + 1 == length { 3 } else { 2 }));
+                }
+                let padded = length.div_ceil(chunks as usize) * chunks as usize;
+                for i in 0..padded {
+                    let st = if i + 1 == padded { 4 }
+                             else if (i + 1) % chunks as usize == 0 { 3 } else { 2 };
+                    expected.push(tile(if i < length { (i + 1) as u128 } else { 0 }, st));
+                }
+            }
+            data.push(Message::End);
+            expected.push(Message::End);
+            builder.add_child(GeneratorContext::new(move || Box::new(data.clone().into_iter()), send));
+            builder.add_child(TiledReshape::new(chunks, 1, 1, Tile { data: 0 }, input, output));
+            let actual = Arc::new(Mutex::new(Vec::new()));
+            builder.add_child(Collector::new(recv, actual.clone()));
+            let result = builder.initialize(InitializationOptionsBuilder::default().build().unwrap())
+                .unwrap().run(RunOptions::default());
+            assert!(result.passed());
+            assert_eq!(*actual.lock().unwrap(), expected, "chunks={chunks}");
         }
     }
 }

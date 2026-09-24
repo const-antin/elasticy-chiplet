@@ -41,8 +41,8 @@ module mkUnifiedMetaHigherReshapeTest(Empty);
  rule finish(cycle==60); check(tx==10 && rx==10 && dut.all_outputs_end_token_dequeued,"higher reshape completion"); $display("PASS UnifiedMetaHigherReshape split_dim2 chunk3 stops below/at/above rank II1 stalls End"); $finish(0); endrule
 endmodule
 // 2x2x2 grid: one real tile then End must generate seven pads. A second
-// configuration exercises the inherited origin/high-stop shortcut followed
-// by absent padding on two fully populated grids.
+// configuration disables padding on two fully populated grids. A high-stop
+// tile at the origin is incomplete, and is covered by TiledReshapePaddingTest.
 module mkGridCoverage#(Bool pad)(Empty);
  let dut <- mkUnifiedMeta(0);
  Reg#(UInt#(16)) cycle <- mkReg(0); Reg#(UInt#(16)) tx <- mkReg(0); Reg#(UInt#(16)) rx <- mkReg(0);
@@ -52,21 +52,20 @@ module mkGridCoverage#(Bool pad)(Empty);
   MetaInstruction c=defaultMetaInstruction; c.flow=MetaGridChunk; c.parameters[0]=2; c.parameters[1]=2; c.parameters[2]=2; c.fill=3; c.pad_enabled=pad;
   c.inputs[0]=tagged Valid 0; c.outputs[0]=tagged Valid 0; dut.set_instruction(tagged Valid c,StreamID{id:7,compute_type:ComputeType_MU});
  endrule
- rule feed(cycle>0 && tx<=(pad?1:17));
-  UInt#(16) n=tx-1;
-  StopToken st=tx==0?3:(n%4==3?2:(n%4==1?1:0));
-  dut.recv[0].datain(tx==(pad?1:17)?ending(999):datum(tx+100,pad?0:st,3));
+ rule feed(cycle>0 && tx<=(pad?1:16));
+  UInt#(16) n=tx;
+  StopToken st=n%4==3?2:(n%4==1?1:0);
+  dut.recv[0].datain(tx==(pad?1:16)?ending(999):datum(tx+100,pad?0:st,3));
  endrule
  rule monitor(cycle>0); check(dut.recv[0].accept==expected_accept,"grid holds End through all pads and stalls"); if(dut.recv[0].accept) begin tx<=tx+1; end endrule
  rule drain(cycle>0);
   if(dut.send[0].dataout matches tagged Valid .bits) begin
    ChannelMessage m=unpack(bits);
-   if(rx==(pad?8:17)) check(bits==ending(999),"grid End ID");
+   if(rx==(pad?8:16)) check(bits==ending(999),"grid End ID");
    else begin
-    UInt#(16) n=pad?rx:rx-1;
+    UInt#(16) n=rx;
     StopToken st=n%4==3?2:(n%4==1?1:0);
     if(n%8==7) st=pad?1:3;
-    if(!pad && rx==0) st=4;
     Tile v=pad && rx>0 ? scalar_to_tile(3):zeroExtend(pack(rx+100));
     if(m.body!=tagged Tag_Data tuple3(tagged Tag_Tile v,st,0)) begin $display("FAIL grid rx=%d expected_st=%d actual=%h expected=%h",rx,st,pack(m.body),pack(tagged Tag_Data tuple3(tagged Tag_Tile v,st,0))); $finish(1); end
     check(m.id.sid.id==(pad && rx>0 ? 999:rx+100),"grid pad ID");
@@ -75,7 +74,7 @@ module mkGridCoverage#(Bool pad)(Empty);
    if((!pad && rx<8)||cycle%3==0) begin dut.send[0].ack; expected_accept<=!pad || rx==0 || rx==8; rx<=rx+1; end
   end
  endrule
- rule finish(cycle==100); check(tx==(pad?2:18) && rx==(pad?9:18) && dut.all_outputs_end_token_dequeued,"grid completion"); $display("PASS UnifiedMetaGridCoverage pad=%d End-triggered padding/no-padding stalls metadata II1",pad); $finish(0); endrule
+ rule finish(cycle==100); check(tx==(pad?2:17) && rx==(pad?9:17) && dut.all_outputs_end_token_dequeued,"grid completion"); $display("PASS UnifiedMetaGridCoverage pad=%d End-triggered padding/no-padding stalls metadata II1",pad); $finish(0); endrule
 endmodule
 module mkUnifiedMetaGridEndCoverageTest(Empty); let t <- mkGridCoverage(True); endmodule
 module mkUnifiedMetaGridNoPadCoverageTest(Empty); let t <- mkGridCoverage(False); endmodule

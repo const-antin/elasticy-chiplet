@@ -1774,6 +1774,23 @@ pub fn attach_prepack_df_simulation<'a>(
                 let data_out = take_send(&mut slots, buf.data_outputs[0])?;
                 let token_request = take_recv(&mut slots, buf.token_requests[0])?;
                 let token_response = take_send(&mut slots, buf.token_outputs[0])?;
+                if buf.passthrough {
+                    // Match CachePMU's self-draining, metadata-preserving
+                    // FIFO. A normal BufferNode adds replay stop levels and
+                    // used to hide compiler/hardware stream-shape mismatches.
+                    assert!(buf.accum_rank.is_none() && buf.retile.is_none());
+                    assert_eq!(buf.token_requests, buf.token_outputs,
+                        "passthrough emits no references: remove the inactive token-loop nodes before simulation");
+                    let (stored, replay) = program_builder.bounded(65535);
+                    program_builder.add_child(Passthrough::new(data_in, stored));
+                    program_builder.add_child(Passthrough::new(replay, data_out));
+                    // The reference loop is inactive in this hardware mode;
+                    // retire its simulator-only wiring without emitting refs.
+                    program_builder.add_child(dam::utility_contexts::GeneratorContext::new(
+                        || Box::new(std::iter::once(Message::End)), token_response));
+                    program_builder.add_child(DfPrinter::new(token_request));
+                    continue;
+                }
                 let rank = buf.rank.min(255) as u8;
                 let accum_rank = buf.accum_rank.map(|a| a.min(255) as u8);
                 let retile_config = if buf.retile.is_none() && buf.parallel_reorder.is_some() {
@@ -2182,7 +2199,9 @@ pub fn attach_prepack_df_simulation<'a>(
             }));
             let data = take_recv(&mut slots, rs.input)?;
             let out = take_send(&mut slots, rs.output)?;
-            program_builder.add_child(DfReshape::new(rs.split_dims[0] as u8, rs.chunk_sizes[0] as u16, data, out));
+            program_builder.add_child(DfReshape::new_with_padding(
+                rs.split_dims[0] as u8, rs.chunk_sizes[0] as u16,
+                rs.elem.map(|elem| tiled_reshape_pad_tile(Some(elem))), data, out));
             continue;
         }
 

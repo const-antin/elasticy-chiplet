@@ -674,9 +674,9 @@ impl BufferNode {
                 //     t.t_st
                 // };
 
-                let t_st_out = if self.token_promotes_t_st_level && d.dealloc && (t.t_st >= self.buffer_rank - 2) {
+                let t_st_out = if self.token_promotes_t_st_level && d.dealloc && (t.t_st >= self.buffer_rank.saturating_sub(2)) {
                     self.buffer_rank.saturating_add(d.token_st).saturating_sub(2)
-                } else if self.token_promotes_t_st_level && (t.t_st >= self.buffer_rank - 2) {
+                } else if self.token_promotes_t_st_level && (t.t_st >= self.buffer_rank.saturating_sub(2)) {
                     self.buffer_rank.saturating_sub(2)
                 } else {
                     t.t_st
@@ -963,12 +963,15 @@ impl BufferNode {
             // ---- Phase 2: turn pending drains into output tiles (local only) ----
             self.materialize_drains();
 
-            // ---- Phase 3: drain ALL pending Refs on token_response ----
-            while self.try_send_one_ref_or_repeat() {}
+            // ---- Phase 3: emit one pending Ref on token_response ----
+            // Yield to the receive side between sends: a folded token loop
+            // can be this same context's bounded channel.
+            let sent_ref = self.try_send_one_ref_or_repeat();
 
             // Once data_input has ended AND every Ref / repeat has been emitted,
             // push the trailing End on token_response.
             if self.data_input_ended
+                && !sent_ref
                 && self.pending_refs.is_empty()
                 && self.ref_repeat.is_none()
                 && !self.token_response_end_emitted
@@ -1143,12 +1146,15 @@ impl BufferNode {
             self.accept_all_inputs_from_bridge();
             self.materialize_drains();
 
-            // ---- Phase D: drain ALL pending Refs on token_response ----
-            while self.try_send_one_ref_or_repeat() {}
+            // ---- Phase D: emit one pending Ref on token_response ----
+            // Yield to the receive side between sends: a folded token loop
+            // can be this same context's bounded channel.
+            let sent_ref = self.try_send_one_ref_or_repeat();
 
             // Push the trailing End on token_response once all Refs have
             // drained and the PMU sub-phase's input has ended.
             if self.data_input_ended
+                && !sent_ref
                 && self.pending_refs.is_empty()
                 && self.ref_repeat.is_none()
                 && !self.token_response_end_emitted
@@ -1276,12 +1282,15 @@ impl BufferNode {
             self.accept_all_inputs();
             self.materialize_drains();
 
-            // ---- Phase B: drain ALL pending Refs on token_response ----
-            while self.try_send_one_ref_or_repeat() {}
+            // ---- Phase B: emit one pending Ref on token_response ----
+            // Yield to the receive side between sends: a folded token loop
+            // can be this same context's bounded channel.
+            let sent_ref = self.try_send_one_ref_or_repeat();
 
             // Push the trailing End on token_response once all Refs have
             // drained and the PMU sub-phase's input (data_input) has ended.
             if self.data_input_ended
+                && !sent_ref
                 && self.pending_refs.is_empty()
                 && self.ref_repeat.is_none()
                 && !self.token_response_end_emitted
@@ -2655,7 +2664,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
         let (s_out, r_out) = pb.unbounded::<Message>();
-        let (s_tok, r_tok) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.bounded::<Message>(1);
         pb.add_child(GeneratorContext::new(
             move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
