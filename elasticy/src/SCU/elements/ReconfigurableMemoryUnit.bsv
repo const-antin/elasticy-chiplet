@@ -279,11 +279,11 @@ module mkMemoryUnit#(
     // Data_in: present data to PMU (fires first)
     // ================================================================
 
-    // Internal replay owns no physical token FIFO. The configured token
-    // indices are ignored in this mode, so all lanes remain available to data
-    // or unrelated traffic passing through this stage.
+    // Internal replay and self-draining passthrough own no external token
+    // FIFO. Ignoring token indices in these modes also keeps an aliased data
+    // End from being consumed by both the data and external-token rules.
     function Bool isExternalTokenInput(ChannelMessage cm);
-        return rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
+        return !rg_pt_unbounded && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
     endfunction
 
     // Read external FIFO contents independently of internal token presentation.
@@ -324,23 +324,25 @@ module mkMemoryUnit#(
     endrule
 
     // Output-port space for the configured data output, and the resulting
-    // bypass decision. attach_data_input and pt_bypass_forward below read the
+    // bypass decision. attach_data_input and dequeue_and_pass below read the
     // SAME expression, so exactly one of the two paths claims a beat in a cycle.
     Bool pt_out_space = False;
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
         if (fromInteger(i) == rg_data_out_idx)
             pt_out_space = output_fifos[i].notFull;
     // The head of the data input must be a beat the bypass can actually carry.
-    // Without this term pt_bypass_forward would fire every cycle while armed even
+    // Without this term the cut-through arm would be eligible while armed even
     // with nothing to move, and a rule that fires without doing work still blocks
     // the rules it conflicts with -- the same livelock shape as the passthrough
     // tail guard in BSV_PMU.bsv. It also keeps the suppression in
     // attach_data_input exact: presentation is withheld only when the bypass is
     // genuinely taking this beat, never leaving a beat claimed by neither path.
     Bool pt_in_ready = False;
+    ChannelMessage pt_message = unpack(0);
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
         if (fromInteger(i) == rg_data_in_idx && input_fifos[i].notEmpty) begin
             ChannelMessage pt_head = unpack(input_fifos[i].first);
+            pt_message = pt_head;
             pt_in_ready = isMyTile(pt_head) || isMyEndToken(pt_head);
         end
     Bool pt_bypass_now = configured == CONFIGURED && rg_pt_unbounded
@@ -363,43 +365,6 @@ module mkMemoryUnit#(
             end
         end
     endrule 
-
-    // Cut-through: input port -> output port, never touching the PMU. Only
-    // reachable while armed, which means the PMU is holding nothing for this
-    // stream, so nothing can be overtaken. Mutually exclusive with
-    // dequeue_and_pass's tile-output arm by construction: an empty PMU has no
-    // data_out to forward.
-    rule pt_bypass_forward (!reconfiguring && pt_bypass_now);
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (fromInteger(i) == rg_data_in_idx && input_fifos[i].notEmpty) begin
-                ChannelMessage cm = unpack(input_fifos[i].first);
-                if (isMyTile(cm) || isMyEndToken(cm)) begin
-                    input_fifos[i].deq;
-                    ChannelMessage out_cm = cm;
-                    out_cm.id = fromMaybe(out_cm.id, my_id);
-                    for (Integer o = 0; o < valueOf(NUM_PORTS); o = o + 1)
-                        if (fromInteger(o) == rg_data_out_idx)
-                            output_fifos[o].enq(pack(out_cm));
-                    // The PMU never sees this stream, so it will never emit the
-                    // trailing end token the done gate waits on. Ack it here.
-                    //
-                    // rg_data_input_ended likewise: the done gate requires it, but
-                    // it is otherwise only set by dequeue_data_tile, which a
-                    // bypassed beat never reaches. Without this a fully bypassed
-                    // stream completes on the wire and then hangs the group
-                    // scheduler forever, because the unit never reports done.
-                    if (channel_message_inner_stream_end(out_cm)) begin
-                        rg_data_end_token_acked[1] <= True;
-                        rg_data_input_ended[1] <= True;
-                    end
-                    if (`DEBUG_RMU != 0)
-                        $display("[%0t] RMU[%0d,%0d] PT_BYPASS: forwarded %0d -> %0d (end=%0d)",
-                                 $time, x, y, i, rg_data_out_idx,
-                                 pack(channel_message_inner_stream_end(out_cm)));
-                end
-            end
-        end
-    endrule
 
     // ================================================================
     // Dequeue data tile: separated from dequeue_and_pass so that
@@ -576,7 +541,11 @@ module mkMemoryUnit#(
     (* conflict_free = "capture_self_loop_token, dequeue_and_pass" *)
     (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
     (* conflict_free = "dequeue_external_token, dequeue_and_pass" *)
-    rule dequeue_and_pass if (!reconfiguring && !isValid(rg_shuffle_setup) && dequeueAndPassHasWork());
+    // Cut-through and ordinary forwarding share one rule. Separate rules with
+    // dynamic port selectors conflict on every pipeline FIFO, even when their
+    // configured ports differ, starving unrelated lanes under continuous input.
+    rule dequeue_and_pass if (!reconfiguring && !isValid(rg_shuffle_setup)
+                             && (pt_bypass_now || dequeueAndPassHasWork()));
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_for_ref_in = w_external_ref[i];
@@ -585,7 +554,27 @@ module mkMemoryUnit#(
             let has_ref_out = (rg_self_loop_repeat == 0 &&& fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
-            if (is_for_ref_in || has_ref_out || has_tile_out) begin
+            Bool bypass_input = pt_bypass_now && is_data_in_port;
+            Bool bypass_output = pt_bypass_now && fromInteger(i) == rg_data_out_idx;
+            if (bypass_input) input_fifos[i].deq;
+
+            // Reserve only the selected output for cut-through. If input and
+            // output indices differ, an ordinary message on that output's input
+            // waits; all other ports remain eligible in this same cycle.
+            if (bypass_output) begin
+                ChannelMessage out_cm = pt_message;
+                out_cm.id = fromMaybe(out_cm.id, my_id);
+                output_fifos[i].enq(pack(out_cm));
+                // A fully bypassed stream never reaches PMU end accounting.
+                if (channel_message_inner_stream_end(out_cm)) begin
+                    rg_data_end_token_acked[1] <= True;
+                    rg_data_input_ended[1] <= True;
+                end
+                if (`DEBUG_RMU != 0)
+                    $display("[%0t] RMU[%0d,%0d] PT_BYPASS: forwarded %0d -> %0d (end=%0d)",
+                             $time, x, y, rg_data_in_idx, i,
+                             pack(channel_message_inner_stream_end(out_cm)));
+            end else if (is_for_ref_in || has_ref_out || has_tile_out) begin
 
                 if (has_ref_out && rg_self_loop_repeat == 0) begin
                     pmu.token_out.ack;

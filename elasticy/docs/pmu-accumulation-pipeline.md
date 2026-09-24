@@ -90,6 +90,18 @@ four known one-tile B2L heads, not arbitrary consecutive-frame pipelining.
 Serial comparison: `test/results/issuer-window/timing.json`. Corrected-source
 rerun: `test/results/issuer-window/timing-slots.json`.
 
+## Further performance opportunities
+
+The correctness work for issue54 is complete. Neighbor and off-chip performance
+have not been exhaustively optimized. The four-entry issuer window and four-update
+owner burst are conservative bounds, not demonstrated optima. Possible follow-ups
+include tuning those bounds independently, discovering successors early enough to
+stream consecutive frames within a set, and overlapping independent off-chip
+reads/RMW operations. Their benefit has not been established on real decode
+workloads. Profile stalls and memory utilization before choosing an extension;
+retain committed-update ordering, bounded reply capacity, fairness and the resident
+fast path. These opportunities do not reopen issue54 or imply a correctness gap.
+
 ## Reproducing focused checks
 
 From `elasticy/`, run:
