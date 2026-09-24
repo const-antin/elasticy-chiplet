@@ -90,3 +90,8 @@ with .log and -work siblings. Do not edit production hardware during these build
 Additional empty-stream, archived replay, reciprocal held-output, and End-retirement
 checks run via /private/tmp/pmu-step6-window-extras.py (log with .log suffix).
 These complement the nine prior suites in pmu-step6-window-focused.log.
+
+All ten reordered spill modes now pass with forced remote placement, including
+owner off-chip storage, metadata, forced End, repeats, reused matrices, held
+outputs and credit throttling. Each requires a later acknowledgement to overtake
+a held reply and then checks all data and metadata. Evidence: reordered-modes.json.
