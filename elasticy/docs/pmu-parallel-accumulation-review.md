@@ -1,5 +1,10 @@
 # Parallel accumulation: prerequisite for milestone 5
 
+Historical investigation, retained for provenance. Its paused-work statements
+are superseded by [the implemented extension](pmu-parallel-accumulation.md) and
+`pmu-parallel-progress.md`. Numeric threshold differences alone were not accepted
+as proof of a hardware bug; existing hardware thresholds were preserved.
+
 Milestone 5 is paused before changing production parallel addressing. The
 current BSV parallel accumulator and the reference simulator disagree on the
 reduction boundaries. Extending storage without resolving that disagreement
