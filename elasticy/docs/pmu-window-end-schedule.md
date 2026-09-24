@@ -1,5 +1,17 @@
 # Step 6 external-token-loop scheduling regression
 
+## Current status
+
+The scheduling regression below is fixed by deriving occupancy from the four
+pending entries. Corrected-source qualification has passed End33, storage74,
+neighbor79, reordered10, pipeline10 and the full shuffle57 sweep. Every shuffle
+result field matches published step5. Throughput120 and the remaining prior and
+reciprocal regression suites are still running; step6 is not yet published.
+Production source remains frozen in the manifest below. Earlier sections retain
+the investigation history and do not describe the current candidate's status.
+
+## Investigation history
+
 The frozen combined candidate's PMUAccumEndRetirementTest fails elaboration with
 G0041. This is a confirmed compile regression against step5, not a failing data
 simulation. Original log: /private/tmp/pmu-step6-window-end-retirement/build.log.

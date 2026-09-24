@@ -2,7 +2,8 @@
 
 Reviewed against origin/main 387899b1 and the frozen step 6 candidate (production
 source unchanged since its qualification freeze). Steps 5 and 6 remain priority.
-No code from these PRs was applied during this review.
+No code from these PRs was applied to the accumulation candidate. PR71 is tested
+in separate baseline and patched review worktrees based on main c3a09e35.
 
 ## PR 70: already implemented; closed
 
