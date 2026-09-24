@@ -1,0 +1,38 @@
+{
+  "case": "accum_group/limit20/n8",
+  "original_failure": "Error: chiplet 7: binding /tmp/dam-node-67613-7.sock: Address already in use (os error 48)",
+  "failure_stage": "before simulation started",
+  "retry_status": "passed",
+  "identical_inputs": {
+    "instructions.hex": true,
+    "program.bsv": true
+  },
+  "result": {
+    "tiles": 8,
+    "token_loop": "internal",
+    "save": {
+      "count": 256,
+      "first_cycle": 654,
+      "last_cycle": 930,
+      "throughput": 0.924187725631769
+    },
+    "read": {
+      "count": 64,
+      "first_cycle": 701,
+      "last_cycle": 946,
+      "throughput": 0.2601626016260163
+    },
+    "payload_correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "oracle": "captured PMU input payloads in mode-specific order"
+    },
+    "boundary_correctness": {
+      "status": "passed",
+      "checked_flits": 64,
+      "end_tokens": 1
+    },
+    "execution_cycles": 820,
+    "simulation_seconds": 5.71747575
+  }
+}

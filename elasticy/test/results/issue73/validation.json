@@ -1,0 +1,336 @@
+{
+  "baseline_commit": "dfe3ed805b1fe79a17b05bc5ab35bceab91bebf3",
+  "candidate_pmu_sha256": "c15d71af74a0d67be9ba2630081ba1107b942e5de629a2c27b5c3bb2eeb0700e",
+  "arithmetic": "SIM_SCALAR_BITS=4",
+  "full_performance_qualification": "passed",
+  "focused": {
+    "host": {
+      "cases": 14,
+      "results": [
+        {
+          "case": "pre0",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre1000",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre1500",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre2000",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre2048",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre3000",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre0-ctx2",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre1000-ctx2",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre1500-ctx2",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre2000-ctx2",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre2048-ctx2",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre3000-ctx2",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre2048-ctx2-credits",
+          "passed": true,
+          "returncode": 0
+        },
+        {
+          "case": "pre3000-gap0-credits",
+          "passed": true,
+          "returncode": 0
+        }
+      ]
+    },
+    "wide": {
+      "cases": 25,
+      "results": [
+        {
+          "case": "small",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 728
+        },
+        {
+          "case": "small-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 728
+        },
+        {
+          "case": "small-force",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 733
+        },
+        {
+          "case": "small-force-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 733
+        },
+        {
+          "case": "resident",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 576,
+          "ends": 1,
+          "cycles": 3663
+        },
+        {
+          "case": "credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 576,
+          "ends": 1,
+          "cycles": 3663
+        },
+        {
+          "case": "force",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 576,
+          "ends": 1,
+          "cycles": 3667
+        },
+        {
+          "case": "force-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 576,
+          "ends": 1,
+          "cycles": 3667
+        },
+        {
+          "case": "spill",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 1152,
+          "ends": 1,
+          "cycles": 8223
+        },
+        {
+          "case": "spill-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 1152,
+          "ends": 1,
+          "cycles": 15181
+        },
+        {
+          "case": "spill-force",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 1152,
+          "ends": 1,
+          "cycles": 8233
+        },
+        {
+          "case": "spill-force-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 1152,
+          "ends": 1,
+          "cycles": 15212
+        },
+        {
+          "case": "spill-retention",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 2304,
+          "ends": 1,
+          "cycles": 14481
+        },
+        {
+          "case": "spill-retention-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 2304,
+          "ends": 1,
+          "cycles": 26108
+        },
+        {
+          "case": "pooled",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 731
+        },
+        {
+          "case": "pooled-force",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 735
+        },
+        {
+          "case": "small-force-fillonly",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 714
+        },
+        {
+          "case": "spill-force-fillonly-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 1152,
+          "ends": 1,
+          "cycles": 9068
+        },
+        {
+          "case": "pooled-force-fillonly",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8,
+          "ends": 1,
+          "cycles": 719
+        },
+        {
+          "case": "creditspare",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 1024,
+          "ends": 1,
+          "cycles": 5977
+        },
+        {
+          "case": "recycle",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8192,
+          "ends": 1,
+          "cycles": 67574
+        },
+        {
+          "case": "recycle-fast",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 8192,
+          "ends": 1,
+          "cycles": 34602
+        },
+        {
+          "case": "spill-tokenhold",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 2304,
+          "ends": 1,
+          "cycles": 108263
+        },
+        {
+          "case": "spill-overlap",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 2304,
+          "ends": 1,
+          "cycles": 27669
+        },
+        {
+          "case": "spill-overlap-credits",
+          "passed": true,
+          "returncode": 0,
+          "tiles": 2304,
+          "ends": 1,
+          "cycles": 76396
+        }
+      ]
+    },
+    "small": {
+      "cases": 94,
+      "identical_to_baseline": true
+    },
+    "retention": {
+      "cases": 69,
+      "identical_to_baseline": true
+    }
+  },
+  "negative_controls": {
+    "main_oversized_1152": {
+      "outcome": "stalled during fill",
+      "inputs_accepted": 1026,
+      "outputs": 0
+    },
+    "before_admission_arbitration": {
+      "case": "spill-overlap",
+      "outcome": "simultaneous off-chip reader and accumulator ownership assertion fired"
+    },
+    "main_host": [
+      "pre2048 stalls",
+      "pre2048-ctx2 stalls",
+      "pre3000-ctx2 stalls"
+    ]
+  },
+  "shuffle": {
+    "cases": 57,
+    "passed": 57,
+    "identical_results_and_timing_to_main": true
+  },
+  "throughput": {
+    "points": 120,
+    "passed": 120,
+    "identical_save_and_read_timing_to_main": 118,
+    "improved_points": [
+      [
+        "accum_group",
+        2,
+        1024
+      ],
+      [
+        "accum_group",
+        20,
+        1024
+      ]
+    ],
+    "initial_sweep_completed": 119,
+    "startup_failure_exact_retries": 1
+  }
+}

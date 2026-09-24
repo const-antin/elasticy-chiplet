@@ -70,6 +70,13 @@ typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
 typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
 // Includes the page-count sentinel after filling every on-chip set.
 typedef UInt#(TLog#(TAdd#(SETS, 1))) AccumSetIndex;
+// A performance preference only: allow two page times plus pipeline startup
+// for a prior result to reclaim SRAM, then permit off-chip allocation anyway.
+typedef TAdd#(TMul#(FRAMES_PER_SET, 2), 8) AccumReclaimCycles;
+typedef UInt#(TLog#(TAdd#(AccumReclaimCycles, 1))) AccumReclaimWait;
+
+typedef enum { ACCUM_OC_IDLE, ACCUM_OC_LATENCY, ACCUM_OC_READ,
+               ACCUM_OC_RESPONSE, ACCUM_OC_WRITE, ACCUM_OC_PUBLISH } AccumOCState deriving (Bits, Eq, FShow);
 
 function PMUFrameId frpsMaxIdx(LocKind k);
     return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS) - 1)
@@ -417,7 +424,13 @@ module mkBSV_PMU#(
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
-    Reg#(UInt#(TLog#(TAdd#(ON_TOTAL_ENTRIES, 1)))) rg_accum_pos <- mkConfigReg(0);
+    // Nonparallel accumulation follows the stored virtual chain. Physical
+    // addresses are resolved at issue, never retained across page movement.
+    Reg#(VPStorageLoc) rg_accum_cursor <- mkConfigReg(unpack(0));
+    Reg#(VPStorageLoc) rg_accum_tail <- mkConfigReg(unpack(0));
+    Reg#(AccumReclaimWait) rg_accum_reclaim_grace <- mkReg(0);
+    PulseWire pw_accum_result_published <- mkPulseWire;
+    // Parallel traversal remains local until its virtual-layout implementation.
     Vector#(SETS, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
     Reg#(AccumSetIndex)     rg_accum_set_count <- mkConfigReg(0);
     Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
@@ -588,6 +601,18 @@ module mkBSV_PMU#(
     Reg#(TileSt)            rg_accum_saved_t_st   <- mkRegU;
     Reg#(EndToken)          rg_accum_saved_et     <- mkRegU;
     Reg#(Bool)              rg_accum_is_drain[2]     <- mkCReg(2, False);
+
+    // Serialized off-chip RMW. The transaction owns the off-chip read port
+    // until writeback; resident accumulation continues to use its own pipeline.
+    Reg#(AccumOCState) rg_accum_oc_state <- mkReg(ACCUM_OC_IDLE);
+    Reg#(UInt#(8)) rg_accum_oc_latency <- mkReg(0);
+    Reg#(VPStorageLoc) rg_accum_oc_loc <- mkRegU;
+    Reg#(VPMapping) rg_accum_oc_mapping <- mkRegU;
+    Reg#(Tile) rg_accum_oc_addend <- mkRegU;
+    Reg#(PMUTaggedTile) rg_accum_oc_result <- mkRegU;
+    Reg#(Bool) rg_accum_oc_finish <- mkReg(False);
+    Reg#(Bool) rg_accum_oc_rewind <- mkReg(False);
+    Reg#(Bool) rg_accum_oc_force <- mkReg(False);
 
     // Emit cooldown and pending nk_none
     Reg#(Maybe#(Bit#(ON_ADDR_W))) rg_pending_nk_none_on[2] <- mkCReg(2, tagged Invalid);
@@ -907,6 +932,9 @@ module mkBSV_PMU#(
     VPMapping w_lw_vp_map = resolveA(fromMaybe(unpack(0), rg_last_written).vp);
     VPMapping w_pending_load_vp_map = resolveB(fromMaybe(unpack(0), rg_next_pending_load).vp);
 
+    VPMapping w_accum_vp_map = fromMaybe(unpack(0), v2p_read_C(rg_accum_cursor.vp));
+    VPMapping w_accum_tail_map = fromMaybe(unpack(0), v2p_read_C(rg_accum_tail.vp));
+
     function Action installShuffleCursor(Maybe#(VPStorageLoc) cursor);
         action
             if (cursor matches tagged Valid .loc)
@@ -1206,7 +1234,25 @@ module mkBSV_PMU#(
     //     $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
     // endrule
 
-    // If we allocated off-chip but local on-chip space is now available, swap back
+    // The first reclaimed SRAM page may already be reserved by prefetch.
+    // Promote it rather than filling an unused slow-tier spare first.
+    rule accum_promote_prefetch (isValid(rg_accum_rank) && !rg_evicting
+            && !w_reconfiguring && !w_restoring
+            &&& rg_next_free matches tagged Valid .spare
+            &&& spare.idx == 0 && vpLocIsLocal(spare, px, py)
+            &&& w_nf_vp_map.kind == LOC_OFFCHIP
+            &&& rg_prefetch_free matches tagged Valid .resident
+            &&& rg_prefetch_free_map.kind == LOC_ONCHIP);
+        oc_freelist.free_safe(w_nf_vp_map.set);
+        fifo_pending_vp_free.enq(spare.vp);
+        rg_next_free <= tagged Valid resident;
+        rg_current_vp_ref <= rg_prefetch_vp_ref;
+        rg_prefetch_free <= tagged Invalid;
+        rg_prefetch_vp_ref <= tagged Invalid;
+    endrule
+
+    // Return an unused off-chip spare when ordinary local allocation can resume.
+    (* preempts = "accum_promote_prefetch, phase6b_prefer_onchip" *)
     rule phase6b_prefer_onchip ((!rg_small_requested || rg_small_ready) &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                                 &&& nf.idx == 0
                                 &&& vpLocIsLocal(nf, px, py)
@@ -1373,15 +1419,11 @@ module mkBSV_PMU#(
         if (last) begin
             small_free.deq;
             if (fill) begin
-                // Publish the reserved set exactly as the general fill pass does
-                // at BSV_PMU.bsv:1618, so phase7_accum_rmw_req addresses it via
-                // rg_accum_sets. rg_accum_set_count is 0 here: the drain clears
-                // it after every group.
-                rg_accum_sets[rg_accum_set_count] <= mapping.set;
-                rg_accum_set_count <= rg_accum_set_count + 1;
+                rg_accum_cursor <= head;
+                rg_accum_tail <= vpRefToLoc(vpLocToRef(head), stored_idx);
+                rg_accum_dirty <= True;
                 rg_accum_head   <= vpLocToRef(head);
                 rg_accum_filled <= True;
-                rg_accum_pos    <= 0;
             end else begin
                 rg_pending_token_out[0] <= tagged Valid TokenOut {
                     head: vpLocToRef(head), st: stored_st, t_st: stored_t_st, et: 0};
@@ -1400,10 +1442,17 @@ module mkBSV_PMU#(
     (* descending_urgency = "phase7_store, apply_ec_patch" *)
     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
+    (* preempts = "accum_promote_prefetch, phase7_store" *)
     rule phase7_store (!rg_small_requested &&& w_data_in_msg matches tagged Valid .cm
                        &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
+                       &&& (!isValid(rg_accum_rank)
+                            || (vpLocIsLocal(nf_guard, px, py)
+                                && (!rg_parallel_active || w_nf_vp_map.kind == LOC_ONCHIP)))
+                       &&& !(isValid(rg_accum_rank) && !rg_parallel_active
+                            && nf_guard.idx == 0 && w_nf_vp_map.kind == LOC_OFFCHIP
+                            && rg_accum_reclaim_grace != 0)
                        &&& !rg_evicting
                        &&& !rg_emit_cooldown
                        &&& !(isValid(rg_accum_rank) && rg_accum_filled)
@@ -1420,7 +1469,7 @@ module mkBSV_PMU#(
         // normal head-capture/store path so vr_all_row_heads is populated for the
         // B2L read, and fill "completes" only at the matrix terminator (not at
         // every sub-block). So is_accum_fill -- which selects the dedicated
-        // fill-complete branch and the pos-based RMW addressing -- is restricted
+        // fill-complete branch and the virtual RMW traversal -- is restricted
         // to the non-parallel path. Parallel fill-pass set recording and the
         // matrix-terminator -> rg_accum_filled transition are handled explicitly.
         Bool is_accum_fill = accum_fill_pass && !rg_parallel_active && st_val < npDrain(accum_ar);
@@ -1682,7 +1731,7 @@ module mkBSV_PMU#(
             rg_last_store_retired[1] <= False;
 
             `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_DBG: st=%0d store_st=%0d emit_now=%0d is_accum_fill=%0d accum_filled=%0d pos=%0d singleton=%0d data=%h",
-                     $time, px, py, st_val, store_st, emit_now, is_accum_fill, rg_accum_filled, rg_accum_pos, singleton_accum_term, tile_data));
+                     $time, px, py, st_val, store_st, emit_now, is_accum_fill, rg_accum_filled, rg_accum_cursor.idx, singleton_accum_term, tile_data));
 
             if (is_local) begin
                 if (loc_map.kind == LOC_ONCHIP)
@@ -1713,10 +1762,9 @@ module mkBSV_PMU#(
                 rg_release_closed     <= False;
             end
 
-            // Record each sub-block's set so the RMW/drain passes can find the
-            // stored frames. Non-parallel uses is_accum_fill; parallel records
-            // across the whole fill copy (is_accum_fill is forced False above).
-            if ((is_accum_fill || (par_accum && accum_fill_pass))
+            // Parallel traversal still records the resident sub-block layout.
+            // Nonparallel traversal follows the authoritative virtual chain.
+            if (par_accum && accum_fill_pass
                 && loc.idx == 0 && is_local && loc_map.kind == LOC_ONCHIP) begin
                 rg_accum_sets[rg_accum_set_count] <= loc_map.set;
                 rg_accum_set_count <= rg_accum_set_count + 1;
@@ -1752,10 +1800,12 @@ module mkBSV_PMU#(
                         rg_shuffle_context <= False;
                 end
             end else if (emit_now && is_accum_fill) begin
-                `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FILL COMPLETE, pos: %0d", $time, px, py, rg_accum_pos));
+                `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FILL COMPLETE, pos: %0d", $time, px, py, rg_accum_cursor.idx));
                 rg_accum_head <= fromMaybe(vpLocToRef(loc), rg_head);
+                rg_accum_cursor <= vpRefToLoc(fromMaybe(vpLocToRef(loc), rg_head), 0);
+                rg_accum_tail <= loc;
+                rg_accum_dirty <= True;
                 rg_accum_filled <= True;
-                rg_accum_pos <= 0;
                 if (rg_prefetch_free matches tagged Valid .pf) begin
                     rg_next_free <= tagged Valid pf;
                     rg_current_vp_ref <= rg_prefetch_vp_ref;
@@ -1873,8 +1923,6 @@ module mkBSV_PMU#(
                 rg_last_written <= tagged Valid loc;
                 if (!isValid(rg_head))
                     rg_head <= tagged Valid vpLocToRef(loc);
-                if (is_accum_fill)
-                    rg_accum_pos <= rg_accum_pos + 1;
                 if (loc.idx >= max_idx) begin
                     if (rg_prefetch_free matches tagged Valid .pf) begin
                         rg_next_free <= tagged Valid pf;
@@ -1939,6 +1987,126 @@ module mkBSV_PMU#(
         end
     endrule
 
+    function Action publishAccumResult(StopToken st, TileSt t_st, EndToken et);
+        action
+            // Start at publication so an external token loop's in-flight gap
+            // cannot cause an unnecessary spill before its reader starts.
+            // This finite grace expires even if the consumer never advances.
+            pw_accum_result_published.send();
+            rg_pending_token_out[0] <= tagged Valid TokenOut {
+                head: rg_accum_head, st: st, t_st: t_st, et: et };
+            cnt_tokens_out <= cnt_tokens_out + 1;
+        endaction
+    endfunction
+
+    function Action startAccumOC(VPStorageLoc loc, VPMapping mapping, Tile addend, StopToken st,
+                                 TileSt t_st, EndToken et, Bool finish,
+                                 Bool rewind_piece, Bool force_close);
+        action
+            rg_accum_oc_loc <= loc;
+            rg_accum_oc_mapping <= mapping;
+            rg_accum_oc_addend <= addend;
+            rg_accum_oc_finish <= finish;
+            rg_accum_oc_rewind <= rewind_piece;
+            rg_accum_oc_force <= force_close;
+            rg_accum_saved_st <= st;
+            rg_accum_saved_t_st <= t_st;
+            rg_accum_saved_et <= et;
+            rg_accum_oc_latency <= fromInteger(valueOf(OFFCHIP_LATENCY));
+            rg_accum_oc_state <= ACCUM_OC_LATENCY;
+            rg_accum_dirty <= True;
+        endaction
+    endfunction
+
+    rule accum_oc_request (rg_accum_oc_state == ACCUM_OC_IDLE
+            && !rg_parallel_active && rg_accum_filled
+            && !rg_evicting && !oc_read_active && !rg_accum_bram_pending[1]
+            && !rg_emit_cooldown && !w_reconfiguring && !w_restoring
+            && vpLocIsLocal(rg_accum_cursor, px, py)
+            && w_accum_vp_map.kind == LOC_OFFCHIP
+            &&& rg_accum_rank matches tagged Valid .ar
+            &&& w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data {.d, .st, .tst}
+            &&& d matches tagged Tag_Tile .tile);
+        startAccumOC(rg_accum_cursor, w_accum_vp_map, tile, st, tst, 0,
+                     st >= npDrain(ar), st >= npSub(ar), False);
+        rg_last_store_t_st <= tst;
+        w_data_in_accept <= True;
+    endrule
+
+    // Publication has released memory ownership; all earlier states retain it.
+    rule check_accum_oc_ownership (oc_read_active
+            && rg_accum_oc_state != ACCUM_OC_IDLE
+            && rg_accum_oc_state != ACCUM_OC_PUBLISH);
+        $fatal(1, "simultaneous off-chip reader and accumulator ownership");
+    endrule
+
+    rule accum_oc_latency (rg_accum_oc_state == ACCUM_OC_LATENCY);
+        if (rg_accum_oc_latency <= 1)
+            rg_accum_oc_state <= ACCUM_OC_READ;
+        else
+            rg_accum_oc_latency <= rg_accum_oc_latency - 1;
+    endrule
+
+    rule accum_oc_read (rg_accum_oc_state == ACCUM_OC_READ && oc_rd_grant_w);
+        let addr = ocAddr(rg_accum_oc_mapping.set, rg_accum_oc_loc.idx);
+        oc_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False, address: addr, datain: ? });
+        oc_nk_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False, address: addr, datain: ? });
+        oc_np_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: truncate(pack(rg_accum_oc_mapping.set)), datain: ? });
+        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
+        rg_accum_oc_state <= ACCUM_OC_RESPONSE;
+    endrule
+
+    rule accum_oc_response (rg_accum_oc_state == ACCUM_OC_RESPONSE);
+        let old <- oc_bram.portB.response.get;
+        let nk <- oc_nk_bram.portB.response.get;
+        let next_page <- oc_np_bram.portB.response.get;
+        PMUTaggedTile result = old;
+        if (!rg_accum_oc_force)
+            result.t = add_tile(old.t, rg_accum_oc_addend);
+        if (rg_accum_oc_finish) begin
+            result.st = rg_accum_saved_st - 1;
+            result.t_st = rg_accum_reduces_t_st
+                ? satSubTileSt(rg_accum_saved_t_st, 1) : rg_accum_saved_t_st;
+            result.et = rg_accum_saved_et;
+        end else if (rg_accum_oc_rewind)
+            rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
+        else if (nk == NEXT_FRAME)
+            rg_accum_cursor <= vpRefToLoc(vpLocToRef(rg_accum_oc_loc), rg_accum_oc_loc.idx + 1);
+        else if (nk == NEXT_SET)
+            rg_accum_cursor <= vpRefToLoc(next_page, 0);
+        else
+            $fatal(1, "off-chip accumulator addend exceeds buffered piece");
+        rg_accum_oc_result <= result;
+        rg_accum_oc_state <= ACCUM_OC_WRITE;
+    endrule
+
+    rule accum_oc_write (rg_accum_oc_state == ACCUM_OC_WRITE && oc_wr_grant_w);
+        oc_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: ocAddr(rg_accum_oc_mapping.set, rg_accum_oc_loc.idx),
+            datain: rg_accum_oc_result });
+        cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
+        rg_accum_oc_state <= rg_accum_oc_finish ? ACCUM_OC_PUBLISH : ACCUM_OC_IDLE;
+    endrule
+
+    // Publication can wait for the token slot, but must not retain the memory
+    // port: an earlier result may need an off-chip read to release that slot.
+    rule accum_oc_publish (rg_accum_oc_state == ACCUM_OC_PUBLISH
+                           && !isValid(rg_pending_token_out[0]));
+        publishAccumResult(rg_accum_oc_result.st, rg_accum_oc_result.t_st,
+                           rg_accum_oc_result.et);
+        rg_accum_filled <= False;
+        rg_accum_dirty <= False;
+        rg_emit_cooldown <= isValid(rg_pending_nk_none_on[0])
+                            || isValid(rg_pending_nk_none_oc[0]);
+        rg_accum_oc_state <= ACCUM_OC_IDLE;
+    endrule
+
     // ================================================================
     // Accumulate RMW: read-modify-write on stored tiles (subsequent groups)
     // Uses portB for read, portA for write-back so req+rsp can pipeline
@@ -1951,6 +2119,9 @@ module mkBSV_PMU#(
                            &&& inner_data matches tagged Tag_Tile .tile_data
                            &&& rg_accum_rank matches tagged Valid .ar
                            &&& rg_accum_filled
+                           &&& rg_accum_oc_state == ACCUM_OC_IDLE
+                           &&& (rg_parallel_active || (vpLocIsLocal(rg_accum_cursor, px, py)
+                                && w_accum_vp_map.kind == LOC_ONCHIP))
                            &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
                            // No tile carries an end token any more, so a sub-drain
                            // tile is always accumulated here; the forced flush
@@ -1960,17 +2131,16 @@ module mkBSV_PMU#(
                            &&& !rg_evicting
                            &&& !rg_accum_bram_pending[1]
                            &&& !w_reconfiguring &&& !w_restoring);
-        // Parallel (blocked) layout walks (set_idx, frame); non-parallel keeps
-        // the contiguous pos-based addressing. Non-parallel uses the oracle
+        // Parallel (blocked) layout walks (set_idx, frame); nonparallel follows
+        // the virtual chain. Nonparallel uses the oracle
         // sub-piece boundary (max(ar-2,0)) for the cursor rewind, not rg_rank.
         StopToken eff_rank = rg_parallel_active
                                  ? (rg_parallel_linear_to_blocked ? 1 : 2)
                                  : npSub(ar);
-        AccumSetIndex set_idx = rg_parallel_active ? rg_accum_set_idx
-                                              : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
-        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame
-                                                  : truncate(rg_accum_pos);
-        PMUSetId phys_set = rg_accum_sets[set_idx];
+        AccumSetIndex set_idx = rg_accum_set_idx;
+        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame : rg_accum_cursor.idx;
+        PMUSetId phys_set = rg_parallel_active ? rg_accum_sets[set_idx]
+                                             : w_accum_vp_map.set;
         Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
 
         mem_bram.portB.request.put(BRAMRequest {
@@ -2000,13 +2170,24 @@ module mkBSV_PMU#(
                 rg_accum_frame <= frame_idx + 1;
         end else begin
             if (se.emit)
-                rg_accum_pos <= 0;
-            else
-                rg_accum_pos <= rg_accum_pos + 1;
+                rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
+            else begin
+                // Pooled pages derive frame links from their exact length;
+                // only head/tail metadata is initialized in SRAM.
+                NextKind nk = rg_small_ready
+                    ? (frame_idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
+                    : readNextKind(addr);
+                if (nk == NEXT_FRAME)
+                    rg_accum_cursor <= vpRefToLoc(vpLocToRef(rg_accum_cursor), frame_idx + 1);
+                else if (nk == NEXT_SET)
+                    rg_accum_cursor <= vpRefToLoc(mem_np.sub(truncate(pack(phys_set))), 0);
+                else
+                    $fatal(1, "accumulator addend exceeds buffered piece");
+            end
         end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM RMW REQ pos=%0d set=%0d frame=%0d st=%0d",
-                 $time, px, py, rg_accum_pos, phys_set, frame_idx, st_val));
+                 $time, px, py, rg_accum_cursor.idx, phys_set, frame_idx, st_val));
         w_data_in_accept <= True;
     endrule
 
@@ -2040,6 +2221,9 @@ module mkBSV_PMU#(
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
                              &&& rg_accum_filled
+                             &&& rg_accum_oc_state == ACCUM_OC_IDLE
+                             &&& (rg_parallel_active || (vpLocIsLocal(rg_accum_cursor, px, py)
+                                  && w_accum_vp_map.kind == LOC_ONCHIP))
                              // Drain on the stop-token trigger. The end-token arm
                              // (buffer.rs force_drain_accum_on_close) now lives in
                              // phase7_accum_force_drain_on_end, because the end
@@ -2055,11 +2239,10 @@ module mkBSV_PMU#(
                              &&& (rg_parallel_active || !isValid(rg_pending_token_out[0]))
                              &&& !rg_accum_bram_pending[1]
                              &&& !w_reconfiguring &&& !w_restoring);
-        AccumSetIndex set_idx = rg_parallel_active ? rg_accum_set_idx
-                                              : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
-        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame
-                                                  : truncate(rg_accum_pos);
-        PMUSetId phys_set = rg_accum_sets[set_idx];
+        AccumSetIndex set_idx = rg_accum_set_idx;
+        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame : rg_accum_cursor.idx;
+        PMUSetId phys_set = rg_parallel_active ? rg_accum_sets[set_idx]
+                                             : w_accum_vp_map.set;
         Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
 
         mem_bram.portB.request.put(BRAMRequest {
@@ -2085,10 +2268,9 @@ module mkBSV_PMU#(
         rg_accum_dirty            <= False;
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN REQ pos=%0d st=%0d",
-                 $time, px, py, rg_accum_pos, st_val));
+                 $time, px, py, rg_accum_cursor.idx, st_val));
 
         rg_accum_filled <= False;
-        rg_accum_pos <= 0;
         rg_accum_set_count <= 0;
         rg_accum_set_idx <= 0;
         rg_accum_frame <= 0;
@@ -2193,8 +2375,7 @@ module mkBSV_PMU#(
                 cnt_tokens_out <= cnt_tokens_out + 1;
             end
         end else begin
-            rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: np_emit_st, t_st: drain_t_st, et: pack(rg_accum_saved_et) };
-            cnt_tokens_out <= cnt_tokens_out + 1;
+            publishAccumResult(np_emit_st, drain_t_st, rg_accum_saved_et);
         end
         // Drain rewrites the accumulated value, not its links. If the fill
         // already committed every pending NEXT_NONE, there is no metadata work
@@ -2203,6 +2384,11 @@ module mkBSV_PMU#(
             || isValid(rg_pending_nk_none_on[0])
             || isValid(rg_pending_nk_none_oc[0]);
         rg_accum_bram_pending[0] <= False;
+    endrule
+
+    rule update_accum_reclaim_grace (pw_accum_result_published || rg_accum_reclaim_grace != 0);
+        rg_accum_reclaim_grace <= pw_accum_result_published
+            ? fromInteger(valueOf(AccumReclaimCycles)) : rg_accum_reclaim_grace - 1;
     endrule
 
     // ================================================================
@@ -2425,6 +2611,9 @@ module mkBSV_PMU#(
         end
     end
 
+    // ConfigReg reader state does not serialize same-cycle admission.
+    // Preserve reader priority while granting the off-chip port to one user.
+    (* preempts = "phase8_issue_load_req, accum_oc_request" *)
     (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
     (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
     rule phase8_issue_load_req (!small_terminal_waiting && !pt_issue_stalled
@@ -2585,7 +2774,8 @@ module mkBSV_PMU#(
                 rg_load_saved_next_issued <= next_issued;
             end
         end else if (is_local && loc_map.kind == LOC_OFFCHIP) begin
-            if (oc_rd_grant_w && !oc_read_active) begin
+            if (oc_rd_grant_w && !oc_read_active
+                && (rg_accum_oc_state == ACCUM_OC_IDLE || rg_accum_oc_state == ACCUM_OC_PUBLISH)) begin
                 oc_read_active <= True;
                 start_offchip_latency <= True;
             end
@@ -2596,6 +2786,13 @@ module mkBSV_PMU#(
                     PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
                     if (rg_pr_reading)
                         req.body.frame_limit = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
+                    // A release-on-End stream can finish inside a remote page.
+                    // Its final store did not carry an in-band stop, so the
+                    // owner's next-kind metadata need not terminate that page.
+                    if (!rg_pr_reading && rg_release_on_et && rg_data_stream_closed
+                        &&& rg_et_last_loc matches tagged Valid .tail
+                        &&& vpLocSamePage(loc, tail))
+                        req.body.frame_limit = zeroExtend(tail.idx) - zeroExtend(loc.idx) + 1;
                     fifo_out_req_data[pack(dd)].enq(pack(req));
                     rg_next_pending_load <= tagged Invalid;
                 end
@@ -2823,7 +3020,7 @@ module mkBSV_PMU#(
 
     (* preempts = "phase7_accept_data_end_token, phase7_store" *)
     rule phase7_accept_data_end_token (
-            !rg_shuffle &&&
+            rg_accum_oc_state == ACCUM_OC_IDLE && !rg_shuffle &&&
             w_data_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_EndToken
             &&& !w_reconfiguring &&& !w_restoring
@@ -2831,6 +3028,7 @@ module mkBSV_PMU#(
             // flush/close cannot be silently dropped.
             &&& (!et_needs_force_drain
                  || (!rg_evicting && !rg_emit_cooldown && !rg_accum_bram_pending[1]
+                     && (w_accum_tail_map.kind == LOC_ONCHIP || !oc_read_active)
                      && !w_accum_wb && !isValid(rg_pending_token_out[0])))
             &&& (!et_needs_release_close || !isValid(rg_pending_token_out[0])));
 
@@ -2895,28 +3093,33 @@ module mkBSV_PMU#(
             // Same request as phase7_accum_drain_req, but with no incoming tile:
             // the tile that used to carry the end token is now an ordinary beat and
             // has already been RMW'd in, so the drain adds zero and just flushes.
-            AccumSetIndex set_idx = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
-            PMUFrameId frame_idx = truncate(rg_accum_pos);
-            PMUSetId   phys_set  = rg_accum_sets[set_idx];
-            Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
-            mem_bram.portB.request.put(BRAMRequest {
-                write: False, responseOnWrite: False, address: addr, datain: ?
-            });
-            rg_accum_bram_addr[1]     <= addr;
-            rg_accum_forwarded[1]     <= tagged Invalid;
-            rg_accum_incoming_tile[1] <= 0;
-            // Virtual trigger buffer.rs uses for a forced drain: the real trigger
-            // sat below the threshold, so np_emit_st = saved_st - 1 lands on
-            // npDrain(ar) = ar, exactly what a genuine trigger at ar+1 emits.
-            StopToken np_thresh = npDrain(ar);
-            rg_accum_saved_st        <= np_thresh + 1;
-            rg_accum_saved_t_st      <= rg_last_store_t_st;
-            rg_accum_saved_et        <= 1;
-            rg_accum_bram_pending[1] <= True;
-            rg_accum_is_drain[1]     <= True;
-            rg_accum_dirty           <= False;
-            `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FORCE DRAIN on end token pos=%0d",
-                     $time, px, py, rg_accum_pos));
+            if (w_accum_tail_map.kind == LOC_OFFCHIP) begin
+                startAccumOC(rg_accum_tail, w_accum_tail_map, 0, npDrain(ar) + 1,
+                             rg_last_store_t_st, 1, True, False, True);
+            end else begin
+                PMUFrameId frame_idx = rg_accum_tail.idx;
+                PMUSetId phys_set = w_accum_tail_map.set;
+                Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+                mem_bram.portB.request.put(BRAMRequest {
+                    write: False, responseOnWrite: False, address: addr, datain: ?
+                });
+                rg_accum_bram_addr[1]     <= addr;
+                rg_accum_forwarded[1]     <= tagged Invalid;
+                rg_accum_incoming_tile[1] <= 0;
+                // Virtual trigger buffer.rs uses for a forced drain: the real trigger
+                // sat below the threshold, so np_emit_st = saved_st - 1 lands on
+                // npDrain(ar) = ar, exactly what a genuine trigger at ar+1 emits.
+                StopToken np_thresh = npDrain(ar);
+                rg_accum_saved_st        <= np_thresh + 1;
+                rg_accum_saved_t_st      <= rg_last_store_t_st;
+                rg_accum_saved_et        <= 1;
+                rg_accum_bram_pending[1] <= True;
+                rg_accum_is_drain[1]     <= True;
+                rg_accum_dirty           <= False;
+                rg_accum_filled          <= False;
+                `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FORCE DRAIN on end token pos=%0d",
+                         $time, px, py, rg_accum_cursor.idx));
+            end
         end
     endrule
 
@@ -3146,7 +3349,7 @@ module mkBSV_PMU#(
 
             // Release-on-end-token and passthrough retain natural stop levels.
             if (nk_val == NEXT_NONE && !rg_release_on_et && !rg_passthrough)
-                tt.st = rg_rank + load_st;
+                tt.st = (isValid(rg_accum_rank) && !rg_parallel_active) ? load_st : rg_rank + load_st;
             tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
             LoadBufEntry entry = LoadBufEntry {
                 data: tt, loc: loc, next: nxt,
@@ -3168,7 +3371,14 @@ module mkBSV_PMU#(
                 cnt_lines_read <= cnt_lines_read + 1;
             end else begin
                 rg_next_pending_load <= nxt;
-                pw_ofc_chain_next_frame.send();
+                // Do not retain the off-chip port behind a blocked consumer.
+                // Reserve room for the next response, or park the cursor and
+                // let phase8 reissue when space returns. Accumulation can then
+                // update another page even while previous results are held.
+                if (isValid(rg_accum_rank) && !load_queue.hasReadSpace)
+                    oc_read_active <= False;
+                else
+                    pw_ofc_chain_next_frame.send();
             end
         end
     endrule
@@ -3264,10 +3474,19 @@ module mkBSV_PMU#(
     // ================================================================
     // Do not let an unrelated arrival consume a local BRAM read's reserved slot.
     rule phase5_noc_receive_load (nocHeadIsLocalLoad() &&& load_buf.notFull
-                                 &&& !rg_load_bram_pending[0]);
+                                 &&& !rg_load_bram_pending[0]
+                                 &&& !(isValid(rg_accum_rank) && oc_read_active
+                                       && !isValid(rg_oc_nbr_loc)));
         PMUNocMsg m = unpack(noc_in_fifo.first);
         noc_in_fifo.deq;
         MsgStoreLoad sl = m.body;
+        // A bounded burst preserves the stored successor for parallel reads.
+        // Release-on-End instead terminates at the captured final tile, even
+        // when the remote page still has stale links beyond that tile.
+        if (!rg_pr_reading && rg_release_on_et && rg_data_stream_closed
+            &&& rg_et_last_loc matches tagged Valid .tail
+            &&& sl.loc == tail)
+            sl.next = tagged Invalid;
         cnt_tiles_loaded <= cnt_tiles_loaded + 1;
         PMUTaggedTile rsp_data = sl.data;
         Bool frame_done = !isValid(sl.next);
@@ -3462,6 +3681,7 @@ module mkBSV_PMU#(
             rg_req_blocked_ctr <= 0;
     endrule
 
+    (* preempts = "phase4_handle_req_data, accum_oc_request" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_rmw_req" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_drain_req" *)
     (* preempts = "phase8_issue_load_req, phase4_handle_req_data" *)
@@ -3521,7 +3741,8 @@ module mkBSV_PMU#(
                     rg_nbr_frames_left <= frames_left == 0 ? 0 : frames_left - 1;
                     rg_neighbor_load_dir <= truncate(d);
                 end
-            end else if (!oc_read_active) begin
+            end else if (!oc_read_active
+                         && (rg_accum_oc_state == ACCUM_OC_IDLE || rg_accum_oc_state == ACCUM_OC_PUBLISH)) begin
                 oc_read_active      <= True;
                 start_offchip_latency <= True;
                 rg_oc_nbr_loc       <= tagged Valid loc;
@@ -3741,16 +3962,27 @@ module mkBSV_PMU#(
     // ================================================================
     // Allocate free space (local -> neighbor -> off-chip)
     // ================================================================
+    // An idle previous context may have reserved neighbor storage. Return
+    // that unused lease before starting accumulation; hosted pages are intact.
+    rule accum_return_remote_spare (isValid(rg_accum_rank) && !w_reconfiguring
+            &&& rg_next_free matches tagged Valid .loc
+            &&& loc.idx == 0 && !vpLocIsLocal(loc, px, py));
+        fifo_pending_remote_dealloc.enq(vpLocToRef(loc));
+        rg_next_free <= tagged Invalid;
+        rg_current_vp_ref <= tagged Invalid;
+        rg_space_found_dir <= tagged Invalid;
+    endrule
+
     function Bool allocationCanProgress();
         Bool can_request = False;
         if (valueOf(BFS_DEPTH) > 0)
             for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
                 can_request = can_request || (neighbors[d] && fifo_out_req_space[d].notFull);
-        // Accumulation RMW addresses are local SRAM set IDs. If an earlier
-        // result still occupies SRAM, wait for its reader to free a page rather
-        // than place new partial sums in storage the RMW path cannot address.
+        // Nonparallel updates support locally owned pages in either tier.
+        // Parallel and neighbor-owned accumulation are separate follow-ups.
         return isValid(rg_accum_rank)
-            ? (!vp_freelist.is_empty() && !freelist.is_empty())
+            ? (!vp_freelist.is_empty() && (!freelist.is_empty()
+                 || (!rg_parallel_active && !oc_freelist.is_empty())))
             : (can_request || (!vp_freelist.is_empty()
                                && (!freelist.is_empty() || !oc_freelist.is_empty())));
     endfunction
@@ -3777,7 +4009,7 @@ module mkBSV_PMU#(
                 rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
                 rg_space_found_dir <= tagged Invalid;
             end
-        end else if (valueOf(BFS_DEPTH) > 0) begin
+        end else if (valueOf(BFS_DEPTH) > 0 && !isValid(rg_accum_rank)) begin
             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
@@ -3873,6 +4105,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
     (* preempts = "phase6_alloc, phase6e_repoll" *)
     (* preempts = "phase6e_repoll, phase6c_space_req" *)
+    (* preempts = "accum_promote_prefetch, phase6e_repoll" *)
     rule phase6e_repoll ((!rg_small_requested || rg_small_ready) &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                                    &&& nf.idx == 0
                                    &&& !rg_space_req_in_flight
@@ -3903,7 +4136,8 @@ module mkBSV_PMU#(
                     rg_space_found_dir <= tagged Invalid;
                 end
             end
-        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin
+        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0
+                     && !isValid(rg_accum_rank)) begin
             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
@@ -3959,7 +4193,11 @@ module mkBSV_PMU#(
     (* preempts = "start_eviction, apply_nbr_evict_insert" *)
     (* preempts = "start_eviction, apply_ec_patch" *)
     (* preempts = "start_eviction, drain_ec_patch_overflow" *)
-    rule start_eviction (!rg_small_requested &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
+    // Promotion and eviction both consume the same unused off-chip spare.
+    // Prefer the already-reserved SRAM page; never free an eviction's target.
+    (* preempts = "accum_promote_prefetch, start_eviction" *)
+    rule start_eviction (rg_accum_oc_state == ACCUM_OC_IDLE
+                         &&& !rg_accum_bram_pending[1] &&& !rg_small_requested &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
                          &&& vpLocIsLocal(nf, px, py)
                          &&& w_nf_vp_map.kind == LOC_OFFCHIP
@@ -4594,7 +4832,7 @@ module mkBSV_PMU#(
     // by dataout) and no accumulator drain is still in flight that would produce one
     // more ref after the end token. Without this the trailing ref end token could
     // overtake an accum drain token that lands a couple of cycles later.
-    Bool token_stream_quiet = !rg_accum_bram_pending[1]
+    Bool token_stream_quiet = rg_accum_oc_state == ACCUM_OC_IDLE && !rg_accum_bram_pending[1]
                               && !rg_accum_dirty
                               && !rg_accum_reducing;
 
@@ -4607,18 +4845,25 @@ module mkBSV_PMU#(
                 rd_w = (loc_map.kind == LOC_OFFCHIP);
             end
         end
-        rg_oc_rd_want_snap <= rd_w;
+        rg_oc_rd_want_snap <= rd_w || rg_accum_oc_state == ACCUM_OC_READ;
 
         Bool wr_w = False;
         if (rg_next_free matches tagged Valid .nf_guard
-            &&& configured == CONFIGURED) begin
+            &&& configured == CONFIGURED
+            // A speculative off-chip spare is not a write request while an
+            // accumulator updates its existing partial or waits for input.
+            // Advertising that spare steals credits from real memory traffic.
+            &&& (!isValid(rg_accum_rank)
+                 || (!rg_accum_filled && isValid(w_data_in_msg)))) begin
             VPStorageLoc loc = nf_guard;
             Bool is_local = vpLocIsLocal(loc, px, py);
             VPMapping loc_map = is_local ? w_nf_vp_map
                                          : VPMapping { kind: LOC_ONCHIP, set: 0 };
-            wr_w = is_local && loc_map.kind == LOC_OFFCHIP;
+            wr_w = is_local && loc_map.kind == LOC_OFFCHIP
+                && !(isValid(rg_accum_rank) && !rg_parallel_active
+                     && loc.idx == 0 && rg_accum_reclaim_grace != 0);
         end
-        rg_oc_wr_want_snap <= wr_w;
+        rg_oc_wr_want_snap <= wr_w || rg_accum_oc_state == ACCUM_OC_WRITE;
     endrule
 
     rule small_begin_release (rg_small_ready && rg_data_stream_closed && rg_token_stream_closed
@@ -4782,7 +5027,7 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1] && rg_accum_oc_state == ACCUM_OC_IDLE);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -4851,7 +5096,6 @@ module mkBSV_PMU#(
 
         rg_accum_rank <= new_accum_rank;
         rg_accum_filled <= False;
-        rg_accum_pos <= 0;
         rg_accum_set_count <= 0;
         rg_accum_set_idx <= 0;
         rg_accum_frame <= 0;
