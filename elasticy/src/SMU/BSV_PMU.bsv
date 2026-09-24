@@ -75,6 +75,15 @@ typedef TAdd#(TMul#(FRAMES_PER_SET, 2), 8) AccumReclaimCycles;
 typedef UInt#(TLog#(TAdd#(AccumReclaimCycles, 1))) AccumReclaimWait;
 
 typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) AccumRequesters;
+typedef 4 AccumWindow;
+typedef TMul#(AccumRequesters, AccumWindow) AccumOwnerCapacity;
+typedef struct {
+    VPStorageLoc loc;
+    Bool finish;
+    Bool needs_successor;
+    StopToken st;
+    EndToken et;
+} AccumPending deriving (Bits, Eq, FShow);
 typedef enum { ACCUM_OWNER_IDLE, ACCUM_OWNER_LATENCY, ACCUM_OWNER_READ,
                ACCUM_OWNER_RESPONSE, ACCUM_OWNER_WRITE, ACCUM_OWNER_DONE }
     AccumOwnerState deriving (Bits, Eq, FShow);
@@ -618,11 +627,14 @@ module mkBSV_PMU#(
 
     // Issuer waits and owner execution are independent: reciprocal requests
     // cannot prevent either PMU from serving its peer.
-    Reg#(Bool) rg_accum_waiting <- mkReg(False);
-    Reg#(VPStorageLoc) rg_accum_wait_loc <- mkRegU;
-    Reg#(Bool) rg_accum_wait_finish <- mkReg(False);
-    Reg#(Bool) rg_accum_wait_rewind <- mkReg(False);
-    Reg#(Bool) rg_accum_wait_next_head <- mkReg(False);
+    Reg#(UInt#(3)) rg_accum_count[2] <- mkCReg(2, 0);
+    Bool rg_accum_waiting = rg_accum_count[0] != 0;
+    Reg#(Bit#(2)) rg_accum_issue_slot <- mkReg(0);
+    Reg#(Bit#(2)) rg_accum_retire_slot <- mkReg(0);
+    Vector#(AccumWindow, Reg#(Maybe#(AccumPending))) vr_accum_pending <- replicateM(mkReg(tagged Invalid));
+    Vector#(AccumWindow, Reg#(Maybe#(PMUAccumCompletion))) vr_accum_completed <- replicateM(mkReg(tagged Invalid));
+    Reg#(Bool) rg_accum_cursor_blocked <- mkReg(False);
+    Reg#(UInt#(32)) cnt_accum_overlap <- mkReg(0);
     Reg#(AccumOwnerState) rg_accum_owner_state <- mkReg(ACCUM_OWNER_IDLE);
     Reg#(PMUNocMsg) rg_owner_request <- mkRegU;
     Reg#(VPMapping) rg_owner_mapping <- mkRegU;
@@ -639,9 +651,9 @@ module mkBSV_PMU#(
     Reg#(UInt#(32)) cnt_owner_pipelined <- mkReg(0);
     Reg#(UInt#(32)) cnt_owner_forwarded <- mkReg(0);
     FIFOF#(PMUNocBits) accum_local_work <- mkFIFOF;
-    FIFOF#(PMUNocBits) accum_remote_work <- mkSizedFIFOF(valueOf(AccumRequesters));
-    FIFOF#(PMUAccumCompletionBits) accum_local_done <- mkFIFOF;
-    FIFOF#(PMUAccumCompletionBits) accum_remote_done <- mkSizedFIFOF(valueOf(AccumRequesters));
+    FIFOF#(PMUNocBits) accum_remote_work <- mkSizedFIFOF(valueOf(AccumOwnerCapacity));
+    FIFOF#(PMUAccumCompletionBits) accum_local_done <- mkSizedFIFOF(valueOf(AccumWindow));
+    FIFOF#(PMUAccumCompletionBits) accum_remote_done <- mkSizedFIFOF(valueOf(AccumOwnerCapacity));
 
     // Emit cooldown and pending nk_none
     Reg#(Maybe#(Bit#(ON_ADDR_W))) rg_pending_nk_none_on[2] <- mkCReg(2, tagged Invalid);
@@ -2161,25 +2173,44 @@ module mkBSV_PMU#(
                 ? (rg_parallel_active ? NocAccumRetileForce : NocAccumForce)
                 : (finish ? (rg_parallel_active ? NocAccumRetileDrain : NocAccumDrain) : NocAccumUpdate);
             request.needs_successor = !finish && !rewind_piece && !next_head;
-            rg_accum_wait_next_head <= next_head;
-            if (rg_parallel_active) begin
-                rg_accum_saved_st <= st;
-                rg_accum_saved_et <= et;
-            end
             if (vpLocIsLocal(loc, px, py))
                 accum_local_work.enq(pack(request));
             else
                 noc_out_fifo.enq(pack(request));
-            rg_accum_waiting <= True;
-            rg_accum_wait_loc <= loc;
-            rg_accum_wait_finish <= finish;
-            rg_accum_wait_rewind <= rewind_piece;
+            vr_accum_pending[rg_accum_issue_slot] <= tagged Valid AccumPending {
+                loc: loc, finish: finish, needs_successor: request.needs_successor,
+                st: st, et: et };
+            vr_accum_completed[rg_accum_issue_slot] <= tagged Invalid;
+            rg_accum_issue_slot <= rg_accum_issue_slot + 1;
+            rg_accum_count[1] <= rg_accum_count[1] + 1;
+            if (rg_accum_count[1] != 0) cnt_accum_overlap <= cnt_accum_overlap + 1;
+            // Only known layout boundaries can advance before acknowledgement.
+            // Unknown links and final publication remain completion barriers.
+            rg_accum_cursor_blocked <= finish || request.needs_successor;
+            if (!finish) begin
+                if (rewind_piece) begin
+                    rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
+                    if (rg_parallel_active) rg_accum_head_index <= rg_accum_first_head_index;
+                end else if (next_head) begin
+                    UInt#(8) next_index = zeroExtend(rg_accum_head_index) + 1;
+                    if (next_index >= rg_all_row_head_count)
+                        $fatal(1, "parallel accumulator exceeds captured layout heads");
+                    rg_accum_cursor <= vr_all_row_heads[next_index];
+                    rg_accum_head_index <= truncate(next_index);
+                end
+            end
             rg_accum_dirty <= True;
         endaction
     endfunction
 
     // Waiting for a remote completion never excludes serving another issuer.
-    rule accum_slow_request (!rg_accum_waiting
+    Bool accum_address_busy = False;
+    for (Integer i = 0; i < valueOf(AccumWindow); i = i + 1)
+        if (vr_accum_pending[i] matches tagged Valid .pending)
+            accum_address_busy = accum_address_busy || pending.loc == rg_accum_cursor;
+
+    rule accum_slow_request (rg_accum_count[1] < fromInteger(valueOf(AccumWindow))
+            && !rg_accum_cursor_blocked && !accum_address_busy
             && rg_accum_filled && !rg_accum_singleton_ready
             && !rg_accum_bram_pending[1] && !rg_emit_cooldown
             && !w_reconfiguring && !w_restoring
@@ -2210,10 +2241,12 @@ module mkBSV_PMU#(
 
     rule accum_receive_ack (nocHeadIsAccum(True));
         PMUNocMsg m = unpack(noc_in_fifo.first);
-        if (!rg_accum_waiting || m.body.loc != rg_accum_wait_loc
-            || m.hdr.origin_x != rg_accum_wait_loc.x
-            || m.hdr.origin_y != rg_accum_wait_loc.y)
-            $fatal(1, "unexpected accumulator completion");
+        Bool matched = False;
+        for (Integer i = 0; i < valueOf(AccumWindow); i = i + 1)
+            if (vr_accum_pending[i] matches tagged Valid .pending)
+                matched = matched || (pending.loc == m.body.loc
+                    && m.hdr.origin_x == pending.loc.x && m.hdr.origin_y == pending.loc.y);
+        if (!matched) $fatal(1, "unexpected accumulator completion");
         accum_local_done.enq(pack(PMUAccumCompletion {
             target_x: px, target_y: py, loc: m.body.loc, next: m.body.next,
             st: m.body.data.st, t_st: m.body.data.t_st, et: m.body.data.et }));
@@ -2234,35 +2267,43 @@ module mkBSV_PMU#(
         accum_remote_done.deq;
     endrule
 
-    rule accum_complete (rg_accum_waiting
-            && (!rg_accum_wait_finish || !isValid(rg_pending_token_out[0])));
+    // Match by address; admission forbids two outstanding writes to one address.
+    // Owners may complete out of order, but publication and slot reuse retire in order.
+    rule accum_capture_completion;
         PMUAccumCompletion c = unpack(accum_local_done.first);
         accum_local_done.deq;
-        if (c.loc != rg_accum_wait_loc)
-            $fatal(1, "accumulator completion location mismatch");
-        if (rg_accum_wait_finish) begin
+        Bool matched = False;
+        for (Integer i = 0; i < valueOf(AccumWindow); i = i + 1) begin
+            if (vr_accum_pending[i] matches tagged Valid .pending &&& pending.loc == c.loc) begin
+                if (isValid(vr_accum_completed[i])) $fatal(1, "duplicate accumulator completion");
+                vr_accum_completed[i] <= tagged Valid c;
+                matched = True;
+            end
+        end
+        if (!matched) $fatal(1, "accumulator completion location mismatch");
+    endrule
+
+    rule accum_complete (vr_accum_pending[rg_accum_retire_slot] matches tagged Valid .pending
+            &&& vr_accum_completed[rg_accum_retire_slot] matches tagged Valid .c
+            &&& (!pending.finish || !isValid(rg_pending_token_out[0])));
+        vr_accum_pending[rg_accum_retire_slot] <= tagged Invalid;
+        rg_accum_retire_slot <= rg_accum_retire_slot + 1;
+        rg_accum_count[0] <= rg_accum_count[0] - 1;
+        if (pending.finish) begin
             if (rg_parallel_active)
-                publishParallelAccumResult(rg_accum_saved_st - 1, rg_accum_saved_et);
+                publishParallelAccumResult(pending.st - 1, pending.et);
             else
                 publishAccumResult(c.st, c.t_st, c.et);
             rg_accum_filled <= False;
             rg_accum_dirty <= False;
+            rg_accum_cursor_blocked <= False;
             rg_emit_cooldown <= isValid(rg_pending_nk_none_on[0])
                                 || isValid(rg_pending_nk_none_oc[0]);
-        end else if (rg_accum_wait_rewind) begin
-            rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
-            if (rg_parallel_active) rg_accum_head_index <= rg_accum_first_head_index;
-        end else if (rg_accum_wait_next_head) begin
-            UInt#(8) next_head = zeroExtend(rg_accum_head_index) + 1;
-            if (next_head >= rg_all_row_head_count)
-                $fatal(1, "parallel accumulator exceeds captured layout heads");
-            rg_accum_cursor <= vr_all_row_heads[next_head];
-            rg_accum_head_index <= truncate(next_head);
-        end else if (c.next matches tagged Valid .next_loc)
-            rg_accum_cursor <= next_loc;
-        else
-            $fatal(1, "accumulator addend exceeds buffered piece");
-        rg_accum_waiting <= False;
+        end else if (pending.needs_successor) begin
+            if (c.next matches tagged Valid .next_loc) rg_accum_cursor <= next_loc;
+            else $fatal(1, "accumulator addend exceeds buffered piece");
+            rg_accum_cursor_blocked <= False;
+        end
     endrule
 
     // Give ordinary local work an admission opportunity after each peer
@@ -5525,6 +5566,7 @@ module mkBSV_PMU#(
 
     method Action print_stats();
         $display("OWNER_PIPELINE issued=%0d forwarded=%0d", cnt_owner_pipelined, cnt_owner_forwarded);
+        $display("ISSUER_WINDOW overlap=%0d", cnt_accum_overlap);
         if (`PMU_PERF_COUNTERS_DISPLAY != 0) begin
             UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
             UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());

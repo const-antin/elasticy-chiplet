@@ -281,8 +281,8 @@ typedef Bit#(SizeOf#(PMUReqDataMsg)) PMUReqDataBits;
 typedef enum { NocData, NocAccumUpdate, NocAccumDrain, NocAccumForce, NocAccumRetileDrain, NocAccumRetileForce, NocAccumAck }
     PMUNocOperation deriving (Bits, Eq, FShow);
 
-// One slow update may be outstanding per physical requester. A completion
-// carries no tile payload and is deposited before the owner releases memory.
+// The issuer bounds outstanding updates and forbids duplicate live addresses.
+// A completion carries no tile payload; owner capacity covers every issuer slot.
 typedef struct {
     PMUCoord target_x;
     PMUCoord target_y;

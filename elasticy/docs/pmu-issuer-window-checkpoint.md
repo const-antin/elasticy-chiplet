@@ -1,0 +1,33 @@
+# Issuer window checkpoint (unqualified step 6 candidate)
+
+Worktree /private/tmp/elasticy-pmu-window, branch feat/pmu-accum-window.
+Includes the owner pipeline plus the integrated step5 empty-stream correction.
+
+Four ring slots hold outstanding virtual addresses, publication metadata and
+completed responses. Admission forbids duplicate live addresses. Response matching
+uses the owner-qualified virtual address; slot retirement remains in issue order.
+Owner request/completion capacity covers four requests per physical issuer.
+Local result buffering also covers four. Existing resident execution waits for
+slow requests to retire and retains its direct BRAM path.
+
+Advance before acknowledgement only at known rewind or parallel head boundaries.
+Unknown successors block admission until their completion retires. Final drain
+blocks further admission and cannot publish until all earlier updates retire.
+Off-chip memory execution remains serialized and credit controlled.
+
+Builds:
+- /private/tmp/pmu-step6-window-build.log: existing neighbor smoke test.
+- /private/tmp/pmu-step6-window-reorder-build.log: spill/copies3 with deliberately
+  held acknowledgement. Retry bounded holds at dependency-blocked positions;
+  require a later acknowledgement to overtake one held reply, then verify all
+  output values, metadata, and End. No claim of passing yet.
+
+The shared harness now takes an explicit reorder-completions parameter; normal
+storage/neighbor wrappers disable it. Source is not qualified. Need compilation,
+all storage/neighbor modes, reordered/repeat/forced/reused cases, reciprocal
+backpressure, prior regressions, and resident/full performance qualification.
+
+Owner-only timing (same test on serial and owner-pipeline hardware): 35 same-address
+updates completed in 213 versus 65 cycles with correct readback. 26 pipelined
+admissions and forwards prove activity. This is a contention microbenchmark,
+not evidence for every remote workload or this issuer-window revision.

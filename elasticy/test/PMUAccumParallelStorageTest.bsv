@@ -1,4 +1,4 @@
 import PMUAccumParallelHarness::*;
 module mkPMUAccumParallelStorageTest(Empty);
-    mkPMUAccumParallelHarness(False);
+    mkPMUAccumParallelHarness(False, False);
 endmodule

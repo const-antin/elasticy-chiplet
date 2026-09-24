@@ -1,4 +1,4 @@
 import PMUAccumParallelHarness::*;
 module mkPMUAccumParallelNeighborTest(Empty);
-    mkPMUAccumParallelHarness(True);
+    mkPMUAccumParallelHarness(True, False);
 endmodule

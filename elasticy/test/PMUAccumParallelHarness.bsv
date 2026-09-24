@@ -17,7 +17,7 @@ import Deparallelize::*;
 
 // Parallel accumulation under the existing BSV rank convention. Expected
 // values come from matrix coordinates, independently of virtual storage.
-module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
+module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completions)(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
@@ -26,6 +26,7 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, available_neighbor ? unpack(4'b1000) : replicate(False));
 
+    Reg#(Bool) reordered_ack <- mkReg(False);
     Reg#(Bool) evict_owner <- mkReg(False);
     Reg#(Bool) pressure_start <- mkReg(False);
     Reg#(Bool) pressure_done <- mkReg(False);
@@ -78,9 +79,30 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
             if (message.operation != NocData && message.operation != NocAccumAck)
                 remote_requests <= remote_requests + 1;
         endrule
+        Reg#(Maybe#(PMUNocBits)) held_ack <- mkReg(tagged Invalid);
+        Reg#(UInt#(8)) ack_age <- mkReg(0);
+        rule age_ack (isValid(held_ack) && ack_age < 64);
+            ack_age <= ack_age + 1;
+        endrule
         rule from_peer;
             let raw <- peer.pmu_noc_out.get;
+            PMUNocMsg message = unpack(raw);
+            if (reorder_completions && !reordered_ack && !isValid(held_ack)
+                    && message.operation == NocAccumAck) begin
+                held_ack <= tagged Valid raw;
+                ack_age <= 0;
+            end else begin
+                rmu.pmu_noc_in.put(raw);
+                if (isValid(held_ack) && message.operation == NocAccumAck)
+                    reordered_ack <= True;
+            end
+        endrule
+        // Release dependency-blocked replies after a bounded delay. A true
+        // overlap must still reorder at least one pair before this test passes.
+        rule release_ack (held_ack matches tagged Valid .raw
+                &&& (reordered_ack || ack_age == 64));
             rmu.pmu_noc_in.put(raw);
+            held_ack <= tagged Invalid;
         endrule
         rule peer_credits;
             peer.offchip_read_credit_grant(peer.offchip_read_credit_wanted);
@@ -331,6 +353,9 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
 
         action
             done <= True;
+            if (reorder_completions && !reordered_ack)
+                $fatal(1, "FAIL issuer window never completed a later request before a held acknowledgement");
+            if (reorder_completions) rmu.print_stats();
             $display("\n===== RESULTS =====");
             $display("width=%0d oc_reads=%0d oc_writes=%0d", width, oc_reads, oc_writes);
             if (!available_neighbor && width == 130 && (oc_reads == 0 || oc_writes == 0)) $fatal(1, "spill did not exercise off-chip reads and writes");
