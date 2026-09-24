@@ -133,3 +133,9 @@ old branch without the final issuer window) was stopped deliberately to free CPU
 for final qualification. Its completed intermediate results remain available;
 its partial run is not final-candidate evidence. The combined runner and both
 full sweeps continue. Latest step5 sweep checkpoint: 103/120, no failures.
+
+Shared-harness requalification is complete: all four reverse-completion cases
+pass (full-window-v3.json), and all eight serial/window timing cases pass
+(timing.json). The temporary serial timing fixture copies have been removed
+after comparison. The combined prior runner has passed host14 and remote54
+and moved to wide. Step5 full throughput remains at119/120 with no failures.
