@@ -71,3 +71,13 @@ Final-harness local storage rerun passes all 74 cases; evidence storage-v2.json.
 The combined hardware's prior suites run via /private/tmp/pmu-run-step6-window-focused.py
 (log pmu-step6-window-focused.log). The older owner-only runner is separate and
 its results must not be attributed to the issuer-window hardware.
+
+## Full window verified
+
+All four full-window variants pass: default/copies4, each with ordinary or forced
+End. Eight/twelve data updates and nine/thirteen including forced close complete
+with reverse-order acknowledgements. Overlap counts are six/nine; all four
+outputs and their stops pass, with no publication before required replies.
+Evidence: test/results/issuer-window/full-window.json. This establishes actual
+four-slot concurrency, ring reuse, same-address ordering across contributions,
+and final-update/End correctness for this focused fixture.
