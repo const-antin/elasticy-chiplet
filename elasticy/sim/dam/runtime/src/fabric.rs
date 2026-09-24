@@ -161,7 +161,8 @@ struct PoolState {
     grants: Vec<u32>,
     read_pool: u32,
     write_pool: u32,
-    rr: usize,
+    read_rr: usize,
+    write_rr: usize,
     read_grants: u64,
     write_grants: u64,
     failed: bool,
@@ -178,7 +179,8 @@ impl OffChipPool {
                 grants: vec![0; nodes],
                 read_pool: read_max,
                 write_pool: write_max,
-                rr: 0,
+                read_rr: 0,
+                write_rr: 0,
                 read_grants: 0,
                 write_grants: 0,
                 failed: false,
@@ -222,7 +224,8 @@ impl OffChipPool {
         if state.failed { 0 } else { state.grants[index] }
     }
 
-    /// Round-robin over (node, client) pairs, debiting one shared bucket.
+    /// Independent read/write round-robin over (node, client) pairs. Each
+    /// direction debits its shared bucket and advances only on its own grants.
     fn arbitrate(&self, state: &mut PoolState) {
         if state.cycle % self.period == 0 {
             state.read_pool = (state.read_pool + self.read_refill).min(self.read_max);
@@ -232,7 +235,7 @@ impl OffChipPool {
             *g = 0;
         }
         let slots = self.nodes * 8;
-        let start = state.rr;
+        let start = state.read_rr;
         let mut next_rr = start;
         for k in 0..slots {
             let slot = (start + k) % slots;
@@ -247,6 +250,9 @@ impl OffChipPool {
                 next_rr = (slot + 1) % slots;
             }
         }
+        state.read_rr = next_rr;
+        let start = state.write_rr;
+        let mut next_rr = start;
         for k in 0..slots {
             let slot = (start + k) % slots;
             let (node, client) = (slot / 8, slot % 8);
@@ -257,9 +263,10 @@ impl OffChipPool {
                 state.write_pool -= 1;
                 state.grants[node] |= 1 << (8 + client);
                 state.write_grants += 1;
+                next_rr = (slot + 1) % slots;
             }
         }
-        state.rr = next_rr;
+        state.write_rr = next_rr;
     }
 
     /// Release every waiter so a failing node cannot leave peers blocked.
@@ -1242,6 +1249,47 @@ mod tests {
             }
         }
         assert_eq!(per_node, [10, 10]);
+    }
+
+    #[test]
+    fn pool_write_only_clients_share_sparse_refills() {
+        // No read grants may be needed to rotate write priority. Exercise
+        // multiple clients in one node as well as a client in another node.
+        let pool = Arc::new(OffChipPool::new(2, 0, 1, 0, 1, 4));
+        let wants = [(0, 0b1000_0001), (0, 0b0000_1000)];
+        let mut served = [0; 3];
+        for cycle in 0..48 {
+            let grants = pool_cycle(&pool, cycle, &wants);
+            let writes: u32 = grants.iter().map(|g| (g >> 8 & 0xFF).count_ones()).sum();
+            assert_eq!(writes, u32::from(cycle % 4 == 0));
+            assert!(grants.iter().all(|g| g & 0xFF == 0));
+            served[0] += (grants[0] >> 8) & 1;
+            served[1] += (grants[0] >> 15) & 1;
+            served[2] += (grants[1] >> 11) & 1;
+        }
+        assert_eq!(served, [4, 4, 4]);
+        assert_eq!(pool.totals(), (0, 12, 48));
+    }
+
+    #[test]
+    fn pool_read_traffic_cannot_pin_write_priority() {
+        // Read winners visit client0 on each node. A shared cursor would
+        // repeatedly start writes at client1 and starve both client0 writers.
+        let pool = Arc::new(OffChipPool::new(2, 1, 1, 1, 1, 1));
+        let wants = [(1, 3), (1, 3)];
+        let mut reads = [0; 2];
+        let mut writes = [0; 4];
+        for cycle in 0..32 {
+            let grants = pool_cycle(&pool, cycle, &wants);
+            for (node, grant) in grants.into_iter().enumerate() {
+                reads[node] += grant & 1;
+                writes[node * 2] += (grant >> 8) & 1;
+                writes[node * 2 + 1] += (grant >> 9) & 1;
+            }
+        }
+        assert_eq!(reads, [16, 16]);
+        assert_eq!(writes, [8, 8, 8, 8]);
+        assert_eq!(pool.totals(), (32, 32, 32));
     }
 
     #[test]
