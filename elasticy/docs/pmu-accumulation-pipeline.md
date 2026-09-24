@@ -66,3 +66,11 @@ returns them backwards. Three/four contributions test slot reuse, and forced-End
 variants test final retirement. All four variants pass. The broader reordered
 spill, reciprocal traffic, prior regression and performance sweeps remain part
 of qualification; their current state is in [the checkpoint](pmu-issuer-window-checkpoint.md).
+
+The identical `PMUAccumWindowTimingTest` fixture measures the interval from first
+remote update to last returned completion with continuously accepted replies.
+Three contributions take 93 cycles on serial step 5 and 27 on step 6; four take
+141 and 44. Forced-End variants take 105 versus 41 and 153 versus 58. All eight
+runs check four output values, boundaries and End. This measures overlap across
+four known one-tile B2L heads, not arbitrary consecutive-frame pipelining.
+Evidence: `test/results/issuer-window/timing.json`.
