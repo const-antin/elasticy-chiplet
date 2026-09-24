@@ -66,3 +66,8 @@ The local storage build was linking while the shared harness changed (normal
 mode elaborates out the new reservation). Rebuild its final fixture before
 recording final provenance; do not attribute its intermediate result to the
 new harness bytes. The runner now rejects source changes during future builds.
+
+Final-harness local storage rerun passes all 74 cases; evidence storage-v2.json.
+The combined hardware's prior suites run via /private/tmp/pmu-run-step6-window-focused.py
+(log pmu-step6-window-focused.log). The older owner-only runner is separate and
+its results must not be attributed to the issuer-window hardware.
