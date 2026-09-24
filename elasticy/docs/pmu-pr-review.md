@@ -18,7 +18,7 @@ That current fixture passed again on the step 6 checkout; log:
 Closed at the user's request with the incorporation commit and scope explained:
 https://github.com/const-antin/elasticy-integrated/pull/70#issuecomment-5822112608
 
-## PR 71: absent; promising, qualification incomplete
+## PR 71: absent; reproduced fix, focused performance preserved
 
 Current ReconfigurableMemoryUnit still has separate pt_bypass_forward and
 ordinary dequeue_and_pass rules. Dynamic FIFO selection makes the reported
@@ -35,12 +35,17 @@ three scenarios (same-port, remapped output, token aliasing), with all2048 tiles
 per lane ordered and End/reconfiguration checked. Source hashes confirm only
 ReconfigurableMemoryUnit differs. Evidence: [two-lane comparison](../test/results/pr-review/pr71-two-lanes.json).
 
-The PR also reports preserved single-lane throughput/backpressure timings; fresh
-before/after comparisons of those are running at low priority. The focused
-results establish a real problem and a working fix for the covered cases. They
-do not establish full memory-mode or fabric performance. Keep broader performance
-qualification as a merge gate; no PR71 production changes are in the accumulation
-candidate.
+Fresh before/after single-lane comparisons all pass with identical measurements:
+256 cycles for throughput, 343 for backpressure, and 261 for a single stall.
+Order and boundary errors remain zero, and pre/post-stall rates are unchanged.
+Evidence: [single-lane comparison](../test/results/pr-review/pr71-single-lanes.json).
+The review runner compiles the three synthesized tops once per source version,
+then links each separately; the redundant earlier rebuild was stopped deliberately.
+
+The focused results establish a real problem and a working fix without observed
+performance harm in these cases. They do not establish full memory-mode or fabric
+performance. Keep broader performance qualification as a merge gate; no PR71
+production changes are in the accumulation candidate.
 
 ## PR 74: valid remaining problem; unsuitable as written
 
