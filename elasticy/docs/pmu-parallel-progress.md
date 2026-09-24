@@ -174,3 +174,15 @@ Final integrated hardware is frozen for full throughput120 and shuffle57:
 Source hashes: /private/tmp/pmu-step5-final-source-hashes.json. These supersede
 pre-empty-fix evidence only when complete and compared. Do not modify production
 source while the model builds use this worktree.
+
+## Final step 5 qualification
+
+The integrated empty-stream candidate passes local74, neighbor79, and33
+End-retirement cases. Final shuffle57 and throughput120 are complete with no
+failures; all measured fields match step4 exactly. Evidence is final-targeted.json,
+final-shuffle.json and final-throughput.json in test/results/parallel-virtual-accum.
+All143 frozen production hashes still match. Earlier279 focused checks and
+reciprocal/replay tests are recorded separately with their exact source versions;
+the subsequent empty-stream correction was isolated and qualified as documented.
+The serial timing scratch fixtures are removed and the worktree is clean apart
+from this evidence/docs update. Step5 is ready to publish; step6 remains separate.

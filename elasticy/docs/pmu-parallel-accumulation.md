@@ -47,10 +47,10 @@ and reciprocal peer tests complement these fixtures.
 
 Results and source/binary provenance are under `test/results/parallel-virtual-accum`.
 `final-targeted.json` records the integrated empty-stream fix. `final-shuffle.json`
-records 57 shuffle cases identical to the published step4 baseline. The full
-throughput rerun remains pending; consult `pmu-parallel-progress.md` before
-claiming final qualification. Earlier sweep results explicitly predate the
-empty-stream correction.
+records 57 shuffle cases identical to the published step4 baseline. `final-throughput.json` records all 120 throughput cases identical to step4,
+including counts, boundaries and measured cycles. Step 5 qualification is
+complete. Earlier sweep results explicitly predate the empty-stream correction
+and remain labeled separately.
 
 These checks establish the supported hardware convention and consistency across
 storage tiers. They do not establish general equivalence with the current Rust
