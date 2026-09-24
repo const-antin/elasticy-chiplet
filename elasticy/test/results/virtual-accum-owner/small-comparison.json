@@ -1,0 +1,229 @@
+{
+  "baseline": "published milestone3 /tmp/pmu-small-admission",
+  "passed": 94,
+  "total": 94,
+  "identical_cases": 77,
+  "changes": [
+    {
+      "case": "external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -4,
+        -4
+      ],
+      "output_last_deltas": [
+        -4,
+        -4,
+        -4
+      ]
+    },
+    {
+      "case": "repeat",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "repeat2-promotes",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "n3-external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -4,
+        -4
+      ],
+      "output_last_deltas": [
+        -4,
+        -4,
+        -4
+      ]
+    },
+    {
+      "case": "n3-repeat",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "n3-gaps",
+      "input_last_deltas": [
+        0,
+        -1,
+        -1
+      ],
+      "output_last_deltas": [
+        -2,
+        -4,
+        -4
+      ]
+    },
+    {
+      "case": "n4-external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -8,
+        -8
+      ],
+      "output_last_deltas": [
+        -4,
+        -8,
+        -8
+      ]
+    },
+    {
+      "case": "n4-repeat",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "n4-repeat2-promotes",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "n5-external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -3,
+        -8
+      ],
+      "output_last_deltas": [
+        -4,
+        -5,
+        -9
+      ]
+    },
+    {
+      "case": "n5-repeat",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "n5-backpressure-reduces",
+      "input_last_deltas": [
+        0,
+        -5,
+        -5
+      ],
+      "output_last_deltas": [
+        -1,
+        -5,
+        -76
+      ]
+    },
+    {
+      "case": "n6-external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -3,
+        -8
+      ],
+      "output_last_deltas": [
+        -4,
+        -5,
+        -9
+      ]
+    },
+    {
+      "case": "n6-repeat",
+      "input_last_deltas": [
+        0,
+        1,
+        2
+      ],
+      "output_last_deltas": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "case": "n7-external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -3,
+        -4
+      ],
+      "output_last_deltas": [
+        -4,
+        -5,
+        -5
+      ]
+    },
+    {
+      "case": "n7-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        0,
+        0
+      ],
+      "output_last_deltas": [
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "case": "n8-external-repeat-backpressure",
+      "input_last_deltas": [
+        0,
+        -3,
+        -8
+      ],
+      "output_last_deltas": [
+        -4,
+        -5,
+        -12
+      ]
+    }
+  ]
+}

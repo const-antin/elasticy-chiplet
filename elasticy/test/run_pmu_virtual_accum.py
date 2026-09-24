@@ -18,6 +18,33 @@ SUITES = {
         for ctx in ([], ["ctx2"])
         for n in (0, 1000, 1500, 2000, 2048, 3000)
     ] + [["pre2048", "ctx2", "credits"], ["pre3000", "gap0", "credits"]]),
+    "mixed": ("PMUAccumMixedTrafficTest", [[f"hold{h}"] for h in range(1, 17)] + [["local_oc"]]),
+    "reciprocal": ("PMUAccumReciprocalTest", [[], ["hold"], ["hold", "credits"], ["hold", "four_groups", "credits"]]),
+    "resident_neighbor": ("PMUAccumResidentNeighborTest", [["recycle", "fast"]]),
+    "owner": ("PMUAccumContentionTest", [[]]),
+    "remote": ("PMUAccumRemoteTest", [
+        [size, *finish, *credits]
+        for size in ("small", "medium", "spill")
+        for finish in ([], ["force"])
+        for credits in ([], ["credits"])
+    ] + [[size, "peer_evict", *finish, *credits]
+         for size in ("medium", "spill")
+         for finish in ([], ["force"])
+         for credits in ([], ["credits"])]
+      + [["medium", "links"], ["medium", "peer_evict", "links"], ["spill", "links", "credits"]]
+      + [["medium", "owner_hold"], ["medium", "owner_hold", "credits"]]
+      + [["medium", "metadata"], ["medium", "force", "metadata"],
+         ["medium", "peer_evict", "force", "metadata", "credits"],
+         ["small", "fillonly", "metadata"], ["medium", "peer_evict", "fillonly", "metadata", "credits"],
+         ["spill", "fillonly", "metadata", "credits"]]
+      + [[size, *finish, "metadata"] for size in ("one", "ragged")
+         for finish in ([], ["force"], ["fillonly"])]
+      + [["ragged", "peer_evict", "force", "metadata", "credits"],
+         ["ragged", "peer_evict", "fillonly", "metadata", "credits"],
+         ["medium", "evict_overlap", "metadata"],
+         ["medium", "evict_overlap", "force", "metadata", "credits"]]
+      + [[size, "epochs", *finish, "metadata"] for size in ("one", "ragged", "medium")
+         for finish in ([], ["force"], ["fillonly"]) ]),
     "wide": ("PMUAccumWideTest", [
         [*size, *finish, *credits]
         for size in (["small"], [], ["spill"])
@@ -49,6 +76,8 @@ def main():
             ], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=1800)
     paths = [*sorted((ROOT / "src").rglob("*.bsv")), ROOT / f"test/{name}.bsv",
              Path(__file__).resolve(), binary, Path(str(binary) + ".so")]
+    if args.suite in ("wide", "resident_neighbor"):
+        paths.append(ROOT / "test/PMUAccumWideHarness.bsv")
     provenance = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     (args.output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     results = []
@@ -58,7 +87,7 @@ def main():
                              cwd=binary.parent, capture_output=True, text=True, timeout=600)
         output = run.stdout + run.stderr
         (args.output / f"{case}.log").write_text(output)
-        verdict = r"^ACCUM_NEIGHBOR_PASS$" if args.suite == "host" else r"^PASS tiles="
+        verdict = r"^ACCUM_NEIGHBOR_PASS$" if args.suite == "host" else r"^PASS (tiles=|contention )"
         passed = (run.returncode == 0 and re.search(verdict, output, re.M) is not None
                   and not re.search(r"FAIL|MISMATCH|FATAL|ERROR", output))
         results.append(dict(case=case, passed=passed, returncode=run.returncode))

@@ -1,0 +1,24 @@
+{
+  "status": "held_unpublished",
+  "baseline_revision": "029895dc08547bf962340a46c965b23347ef462e",
+  "focused": "All 275 named cases/pairs pass; retention counts each general/hinted pair once.",
+  "throughput": {
+    "completed": 19,
+    "total": 120,
+    "all_completed_correct": true,
+    "timing_identical_points": 18,
+    "improved_points": 1,
+    "interrupted_intentionally": true
+  },
+  "shuffle": {
+    "completed": 57,
+    "total": 57,
+    "all_correct": true,
+    "timing_identical_cases": 49,
+    "regressed_cases": 8,
+    "maximum_execution_cycle_increase_percent": 12.595040006369175,
+    "orchestration_note": "SIGINT was delivered after the performance concern. The executor drained all queued cases before the runner exited 130; raw status remains running with completed=57 and no failures. All 57 verdicts are preserved, but the performance gate failed."
+  },
+  "stop_reason": "User asked to stop for major concerns: shuffle spill performance regressed; parallel hardware/reference reduction thresholds disagree.",
+  "publication": "Step 3 remains pushed and issue 73 closed. No step-4 changes committed or pushed. No production step-5/6 changes."
+}

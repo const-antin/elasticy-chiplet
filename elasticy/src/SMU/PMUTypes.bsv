@@ -227,6 +227,7 @@ typedef struct {
 typedef struct {
     VPStorageLoc loc;
     UInt#(8) frame_limit; // 0 streams the whole page; otherwise cap the burst.
+    Bool discard_successor; // Final release-on-End burst needs payload only.
 } MsgReqLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -277,8 +278,26 @@ typedef struct {
 } PMUReqDataMsg deriving (Bits, Eq, FShow);
 typedef Bit#(SizeOf#(PMUReqDataMsg)) PMUReqDataBits;
 
+typedef enum { NocData, NocAccumUpdate, NocAccumDrain, NocAccumForce, NocAccumAck }
+    PMUNocOperation deriving (Bits, Eq, FShow);
+
+// One slow update may be outstanding per physical requester. A completion
+// carries no tile payload and is deposited before the owner releases memory.
+typedef struct {
+    PMUCoord target_x;
+    PMUCoord target_y;
+    VPStorageLoc loc;
+    Maybe#(VPStorageLoc) next;
+    StopToken st;
+    TileSt t_st;
+    EndToken et;
+} PMUAccumCompletion deriving (Bits, Eq, FShow);
+typedef Bit#(SizeOf#(PMUAccumCompletion)) PMUAccumCompletionBits;
+
 typedef struct {
     MsgHeader    hdr;
+    PMUNocOperation operation;
+    Bool needs_successor;
     Bool         is_load;
     MsgStoreLoad body;
 } PMUNocMsg deriving (Bits, Eq, FShow);
@@ -306,7 +325,7 @@ function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             PMUCoord tx, PMUCoord ty, Bool eos,
                             StopToken rank);
     return PMUNocMsg {
-        hdr: mkHdr(ox, oy, tx, ty), is_load: False,
+        hdr: mkHdr(ox, oy, tx, ty), operation: NocData, needs_successor: False, is_load: False,
         body: MsgStoreLoad { data: data, loc: loc, next: next, eos: eos, store_rank: rank }
     };
 endfunction
@@ -316,7 +335,7 @@ function PMUNocMsg msgLoad(PMUCoord ox, PMUCoord oy,
                            Maybe#(VPStorageLoc) next,
                            PMUCoord tx, PMUCoord ty);
     return PMUNocMsg {
-        hdr: mkHdr(ox, oy, tx, ty), is_load: True,
+        hdr: mkHdr(ox, oy, tx, ty), operation: NocData, needs_successor: False, is_load: True,
         body: MsgStoreLoad { data: data, loc: loc, next: next, eos: False, store_rank: 0 }
     };
 endfunction
@@ -365,7 +384,7 @@ function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
                                   PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
-        body: MsgReqLoad { loc: loc, frame_limit: 0 }
+        body: MsgReqLoad { loc: loc, frame_limit: 0, discard_successor: False }
     };
 endfunction
 
