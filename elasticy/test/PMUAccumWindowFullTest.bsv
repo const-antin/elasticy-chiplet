@@ -80,14 +80,16 @@ module mkPMUAccumWindowFullTest(Empty);
         let raw <- peer.pmu_noc_out.get;
         PMUNocMsg message = unpack(raw);
         if (message.operation == NocAccumAck) begin
-            replies[truncate(pack(buffered))] <= raw;
+            Bit#(2) slot = truncate(pack(buffered));
+            replies[slot] <= raw;
             buffered <= buffered + 1;
             acknowledgements <= acknowledgements + 1;
             if (buffered == 3 || acknowledgements + 1 == expectedRequests()) returning <= True;
         end else rmu.pmu_noc_in.put(raw);
     endrule
     rule reverse_reply (returning);
-        rmu.pmu_noc_in.put(replies[truncate(pack(buffered - 1))]);
+        Bit#(2) slot = truncate(pack(buffered - 1));
+        rmu.pmu_noc_in.put(replies[slot]);
         buffered <= buffered - 1;
         released <= released + 1;
         if (buffered == 1) returning <= False;

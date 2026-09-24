@@ -51,15 +51,19 @@ def main():
             "neighbor": "PMUAccumParallelNeighborTest",
             "reorder": "PMUAccumWindowReorderTest"}[args.suite]
     binary = (args.binary or ROOT / f"build/bin/mk{name}_b_sim").resolve()
+    source_paths = [*sorted((ROOT / "src").rglob("*.bsv")), ROOT / f"test/{name}.bsv",
+                    ROOT / "test/PMUAccumParallelHarness.bsv", Path(__file__).resolve()]
+    before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
     if not args.no_build:
         with (args.output / "build.log").open("w") as log:
             subprocess.run(["make", "lightning", f"TOPFILE=test/{name}.bsv",
                             f"TOPMODULE=mk{name}", "NPROC=4", "BSC_DEFS=-D SIM_SCALAR_BITS=4"],
                            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                            check=True, timeout=1800)
-    paths = [*sorted((ROOT / "src").rglob("*.bsv")), ROOT / f"test/{name}.bsv",
-             ROOT / "test/PMUAccumParallelHarness.bsv", Path(__file__).resolve(),
-             binary, Path(str(binary) + ".so")]
+    after = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
+    if before != after:
+        raise SystemExit("Source changed during build; rerun against a frozen candidate")
+    paths = [*source_paths, binary, Path(str(binary) + ".so")]
     provenance = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     (args.output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     results = []

@@ -53,3 +53,16 @@ them in reverse order. Three/four contributions exercise ring reuse and same-
 address serialization; +force adds a final forced-End update. Test requires
 all acknowledgements before output publication. Build: /private/tmp/pmu-step6-window-full-build.log.
 No full-window result is claimed until it passes.
+
+## Coverage correction
+
+The initial reordered spill run produced correct values but failed its required
+reordering assertion. It is not concurrency qualification. The fixture now
+reserves issuer SRAM before configuration to force adjacent heads remote;
+rebuild /private/tmp/pmu-step6-window-reorder-v3-build.log. The full-window fixture
+needed explicit two-bit vector indexes; rebuild /private/tmp/pmu-step6-window-full-v2-build.log.
+
+The local storage build was linking while the shared harness changed (normal
+mode elaborates out the new reservation). Rebuild its final fixture before
+recording final provenance; do not attribute its intermediate result to the
+new harness bytes. The runner now rejects source changes during future builds.

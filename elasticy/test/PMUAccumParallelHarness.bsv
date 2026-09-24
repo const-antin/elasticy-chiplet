@@ -27,6 +27,8 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
     let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, available_neighbor ? unpack(4'b1000) : replicate(False));
 
     Reg#(Bool) reordered_ack <- mkReg(False);
+    Reg#(UInt#(32)) reserved_local <- mkReg(0);
+    Reg#(Bool) reservation_pending <- mkReg(False);
     Reg#(Bool) evict_owner <- mkReg(False);
     Reg#(Bool) pressure_start <- mkReg(False);
     Reg#(Bool) pressure_done <- mkReg(False);
@@ -125,6 +127,22 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
     rule count_cycles; cycle_ctr <= cycle_ctr + 1; endrule
+
+    if (reorder_completions) begin
+        // Make consecutive layout heads remote instead of relying on spill placement.
+        rule reserve_local (cycle_ctr > 2000 && reserved_local < fromInteger(valueOf(SETS))
+                && !reservation_pending);
+            rmu.pmu_in_req_space[0].put(pack(msgReqSpace(0, 1)));
+            reservation_pending <= True;
+        endrule
+        rule reserve_response;
+            let raw <- rmu.pmu_out_rsp_space[0].get;
+            PMURspSpaceMsg rsp = unpack(raw);
+            if (!isValid(rsp.body)) $fatal(1, "FAIL reorder fixture local reservation denied");
+            reserved_local <= reserved_local + 1;
+            reservation_pending <= False;
+        endrule
+    end
 
     GlobalPortID gid = GlobalPortID {
         sid: StreamID { id: 0, compute_type: ComputeType_PMU },
@@ -268,7 +286,9 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
     for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
         if (!available_neighbor || dd != 3) begin
         rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
-        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        if (!reorder_completions || dd != 0) begin
+            rule drain_rsp_space; let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        end
         rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
         rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
         rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
@@ -313,6 +333,7 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
             throttle <= credits;
             copies <= one ? 1 : (four ? 4 : (three ? 3 : 2));
         endaction
+        if (reorder_completions) await(reserved_local == fromInteger(valueOf(SETS)));
         action
             my_id <= tagged Valid gid;
             rmu.set_new_config(tagged Valid buf_cfg);
@@ -353,9 +374,9 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
 
         action
             done <= True;
+            if (reorder_completions) rmu.print_stats();
             if (reorder_completions && !reordered_ack)
                 $fatal(1, "FAIL issuer window never completed a later request before a held acknowledgement");
-            if (reorder_completions) rmu.print_stats();
             $display("\n===== RESULTS =====");
             $display("width=%0d oc_reads=%0d oc_writes=%0d", width, oc_reads, oc_writes);
             if (!available_neighbor && width == 130 && (oc_reads == 0 || oc_writes == 0)) $fatal(1, "spill did not exercise off-chip reads and writes");
