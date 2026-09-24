@@ -26,6 +26,11 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, available_neighbor ? unpack(4'b1000) : replicate(False));
 
+    Reg#(Bool) evict_owner <- mkReg(False);
+    Reg#(Bool) pressure_start <- mkReg(False);
+    Reg#(Bool) pressure_done <- mkReg(False);
+    Reg#(UInt#(32)) peer_reads <- mkReg(0);
+    Reg#(UInt#(32)) peer_writes <- mkReg(0);
     Reg#(UInt#(32)) remote_requests <- mkReg(0);
     if (available_neighbor) begin
         Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) peer_in <- replicateM(mkFIFOF);
@@ -35,6 +40,27 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
         Reg#(Maybe#(GlobalPortID)) peer_id <- mkReg(tagged Invalid);
         let peer <- mkMemoryUnit(peer_in, peer_out, peer_id, 1, 0, 0,
                                 peer_nb_in, peer_nb_out, unpack(4'b0100));
+        Reg#(UInt#(32)) pressure_idx <- mkReg(0);
+        mkAutoFSM(seq
+            await(pressure_start);
+            delay(64);
+            peer_id <= tagged Valid GlobalPortID { sid: StreamID {id: 0, compute_type: ComputeType_PMU}, pid: 0 };
+            peer.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                size_hint: 0, passthrough: False, rank: 15,
+                data_input_idx: 0, token_input_idx: 1, token_output_idx: 0, data_output_idx: 1,
+                storage_limit: 65535, evict_priority: tagged Valid 0, accum_rank: tagged Invalid,
+                repeat_cfg: RepeatConfig { count: 0, rank: 0, promotes: False },
+                parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False });
+            for (pressure_idx <= 0; pressure_idx < 1024; pressure_idx <= pressure_idx + 1) action
+                peer_in[0].enq(pack(ChannelMessage {
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(pressure_idx)), 0, 0),
+                    id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_PMU}, pid: 0} }));
+            endaction
+            delay(64);
+            pressure_done <= True;
+            // Do not let this auxiliary FSM terminate the main test.
+            await(False);
+        endseq);
         mkConnection(rmu.pmu_out_req_space[3], peer.pmu_in_req_space[2]);
         mkConnection(peer.pmu_out_req_space[2], rmu.pmu_in_req_space[3]);
         mkConnection(rmu.pmu_out_rsp_space[3], peer.pmu_in_rsp_space[2]);
@@ -59,6 +85,8 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
         rule peer_credits;
             peer.offchip_read_credit_grant(peer.offchip_read_credit_wanted);
             peer.offchip_write_credit_grant(peer.offchip_write_credit_wanted);
+            if (peer.offchip_read_credit_wanted) peer_reads <= peer_reads + 1;
+            if (peer.offchip_write_credit_wanted) peer_writes <= peer_writes + 1;
         endrule
         for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
             if (d != 2) begin
@@ -84,13 +112,16 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
     Reg#(UInt#(32)) width <- mkReg(2);
     Reg#(Bool) throttle <- mkReg(False);
     Reg#(Bool) subblocks <- mkReg(False);
+    Reg#(Bool) metadata <- mkReg(False);
+    Reg#(Bool) outer <- mkReg(False);
     Reg#(Bool) force_close <- mkReg(False);
     Reg#(Bool) hold_output <- mkReg(False);
     Reg#(UInt#(32)) repeats <- mkReg(1);
     Reg#(UInt#(32)) matrices <- mkReg(1);
     Reg#(UInt#(32)) mgroups <- mkReg(2);
+    Reg#(UInt#(32)) nheads <- mkReg(2);
     Reg#(UInt#(32)) matrix_idx <- mkReg(0);
-    function UInt#(32) matrixTiles() = 4 * mgroups * width;
+    function UInt#(32) matrixTiles() = 2 * nheads * mgroups * width;
     function UInt#(32) expectedCount() = matrixTiles() * repeats * matrices;
     Reg#(UInt#(32)) oc_reads <- mkReg(0);
     Reg#(UInt#(32)) oc_writes <- mkReg(0);
@@ -116,36 +147,38 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
         accum_rank: tagged Valid (subblocks ? 3 : 5),
         repeat_cfg: RepeatConfig { count: truncate(repeats), rank: 2, promotes: False },
         parallel: tagged Valid ParallelConfig {
-            n: 2,
+            n: truncate(nheads),
             m: truncate(mgroups),
             rows_per_mgroup: 2,
             cols_per_chunk: truncate(width),
             mode: Blocked_To_Linear
-        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+        }, accum_reduces_t_st_level: metadata, token_promotes_t_st_level: False
     };
 
     function Tile valueAt(UInt#(32) i);
-        return scalar_to_tile(unpack(truncate(pack(i + 1))));
+        // Encode the index across eight four-bit lanes, avoiding aliases every
+        // sixteen tiles. These regressions build with SIM_SCALAR_BITS=4.
+        return zeroExtend(pack(i + 1));
     endfunction
     // Four blocks, each two rows by width columns, representing a 4 x (2*width)
     // matrix. Compute expected row-major values independently of stored order.
     function UInt#(32) logicalIndex(UInt#(32) i);
         UInt#(32) block = i / (2 * width);
         UInt#(32) block_offset = i % (2 * width);
-        return ((block / 2) * 2 + block_offset / width) * (2 * width)
-               + (block % 2) * width + block_offset % width;
+        return ((block / nheads) * 2 + block_offset / width) * (nheads * width)
+               + (block % nheads) * width + block_offset % width;
     endfunction
     function StopToken inputStop(UInt#(32) i);
         if (i + 1 == matrixTiles()) return 4;
-        else if ((i + 1) % (4 * width) == 0) return 3;
+        else if ((i + 1) % (2 * nheads * width) == 0) return 3;
         else if ((i + 1) % (2 * width) == 0) return 2;
         else if ((i + 1) % width == 0) return 1;
         else return 0;
     endfunction
 
-    function ChannelMessage make_tile(Tile d, StopToken st);
+    function ChannelMessage make_tile(Tile d, StopToken st, TileSt tst);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst),
             id: gid
         };
     endfunction
@@ -154,7 +187,7 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
 
     // Expected B2L output structure for a single 4x4 matrix.
     function StopToken expected_st(UInt#(32) i);
-        return (i + 1 == matrixTiles()) ? 2 : (((i + 1) % (2 * width) == 0) ? 1 : 0);
+        return (i + 1 == matrixTiles()) ? (outer && !force_close ? 6 : 2) : (((i + 1) % (nheads * width) == 0) ? 1 : 0);
     endfunction
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
@@ -172,19 +205,27 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) expected_index = (tile_count % matrixTiles())
                 + 3 * (tile_count / (matrixTiles() * repeats));
-            Tile exp_d = valueAt(expected_index);
-            if (copies >= 2) exp_d = add_tile(exp_d, valueAt(expected_index));
-            if (copies >= 3) exp_d = add_tile(exp_d, valueAt(expected_index));
-            if (copies >= 4) exp_d = add_tile(exp_d, valueAt(expected_index));
+            Tile exp_d = 0;
+            for (Integer lane = 0; lane < 8; lane = lane + 1) begin
+                UInt#(32) digit = ((expected_index + 1) >> (4 * lane)) & 15;
+                Bit#(4) reduced = truncate(pack(digit * copies));
+                exp_d = exp_d | (zeroExtend(reduced) << (4 * lane));
+            end
             StopToken exp_st = expected_st(tile_count % matrixTiles());
             Bool d_bad  = (tile_data != exp_d);
-            Bool st_bad = (st != exp_st);
+            UInt#(32) logical_i = tile_count % matrixTiles();
+            Bool tail = subblocks
+                ? ((logical_i / (nheads * width)) % 2 == 1 && (logical_i + 1) % width == 0)
+                : logical_i + 1 == matrixTiles();
+            TileSt expected_tst = !metadata ? 0 : (tail ? (copies == 1 ? 2 : 6) : 3);
+            Bool st_bad = (st != exp_st || tst != expected_tst);
 
             $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
                      cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
                      st_bad ? " ST_MISMATCH"   : "");
 
+            if (tst != expected_tst) $display("TST_MISMATCH i=%0d got=%0d expected=%0d", tile_count, tst, expected_tst);
             if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
         end else if (channel_message_inner_stream_end(cm)) begin
@@ -217,25 +258,36 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
         $display("\n===== PMU Accum + B2L Test (storage and completion modes) =====");
 
         action
+            if (valueOf(SizeOf#(Scalar)) != 4) $fatal(1, "fixture requires four-bit scalars");
             let one <- $test$plusargs("copies1");
+            let md <- $test$plusargs("metadata");
+            let high <- $test$plusargs("outer");
+            metadata <= md;
+            outer <= high;
             let sb <- $test$plusargs("subblocks");
+            let owner_oc <- $test$plusargs("owner_oc");
+            evict_owner <= owner_oc;
+            if (owner_oc && (!available_neighbor || sb)) $fatal(1, "owner_oc requires whole-matrix neighbor fixture");
             let forced <- $test$plusargs("force");
             let rpt <- $test$plusargs("repeat");
             let reuse <- $test$plusargs("reuse");
             let m3 <- $test$plusargs("m3");
+            let bound <- $test$plusargs("heads128");
+            let over_bound <- $test$plusargs("heads160");
+            nheads <= bound || over_bound ? 32 : 2;
             let hold <- $test$plusargs("hold");
             subblocks <= sb;
             force_close <= forced;
             repeats <= rpt ? 2 : 1;
             matrices <= reuse ? 3 : 1;
-            mgroups <= m3 ? 3 : 2;
+            mgroups <= over_bound ? 5 : (bound ? 4 : (m3 ? 3 : 2));
             hold_output <= hold;
             let three <- $test$plusargs("copies3");
             let four <- $test$plusargs("copies4");
             let crossing <- $test$plusargs("crossing");
             let spill <- $test$plusargs("spill");
             let credits <- $test$plusargs("credits");
-            width <= spill ? 130 : (crossing ? 10 : 2);
+            width <= bound || over_bound ? 1 : (spill ? 130 : (crossing ? 10 : 2));
             throttle <= credits;
             copies <= one ? 1 : (four ? 4 : (three ? 3 : 2));
         endaction
@@ -246,7 +298,8 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
         $display("[cc %0d] Configured parallel accumulation", cycle_ctr);
 
         for (matrix_idx <= 0; matrix_idx < matrices; matrix_idx <= matrix_idx + 1) seq
-            for (gen_idx <= 0; gen_idx < matrixTiles() * copies; gen_idx <= gen_idx + 1) action
+            for (gen_idx <= 0; gen_idx < matrixTiles() * copies; gen_idx <= gen_idx + 1) seq
+              action
                 UInt#(32) block_len = 2 * width;
                 UInt#(32) copy_idx = subblocks ? (gen_idx / block_len) % copies
                                                 : gen_idx / matrixTiles();
@@ -258,11 +311,17 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
                     st = copy_idx + 1 == copies ? st + 1 : 2;
                 else if (!subblocks && i + 1 == matrixTiles() && copy_idx + 1 == copies)
                     st = 5;
+                if (outer && copy_idx + 1 == copies && i + 1 == matrixTiles()) st = 9;
                 if (force_close && matrix_idx + 1 == matrices
                     && copy_idx + 1 == copies && i + 1 == matrixTiles())
                     st = subblocks ? 2 : 4;
-                in_fifos[0].enq(pack(make_tile(valueAt(logicalIndex(i) + 3 * matrix_idx), st)));
-            endaction
+                in_fifos[0].enq(pack(make_tile(valueAt(logicalIndex(i) + 3 * matrix_idx), st, metadata ? (copy_idx == 0 ? 3 : 7) : 0)));
+              endaction
+              if (evict_owner && matrix_idx == 0 && gen_idx + 1 == matrixTiles()) seq
+                  pressure_start <= True;
+                  await(pressure_done);
+              endseq
+            endseq
         endseq
 
         action in_fifos[0].enq(pack(end_msg)); endaction
@@ -277,6 +336,8 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor)(Empty);
             if (!available_neighbor && width == 130 && (oc_reads == 0 || oc_writes == 0)) $fatal(1, "spill did not exercise off-chip reads and writes");
             $display("Tiles received: %0d / %0d", tile_count, expectedCount());
             if (available_neighbor && width == 130 && copies > 1 && remote_requests == 0) $fatal(1, "neighbor test issued no remote updates");
+            if (evict_owner && (peer_reads == 0 || peer_writes == 0)) $fatal(1, "owner off-chip path was not exercised");
+            $display("peer OC reads=%0d writes=%0d", peer_reads, peer_writes);
             $display("remote updates=%0d", remote_requests);
             $display("Failures:       %0d", fail_count);
             $display("End token:      saw=%0d after %0d tiles",

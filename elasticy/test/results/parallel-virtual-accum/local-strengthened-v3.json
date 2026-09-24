@@ -1,0 +1,526 @@
+{
+  "artifacts": "/private/tmp/pmu-step5-strengthened-local-results",
+  "results": [
+    {
+      "case": "copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "copies2",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "repeat",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "subblocks-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "subblocks-copies2",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "subblocks-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "subblocks-copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "subblocks-repeat",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "subblocks-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "copies1-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "copies2-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "copies4-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "m3-copies3-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies2",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-repeat",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-subblocks-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-subblocks-copies2",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-subblocks-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-subblocks-copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-subblocks-repeat",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-subblocks-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies1-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies2-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-copies4-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-m3-copies3-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies2",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-repeat",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-copies2",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-repeat",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies1-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies2-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies4-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-m3-copies3-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-copies4-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-copies4-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-force-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-subblocks-force-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-repeat-reuse-credits-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "heads128-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "heads128-subblocks-copies4",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "heads128-repeat-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "metadata-outer-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "metadata-subblocks-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "metadata-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "metadata-copies1-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "metadata-force-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "metadata-repeat-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-metadata-outer-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-metadata-subblocks-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-metadata-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-metadata-copies1-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-metadata-force-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "crossing-metadata-repeat-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-metadata-outer-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-metadata-subblocks-copies3",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-metadata-copies1",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-metadata-copies1-force",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-metadata-force-credits",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "case": "spill-metadata-repeat-reuse-hold",
+      "passed": true,
+      "returncode": 0
+    }
+  ],
+  "provenance": {
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Cache/CacheImports.bsv": "92af48d4cbaa94c7b493df377232636cf1703a4eb67978a43f65107726a42349",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Cache/CacheTypes.bsv": "dd61f101fed8d233b49f39c4912e5a2f2c245fe5cb58132d979636ebde0fb0b4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Cache/L1Cache.bsv": "703631ac5780a68fcea9bb3977d09c27eb29146d2568a6d6d21ae20a20d16fd9",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Cache/L2Cache.bsv": "c1f6a0d5ae17b9e27a29b0d55c242dd7b71d0ee5c778a8b6e2a0de596e2af8bd",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Cache/OffChipMemory.bsv": "54d3dcfbfe8b78c715cb40a48bd79916ef3853d0165b7256059c70eaa045d2f4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/DebugCommon.bsv": "3e409864399f84c269173c9a002aa6f3ed65a57a5fcdd4acd9b17a5c1a357b80",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/DebugFlags.bsv": "074643806fe21da71c2a1fb5ed59a7864a6373015c131c2d12f7e4b47a873a54",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/DebugFlagsShared.bsv": "42386b8aaa67d6222f6d89a5a787f5f18472604ca2f73cf57a51fc3f91727e64",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Handshake/HandshakeFabricBridge.bsv": "baebbf9ff81bfb4e43f847c734654315faec18ca533a7c7dde68439da080f777",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Handshake/HandshakeInput.bsv": "0938f7a6db3973934b815a8c12e7d8b6aad8a6ffbe545b8bbea917f4a77ae3c6",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Handshake/HandshakeOutput.bsv": "aad5c2b29aa5093404318950fdd0a5bdcad2059f6e786d0d1ae5b5eb19bbc333",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Handshake/HandshakeTypes.bsv": "5c3f1b58c9cfb1ac3703fde3c32c3f2973aba0e7cf7ce5a7849ca871a584a7a3",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Handshake/HybridHandshakeFabricBridge.bsv": "53bcb7359a81396fb6b7c6872de09b81891de727f51cb9091a85624eead94f6f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/ChipletBandwidth.bsv": "f8f98c3384bebebe20eb5d0c84a5f45ea2a90ac345c44693fbd91ffbcd8e7d00",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCAllocation.bsv": "abfefa9a0afbb8374c0d134150db31153b8d6dca9fcbb2bf1dda9c27415c749f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCBoundary.bsv": "ce973f7199efaf0b30bf01ff3917ef1775d94b28018722c013e63cbdae780712",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCControl.bsv": "c1be8e8a286d86b9c2f4cae00c20c19b7869f2ae64682e5649cf0967ee761a63",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCDestinationEndpoint.bsv": "153d325e28a50cbca9f9790629f2a046f44b1af4ca676a459d9ea8f297d128ab",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCMesh.bsv": "fd505f0134f20cd1b0580d38b179d84e0cbcc6bfe4e4b0f5d0783778f8b8c7f9",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCNode.bsv": "21de15049a14baef44cb69d890701e7e39eb80a8a13ce235b5a5e4cfaa926291",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCProtocol.bsv": "ced56c28071be2c16a46ce1bf3ac53fd54e69c2ef567501363581cfd17916e83",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCRegisteredBoundary.bsv": "4b35ca94a76cd76cde5c156fee294f22ee39c46d76f652f55d18fc2d150b71c8",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCRegisteredEdge.bsv": "2d3db4b8f26051d246e9cf07fa00832340bd3aa1cbe79ae67a772e99f4ff0684",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCRouter.bsv": "228fa4d90ca45b648ea80a6f0cc840234d5f08c5384632171c8c5a00d734fe91",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCSetup.bsv": "8827707365adbd3550b2c84302f0caa8939962cda3ec84471c9d615b6b9988a4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCSetupPending.bsv": "fb92e535d7b4369578f62473bbac4980b727ad0f7e26b6a07e09138884f185a5",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCSourceEndpoint.bsv": "b864db7de0301c2c0c0b3c0939a6e17da5d9441c005c5f3e14896c0a08778d6f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCTransportNode.bsv": "33ea5757e462d841497a018affeda981d4b796702129c3ce6f8e025f4523ce65",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/HybridVCTypes.bsv": "77337821d48af5b0a3f576afde4240b804720c2256c93610a29a5a726411f8a7",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/Interconnect.bsv": "450db980d9e880e3ed40547139e2051eebf82f38a2ed01302db1e2ae2935b390",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/InterconnectTypes.bsv": "b18ba7b1ff5f74157b6ce90fc824ef4b6a3ff938863888004a75c34094ac2076",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/NeighborInterconnect.bsv": "7fa9a6750950c1053ee70a38b1181f39ed057c68a1e4d1ff4fcbaba906d5ea1b",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/Routing.bsv": "e125bad453800b1bb72a721a256ca97edbf2b679dba61c443005a2c608a7e3fd",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/VCInterconnect.bsv": "8754be2a07c28894a4f23ee9b7adb6f10958499c7df5783d92789fda5c2927ef",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Interconnect/VCInterconnectTiled.bsv": "dc8fc17f6511e5775574d8df2ed1e9f0408bb9391726269db5a6ea8c294f5a5d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Misc/CommitToFIFO.bsv": "9bfc89a0269fbd7d63cde4e883aba5e17a36d0cf1f7c50465bfef3293c7c14bf",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Misc/CommitToFIFO_DataPTarget.bsv": "e320e003536d725aaf8f9ec9eda1ad452a300e0e365419ecc0406061fc04bd32",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Misc/SerDesInstruction.bsv": "0475aa8da39377183a1581bb6936572ec1d02b2faec61faff7d9d9c301034bea",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Misc/Transpose_tile.bsv": "1e54b2f0776c5f11684d4addda0d737b0a8d7e6a261e38a7d9a328101a183964",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/OffChip/FileReader.bsv": "ab2826b4d9142196576b385f832cc59d8129c1985c09b21b5bbf87cd18353cde",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/OffChip/OffChipCredit.bsv": "11006d1b5de8b79294f0014ada14a7eccbc119c626c83f7467bd2f4dddc3eb32",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/OffChip/RamulatorArbiter.bsv": "b13f50dc4d5694e82ee60d628978f603dcb125eba8ce6b24478806d635fd2560",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/OffChip/RamulatorFIFO.bsv": "ccb81034bafd66bb1cca68cd1366aeb0e125c55a77b3d907ee93ad0e8d415301",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/OffChip/RamulatorInterface.bsv": "1c3a3624e6503a0c56e6b75a4bc0b27e79a6f1efb085e9bc9c00773a24796818",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Operation.bsv": "dbf689e9f733ddaa259f5124094e13b94b5057e24c085795ecafb4f0242738af",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Parameters.bsv": "73391a5168c2a76a9c63033308aa269cfc9404022c1566449fafa6dc7f3e5d93",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/PathForId.bsv": "fdd367aaf28185528386e3b20270ca84a98898c15041ab435ccb1b1e6f99bb9e",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/ALU.bsv": "e6143e6b07d343abff0f3129e486c582b8b36e54670d834b7d046443beebd54c",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/ActivityTypes.bsv": "7b4b278af6bb8999a0b9fd8f0fd4708acdaef03fd2b6610c8bd4a41bb9d2657c",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Configs.bsv": "1ba1a567216d51e29506fe131f40d53f1ac206ab25221d4610860e1faf688ed3",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_Any.bsv": "df9a77a72a8f4cb85e4cedf133521e0c5fdee4d2548947b83597141e4474bfaf",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv": "fde045b0e5a2325c0c45205525faf2da1d310e9c0a057c801cbfe83b302ebd56",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_IO_3META.bsv": "dfca57a8915a8599a58b2f05779cbdeb80fb0604af53e166e81cb740fc9c2d14",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_MATMUL_0PRE_0POST.bsv": "f747ad970997fa1010298fc941c375df12202f7ce76c85462fcaaf540acc11a4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv": "5ba587ad7f9702668336f5a75c513c8c369cf6f6ea476cf95f99cbf9e79af32a",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_META_CHAIN_3_Top.bsv": "f0c3f0b415190c176b93d3e44dfb3d4cc9ee677af2013c6e594d17747a92cfd5",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv": "458c2c8760c9eb824d9218dd3afc8e0b50fd308e7ce3a48e8f52b72eadc8eef6",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/IOHelper.bsv": "7be1c35d8c98f333773221992da8f0bed5058d20b80eb31d285e80d4e10521c4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/MetaComplexControl.bsv": "c245efb6d154f8183fa78deba8cb923af1142fc6470e6867e0d83f6b2c949b09",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/MetaControl.bsv": "acee3729267e260d055247442d5446e1b191fc329e92929f50365fa399d7b75c",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/MetaControlTypes.bsv": "f7a11cce9eea856139b2a1171697684c9f500974b55bfb502e840a344938a9d0",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/MetaDataGenHelper.bsv": "d515dad2741442060e1ef40e6d5079a20b1fbc9c213a3873b5559282c42491c5",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/MetaDecode.bsv": "c4670c57904362048e8417194cc71154ed72f30c9f4d0ddf6ef25acabb76787d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/MetaInstructions.bsv": "135811c0b12a3a1d74cfa3053f86cfe2efbe2754884f3a95370eca7567fabc3f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Accum.bsv": "8209c0a3b875cb56387b87565a15942a2d1d96c07834bda829a95d30df5a8cee",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/AccumBigTile.bsv": "f347eeb40e20fb56592027cab9dcb8417eb76a4c9922d32e952cb9582614df63",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/AccumRetile.bsv": "27f948cc40b9e12330e4a0ebe146620616ecb180750ff28bd76709ae1da70cea",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/BinaryMap.bsv": "b29f1bf65ae68e3c2617da17ac43dbf9b6eda4eba26d4deae7d356aa3df7979a",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Broadcast.bsv": "b95662c45f371bce5b838b40b8224d338db68843394abbde4cf66a83c0021390",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/ColWiseAppend.bsv": "469221c0919fb4773c327d67509cd56bc43b42b49edb5168f2bf4559b9e9ab53",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Deparallelize.bsv": "d001ce883bd926a2ae4d6d1ffc437032ef00356bf520f2edc6f69267af96bef7",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/EagerMerge.bsv": "ec8e3daa552742f11577dfd0f781e8a10b5186df8591ce93b76040fda6a198ce",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/ExpandRef.bsv": "c0d2744290d2534e963f0f0a680f905883668d39e6e7418de5007096caa53525",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Filter.bsv": "a1e5f98661a632bb7039d207c8f5056d5c8eae0ea1af09ec9f1e27b090a2c7aa",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/FilterLastTile.bsv": "522126a659c6cceebd215540ea46d7570e91bd4c8c954014f2bed92b9880b997",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Flatten.bsv": "9dfccd1ba9f12ee633104ff22e8849b50b307bc42197283faff242051a83fc7f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/GemmNode.bsv": "292d7a76a0cc985acb9f3412daa1ba3c28118c4b1e926c7a30fd5109652fb481",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/HwSimCounter.bsv": "9189858aa87e3587ab3b866174deee28a7399f889a7a9461f4bba5365b1bc88d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/ParallelHelper.bsv": "e4e53a867d9c0903c2080d08840f03646854fdc52e2c96c79ca5a0ff807b1103",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/ParallelSync.bsv": "5b46114c22a340ea2e6d4eadf62b04d9ff5112cc6f6033a7a2c09c151184dc6d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Parallelize.bsv": "26c116f455cb4f1e51df236855cdfa946689c70637d1293576c65d87e49b8461",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Partition.bsv": "0fad6694cf972e56a49d7dde3806cd2ae4ae671820b429ba17b6a435c955219b",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Printer.bsv": "59f9d20253fb3adda96b9b64d3a380c98c1bed8209a1a5f51438e1c2b047c54f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Promote.bsv": "4c2d44f13d3090ad119baecacfefbe9781f5874cf43e22278c5c450eaf26d7dd",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/PromoteOuter.bsv": "608b7257960eea0f149b6a7d9b9b53f93ad2135ebe0de06465167252dc049a79",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Reassemble.bsv": "e68b417f699be7f44d05873e230127ce78d1c4ae96411b16513cc7a7bd6885b9",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/RepeatRef.bsv": "fa1e11bc87ee24f04ef7cec655916dc9c0c794170845a059be9de0ff07fa208d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/RepeatStatic.bsv": "59c4b34ede9aed19eeb06a5fddc991fb8861ddb4e26c2ebaffedccecf8c39170",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Reshape.bsv": "64424e024bca484635b24af66fb11d493fd7410d98e4c15b195513b0162674dd",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Rotate.bsv": "e40ada67b92ebb897f29620737a55b633eed263e0112c6f68139f3379052eb07",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/RowWiseAppend.bsv": "ff1cf15b149560b3506eac5117e1e6c26a940c7a92d281e14d25b817ee0c06c4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Scan.bsv": "93d6743d4b4874da30a9a0348c74b55274fe3ebc7767428913faa2f053f405b9",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/Select.bsv": "cf75b02f6a8db0a7fe0b9e190d031a6977694ef66a6518db1ef0a57b21fd562f",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/StepDeparallelize.bsv": "c976ce500f743c29c492e9dd03d85fa453bd15e7ca59cd411ef7e25e341e1832",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/StepParallelize.bsv": "2048b1d7098116aaa1edba74cff9dcba04dc5d38c435f877836d3836f28345ca",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/TakeLast.bsv": "67c2b0fa948890927748396a14f115b7fa0ecfea67d14aa03b79c6f98ae86384",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/TiledReshape.bsv": "a6aedd0d7f7d8b66f725f82feed8244ccf50eef12bf3a65a2eac00418ffa9880",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/TiledRetileStreamify.bsv": "b38a4bb6e2b4c9fa014b1f1a9e02ef5c6bb440c02531d725df0204e4afee5795",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/UnaryMap.bsv": "38ad7629e0269cb71bf7a8e106aa6311234a9865dbe3f97371b9be30b804ce8a",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/Operators/UnifiedMeta.bsv": "dd50a74922945f7a84d0b92f978470803f47f4ef648c823755d1c4a2df438dfb",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/AddressStream.bsv": "6d8c002777e254fadfd30061abe516963d9b7db18a09d45f907d10e4ff79b222",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/AddressStreamFile.bsv": "f2c9bcaf07fe72f2acefa71b3e4cdf661cf85c1b1b2a3f97adc1b221fde22962",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/ReconfigurableIOUnit.bsv": "6c3eba8ecc4aa447e28988074c6a5c57486aa76112ae370d36e2c118c9c1b168",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/ReconfigurableMatmulUnit.bsv": "58ce1862bd54527add2eaf266378099061edae5fe5028aa1481eaab4d8536c0d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/ReconfigurableMemoryUnit.bsv": "ac04f5973328ceafd33698851256919d8da995901ba2355130655df1277fc288",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/ReconfigurableMetaUnit.bsv": "2219cba67c320b32dfc945bdd6b3a88c4604c70bc09768cc667597e1b777cdab",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SCU/elements/ReconfigurableScalarUnit.bsv": "ab4345dfd179e32df8f409d73ddce099d208fb7775999e953e0a0df6453bae73",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/BSV_PMU.bsv": "6c0a050097f335aa478b6726a8b44a78400b5592b11607b15e10f52812affbb4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/CachePMU.bsv": "c3b6b431c32d59957e40101bbacc3794bb7cf115d500315277233356d6e78a60",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/CachePMUElabCheck.bsv": "23575ee5d9d9dfa4da7175639e53dc95e8a2346be5c9165029e81c309b3c3c61",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/DirectBRAM2Port.bsv": "92975f22712a7a7f106f2d5d7cea52f4ef85e7d207ef3f13ecc6638abc4a0b61",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/PMUFreeList.bsv": "8963710455157c59bebc4b5bb2f450aec20783817841d07d08e4ce8902923020",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/PMUTypes.bsv": "3b7c284a315cc9fca510c55aed08ed9b024021580066a755a7c5ef80ace33d38",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SMU/VPFreeList.bsv": "7473e44e11953ec8ee2ff50b54415cd4c49b5c577396df486ede3a94d9850f0e",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Scheduler.bsv": "6c30a9b66a4616281730528ed42a0ff54b1091107c9aeec1b897cb8151a6c837",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/SchedulerImport.bsv": "7d8798bdd4a1b63c6eb41860b096f73d81427710dfa163947946b781ae12becd",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Stack.bsv": "ca7561981974987320348b2cd409f5f89582740e6880797e655e5a78753c93ec",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthComputeDirectScheduler.bsv": "aad4d7a375b7d5d43a833210debfcf1f52f595c0554a2d4d5b03705bc29c3a2d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthIOScheduler.bsv": "49a02dcac21712aa01e71a9376ff2564b20566e19aadaca0ff374981b59584a1",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthMatmulScheduler.bsv": "e29732b3981f3906b06d094f488b2fb270dff479014d43cc558bf368f9d08cdc",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthMetaScheduler.bsv": "8a90272b1524c3ce46fa77611625ca7483e2c5bf439560e1a24b24853a77e0d7",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthPMUScheduler.bsv": "37d73d5fa463918c9230b94497f2a185dab98d3502554e1dccdb57b73d4a8d1d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthSchedulerSubs_GRID.bsv": "2f6584023bff50532010fd25b35fd62677f6ee34ec5984f9e9f573e00c506b90",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthSchedulerSubs_IO.bsv": "79668eea950324c1ffc33e2303fd5b50a14edbb2ba167ad53093086cd0bda873",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Scheduler/Synth/SynthSchedulerSubs_PMU.bsv": "4aef41b99d19a51ad24852f3c6ea96544e611d09f247168b29909019253f4f3d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/SelectGenHelper.bsv": "e5e94c6d0486587e2b6a9b150e79a1a7cf74fdca76fd1758767dcf1ee7a9100e",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/ChipletSystem.bsv": "253ebb4a9ccf045f697e46415644c43e57cd4cc4efc14b1e5dc1a808e0621424",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/FIFONto1.bsv": "0f6de27b2616384c9492ffcc64253d563932a2c34e2f5aaa7517968be331612d",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/HybridChipletLinks.bsv": "6f4b2d823ea48963d84b40b66d44571098b717b7056ffd0ce99040e81d319750",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/HybridSystemFabric.bsv": "5def3f921b6387efd4d0fe533f638ecdf3253c8cee34411441f8abe3e3116e83",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/ModernHeteroSystem.bsv": "7a8c32c02a9448ddf4389d369712448dc4456e3c47741917131e4a7724895acc",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/ModernHeteroSystemImports.bsv": "1e8d8734575facacc4bffe5408ece0c88485243d8d8e9921ffb211b7c913d94e",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/MultiChipSystem.bsv": "7ef935bf84495fcef8db7941fb23eae21671b73d8cce1218a44763c611889dec",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthChipletBandwidth.bsv": "3a9456c3ce3b748793f4a54ccca6cc0ccf7e95f6ce3b462c2e91b517dcb492ad",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthInstructionDecoder.bsv": "41a509f7b6459e64b27e5aeb1de7447e2c4efe2cd905b68e60bad469677c48f5",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthInterconnect.bsv": "7922c7fc9eaaa732c2eee23e9bd7afb5a7053ad8753b6ca0a6ecf6e8caa71ce8",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthInvalidationArbiter.bsv": "c35e3a33332040db60b619e3a1dae234cf4d86699ae15be2facc90da51445c95",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthInvalidationBroadcast.bsv": "4a3407dc22c30b1f292bebea08ca70bc23fa209cd99f6a2c5d68575b6ed59199",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthRequestArbiter.bsv": "0c7a20eb9fa5dadf55e2e92abd7d0013efab0fe1fbe8f4c0660023dcceca85ad",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthResponseArbiter.bsv": "81a56d464bb81c1d7b66b68316ec315248b10c6963549c6e67c9250cce59ee09",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthResponseBroadcast.bsv": "39d635a3a6f8e14a7c41763bb7eac9a3b51c1303dba1b1f545e1e676b3b50fdd",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/System/Synth/SynthUnblockArbiter.bsv": "edc17526c1c93b9c96f9971a35bc28906fc432e20141cb35933c76d6c9491f53",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/src/Types.bsv": "a936f1bc4d1ae7a55d282805b64b84ed9658ef9288c68602e6718dbb54e5dd06",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/test/PMUAccumParallelStorageTest.bsv": "216c3e53629d3e482e768f1ae2836ff6114d4fb0dcd151b8ace6ed057097a8ca",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/test/PMUAccumParallelHarness.bsv": "7d505d927bcd3c3a9083429065f68cf26c15c4068d811f48802dc001032ef0a4",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/test/run_pmu_parallel_accum.py": "40a13f9f9667179987d3d5c1ae4fbd61e7271493bf41e23c7670749d887778a8",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/build/bin/mkPMUAccumParallelStorageTest_b_sim": "3567eb8573439f27ebd19e880043ea20f428adf24ce8eba6144249d20e426b86",
+    "/private/tmp/elasticy-pmu-parallel/elasticy/build/bin/mkPMUAccumParallelStorageTest_b_sim.so": "afa8ffccf18e1a3a1b0759d587371275f9c6afcb93947592795af78ee4eb756c"
+  },
+  "invalid_layout": "/private/tmp/pmu-step5-invalid-heads160.log: configuration rejected"
+}

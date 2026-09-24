@@ -446,23 +446,23 @@ def check_parallel_configs(configs):
                 errors.append(
                     f"ERROR [parallel] {label}: parallel_m={m} must be 1..{MAX_PARALLEL_HEADS}"
                 )
-            # Parallel + accum_rank together ("PmuThenScatter") is a real,
-            # intentional, supported combination -- not mutually exclusive as
-            # this check used to claim (that claim never actually fired on
-            # any real config: this whole function was dead code until the
-            # parse_bufferize_configs brace-matching fix above, and
-            # debug/PackedConfigs.bsv's production configs, e.g. config_10/11,
-            # freely combine parallel Blocked_To_Linear with accum_rank).
-            # The one real, documented constraint is BSV_PMU.bsv's
-            # phase7_store comment on the parallel-accum m-group-complete
-            # path: emitting a token per m-group needs one "parking slot" per
-            # m-group and only ~2 exist, so m>2 deadlocks for accum reads.
-            if buf.get("accum_rank") is not None and m > 2:
-                errors.append(
-                    f"ERROR [parallel] {label}: parallel accum (n={n}, m={m}) "
-                    f"needs m<=2 -- BSV_PMU.bsv's parallel-accum m-group "
-                    f"advance has only ~2 token parking slots; m>2 deadlocks"
-                )
+            # Accumulation publishes one matrix trigger and advances m-groups
+            # internally; it does not need one token parking slot per group.
+            # Both modes still need all matrix heads in vr_all_row_heads.
+            mode = buf.get("parallel_mode")
+            rows_per_mgroup = buf.get("parallel_rows_per_mgroup")
+            heads_per_mg = rows_per_mgroup if mode == "Linear_To_Blocked" else n
+            if heads_per_mg is not None:
+                if not 1 <= heads_per_mg <= MAX_PARALLEL_HEADS:
+                    errors.append(
+                        f"ERROR [parallel] {label}: heads per m-group={heads_per_mg} "
+                        f"must be 1..{MAX_PARALLEL_HEADS}"
+                    )
+                if heads_per_mg * m > 128:
+                    errors.append(
+                        f"ERROR [parallel] {label}: matrix needs {heads_per_mg * m} "
+                        "heads, exceeding the 128-entry layout table"
+                    )
 
             # storage_limit must hold an entire m-group's rows open at once
             # (BSV_PMU.bsv's heads_per_mg: Blocked_To_Linear holds n rows per

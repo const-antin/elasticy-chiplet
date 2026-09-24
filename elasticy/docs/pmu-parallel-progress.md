@@ -108,3 +108,26 @@ build/run finishes. Next: qualify neighbors, strengthen location encoding in
 input values (current scalar patterns repeat every16), then metadata, owner
 eviction/off-chip, and table bounds. Refactor local fixture into shared harness
 once the comparisons against its pre-fix binary are archived (53/53 now).
+
+## Strengthened local milestone
+
+The prior neighbor fixture passed all53 mode cases. The shared harness now
+encodes indices across eight scalar lanes; its golden reduction computes lane
+products independently of add_tile. All74 local cases pass, including metadata
+(3 on fill, 7 on updates, logical-level reduction), outer stops, and 128 heads.
+The 160-head configuration is rejected. The head count is now eight bits so
+128 is representable instead of wrapping to zero; virtual cursor indices
+still address the existing 128-entry table. Validator m<=2 was stale: m3/m4
+are supported by matrix-trigger/self-advance. It now checks total table bounds;
+four validator unit tests pass.
+
+Current builds (hardware frozen):
+- strengthened neighbor/owner-OC: /private/tmp/pmu-step5-strengthened-neighbor-build.log
+- archived compiler-stream replay: /private/tmp/pmu-step5-system-replay-build.log
+- reciprocal parallel: /private/tmp/pmu-step5-parallel-reciprocal-build.log
+Run the neighbor suite with test/run_pmu_parallel_accum.py after build (79 cases).
+Run reciprocal default, +hold, +hold +credits (expect PASS tiles=...).
+Archived replay uses historical tiny_linear ar3 physical config/stream with an
+external token loop and n1/m4; it does not settle current codegen equivalence.
+The failed LargeGemm stub diagnostic was removed from source and retained at
+/private/tmp/pmu-parallel-compiler-trace-diagnostic.rs.

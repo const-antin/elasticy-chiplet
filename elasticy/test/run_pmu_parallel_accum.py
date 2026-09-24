@@ -26,6 +26,15 @@ def cases():
                ["spill", "force", "credits"],
                ["spill", "subblocks", "force", "credits"],
                ["spill", "repeat", "reuse", "credits", "hold"]]
+    result += [["heads128", "copies3"], ["heads128", "subblocks", "copies4"],
+               ["heads128", "repeat", "reuse", "hold"]]
+    for size in ([], ["crossing"], ["spill"]):
+        result += [size + ["metadata", "outer", "copies3"],
+                   size + ["metadata", "subblocks", "copies3"],
+                   size + ["metadata", "copies1"],
+                   size + ["metadata", "copies1", "force"],
+                   size + ["metadata", "force", "credits"],
+                   size + ["metadata", "repeat", "reuse", "hold"]]
     return result
 
 
@@ -52,7 +61,11 @@ def main():
     provenance = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     (args.output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     results = []
-    for flags in [c.split(",") for c in args.case] if args.case else cases():
+    selected = [c.split(",") for c in args.case] if args.case else cases()
+    if not args.case and args.suite == "neighbor":
+        selected += [["spill", "owner_oc", "metadata", *flags] for flags in
+                     ([], ["copies4"], ["force"], ["repeat", "hold"], ["copies4", "credits"])]
+    for flags in selected:
         name = "-".join(flags) or "resident"
         try:
             run = subprocess.run([str(binary), *("+" + flag for flag in flags)],

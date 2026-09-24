@@ -360,7 +360,7 @@ module mkBSV_PMU#(
             head = written_head;
         return head;
     endfunction
-    Reg#(UInt#(7)) rg_all_row_head_count <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_all_row_head_count <- mkConfigReg(0);
     Reg#(UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1)))) rg_par_head_in_mgroup <- mkConfigReg(0);
     Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
@@ -1811,8 +1811,8 @@ module mkBSV_PMU#(
                 if (!rg_accum_dirty) begin
                     rg_accum_head <= vpLocToRef(loc);
                     rg_accum_cursor <= loc;
-                    rg_accum_first_head_index <= rg_all_row_head_count;
-                    rg_accum_head_index <= rg_all_row_head_count;
+                    rg_accum_first_head_index <= truncate(rg_all_row_head_count);
+                    rg_accum_head_index <= truncate(rg_all_row_head_count);
                 end
                 rg_accum_dirty <= True;
                 rg_accum_tail <= loc;
@@ -1876,8 +1876,10 @@ module mkBSV_PMU#(
                 VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
 
                 if (rg_parallel_active) begin
+                    if (rg_all_row_head_count >= 128)
+                        $fatal(1, "parallel layout exceeds head table");
                     vr_all_row_heads[rg_all_row_head_count] <= vpRefToLoc(tok_head, 0);
-                    w_new_row_head <= tagged Valid tuple2(rg_all_row_head_count, vpRefToLoc(tok_head, 0));
+                    w_new_row_head <= tagged Valid tuple2(truncate(rg_all_row_head_count), vpRefToLoc(tok_head, 0));
                     rg_all_row_head_count <= rg_all_row_head_count + 1;
                     // Parallel (PmuThenScatter) accum fill completes only at the
                     // matrix terminator (level just below accum_rank). Latch
@@ -2234,11 +2236,11 @@ module mkBSV_PMU#(
             rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
             if (rg_parallel_active) rg_accum_head_index <= rg_accum_first_head_index;
         end else if (rg_accum_wait_next_head) begin
-            UInt#(7) next_head = rg_accum_head_index + 1;
+            UInt#(8) next_head = zeroExtend(rg_accum_head_index) + 1;
             if (next_head >= rg_all_row_head_count)
                 $fatal(1, "parallel accumulator exceeds captured layout heads");
             rg_accum_cursor <= vr_all_row_heads[next_head];
-            rg_accum_head_index <= next_head;
+            rg_accum_head_index <= truncate(next_head);
         end else if (c.next matches tagged Valid .next_loc)
             rg_accum_cursor <= next_loc;
         else
@@ -2453,11 +2455,11 @@ module mkBSV_PMU#(
             if (rg_parallel_active)
                 rg_accum_head_index <= rg_accum_first_head_index;
         end else if (rg_parallel_active && se.emit) begin
-            UInt#(7) next_head = rg_accum_head_index + 1;
+            UInt#(8) next_head = zeroExtend(rg_accum_head_index) + 1;
             if (next_head >= rg_all_row_head_count)
                 $fatal(1, "parallel accumulator exceeds captured layout heads");
             rg_accum_cursor <= vr_all_row_heads[next_head];
-            rg_accum_head_index <= next_head;
+            rg_accum_head_index <= truncate(next_head);
         end else begin
             // Pooled pages derive frame links from their exact length;
             // only head/tail metadata is initialized in SRAM.
@@ -3233,8 +3235,8 @@ module mkBSV_PMU#(
 
     // Does the trailing end token still have to flush an accumulator?  Partials
     // sat below the drain threshold, so no rank trigger ever fired for them
-    // (buffer.rs force_drain_accum_on_close). Parallel accum drains per m-group
-    // off its own matrix terminator and never needs this.
+    // A parallel accumulator also needs this when End closes a completed
+    // fill or update contribution without an in-band reduction terminator.
     Bool et_needs_force_drain = isValid(rg_accum_rank) && rg_accum_filled
                                 && !rg_accum_singleton_ready && rg_accum_dirty;
 
@@ -5314,6 +5316,13 @@ module mkBSV_PMU#(
         rg_pt_end_stored <= False;
 
         if (parallel_cfg matches tagged Valid .pcfg) begin
+            UInt#(16) heads_per_group = pcfg.mode == Linear_To_Blocked
+                ? zeroExtend(pcfg.rows_per_mgroup) : zeroExtend(pcfg.n);
+            UInt#(16) total_heads = heads_per_group * zeroExtend(pcfg.m);
+            if (pcfg.n == 0 || pcfg.m == 0 || pcfg.rows_per_mgroup == 0
+                || pcfg.cols_per_chunk == 0 || heads_per_group > fromInteger(valueOf(MAX_PARALLEL_HEADS))
+                || total_heads > 128)
+                $fatal(1, "invalid parallel layout dimensions or head-table capacity");
             rg_parallel_active <= True;
             rg_parallel_n <= pcfg.n;
             rg_parallel_m <= pcfg.m;
