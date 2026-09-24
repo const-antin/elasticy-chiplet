@@ -11,3 +11,19 @@ First test: PMUAccumContentionTest, 35 requesters targeting one address, withhel
 Step 5 qualification runs separately in /private/tmp/elasticy-pmu-parallel. Empty parallel input currently fails to forward End there. A narrow fix and regression are being built independently in /private/tmp/elasticy-pmu-empty; neither this candidate nor the frozen step 5 candidate includes that fix yet.
 
 Build log: /private/tmp/pmu-step6-owner-pipeline-build.log.
+
+## First verified execution
+
+Contention passes: 35 requests, 35 acknowledgements, correct readback, 26
+pipelined admissions and 26 same-address forwards. Log is the build log above.
+The read-port multiplexing revision compiled successfully. Prior focused suites
+are running via /private/tmp/pmu-run-step6-focused.py (log pmu-step6-focused.log).
+A separate continuously-acknowledged timing fixture is building against both
+serial step5 and pipeline hardware; logs /private/tmp/pmu-step6-timing-{serial,pipeline}.log.
+
+The bounded issuer window from the extension plan remains outstanding. This
+owner-only milestone does not complete step6. Before raising issuer concurrency,
+expand completion capacity consistently, match responses by outstanding address
+(or explicit ID), retire/publicize in order, and serialize repeats of one address
+and unknown-successor traversal. Test reordered/delayed responses and reciprocal
+backpressure. Do not claim throughput improvement until measured.
