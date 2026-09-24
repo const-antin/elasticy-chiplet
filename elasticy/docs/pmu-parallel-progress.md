@@ -131,3 +131,19 @@ Archived replay uses historical tiny_linear ar3 physical config/stream with an
 external token loop and n1/m4; it does not settle current codegen equivalence.
 The failed LargeGemm stub diagnostic was removed from source and retained at
 /private/tmp/pmu-parallel-compiler-trace-diagnostic.rs.
+
+## Owner off-chip and full qualification
+
+All79 strengthened neighbor cases pass, including five owner-offchip cases
+with metadata, four contributions, forced End, replay/held outputs and issuer
+credit throttling. Example: spill-owner_oc-metadata-copies4-credits reports1040
+correct outputs, 84 remote updates, and168 peer offchip read-credit grants.
+The archived system replay also passes. Reciprocal parallel build remains
+running; see /private/tmp/pmu-step5-parallel-reciprocal-build.log.
+
+Full throughput and shuffle now running against this frozen hardware:
+/private/tmp/pmu-step5-throughput{,.log,-work}
+/private/tmp/pmu-step5-shuffle{,.log,-work}
+Hardware hashes: /private/tmp/pmu-step5-source-hashes.json.
+Do not change this worktree's production source during qualification.
+Prepare step6 separately; step5 is not yet published or declared qualified.
