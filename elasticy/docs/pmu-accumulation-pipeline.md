@@ -103,3 +103,24 @@ simulator exits zero, requires actual owner pipelining/forwarding, and records
 source and binary hashes. The default builds each fixture. `--no-build` reuses
 existing binaries and labels their build provenance as unverified by that run;
 it is useful for rerunning a separately qualified build.
+
+## Issue 54 acceptance map
+
+All evidence below is under `test/results/issuer-window`. The production source
+hashes distinguish the corrected implementation from earlier pipeline candidates.
+
+| Requirement | Implementation and evidence |
+| --- | --- |
+| Partials larger than resident SRAM; all four storage tiers | Owner-qualified virtual traversal, with physical mapping resolved only at owner admission. `storage-slots.json` and `neighbor-slots.json` cover crossings, spill, and owner-evicted off-chip updates. |
+| Eviction, reclamation, metadata and reuse | Owner execution excludes conflicting memory admission; the accumulator retains virtual heads. Targeted suites cover reused matrices, metadata, throttled credits and owner off-chip access; the prior remote suite adds eviction overlap and delayed links. |
+| Publication and End after committed updates | Non-bypass completion queues, ordered retirement and final-update barriers. `end-slots.json`, `full-window-slots.json`, `reordered-slots.json` and `extras-slots.json`. |
+| Backpressure and reciprocal progress | Serving owner requests is independent of issuer waiting; reply capacity covers all issuer slots. `extras-slots.json` includes reciprocal held replies and credit throttling; prior reciprocal regression also passes. |
+| Required parallel modes and boundaries | B2L accumulation, 1/2/3/4 contributions, subblocks, repeated output, reused matrices, forced/empty End and 128-head boundary cases in the targeted and extra suites. Historical stop-rank interpretation is preserved. |
+| Bounded pipelined execution | Four independent issuer slots, known-successor admission, bounded owner SRAM bursts and full-tag forwarding. `full-window-slots.json`, `timing-slots.json` and `micro-slots.json` demonstrate actual overlap and correct outputs. |
+| Preserve ordinary performance | `throughput-slots.json`: all120 unchanged. `shuffle-slots.json`: all57 unchanged. Remote improvements are reported separately in the focused timing fixtures. |
+
+The full prior regression runner remains a publication gate until all279 cases
+complete. Four-bit scalar simulations validate addressing, ordering and metadata;
+these results do not constitute a new BF16 arithmetic qualification. General
+current-compiler/downtiling equivalence is outside the archived stream replay's
+scope, as documented in [the parallel semantics](pmu-parallel-accumulation.md).
