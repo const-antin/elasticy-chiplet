@@ -168,3 +168,9 @@ Baseline timed out. Evidence: empty-stream.json. Final local74 and neighbor79
 runners are active under /private/tmp/pmu-step5-final-{storage,neighbor}; the
 33-case End-retirement sweep is /private/tmp/pmu-step5-final-end-retirement.
 Step5 publication still awaits final verification.
+
+Final integrated hardware is frozen for full throughput120 and shuffle57:
+/private/tmp/pmu-step5-final-{throughput,shuffle}, with .log and -work siblings.
+Source hashes: /private/tmp/pmu-step5-final-source-hashes.json. These supersede
+pre-empty-fix evidence only when complete and compared. Do not modify production
+source while the model builds use this worktree.
