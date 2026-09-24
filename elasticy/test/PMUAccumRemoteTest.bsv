@@ -87,6 +87,8 @@ module mkPMUAccumRemoteTest(Empty);
     Reg#(Bool) delay_links <- mkReg(False);
     Reg#(Bool) link_captured <- mkReg(False);
     Reg#(Bool) link_released <- mkReg(False);
+    Reg#(UInt#(32)) epoch_updates <- mkReg(0);
+    Reg#(UInt#(32)) epoch_acks <- mkReg(0);
     Reg#(UInt#(32)) link_release_cycle <- mkReg(0);
     FIFOF#(PMUUpdBits) held_link <- mkFIFOF;
     Reg#(UInt#(32)) peer_idx <- mkReg(0);
@@ -125,8 +127,12 @@ module mkPMUAccumRemoteTest(Empty);
             link_captured <= True;
         end else peer.pmu_in_upd[3].put(raw);
     endrule
-    rule arm_link_release (held_link.notEmpty && remote_updates >= 8 && link_release_cycle == 0);
+    rule arm_link_release (held_link.notEmpty && remote_updates >= epoch_updates + 8 && link_release_cycle == 0);
         link_release_cycle <= cycle + 32;
+    endrule
+    rule check_held_link (delay_links && link_captured && !link_released
+                          && remote_acks > epoch_acks + 7);
+        $fatal(1, "stale successor acknowledged before held link arrived, epoch=%0d", epoch);
     endrule
     rule release_link (link_release_cycle != 0 && cycle >= link_release_cycle);
         peer.pmu_in_upd[3].put(held_link.first);
@@ -250,11 +256,20 @@ module mkPMUAccumRemoteTest(Empty);
             throttle_credits <= use_credit_case;
             let repeated <- $test$plusargs("epochs");
             num_epochs <= repeated ? 3 : 1;
-            if (repeated && (move_peer || owner_hold || overlap_evict || late_links))
-                $fatal(1, "epochs mode requires an unconfigured peer without held links");
+            if (repeated && (move_peer || owner_hold || overlap_evict))
+                $fatal(1, "epochs mode requires an unconfigured peer");
         endaction
         // Fully drain each context, then reconfigure and reuse returned leases.
         for (epoch <= 0; epoch < num_epochs; epoch <= epoch + 1) seq
+            action
+                if (delay_links && (fill_only || tile_count <= 8))
+                    $fatal(1, "delayed links require an update across a page boundary");
+                link_captured <= False;
+                link_released <= False;
+                link_release_cycle <= 0;
+                epoch_updates <= remote_updates;
+                epoch_acks <= remote_acks;
+            endaction
             rmu.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig { size_hint: 0,
                 passthrough: False, rank: 2, data_input_idx: 0, token_input_idx: 1,
                 token_output_idx: 0, data_output_idx: 1, storage_limit: 10,
@@ -306,6 +321,9 @@ module mkPMUAccumRemoteTest(Empty);
                 release_owner_output <= True;
                 await(peer_ends == 1);
             endseq
+            if (delay_links) action
+                if (!link_released) $fatal(1, "missing delayed-link coverage in epoch %0d", epoch);
+            endaction
             delay(30);
         endseq
         action

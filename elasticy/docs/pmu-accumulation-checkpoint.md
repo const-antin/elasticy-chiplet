@@ -95,3 +95,34 @@ separately before adding cross-tier parallel traversal; do not generalize legacy
 ar5 tests as the specification. Audit existing validator m<=2 restriction before
 expanding accepted shapes. Step6 remains bounded outstanding requests followed
 by owner pipelining, with dependencies, mapping holds, credits and final fences.
+
+## Checkpoint update: full shuffle and targeted validity regression
+
+- Full shuffle has completed: 57/57 correct and all result fields exactly equal
+  to step3. Throughput was 34/120 with no failures at this update; consult status.
+- Wide suite also passed; focused runner is currently building/running mixed.
+- The strengthened remote fixture is now copied into the production test file.
+  Four scratch-binary runs (normal/force x unthrottled/credits) pass three epochs
+  each, including a held cross-page link in every epoch. Logs and verdicts are in
+  `/private/tmp/pmu-tail-reuse-v2-results`.
+- Negative control omitted only lease invalidation. It correctly fails with
+  `stale successor acknowledged before held link arrived, epoch=2` in
+  `/private/tmp/pmu-tail-reuse-negative.log`. Thus the new test detects the stale
+  link after physical-page reuse, not merely correctness on fresh memory.
+- After the focused runner finishes, add these four combinations to the remote
+  suite and run all 54 cases against the strengthened fixture binary. The runner
+  itself is intentionally unchanged while its earlier invocations capture hashes.
+- Parallel debugging now has a Git worktree/branch:
+  `/private/tmp/elasticy-pmu-parallel`, `fix/pmu-parallel-semantics`, based on
+  checkpoint efcbf33c. Its BSV hardware is still unchanged while an 8-case fixture
+  is building. A new Rust reference test verifies whole-matrix ar6 and per-block
+  ar4 inputs with 1..4 copies; it passes. Logs are
+  `/private/tmp/pmu-step5-reference-contract-v2.log` and the hardware build log
+  `/private/tmp/pmu-step5-semantics-before-build.log`.
+- Rust command uses HWSIM_STEP_PERF_IR pointing at the initialized original
+  checkout's hwsim/step_perf_ir and CARGO_TARGET_DIR pointing at its hwsim/target.
+  Dependencies are cached, so cargo test --offline works. BSV bsc-contrib is a
+  local symlink to the initialized step4 dependency; do not commit that symlink.
+- BFS_DEPTH_C code audit: zero disables initiating neighbor allocations/repoll;
+  local off-chip fallback remains. Positive values currently act as an enable,
+  not an enforced numeric hop limit. No depth-zero rebuild has been performed.
