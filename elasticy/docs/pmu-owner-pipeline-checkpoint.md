@@ -1,4 +1,10 @@
-# Owner pipeline checkpoint (step 6, unqualified)
+# Historical owner-only pipeline checkpoint
+
+This records a superseded intermediate candidate, not the current implementation
+or qualification status. The final design includes the issuer window and the
+slot-occupancy scheduling correction. See [the pipeline design](pmu-accumulation-pipeline.md)
+and [current qualification](pmu-window-end-schedule.md). The owner-only runner
+was deliberately stopped; its partial results are historical evidence only.
 
 Base: a7cf6b9c, the frozen step 5 implementation. This branch is experimental and must not be published as qualified.
 

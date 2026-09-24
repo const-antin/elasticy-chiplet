@@ -1,4 +1,10 @@
-# Issuer window checkpoint (unqualified step 6 candidate)
+# Historical counter-based issuer-window checkpoint
+
+This records the superseded counter-based candidate. It subsequently failed
+End-retirement elaboration; its runners were deliberately stopped and their
+partial results do not qualify the final implementation. The corrected design
+uses the four pending entries as occupancy state. See [current qualification](pmu-window-end-schedule.md)
+and [the pipeline design](pmu-accumulation-pipeline.md) for the current candidate.
 
 Worktree /private/tmp/elasticy-pmu-window, branch feat/pmu-accum-window.
 Includes the owner pipeline plus the integrated step5 empty-stream correction.
