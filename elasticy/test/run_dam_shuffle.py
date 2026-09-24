@@ -56,6 +56,19 @@ def fixture_overlay(hardware):
         '                        $display("[CC: %0d] SHUFFLE_OBS stage=%0d sid=%0d payload=%h st=%0d tst=%0d", t, stage_position, m.id.sid.id, tile, st, tst);', 1)
     patches.extend(difflib.unified_diff(old.splitlines(True), new.splitlines(True), relative, relative))
     path.write_text(new)
+    # ABI discovery launches the private fixture model without a test case.
+    # Supply its required ROMs there; actual simulations use each case's data.
+    relative = 'sim/dam/build/build_node.py'
+    path = hardware / relative
+    old = path.read_text()
+    marker = "        (Path(temporary)/'instructions.hex').write_text('00000000\\n')"
+    assert old.count(marker) == 1
+    new = old.replace(marker, marker + "\n" +
+        "        for name, count in (('shuffle_input.hex', 65536), "
+        "('shuffle_masks.hex', 65536), ('shuffle_config.hex', 1)):\n"
+        "            (Path(temporary)/name).write_text('0\\n' * count)", 1)
+    patches.extend(difflib.unified_diff(old.splitlines(True), new.splitlines(True), relative, relative))
+    path.write_text(new)
     return ''.join(patches)
 
 
@@ -246,7 +259,8 @@ def main():
         import shutil
         with tempfile.TemporaryDirectory() as directory:
             check = Path(directory)
-            for name in ('src/SCU/elements/ReconfigurableIOUnit.bsv', 'src/SCU/Operators/UnifiedMeta.bsv'):
+            for name in ('src/SCU/elements/ReconfigurableIOUnit.bsv', 'src/SCU/Operators/UnifiedMeta.bsv',
+                         'sim/dam/build/build_node.py'):
                 (check / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, check / name)
             patch = fixture_overlay(check)
@@ -262,7 +276,8 @@ def main():
         snapshot(hardware)
         (out / 'fixture.patch').write_text(fixture_overlay(hardware))
     os.environ['DAM_BUILD_JOBS'] = '8'
-    model = backend.ensure_model(hardware, 1, 2, 4)
+    model = backend.ensure_model(hardware, 1, 2, 4,
+                                 grid_x=TOPOLOGY['grid_x'], grid_y=TOPOLOGY['grid_y'])
     driver = backend.ensure_driver(ROOT)
     bench.SAVE = re.compile(r'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(5,\s*11\):')
     write_json(out / 'provenance.json', dict(**TOPOLOGY, model_sha256=backend.digest(model / 'node.so'),
