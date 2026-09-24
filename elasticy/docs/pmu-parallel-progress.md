@@ -147,3 +147,15 @@ Full throughput and shuffle now running against this frozen hardware:
 Hardware hashes: /private/tmp/pmu-step5-source-hashes.json.
 Do not change this worktree's production source during qualification.
 Prepare step6 separately; step5 is not yet published or declared qualified.
+
+## Frozen candidate qualification completed
+
+All 279 prior focused cases pass. Full throughput120 and shuffle57 pass and
+match step4 counts and timings exactly. Evidence: pre-empty-fix-qualification.json
+in test/results/parallel-virtual-accum. Reciprocal parallel passes default,
+held output, and held output with credits; archived system replay passes.
+
+An additional empty parallel stream test timed out without emitting End. The
+small fix allows empty input to arm End in parallel mode too, while preserving
+the existing nonempty retirement condition. Its isolated test passes; integration
+and final verification remain. The above sweep evidence predates this fix.
