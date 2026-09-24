@@ -90,3 +90,21 @@ cases (1040-tile partial for spill, 2/3/4 contributions, throttled OC credits).
 Evidence and frozen hashes: test/results/parallel-virtual-accum/local-storage-v1.json.
 No thresholds changed. Forced End, singleton, per-block, repeat/reuse, bounds,
 neighbor and owner-offchip qualification remain; this is not a release.
+
+## Completion-mode checkpoint
+
+All53 local-storage mode tests pass after adding singleton publication and
+parallel forced-End completion. Includes whole-matrix/per-block reduction,
+1..4 contributions, repeats, three successive matrices, m3, delayed output,
+page crossings, off-chip partials, and throttled credits. Three negative
+controls (singleton, forced End, singleton+forced End) timed out with zero
+output on the preceding hardware. Logs and provenance are recorded in
+test/results/parallel-virtual-accum/local-modes-v2.json.
+
+The neighbor fixture is still building (log /private/tmp/pmu-step5-neighbor-build.log).
+It picked up the completion fix on make's final dependency pass; do not treat
+it as a pre-fix binary. Its production source and tests remain frozen until
+build/run finishes. Next: qualify neighbors, strengthen location encoding in
+input values (current scalar patterns repeat every16), then metadata, owner
+eviction/off-chip, and table bounds. Refactor local fixture into shared harness
+once the comparisons against its pre-fix binary are archived (53/53 now).

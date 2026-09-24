@@ -13,41 +13,8 @@ import RegFile::*;
 import CommitIfc::*;
 import Deparallelize::*;
 
-// Regress the existing parallel hardware rank convention without changing it.
-// A third/fourth whole-matrix contribution must revisit the same partial.
-// This fixture does not establish equivalence with the downtiled DF pipeline.
-
-// Scalar simulation values are position-specific. Sum each lane modulo its
-// scalar width using the same public arithmetic primitive as other fixtures.
-function Tile logical_tile_f(Integer i) = scalar_to_tile(unpack(fromInteger(i)));
-function Tile expected_tile_f(Integer i) = add_tile(logical_tile_f(i), logical_tile_f(i));
-
-// Blocked stream position -> logical (row-major) tile index, for a 4x4 matrix
-// with n=2, m=2 (sub-blocks of 2x2). Mirrors PMUParallelB2LTest.
-function UInt#(32) blocked_logical_idx(UInt#(32) i);
-    case (i)
-        0:  return 0;   1:  return 1;   2:  return 4;   3:  return 5;
-        4:  return 2;   5:  return 3;   6:  return 6;   7:  return 7;
-        8:  return 8;   9:  return 9;  10:  return 12;  11:  return 13;
-       12:  return 10; 13:  return 11; 14:  return 14;  15:  return 15;
-       default: return 0;
-    endcase
-endfunction
-
-// Blocked-order stop tokens block_offset one matrix copy (matrix close = st 4).
-function StopToken blocked_st(UInt#(32) i);
-    case (i)
-        0:  return 0;  1:  return 1;  2:  return 0;  3:  return 2;
-        4:  return 0;  5:  return 1;  6:  return 0;  7:  return 3;
-        8:  return 0;  9:  return 1; 10:  return 0; 11:  return 2;
-       12:  return 0; 13:  return 1; 14:  return 0; 15:  return 4;
-       default: return 0;
-    endcase
-endfunction
-
-// ============================================================================
-// Module 1: accum + B2L, no repeat
-// ============================================================================
+// Parallel accumulation under the existing BSV rank convention. Expected
+// values come from matrix coordinates, independently of virtual storage.
 module mkPMUAccumParallelStorageTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
@@ -68,6 +35,15 @@ module mkPMUAccumParallelStorageTest(Empty);
 
     Reg#(UInt#(32)) width <- mkReg(2);
     Reg#(Bool) throttle <- mkReg(False);
+    Reg#(Bool) subblocks <- mkReg(False);
+    Reg#(Bool) force_close <- mkReg(False);
+    Reg#(Bool) hold_output <- mkReg(False);
+    Reg#(UInt#(32)) repeats <- mkReg(1);
+    Reg#(UInt#(32)) matrices <- mkReg(1);
+    Reg#(UInt#(32)) mgroups <- mkReg(2);
+    Reg#(UInt#(32)) matrix_idx <- mkReg(0);
+    function UInt#(32) matrixTiles() = 4 * mgroups * width;
+    function UInt#(32) expectedCount() = matrixTiles() * repeats * matrices;
     Reg#(UInt#(32)) oc_reads <- mkReg(0);
     Reg#(UInt#(32)) oc_writes <- mkReg(0);
     rule credits;
@@ -89,11 +65,11 @@ module mkPMUAccumParallelStorageTest(Empty);
         data_output_idx: 1,
         storage_limit: 4096,
         evict_priority: tagged Invalid,
-        accum_rank: tagged Valid 5,
-        repeat_cfg: RepeatConfig { count: 1, rank: 2, promotes: False },
+        accum_rank: tagged Valid (subblocks ? 3 : 5),
+        repeat_cfg: RepeatConfig { count: truncate(repeats), rank: 2, promotes: False },
         parallel: tagged Valid ParallelConfig {
             n: 2,
-            m: 2,
+            m: truncate(mgroups),
             rows_per_mgroup: 2,
             cols_per_chunk: truncate(width),
             mode: Blocked_To_Linear
@@ -112,8 +88,8 @@ module mkPMUAccumParallelStorageTest(Empty);
                + (block % 2) * width + block_offset % width;
     endfunction
     function StopToken inputStop(UInt#(32) i);
-        if (i + 1 == 8 * width) return 4;
-        else if (i + 1 == 4 * width) return 3;
+        if (i + 1 == matrixTiles()) return 4;
+        else if ((i + 1) % (4 * width) == 0) return 3;
         else if ((i + 1) % (2 * width) == 0) return 2;
         else if ((i + 1) % width == 0) return 1;
         else return 0;
@@ -130,7 +106,7 @@ module mkPMUAccumParallelStorageTest(Empty);
 
     // Expected B2L output structure for a single 4x4 matrix.
     function StopToken expected_st(UInt#(32) i);
-        return (i + 1 == 8 * width) ? 2 : (((i + 1) % (2 * width) == 0) ? 1 : 0);
+        return (i + 1 == matrixTiles()) ? 2 : (((i + 1) % (2 * width) == 0) ? 1 : 0);
     endfunction
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
@@ -139,17 +115,20 @@ module mkPMUAccumParallelStorageTest(Empty);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
     Reg#(UInt#(32)) copies <- mkReg(2);
-    Reg#(UInt#(32)) copy_idx <- mkReg(0);
 
-    rule drain_data (out_fifos[1].notEmpty && !done);
+
+    rule drain_data (out_fifos[1].notEmpty && !done && (!hold_output || cycle_ctr % 8 == 0));
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
         if (cm.body matches tagged Tag_Data {.d, .st, .tst}
             &&& d matches tagged Tag_Tile .tile_data) begin
-            Tile exp_d = add_tile(valueAt(tile_count), valueAt(tile_count));
-            if (copies >= 3) exp_d = add_tile(exp_d, valueAt(tile_count));
-            if (copies >= 4) exp_d = add_tile(exp_d, valueAt(tile_count));
-            StopToken exp_st = expected_st(tile_count);
+            UInt#(32) expected_index = (tile_count % matrixTiles())
+                + 3 * (tile_count / (matrixTiles() * repeats));
+            Tile exp_d = valueAt(expected_index);
+            if (copies >= 2) exp_d = add_tile(exp_d, valueAt(expected_index));
+            if (copies >= 3) exp_d = add_tile(exp_d, valueAt(expected_index));
+            if (copies >= 4) exp_d = add_tile(exp_d, valueAt(expected_index));
+            StopToken exp_st = expected_st(tile_count % matrixTiles());
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
 
@@ -185,9 +164,22 @@ module mkPMUAccumParallelStorageTest(Empty);
     rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
 
     mkAutoFSM(seq
-        $display("\n===== PMU Accum + B2L Test (4x4, n=2, m=2, K=2 reduce) =====");
+        $display("\n===== PMU Accum + B2L Test (storage and completion modes) =====");
 
         action
+            let one <- $test$plusargs("copies1");
+            let sb <- $test$plusargs("subblocks");
+            let forced <- $test$plusargs("force");
+            let rpt <- $test$plusargs("repeat");
+            let reuse <- $test$plusargs("reuse");
+            let m3 <- $test$plusargs("m3");
+            let hold <- $test$plusargs("hold");
+            subblocks <= sb;
+            force_close <= forced;
+            repeats <= rpt ? 2 : 1;
+            matrices <= reuse ? 3 : 1;
+            mgroups <= m3 ? 3 : 2;
+            hold_output <= hold;
             let three <- $test$plusargs("copies3");
             let four <- $test$plusargs("copies4");
             let crossing <- $test$plusargs("crossing");
@@ -195,39 +187,52 @@ module mkPMUAccumParallelStorageTest(Empty);
             let credits <- $test$plusargs("credits");
             width <= spill ? 130 : (crossing ? 10 : 2);
             throttle <= credits;
-            copies <= four ? 4 : (three ? 3 : 2);
+            copies <= one ? 1 : (four ? 4 : (three ? 3 : 2));
         endaction
         action
             my_id <= tagged Valid gid;
             rmu.set_new_config(tagged Valid buf_cfg);
         endaction
-        $display("[cc %0d] Configured (rank=2, accum_rank=5, B2L n=2 m=2)", cycle_ctr);
+        $display("[cc %0d] Configured parallel accumulation", cycle_ctr);
 
-        for (copy_idx <= 0; copy_idx < copies; copy_idx <= copy_idx + 1) seq
-            for (gen_idx <= 0; gen_idx < 8 * width; gen_idx <= gen_idx + 1) action
-                StopToken st = (gen_idx + 1 == 8 * width && copy_idx + 1 == copies) ? 5 : inputStop(gen_idx);
-                in_fifos[0].enq(pack(make_tile(valueAt(logicalIndex(gen_idx)), st)));
+        for (matrix_idx <= 0; matrix_idx < matrices; matrix_idx <= matrix_idx + 1) seq
+            for (gen_idx <= 0; gen_idx < matrixTiles() * copies; gen_idx <= gen_idx + 1) action
+                UInt#(32) block_len = 2 * width;
+                UInt#(32) copy_idx = subblocks ? (gen_idx / block_len) % copies
+                                                : gen_idx / matrixTiles();
+                UInt#(32) i = subblocks ? (gen_idx / (block_len * copies)) * block_len
+                                           + gen_idx % block_len
+                                         : gen_idx % matrixTiles();
+                StopToken st = inputStop(i);
+                if (subblocks && (i + 1) % block_len == 0)
+                    st = copy_idx + 1 == copies ? st + 1 : 2;
+                else if (!subblocks && i + 1 == matrixTiles() && copy_idx + 1 == copies)
+                    st = 5;
+                if (force_close && matrix_idx + 1 == matrices
+                    && copy_idx + 1 == copies && i + 1 == matrixTiles())
+                    st = subblocks ? 2 : 4;
+                in_fifos[0].enq(pack(make_tile(valueAt(logicalIndex(i) + 3 * matrix_idx), st)));
             endaction
         endseq
 
         action in_fifos[0].enq(pack(end_msg)); endaction
         $display("[cc %0d] Sent standalone end token", cycle_ctr);
 
-        while (!(tile_count >= 8 * width && saw_end) && cycle_ctr < 200000) noAction;
+        while (!(tile_count >= expectedCount() && saw_end) && cycle_ctr < 200000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("width=%0d oc_reads=%0d oc_writes=%0d", width, oc_reads, oc_writes);
             if (width == 130 && (oc_reads == 0 || oc_writes == 0)) $fatal(1, "spill did not exercise off-chip reads and writes");
-            $display("Tiles received: %0d / 16", tile_count);
+            $display("Tiles received: %0d / %0d", tile_count, expectedCount());
             $display("Failures:       %0d", fail_count);
-            $display("End token:      saw=%0d after %0d tiles (expect 16)",
+            $display("End token:      saw=%0d after %0d tiles",
                      saw_end, end_after_tile_count);
-            if (tile_count == 8 * width && fail_count == 0
-                && saw_end && end_after_tile_count == 8 * width)
+            if (tile_count == expectedCount() && fail_count == 0
+                && saw_end && end_after_tile_count == expectedCount())
                 $display("PASSED");
-            else if (!saw_end || tile_count < 16)
+            else if (!saw_end || tile_count < expectedCount())
                 $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);

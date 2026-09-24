@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Qualify parallel accumulation with numerical, stop-token, and End checks."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cases():
+    result = []
+    for size in ([], ["crossing"], ["spill"]):
+        for layout in ([], ["subblocks"]):
+            for count in ("copies1", "copies2", "copies3", "copies4"):
+                result.append(size + layout + [count])
+            result.append(size + layout + ["repeat"])
+            result.append(size + layout + ["reuse", "hold"])
+        for count in ("copies1", "copies2", "copies4"):
+            result.append(size + [count, "force"])
+        result.append(size + ["m3", "copies3", "hold"])
+    result += [["spill", "copies4", "credits"],
+               ["spill", "subblocks", "copies4", "credits"],
+               ["spill", "force", "credits"],
+               ["spill", "subblocks", "force", "credits"],
+               ["spill", "repeat", "reuse", "credits", "hold"]]
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=("storage", "neighbor"), default="storage")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--case", action="append", help="Comma-separated plusargs")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=False)
+    name = "PMUAccumParallelStorageTest" if args.suite == "storage" else "PMUAccumParallelNeighborTest"
+    binary = (args.binary or ROOT / f"build/bin/mk{name}_b_sim").resolve()
+    if not args.no_build:
+        with (args.output / "build.log").open("w") as log:
+            subprocess.run(["make", "lightning", f"TOPFILE=test/{name}.bsv",
+                            f"TOPMODULE=mk{name}", "NPROC=4", "BSC_DEFS=-D SIM_SCALAR_BITS=4"],
+                           cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                           check=True, timeout=1800)
+    paths = [*sorted((ROOT / "src").rglob("*.bsv")), ROOT / f"test/{name}.bsv",
+             ROOT / "test/PMUAccumParallelHarness.bsv", Path(__file__).resolve(),
+             binary, Path(str(binary) + ".so")]
+    provenance = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+    (args.output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    results = []
+    for flags in [c.split(",") for c in args.case] if args.case else cases():
+        name = "-".join(flags) or "resident"
+        try:
+            run = subprocess.run([str(binary), *("+" + flag for flag in flags)],
+                                 cwd=binary.parent, capture_output=True, text=True, timeout=180)
+            output = run.stdout + run.stderr
+            code = run.returncode
+        except subprocess.TimeoutExpired:
+            output = "FAILED: wall-clock timeout\n"
+            code = -1
+        (args.output / (name + ".log")).write_text(output)
+        passed = (code == 0 and re.search(r"^PASSED$", output, re.M) is not None
+                  and re.search(r"FAIL|MISMATCH|FATAL|ERROR|HARD TIMEOUT", output) is None)
+        results.append(dict(case=name, passed=passed, returncode=code))
+        (args.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+        print(("PASS " if passed else "FAIL ") + name, flush=True)
+    return int(any(not row["passed"] for row in results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

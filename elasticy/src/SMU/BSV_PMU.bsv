@@ -425,7 +425,8 @@ module mkBSV_PMU#(
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
-    // Nonparallel accumulation follows the stored virtual chain. Physical
+    Reg#(Bool) rg_accum_singleton_ready <- mkConfigReg(False);
+    // Accumulation follows stored virtual chains. Physical
     // addresses are resolved at issue, never retained across page movement.
     Reg#(VPStorageLoc) rg_accum_cursor <- mkConfigReg(unpack(0));
     Reg#(VPStorageLoc) rg_accum_tail <- mkConfigReg(unpack(0));
@@ -1886,7 +1887,11 @@ module mkBSV_PMU#(
                     if (par_accum_matrix_term) begin
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR ACCUM FILL COMPLETE (matrix term st=%0d)",
                                  $time, px, py, st_val));
-                        rg_accum_filled  <= True;
+                        rg_accum_filled <= True;
+                        if (singleton_accum_term) begin
+                            rg_accum_singleton_ready <= True;
+                            rg_accum_saved_st <= st_val;
+                        end
                     end
                     UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1))) next_in_mg = rg_par_head_in_mgroup + 1;
                     UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
@@ -2103,6 +2108,15 @@ module mkBSV_PMU#(
         endaction
     endfunction
 
+    rule parallel_singleton_complete (rg_accum_singleton_ready
+            && !isValid(rg_pending_token_out[0]) && !rg_emit_cooldown
+            && !w_reconfiguring && !w_restoring);
+        publishParallelAccumResult(rg_accum_saved_st - 1, 0);
+        rg_accum_singleton_ready <= False;
+        rg_accum_filled <= False;
+        rg_accum_dirty <= False;
+    endrule
+
     function Action publishAccumResult(StopToken st, TileSt t_st, EndToken et);
         action
             // Start at publication so an external token loop's in-flight gap
@@ -2147,7 +2161,7 @@ module mkBSV_PMU#(
 
     // Waiting for a remote completion never excludes serving another issuer.
     rule accum_slow_request (!rg_accum_waiting
-            && rg_accum_filled
+            && rg_accum_filled && !rg_accum_singleton_ready
             && !rg_accum_bram_pending[1] && !rg_emit_cooldown
             && !w_reconfiguring && !w_restoring
             && (!vpLocIsLocal(rg_accum_cursor, px, py)
@@ -2391,7 +2405,7 @@ module mkBSV_PMU#(
                            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                            &&& inner_data matches tagged Tag_Tile .tile_data
                            &&& rg_accum_rank matches tagged Valid .ar
-                           &&& rg_accum_filled
+                           &&& rg_accum_filled &&& !rg_accum_singleton_ready
                            &&& rg_accum_owner_state == ACCUM_OWNER_IDLE
                            &&& !rg_accum_waiting &&& !owner_lookup_reserved
                            &&& (vpLocIsLocal(rg_accum_cursor, px, py)
@@ -2492,7 +2506,7 @@ module mkBSV_PMU#(
                              &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
-                             &&& rg_accum_filled
+                             &&& rg_accum_filled &&& !rg_accum_singleton_ready
                              &&& rg_accum_owner_state == ACCUM_OWNER_IDLE
                              &&& !rg_accum_waiting &&& !owner_lookup_reserved
                              &&& (vpLocIsLocal(rg_accum_cursor, px, py)
@@ -2542,6 +2556,7 @@ module mkBSV_PMU#(
                  $time, px, py, rg_accum_cursor.idx, st_val));
 
         rg_accum_filled <= False;
+        rg_accum_singleton_ready <= False;
         rg_accum_head_index <= 0;
         rg_accum_first_head_index <= 0;
         w_data_in_accept <= True;
@@ -3221,7 +3236,7 @@ module mkBSV_PMU#(
     // (buffer.rs force_drain_accum_on_close). Parallel accum drains per m-group
     // off its own matrix terminator and never needs this.
     Bool et_needs_force_drain = isValid(rg_accum_rank) && rg_accum_filled
-                                && !rg_parallel_active && rg_accum_dirty;
+                                && !rg_accum_singleton_ready && rg_accum_dirty;
 
     // Does the trailing end token still have to close a release-on-end-token
     // chunk?  Not if a max-rank stop token already closed it in band.
@@ -3231,7 +3246,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accept_data_end_token, phase7_store" *)
     (* preempts = "accum_owner_start, phase7_accept_data_end_token" *)
     rule phase7_accept_data_end_token (
-            rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting && !rg_shuffle &&&
+            rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting && !rg_accum_singleton_ready && !rg_shuffle &&&
             w_data_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_EndToken
             &&& !w_reconfiguring &&& !w_restoring
@@ -3305,7 +3320,7 @@ module mkBSV_PMU#(
             // the tile that used to carry the end token is now an ordinary beat and
             // has already been RMW'd in, so the drain adds zero and just flushes.
             if (!vpLocIsLocal(rg_accum_tail, px, py) || w_accum_tail_map.kind == LOC_OFFCHIP) begin
-                issueAccumSlow(rg_accum_tail, 0, npDrain(ar) + 1,
+                issueAccumSlow(rg_accum_tail, 0, rg_parallel_active ? ar : npDrain(ar) + 1,
                              rg_last_store_t_st, 1, True, False, True);
             end else begin
                 PMUFrameId frame_idx = rg_accum_tail.idx;
@@ -3321,7 +3336,7 @@ module mkBSV_PMU#(
                 // sat below the threshold, so np_emit_st = saved_st - 1 lands on
                 // npDrain(ar) = ar, exactly what a genuine trigger at ar+1 emits.
                 StopToken np_thresh = npDrain(ar);
-                rg_accum_saved_st        <= np_thresh + 1;
+                rg_accum_saved_st        <= rg_parallel_active ? ar : np_thresh + 1;
                 rg_accum_saved_t_st      <= rg_last_store_t_st;
                 rg_accum_saved_et        <= 1;
                 rg_accum_bram_pending[1] <= True;
@@ -5349,6 +5364,7 @@ module mkBSV_PMU#(
 
         rg_accum_rank <= new_accum_rank;
         rg_accum_filled <= False;
+        rg_accum_singleton_ready <= False;
         rg_accum_head_index <= 0;
         rg_accum_first_head_index <= 0;
         rg_accum_reducing <= False;
