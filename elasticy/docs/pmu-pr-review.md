@@ -27,14 +27,19 @@ configured data input, preventing a second dequeue there. It also suppresses
 external-token classification in self-draining passthrough, including an alias
 with the data port.
 
-The PR reports a before/after two-lane reproduction and preserved single-lane
-throughput/backpressure timings. Those are author-reported measurements, not
-new review runs. Its three scenarios check same-port, remapped output and token
-aliasing, ordered payloads, End and reconfiguration. They do not establish full
-memory-mode or fabric performance. The change appears reasonable on inspection;
-a final correctness/performance endorsement needs an isolated current-base
-build, the reported reproducer, existing passthrough regressions and broader
-performance comparison. Do not merge on the strength of this preliminary review.
+Independent before/after testing on main c3a09e35 now confirms the starvation:
+unmodified hardware transfers 0 ordinary-lane and 1024 cut-through tiles in the
+1024-cycle window. With only this PR applied, both lanes transfer1024 in all
+three scenarios (same-port, remapped output, token aliasing), with all2048 tiles
+per lane ordered and End/reconfiguration checked. Source hashes confirm only
+ReconfigurableMemoryUnit differs. Evidence: [two-lane comparison](../test/results/pr-review/pr71-two-lanes.json).
+
+The PR also reports preserved single-lane throughput/backpressure timings; fresh
+before/after comparisons of those are running at low priority. The focused
+results establish a real problem and a working fix for the covered cases. They
+do not establish full memory-mode or fabric performance. Keep broader performance
+qualification as a merge gate; no PR71 production changes are in the accumulation
+candidate.
 
 ## PR 74: valid remaining problem; unsuitable as written
 
