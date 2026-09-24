@@ -1,5 +1,8 @@
 # Owner-executed accumulation qualification
 
+**Historical slow candidate.** Final step-4 qualification is recorded in
+[tail-validity/README.md](tail-validity/README.md); all performance gates now pass.
+
 Baseline: published step 3, `029895dc08547bf962340a46c965b23347ef462e`.
 The candidate adds nonparallel remote updates; parallel virtual accumulation and
 remote pipelining are outside this milestone.
