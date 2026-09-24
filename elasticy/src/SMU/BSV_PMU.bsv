@@ -2256,7 +2256,7 @@ module mkBSV_PMU#(
     endrule
 
     // Completion buffers are independent of memory execution and survive
-    // reconfiguration. One compact slot per possible remote issuer prevents
+    // reconfiguration. A full window of compact slots per remote issuer prevents
     // blocked acknowledgements from retaining the owner's execution resource.
     (* preempts = "accum_send_ack, phase7_store" *)
     rule accum_send_ack;
@@ -2311,7 +2311,7 @@ module mkBSV_PMU#(
     endrule
 
     // Give ordinary local work an admission opportunity after each peer
-    // transaction. With no peer traffic, the resident pipeline is unchanged.
+    // burst. With no peer traffic, the resident pipeline is unchanged.
     rule accum_owner_yield (rg_accum_owner_state == ACCUM_OWNER_IDLE && rg_owner_yield);
         rg_owner_yield <= False;
     endrule
