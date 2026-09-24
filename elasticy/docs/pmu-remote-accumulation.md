@@ -1,5 +1,8 @@
 # Owner-executed accumulation
 
+This document records the serial step 4 milestone. For the later bounded issuer
+and owner pipelines, see [the pipeline design](pmu-accumulation-pipeline.md).
+
 This extends the [local off-chip milestone](pmu-virtual-accumulation.md) to
 nonparallel partials stored at neighboring PMUs. Parallel virtual traversal and
 pipelined remote execution remain separate milestones.
