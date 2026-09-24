@@ -68,3 +68,12 @@ source during these runs:
 
 The original window worktree remains unchanged. Merge the correction only after
 reviewing these results; preserve the pre-correction evidence as historical.
+
+The corrected candidate now passes storage74, neighbor79, reordered10 and all10
+pipeline microchecks. Full-window reverse completion passes all4 variants.
+Issuer timing remains27/44 cycles (forced41/58), versus serial93/141 (105/153).
+Owner timing remains65 cycles versus serial213; same-address contention forwards
+26 updates correctly with replies withheld. The prior runner has passed host14
+and remote54; remaining prior suites, extras and full sweeps are still pending.
+Evidence: storage-slots.json, neighbor-slots.json, reordered-slots.json,
+full-window-slots.json, timing-slots.json and micro-slots.json.
