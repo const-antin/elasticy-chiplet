@@ -54,6 +54,12 @@ it does not hold memory while waiting for the network to accept that reply.
 
 ## Verification and performance scope
 
+The measurements below describe the candidate before the final slot-occupancy
+scheduling correction. That correction passes all33 End-retirement timings;
+its full requalification is in progress. See [the correction checkpoint](pmu-window-end-schedule.md)
+for exact source versions and outstanding gates. Earlier results are retained
+as comparisons, not relabeled as results from the corrected source.
+
 `PMUAccumContentionTest` exercises same-address owner forwarding with replies
 withheld. `PMUAccumPipelineTimingTest` accepts replies continuously: the serial
 owner took 213 cycles for 35 updates; the owner pipeline took 65, with correct

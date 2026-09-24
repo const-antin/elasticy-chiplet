@@ -1,7 +1,9 @@
 # Parallel accumulation extension
 
-Step4 is qualified and published at 387899b1. Step5 lives on
-fix/pmu-parallel-semantics; no unqualified parallel changes are on main.
+This is the original extension plan. Step5 is now qualified and published on
+main at c3a09e35; see pmu-parallel-accumulation.md for its final behavior and
+evidence. Step6 implementation and its latest scheduling correction are under
+qualification; see pmu-window-end-schedule.md for current status.
 
 ## Invariants
 
