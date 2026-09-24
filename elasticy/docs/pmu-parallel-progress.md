@@ -147,3 +147,30 @@ Full throughput and shuffle now running against this frozen hardware:
 Hardware hashes: /private/tmp/pmu-step5-source-hashes.json.
 Do not change this worktree's production source during qualification.
 Prepare step6 separately; step5 is not yet published or declared qualified.
+
+## Frozen candidate qualification completed
+
+All 279 prior focused cases pass. Full throughput120 and shuffle57 pass and
+match step4 counts and timings exactly. Evidence: pre-empty-fix-qualification.json
+in test/results/parallel-virtual-accum. Reciprocal parallel passes default,
+held output, and held output with credits; archived system replay passes.
+
+An additional empty parallel stream test timed out without emitting End. The
+small fix allows empty input to arm End in parallel mode too, while preserving
+the existing nonempty retirement condition. Its isolated test passes; integration
+and final verification remain. The above sweep evidence predates this fix.
+
+## Empty-stream integration checkpoint
+
+Fix 7e8fb2fc is integrated. The cleaned regression passes on identical hardware
+in the isolated worktree: zero payloads, exactly one End, 16 further quiet cycles.
+Baseline timed out. Evidence: empty-stream.json. Final local74 and neighbor79
+runners are active under /private/tmp/pmu-step5-final-{storage,neighbor}; the
+33-case End-retirement sweep is /private/tmp/pmu-step5-final-end-retirement.
+Step5 publication still awaits final verification.
+
+Final integrated hardware is frozen for full throughput120 and shuffle57:
+/private/tmp/pmu-step5-final-{throughput,shuffle}, with .log and -work siblings.
+Source hashes: /private/tmp/pmu-step5-final-source-hashes.json. These supersede
+pre-empty-fix evidence only when complete and compared. Do not modify production
+source while the model builds use this worktree.

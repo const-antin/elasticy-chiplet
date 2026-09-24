@@ -3330,8 +3330,8 @@ module mkBSV_PMU#(
         // This applies to the general path as well as reserved small pools.
         // Observe do_ack retirement through the later CReg port: close and
         // retirement may coincide, and neither may miss the other event.
-        if (!rg_parallel_active && (rg_last_store_retired[1]
-            || !isValid(rg_last_stored_loc)))
+        if (!isValid(rg_last_stored_loc)
+            || (!rg_parallel_active && rg_last_store_retired[1]))
             rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
         rg_par_matrix_et    <= 1;
