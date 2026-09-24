@@ -80,3 +80,13 @@ BRAM execution. Then use owner execution for nonresident addresses while
 preserving parallel stored stop metadata. Qualify local OC, neighbor, owner OC,
 forced/singleton completion, repeat and reuse separately. Parallel layout
 head-table bounds remain explicit; no per-page table bounded by local SRAM.
+
+## Virtual traversal and local OC milestone
+
+Virtual resident traversal passed 2/3/4 copies. Owner execution now handles
+parallel nonresident updates with dedicated retile drain/force operations that
+retain blocked stop metadata. Resident/page-crossing/spill tests pass all12
+cases (1040-tile partial for spill, 2/3/4 contributions, throttled OC credits).
+Evidence and frozen hashes: test/results/parallel-virtual-accum/local-storage-v1.json.
+No thresholds changed. Forced End, singleton, per-block, repeat/reuse, bounds,
+neighbor and owner-offchip qualification remain; this is not a release.

@@ -69,7 +69,6 @@ typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
 typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
 typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
 // Includes the page-count sentinel after filling every on-chip set.
-typedef UInt#(TLog#(TAdd#(SETS, 1))) AccumSetIndex;
 // A performance preference only: allow two page times plus pipeline startup
 // for a prior result to reclaim SRAM, then permit off-chip allocation anyway.
 typedef TAdd#(TMul#(FRAMES_PER_SET, 2), 8) AccumReclaimCycles;
@@ -432,19 +431,12 @@ module mkBSV_PMU#(
     Reg#(VPStorageLoc) rg_accum_tail <- mkConfigReg(unpack(0));
     Reg#(AccumReclaimWait) rg_accum_reclaim_grace <- mkReg(0);
     PulseWire pw_accum_result_published <- mkPulseWire;
-    // Parallel traversal remains local until its virtual-layout implementation.
-    Vector#(SETS, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
-    Reg#(AccumSetIndex)     rg_accum_set_count <- mkConfigReg(0);
-    Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
-    // Parallel accum (PmuThenScatter) RMW/drain cursor: blocked layout stores
-    // each sub-block in its own set (set_complete fires at se.emit), so the
-    // non-parallel `pos >> log(FRAMES_PER_SET)` addressing does not apply. Walk
-    // (set_idx, frame) in lockstep with how the fill stored the matrix: frame++
-    // per tile, and at each sub-block boundary (or set overflow) set_idx++ /
-    // frame=0. rg_accum_reducing holds the parallel read off until the drain has
-    // written the fully-reduced data (otherwise the read races the in-place sum).
-    Reg#(AccumSetIndex)     rg_accum_set_idx <- mkConfigReg(0);
-    Reg#(PMUFrameId)        rg_accum_frame   <- mkConfigReg(0);
+    Reg#(VPReference) rg_accum_head <- mkConfigReg(unpack(0));
+    // Layout heads are already required by the parallel read engine. Traverse
+    // virtual links within a head, then select the next layout head; no table
+    // proportional to the number of physical SRAM pages is needed.
+    Reg#(UInt#(7)) rg_accum_head_index <- mkConfigReg(0);
+    Reg#(UInt#(7)) rg_accum_first_head_index <- mkConfigReg(0);
     Reg#(Bool)              rg_accum_reducing <- mkConfigReg(False);
     // True while RMW'd partial results sit below the drain threshold with no drain
     // yet. The trailing end token flushes them (force_drain_accum_on_close); the
@@ -629,6 +621,7 @@ module mkBSV_PMU#(
     Reg#(VPStorageLoc) rg_accum_wait_loc <- mkRegU;
     Reg#(Bool) rg_accum_wait_finish <- mkReg(False);
     Reg#(Bool) rg_accum_wait_rewind <- mkReg(False);
+    Reg#(Bool) rg_accum_wait_next_head <- mkReg(False);
     Reg#(AccumOwnerState) rg_accum_owner_state <- mkReg(ACCUM_OWNER_IDLE);
     Reg#(PMUNocMsg) rg_owner_request <- mkRegU;
     Reg#(VPMapping) rg_owner_mapping <- mkRegU;
@@ -1500,8 +1493,6 @@ module mkBSV_PMU#(
                        &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
-                       &&& (!isValid(rg_accum_rank) || !rg_parallel_active
-                            || (vpLocIsLocal(nf_guard, px, py) && w_nf_vp_map.kind == LOC_ONCHIP))
                        &&& !(isValid(rg_accum_rank) && !rg_parallel_active
                             && nf_guard.idx == 0
                             && (!vpLocIsLocal(nf_guard, px, py) || w_nf_vp_map.kind == LOC_OFFCHIP)
@@ -1815,12 +1806,15 @@ module mkBSV_PMU#(
                 rg_release_closed     <= False;
             end
 
-            // Parallel traversal still records the resident sub-block layout.
-            // Nonparallel traversal follows the authoritative virtual chain.
-            if (par_accum && accum_fill_pass
-                && loc.idx == 0 && is_local && loc_map.kind == LOC_ONCHIP) begin
-                rg_accum_sets[rg_accum_set_count] <= loc_map.set;
-                rg_accum_set_count <= rg_accum_set_count + 1;
+            if (par_accum && accum_fill_pass) begin
+                if (!rg_accum_dirty) begin
+                    rg_accum_head <= vpLocToRef(loc);
+                    rg_accum_cursor <= loc;
+                    rg_accum_first_head_index <= rg_all_row_head_count;
+                    rg_accum_head_index <= rg_all_row_head_count;
+                end
+                rg_accum_dirty <= True;
+                rg_accum_tail <= loc;
             end
 
             // Hold the parallel B2L read off until the reduced data is fully
@@ -1893,9 +1887,6 @@ module mkBSV_PMU#(
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR ACCUM FILL COMPLETE (matrix term st=%0d)",
                                  $time, px, py, st_val));
                         rg_accum_filled  <= True;
-                        rg_accum_head    <= tok_head;
-                        rg_accum_set_idx <= 0;
-                        rg_accum_frame   <= 0;
                     end
                     UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1))) next_in_mg = rg_par_head_in_mgroup + 1;
                     UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
@@ -2040,6 +2031,78 @@ module mkBSV_PMU#(
         end
     endrule
 
+    function Action publishParallelAccumResult(StopToken reduced_st, EndToken et);
+        action
+            rg_accum_reducing <= False;
+            // The reduced sub-block this drain just wrote back (portA above) is
+            // always committed. But the B2L READ must be triggered only ONCE the
+            // WHOLE output matrix is buffered, not on every drain.
+            //
+            // When the reduce axis sits well above the matrix close (e.g.
+            // accum_rank=5 with a deep per-copy structure) rg_accum_filled is set
+            // once per matrix, so there is exactly ONE drain per matrix and that
+            // drain is the matrix close. But when the reduce axis sits just above
+            // the B2L matrix close (config_10: accum_rank=3, matrix close st=2)
+            // rg_accum_filled is set per SUB-BLOCK, so there are m*n drains per
+            // matrix (8 for config_10). Triggering the read on the first drain
+            // starts the strided read before the remaining sub-blocks' heads are
+            // captured -> the read reads an incomplete matrix and the PMU wedges.
+            //
+            // rg_par_matrix_buffered is set during the fill of the matrix's LAST
+            // m-group (all heads captured). The matrix-closing drain runs after
+            // that fill, so gating the trigger on rg_par_matrix_buffered fires it
+            // exactly once -- on the final drain -- for both the single-drain and
+            // per-sub-block cases. Intermediate sub-block drains fall through with
+            // only their BRAM write-back.
+            if (rg_par_matrix_buffered) begin
+                // Stream end token rides on the reduce-axis terminator (copy
+                // K-1's last tile), not the fill copy, so override the
+                // fill-latched rg_par_matrix_et with the drain's.
+                rg_par_matrix_et  <= pack(et);
+                // Latch the matrix-close stop level for the read terminator,
+                // using the SAME head-relative convention the (non-accum) store
+                // path uses: head_st = matrix_close_st - eff_rank, where the
+                // matrix close seen by the retile is the ACCUMULATOR'S OUTPUT
+                // terminator reduced_st = saved_st - 1 (buffer.rs accum_ingest
+                // collapses exactly one level: out_st = in_st - 1). The read
+                // then emits tt.st = 2 + (head_st - eff_rank) = reduced_st - 2
+                // for B2L -- identical to buffer.rs's PmuThenScatter chain,
+                // where the scatter strips 3 levels and re-adds 1 at the block
+                // tail (terminator = accum_out - 2). Verified against the dfsim
+                // trace of the parallelized tiny_linear (GH issue #7): input
+                // matrix close st=9 -> accum out 8 -> B2L terminator 6.
+                // (The previous code latched drain_st = saved_st - accum_rank
+                // + 2 directly, making the terminator re-carry ALL outer input
+                // levels: st=8 here, st=4 in the two-stage repro -- so the
+                // downstream accumulator never saw its st=2 sub-piece boundary
+                // and passed data through unreduced.)
+                StopToken par_eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
+                rg_par_matrix_head_st <= (reduced_st >= par_eff_rank)
+                                             ? reduced_st - par_eff_rank : 0;
+                rg_par_accum_read <= True;
+                // The parallel accum read spans n_chunks*m sub-blocks, each driven
+                // by a ref that loops back (for repeat=0 configs this goes through
+                // the interconnect via the RMU "direct" path). The stream end token
+                // must ride the ref that drives the FINAL sub-block, NOT this initial
+                // trigger: marking the first ref makes the RMU/output handshake tear
+                // down to Idle once the first sub-block's data drains, before the
+                // rest of the matrix is read -- dropping the remaining data and the
+                // data end token (which rides the final data tile, see
+                // phase8_issue_load_rsp). The final sub-block's driving ref is marked
+                // with et below (chunk-advance / m-group-advance). Only when the
+                // whole matrix is a single sub-block (m==1 and one chunk) is this
+                // trigger itself the final ref.
+                UInt#(8) trig_n_chunks = rg_parallel_linear_to_blocked
+                                             ? rg_parallel_n : rg_par_rows_per_mgroup;
+                Bool trig_is_only_subblk = (rg_parallel_m <= 1) && (trig_n_chunks <= 1);
+                rg_pending_token_out[0] <= tagged Valid TokenOut {
+                    head: vpLocToRef(vr_all_row_heads[0]), st: 0, t_st: 0,
+                    et: (trig_is_only_subblk ? pack(et) : 0) };
+                cnt_tokens_out <= cnt_tokens_out + 1;
+            end
+        endaction
+    endfunction
+
     function Action publishAccumResult(StopToken st, TileSt t_st, EndToken et);
         action
             // Start at publication so an external token loop's in-flight gap
@@ -2060,9 +2123,16 @@ module mkBSV_PMU#(
                 PMUTaggedTile { t: addend, st: st == 0 ? 0 : st - 1,
                     t_st: rg_accum_reduces_t_st ? satSubTileSt(t_st, 1) : t_st,
                     et: et }, tagged Invalid, loc.x, loc.y, False, 0);
-            request.operation = force_close ? NocAccumForce
-                : (finish ? NocAccumDrain : NocAccumUpdate);
-            request.needs_successor = !finish && !rewind_piece;
+            Bool next_head = rg_parallel_active && st >= 2;
+            request.operation = force_close
+                ? (rg_parallel_active ? NocAccumRetileForce : NocAccumForce)
+                : (finish ? (rg_parallel_active ? NocAccumRetileDrain : NocAccumDrain) : NocAccumUpdate);
+            request.needs_successor = !finish && !rewind_piece && !next_head;
+            rg_accum_wait_next_head <= next_head;
+            if (rg_parallel_active) begin
+                rg_accum_saved_st <= st;
+                rg_accum_saved_et <= et;
+            end
             if (vpLocIsLocal(loc, px, py))
                 accum_local_work.enq(pack(request));
             else
@@ -2077,7 +2147,7 @@ module mkBSV_PMU#(
 
     // Waiting for a remote completion never excludes serving another issuer.
     rule accum_slow_request (!rg_accum_waiting
-            && !rg_parallel_active && rg_accum_filled
+            && rg_accum_filled
             && !rg_accum_bram_pending[1] && !rg_emit_cooldown
             && !w_reconfiguring && !w_restoring
             && (!vpLocIsLocal(rg_accum_cursor, px, py)
@@ -2087,7 +2157,8 @@ module mkBSV_PMU#(
             &&& cm.body matches tagged Tag_Data {.d, .st, .tst}
             &&& d matches tagged Tag_Tile .tile);
         issueAccumSlow(rg_accum_cursor, tile, st, tst, 0,
-                       st >= npDrain(ar), st >= npSub(ar), False);
+                       st >= (rg_parallel_active ? ar : npDrain(ar)),
+                       st >= (rg_parallel_active ? ar - 1 : npSub(ar)), False);
         rg_last_store_t_st <= tst;
         w_data_in_accept <= True;
     endrule
@@ -2137,14 +2208,24 @@ module mkBSV_PMU#(
         if (c.loc != rg_accum_wait_loc)
             $fatal(1, "accumulator completion location mismatch");
         if (rg_accum_wait_finish) begin
-            publishAccumResult(c.st, c.t_st, c.et);
+            if (rg_parallel_active)
+                publishParallelAccumResult(rg_accum_saved_st - 1, rg_accum_saved_et);
+            else
+                publishAccumResult(c.st, c.t_st, c.et);
             rg_accum_filled <= False;
             rg_accum_dirty <= False;
             rg_emit_cooldown <= isValid(rg_pending_nk_none_on[0])
                                 || isValid(rg_pending_nk_none_oc[0]);
-        end else if (rg_accum_wait_rewind)
+        end else if (rg_accum_wait_rewind) begin
             rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
-        else if (c.next matches tagged Valid .next_loc)
+            if (rg_parallel_active) rg_accum_head_index <= rg_accum_first_head_index;
+        end else if (rg_accum_wait_next_head) begin
+            UInt#(7) next_head = rg_accum_head_index + 1;
+            if (next_head >= rg_all_row_head_count)
+                $fatal(1, "parallel accumulator exceeds captured layout heads");
+            rg_accum_cursor <= vr_all_row_heads[next_head];
+            rg_accum_head_index <= next_head;
+        end else if (c.next matches tagged Valid .next_loc)
             rg_accum_cursor <= next_loc;
         else
             $fatal(1, "accumulator addend exceeds buffered piece");
@@ -2234,10 +2315,14 @@ module mkBSV_PMU#(
 
     function PMUTaggedTile accumUpdate(PMUTaggedTile old, PMUNocMsg request);
         PMUTaggedTile result = old;
-        if (request.operation != NocAccumForce)
+        if (request.operation != NocAccumForce && request.operation != NocAccumRetileForce)
             result.t = add_tile(old.t, request.body.data.t);
-        if (request.operation == NocAccumDrain || request.operation == NocAccumForce) begin
-            result.st = request.body.data.st;
+        if (request.operation == NocAccumDrain || request.operation == NocAccumForce
+            || request.operation == NocAccumRetileDrain || request.operation == NocAccumRetileForce) begin
+            // Parallel read reconstructs stop tokens from layout position.
+            // Retain its stored block boundaries while updating drain metadata.
+            if (request.operation == NocAccumDrain || request.operation == NocAccumForce)
+                result.st = request.body.data.st;
             result.t_st = request.body.data.t_st;
             result.et = request.body.data.et;
         end
@@ -2309,8 +2394,8 @@ module mkBSV_PMU#(
                            &&& rg_accum_filled
                            &&& rg_accum_owner_state == ACCUM_OWNER_IDLE
                            &&& !rg_accum_waiting &&& !owner_lookup_reserved
-                           &&& (rg_parallel_active || (vpLocIsLocal(rg_accum_cursor, px, py)
-                                && w_accum_vp_map.kind == LOC_ONCHIP))
+                           &&& (vpLocIsLocal(rg_accum_cursor, px, py)
+                                && w_accum_vp_map.kind == LOC_ONCHIP)
                            &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
                            // No tile carries an end token any more, so a sub-drain
                            // tile is always accumulated here; the forced flush
@@ -2326,10 +2411,8 @@ module mkBSV_PMU#(
         StopToken eff_rank = rg_parallel_active
                                  ? (rg_parallel_linear_to_blocked ? 1 : 2)
                                  : npSub(ar);
-        AccumSetIndex set_idx = rg_accum_set_idx;
-        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame : rg_accum_cursor.idx;
-        PMUSetId phys_set = rg_parallel_active ? rg_accum_sets[set_idx]
-                                             : w_accum_vp_map.set;
+        PMUFrameId frame_idx = rg_accum_cursor.idx;
+        PMUSetId phys_set = w_accum_vp_map.set;
         Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
 
         mem_bram.portB.request.put(BRAMRequest {
@@ -2350,37 +2433,29 @@ module mkBSV_PMU#(
         rg_last_store_t_st       <= t_st_val;
 
         StopEval se = processStopToken(st_val, eff_rank);
-        if (rg_parallel_active) begin
-            // Intermediate contributions use the same piece boundary as the
-            // initial parallel fill. Rewind before advancing to another set;
-            // otherwise a third contribution walks past the captured partial.
-            // Keep the existing parallel rank convention pending the compiler
-            // and downtiling audit; this only repairs traversal within it.
-            StopToken piece_end = ar >= 1 ? ar - 1 : 0;
-            if (st_val >= piece_end) begin
-                rg_accum_set_idx <= 0;
-                rg_accum_frame <= 0;
-            end else if (se.emit || frame_idx >= frpsMaxIdx(LOC_ONCHIP)) begin
-                rg_accum_set_idx <= set_idx + 1;
-                rg_accum_frame   <= 0;
-            end else
-                rg_accum_frame <= frame_idx + 1;
+        Bool rewind_piece = rg_parallel_active ? st_val >= ar - 1 : se.emit;
+        if (rewind_piece) begin
+            rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
+            if (rg_parallel_active)
+                rg_accum_head_index <= rg_accum_first_head_index;
+        end else if (rg_parallel_active && se.emit) begin
+            UInt#(7) next_head = rg_accum_head_index + 1;
+            if (next_head >= rg_all_row_head_count)
+                $fatal(1, "parallel accumulator exceeds captured layout heads");
+            rg_accum_cursor <= vr_all_row_heads[next_head];
+            rg_accum_head_index <= next_head;
         end else begin
-            if (se.emit)
-                rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
-            else begin
-                // Pooled pages derive frame links from their exact length;
-                // only head/tail metadata is initialized in SRAM.
-                NextKind nk = rg_small_ready
-                    ? (frame_idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
-                    : readNextKind(addr);
-                if (nk == NEXT_FRAME)
-                    rg_accum_cursor <= vpRefToLoc(vpLocToRef(rg_accum_cursor), frame_idx + 1);
-                else if (nk == NEXT_SET)
-                    rg_accum_cursor <= vpRefToLoc(mem_np.sub(truncate(pack(phys_set))), 0);
-                else
-                    $fatal(1, "accumulator addend exceeds buffered piece");
-            end
+            // Pooled pages derive frame links from their exact length;
+            // only head/tail metadata is initialized in SRAM.
+            NextKind nk = rg_small_ready
+                ? (frame_idx == truncate(rg_small_length - 1) ? NEXT_NONE : NEXT_FRAME)
+                : readNextKind(addr);
+            if (nk == NEXT_FRAME)
+                rg_accum_cursor <= vpRefToLoc(vpLocToRef(rg_accum_cursor), frame_idx + 1);
+            else if (nk == NEXT_SET)
+                rg_accum_cursor <= vpRefToLoc(mem_np.sub(truncate(pack(phys_set))), 0);
+            else
+                $fatal(1, "accumulator addend exceeds buffered piece");
         end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM RMW REQ pos=%0d set=%0d frame=%0d st=%0d",
@@ -2420,8 +2495,8 @@ module mkBSV_PMU#(
                              &&& rg_accum_filled
                              &&& rg_accum_owner_state == ACCUM_OWNER_IDLE
                              &&& !rg_accum_waiting &&& !owner_lookup_reserved
-                             &&& (rg_parallel_active || (vpLocIsLocal(rg_accum_cursor, px, py)
-                                  && w_accum_vp_map.kind == LOC_ONCHIP))
+                             &&& (vpLocIsLocal(rg_accum_cursor, px, py)
+                                  && w_accum_vp_map.kind == LOC_ONCHIP)
                              // Drain on the stop-token trigger. The end-token arm
                              // (buffer.rs force_drain_accum_on_close) now lives in
                              // phase7_accum_force_drain_on_end, because the end
@@ -2437,10 +2512,8 @@ module mkBSV_PMU#(
                              &&& (rg_parallel_active || !isValid(rg_pending_token_out[0]))
                              &&& !rg_accum_bram_pending[1]
                              &&& !w_reconfiguring &&& !w_restoring);
-        AccumSetIndex set_idx = rg_accum_set_idx;
-        PMUFrameId frame_idx = rg_parallel_active ? rg_accum_frame : rg_accum_cursor.idx;
-        PMUSetId phys_set = rg_parallel_active ? rg_accum_sets[set_idx]
-                                             : w_accum_vp_map.set;
+        PMUFrameId frame_idx = rg_accum_cursor.idx;
+        PMUSetId phys_set = w_accum_vp_map.set;
         Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
 
         mem_bram.portB.request.put(BRAMRequest {
@@ -2469,9 +2542,8 @@ module mkBSV_PMU#(
                  $time, px, py, rg_accum_cursor.idx, st_val));
 
         rg_accum_filled <= False;
-        rg_accum_set_count <= 0;
-        rg_accum_set_idx <= 0;
-        rg_accum_frame <= 0;
+        rg_accum_head_index <= 0;
+        rg_accum_first_head_index <= 0;
         w_data_in_accept <= True;
     endrule
 
@@ -2505,73 +2577,7 @@ module mkBSV_PMU#(
                  $time, px, py, drain_st, se.new_st, rg_parallel_active));
 
         if (rg_parallel_active) begin
-            rg_accum_reducing <= False;
-            // The reduced sub-block this drain just wrote back (portA above) is
-            // always committed. But the B2L READ must be triggered only ONCE the
-            // WHOLE output matrix is buffered, not on every drain.
-            //
-            // When the reduce axis sits well above the matrix close (e.g.
-            // accum_rank=5 with a deep per-copy structure) rg_accum_filled is set
-            // once per matrix, so there is exactly ONE drain per matrix and that
-            // drain is the matrix close. But when the reduce axis sits just above
-            // the B2L matrix close (config_10: accum_rank=3, matrix close st=2)
-            // rg_accum_filled is set per SUB-BLOCK, so there are m*n drains per
-            // matrix (8 for config_10). Triggering the read on the first drain
-            // starts the strided read before the remaining sub-blocks' heads are
-            // captured -> the read reads an incomplete matrix and the PMU wedges.
-            //
-            // rg_par_matrix_buffered is set during the fill of the matrix's LAST
-            // m-group (all heads captured). The matrix-closing drain runs after
-            // that fill, so gating the trigger on rg_par_matrix_buffered fires it
-            // exactly once -- on the final drain -- for both the single-drain and
-            // per-sub-block cases. Intermediate sub-block drains fall through with
-            // only their BRAM write-back.
-            if (rg_par_matrix_buffered) begin
-                // Stream end token rides on the reduce-axis terminator (copy
-                // K-1's last tile), not the fill copy, so override the
-                // fill-latched rg_par_matrix_et with the drain's.
-                rg_par_matrix_et  <= pack(rg_accum_saved_et);
-                // Latch the matrix-close stop level for the read terminator,
-                // using the SAME head-relative convention the (non-accum) store
-                // path uses: head_st = matrix_close_st - eff_rank, where the
-                // matrix close seen by the retile is the ACCUMULATOR'S OUTPUT
-                // terminator np_emit_st = saved_st - 1 (buffer.rs accum_ingest
-                // collapses exactly one level: out_st = in_st - 1). The read
-                // then emits tt.st = 2 + (head_st - eff_rank) = np_emit_st - 2
-                // for B2L -- identical to buffer.rs's PmuThenScatter chain,
-                // where the scatter strips 3 levels and re-adds 1 at the block
-                // tail (terminator = accum_out - 2). Verified against the dfsim
-                // trace of the parallelized tiny_linear (GH issue #7): input
-                // matrix close st=9 -> accum out 8 -> B2L terminator 6.
-                // (The previous code latched drain_st = saved_st - accum_rank
-                // + 2 directly, making the terminator re-carry ALL outer input
-                // levels: st=8 here, st=4 in the two-stage repro -- so the
-                // downstream accumulator never saw its st=2 sub-piece boundary
-                // and passed data through unreduced.)
-                StopToken par_eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
-                rg_par_matrix_head_st <= (np_emit_st >= par_eff_rank)
-                                             ? np_emit_st - par_eff_rank : 0;
-                rg_par_accum_read <= True;
-                // The parallel accum read spans n_chunks*m sub-blocks, each driven
-                // by a ref that loops back (for repeat=0 configs this goes through
-                // the interconnect via the RMU "direct" path). The stream end token
-                // must ride the ref that drives the FINAL sub-block, NOT this initial
-                // trigger: marking the first ref makes the RMU/output handshake tear
-                // down to Idle once the first sub-block's data drains, before the
-                // rest of the matrix is read -- dropping the remaining data and the
-                // data end token (which rides the final data tile, see
-                // phase8_issue_load_rsp). The final sub-block's driving ref is marked
-                // with et below (chunk-advance / m-group-advance). Only when the
-                // whole matrix is a single sub-block (m==1 and one chunk) is this
-                // trigger itself the final ref.
-                UInt#(8) trig_n_chunks = rg_parallel_linear_to_blocked
-                                             ? rg_parallel_n : rg_par_rows_per_mgroup;
-                Bool trig_is_only_subblk = (rg_parallel_m <= 1) && (trig_n_chunks <= 1);
-                rg_pending_token_out[0] <= tagged Valid TokenOut {
-                    head: vpLocToRef(vr_all_row_heads[0]), st: 0, t_st: 0,
-                    et: (trig_is_only_subblk ? pack(rg_accum_saved_et) : 0) };
-                cnt_tokens_out <= cnt_tokens_out + 1;
-            end
+            publishParallelAccumResult(np_emit_st, rg_accum_saved_et);
         end else begin
             publishAccumResult(np_emit_st, drain_t_st, rg_accum_saved_et);
         end
@@ -4222,25 +4228,13 @@ module mkBSV_PMU#(
     // ================================================================
     // Allocate free space (local -> neighbor -> off-chip)
     // ================================================================
-    // Parallel traversal remains resident until its virtual-layout milestone.
-    rule accum_return_remote_spare (isValid(rg_accum_rank) && rg_parallel_active && !w_reconfiguring
-            &&& rg_next_free matches tagged Valid .loc
-            &&& loc.idx == 0 && !vpLocIsLocal(loc, px, py));
-        fifo_pending_remote_dealloc.enq(vpLocToRef(loc));
-        rg_next_free <= tagged Invalid;
-        rg_current_vp_ref <= tagged Invalid;
-        rg_space_found_dir <= tagged Invalid;
-    endrule
-
     function Bool allocationCanProgress();
         Bool can_request = False;
         if (valueOf(BFS_DEPTH) > 0)
             for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
                 can_request = can_request || (neighbors[d] && fifo_out_req_space[d].notFull);
-        return isValid(rg_accum_rank) && rg_parallel_active
-            ? (!vp_freelist.is_empty() && !freelist.is_empty())
-            : (can_request || (!vp_freelist.is_empty()
-                               && (!freelist.is_empty() || !oc_freelist.is_empty())));
+        return can_request || (!vp_freelist.is_empty()
+                               && (!freelist.is_empty() || !oc_freelist.is_empty()));
     endfunction
 
     (* preempts = "phase6_alloc, drain_pending_vp_free" *)
@@ -4265,7 +4259,7 @@ module mkBSV_PMU#(
                 rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
                 rg_space_found_dir <= tagged Invalid;
             end
-        end else if (valueOf(BFS_DEPTH) > 0 && (!isValid(rg_accum_rank) || !rg_parallel_active)) begin
+        end else if (valueOf(BFS_DEPTH) > 0) begin
             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
@@ -4392,8 +4386,7 @@ module mkBSV_PMU#(
                     rg_space_found_dir <= tagged Invalid;
                 end
             end
-        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0
-                     && (!isValid(rg_accum_rank) || !rg_parallel_active)) begin
+        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin
             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
@@ -5356,9 +5349,8 @@ module mkBSV_PMU#(
 
         rg_accum_rank <= new_accum_rank;
         rg_accum_filled <= False;
-        rg_accum_set_count <= 0;
-        rg_accum_set_idx <= 0;
-        rg_accum_frame <= 0;
+        rg_accum_head_index <= 0;
+        rg_accum_first_head_index <= 0;
         rg_accum_reducing <= False;
         rg_par_accum_read <= False;
 

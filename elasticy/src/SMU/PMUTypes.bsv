@@ -278,7 +278,7 @@ typedef struct {
 } PMUReqDataMsg deriving (Bits, Eq, FShow);
 typedef Bit#(SizeOf#(PMUReqDataMsg)) PMUReqDataBits;
 
-typedef enum { NocData, NocAccumUpdate, NocAccumDrain, NocAccumForce, NocAccumAck }
+typedef enum { NocData, NocAccumUpdate, NocAccumDrain, NocAccumForce, NocAccumRetileDrain, NocAccumRetileForce, NocAccumAck }
     PMUNocOperation deriving (Bits, Eq, FShow);
 
 // One slow update may be outstanding per physical requester. A completion
