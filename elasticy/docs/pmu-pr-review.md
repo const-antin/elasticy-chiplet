@@ -63,3 +63,18 @@ grants, write priority stays fixed. This is visible in current code and explicit
 left out of PR 74. Fixing idle requests alone does not guarantee fairness among
 multiple continuously active writers. Treat arbitration fairness as a distinct
 follow-up; no runtime changes are included in steps 5/6 by this review.
+
+### Additional off-chip accounting limitation
+
+Source inspection also finds a third off-chip data-write path:
+`do_eviction_finish_step` writes `oc_bram.portA` without testing
+`oc_wr_grant_w`; neither eviction admission nor credit-want generation reserves
+those write credits. This is present on published main c3a09e35 as well as the
+step6 candidate. Ordinary stores and owner RMW writes do check grants.
+
+Thus credit-throttled tests establish correctness of the credit-controlled paths,
+not a global bandwidth cap including eviction copies. This is a preexisting
+bandwidth-accounting limitation, not evidence of incorrect accumulation values.
+PR74 does not cover this path. Keep any change to eviction bandwidth accounting
+separate, with a stated model contract and performance rebaselining; do not fold
+it into the frozen accumulation qualification.
