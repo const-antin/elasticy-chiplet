@@ -2867,6 +2867,38 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
         assert_eq!(one, two, "fused GatherThenPmu must match two-node baseline");
     }
 
+    /// Reduction input contracts used by the parallel hardware regressions.
+    /// Retile consumes these reduced blocked-order tiles afterwards; its
+    /// addressing must not change the accumulator's rank convention.
+    #[test]
+    fn parallel_accumulation_input_contract() {
+        let order = [0_u128, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
+        let stops = [0_u8, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0, 4];
+        for copies in 1..=4 {
+            for subblocks in [false, true] {
+                let mut input = Vec::new();
+                let piece_size = if subblocks { 4 } else { 16 };
+                let accum_rank = if subblocks { 4 } else { 6 };
+                for piece in 0..(16 / piece_size) {
+                    for copy in 0..copies {
+                        for offset in 0..piece_size {
+                            let idx = piece * piece_size + offset;
+                            let st = if offset + 1 == piece_size {
+                                if copy + 1 == copies { stops[idx] + 1 }
+                                else { accum_rank - 2 }
+                            } else { stops[idx] };
+                            input.push(tile_msg(order[idx], st, 0, false));
+                        }
+                    }
+                }
+                let actual = run_one_buffer(2, 0, None, Some(accum_rank), input);
+                let expected: Vec<_> = order.iter().zip(stops).map(|(&v, st)|
+                    (v * copies as u128, st)).collect();
+                assert_eq!(actual, expected, "copies={copies}, subblocks={subblocks}");
+            }
+        }
+    }
+
     /// PmuThenScatter fusion is functionally equivalent to two cascaded nodes:
     /// PMU (with accum) followed by pure inverse retile.
     #[test]
