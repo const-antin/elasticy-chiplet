@@ -82,3 +82,7 @@ Final corrected-source shuffle qualification is complete: all57 cases pass and
 match step4/step5 in every result field, including counts, boundaries and cycles.
 Evidence: shuffle-slots.json. Throughput120 and remaining prior/extra suites are
 still pending; do not treat this shuffle milestone as full step6 qualification.
+
+A maintained test/run_pmu_accum_pipeline.py now reproduces all10 microchecks.
+Its --no-build run against the already-qualified binaries passes all10:
+/private/tmp/pmu-step6-slots-pipeline-runner. Production source is unchanged.

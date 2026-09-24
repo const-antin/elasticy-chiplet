@@ -80,3 +80,22 @@ Three contributions take 93 cycles on serial step 5 and 27 on step 6; four take
 runs check four output values, boundaries and End. This measures overlap across
 four known one-tile B2L heads, not arbitrary consecutive-frame pipelining.
 Evidence: `test/results/issuer-window/timing.json`.
+
+## Reproducing focused checks
+
+From `elasticy/`, run:
+
+```sh
+python3 test/run_pmu_accum_pipeline.py --output /tmp/pmu-pipeline
+python3 test/run_pmu_end_retirement.py --build-root /tmp/pmu-end-retirement
+python3 test/run_pmu_parallel_accum.py --suite storage --output /tmp/pmu-storage
+python3 test/run_pmu_parallel_accum.py --suite neighbor --output /tmp/pmu-neighbor
+python3 test/run_pmu_parallel_accum.py --suite reorder --output /tmp/pmu-reordered
+```
+
+The pipeline runner checks four reverse-completion cases, four issuer timing
+cases, owner contention and owner timing. It rejects failure text even when the
+simulator exits zero, requires actual owner pipelining/forwarding, and records
+source and binary hashes. The default builds each fixture. `--no-build` reuses
+existing binaries and labels their build provenance as unverified by that run;
+it is useful for rerunning a separately qualified build.
