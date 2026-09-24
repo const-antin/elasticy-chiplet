@@ -63,6 +63,11 @@ for exact source versions and qualification history. Corrected-source evidence u
 the `*-slots.json` files in `test/results/issuer-window`; earlier results remain
 historical comparisons.
 
+`release-source.json` records the final source hashes. After qualification, two
+full-line comments were corrected to describe window-sized reply buffering and
+burst yielding; every non-comment source line remains identical to the tested
+version.
+
 `PMUAccumContentionTest` exercises same-address owner forwarding with replies
 withheld. `PMUAccumPipelineTimingTest` accepts replies continuously: the serial
 owner took 213 cycles for 35 updates; the owner pipeline took 65, with correct
