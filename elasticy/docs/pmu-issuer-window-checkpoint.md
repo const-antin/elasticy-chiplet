@@ -106,3 +106,24 @@ fixtures are building against final step5 and the combined candidate:
 35-issuer owner microbenchmark; no issuer speedup is claimed before measurement.
 Rebuild/recheck the reverse-completion wrapper after this test-only refactor.
 Production source remains frozen and unchanged.
+
+## Qualification continuation
+
+Both frozen production manifests still match all 143 recorded files. The
+combined extra runner has passed empty parallel input and archived system replay;
+reciprocal cases are next. The combined prior-suite runner passed host and is
+building/running remote. Full throughput/shuffle models are still building.
+
+The shared-harness reverse-completion wrapper is rebuilding in
+/private/tmp/pmu-step6-window-full-v3-build.log. The serial and window timing
+builds remain live. /private/tmp/pmu-step6-issuer-final-cases.py waits for each
+build's success marker, then checks default, copies4, forced End and copies4 with
+forced End. Results and exact fixture/source hashes go to
+/private/tmp/pmu-step6-issuer-final-cases; the sibling .log records progress.
+Review these results before updating checked-in performance evidence. The serial
+checkout's two untracked timing fixture files must remain until this runner is
+done, then be removed before step5 publication.
+
+Secondary PR review is checkpointed separately in pmu-pr-review.md. PR70 was
+closed at the user's request because main already contains its fix. No secondary
+PR production changes were applied to either frozen candidate.
