@@ -40,14 +40,16 @@ def cases():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("storage", "neighbor"), default="storage")
+    parser.add_argument("--suite", choices=("storage", "neighbor", "reorder"), default="storage")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--case", action="append", help="Comma-separated plusargs")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
-    name = "PMUAccumParallelStorageTest" if args.suite == "storage" else "PMUAccumParallelNeighborTest"
+    name = {"storage": "PMUAccumParallelStorageTest",
+            "neighbor": "PMUAccumParallelNeighborTest",
+            "reorder": "PMUAccumWindowReorderTest"}[args.suite]
     binary = (args.binary or ROOT / f"build/bin/mk{name}_b_sim").resolve()
     if not args.no_build:
         with (args.output / "build.log").open("w") as log:
@@ -62,6 +64,13 @@ def main():
     (args.output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     results = []
     selected = [c.split(",") for c in args.case] if args.case else cases()
+    if not args.case and args.suite == "reorder":
+        selected = [["spill", *flags] for flags in (
+            ["copies2"], ["copies3"], ["copies4", "metadata"],
+            ["copies3", "hold"], ["copies4", "credits"], ["force"],
+            ["repeat"], ["reuse", "hold"],
+            ["owner_oc", "copies3", "metadata"],
+            ["owner_oc", "force", "credits"]) ]
     if not args.case and args.suite == "neighbor":
         selected += [["spill", "owner_oc", "metadata", *flags] for flags in
                      ([], ["copies4"], ["force"], ["repeat", "hold"], ["copies4", "credits"])]
