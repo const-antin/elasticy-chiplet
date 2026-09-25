@@ -19,10 +19,10 @@ neighbor/off-chip throughput opportunities are recorded in
   off-chip transactions after release. Both original bypasses have failing
   negative controls. Ordinary parked read bursts retain their paid admission.
 - Combined source: all three single-lane checks retain 256/343/261 cycles.
-  The host regression suite and four full-window pipeline cases have passed.
-  The broader host/remote regression runner and remaining pipeline cases are
-  supplementary checks still running at publication; a complete combined DAM
-  throughput/shuffle sweep has not been run. The full sweeps above qualify the
+  The supplementary regressions that were running at publication have finished:
+  all 279 focused cases and all 10 pipeline cases pass on the 6c78eb01 production
+  source. Evidence: `completed-credit-regressions.json`. These runs precede
+  demand gating; a complete combined DAM throughput/shuffle sweep has not been run. The full sweeps above qualify the
   forwarding change, not the subsequently added credit corrections.
 
 Committed evidence is in `test/results/pmu-credit-followups/`: arbitration,
@@ -34,18 +34,16 @@ this release's new credit fixture.
 
 ## Idle nonaccumulating write requests (item2 / PR74)
 
-The existing predicate can advertise an off-chip spare without an input tile.
-Avoiding those requests is desirable, but request-to-grant latency must be part
-of the design. Simply stopping requests when a single banked credit is present
-can introduce a refill bubble for each subsequent write; PR74 reports such a
-regression. A grant bank also must account for every consumer, including owner
-RMW and eviction, and for grants still in flight after demand drops.
+Ordinary stores now request credits only for a queued tile with a local off-chip
+mapping. Owner RMW and eviction retain independent demand. There is no grant
+bank. The registered-arbiter regression shows zero idle requests/grants and
+correct data at grant intervals 1/4/16; all 500 writes in its second burst retain
+exactly the baseline spacing, with a one-time 3/4/16-cycle startup shift.
 
-First evaluate demand gating with continuous bursts, intermittent arrivals,
-blocked input/output, idle preallocation and competing PMUs under registered
-arbitration. Measure both first-tile latency and sustained throughput. Only add
-banking if those measurements justify it, with explicit capacity and in-flight
-grant accounting. No PR74 credit bank is included in these fixes.
+See [demand-gating measurements and qualification](pmu-demand-gating.md) for
+before/after results and limits. The depth-one bank proposed in PR74 is superseded
+by this implementation; it is not included. Independent read/write arbitration
+cursors address the separate starvation mechanism.
 
 ## Accounting contract
 

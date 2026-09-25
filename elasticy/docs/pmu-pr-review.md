@@ -1,4 +1,22 @@
-# Secondary review: PRs 70, 71 and 74
+# Review and resolution: PRs 70, 71 and 74
+
+## Current resolution
+
+- PR70: already implemented in dfe3ed805b1fe79a17b05bc5ab35bceab91bebf3;
+  closed as incorporated.
+- PR71: incorporated in 52c3f95b and published through 6c78eb01; closed.
+  All 120 throughput and 57 shuffle cases preserve measured hardware behavior.
+- PR74: its idle-request problem is fixed with queued-tile demand gating rather
+  than the proposed one-credit bank. See [the measured results](pmu-demand-gating.md).
+  The bank is not included. The separate arbitration starvation bug is fixed by
+  independent read/write cursors in a5f216c0. Eviction write credits and owner
+  neighbor-read admission credits are enforced by 02a4a6e6.
+
+The historical findings below describe the earlier accumulation checkout, not
+current main. Their unresolved items are addressed by the follow-up fixes above.
+Detailed evidence is in [the follow-up record](pmu-credit-followups.md).
+
+## Original review (before follow-up fixes)
 
 Reviewed against origin/main 387899b1 and the frozen step 6 candidate (production
 source unchanged since its qualification freeze). Steps 5 and 6 remain priority.

@@ -1,6 +1,6 @@
 # Ordinary off-chip write demand gating
 
-The experiment requests ordinary store credits only when the PMU sees a queued
+The implementation requests ordinary store credits only when the PMU sees a queued
 `Tag_Tile` and its next local destination is off-chip. Accumulator fill remains
 eligible; updates to an existing partial retain the separate owner-RMW request.
 Eviction demand is also independent. No credit bank or grant-dependent demand
@@ -40,15 +40,19 @@ The runner accepts `--allow-idle-waste` for the baseline negative control, while
 still requiring correct data and termination. The fixture includes an independent
 watchdog so stalls before its final checking phase cannot hang indefinitely.
 
-## Limits and next qualification
+## Qualification scope
 
 These are scalar-bits-4 single-PMU results. Periodic grants model reduced grant
 availability, not actual competing PMUs. They do not establish full-system
 throughput, behavior with intermittent one-tile arrivals, or the original decoder
 layer's completion. Every transition from no queued work to queued work may pay
-startup latency. Existing owner/eviction credit demand remains intact by code
-inspection; broader regressions have not yet been rerun on this candidate.
+startup latency. Owner/eviction credit demand remains independent. The four owner-credit cases
+pass on the final source with unchanged completion cycles and fewer unused write
+grants. All 14 accumulation host cases also pass, including credit-throttled off-chip
+traffic. Final integration results are recorded in `demand-gating-integration.json`.
+The full DAM throughput/shuffle sweeps have not been rerun on this candidate.
 
-This experiment favors demand gating over the proposed depth-one bank for the
-measured burst case. It does not establish zero additional cycles in every case.
-PR74 remains open pending the final scope and qualification decision.
+Demand gating supersedes the proposed depth-one bank in PR74. The measured
+burst case retains sustained throughput; this does not establish zero additional
+cycles in every workload. The separate runtime arbitration starvation mechanism
+was already fixed by independent read/write cursors in a5f216c0.
