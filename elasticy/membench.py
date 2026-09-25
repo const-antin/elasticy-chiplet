@@ -512,9 +512,12 @@ def run_logged(command, cwd, log, timeout, stop_at_end=False, cancel=None):
                 if not chunk:
                     time.sleep(0.05)
         finally:
+            # Best-effort, as in sim/dam/backend.py run_process: once the child
+            # has exited, a group we can no longer signal (gone, zombie-only, or
+            # its pgid recycled to another owner) must not fail a finished run.
             try:
                 os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             try:
                 process.wait(timeout=2)
@@ -523,7 +526,7 @@ def run_logged(command, cwd, log, timeout, stop_at_end=False, cancel=None):
             # Also terminate descendants if the make parent already exited.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             process.wait()
 
