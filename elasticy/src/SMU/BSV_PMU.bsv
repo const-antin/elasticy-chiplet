@@ -50,6 +50,17 @@ interface BSV_PMU_IFC;
     // token_in carries global multihot masks; token_out emits local one-hot
     // bucket masks. Local bucket b represents global index index_offset + b.
     method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset);
+    // Ordinary ownership ends at the final deallocating storage read, and
+    // parallel accumulation at matrix retirement. Passthrough holds none. Page
+    // frees may still be queued or in transit to a neighbour afterwards.
+    method UInt#(32) capacity_chunks_retired();
+    // Same-cycle view of an ordinary stream's final local storage read.
+    method Bool capacity_final_read();
+    // Parallel (retile) tiles leaving storage on their final read this cycle.
+    method UInt#(2) capacity_parallel_tiles_read();
+    method Bool capacity_pool_active();
+    method Bool capacity_matrix_retired();
+    method Bool capacity_parallel();
     method Bool is_active();
     method Action print_stats();
     method Bool offchip_read_credit_wanted();
@@ -719,6 +730,32 @@ module mkBSV_PMU#(
     PMULoadBuffer#(LoadBufEntryBits) load_queue <- mkCRegSizedFIFOF;
     FIFOF#(LoadBufEntryBits) load_buf = load_queue.fifo;
 
+    // Ordinary capacity returns at a stream's final deallocating storage read:
+    // the local BRAM issue, or arrival in load_buf for off-chip and neighbour
+    // pages. The remaining beats are bounded by load_buf and need no further
+    // input, only ordinary output progress.
+    PulseWire pw_capacity_final_read <- mkPulseWire;
+    PulseWire pw_capacity_pool_final_read <- mkPulseWire;
+    PulseWire pw_capacity_final_loaded <- mkPulseWire;
+    // Retile reads interleave rows and blocks, so parallel capacity is
+    // returned per tile as each final-pass read leaves storage: locally at
+    // issue, and for off-chip or neighbour pages on arrival in load_buf.
+    PulseWire pw_capacity_parallel_issue <- mkPulseWire;
+    PulseWire pw_capacity_parallel_arrival <- mkPulseWire;
+    function Action enqLoadBuf(LoadBufEntry e);
+        action
+            load_buf.enq(pack(e));
+            if (!rg_shuffle && !rg_passthrough && !e.par_read
+                && e.dealloc && !isValid(e.next))
+                pw_capacity_final_loaded.send();
+        endaction
+    endfunction
+`ifdef STORAGE_CAPACITY_TRACE
+    rule trace_capacity_final_loaded (pw_capacity_final_loaded);
+        $display("[%0t] STORAGE_FINAL_LOADED[%0d,%0d]", $time, px, py);
+    endrule
+`endif
+
     FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(4);
 
     Vector#(NUM_DIRS, FIFOF#(PMUReqSpaceBits)) fifo_in_req_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
@@ -785,6 +822,20 @@ module mkBSV_PMU#(
     Reg#(UInt#(16)) cnt_peak_onchip_sets  <- mkReg(0);
     Reg#(UInt#(16)) cnt_peak_offchip_sets <- mkReg(0);
     Reg#(UInt#(16)) cnt_vp_stall_cycles   <- mkReg(0);
+
+`ifdef STORAGE_CAPACITY_TRACE
+    Reg#(UInt#(16)) capacity_last_on <- mkReg(maxBound);
+    Reg#(UInt#(16)) capacity_last_oc <- mkReg(maxBound);
+    rule trace_capacity_physical (configured == CONFIGURED && rg_v2p_inited && rg_ec_inited);
+        UInt#(16) on_used = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+        UInt#(16) oc_used = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+        if (on_used != capacity_last_on || oc_used != capacity_last_oc)
+            $display("[%0t] STORAGE_PHYSICAL[%0d,%0d] onchip=%0d offchip=%0d",
+                     $time, px, py, on_used, oc_used);
+        capacity_last_on <= on_used;
+        capacity_last_oc <= oc_used;
+    endrule
+`endif
 
     rule count_cycles if (`PMU_PERF_COUNTERS_DISPLAY != 0);
         cnt_total_cycles <= cnt_total_cycles + 1;
@@ -2933,23 +2984,23 @@ module mkBSV_PMU#(
         end
     end
 
-    // ConfigReg reader state does not serialize same-cycle admission.
-    // Preserve reader priority while granting the off-chip port to one user.
-    (* preempts = "accum_owner_start, phase8_issue_load_req" *)
-    (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
-    (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
-    rule phase8_issue_load_req (rg_accum_owner_state == ACCUM_OWNER_IDLE &&& !owner_lookup_reserved
-                            &&& !small_terminal_waiting && !pt_issue_stalled
-                            &&& isValid(rg_next_pending_load)
-                            &&& !rg_load_bram_pending[1]
-                            &&& !rg_accum_bram_pending[1]
-                            &&& !rg_nbr_bram_pending
-                            &&& !rg_evict_bram_pending
-                            &&& load_queue.hasReadSpace
-                            &&& !(isValid(rg_oc_nbr_loc)
+    Bool issue_load_ready = rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
+                            && !pt_issue_stalled
+                            && isValid(rg_next_pending_load)
+                            && !rg_load_bram_pending[1]
+                            && !rg_accum_bram_pending[1]
+                            && !rg_nbr_bram_pending
+                            && !rg_evict_bram_pending
+                            && load_queue.hasReadSpace
+                            && !(isValid(rg_oc_nbr_loc)
                                   && vpLocIsLocal(fromMaybe(?, rg_next_pending_load), px, py)
                                   && w_pending_load_vp_map.kind == LOC_OFFCHIP)
-                            &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
+                            && !w_reconfiguring && !oc_read_active && configured == CONFIGURED;
+
+    // The pool and general readers share one issue body. Only the pool's
+    // terminal wait observes same-cycle data input, so only the general reader
+    // may publish a final storage read to same-cycle admission.
+    function Action issueLoad(Bool publish_final_read) = action
         rg_small_read_wait <= 0;
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
@@ -3025,6 +3076,7 @@ module mkBSV_PMU#(
                     Bool row_set_ends = (nk_val != NEXT_FRAME);
                     req_load_dealloc = last_rpt_pr && row_set_ends;
                     req_load_st = 0;
+                    if (last_rpt_pr) pw_capacity_parallel_issue.send();
                 end else if (rg_internal_repeat_max > 0) begin
                     Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
                     req_load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
@@ -3042,6 +3094,14 @@ module mkBSV_PMU#(
                 else if (nk_val == NEXT_SET) begin
                     VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
                     nxt = tagged Valid vpRefToLoc(np_ref, 0);
+                end
+                if (!rg_pr_reading && !rg_shuffle && !rg_passthrough
+                    && req_load_dealloc && !isValid(nxt)) begin
+                    if (publish_final_read) pw_capacity_final_read.send();
+                    else pw_capacity_pool_final_read.send();
+`ifdef STORAGE_CAPACITY_TRACE
+                    $display("[%0t] STORAGE_FINAL_ISSUE[%0d,%0d]", $time, px, py);
+`endif
                 end
                 if (rg_pr_reading) begin
                     let advance <- advanceParallelRead(loc, nxt, False, True);
@@ -3126,6 +3186,19 @@ module mkBSV_PMU#(
                 end
             end
         end
+    endaction;
+
+    // ConfigReg reader state does not serialize same-cycle admission.
+    // Preserve reader priority while granting the off-chip port to one user.
+    (* preempts = "accum_owner_start, (phase8_issue_load_req, phase8_issue_load_req_small)" *)
+    (* preempts = "(phase8_issue_load_req, phase8_issue_load_req_small), phase7_accum_rmw_req" *)
+    (* preempts = "(phase8_issue_load_req, phase8_issue_load_req_small), phase7_accum_drain_req" *)
+    rule phase8_issue_load_req (!rg_small_ready && issue_load_ready);
+        issueLoad(True);
+    endrule
+
+    rule phase8_issue_load_req_small (rg_small_ready && !small_terminal_waiting && issue_load_ready);
+        issueLoad(False);
     endrule
 
     (* preempts = "phase8_issue_load_rsp, phase7_accum_rmw_rsp" *)
@@ -3593,7 +3666,7 @@ module mkBSV_PMU#(
     // A parked neighbor burst retains its cursor but owns no memory port.
     // Rearm latency on resume: the counter otherwise reaches zero while held.
     (* preempts = "accum_owner_start, resume_offchip_neighbor" *)
-    (* preempts = "resume_offchip_neighbor, phase8_issue_load_req" *)
+    (* preempts = "resume_offchip_neighbor, (phase8_issue_load_req, phase8_issue_load_req_small)" *)
     rule resume_offchip_neighbor (!oc_read_active && isValid(rg_oc_nbr_loc)
             && neighbor_replies.notFull
             && rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
@@ -3638,7 +3711,7 @@ module mkBSV_PMU#(
     // ================================================================
     // Off-chip read pipeline — consume BRAM response
     // ================================================================
-    (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load_req" *)
+    (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), (phase8_issue_load_req, phase8_issue_load_req_small)" *)
     rule phase9_offchip_local (!rg_load_bram_pending[0] &&& oc_read_active &&& oc_read_lat_rem == 0
                                &&& rg_next_pending_load matches tagged Valid .loc
                                &&& !isValid(rg_oc_nbr_loc));
@@ -3674,6 +3747,7 @@ module mkBSV_PMU#(
                 dealloc: last_repeat && done_with_set,
                 next_issued: False, par_read: True
             }));
+            if (last_repeat) pw_capacity_parallel_arrival.send();
             // A row boundary may occur inside an off-chip page. Stop the
             // sequential stream there; the saved head resumes it next block.
             if (row_done || done_with_set) begin
@@ -3706,7 +3780,7 @@ module mkBSV_PMU#(
                 next_issued: False,
                 par_read: False
             };
-            load_buf.enq(pack(entry));
+            enqLoadBuf(entry);
             if (done_with_set) begin
                 oc_read_active <= False;
                 if (!isValid(nxt) && rg_internal_repeat_max > 0
@@ -3860,6 +3934,7 @@ module mkBSV_PMU#(
                 dealloc: last_repeat && frame_done,
                 next_issued: False, par_read: True
             }));
+            if (last_repeat) pw_capacity_parallel_arrival.send();
             if (frame_done) begin
                 cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
                 cnt_lines_read <= cnt_lines_read + 1;
@@ -3891,7 +3966,7 @@ module mkBSV_PMU#(
                 next_issued: False,
                 par_read: False
             };
-            load_buf.enq(pack(entry));
+            enqLoadBuf(entry);
         end
     endrule
 
@@ -4077,7 +4152,7 @@ module mkBSV_PMU#(
     (* preempts = "accum_owner_start, phase4_handle_req_data" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_rmw_req" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_drain_req" *)
-    (* preempts = "phase8_issue_load_req, phase4_handle_req_data" *)
+    (* preempts = "(phase8_issue_load_req, phase8_issue_load_req_small), phase4_handle_req_data" *)
     rule phase4_handle_req_data (rg_accum_owner_state == ACCUM_OWNER_IDLE &&& !owner_lookup_reserved
                                 &&& !isValid(rg_oc_nbr_loc) &&& !rg_evicting
                                 &&& !rg_nbr_bram_pending &&& neighbor_replies.notFull
@@ -4852,8 +4927,16 @@ module mkBSV_PMU#(
         end
     endrule
 
+    PulseWire pw_capacity_matrix_retired <- mkPulseWire;
+
     rule do_ack (retire_q.notEmpty);
         LoadBufEntry e = unpack(retire_q.first);
+        // Ordinary streams returned capacity at their final storage read.
+`ifdef STORAGE_CAPACITY_TRACE
+        if (!rg_shuffle && !rg_passthrough && !e.par_read
+            && e.dealloc && !isValid(e.next))
+            $display("[%0t] STORAGE_FINAL_RETIRED[%0d,%0d]", $time, px, py);
+`endif
         if (rg_shuffle && !isValid(e.next)) begin
             if (e.loc != rg_shuffle_read_tail)
                 $fatal(1, "PMU[%0d,%0d] shuffle bucket %0d ended before its stored tail", px, py, rg_shuffle_bucket);
@@ -4953,6 +5036,7 @@ module mkBSV_PMU#(
                             rg_par_head_in_mgroup <= 0;
                             rg_parallel_mgroup_idx <= 0;
                             rg_par_matrix_buffered <= False;
+                            pw_capacity_matrix_retired.send();
                             rg_par_matrix_et <= 0;
                             rg_par_matrix_head_st <= 0;
                             // Parallel-accum self-advance ends with the matrix;
@@ -5218,7 +5302,7 @@ module mkBSV_PMU#(
                               && !rg_accum_dirty
                               && !rg_accum_reducing;
 
-    rule snapshot_oc_credit_wanted (!w_reconfiguring && !w_restoring);
+    rule snapshot_oc_rd_credit_wanted (!w_reconfiguring && !w_restoring);
         Bool rd_w = False;
         if (isValid(rg_next_pending_load) && !oc_read_active && configured == CONFIGURED) begin
             VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
@@ -5229,7 +5313,11 @@ module mkBSV_PMU#(
         end
         rg_oc_rd_want_snap <= rd_w || neighbor_read_credit_wanted
             || (rg_accum_owner_state == ACCUM_OWNER_READ && rg_owner_mapping.kind == LOC_OFFCHIP);
+    endrule
 
+    // Split from the read snapshot: this one observes same-cycle data input,
+    // which may depend on the reader's final-read publication.
+    rule snapshot_oc_wr_credit_wanted (!w_reconfiguring && !w_restoring);
         Bool wr_w = False;
         if (rg_next_free matches tagged Valid .nf_guard
             &&& configured == CONFIGURED
@@ -5579,6 +5667,15 @@ module mkBSV_PMU#(
             configured <= CONFIGURED;
         end
     endmethod
+
+    method Bool capacity_pool_active() = rg_small_ready;
+    method UInt#(32) capacity_chunks_retired() = (pw_capacity_final_read ? 1 : 0) + (pw_capacity_pool_final_read ? 1 : 0)
+        + (pw_capacity_final_loaded ? 1 : 0);
+    method Bool capacity_final_read() = pw_capacity_final_read;
+    method UInt#(2) capacity_parallel_tiles_read() =
+        (pw_capacity_parallel_issue ? 1 : 0) + (pw_capacity_parallel_arrival ? 1 : 0);
+    method Bool capacity_matrix_retired() = pw_capacity_matrix_retired;
+    method Bool capacity_parallel() = rg_parallel_active;
 
     method Bool is_active();
         return rg_small_setup || rg_small_releasing || w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack;

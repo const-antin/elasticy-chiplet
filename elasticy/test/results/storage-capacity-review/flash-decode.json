@@ -1,0 +1,121 @@
+{
+ "recipe": "run_flow.py -e --chiplets --separate-chiplets 4x4 GRID_N=1 --elasticy-backend dam --dam-scalar-bits 4; DAM_MOCK_TENSOR_READS/WRITES=1; ELASTICY_BATCH=16 ELASTICY_SCALE_SEQ=1; one prep (candidate compiler) executed on both hardware trees",
+ "main": "72a99090 (unchanged)",
+ "runs": [
+  {
+   "run": "qwen-c1",
+   "program": "dynamic_combined_elasticy_fa",
+   "chunks": 1,
+   "packed_configs_md5": "ff36f686fa7b6b4004ba9fe93b0ae041",
+   "main": {
+    "execution_cycles": 146494,
+    "instructions": 228,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cand": {
+    "execution_cycles": 146502,
+    "instructions": 228,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cycle_change_percent": 0.005
+  },
+  {
+   "run": "chunked-c1",
+   "program": "dynamic_combined_elasticy_fa_chunked",
+   "chunks": 1,
+   "packed_configs_md5": "8fdbdd8b6067800894c0bae766ef9a93",
+   "main": {
+    "execution_cycles": 112328,
+    "instructions": 144,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cand": {
+    "execution_cycles": 112328,
+    "instructions": 144,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cycle_change_percent": 0.0
+  },
+  {
+   "run": "chunked-c2",
+   "program": "dynamic_combined_elasticy_fa_chunked",
+   "chunks": 2,
+   "packed_configs_md5": "9e2adff329276be5577dd95953ac8483",
+   "main": {
+    "execution_cycles": 95703,
+    "instructions": 154,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cand": {
+    "execution_cycles": 95687,
+    "instructions": 154,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cycle_change_percent": -0.017
+  },
+  {
+   "run": "chunked-c4",
+   "program": "dynamic_combined_elasticy_fa_chunked",
+   "chunks": 4,
+   "packed_configs_md5": "6e2a0285d85658c2f009ccf9d1a51786",
+   "main": {
+    "execution_cycles": 53663,
+    "instructions": 154,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cand": {
+    "execution_cycles": 53417,
+    "instructions": 154,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cycle_change_percent": -0.458
+  },
+  {
+   "run": "chunked-c8",
+   "program": "dynamic_combined_elasticy_fa_chunked",
+   "chunks": 8,
+   "packed_configs_md5": "fa9394da5b556a5cd5948328bfe1209f",
+   "main": {
+    "execution_cycles": 32149,
+    "instructions": 154,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cand": {
+    "execution_cycles": 32183,
+    "instructions": 154,
+    "design": "chiplet-4x4-n1",
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix",
+    "program_validation_passed": true,
+    "all_stages_completed": true
+   },
+   "cycle_change_percent": 0.106
+  }
+ ]
+}

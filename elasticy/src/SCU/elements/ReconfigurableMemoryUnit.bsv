@@ -21,8 +21,8 @@ function UInt#(32) smallPoolSlots(BufferizeConfig b);
     Bool scalar_accum = b.rank == 1 && b.accum_rank == tagged Valid 2;
     UInt#(32) minimum = 4;
     if (!scalar_accum) begin
-        // storage_limit counts references awaiting acceptance, not all live
-        // sets. Preserve room for queued read data, retirement, and pending
+        // Short streams use a bounded pipeline allowance above storage_limit.
+        // Preserve room for queued read data, retirement, and pending
         // writer/reference stages when replacing dynamic allocation by a pool.
         // All divisions below are elaboration-time constants, not a divider
         // on the configuration datapath.
@@ -55,7 +55,7 @@ function Bool useSmallPool(BufferizeConfig b);
     return b.size_hint >= 2 && b.size_hint <= fromInteger(valueOf(FRAMES_PER_SET)) && b.repeat_cfg.count > 0
                 && (!isValid(b.accum_rank) || pooledAccum(b)) && !isValid(b.parallel)
                 && !b.passthrough && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
-                && b.storage_limit <= fromInteger(valueOf(SETS))
+                && b.storage_limit > 0 && b.storage_limit <= fromInteger(valueOf(SETS))
                 && valueOf(FRAMES_PER_SET) >= 2;
 endfunction
 
@@ -109,52 +109,49 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
-    // Storage-limit chunk accounting. Single-writer canonicalization: the
-    // dequeue rules and set_new_config only pulse events, and canon_rank_count
-    // is the sole writer of rank_count_r. (The previous CReg shared between the
-    // two conflict_free dequeue rules raced: dequeue_and_pass's unconditional
-    // port-2 writeback could shadow dequeue_data_tile's port-3 increment -- or
-    // lose a same-cycle decrement -- whenever both rules fired in one cycle,
-    // silently corrupting the storage-limit count.)
-    Reg#(Int#(32)) rank_count_r <- mkConfigReg(0);
-    PulseWire pw_rank_inc   <- mkPulseWire;
+    // Own live chunks, including the chunk currently being filled. References
+    // accepted into active/lookahead readers retain their reservation until the
+    // final deallocating storage read; accepting a reference is not consumption.
+    Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
+    Reg#(UInt#(32)) rank_count_r <- mkConfigReg(0);
+    Reg#(StopToken) capacity_rank <- mkConfigReg(0);
+    Reg#(Bool) capacity_filling <- mkConfigReg(False);
+    PulseWire pw_rank_inc <- mkPulseWire;
     PulseWire pw_rank_reset <- mkPulseWire;
-    // Storage-limit credit refund, in units of rows-freed rather than a flat
-    // 1-per-ref pulse. A non-parallel bufferize sends exactly one dealloc-ref
-    // per stored row, so refunding 1 credit per arriving ref is exact. A
-    // parallel (Blocked_To_Linear / Linear_To_Blocked) bufferize instead
-    // batches an entire m-group's rows behind a small, fixed number of
-    // control refs (one initial trigger + one per extra chunk_col sub-block
-    // -- rg_par_chunks_per_mg total), so crediting 1 per ref badly
-    // undercounts: 8 rows can be spent per m-group while only ~2 refs ever
-    // arrive to refund it. Left uncorrected, credit drains by
-    // (rows_per_mgroup_or_n - chunks_per_mg) every m-group and never
-    // recovers, wedging admission of later matrices once the deficit
-    // exceeds storage_limit (see GH #10 follow-up: a single matrix works,
-    // but streaming a second one after it stalls partway through storing).
-    // Fix: track how many of the expected chunks_per_mg refs have arrived
-    // for the current m-group and, on the last one, refund the whole
-    // m-group's row count (heads_per_mg) in one lump -- exactly matching
-    // the rows actually consumed, independent of how few refs carried it.
-    Wire#(Int#(32)) w_rank_dec_amt <- mkDWire(0);
-
+    Wire#(UInt#(32)) w_rank_dec_amt <- mkDWire(0);
+    PulseWire capacity_stalled <- mkPulseWire;
+    // Admission is per whole stream: a stream reserves on its first stored
+    // tile, and once reserved its remainder is never capacity-stalled.
+    Reg#(Bool) capacity_pool <- mkConfigReg(False);
+    // Retile units have a fixed length from ParallelConfig, so their capacity
+    // is counted in tiles: a unit starts only if a whole unit fits, then each
+    // stored tile reserves one and each final-pass read returns one.
+    Reg#(Bool) capacity_tiles <- mkConfigReg(False);
+    Reg#(UInt#(32)) capacity_unit <- mkConfigReg(1);
     (* fire_when_enabled, no_implicit_conditions *)
     rule canon_rank_count;
         if (pw_rank_reset)
             rank_count_r <= 0;
-        else
-            rank_count_r <= rank_count_r + (pw_rank_inc ? 1 : 0) - w_rank_dec_amt;
+        else begin
+            UInt#(32) next_count = rank_count_r + (pw_rank_inc ? 1 : 0) - w_rank_dec_amt;
+            rank_count_r <= next_count;
+`ifdef STORAGE_CAPACITY_TRACE
+            if (pw_rank_inc || w_rank_dec_amt != 0 || capacity_stalled)
+                $display("[%0t] STORAGE_CAPACITY[%0d,%0d] reserve=%0d retire=%0d live=%0d limit=%0d stalled=%0d pool=%0d unit=%0d",
+                         $time, x, y, pack(pw_rank_inc), w_rank_dec_amt,
+                         next_count, storage_limit, pack(capacity_stalled), pack(capacity_pool), capacity_unit);
+            if (w_rank_dec_amt > rank_count_r + (pw_rank_inc ? 1 : 0)
+                || (pw_rank_inc && next_count > storage_limit && next_count - storage_limit > (capacity_pool ? 1 : 0)))
+                $fatal(1, "STORAGE_CAPACITY invariant failed");
+`endif
+        end
     endrule
-    Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
-    // Passthrough is a cut-through FIFO: it never emits a ref/token, so no
-    // dealloc ever comes back to refund a storage credit (see w_rank_dec_amt).
-    // Admitting against storage_limit therefore wedges the unit for good after
-    // exactly storage_limit chunk closes. Configs.bsv specifies the opposite --
-    // passthrough spills instead of backpressuring its producer -- so the limit
-    // simply does not gate admission here, the same way shuffle does not.
-    // Tracked separately from storage_limit itself because rank_count_r is
-    // signed: writing maxBound into the unsigned limit reads back as -1.
-    Reg#(Bool) rg_pt_unbounded <- mkConfigReg(False);
+    // Passthrough ignores storage_limit and holds no reservation: it spills
+    // rather than backpressuring its producer (credit-less cross-chip use).
+    Reg#(Bool) rg_passthrough_mode <- mkConfigReg(False);
+    // External-loop accumulation also ignores storage_limit: its consumer may
+    // retain arbitrarily many results before returning any reference.
+    Reg#(Bool) capacity_external_accum <- mkConfigReg(False);
 
     // Cut-through bypass arming (passthrough only).
     //
@@ -175,30 +172,10 @@ module mkMemoryUnit#(
     // This is the conservative rule -- it gives up the fast path for the remainder
     // of a stream that backpressured once -- but it cannot reorder.
     Reg#(Bool) rg_pt_bypass_armed <- mkConfigReg(False);
-    Reg#(Bool)    rg_par_credit_active     <- mkConfigReg(False);
-    Reg#(UInt#(8)) rg_par_chunks_per_mg    <- mkConfigReg(1);
-    Reg#(UInt#(8)) rg_par_heads_per_mg     <- mkConfigReg(1);
-    Reg#(UInt#(8)) rg_par_credit_ref_ctr   <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
     Reg#(Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset))) rg_shuffle_setup <- mkReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
-    // Release-on-end-token counts its single chunk once, whether it was closed by a
-    // max-rank stop token, by the trailing end token, or by both. Rearms per stream
-    // when the chunk is released, so back-to-back streams each get counted.
-    // Pulsed rather than written directly: dequeue_data_tile (set) and
-    // dequeue_and_pass (clear) are conflict_free and must share no state.
-    Reg#(Bool) rg_release_counted <- mkConfigReg(False);
-    PulseWire pw_release_counted_set <- mkPulseWire;
-    PulseWire pw_release_counted_clr <- mkPulseWire;
-
-    (* fire_when_enabled, no_implicit_conditions *)
-    rule canon_release_counted;
-        if (pw_release_counted_clr)
-            rg_release_counted <= False;
-        else if (pw_release_counted_set)
-            rg_release_counted <= True;
-    endrule
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
     // Output closure can precede the returned reference End in a routed loop.
@@ -283,7 +260,7 @@ module mkMemoryUnit#(
     // FIFO. Ignoring token indices in these modes also keeps an aliased data
     // End from being consumed by both the data and external-token rules.
     function Bool isExternalTokenInput(ChannelMessage cm);
-        return !rg_pt_unbounded && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
+        return !rg_passthrough_mode && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
     endfunction
 
     // Read external FIFO contents independently of internal token presentation.
@@ -345,7 +322,7 @@ module mkMemoryUnit#(
             pt_message = pt_head;
             pt_in_ready = isMyTile(pt_head) || isMyEndToken(pt_head);
         end
-    Bool pt_bypass_now = configured == CONFIGURED && rg_pt_unbounded
+    Bool pt_bypass_now = configured == CONFIGURED && rg_passthrough_mode
                          && rg_pt_bypass_armed && pt_out_space && pt_in_ready;
 
     // Data presentation must not depend on same-cycle token output capture.
@@ -358,9 +335,20 @@ module mkMemoryUnit#(
             Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
             if (!external_ref && data_port && !pt_bypass_now && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
+                // The active pool's free-slot FIFO is its capacity gate. An extra
+                // RMU gate here serializes scalar fill against same-cycle reclaim.
+                // If reservation fell back to general storage, retain this gate.
+                // A stream already filling holds its reservation to its stop.
+                // A final storage read this cycle frees its slot this cycle.
+                UInt#(32) live_now = rank_count_r
+                    - ((!capacity_tiles && pmu.capacity_final_read) ? 1 : 0);
+                Bool capacity_available = pmu.capacity_pool_active || capacity_filling
+                    || live_now + capacity_unit <= storage_limit;
+                Bool capacity_exempt = rg_shuffle || rg_passthrough_mode || capacity_external_accum;
+                if (isMyTile(cm) && !capacity_exempt && !capacity_available)
+                    capacity_stalled.send();
                 if (isMyEndToken(cm)
-                    || (isMyTile(cm) && (rg_shuffle || rg_pt_unbounded
-                                        || rank_count_r <= unpack(zeroExtend(pack(storage_limit))))))
+                    || (isMyTile(cm) && (capacity_exempt || capacity_available)))
                     pmu.data_in.datain(input_fifos[i].first);
             end
         end
@@ -380,45 +368,28 @@ module mkMemoryUnit#(
                 && (isMyTile(unpack(input_fifos[i].first))
                     || isMyEndToken(unpack(input_fifos[i].first)))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
-                // Chunk boundary for storage accounting. Normally st >= rank. A
-                // blocking (sentinel-rank, release-on-end-token) bufferize is one
-                // single chunk that closes on EITHER trigger -- and since its rank
-                // IS maxBound, "st >= rank" is exactly the max-rank stop token arm,
-                // so the two arms are just OR'd. rg_release_counted keeps a stream
-                // that carries both signals from being counted twice.
                 Bool is_et = isMyEndToken(cm);
                 if (is_et) rg_data_input_ended[1] <= True;
-                Bool boundary = False;
-                StopToken cm_st = 0;
-                if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}) begin
-                    cm_st = st;
-                    boundary = (st >= rank);
-                end
-                if (isReleaseOnEndTokenRank(rank)) begin
-                    boundary = (boundary || is_et) && !rg_release_counted;
-                    if (boundary)
-                        pw_release_counted_set.send();
-                end else if (is_et) begin
-                    // Rank-based modes already counted their final chunk on the last
-                    // tile; the trailing end token closes nothing extra.
-                    boundary = False;
-                end
-                if (boundary && !rg_shuffle) begin
-                    Bool is_accum_fill = False;
-                    if (rg_accum_rank matches tagged Valid .ar &&& cm_st <= ar)
-                        is_accum_fill = True;
-                    if (!is_accum_fill)
+                if (!rg_shuffle && !rg_passthrough_mode && !capacity_external_accum) begin
+                    if (!is_et && (capacity_tiles || !capacity_filling))
                         pw_rank_inc.send();
+                    // Accumulation addends belong to the same live result. Its
+                    // input closes at npDrain(ar), matching the PMU, not at the
+                    // lower fill/subpiece rank. ET never reserves an empty chunk.
+                    StopToken close_rank = capacity_rank;
+                    Bool boundary = is_et;
+                    if (cm.body matches tagged Tag_Data {.inner_data, .st, .*})
+                        boundary = st >= close_rank;
+                    capacity_filling <= !boundary;
                 end
                 // One beat in the spill path is enough to forbid the bypass for
                 // the rest of the stream: see rg_pt_bypass_armed.
-                if (rg_pt_unbounded) rg_pt_bypass_armed <= False;
+                if (rg_passthrough_mode) rg_pt_bypass_armed <= False;
                 input_fifos[i].deq;
             end
         end
     endrule
 
-    PulseWire pw_ref_consumed <- mkPulseWire;
 
     // A PMU token acceptance must retire its source FIFO in the same cycle.
     // Output forwarding can be blocked by accumulator/end-token rules even
@@ -434,9 +405,6 @@ module mkMemoryUnit#(
                 && isExternalTokenInput(unpack(input_fifos[i].first))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 if (isMyEndToken(cm)) rg_token_input_ended[1] <= True;
-                if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}
-                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
-                    pw_ref_consumed.send();
                 input_fifos[i].deq;
             end
         end
@@ -450,10 +418,6 @@ module mkMemoryUnit#(
         if (rg_self_loop_active[1]) begin
             if (rg_self_loop_counter[1] == rg_self_loop_repeat - 1) begin
                 rg_self_loop_active[1] <= False;
-                ChannelMessage orig_cm = unpack(rg_self_loop_token[1]);
-                if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
-                    &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
-                    pw_ref_consumed.send();
             end
             rg_self_loop_counter[1] <= rg_self_loop_counter[1] + 1;
         end else begin
@@ -606,27 +570,16 @@ module mkMemoryUnit#(
 
     endrule
 
-    rule refund_consumed_ref (pw_ref_consumed);
-        if (rg_par_credit_active) begin
-            // Lump-refund once every chunks_per_mg refs (see the
-            // rg_par_credit_* comment above canon_rank_count): earlier
-            // refs in the m-group refund nothing on their own, but
-            // nothing is lost -- the whole m-group's rows land in one
-            // shot on the last expected ref, well before the next
-            // matrix's store would otherwise stall on stale credit.
-            UInt#(8) next_ctr = rg_par_credit_ref_ctr + 1;
-            if (next_ctr >= rg_par_chunks_per_mg) begin
-                rg_par_credit_ref_ctr <= 0;
-                w_rank_dec_amt <= unpack(zeroExtend(pack(rg_par_heads_per_mg)));
-            end else begin
-                rg_par_credit_ref_ctr <= next_ctr;
-            end
-        end else begin
-            w_rank_dec_amt <= 1;
-        end
-        // Chunk released: rearm the release-on-end-token one-shot for the next
-        // stream through this unit.
-        pw_release_counted_clr.send();
+    rule refund_retired_chunks (!reconfiguring && configured == CONFIGURED
+                                && !rg_shuffle && !capacity_external_accum);
+        // Parallel accumulation may span several stored row groups in one
+        // logical result. The PMU admits one such matrix at a time.
+        if (pmu.capacity_matrix_retired && isValid(rg_accum_rank))
+            w_rank_dec_amt <= rank_count_r;
+        else if (capacity_tiles)
+            w_rank_dec_amt <= zeroExtend(pmu.capacity_parallel_tiles_read);
+        else if (!isValid(rg_accum_rank) || !pmu.capacity_parallel)
+            w_rank_dec_amt <= pmu.capacity_chunks_retired;
     endrule
 
     // ================================================================
@@ -654,7 +607,11 @@ module mkMemoryUnit#(
                     if (sh.data_output_idx == sh.index_output_idx)
                         $fatal(1, "shuffle data and index outputs must use distinct ports");
                     storage_limit <= maxBound;
-                    rg_pt_unbounded <= False;
+                    capacity_pool <= False;
+                    capacity_tiles <= False;
+                    capacity_unit <= 1;
+                    capacity_external_accum <= False;
+                    rg_passthrough_mode <= False;
                     rg_pt_bypass_armed <= False;
                     rank <= sh.rank;
                     new_rank = tagged Valid sh.rank;
@@ -663,10 +620,8 @@ module mkMemoryUnit#(
                     rg_self_loop_repeat <= 0;
                     rg_self_loop_active[1] <= False;
                     rg_self_loop_end_pending[1] <= False;
-                    rg_par_credit_active <= False;
-                    rg_par_credit_ref_ctr <= 0;
                     pw_rank_reset.send();
-                    pw_release_counted_clr.send();
+                    capacity_filling <= False;
                     configured <= SELECTED_BUT_NOT_CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     rg_ref_end_token_acked[0] <= False;
@@ -679,14 +634,63 @@ module mkMemoryUnit#(
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
                     rg_data_out_idx  <= buff.data_output_idx;
-                    storage_limit    <= useSmallPool(buff) ? smallPoolSlots(buff) : buff.storage_limit;
-                    rg_pt_unbounded  <= buff.passthrough;
+                    if (!buff.passthrough && buff.storage_limit == 0)
+                        $fatal(1, "Bufferize storage_limit must be positive");
+                    if (!buff.passthrough && !isValid(buff.accum_rank)
+                        &&& buff.parallel matches tagged Valid .pc) begin
+                        UInt#(32) heads = zeroExtend(pc.mode == Linear_To_Blocked
+                                                    ? pc.rows_per_mgroup : pc.n);
+                        StopToken matrix_rank = pc.mode == Linear_To_Blocked ? 4 : 2;
+                        UInt#(32) minimum = (buff.repeat_cfg.count > 1
+                                            && buff.repeat_cfg.rank >= matrix_rank)
+                                            ? heads * zeroExtend(pc.m) : heads;
+                        if (buff.storage_limit < minimum)
+                            $fatal(1, "Bufferize storage_limit=%0d below parallel atomic-group minimum=%0d",
+                                   buff.storage_limit, minimum);
+                    end
+                    StopToken cr = buff.rank;
+                    if (!buff.passthrough) begin
+                        if (buff.parallel matches tagged Valid .pc)
+                            cr = pc.mode == Linear_To_Blocked ? 1 : 2;
+                        if (buff.accum_rank matches tagged Valid .ar)
+                            cr = isValid(buff.parallel) ? ar : (ar >= 2 ? ar - 1 : 1);
+                    end
+                    capacity_rank <= cr;
+                    capacity_pool <= useSmallPool(buff);
+                    Bool tile_capacity = False;
+                    UInt#(32) unit = 1;
+                    UInt#(32) unit_count = buff.storage_limit;
+                    if (!buff.passthrough && !isValid(buff.accum_rank)
+                        &&& buff.parallel matches tagged Valid .pc) begin
+                        tile_capacity = True;
+                        unit = zeroExtend(pc.cols_per_chunk)
+                            * zeroExtend(pc.mode == Linear_To_Blocked ? pc.n : pc.rows_per_mgroup);
+                        if (unit == 0)
+                            $fatal(1, "Bufferize parallel unit must hold at least one tile");
+                        // One unit beyond the atomic group fully overlaps store
+                        // and read. More only races stores against the reads.
+                        UInt#(32) heads = zeroExtend(pc.mode == Linear_To_Blocked
+                                                     ? pc.rows_per_mgroup : pc.n);
+                        StopToken matrix_rank = pc.mode == Linear_To_Blocked ? 4 : 2;
+                        UInt#(32) atomic = (buff.repeat_cfg.count > 1
+                                            && buff.repeat_cfg.rank >= matrix_rank)
+                                           ? heads * zeroExtend(pc.m) : heads;
+                        unit_count = min(buff.storage_limit, atomic + 1);
+                    end
+                    capacity_tiles <= tile_capacity;
+                    capacity_unit <= unit;
+                    capacity_external_accum <= !buff.passthrough && isValid(buff.accum_rank)
+                        && buff.repeat_cfg.count == 0;
+                    UInt#(64) unit_limit = zeroExtend(unit_count) * zeroExtend(unit);
+                    storage_limit    <= useSmallPool(buff) ? smallPoolSlots(buff)
+                        : (unit_limit > zeroExtend(UInt#(32)'(maxBound)) ? maxBound : truncate(unit_limit));
+                    rg_passthrough_mode  <= buff.passthrough;
                     rg_pt_bypass_armed <= buff.passthrough;
                     rank             <= buff.rank;
                     new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
                     new_accum_rank    = buff.accum_rank;
-                    rg_accum_rank     <= buff.accum_rank;
+                    rg_accum_rank     <= buff.passthrough ? tagged Invalid : buff.accum_rank;
                     if (buff.passthrough) begin
                         rg_self_loop_repeat <= 0;
                     end else if (buff.repeat_cfg.count > 1) begin
@@ -698,26 +702,8 @@ module mkMemoryUnit#(
                     rg_self_loop_end_pending[1] <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
-                    if (buff.parallel matches tagged Valid .pc) begin
-                        // Mirrors BSV_PMU.bsv's own n_chunks/heads_per_mg split
-                        // (phase8_accept_token et al.): Blocked_To_Linear reads
-                        // rows_per_mgroup chunk_col sub-blocks of n heads each;
-                        // Linear_To_Blocked reads n sub-blocks of rows_per_mgroup
-                        // heads each. Either way, chunks_per_mg refs arrive per
-                        // m-group and heads_per_mg rows were actually stored for
-                        // it -- that's the amount to refund once every
-                        // chunks_per_mg refs.
-                        Bool l2b = (pc.mode == Linear_To_Blocked);
-                        rg_par_chunks_per_mg <= l2b ? pc.n : pc.rows_per_mgroup;
-                        rg_par_heads_per_mg  <= l2b ? pc.rows_per_mgroup : pc.n;
-                        rg_par_credit_active <= True;
-                    end else begin
-                        rg_par_credit_active <= False;
-                    end
-                    rg_par_credit_ref_ctr <= 0;
-
                     pw_rank_reset.send();
-                    pw_release_counted_clr.send();
+                    capacity_filling <= False;
                     configured <= CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     // A passthrough bufferize is a data-only self-draining FIFO: the
@@ -733,9 +719,13 @@ module mkMemoryUnit#(
             endcase
         end else begin
             configured <= NOT_SELECTED;
-            rg_pt_unbounded <= False;
+            capacity_pool <= False;
+            capacity_tiles <= False;
+            capacity_unit <= 1;
+            capacity_external_accum <= False;
+            rg_passthrough_mode <= False;
             rg_pt_bypass_armed <= False;
-            pw_release_counted_clr.send();
+            capacity_filling <= False;
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
             rg_data_input_ended[0] <= True;
@@ -743,8 +733,6 @@ module mkMemoryUnit#(
             rg_self_loop_repeat <= 0;
             rg_self_loop_active[1] <= False;
             rg_self_loop_end_pending[1] <= False;
-            rg_par_credit_active <= False;
-            rg_par_credit_ref_ctr <= 0;
         end
 
         Bool small_pool = False;

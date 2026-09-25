@@ -1285,11 +1285,34 @@ pub fn collect_pmu_cfg_for_group(
             // mirrored here so the compiler stops emitting configs its own
             // validator rejects. The default of 5 happens to satisfy small
             // parallel factors and silently fails larger ones.
+            let repeat_rank = std::env::var("HWSIM_REPEAT_RANK")
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(rk);
             if let Some(p) = &parallel {
                 let heads_per_mgroup =
                     if p.is_l2b { p.rows_per_mgroup as u32 } else { p.n as u32 };
                 if storage_limit < heads_per_mgroup {
                     storage_limit = heads_per_mgroup;
+                }
+                // Mirrors the RMU: a repeat at matrix rank keeps the whole
+                // matrix live. Retile capacity is counted in units (rows or
+                // blocks); one unit beyond this atomic group lets the next
+                // group store while this one drains, and the RMU uses no more.
+                let matrix_rank = if p.is_l2b { 4 } else { 2 };
+                let atomic = if repeat_count > 1 && repeat_rank >= matrix_rank {
+                    heads_per_mgroup * p.m as u32
+                } else {
+                    heads_per_mgroup
+                };
+                if accum_rank.is_none() && storage_limit < atomic {
+                    eprintln!("warning: Group {} Bufferize node {}: parallel storage_limit={} is below \
+                               the atomic group of {} units; the RMU will reject this configuration",
+                              sid, id, storage_limit, atomic);
+                } else if accum_rank.is_none() && storage_limit < atomic + 1 {
+                    eprintln!("warning: Group {} Bufferize node {}: parallel storage_limit={} is below \
+                               atomic group+1={}; retile stores will not fully overlap reads",
+                              sid, id, storage_limit, atomic + 1);
                 }
             }
 
@@ -1319,10 +1342,7 @@ pub fn collect_pmu_cfg_for_group(
                 // chunking is on. If the accum FLUSHES at one level and the
                 // repeat REPLAYS at another, the re-expansion desynchronises
                 // from the finals and the merge zip starves.
-                repeat_rank: std::env::var("HWSIM_REPEAT_RANK")
-                    .ok()
-                    .and_then(|v| v.parse::<u32>().ok())
-                    .unwrap_or(rk),
+                repeat_rank,
                 // A token-loop replay (self_loop_repeat / RepeatStatic) promotes the
                 // physical st by +1 on its last copy in dfsim (BufferNode
                 // `ref_message_for_repeat` and `RepeatStatic`, both unconditional).
