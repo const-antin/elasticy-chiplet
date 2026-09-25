@@ -14,6 +14,11 @@ Two modules, both in test/PMUPassthroughThroughputTest.bsv:
                                     handover to the spill path. Correctness only:
                                     its rate is bounded by the sink, not the PMU.
 
+And three correctness modules in test/PMUPassthroughFeedbackTest.bsv (GH #80):
+the data_in End arrives only after every tile has left data_out, as on a Scan
+feedback path, so a passthrough that holds back its newest tile deadlocks.
+The control module sends the End at once and validates the harness.
+
 Run from any directory with bsc on PATH. Logs are kept under
 elasticy/build/pmu-passthrough. A printed FAIL is an error even when Bluesim
 returns zero for $finish(0).
@@ -25,6 +30,12 @@ import re
 import subprocess
 
 TOPFILE = "test/PMUPassthroughThroughputTest.bsv"
+FEEDBACK_TOPFILE = "test/PMUPassthroughFeedbackTest.bsv"
+FEEDBACK_MODULES = ("mkPMUPassthroughFeedbackControlTest",
+                    "mkPMUPassthroughFeedbackTailTest",
+                    "mkPMUPassthroughFeedbackWindowTest",
+                    "mkPMUPassthroughFeedbackRecycleControlTest",
+                    "mkPMUPassthroughFeedbackRecycleTest")
 # Same green threshold membench uses for a sweep point (see point_color).
 MIN_DRAIN_PER_MILLE = 990
 DRAIN = re.compile(r"^Drain rate:\s+(\d+) / 1000", re.M)
@@ -33,12 +44,12 @@ PRE = re.compile(r"^Pre-stall rate:\s+(\d+) / 1000", re.M)
 POST = re.compile(r"^Post-stall rate:\s+(\d+) / 1000", re.M)
 
 
-def build_and_sim(root, build_root, module, timeout):
+def build_and_sim(root, build_root, module, timeout, topfile=TOPFILE):
     """Build and simulate one top module. Returns (stdout, sim_log_path)."""
     build = build_root / module
     build.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, LC_ALL="C", LANG="C")
-    make = ["make", f"TOPFILE={TOPFILE}", f"TOPMODULE={module}",
+    make = ["make", f"TOPFILE={topfile}", f"TOPMODULE={module}",
             f"BUILD_ROOT={build}", "NPROC=4",
             "BSC_LINK_FLAGS=-parallel-sim-link 4 -Xc++ -O0"]
     with (build / "build.log").open("w") as log:
@@ -74,6 +85,14 @@ def run_case(root, build_root, module, gate_rate, timeout):
                          f"has regressed; see {log}")
     print(f"{module}: PASSED, drain rate {rate}/1000"
           f"{'' if gate_rate else ' (sink-bound, not gated)'}", flush=True)
+
+
+def run_feedback_case(root, build_root, module, timeout):
+    """End only after all tiles left data_out; no rate is measured."""
+    result, log = build_and_sim(root, build_root, module, timeout, FEEDBACK_TOPFILE)
+    if result.returncode or "FAIL" in result.stdout or "PASSED" not in result.stdout:
+        raise SystemExit(f"{module}: simulation did not pass; see {log}")
+    print(f"{module}: PASSED", flush=True)
 
 
 def run_single_stall(root, build_root, module, gate, timeout):
@@ -127,7 +146,9 @@ def main():
     run_case(root, build_root, "mkPMUPassthroughBackpressureTest", False, args.timeout)
     run_single_stall(root, build_root, "mkPMUPassthroughSingleStallTest",
                      args.gate_single_stall, args.timeout)
-    print("PASS: passthrough cut-through rate and spill-path handover")
+    for module in FEEDBACK_MODULES:
+        run_feedback_case(root, build_root, module, args.timeout)
+    print("PASS: passthrough cut-through rate, spill-path handover and feedback tail")
     return 0
 
 

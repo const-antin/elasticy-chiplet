@@ -273,15 +273,22 @@ module mkBSV_PMU#(
     // streams to data_out without an external read token, ignoring stop-token/rank/
     // repeat/parallel/accum transforms; only end-token semantics are preserved.
     // The store side appends every tile to one continuous linked list (no per-chunk
-    // emit); the read side self-triggers from rg_head and follows the list, stalling
-    // on the not-yet-linked tail (NEXT_NONE while rg_pt_end_stored is False) and
-    // terminating only once the end-token tile has been stored (rg_pt_end_stored).
+    // emit); the read side self-triggers from rg_head and follows the list. It
+    // emits the not-yet-linked tail's payload (a preview) but does not follow or
+    // retire the tail until it is linked or rg_pt_end_stored is set. The stream
+    // ends once the end token has been stored (rg_pt_end_stored).
     Reg#(Bool) rg_passthrough <- mkConfigReg(False);
     // True once a self-triggered passthrough read is in flight (prevents re-trigger).
     Reg#(Bool) rg_pt_reading <- mkReg(False);
     // True once the end-token tile of the current passthrough stream has been stored,
     // so a NEXT_NONE link marks the real end rather than a still-growing tail.
     Reg#(Bool) rg_pt_end_stored <- mkReg(False);
+    // The frame at rg_next_pending_load was the write tail and has been previewed:
+    // its payload has been read and emitted, and the reader waits on that frame for
+    // its link. The next read of the frame resolves and retires it (pt_resolve).
+    // Without the preview, a passthrough on a Scan feedback path deadlocks: its
+    // data_in End can only arrive after the tail has gone around the loop (GH #80).
+    Reg#(Bool) rg_pt_tail_sent <- mkReg(False);
 
     // Blocking bufferize (GH issue #8): buffer the whole input stream as ONE
     // chunk and release it only when the data-input end token arrives
@@ -626,6 +633,8 @@ module mkBSV_PMU#(
     Reg#(Bool)                  rg_load_saved_dealloc <- mkRegU;
     Reg#(Bool)                  rg_load_saved_next_issued <- mkReg(False);
     Reg#(StopToken)             rg_load_saved_st     <- mkRegU;
+    Reg#(Bool)                  rg_load_saved_pt_preview <- mkReg(False);
+    Reg#(Bool)                  rg_load_saved_pt_resolve <- mkReg(False);
 
     // BRAM read pipeline registers -- eviction path
     Reg#(Bool)     rg_evict_bram_pending <- mkReg(False);
@@ -3025,6 +3034,11 @@ module mkBSV_PMU#(
     // progress simply does not fire, leaving the end-token rule free to run. This
     // only removes no-op firings -- when the guard is True the body behaved
     // identically before -- so no other mode's behavior changes.
+    //
+    // A tail that has not been previewed yet is not stalled: the body reads and
+    // emits its payload once (pt_preview) and sets rg_pt_tail_sent. Only after
+    // that does the reader wait here, so it still never spins.
+    Bool pt_preview_open = !rg_pt_tail_sent && !rg_pt_end_stored;
     Bool pt_issue_stalled = False;
     if (rg_passthrough &&& rg_next_pending_load matches tagged Valid .pt_loc) begin
         VPMapping pt_map = w_pending_load_vp_map;
@@ -3038,7 +3052,8 @@ module mkBSV_PMU#(
                     && rg_last_written.Valid.y == pt_loc.y
                     && rg_last_written.Valid.vp == pt_loc.vp
                     && rg_last_written.Valid.idx == pt_loc.idx);
-            pt_issue_stalled = pt_tail && !(rg_pt_end_stored && pt_nk == NEXT_NONE);
+            pt_issue_stalled = pt_tail && !(rg_pt_end_stored && pt_nk == NEXT_NONE)
+                               && !pt_preview_open;
         end
     end
 
@@ -3098,7 +3113,18 @@ module mkBSV_PMU#(
                         && rg_last_written.Valid.vp == loc.vp
                         && rg_last_written.Valid.idx == loc.idx));
             Bool pt_stall = pt_is_tail && !(rg_pt_end_stored && nk_val == NEXT_NONE);
-            if (nk_val != NEXT_PENDING && !pt_stall) begin
+            // Passthrough tail preview (GH #80). The guard above only protects the
+            // tail's LINK; its payload was committed by the store at least a cycle ago
+            // and is never written again. So read and emit the payload now, but do not
+            // follow or retire the frame: keep rg_next_pending_load on it and read it
+            // again once it is linked or the stream has ended. That second read
+            // (pt_resolve) takes the ordinary path below, so deallocation, page
+            // crossing and the trailing End are unchanged; only its payload is not
+            // presented again. Without the preview the newest tile waits for its
+            // successor or the data_in End, which deadlocks a Scan feedback loop.
+            // After the End has been stored the tail is read the ordinary way.
+            Bool pt_preview = pt_stall && pt_preview_open;
+            if ((nk_val != NEXT_PENDING && !pt_stall) || pt_preview) begin
                 mem_bram.portB.request.put(BRAMRequest {
                     write: False, responseOnWrite: False,
                     address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -3107,6 +3133,10 @@ module mkBSV_PMU#(
                 rg_load_saved_nk <= nk_val;
                 Bool next_issued = False;
                 rg_load_saved_loc <= loc;
+                rg_load_saved_pt_preview <= pt_preview;
+                rg_load_saved_pt_resolve <= rg_passthrough && rg_pt_tail_sent;
+                if (rg_passthrough)
+                    rg_pt_tail_sent <= pt_preview;
                 rg_pr_saved_tile_in_chunk <= rg_pr_tile_in_chunk;
                 rg_pr_saved_row_in_mgroup <= rg_pr_row_in_mgroup;
                 rg_pr_saved_chunk_col <= rg_pr_chunk_col;
@@ -3174,6 +3204,9 @@ module mkBSV_PMU#(
                         cnt_local_lines_read <= cnt_local_lines_read + 1;
                         cnt_lines_read <= cnt_lines_read + 1;
                     end
+                end else if (pt_preview) begin
+                    // The tail's successor is unknown: stay on this frame.
+                    rg_load_saved_nxt <= tagged Invalid;
                 end else begin
                     rg_load_saved_nxt <= nxt;
                     if (nxt matches tagged Valid .nloc
@@ -3296,11 +3329,15 @@ module mkBSV_PMU#(
             tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         end
 
+        // A preview computes its payload exactly like the read that later
+        // retires the frame, but frees nothing: that read owns the dealloc.
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
-            dealloc: load_dealloc,
+            dealloc: load_dealloc && !rg_load_saved_pt_preview,
             next_issued: rg_load_saved_next_issued,
-            par_read: rg_pr_saved_reading
+            par_read: rg_pr_saved_reading,
+            pt_preview: rg_load_saved_pt_preview,
+            pt_resolve: rg_load_saved_pt_resolve
         };
         load_buf.enq(pack(entry));
         rg_load_bram_pending[0] <= False;
@@ -3803,7 +3840,8 @@ module mkBSV_PMU#(
             load_buf.enq(pack(LoadBufEntry {
                 data: tt, loc: loc, next: tpl_1(advance),
                 dealloc: last_repeat && done_with_set,
-                next_issued: False, par_read: True
+                next_issued: False, par_read: True,
+                pt_preview: False, pt_resolve: False
             }));
             if (last_repeat) pw_capacity_parallel_arrival.send();
             // A row boundary may occur inside an off-chip page. Stop the
@@ -3836,7 +3874,8 @@ module mkBSV_PMU#(
                 data: tt, loc: loc, next: nxt,
                 dealloc: load_dealloc,
                 next_issued: False,
-                par_read: False
+                par_read: False,
+                pt_preview: False, pt_resolve: False
             };
             enqLoadBuf(entry);
             if (done_with_set) begin
@@ -3990,7 +4029,8 @@ module mkBSV_PMU#(
             load_buf.enq(pack(LoadBufEntry {
                 data: rsp_data, loc: sl.loc, next: tpl_1(advance),
                 dealloc: last_repeat && frame_done,
-                next_issued: False, par_read: True
+                next_issued: False, par_read: True,
+                pt_preview: False, pt_resolve: False
             }));
             if (last_repeat) pw_capacity_parallel_arrival.send();
             if (frame_done) begin
@@ -4022,7 +4062,8 @@ module mkBSV_PMU#(
                 data: rsp_data, loc: sl.loc, next: sl.next,
                 dealloc: nbr_load_dealloc,
                 next_issued: False,
-                par_read: False
+                par_read: False,
+                pt_preview: False, pt_resolve: False
             };
             enqLoadBuf(entry);
         end
@@ -4937,6 +4978,9 @@ module mkBSV_PMU#(
     // do_ack -> attach edge exists and the schedule stays acyclic.
     FIFOF#(LoadBufEntryBits) retire_q <- mkSizedFIFOF(2);
     Wire#(Maybe#(LoadBufEntryBits)) w_presented <- mkDWire(tagged Invalid);
+    // A pt_resolve entry is never presented: the frame's payload already left
+    // as its preview. attach hands it to retirement itself, as if acked.
+    PulseWire pw_retire_unpresented <- mkPulseWire;
 
     rule attach if (load_buf.notEmpty &&& retire_q.notFull);
         w_presented <= tagged Valid load_buf.first;
@@ -4948,11 +4992,14 @@ module mkBSV_PMU#(
             if (e.loc == rg_shuffle_read_tail)
                 e.data.st = rg_shuffle_out_st;
         end
-        w_data_out_msg <= tagged Valid pack(ChannelMessage {
-            body: tagged Tag_Data tuple3(
-                tagged Tag_Tile e.data.t, e.data.st, e.data.t_st),
-            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
-        });
+        if (e.pt_resolve)
+            pw_retire_unpresented.send();
+        else
+            w_data_out_msg <= tagged Valid pack(ChannelMessage {
+                body: tagged Tag_Data tuple3(
+                    tagged Tag_Tile e.data.t, e.data.st, e.data.t_st),
+                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+            });
     endrule
 
     // Is this the final data beat of the stream, i.e. the one the trailing
@@ -4975,7 +5022,7 @@ module mkBSV_PMU#(
     endfunction
 
     PulseWire do_deq <- mkPulseWire;
-    rule deq if (do_deq);
+    rule deq if (do_deq || pw_retire_unpresented);
         load_buf.deq;
     endrule
 
@@ -5025,9 +5072,11 @@ module mkBSV_PMU#(
             rg_data_et_pending[0] <= True;
         // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
         //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
-        `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
-        $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st));
-        cnt_data_out <= cnt_data_out + 1;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d preview=%0d resolve=%0d",
+        $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st,
+        pack(e.pt_preview), pack(e.pt_resolve)));
+        if (!e.pt_resolve)
+            cnt_data_out <= cnt_data_out + 1;
 
         if (rg_pr_reading) begin
             if (e.next matches tagged Valid .nloc) begin
@@ -5169,6 +5218,11 @@ module mkBSV_PMU#(
                     end
                 end
             end
+        end else if (e.pt_preview) begin
+            // The reader is still parked on this frame (rg_pt_tail_sent). Its
+            // pt_resolve read retires it and continues the stream; a preview
+            // carries no successor and must not end the read here.
+            noAction;
         end else if (rg_chained_chunks > 0) begin
             // The issue side has already started a later chunk. Retiring this
             // older chunk must neither reissue it nor consume another token.
@@ -5334,11 +5388,12 @@ module mkBSV_PMU#(
 
     // attach only presents while retire_q has room, so this enq always has a slot;
     // the watchdog exists because a dropped push would silently strand a page.
-    rule push_retire (ack_data_out &&& w_presented matches tagged Valid .eb);
+    rule push_retire ((ack_data_out || pw_retire_unpresented)
+                      &&& w_presented matches tagged Valid .eb);
         retire_q.enq(eb);
     endrule
     (* preempts = "push_retire, push_retire_failed" *)
-    rule push_retire_failed (ack_data_out &&& isValid(w_presented));
+    rule push_retire_failed ((ack_data_out || pw_retire_unpresented) &&& isValid(w_presented));
         $display("[%0t] PMU[%0d,%0d] BUG RETIRE_Q_PUSH_DROPPED", $time, px, py);
     endrule
 
@@ -5593,6 +5648,7 @@ module mkBSV_PMU#(
             rg_release_on_et <= False;
         rg_pt_reading <= False;
         rg_pt_end_stored <= False;
+        rg_pt_tail_sent <= False;
 
         if (parallel_cfg matches tagged Valid .pcfg) begin
             UInt#(16) heads_per_group = pcfg.mode == Linear_To_Blocked
