@@ -99,6 +99,14 @@ typedef enum { ACCUM_OWNER_IDLE, ACCUM_OWNER_LATENCY, ACCUM_OWNER_READ,
                ACCUM_OWNER_RESPONSE, ACCUM_OWNER_WRITE, ACCUM_OWNER_DONE }
     AccumOwnerState deriving (Bits, Eq, FShow);
 
+typedef struct {
+    Bool is_accum_fill;
+    Bool singleton_accum_term;
+    StopToken store_st;
+    StopEval stop;
+    Bool emit_now;
+} PMUStoreControl deriving (Bits, Eq, FShow);
+
 function PMUFrameId frpsMaxIdx(LocKind k);
     return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS) - 1)
                               : fromInteger(valueOf(FRAMES_PER_SET) - 1);
@@ -577,6 +585,10 @@ module mkBSV_PMU#(
 
     // Eviction tracking: single RegFile (merged ec_A/ec_B)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_A <- mkRegFileFull;
+    // EC contents outlive a physical lease. Accumulator fill pages, unused
+    // offers and passthrough pages never join a list: their retirement must
+    // not unlink metadata left by an earlier owner of the same SRAM set.
+    RegFile#(Bit#(SETS_LOG), Maybe#(VirtualPointer)) ec_member <- mkRegFileFull;
 
     Wire#(Maybe#(Tuple2#(Bit#(SETS_LOG), EvictListEntry))) w_ec_write_req <- mkDWire(tagged Invalid);
 
@@ -1011,6 +1023,7 @@ module mkBSV_PMU#(
     rule init_ec (!rg_ec_inited);
         let idx = rg_ec_init_idx;
         ec_A.upd(idx, ec_default);
+        ec_member.upd(idx, tagged Invalid);
         if (idx == fromInteger(valueOf(SETS) - 1))
             rg_ec_inited <= True;
         rg_ec_init_idx <= idx + 1;
@@ -1288,10 +1301,13 @@ module mkBSV_PMU#(
     // ================================================================
     (* preempts = "apply_evict_remove, apply_ec_patch" *)
     (* preempts = "apply_evict_remove, drain_ec_patch_overflow" *)
-    rule apply_evict_remove (fifo_evict_remove.notEmpty);
+    rule apply_evict_remove (fifo_evict_remove.notEmpty
+            && !fifo_ec_patch.notEmpty && !isValid(rg_ec_patch_overflow));
         PMUSetId s = fifo_evict_remove.first;
         fifo_evict_remove.deq;
         EvictListEntry entry = ec_read_A(s);
+        if (ec_member.sub(ec_idx(s)) != tagged Valid entry.vp)
+            $fatal(1, "eviction removal lost membership");
 
         if (!isValid(entry.prev_set))
             evict_head[entry.rank] <= entry.next_set;
@@ -1310,6 +1326,9 @@ module mkBSV_PMU#(
                 new_prev_set: tagged Valid entry.prev_set,
                 new_next_set: tagged Invalid
             }));
+        ec_member.upd(ec_idx(s), tagged Invalid);
+        // Retain the physical lease until its old links have been unlinked.
+        freelist.free_safe(s);
     endrule
 
     // ================================================================
@@ -1325,6 +1344,10 @@ module mkBSV_PMU#(
         StopToken evict_rank = unpack(extend(pack(tpl_2(tup))));
         VirtualPointer vp = tpl_3(tup);
         if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
+            if (isValid(ec_member.sub(ec_idx(phys_set)))
+                || evict_head[evict_rank] == tagged Valid phys_set)
+                $fatal(1, "duplicate neighbor eviction membership");
+            ec_member.upd(ec_idx(phys_set), tagged Valid vp);
             ec_write(phys_set, EvictListEntry {
                 vp: vp,
                 rank: evict_rank,
@@ -1564,6 +1587,58 @@ module mkBSV_PMU#(
         end
     endrule
 
+    // Keep readiness and execution on the same stop/emit calculation. In
+    // particular, parallel fill, singleton accumulation, passthrough, shuffle,
+    // and release-on-End do not all consume the ordinary token slot alike.
+    function PMUStoreControl storeControl(StopToken st);
+        Bool accum_active = isValid(rg_accum_rank);
+        StopToken ar = fromMaybe(0, rg_accum_rank);
+        Bool fill = accum_active && !rg_accum_filled && !rg_parallel_active
+                    && st < npDrain(ar);
+        Bool singleton = accum_active && !rg_accum_filled
+                         && st >= (rg_parallel_active ? ar : npDrain(ar));
+        StopToken store_st = singleton ? st - 1 : st;
+        StopToken eff_rank = rg_parallel_active
+            ? (rg_parallel_linear_to_blocked ? 1 : 2)
+            : (accum_active ? npSub(ar) : rg_rank);
+        StopEval se = processStopToken(store_st, eff_rank);
+        if (rg_release_on_et)
+            se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
+        return PMUStoreControl {
+            is_accum_fill: fill, singleton_accum_term: singleton,
+            store_st: store_st, stop: se,
+            emit_now: se.emit && !rg_passthrough && !rg_shuffle
+        };
+    endfunction
+
+    function Bool storeRemoteUpdateReady(VPStorageLoc loc);
+        Bool ready = True;
+        if (rg_last_written matches tagged Valid .prev) begin
+            if (loc.idx == 0 && !vpLocIsLocal(prev, px, py)) begin
+                let dir = routingDirection(px, py, prev.x, prev.y);
+                ready = False;
+                if (dir matches tagged Valid .d)
+                    ready = fifo_out_upd[pack(d)].notFull;
+            end
+        end
+        return ready;
+    endfunction
+
+    // GH #77: a rule that fires without committing still wins arbitration.
+    // Do not let a blocked store starve eviction patches or deferred NEXT_NONE
+    // writes, which can backpressure deallocation and output retirement.
+    // Method readiness remains implicit; off-chip demand is registered
+    // independently in snapshot_oc_wr_credit_wanted, not derived from this grant.
+    function Bool storeCanCommit(StopToken st, VPStorageLoc loc);
+        PMUStoreControl ctl = storeControl(st);
+        Bool token_ready = !(ctl.emit_now && !ctl.is_accum_fill
+                             && isValid(rg_pending_token_out[0]));
+        Bool destination_ready = vpLocIsLocal(loc, px, py)
+            ? (w_nf_vp_map.kind == LOC_ONCHIP || oc_wr_grant_w)
+            : noc_out_fifo.notFull;
+        return token_ready && storeRemoteUpdateReady(loc) && destination_ready;
+    endfunction
+
     (* preempts = "phase7_store, phase6b_prefer_onchip" *)
     // Retired pages must leave the eviction chain even under continuous stores.
     // Otherwise the removal queue fills and backpressures read retirement.
@@ -1577,6 +1652,7 @@ module mkBSV_PMU#(
                        &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
+                       &&& storeCanCommit(st_val, nf_guard)
                        &&& !(isValid(rg_accum_rank) && !rg_parallel_active
                             && nf_guard.idx == 0
                             && (!vpLocIsLocal(nf_guard, px, py) || w_nf_vp_map.kind == LOC_OFFCHIP)
@@ -1588,6 +1664,7 @@ module mkBSV_PMU#(
                        &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                        &&& !w_reconfiguring &&& !w_restoring);
         Tile store_tile = tile_data;
+        PMUStoreControl control = storeControl(st_val);
 
         Bool accum_active    = isValid(rg_accum_rank);
         StopToken accum_ar   = fromMaybe(0, rg_accum_rank);
@@ -1600,7 +1677,7 @@ module mkBSV_PMU#(
         // fill-complete branch and the virtual RMW traversal -- is restricted
         // to the non-parallel path. Parallel fill-pass set recording and the
         // matrix-terminator -> rg_accum_filled transition are handled explicitly.
-        Bool is_accum_fill = accum_fill_pass && !rg_parallel_active && st_val < npDrain(accum_ar);
+        Bool is_accum_fill = control.is_accum_fill;
         // Matrix terminator of the fill copy: the level just below the reduce
         // axis (accum_rank). For parallel accum this is where the fill completes.
         Bool par_accum_matrix_term = par_accum && accum_fill_pass
@@ -1631,12 +1708,8 @@ module mkBSV_PMU#(
         // Non-parallel singleton uses the oracle drain boundary (max(ar-1,1));
         // the parallel (PmuThenScatter) path keeps its drain-at-rank threshold so
         // its B2L fill st=2 (matrix close) is NOT mistaken for a singleton close.
-        Bool singleton_accum_term =
-            isValid(rg_accum_rank) && !rg_accum_filled
-            && st_val >= (rg_parallel_active ? accum_ar : npDrain(accum_ar));
-        StopToken store_st = singleton_accum_term
-                                ? (st_val - 1)
-                                : st_val;
+        Bool singleton_accum_term = control.singleton_accum_term;
+        StopToken store_st = control.store_st;
         TileSt store_t_st = (singleton_accum_term && rg_accum_reduces_t_st)
                                 ? satSubTileSt(t_st_val, 1)
                                 : t_st_val;
@@ -1647,18 +1720,13 @@ module mkBSV_PMU#(
         // not at the configured bufferize rank: a row (st>=1) for linear->blocked
         // and a sub-block (st>=2) for blocked->linear. Using the configured rank
         // (e.g. 3) under-captures heads and the strided read deadlocks.
-        StopToken eff_rank = rg_parallel_active
-                                 ? (rg_parallel_linear_to_blocked ? 1 : 2)
-                                 : (accum_active ? npSub(accum_ar) : rg_rank);
-        StopEval se = processStopToken(store_st, eff_rank);
+        StopEval se = control.stop;
         // Release-on-end-token (GH #8): the whole stream is one chunk. Tiles keep
         // their natural stop levels; the chunk closes on EITHER trigger. Keep the
         // emit that processStopToken just computed -- with eff_rank == maxBound it
         // is exactly the "st == maxBound" max-rank arm -- and let the trailing
         // Tag_EndToken beat supply the other arm (phase7_close_on_end_token).
         // Overwriting se wholesale here used to discard the max-rank arm.
-        if (rg_release_on_et)
-            se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
         // Passthrough is one continuous stream, not rank-sized chunks.
         // Preserve natural boundaries on both store and read paths.
         tt.st = rg_passthrough ? store_st : se.new_st;
@@ -1669,9 +1737,8 @@ module mkBSV_PMU#(
         // Passthrough appends one continuous linked list: never "emit" a chunk (so the
         // stream is not chopped into per-rank sub-streams and never gates on the token
         // slot). set_complete then follows only the natural set-full boundary below.
-        Bool emit_now = se.emit && !rg_passthrough;
+        Bool emit_now = control.emit_now;
         if (rg_shuffle) begin
-            emit_now = False;
             tt.st = min(st_val, rg_rank - 1);
             tt.t_st = min(t_st_val, rg_shuffle_logical_rank - 1);
         end
@@ -1681,20 +1748,7 @@ module mkBSV_PMU#(
         VPMapping loc_map = is_local ? w_nf_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
-        Bool need_remote_upd = False;
-        Bool remote_upd_ok = True;
-        if (rg_last_written matches tagged Valid .pv) begin
-            Bool new_set = loc.idx == 0;
-            Bool pv_local = vpLocIsLocal(pv, px, py);
-            if (new_set && !pv_local) begin
-                need_remote_upd = True;
-                let udir = routingDirection(px, py, pv.x, pv.y);
-                if (udir matches tagged Valid .udd)
-                    remote_upd_ok = fifo_out_upd[pack(udd)].notFull;
-                else
-                    remote_upd_ok = False;
-            end
-        end
+        Bool remote_upd_ok = storeRemoteUpdateReady(loc);
 
         Bool updated_mem = False;
 
@@ -2102,6 +2156,10 @@ module mkBSV_PMU#(
                 && !rg_passthrough) begin
                 StopToken evict_rank = effectiveEvictRank();
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
+                    if (isValid(ec_member.sub(ec_idx(loc_map.set)))
+                        || evict_head[evict_rank] == tagged Valid loc_map.set)
+                        $fatal(1, "duplicate local eviction membership");
+                    ec_member.upd(ec_idx(loc_map.set), tagged Valid loc.vp);
                     ec_write(loc_map.set, EvictListEntry {
                         vp: loc.vp,
                         rank: evict_rank,
@@ -4035,14 +4093,18 @@ module mkBSV_PMU#(
             next_ref: local_upd_msg.body.next_ref, kind: NEXT_SET }));
     endrule
 
-    rule process_staged_dealloc;
+    rule process_staged_dealloc (!fifo_nbr_evict_insert.notEmpty
+            && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
         VPMapping dref_map = resolveA(vp);
         if (dref_map.kind == LOC_OFFCHIP) begin
             oc_freelist.free_safe(dref_map.set);
         end else begin
-            freelist.free_safe(dref_map.set);
+            if (ec_member.sub(ec_idx(dref_map.set)) == tagged Valid vp)
+                fifo_evict_remove.enq(dref_map.set);
+            else
+                freelist.free_safe(dref_map.set);
             writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
         end
         fifo_pending_vp_free.enq(vp);
@@ -4620,16 +4682,16 @@ module mkBSV_PMU#(
     // Lazy eviction: triggered when data is waiting and rg_next_free is off-chip
     // ================================================================
 
-    function Maybe#(PMUSetId) findEvictCandidate();
+    function Maybe#(Tuple2#(EvictRank, PMUSetId)) findEvictCandidate();
 `ifdef DISABLE_PMU_EVICTION
         return tagged Invalid;
 `else
         StopToken my_evict_rank = effectiveEvictRank();
-        Maybe#(PMUSetId) candidate = tagged Invalid;
+        Maybe#(Tuple2#(EvictRank, PMUSetId)) candidate = tagged Invalid;
         for (Integer r = valueOf(NUM_EVICT_RANKS) - 1; r >= 0; r = r - 1) begin
             if (!isValid(candidate) && fromInteger(r) > my_evict_rank) begin
                 if (evict_head[r] matches tagged Valid .phys_set)
-                    candidate = tagged Valid phys_set;
+                    candidate = tagged Valid tuple2(fromInteger(r), phys_set);
             end
         end
         return candidate;
@@ -4648,17 +4710,21 @@ module mkBSV_PMU#(
     (* preempts = "accum_promote_prefetch, start_eviction" *)
     (* preempts = "accum_owner_start, start_eviction" *)
     rule start_eviction (rg_accum_owner_state == ACCUM_OWNER_IDLE
+                         &&& !fifo_evict_remove.notEmpty
+                         &&& !fifo_ec_patch.notEmpty &&& !isValid(rg_ec_patch_overflow)
                          &&& !rg_accum_bram_pending[1] &&& !rg_small_requested &&& !w_reconfiguring &&& rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
                          &&& vpLocIsLocal(nf, px, py)
                          &&& w_nf_vp_map.kind == LOC_OFFCHIP
                          &&& isValid(w_data_in_msg)
                          &&& !rg_evicting
-                         &&& findEvictCandidate() matches tagged Valid .cand_set);
+                         &&& findEvictCandidate() matches tagged Valid {.selected_rank, .cand_set});
         EvictListEntry cand = ec_read_A(cand_set);
         VPMapping cand_map = resolveA(cand.vp);
 
-        if (cand_map.kind == LOC_ONCHIP && cand_map.set == cand_set) begin
+        if (ec_member.sub(ec_idx(cand_set)) == tagged Valid cand.vp
+            && cand.rank == extend(selected_rank)
+            && cand_map.kind == LOC_ONCHIP && cand_map.set == cand_set) begin
             VPMapping nf_map = w_nf_vp_map;
 
             `PMU_L1(("[%0t] PMU[%0d,%0d] EVICT_START: src_set=%0d vp=%0d rank=%0d -> dst_oc_set=%0d",
@@ -4673,6 +4739,7 @@ module mkBSV_PMU#(
             rg_evict_phase <= 0;
             rg_next_free <= tagged Invalid;
             rg_current_vp_ref <= tagged Invalid;
+            ec_member.upd(ec_idx(cand_set), tagged Invalid);
 
             if (!isValid(cand.prev_set))
                 evict_head[cand.rank] <= cand.next_set;
@@ -4690,8 +4757,10 @@ module mkBSV_PMU#(
                     new_next_set: tagged Invalid
                 }));
         end else begin
-            // Stale head — advance past it
-            evict_head[cand.rank] <= cand.next_set;
+            // Use the selected list, not a rank left by a previous lease.
+            // A corrupt self-link must not monopolize store arbitration.
+            evict_head[selected_rank] <= (cand.rank == extend(selected_rank)
+                && cand.next_set != tagged Valid cand_set) ? cand.next_set : tagged Invalid;
         end
     endrule
 
@@ -4799,6 +4868,7 @@ module mkBSV_PMU#(
     (* preempts = "drain_pending_ack_dealloc, small_check_capacity" *)
     (* preempts = "drain_pending_ack_dealloc, accum_owner_start" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty
+            && (!rg_evicting || fifo_pending_ack_dealloc.first != rg_evict_vp)
             && (rg_accum_owner_state == ACCUM_OWNER_IDLE
                 || fifo_pending_ack_dealloc.first != rg_owner_request.body.loc.vp));
         VirtualPointer vp = fifo_pending_ack_dealloc.first;
@@ -4814,31 +4884,35 @@ module mkBSV_PMU#(
                 });
                 cnt_oc_sets_freed <= cnt_oc_sets_freed + 1;
             end else begin
-                freelist.free_safe(vp_map.set);
                 writeNextKind(onAddr(vp_map.set, 0), NEXT_PENDING);
                 // With no older removal or patch in flight, reclaim this
                 // entry immediately using the same unlink operation. The
                 // deferred path remains available when ordering is unsettled.
-                if (!fifo_evict_remove.notEmpty && !fifo_ec_patch.notEmpty
-                    && !isValid(rg_ec_patch_overflow)) begin
-                    EvictListEntry entry = ec_read_A(vp_map.set);
-                    if (!isValid(entry.prev_set))
-                        evict_head[entry.rank] <= entry.next_set;
-                    else begin
-                        PMUSetId prev = fromMaybe(?, entry.prev_set);
-                        EvictListEntry prev_entry = ec_read_A(prev);
-                        ec_write(prev, EvictListEntry {
-                            vp: prev_entry.vp, rank: prev_entry.rank,
-                            next_set: entry.next_set, prev_set: prev_entry.prev_set });
-                    end
-                    if (entry.next_set matches tagged Valid .nxt)
-                        fifo_ec_patch.enq(pack(EcPatch {
-                            target: nxt,
-                            new_prev_set: tagged Valid entry.prev_set,
-                            new_next_set: tagged Invalid }));
-                    `PMU_L1(("[%0t] PMU[%0d,%0d] FUSED_RECLAIM vp=%0d set=%0d", $time, px, py, vp, vp_map.set));
+                if (ec_member.sub(ec_idx(vp_map.set)) == tagged Valid vp) begin
+                    if (!fifo_evict_remove.notEmpty && !fifo_ec_patch.notEmpty
+                        && !isValid(rg_ec_patch_overflow)) begin
+                        EvictListEntry entry = ec_read_A(vp_map.set);
+                        if (!isValid(entry.prev_set))
+                            evict_head[entry.rank] <= entry.next_set;
+                        else begin
+                            PMUSetId prev = fromMaybe(?, entry.prev_set);
+                            EvictListEntry prev_entry = ec_read_A(prev);
+                            ec_write(prev, EvictListEntry {
+                                vp: prev_entry.vp, rank: prev_entry.rank,
+                                next_set: entry.next_set, prev_set: prev_entry.prev_set });
+                        end
+                        if (entry.next_set matches tagged Valid .nxt)
+                            fifo_ec_patch.enq(pack(EcPatch {
+                                target: nxt,
+                                new_prev_set: tagged Valid entry.prev_set,
+                                new_next_set: tagged Invalid }));
+                        `PMU_L1(("[%0t] PMU[%0d,%0d] FUSED_RECLAIM vp=%0d set=%0d", $time, px, py, vp, vp_map.set));
+                        ec_member.upd(ec_idx(vp_map.set), tagged Invalid);
+                        freelist.free_safe(vp_map.set);
+                    end else
+                        fifo_evict_remove.enq(vp_map.set);
                 end else
-                    fifo_evict_remove.enq(vp_map.set);
+                    freelist.free_safe(vp_map.set);
                 cnt_sets_freed <= cnt_sets_freed + 1;
             end
             fifo_pending_vp_free.enq(vp);
