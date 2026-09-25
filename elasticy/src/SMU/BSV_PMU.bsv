@@ -2472,8 +2472,20 @@ module mkBSV_PMU#(
             return tagged Invalid;
     endfunction
 
+    // An owner can act on a frame once its link has committed and, when the
+    // requester needs it, the successor is known.
+    function Bool ownerFrameReady(PMUNocMsg request, NextKind nk, Maybe#(VPStorageLoc) successor) =
+        nk != NEXT_PENDING && (!request.needs_successor || isValid(successor));
+
+    // GH #82: like phase7_store in #77, a rule that fires without acting still
+    // wins arbitration. An on-chip owner waiting for a successor link must not
+    // block retirement (drain_pending_ack_dealloc) or accumulation issue.
     rule accum_owner_read (rg_accum_owner_state == ACCUM_OWNER_READ
-            && (rg_owner_mapping.kind == LOC_ONCHIP || oc_rd_grant_w));
+            && (rg_owner_mapping.kind == LOC_ONCHIP
+                ? ownerFrameReady(rg_owner_request, accum_metadata_kind,
+                      accumSuccessor(rg_owner_request.body.loc, accum_metadata_kind,
+                                     accum_metadata_next, LOC_ONCHIP))
+                : oc_rd_grant_w));
         VPStorageLoc loc = rg_owner_request.body.loc;
         if (rg_owner_mapping.kind == LOC_ONCHIP) begin
             let addr = onAddr(rg_owner_mapping.set, loc.idx);
@@ -2482,7 +2494,7 @@ module mkBSV_PMU#(
                 accum_metadata_next, LOC_ONCHIP);
             // Links arrive on an independent channel. They must remain able
             // to commit while an owner waits for the requested successor.
-            if (nk != NEXT_PENDING && (!rg_owner_request.needs_successor || isValid(next_loc))) begin
+            if (ownerFrameReady(rg_owner_request, nk, next_loc)) begin
                 mem_bram.portB.request.put(BRAMRequest {
                     write: False, responseOnWrite: False, address: addr, datain: ? });
                 rg_owner_next <= next_loc;
@@ -2549,8 +2561,7 @@ module mkBSV_PMU#(
             Bool pipeline = owner_pipeline_slot && owner_lookup_reserved
                 && isValid(w_accum_vp_entry) && vpLocIsLocal(next_loc, px, py)
                 && w_accum_vp_map.kind == LOC_ONCHIP
-                && next_kind != NEXT_PENDING
-                && (!owner_next_request.needs_successor || isValid(successor));
+                && ownerFrameReady(owner_next_request, next_kind, successor);
             if (pipeline) begin
                 mem_bram.portB.request.put(BRAMRequest {
                     write: False, responseOnWrite: False, address: next_addr, datain: ? });
@@ -2578,7 +2589,7 @@ module mkBSV_PMU#(
             let nk <- oc_nk_bram.portB.response.get;
             let next_page <- oc_np_bram.portB.response.get;
             let next_loc = accumSuccessor(rg_owner_request.body.loc, nk, next_page, LOC_OFFCHIP);
-            if (nk != NEXT_PENDING && (!rg_owner_request.needs_successor || isValid(next_loc))) begin
+            if (ownerFrameReady(rg_owner_request, nk, next_loc)) begin
                 rg_owner_result <= accumUpdate(old, rg_owner_request);
                 rg_owner_next <= next_loc;
                 rg_accum_owner_state <= ACCUM_OWNER_WRITE;
