@@ -4064,7 +4064,15 @@ module mkBSV_PMU#(
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
-            ? neighbor_effective_nk != NEXT_PENDING : !oc_read_active);
+            ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
+    // Charge the storage owner for each admitted off-chip read burst, just
+    // like a local read. A parked burst retains its paid admission when it
+    // resumes; incoming requests must not start reads on the issuer's credit.
+    Bool neighbor_read_credit_wanted = isValid(neighbor_req_dir)
+        && neighbor_req_map.kind == LOC_OFFCHIP && !oc_read_active
+        && !isValid(rg_oc_nbr_loc) && !rg_evicting
+        && rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
+        && !rg_nbr_bram_pending && !rg_load_bram_pending[1] && neighbor_replies.notFull;
 
     (* preempts = "accum_owner_start, phase4_handle_req_data" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_rmw_req" *)
@@ -4629,7 +4637,10 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_rmw_rsp, do_eviction_finish_step" *)
     (* preempts = "phase7_accum_drain_rsp, do_eviction_finish_step" *)
     (* preempts = "phase8_issue_load_rsp, do_eviction_finish_step" *)
-    rule do_eviction_finish_step (rg_evicting &&& rg_evict_bram_pending);
+    // Hold the SRAM response and mapping until the off-chip write is granted.
+    // Eviction copies consume the same per-tile write budget as normal stores
+    // and owner RMW; copying metadata is part of that tile transaction.
+    rule do_eviction_finish_step (rg_evicting &&& rg_evict_bram_pending &&& oc_wr_grant_w);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile tt = unpack(raw);
         NextKind nk = rg_evict_saved_nk;
@@ -5216,7 +5227,8 @@ module mkBSV_PMU#(
                 rd_w = (loc_map.kind == LOC_OFFCHIP);
             end
         end
-        rg_oc_rd_want_snap <= rd_w || (rg_accum_owner_state == ACCUM_OWNER_READ && rg_owner_mapping.kind == LOC_OFFCHIP);
+        rg_oc_rd_want_snap <= rd_w || neighbor_read_credit_wanted
+            || (rg_accum_owner_state == ACCUM_OWNER_READ && rg_owner_mapping.kind == LOC_OFFCHIP);
 
         Bool wr_w = False;
         if (rg_next_free matches tagged Valid .nf_guard
@@ -5234,7 +5246,9 @@ module mkBSV_PMU#(
                 && !(isValid(rg_accum_rank) && !rg_parallel_active
                      && loc.idx == 0 && rg_accum_reclaim_grace != 0);
         end
-        rg_oc_wr_want_snap <= wr_w || (rg_accum_owner_state == ACCUM_OWNER_WRITE && rg_owner_mapping.kind == LOC_OFFCHIP);
+        rg_oc_wr_want_snap <= wr_w
+            || (rg_evicting && rg_evict_bram_pending)
+            || (rg_accum_owner_state == ACCUM_OWNER_WRITE && rg_owner_mapping.kind == LOC_OFFCHIP);
     endrule
 
     rule small_begin_release (rg_small_ready && rg_data_stream_closed && rg_token_stream_closed
@@ -5571,6 +5585,8 @@ module mkBSV_PMU#(
     method Action print_stats();
         $display("OWNER_PIPELINE issued=%0d forwarded=%0d", cnt_owner_pipelined, cnt_owner_forwarded);
         $display("ISSUER_WINDOW overlap=%0d", cnt_accum_overlap);
+        $display("OFFCHIP_TRANSACTIONS stores=%0d reads=%0d eviction_writes=%0d",
+                 cnt_offchip_tiles_written, cnt_offchip_tiles_read, cnt_evicted_tiles_written);
         if (`PMU_PERF_COUNTERS_DISPLAY != 0) begin
             UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
             UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());

@@ -7,17 +7,24 @@ neighbor/off-chip throughput opportunities are recorded in
 ## Qualification in progress
 
 - Independent forwarding: PR71's scheduling correction is applied in 52c3f95b.
-  Its three sustained-lane scenarios pass on current main; full throughput120
-  and shuffle57 run separately in `/private/tmp/pmu-forwarding-{throughput,shuffle}`.
+  Its three sustained-lane scenarios pass on current main. Full shuffle57 passes
+  with every result field unchanged; throughput120 is still running. Artifacts:
+  `/private/tmp/pmu-forwarding-{throughput,shuffle}`.
   The forwarding source remains frozen in `/private/tmp/elasticy-pmu-forwarding`.
 - Write arbitration: a5f216c0 separates the DAM pool's read and write cursors.
   New write-only/sparse-refill and mixed-direction tests reproduce starvation
   on the old cursor and pass after the fix. The full Rust suite passes when run
   with its required Unix-socket access. Evidence: `test/results/pmu-credit-followups/arbitration.json`.
-- Eviction credit accounting: `PMUEvictionCreditTest` is being qualified against
-  old behavior before the correction. It fills leased pages, withholds write
-  credits while local allocation requires eviction, then checks original virtual
-  pages and local data after credits resume. No passing eviction-fix claim yet.
+- Eviction credit accounting: the negative control completes eviction without
+  write credits. The correction holds the SRAM response/mapping until a write
+  grant and advertises the pending copy. Initial stalling and data checks pass;
+  the final four-case fixture is still being qualified.
+- Neighbor off-chip reads: the user authorized this additional correction after
+  the fixture exposed readback without owner read credits. A corrected fixture
+  reproduces that bypass; its earlier timeout was a testbench scheduling cycle
+  fixed by separating the watchdog from the cycle-counter rule. The production
+  correction gates owner admission on a read credit and advertises queued remote
+  reads. A parked burst retains its paid admission. Final qualification is pending.
 
 The credit worktree is `/private/tmp/elasticy-pmu-credits`. It is separate from
 the frozen forwarding sweeps. Do not publish the combined change until eviction
@@ -37,3 +44,13 @@ blocked input/output, idle preallocation and competing PMUs under registered
 arbitration. Measure both first-tile latency and sustained throughput. Only add
 banking if those measurements justify it, with explicit capacity and in-flight
 grant accounting. No PR74 credit bank is included in these fixes.
+
+## Accounting contract
+
+Ordinary reads consume a credit per admitted burst, matching local PMU reads.
+Owner RMW consumes its own read/write credits; ordinary stores and eviction
+copies consume one write credit per tile. Metadata copied with the tile belongs
+to that transaction. The requester does not pay for another PMU's off-chip work.
+Correctly enforcing previously bypassed credits can increase measured latency
+under a binding bandwidth limit; report that separately from regressions in
+resident or uncontended execution.

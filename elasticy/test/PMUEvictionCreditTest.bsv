@@ -27,6 +27,12 @@ module mkPMUEvictionCreditTest(Empty);
     Reg#(UInt#(32)) pressure_start <- mkReg(0);
     Reg#(Bool) released <- mkReg(False);
     Reg#(UInt#(32)) period <- mkReg(16);
+    Reg#(Bool) registered_grants <- mkReg(False);
+    Reg#(Bool) delayed_grant <- mkReg(False);
+    Reg#(Bool) delayed_read_grant <- mkReg(False);
+    Reg#(UInt#(32)) read_start <- mkReg(0);
+    Reg#(Bool) reads_released <- mkReg(False);
+    Reg#(UInt#(32)) blocked_read_wants <- mkReg(0);
     Reg#(UInt#(32)) write_grants <- mkReg(0);
     Reg#(UInt#(32)) read_grants <- mkReg(0);
     Reg#(UInt#(32)) blocked_wants <- mkReg(0);
@@ -36,18 +42,31 @@ module mkPMUEvictionCreditTest(Empty);
 
     rule tick;
         cycle <= cycle + 1;
-        if (cycle == 30000) $fatal(1, "FAIL eviction credit timeout local=%0d remote=%0d", local_received, remote_received);
+    endrule
+    rule watchdog (cycle == 30000);
+        $fatal(1, "FAIL eviction credit timeout local=%0d remote=%0d", local_received, remote_received);
     endrule
     rule release_credits (pressure_start != 0 && cycle == pressure_start + 400);
         if (blocked_wants < 32) $fatal(1, "FAIL eviction did not request blocked credits");
         released <= True;
     endrule
+    rule release_read_credits (read_start != 0 && cycle == read_start + 400);
+        if (blocked_read_wants < 32) $fatal(1, "FAIL neighbor reader did not request owner credits");
+        reads_released <= True;
+    endrule
     rule credits;
-        Bool grant = released && cycle % period == 0 && rmu.offchip_write_credit_wanted;
+        Bool requested = released && cycle % period == 0 && rmu.offchip_write_credit_wanted;
+        delayed_grant <= requested;
+        Bool grant = registered_grants ? delayed_grant : requested;
         rmu.offchip_write_credit_grant(grant);
-        rmu.offchip_read_credit_grant(rmu.offchip_read_credit_wanted);
+        Bool read_requested = reads_released && cycle % period == 0 && rmu.offchip_read_credit_wanted;
+        delayed_read_grant <= read_requested;
+        Bool read_grant = registered_grants ? delayed_read_grant : read_requested;
+        rmu.offchip_read_credit_grant(read_grant);
         if (grant) write_grants <= write_grants + 1;
-        if (rmu.offchip_read_credit_wanted) read_grants <= read_grants + 1;
+        if (read_grant) read_grants <= read_grants + 1;
+        if (read_start != 0 && !reads_released && rmu.offchip_read_credit_wanted)
+            blocked_read_wants <= blocked_read_wants + 1;
         if (pressure_start != 0 && !released && rmu.offchip_write_credit_wanted)
             blocked_wants <= blocked_wants + 1;
     endrule
@@ -81,6 +100,7 @@ module mkPMUEvictionCreditTest(Empty);
     endrule
     rule check_remote;
         let raw <- rmu.pmu_noc_out.get;
+        if (!reads_released) $fatal(1, "FAIL neighbor off-chip read completed without owner credits");
         PMUNocMsg m = unpack(raw);
         UInt#(32) i = remote_received % frames;
         if (!m.is_load || m.operation != NocData || remote_received >= 2 * frames
@@ -103,6 +123,8 @@ module mkPMUEvictionCreditTest(Empty);
         action
             let fast <- $test$plusargs("fast");
             period <= fast ? 1 : 16;
+            let registered_arg <- $test$plusargs("registered");
+            registered_grants <= registered_arg;
         endaction
         await(reserved == fromInteger(valueOf(SETS)));
         for (index <= 0; index < 2 * frames; index <= index + 1) action
@@ -127,14 +149,18 @@ module mkPMUEvictionCreditTest(Empty);
             ins[0].enq(pack(ChannelMessage {body: tagged Tag_Data tuple3(
                 tagged Tag_Tile zeroExtend(pack(index + 100)), index == frames ? 1 : 0, 0), id: gid}));
         await(local_received == frames + 1);
+        read_start <= cycle;
         rmu.pmu_in_req_data[0].put(pack(msgReqLoad(0, 1, pages[0], 0, 0)));
         await(remote_received == frames);
         rmu.pmu_in_req_data[0].put(pack(msgReqLoad(0, 1, pages[1], 0, 0)));
         await(remote_received == 2 * frames);
         delay(16);
         action
-            if (write_grants < 2 * frames || read_grants < 2 * frames)
-                $fatal(1, "FAIL eviction did not consume credits writes=%0d reads=%0d", write_grants, read_grants);
+            // Ordinary read credits pay for a page burst, while writes pay
+            // per tile. The runner verifies the actual off-chip counters too.
+            rmu.print_stats();
+            if (write_grants < 2 * frames || read_grants < 2)
+                $fatal(1, "FAIL missing owner credits writes=%0d reads=%0d", write_grants, read_grants);
             $display("PASS eviction credits local=%0d remote=%0d grants=%0d/%0d period=%0d cycles=%0d",
                      local_received, remote_received, write_grants, read_grants, period, cycle);
         endaction
