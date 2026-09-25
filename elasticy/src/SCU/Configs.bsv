@@ -1034,6 +1034,22 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
     StopToken rank;
+    // storage_limit counts whole live streams. A stream reserves on its first
+    // stored tile and keeps its slot through its stop, so it is never
+    // capacity-stalled mid-stream. Ordinary streams return the slot at their
+    // final deallocating storage read, never at reference acceptance, so
+    // equal-length streams of N tiles retain at most storage_limit * N tiles
+    // in storage plus up to one set of read-out tail in the PMU output buffer.
+    // Parallel (retile) units have a fixed length, so they are admitted only
+    // when a whole unit fits and return tiles as final-pass reads leave
+    // storage. They use at most one unit beyond their atomic group, which
+    // already overlaps store and read fully. Parallel accumulation releases
+    // at matrix retirement.
+    // Passthrough and external-loop accumulation (repeat count 0) ignore
+    // storage_limit: their output may be retained arbitrarily long.
+    // Eligible short pools retain max(storage_limit, bounded pipeline allowance).
+    // Transport FIFOs, empty allocations, hosted pages and frees in transit are
+    // separate resources; this is not a bound on physical allocator occupancy.
     UInt#(32) storage_limit;
     UInt#(16) size_hint;
     UInt#(TLog#(NUM_PORTS))  token_output_idx;
@@ -1049,8 +1065,9 @@ typedef struct {
     // Passthrough (cut-through streaming) mode: the bufferize forwards data to its
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).
-    // In this mode stop-token/rank/repeat/parallel/accum are all ignored; only
-    // end-token semantics are preserved. See CrossChipCompilerRequirements.md.
+    // storage_limit is ignored. Original stop levels are preserved;
+    // repeat/parallel/accum transforms are disabled in this mode.
+    // See CrossChipCompilerRequirements.md.
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
