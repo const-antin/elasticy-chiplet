@@ -25,7 +25,7 @@ struct HeldTile {
 
 #[context_macro]
 pub struct TiledReshape {
-    chunk_size: u8,
+    chunk_size: u16,
     num_cols: u8,
     num_rows: u8,
     pad_tile: Tile,
@@ -34,7 +34,7 @@ pub struct TiledReshape {
     held: Option<HeldTile>,
     col_rank: u8,
     row_rank: u8,
-    count_rank: u8,
+    count_rank: u16,
     started_padding: bool,
     /// BSV `et > 0`: stream ended before the rank-3 grid was filled.
     pending_end: bool,
@@ -46,7 +46,7 @@ pub struct TiledReshape {
 
 impl TiledReshape {
     pub fn new(
-        chunk_size: u8,
+        chunk_size: u16,
         num_cols: u8,
         num_rows: u8,
         pad_tile: Tile,
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn tiled_reshape_pads_ragged_groups_at_origin_with_backpressure() {
-        for chunks in [2u8, 4, 8, 16] {
+        for chunks in [2u16, 4, 8, 16] {
             let mut builder = ProgramBuilder::default();
             let (send, input) = builder.bounded(1);
             let (output, recv) = builder.bounded(1);

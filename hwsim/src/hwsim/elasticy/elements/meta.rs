@@ -317,7 +317,7 @@ impl MetaUnitExtra {
 
 pub struct MetaUnit {
     cfg: RefCell<Option<Cfg>>,
-    repeat_count: [Rc<Reg<u8>>; NUM_THREADS],
+    repeat_count: [Rc<Reg<u16>>; NUM_THREADS],
     counter_next: [Rc<Reg<u16>>; NUM_THREADS],
     toggle: [Rc<Reg<bool>>; NUM_THREADS],
     end_seen: [Rc<Reg<bool>>; NUM_THREADS],
@@ -336,7 +336,7 @@ pub struct MetaUnit {
 impl MetaUnit {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        repeat_count: [Rc<Reg<u8>>; NUM_THREADS],
+        repeat_count: [Rc<Reg<u16>>; NUM_THREADS],
         counter_next: [Rc<Reg<u16>>; NUM_THREADS],
         toggle: [Rc<Reg<bool>>; NUM_THREADS],
         end_seen: [Rc<Reg<bool>>; NUM_THREADS],
@@ -1896,7 +1896,7 @@ mod tests {
         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
         let extra = MetaUnitExtra::new(sim);
         let unit = Rc::new(MetaUnit::new(
-            sim.reg_bank::<u8, NUM_THREADS>(0),
+            sim.reg_bank::<u16, NUM_THREADS>(0),
             sim.reg_bank::<u16, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(false),
             sim.reg_bank::<bool, NUM_THREADS>(true),
@@ -1977,7 +1977,7 @@ mod tests {
             let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo_with_capacity(cap)).collect();
             let extra = MetaUnitExtra::new(sim);
             let unit = Rc::new(MetaUnit::new(
-                sim.reg_bank::<u8, NUM_THREADS>(0),
+                sim.reg_bank::<u16, NUM_THREADS>(0),
                 sim.reg_bank::<u16, NUM_THREADS>(0),
                 sim.reg_bank::<bool, NUM_THREADS>(false),
                 sim.reg_bank::<bool, NUM_THREADS>(true),
@@ -2323,7 +2323,7 @@ mod tests {
                 .collect();
             let extra = MetaUnitExtra::new(&mut sim);
             let unit = Rc::new(MetaUnit::new(
-                sim.reg_bank::<u8, NUM_THREADS>(0),
+                sim.reg_bank::<u16, NUM_THREADS>(0),
                 sim.reg_bank::<u16, NUM_THREADS>(0),
                 sim.reg_bank::<bool, NUM_THREADS>(false),
                 sim.reg_bank::<bool, NUM_THREADS>(true),

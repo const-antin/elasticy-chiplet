@@ -619,6 +619,18 @@ fn parse_to_nodes_graph_inner(
                                         n_outputs: 1,
                                     }
                                 }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Softplus(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Softplus(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::Exp(_) => {
                                     TypelessFunction {
                                         operations: vec![(

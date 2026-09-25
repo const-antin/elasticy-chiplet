@@ -92,8 +92,8 @@ architecture or block length is presented as the checkpoint's trained setup.
 STeP specializes the graph to configured lengths. It statically unrolls batch
 and heads, shares KV heads across query groups, and computes all input-dependent
 layer operations in the simulator. Constant RoPE tables and signed permutation
-matrices are host-generated. Context concatenation uses constant row-embedding
-matrices. Full matrices are tiles; this prioritizes semantic validation and can
+matrices are host-generated. Projected K/V concatenation uses constant column-embedding
+matrices. Every GEMM explicitly uses a transposed RHS (`A @ Bᵀ`). Full matrices are tiles; this prioritizes semantic validation and can
 be expensive for long contexts. There is no persistent cache, hardware mapping,
 tile-limit verification or performance claim. The runner reuses the small
 native-operator wrapper in `../mamba-dit-semantics/probe.py`.
@@ -189,3 +189,46 @@ simulation. A future tiled lowering must preserve full-activation barriers.
 Retained phased artifacts use output directories
 `artifacts/dflash-layer/published-c64-d16-phased` and
 `artifacts/dflash-layer/small-c5-d16-phased`; pass those via `--out` to reproduce.
+
+Current transposed-GEMM numerical and structural dfsim results, including the
+remaining MLP stream mismatch, are recorded in the
+[model overview](../new-models/README.md#follow-up-taylor-lowering-and-explicit-transposed-gemms).
+## Rolled head schedule
+
+Use `--schedule rolled --dtype float32` to stream heads through shared operators.
+Five phases perform input normalization, KV projection, Q projection, attention,
+and the MLP. Each KV head is projected once, then replayed for its GQA query
+group. Per-head output projections are summed by a streaming `Accum`.
+No implicit 16-way GEMM expansion is assumed: multiple GEMMs within a phase
+can pipeline, and each GEMM has one explicit lane. Batch instances remain
+unrolled. This changes scheduling, not the checkpoint architecture.
+
+For the published dimensions at B=1, C=64, D=16, the graph has **174 nodes**;
+all eight float32 numerical comparisons pass, including final output with
+maximum absolute error 1.08e-6. Small tests cover C/D pairs (0,1), (5,3),
+(9,16), B=2, KV=1 and Q=KV. Increasing heads from Q4/KV2 to Q32/KV8
+does not increase graph node count. Tensor storage still grows with head count
+and context length. The largest logical cut is **1,056 bf16 16x16 tiles**,
+excluding diagnostic stores, weights, and allocator overhead.
+
+Packing, placement and `PackedConfigs.bsv` generation pass for
+`designs/monolithic-n4-4x4.json` (physical 4x4, local GRID_N=1).
+These are not hardware execution or hardware latency results. Dfsim and
+hardware execution status are recorded separately in the new-models report.
+The experimental `tensor_parallel` option must remain 1 with this schedule;
+the whole-matrix sharding helper does not handle streamed heads.
+
+## Hardware execution
+
+The published rolled layer runs to completion on `monolithic-n4-4x4` under
+DAM/Bluesim in **494,259 cycles**, with mock tensor data, 2 read / 1 write
+off-chip tiles per cycle, and off-chip-only PMU spilling. It previously
+deadlocked at cycle 248,159. The MLP residual (`s.add(residual, mlp)`) forks
+from the post-attention norm input. The first MLP output tile depends on the
+whole 160-tile hidden row, but the skip branch had only FIFO slack. The residual
+is now materialized in a passthrough PMU before the add.
+
+`reproduce_published_elasticy.sh` reruns the compile, numerical check and
+hardware run. The STeP graph is deterministic. hwsim packing is not, and this
+layer fills the KV-projection phase exactly, so the script uses the committed
+placement in `reference/published-residual-pt/` unless `--rerun-pnr` is given.

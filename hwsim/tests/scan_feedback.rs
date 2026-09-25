@@ -1,0 +1,84 @@
+use dam::channel::ChannelID;
+use hwsim::hwsim::{
+    graph::{nodes::{self, Node}, tile::SymTileDim::Static,
+        function::{BaseOp, Operation, TypelessFunction, ValueType}},
+    passes::downtiler::Downtiler, scalar::Scalar,
+};
+
+#[test]
+fn multi_tile_scan_retains_a_full_round_of_feedback() {
+    for contexts in [2, 16, 96] {
+        let data = ChannelID::new();
+        let ctr = ChannelID::new();
+        let output = ChannelID::new();
+        let prior = ChannelID::new();
+        let tile = [Static(contexts * 16), Static(16)];
+        let fold = TypelessFunction {
+            operations: vec![(Operation::Add(BaseOp::Variable(0, ValueType::Float),
+                BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2, n_outputs: 1,
+        };
+        let mut scan = nodes::Scan::new_with_loop_fields(data, ctr, output, prior,
+            fold, Some(nodes::SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
+            4, None, None, true, Some(tile.clone()));
+        scan.meta.out_shape = Some(vec![Static(1), Static(4)]);
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::AddressReader::new_with_tile_size(data, 90, tile,
+                vec![Static(4)], vec![Static(1)], vec![Static(4)], false, Scalar::FP32(0.0))),
+            Box::new(nodes::SelectGen::new_with_tile_size(ctr, 91,
+                [Static(1), Static(1)], vec![Static(1)], true)),
+            Box::new(scan),
+        ];
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let select = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Select>()).unwrap();
+        assert_eq!(select.num_contexts, contexts);
+        let carry = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()
+            .filter(|b| b.data_outputs.contains(&select.feedback_input)))
+            .expect("feedback must retain a complete state round before Select wraps its output context");
+        assert!(carry.passthrough, "a storing buffer can wait for a stop that the carry loop cannot issue");
+        assert!(usize::from(carry.size_hint.unwrap_or(0)) >= contexts);
+        assert!(!carry.token_promotes_t_st_level, "feedback storage must preserve stream tags");
+    }
+}
+
+#[test]
+fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
+    use hwsim::hwsim::{types::Tile, passes::prepack_df_sim::{
+        attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig}};
+    for contexts in [1, 2, 96] {
+        let data = ChannelID::new();
+        let ctr = ChannelID::new();
+        let output = ChannelID::new();
+        let prior = ChannelID::new();
+        let tile = [Static(contexts * 16), Static(16)];
+        let shape = vec![Static(2), Static(4)];
+        let fold = TypelessFunction {
+            operations: vec![(Operation::Add(BaseOp::Variable(0, ValueType::Float),
+                BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2, n_outputs: 1,
+        };
+        let mut scan = nodes::Scan::new_with_loop_fields(data, ctr, output, prior,
+            fold, Some(nodes::SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
+            4, None, None, true, Some(tile.clone()));
+        scan.meta.out_shape = Some(shape.clone());
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::AddressReader::new_with_tile_size(data, 90, tile.clone(),
+                shape.clone(), vec![Static(1); 2], shape.clone(), false, Scalar::FP32(0.0))),
+            Box::new(nodes::Literal::new_with_tile_size(Tile::from_scalar(Scalar::U32(4)),
+                ctr, [Static(1), Static(1)])),
+            Box::new(scan),
+            Box::new(nodes::AddressWriter::new_with_tile_size(output, 92, tile.clone(), shape.clone(), Scalar::FP32(0.0))),
+            Box::new(nodes::AddressWriter::new_with_tile_size(prior, 93, tile, shape, Scalar::FP32(0.0))),
+        ];
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let select = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Select>()).unwrap();
+        let carry = lowered.iter().any(|n| n.as_any().downcast_ref::<nodes::Bufferize>()
+            .is_some_and(|b| b.passthrough && b.data_outputs.contains(&select.feedback_input)));
+        assert_eq!(carry, contexts > 1);
+        let mut builder = dam::simulation::ProgramBuilder::default();
+        attach_prepack_df_simulation(&mut builder, &lowered, PrepackDfSimConfig {
+            channel_capacity: 2, ..Default::default()
+        }).unwrap();
+        assert!(run_prepack_df_simulation(builder).unwrap().is_some());
+    }
+}

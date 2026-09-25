@@ -30,7 +30,10 @@ import ConfigReg::*;
 // in the data and not just the count.
 
 typedef 8 TILES;
-typedef 4 REPEATS;
+`ifndef TEST_REPEAT_COUNT
+`define TEST_REPEAT_COUNT 4
+`endif
+typedef `TEST_REPEAT_COUNT REPEATS;
 
 module mkPMURepeatCorrectnessTest(Empty);
 
@@ -137,7 +140,7 @@ module mkPMURepeatCorrectnessTest(Empty);
                 in_fifos[0].enq(pack(make_tile(gen_idx, st)));
             endaction
 
-        while (tiles_out < expected && cycle_ctr < 20000)
+        while (tiles_out < expected && cycle_ctr < 200000)
             noAction;
 
         action

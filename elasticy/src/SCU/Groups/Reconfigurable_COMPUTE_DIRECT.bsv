@@ -114,7 +114,20 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     let cu2 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
 
+    // An operator acknowledges End when it enqueues into the next stage.
+    // Keep the current SID and targets until those messages leave the entire
+    // pipeline, including the output FIFO. Otherwise reconfiguration can drop
+    // old-SID data or send its End to the next configuration's destination.
+    function Bool pipeline_drained();
+        Bool empty = True;
+        for (Integer stage = 0; stage < valueOf(TAdd#(NUM_STAGES, 1)); stage = stage + 1)
+            for (Integer port = 0; port < valueOf(NUM_PORTS); port = port + 1)
+                empty = empty && !internal_fifos[stage][port].notEmpty;
+        return empty;
+    endfunction
+
     rule detect_done if (transport_idle_wire && configured && !done_sent
+        && pipeline_drained()
         && cu1.all_outputs_end_token_dequeued()
         && cu2.all_outputs_end_token_dequeued()
         && mu1.all_outputs_end_token_dequeued());

@@ -296,7 +296,7 @@ fn run_flash_decoding(s_vals: Vec<f32>, v_vals: Vec<f32>, chunks: usize) -> (f32
     // bubble between the Accum's drain and the Sub's consumption; on the
     // fabric this is the same barrier pattern every phase boundary uses.
     let (s_m_glob_rep, r_m_glob_rep) = pb.unbounded();
-    pb.add_child(RepeatStatic::new(c as u8, r_m_glob, s_m_glob_rep));
+    pb.add_child(RepeatStatic::new(c as u16, r_m_glob, s_m_glob_rep));
     let (s_w_sub, r_w_sub) = pb.unbounded();
     pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(0), r_m_finals_w, r_m_glob_rep, s_w_sub));
     let (s_w, r_w) = pb.unbounded();
@@ -685,7 +685,7 @@ fn run_flash_decoding_masked(
     pb.add_child(Accum::new(1, max_fn, r_m_finals_acc, s_m_glob));
 
     let (s_m_glob_rep, r_m_glob_rep) = pb.unbounded();
-    pb.add_child(RepeatStatic::new(c as u8, r_m_glob, s_m_glob_rep));
+    pb.add_child(RepeatStatic::new(c as u16, r_m_glob, s_m_glob_rep));
     let (s_w_sub, r_w_sub) = pb.unbounded();
     pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(0), r_m_finals_w, r_m_glob_rep, s_w_sub));
     let (s_w, r_w) = pb.unbounded();

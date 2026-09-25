@@ -13,3 +13,12 @@ def test_attention_to_mlp_cut_is_only_residual_activation():
     assert report['max_live_bytes'] == 2 * 3 * c.hidden_size * 4
     assert len(report['crossings']) == 2
     assert all(x['producer_type'] == 'Bufferize' for x in report['crossings'])
+
+
+def test_all_gemms_use_explicit_transposed_rhs():
+    from probe import mf
+    c = Config.small()
+    graph = build(c, *make_inputs(c))
+    gemms = [n for n in graph if isinstance(getattr(n, 'fn', None), mf.Matmul)]
+    assert gemms
+    assert all(n.fn.weight_transposed for n in gemms)

@@ -491,6 +491,7 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::Cos(_) => "Cos",
         Operation::Tanh(_) => "Tanh",
         Operation::Silu(_) => "Silu",
+        Operation::Softplus(_) => "Softplus",
         Operation::ToConstInt(_) => "ToConstInt",
         Operation::MultihotToU64(_) => "MultihotToU64",
         Operation::U64ToMultihot(_) => "U64ToMultihot",
@@ -1257,6 +1258,9 @@ pub fn attach_prepack_df_simulation<'a>(
                     let rcv = take_recv(&mut slots, m.inputs[0])?;
                     let snd = take_send(&mut slots, m.output)?;
                     let f = match m.func.operations.first().map(|(op, _)| op) {
+                        // Structural simulation only: preserve one tile and both
+                        // stop tags per input. Do not pretend to evaluate softplus.
+                        Some(Operation::Softplus(_)) => identity_tile,
                         Some(Operation::MultihotToU64(_)) => multihot_to_u64,
                         Some(Operation::U64ToMultihot(_)) => u64_to_multihot,
                         _ => identity_tile,
@@ -1840,7 +1844,7 @@ pub fn attach_prepack_df_simulation<'a>(
             }));
             let rcv = take_recv(&mut slots, r.input)?;
             let snd = take_send(&mut slots, r.output)?;
-            let nrep = r.count as u8;
+            let nrep = u16::try_from(r.count).expect("RepeatStatic count exceeds u16");
             program_builder.add_child(DfRepeatStatic::new(nrep, rcv, snd));
             continue;
         }
@@ -2100,12 +2104,12 @@ pub fn attach_prepack_df_simulation<'a>(
                     }));
                     let rcv = take_recv(&mut slots, tr.input)?;
                     let snd = take_send(&mut slots, tr.output)?;
-                    let chunk_u8 = u8::try_from(tr.chunk_size).expect("TiledReshape chunk_size fits in u8");
+                    let chunk_u16 = u16::try_from(tr.chunk_size).expect("TiledReshape chunk_size fits in u16");
                     let num_cols = tiled_reshape_dim_u8(tr.rank_1_elements.clone(), "num_cols");
                     let num_rows = tiled_reshape_dim_u8(tr.rank_2_elements.clone(), "num_rows");
                     let pad_tile = tiled_reshape_pad_tile(tr.elem);
                     program_builder.add_child(DfTiledReshape::new(
-                        chunk_u8,
+                        chunk_u16,
                         num_cols,
                         num_rows,
                         pad_tile,
@@ -2130,12 +2134,12 @@ pub fn attach_prepack_df_simulation<'a>(
                         vec![s_reshape, s_pad],
                     ));
                     let snd_main = take_send(&mut slots, tr.output)?;
-                    let chunk_u8 = u8::try_from(tr.chunk_size).expect("TiledReshape chunk_size fits in u8");
+                    let chunk_u16 = u16::try_from(tr.chunk_size).expect("TiledReshape chunk_size fits in u16");
                     let num_cols = tiled_reshape_dim_u8(tr.rank_1_elements.clone(), "num_cols");
                     let num_rows = tiled_reshape_dim_u8(tr.rank_2_elements.clone(), "num_rows");
                     let pad_tile = tiled_reshape_pad_tile(tr.elem);
                     program_builder.add_child(DfTiledReshape::new(
-                        chunk_u8,
+                        chunk_u16,
                         num_cols,
                         num_rows,
                         pad_tile,

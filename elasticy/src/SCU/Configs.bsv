@@ -107,7 +107,7 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(8) num_repeats;
+    UInt#(16) num_repeats;
 } RepeatStaticConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -128,7 +128,7 @@ typedef struct {
 } PromoteOuterConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
-    UInt#(8) chunk_size;
+    UInt#(16) chunk_size;
     UInt#(8) num_cols;
     UInt#(8) num_rows;
     Maybe#(Scalar) pad_value;
@@ -1026,7 +1026,7 @@ typedef struct {
 } ParallelConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
-    UInt#(8)  count;
+    UInt#(16) count;
     StopToken rank;
     Bool      promotes;
 } RepeatConfig deriving (Bits, Eq, FShow);

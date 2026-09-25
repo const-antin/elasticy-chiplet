@@ -44,11 +44,12 @@ def run(c, out, seed=42):
                       simulator_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                       simulator_binary=str(binary), graph_sha256=hashlib.sha256(Path('layer.pb').read_bytes()).hexdigest(),
                       source_sha256={name: hashlib.sha256((Path(__file__).parent/name).read_bytes()).hexdigest()
-                                     for name in ('config.py', 'layer.py', 'validate.py',
+                                     for name in ('config.py', 'layer.py', 'rolled.py', 'validate.py',
                                                   '../mamba-dit-semantics/phase_support.py',
                                                   '../mamba-dit-semantics/probe.py')},
                       torch_version=torch.__version__, numpy_version=np.__version__,
-                      phase_boundaries=phase_report(graph), performance_validated=False)
+                      phase_boundaries=phase_report(graph),
+                      tensor_parallel_gemms=graph.graph['tensor_parallel_gemms'], performance_validated=False)
         Path('run.json').write_text(json.dumps(report, indent=2)+'\n')
         before = time.monotonic()
         result = step_perf.run_graph('layer.pb', False, HBMConfig(8192, 48, 1, 1, 256, 1),
@@ -57,7 +58,12 @@ def run(c, out, seed=42):
             raise AssertionError(f'Simulator failed; see {out}')
         checks = {}
         for name, ref in expected.items():
-            actual = np.load(name+'.npy').reshape(ref.shape)
+            actual = np.load(name+'.npy')
+            if c.schedule == 'rolled' and name.split('.')[-1] in {'q0', 'k0', 'v0', 'probabilities0'}:
+                heads = c.kv_heads if name.endswith(('k0', 'v0')) else c.query_heads
+                # Streamed head tiles are concatenated along store columns.
+                actual = actual.reshape(ref.shape[0], heads, ref.shape[1])[:, 0, :]
+            actual = actual.reshape(ref.shape)
             gold = ref.numpy()
             finite = bool(np.isfinite(actual).all() and np.isfinite(gold).all())
             checks[name] = dict(shape=list(actual.shape), finite=finite,
@@ -80,7 +86,7 @@ def main():
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--describe', action='store_true', help='print config and shapes without running')
     for f in fields(Config):
-        ty = str if f.name == 'dtype' else float if f.name in ('rope_theta', 'rms_norm_eps') else int
+        ty = str if f.name in ('dtype', 'schedule') else float if f.name in ('rope_theta', 'rms_norm_eps') else int
         parser.add_argument('--'+f.name.replace('_', '-'), type=ty)
     args = parser.parse_args()
     overrides = {f.name: getattr(args, f.name) for f in fields(Config) if getattr(args, f.name) is not None}

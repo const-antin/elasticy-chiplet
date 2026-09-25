@@ -15,16 +15,16 @@ use crate::hwsim::hwsim_df::{
 
 #[context_macro]
 pub struct RepeatStatic {
-    num_repeats: u8,
+    num_repeats: u16,
     input: Receiver<Message>,
     output: Sender<Message>,
-    repeat_idx: u8,
+    repeat_idx: u16,
     held: Option<Message>,
 }
 
 impl RepeatStatic {
     pub fn new(
-        num_repeats: u8,
+        num_repeats: u16,
         input: Receiver<Message>,
         output: Sender<Message>,
     ) -> Self {

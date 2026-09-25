@@ -650,7 +650,7 @@ frag_struct!(FlattenConfig {
 pub struct RepeatStaticConfig {
     pub input_idx: usize,
     pub output_idx: usize,
-    pub num_repeats: u8,
+    pub num_repeats: u16,
 }
 frag_struct!(RepeatStaticConfig {
     input_idx,
@@ -1119,7 +1119,7 @@ pub struct BufferizeConfig {
     pub data_output_idx: usize,
     pub evict_priority: Option<u8>,
     pub accum_rank: Option<StopToken>,
-    pub self_loop_repeat: u8,
+    pub self_loop_repeat: u16,
     pub self_loop_promotes: bool,
     /// Read-back retile shape (`Maybe#(ParallelConfig) parallel`).
     pub parallel: Option<ParallelConfig>,

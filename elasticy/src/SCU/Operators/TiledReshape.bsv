@@ -31,12 +31,12 @@ module mkTiledReshape#(
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     PulseWire reconfiguring <- mkPulseWireOR;
-    Reg#(UInt#(8)) chunk_size <- mkRegU;
+    Reg#(UInt#(16)) chunk_size <- mkRegU;
     Reg#(UInt#(8)) num_cols <- mkRegU;
     Reg#(UInt#(8)) num_rows <- mkRegU;
     Reg#(Maybe#(Scalar)) pad_value <- mkRegU;
 
-    Reg#(UInt#(8)) count_this_rank <- mkRegU;
+    Reg#(UInt#(16)) count_this_rank <- mkRegU;
     Reg#(UInt#(8)) row_this_rank <- mkRegU;
     Reg#(UInt#(8)) col_this_rank <- mkRegU;
     Reg#(Bool) started_padding <- mkRegU;
@@ -52,7 +52,7 @@ module mkTiledReshape#(
     Reg#(GlobalPortID) end_id <- mkRegU;
     Reg#(StopToken) end_padding_st <- mkRegU;
 
-    RWire#(UInt#(8)) next_count_this_rank <- mkRWire();
+    RWire#(UInt#(16)) next_count_this_rank <- mkRWire();
     RWire#(UInt#(8)) next_row_this_rank <- mkRWire();
     RWire#(UInt#(8)) next_col_this_rank <- mkRWire();
     RWire#(Bool) next_dequeue_input <- mkRWire();

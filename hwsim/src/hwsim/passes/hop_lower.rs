@@ -572,6 +572,9 @@ impl NodeVisitor for Lowered {
                     ALUOp::MODULO_FP32,
                     target
                 ),
+                Operation::Softplus(_) => {
+                    panic!("Softplus hardware lowering is not implemented; supported only for structural dfsim")
+                }
                 Operation::Silu(base_op) => {
                     handle_op!([base_op], ALUOp::SILU_I32, ALUOp::SILU_FP32, target)
                 }

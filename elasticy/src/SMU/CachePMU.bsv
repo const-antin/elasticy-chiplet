@@ -114,8 +114,8 @@ module mkCachePMU#(
     Reg#(StopToken) rg_rank <- mkReg(0);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
-    Reg#(UInt#(8)) rg_internal_repeat_max <- mkReg(0);
-    Reg#(UInt#(8)) rg_internal_repeat_ctr <- mkReg(0);
+    Reg#(UInt#(16)) rg_internal_repeat_max <- mkReg(0);
+    Reg#(UInt#(16)) rg_internal_repeat_ctr <- mkReg(0);
     Reg#(StopToken) rg_repeat_rank <- mkReg(0);
     Reg#(Bool) rg_repeat_promotes <- mkReg(False);
     Reg#(Bool) rg_accum_reduces_t_st <- mkReg(False);
@@ -619,7 +619,7 @@ module mkCachePMU#(
         UInt#(8) nxt_mg = rg_pr_mgroup;
         UInt#(8) nxt_sect_cc = rg_sect_start_chunk_col;
         UInt#(8) nxt_sect_mg = rg_sect_start_mgroup;
-        UInt#(8) nxt_rep_ctr = rg_internal_repeat_ctr;
+        UInt#(16) nxt_rep_ctr = rg_internal_repeat_ctr;
         Bool nxt_active = True;
         Bool nxt_buffered = rg_par_matrix_buffered;
         StopToken nxt_head_st = rg_par_matrix_head_st;
@@ -1174,7 +1174,7 @@ module mkCachePMU#(
         method Action reconfigure(Maybe#(StopToken) new_rank,
                                   Maybe#(UInt#(8)) new_evict_priority,
                                   Maybe#(StopToken) new_accum_rank,
-                                  UInt#(8) internal_repeat,
+                                  UInt#(16) internal_repeat,
                                   StopToken repeat_rank_in,
                                   Bool repeat_promotes_in,
                                   Maybe#(ParallelConfig) parallel_cfg,
@@ -1263,7 +1263,7 @@ module mkCachePMU#(
 
         // Pooling is an allocation optimization of the linked-storage backend.
         // CachePMU retains its ordinary allocation and repeat behavior.
-        method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
+        method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
             noAction;
         endmethod
 

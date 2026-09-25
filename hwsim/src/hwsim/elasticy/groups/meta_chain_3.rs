@@ -104,7 +104,7 @@ impl MetaChain3 {
         let mut mk_meta = |inp: Layer, out: Layer| {
             let extra = MetaUnitExtra::new(sim);
             Rc::new(MetaUnit::new(
-                sim.reg_bank::<u8, NUM_THREADS>(0),
+                sim.reg_bank::<u16, NUM_THREADS>(0),
                 sim.reg_bank::<u16, NUM_THREADS>(0),
                 sim.reg_bank::<bool, NUM_THREADS>(false),
                 sim.reg_bank::<bool, NUM_THREADS>(true),

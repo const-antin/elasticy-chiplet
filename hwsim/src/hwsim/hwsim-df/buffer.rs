@@ -42,7 +42,7 @@ struct DrainState {
 #[derive(Debug, Clone)]
 struct RefRepeatState {
     base: Ref,
-    repeat_idx: u8,
+    repeat_idx: u16,
 }
 
 /// Whether this buffer fuses retile with the PMU chunk-and-replay path.
@@ -73,7 +73,7 @@ pub struct BufferNode {
     token_response: Sender<Message>,
     /// When > 1, each `Ref` from `pending_refs` is emitted on `token_response` this many times
     /// with the same stop-token progression as `RepeatStatic` (PMU `self_loop_repeat`).
-    token_ref_repeats: u8,
+    token_ref_repeats: u16,
     ref_repeat: Option<RefRepeatState>,
     next_id: usize,
     current_chunk: Vec<TaggedTile>,
@@ -186,7 +186,7 @@ impl BufferNode {
         data_output: Sender<Message>,
         token_request: Receiver<Message>,
         token_response: Sender<Message>,
-        self_loop_repeat: u8,
+        self_loop_repeat: u16,
         retile_config: Option<RetileConfig>,
         accum_rank: Option<u8>,
         accum_reduces_t_st_level: bool,
@@ -590,7 +590,7 @@ impl BufferNode {
         any
     }
 
-    fn ref_message_for_repeat(base: &Ref, repeat_idx: u8, num_repeats: u8) -> Message {
+    fn ref_message_for_repeat(base: &Ref, repeat_idx: u16, num_repeats: u16) -> Message {
         let last = repeat_idx.saturating_add(1) >= num_repeats;
         let mut rr = base.clone();
         if last {
@@ -1425,7 +1425,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
     fn internal_repeat_preserves_singleton_axis() {
         // RepeatStatic(1) adds an axis just like RepeatStatic(2). Zero is
         // the separate identity/no-repeat configuration.
-        for count in [1u8, 2] {
+        for count in [1u16, 2] {
             let mut pb = ProgramBuilder::default();
             let (sd, rd) = pb.unbounded::<Message>();
             let (so, ro) = pb.unbounded::<Message>();
@@ -2656,7 +2656,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
     /// `(data, st, end)` tuples emitted on the data_output channel.
     fn run_one_buffer(
         buffer_rank: u8,
-        self_loop_repeat: u8,
+        self_loop_repeat: u16,
         retile: Option<RetileConfig>,
         accum_rank: Option<u8>,
         input_msgs: Vec<Message>,
@@ -2703,7 +2703,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
         retile_buffer_rank: u8,
         retile: RetileConfig,
         pmu_buffer_rank: u8,
-        pmu_self_loop_repeat: u8,
+        pmu_self_loop_repeat: u16,
         input_msgs: Vec<Message>,
     ) -> Vec<(u128, u8)> {
         let mut pb = ProgramBuilder::default();
@@ -2765,7 +2765,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
     /// mid_ch → Buffer_B (inverse retile) → Collector.
     fn run_two_node_pmu_then_scatter(
         pmu_buffer_rank: u8,
-        pmu_self_loop_repeat: u8,
+        pmu_self_loop_repeat: u16,
         pmu_accum_rank: Option<u8>,
         scatter_buffer_rank: u8,
         scatter: RetileConfig,

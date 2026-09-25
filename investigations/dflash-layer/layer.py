@@ -92,7 +92,10 @@ def reference(c, p, draft, context):
 def build(c, p, draft, context):
     c.require_simulator_dtype()
     validate_inputs(c, p, draft, context)
-    s = PhasedStep()
+    if c.schedule == 'rolled':
+        from rolled import build_rolled
+        return build_rolled(c, p, draft, context)
+    s = PhasedStep(tensor_parallel=c.tensor_parallel)
     s.begin(1, "attention")
     def norm(x, weight, width):
         square = s.mul(x, x)
@@ -109,7 +112,7 @@ def build(c, p, draft, context):
     for j in range(e//2):
         rot[j+e//2, j] = -1
         rot[j, j+e//2] = 1
-    rotation = s.load(rot)
+    rotation = s.load(rot.T)
     cq, sq, ck, sk = map(s.load, [cos[-d:], sin[-d:], cos, sin])
     norms = {key: s.load(p[key]) for key in ('input_norm', 'q_norm', 'k_norm')}
     # Slice constant weights, not runtime activations. Shared KV heads fan out to GQA groups.
@@ -121,34 +124,44 @@ def build(c, p, draft, context):
     norms['post_norm'] = s.load(p['post_norm'])
     mlpw = {key: s.load(p[key]) for key in ('gate', 'up', 'down')}
     def rope(x, co, si):
-        return s.add(s.mul(x, co), s.mul(s.mm(x, rotation), si))
+        return s.add(s.mul(x, co), s.mul(s.mm(x, rotation, True), si))
     def store(batch, name, x):
         s.store(f'b{batch}.{name}', x)
     for batch in range(c.batch_size):
         s.begin(1, 'attention')
         x = s.load(draft[batch])
         a = norm(x, norms['input_norm'], c.hidden_size)
+        # Project K/V directly in [head_dim, tokens] layout using A @ B^T.
+        # Only the small sequence axes need identity-based layout conversion;
+        # PushTranspose never has to cross a normalization/elementwise map.
+        identity = s.load(torch.eye(n))
         if c.context_length:
-            # Concatenate rows using constant embedding matrices, preserving all values.
-            both = s.add(s.mm(s.load(torch.eye(n)[:, :c.context_length]), s.load(context[batch])),
-                         s.mm(s.load(torch.eye(n)[:, c.context_length:]), a))
-        else:
-            both = a
+            ctx = s.load(context[batch])
+            ctx_embed = s.load(torch.eye(n)[:, :c.context_length])
+            draft_embed = s.load(torch.eye(n)[:, c.context_length:])
+        def project_transposed(weight):
+            draft_t = s.mm(weight, a, True)
+            if not c.context_length:
+                return draft_t
+            context_t = s.mm(weight, ctx, True)
+            return s.add(s.mm(context_t, ctx_embed, True),
+                         s.mm(draft_t, draft_embed, True))
         keys, values = [], []
         for head in range(c.kv_heads):
-            k = rope(norm(s.mm(both, kw[head], True), norms['k_norm'], e), ck, sk)
-            v = s.mm(both, vw[head], True)
+            k = s.mm(identity, project_transposed(kw[head]), True)
+            k = rope(norm(k, norms['k_norm'], e), ck, sk)
+            vt = project_transposed(vw[head])
             keys.append(k)
-            values.append(v)
+            values.append(vt)
             if head == 0:
                 store(batch, 'k0', k)
-                store(batch, 'v0', v)
+                store(batch, 'v0', s.mm(identity, vt, True))
         heads = []
         for head in range(c.query_heads):
             kv = head // (c.query_heads // c.kv_heads)
             q = rope(norm(s.mm(a, qw[head], True), norms['q_norm'], e), cq, sq)
             probs = s.softmax(s.scale(s.mm(q, keys[kv], True), e**-.5))
-            heads.append(s.mm(s.mm(probs, values[kv]), ow[head], True))
+            heads.append(s.mm(s.mm(probs, values[kv], True), ow[head], True))
             if head == 0:
                 store(batch, 'q0', q)
                 store(batch, 'probabilities0', probs)

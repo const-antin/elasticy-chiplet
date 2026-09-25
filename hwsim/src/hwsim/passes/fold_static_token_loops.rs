@@ -60,7 +60,7 @@ pub fn fold_static_token_loops(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Nod
         };
         if r.input != token
             || r.output != request
-            || !(if b.passthrough { r.count == 1 } else { (2..=255).contains(&r.count) })
+            || !(if b.passthrough { r.count == 1 } else { (2..=usize::from(u16::MAX)).contains(&r.count) })
             || !sole(&consumers, request, bi)
             || !sole(&producers, token, bi)
             || !sole(&producers, request, ri)
@@ -73,7 +73,7 @@ pub fn fold_static_token_loops(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Nod
         {
             continue;
         }
-        folds.push((bi, ri, r.count as u8));
+        folds.push((bi, ri, u16::try_from(r.count).expect("validated repeat count")));
     }
     let mut removed = HashSet::new();
     for (bi, ri, count) in folds {

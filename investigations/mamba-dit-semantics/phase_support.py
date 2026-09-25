@@ -1,11 +1,16 @@
 """Explicit phase metadata/barriers and graph-derived live-cut accounting."""
-from probe import Step
-from step_py.ops import Bufferize, Streamify, OffChipStore
+from probe import Step, mf
+from step_py.ops import (Bufferize, Streamify, OffChipStore, RetileStreamify,
+                         Flatten, Parallelize, Reshape, get_stream)
 
 
 class PhasedStep(Step):
-    def __init__(self):
+    def __init__(self, tensor_parallel=1):
+        if type(tensor_parallel) is not int or tensor_parallel < 1:
+            raise ValueError('tensor_parallel must be a positive integer')
         super().__init__()
+        self.tensor_parallel = tensor_parallel
+        self.g.graph['tensor_parallel_gemms'] = []
         self.phase = None
         self.g.graph['phases'] = {}
 
@@ -25,6 +30,66 @@ class PhasedStep(Step):
     def load(self, x): return self._tag(super().load(x))
     def u(self, fn, x): return self._tag(super().u(fn, x))
     def b(self, fn, a, b): return self._tag(super().b(fn, a, b))
+
+    def mm(self, a, b, transpose=False):
+        if not transpose:
+            raise ValueError('Phased GEMMs require an explicit transposed RHS')
+        sa, sb = get_stream(a), get_stream(b)
+        m, k = sa.stream_dtype.shape
+        n, kb = sb.stream_dtype.shape
+        if k != kb or sa.shape != sb.shape or any(d != 1 for d in sa.shape):
+            raise ValueError('Tensor parallel helper requires matching whole-matrix streams')
+        # Retain exact shapes. Small/odd reductions cannot use sixteen
+        # tile-aligned K shards; report their actual width explicitly.
+        degree = next((p for p in range(self.tensor_parallel, 1, -1)
+                       if self.tensor_parallel % p == 0 and k % (16*p) == 0), 1)
+        record = dict(phase=self.phase, m=m, n=n, k=k, requested=self.tensor_parallel,
+                      degree=degree, shard_k=k//degree, compute_node_ids=[])
+        self.g.graph['tensor_parallel_gemms'].append(record)
+        def compute(x, w, lane):
+            node = self.b(mf.Matmul(True), x, w)
+            self.g.nodes[node]['tensor_parallel_lane'] = lane
+            record['compute_node_ids'].append(node.instance_id)
+            return node
+        if degree == 1:
+            return compute(a, b, 0)
+        def split(x):
+            chunks = RetileStreamify(self.g, x, split_row=False, chunk=k//degree,
+                                     group_id=self.phase)
+            flat = Flatten(self.g, chunks, 0, chunks.stream.rank, group_id=self.phase)
+            route = Parallelize(self.g, flat, parallelize_rank=0,
+                                num_consumers=degree, group_id=self.phase)
+            shards = []
+            for lane in range(degree):
+                shard = (route, lane)
+                for _ in range(sa.rank):
+                    shard = Reshape(self.g, shard, chunk_size=1, reshape_rank=0,
+                                    write_back_mu=False, group_id=self.phase)
+                shards.append(shard)
+            return shards
+        partials = [compute(x, w, lane) for lane, (x, w) in
+                    enumerate(zip(split(a), split(b)))]
+        # A balanced explicit all-reduce, not a hidden simulator reduction.
+        while len(partials) > 1:
+            partials = [self.add(partials[i], partials[i+1])
+                        if i+1 < len(partials) else partials[i]
+                        for i in range(0, len(partials), 2)]
+        return partials[0]
+
+    def materialize(self, x):
+        """Hold each logical tile on a reconverging path in a PMU FIFO.
+
+        The singleton prevents the numerical storing-buffer model from
+        collecting all loop iterations before releasing the first one.
+        Hardware passthrough preserves tokens and can release tiles early.
+        """
+        split = get_stream(x).shape[-1] != 1
+        if split:
+            x = Reshape(self.g, x, chunk_size=1, reshape_rank=0,
+                        write_back_mu=False, group_id=self.phase)
+        buf = Bufferize(self.g, x, rank=1, passthrough=True, group_id=self.phase)
+        result = Streamify(self.g, buf, repeat_factor=[], rank=1, group_id=self.phase)
+        return Flatten(self.g, result, 0, 1, group_id=self.phase) if split else result
 
     def store(self, name, x):
         OffChipStore(self.g, x, par_dispatch=2048, store_file_name=name, group_id=self.phase)

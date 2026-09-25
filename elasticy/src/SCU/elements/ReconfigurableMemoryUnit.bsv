@@ -206,8 +206,8 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_data_input_ended[2] <- mkCReg(2, True);
     Reg#(Bool) rg_token_input_ended[2] <- mkCReg(2, True);
 
-    Reg#(UInt#(8)) rg_self_loop_repeat <- mkReg(0);
-    Array#(Reg#(UInt#(8))) rg_self_loop_counter <- mkCReg(2, 0);
+    Reg#(UInt#(16)) rg_self_loop_repeat <- mkReg(0);
+    Array#(Reg#(UInt#(16))) rg_self_loop_counter <- mkCReg(2, 0);
     Array#(Reg#(Bool)) rg_self_loop_active <- mkCReg(2, False);
     Reg#(Bool) rg_self_loop_promotes <- mkReg(True);
     Array#(Reg#(ChannelMessageBits)) rg_self_loop_token <- mkCRegU(2);
@@ -748,10 +748,10 @@ module mkMemoryUnit#(
         end
 
         Bool small_pool = False;
-        UInt#(8) small_repeats = 1;
+        UInt#(16) small_repeats = 1;
         UInt#(16) small_length = 2;
         UInt#(32) small_slots = 0;
-        UInt#(8) pmu_internal_repeat = 0;
+        UInt#(16) pmu_internal_repeat = 0;
         StopToken pmu_repeat_rank = 0;
         Bool pmu_repeat_promotes = False;
         Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;

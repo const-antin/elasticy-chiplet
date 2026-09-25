@@ -111,14 +111,14 @@ impl Module for Flatten {
 pub struct RepeatStatic {
     cfg: RefCell<Option<RepeatStaticConfig>>,
     /// Copies already emitted for the current input, banked per thread.
-    count: [Rc<Reg<u8>>; NUM_THREADS],
+    count: [Rc<Reg<u16>>; NUM_THREADS],
     inp: Rc<Fifo<ChannelMessage>>,
     out: Rc<Fifo<ChannelMessage>>,
     policy: Box<dyn SchedulerPolicy>,
 }
 impl RepeatStatic {
     pub fn new(
-        count: [Rc<Reg<u8>>; NUM_THREADS],
+        count: [Rc<Reg<u16>>; NUM_THREADS],
         inp: Rc<Fifo<ChannelMessage>>,
         out: Rc<Fifo<ChannelMessage>>,
     ) -> Self {

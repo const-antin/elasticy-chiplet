@@ -31,7 +31,7 @@ fn graph(count: usize, observed: bool) -> Vec<Box<dyn Node>> {
 }
 #[test]
 fn folds_closed_repeats_before_any_packing_decision() {
-    for count in [2, 16, 255] {
+    for count in [2, 16, 255, 256, 608, 65535] {
         let ns = fold_static_token_loops(graph(count, false));
         assert_eq!(
             ns.len(),
@@ -39,7 +39,7 @@ fn folds_closed_repeats_before_any_packing_decision() {
             "external RepeatStatic must disappear before packing"
         );
         let b = ns[0].as_any().downcast_ref::<Bufferize>().unwrap();
-        assert_eq!(b.self_loop_repeat, count as u8);
+        assert_eq!(b.self_loop_repeat, count as u16);
         assert_eq!(b.token_outputs, b.token_requests);
         let internal = hwsim::hwsim::passes::codegen_config::internal_pmu_token_channels(&ns, &[0]);
         assert!(
@@ -55,7 +55,7 @@ fn folds_closed_repeats_before_any_packing_decision() {
 }
 #[test]
 fn preserves_observed_loops_and_unrepresentable_repeat_counts() {
-    for (count, observed) in [(16, true), (0, false), (1, false), (256, false)] {
+    for (count, observed) in [(16, true), (0, false), (1, false), (65536, false)] {
         let ns = fold_static_token_loops(graph(count, observed));
         assert!(ns.iter().any(|n| n.as_any().is::<RepeatStatic>()));
         assert_eq!(
@@ -116,7 +116,7 @@ fn internal_replay_preserves_payloads_stop_tokens_and_end() {
                 out,
                 refs_in,
                 refs_out,
-                count as u8,
+                count as u16,
                 None,
                 None,
                 false,
@@ -124,7 +124,7 @@ fn internal_replay_preserves_payloads_stop_tokens_and_end() {
             ));
         } else {
             let (req_out, req_in) = pb.unbounded::<Message>();
-            pb.add_child(DfRepeat::new(count as u8, refs_in, req_out));
+            pb.add_child(DfRepeat::new(count as u16, refs_in, req_out));
             pb.add_child(BufferNode::new(
                 rank, recv, out, req_in, refs_out, 0, None, None, false, false,
             ));

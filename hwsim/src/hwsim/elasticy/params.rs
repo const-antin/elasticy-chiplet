@@ -79,7 +79,7 @@ pub const NUM_EGRESS_PMU: usize = 4;
 pub const NUM_EDGE_PMU: usize = NUM_INGRESS_PMU + NUM_EGRESS_PMU;
 
 /// `BFS_DEPTH` — neighbor search depth.
-pub const BFS_DEPTH: usize = 2;
+pub const BFS_DEPTH: usize = 0; // Match hardware: spill only to off-chip.
 /// `OFFCHIP_LATENCY` — cycles.
 pub const OFFCHIP_LATENCY: usize = 4;
 

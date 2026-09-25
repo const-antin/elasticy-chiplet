@@ -43,8 +43,8 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
-    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
     method Action set_default();
     // Select shuffle after ordinary reconfigure has installed the physical rank.
     // token_in carries global multihot masks; token_out emits local one-hot
@@ -187,8 +187,8 @@ module mkBSV_PMU#(
         Bit#(4) stage_position)(BSV_PMU_IFC);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
-    Reg#(UInt#(8)) rg_small_repeats <- mkReg(1);
-    Reg#(UInt#(8)) rg_small_read_iteration <- mkConfigReg(1);
+    Reg#(UInt#(16)) rg_small_repeats <- mkReg(1);
+    Reg#(UInt#(16)) rg_small_read_iteration <- mkConfigReg(1);
     Reg#(Bool) rg_small_requested <- mkReg(False);
     Reg#(Bool) rg_small_setup <- mkReg(False);
     Reg#(Bool) rg_small_checked <- mkReg(False);
@@ -237,9 +237,9 @@ module mkBSV_PMU#(
     Reg#(Maybe#(VPReference))  rg_current_vp_ref       <- mkConfigReg(tagged Invalid);
 
     // Internal repeat: eliminates token round-trip for repeat_count
-    Reg#(UInt#(8)) rg_internal_repeat_max <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_internal_repeat_ctr <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_loads_initiated <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_internal_repeat_max <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_internal_repeat_ctr <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_loads_initiated <- mkConfigReg(0);
     Reg#(VPStorageLoc) rg_repeat_base <- mkRegU;
     Reg#(StopToken) rg_repeat_st <- mkConfigReg(0);
     Reg#(Bool) rg_repeat_dealloc <- mkConfigReg(False);
@@ -5414,7 +5414,7 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -5553,7 +5553,7 @@ module mkBSV_PMU#(
         rg_prefetch_vp_ref <= tagged Invalid;
     endmethod
 
-    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length) if (rg_small_count == 0);
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length) if (rg_small_count == 0);
         rg_small_repeats <= repeats;
         rg_small_read_iteration <= 1;
         rg_small_requested <= enabled;

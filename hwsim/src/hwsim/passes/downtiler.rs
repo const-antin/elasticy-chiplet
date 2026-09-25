@@ -2095,88 +2095,40 @@ impl<'a> Downtiler<'a> {
                     todo!()
                 }
             }
-        } else if lhs_shape[0] == SymTileDim::Static(1)
-            && rhs_shape[0] != SymTileDim::Static(1)
-            && lhs_shape[1] == rhs_shape[1]
+        } else if lhs_shape[1] == rhs_shape[1]
+            && ((lhs_shape[0] == SymTileDim::Static(1) && rhs_shape[0] != SymTileDim::Static(1))
+                || (rhs_shape[0] == SymTileDim::Static(1) && lhs_shape[0] != SymTileDim::Static(1)))
         {
-            // LHS is broadcasted along rows: lhs is [1, C], rhs is [R, C]
-            // We need to insert a RepeatStatic or ExpandRef before the Map node for LHS
-            match rhs_shape[0] {
-                SymTileDim::Static(_n) => {
-                    let rhs_downtiled = self.scale_shape(&rhs_shape);
-
-                    let n = match &rhs_downtiled[0] {
-                        SymTileDim::Static(val) => *val,
-                        SymTileDim::Dynamic(_) => panic!("Something went wrong while tiling the Map node with implicit broadcast: {:?}", node),
-                    };
-                    // Insert RepeatStatic
-                    let repeated_lhs = ChannelID::new();
-                    let flatten_lhs = ChannelID::new();
-                    let rpt = nodes::RepeatStatic::new_with_tile_size(
-                        lhs,
-                        n,
-                        repeated_lhs,
-                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
-                    );
-                    let flatten = nodes::Flatten::new_with_tile_size(
-                        repeated_lhs,
-                        flatten_lhs,
-                        vec![0],
-                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
-                    );
-                    let mut my_map = node.clone();
-                    my_map.inputs = vec![flatten_lhs, rhs];
-                    my_map.tile_size = Some(Downtiler::crop_shape(&self.scale_shape(&rhs_shape)));
-                    nodes.push(Box::new(rpt) as Box<dyn Node>);
-                    nodes.push(Box::new(flatten) as Box<dyn Node>);
-                    nodes.push(Box::new(my_map) as Box<dyn Node>);
-                }
-                SymTileDim::Dynamic(_) => {
-                    // Insert ExpandRef
-                    todo!()
-                }
-            }
-        } else if rhs_shape[0] == SymTileDim::Static(1)
-            && lhs_shape[0] != SymTileDim::Static(1)
-            && lhs_shape[1] == rhs_shape[1]
-        {
-            // RHS is broadcasted along rows: rhs is [1, C], lhs is [R, C]
-            // We need to insert a RepeatStatic or ExpandRef before the Map node for RHS
-            match lhs_shape[0] {
-                SymTileDim::Static(_n) => {
-                    let lhs_downtiled = self.scale_shape(&lhs_shape);
-
-                    let n = match &lhs_downtiled[0] {
-                        SymTileDim::Static(val) => *val,
-                        SymTileDim::Dynamic(_) => panic!("Something went wrong while tiling the Map node with implicit broadcast: {:?}", node),
-                    };
-                    // Insert RepeatStatic
-                    let repeated_rhs = ChannelID::new();
-                    let flatten_rhs = ChannelID::new();
-                    let rpt = nodes::RepeatStatic::new_with_tile_size(
-                        rhs,
-                        n,
-                        repeated_rhs,
-                        Downtiler::crop_shape(&self.scale_shape(&rhs_shape)),
-                    );
-                    let flatten = nodes::Flatten::new_with_tile_size(
-                        repeated_rhs,
-                        flatten_rhs,
-                        vec![0],
-                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
-                    );
-                    let mut my_map = node.clone();
-                    my_map.inputs = vec![lhs, flatten_rhs];
-                    my_map.tile_size = Some(Downtiler::crop_shape(&self.scale_shape(&lhs_shape)));
-                    nodes.push(Box::new(rpt) as Box<dyn Node>);
-                    nodes.push(Box::new(flatten) as Box<dyn Node>);
-                    nodes.push(Box::new(my_map) as Box<dyn Node>);
-                }
-                SymTileDim::Dynamic(_) => {
-                    // Insert ExpandRef
-                    todo!()
-                }
-            }
+            let broadcast_lhs = lhs_shape[0] == SymTileDim::Static(1);
+            let (row, full_shape) = if broadcast_lhs { (lhs, rhs_shape) } else { (rhs, lhs_shape) };
+            let scaled = self.scale_shape(&full_shape);
+            let n = match scaled[0] {
+                SymTileDim::Static(n) => n,
+                SymTileDim::Dynamic(_) => todo!("dynamic row broadcast"),
+            };
+            let tile = Downtiler::crop_shape(&scaled);
+            // Replay the entire row (all column tiles), not each tile n times.
+            // Buffer rank 1 preserves column boundaries. Repeating its reference
+            // adds the new row axis; flatten rank 2 removes the old singleton row.
+            let token = ChannelID::new();
+            let request = ChannelID::new();
+            let replayed = ChannelID::new();
+            let expanded = ChannelID::new();
+            let mut buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                vec![row], vec![token], vec![request], vec![replayed],
+                1, vec![], false, None, next_id(), tile.clone(),
+            );
+            buffer.size_hint = self.bufferize_size_hint(1, &full_shape);
+            buffer.evict_priority = Some(3);
+            let repeat = nodes::RepeatStatic::new_with_tile_size(token, n, request, tile.clone());
+            let flatten = nodes::Flatten::new_with_tile_size(replayed, expanded, vec![2], tile.clone());
+            let mut map = node.clone();
+            map.inputs = if broadcast_lhs { vec![expanded, rhs] } else { vec![lhs, expanded] };
+            map.tile_size = Some(tile);
+            nodes.push(Box::new(buffer));
+            nodes.push(Box::new(repeat));
+            nodes.push(Box::new(flatten));
+            nodes.push(Box::new(map));
         } else {
             panic!(
                 "Unsupported implicit broadcast case for Map node: {:?}\nlhs_shape={:?} rhs_shape={:?}",
@@ -2545,6 +2497,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::Cos(_)
             | Operation::Tanh(_)
             | Operation::Silu(_)
+            | Operation::Softplus(_)
             | Operation::Rsqrt(_)
             | Operation::IsEqual(_, _)
             | Operation::ToConstInt(_)
@@ -2889,13 +2842,13 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     let repeat_m = &a_shape[a_shape.len() - 4];
 
                     let a_self_loop_repeat = match repeat_n {
-                        SymTileDim::Static(n) => (*n/p).min(255) as u8,
+                        SymTileDim::Static(n) => u16::try_from(*n/p).expect("PMU repeat count exceeds u16"),
                         SymTileDim::Dynamic(_) => {
                             panic!("Dynamic weight dims not supported in parallel MatmulT");
                         }
                     };
                     let b_self_loop_repeat = match repeat_m {
-                        SymTileDim::Static(m) => (*m/p).min(255) as u8,
+                        SymTileDim::Static(m) => u16::try_from(*m/p).expect("PMU repeat count exceeds u16"),
                         SymTileDim::Dynamic(_) => {
                             panic!("Dynamic M dim not supported in parallel MatmulT");
                         }
@@ -3259,6 +3212,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 Downtiler::crop_shape(&b_shape),
                             );
                             b_formatting_nodes.push(Box::new(b_rr) as Box<dyn Node>);
+                        }
+                    }
+
+                    // A one-pass operand replay preserves tile order and payloads.
+                    // Its explicit RepeatStatic(1) only promotes the closing st
+                    // at the buffer rank; t_st is unchanged. Keep that metadata
+                    // operation without allocating a PMU. Both extents must be
+                    // static: a dynamic peer consumes this buffer's reference
+                    // stream to drive RepeatRef and cannot lose that stream.
+                    if std::env::var_os("HWSIM_MATMUL_KEEP_SINGLETON_BUFFERS").is_none()
+                        && matches!((repeat_m, repeat_n),
+                        (SymTileDim::Static(_), SymTileDim::Static(_))) {
+                        if matches!(repeat_n, SymTileDim::Static(1)) {
+                            a_formatting_nodes = vec![Box::new(nodes::Promote::new_with_tile_size(
+                                a_in, a_rpt_out, 1, Downtiler::crop_shape(&a_shape),
+                            ))];
+                        }
+                        if matches!(repeat_m, SymTileDim::Static(1)) {
+                            b_formatting_nodes = vec![Box::new(nodes::Promote::new_with_tile_size(
+                                b_in, b_rpt, 2, Downtiler::crop_shape(&b_shape),
+                            ))];
                         }
                     }
 
@@ -3997,11 +3971,30 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // removing the `Filter` step fixes the misalignment for dual-tap
         // consumers and is a no-op for single-tap consumers (who now just
         // see one more, still-meaningful, boundary element than before).
+        let feedback_write = if num_contexts > 1 { ChannelID::new() } else { feedback };
         result.push(Box::new(nodes::Broadcast::new_with_tile_size(
             loop_value,
-            vec![feedback, final_out_next],
+            vec![feedback_write, final_out_next],
             tile_size,
         )));
+        if num_contexts > 1 {
+            // Select emits one round of initial states before it consumes
+            // feedback. The loop therefore needs storage for a full round;
+            // network credits alone deadlock once the state fold exceeds
+            // their finite capacity (Mamba's 96 contexts stalled after 43).
+            // Cut-through storage preserves all tags and never waits for a
+            // logical stop token from this cyclic stream.
+            let token = ChannelID::new();
+            let mut carry = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                vec![feedback_write], vec![token], vec![token], vec![feedback],
+                1, vec![], false, None, next_id(),
+                [SymTileDim::Static(self.hardware_tile_size),
+                 SymTileDim::Static(self.hardware_tile_size)],
+            );
+            carry.passthrough = true;
+            carry.size_hint = Some(num_contexts.try_into().expect("bounded Scan contexts"));
+            result.push(Box::new(carry));
+        }
 
         Box::new(result)
     }
@@ -4434,7 +4427,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 buf.size_hint = self.bufferize_size_hint(buf.rank, &node.get_tile_size().unwrap());
                 buf.evict_priority = Some(buf.rank as u8 + 2);
                 buf.token_promotes_t_st_level = true;
-                buf.self_loop_repeat = par_node.count as u8;
+                buf.self_loop_repeat = u16::try_from(par_node.count).expect("PMU repeat count exceeds u16");
                 result.push(Box::new(buf) as Box<dyn Node>);
             }
         }
@@ -4634,7 +4627,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
                 );
                 bufferize.size_hint = self.bufferize_size_hint(bufferize.rank, &input_tile_size.map(Static));
-                bufferize.self_loop_repeat = input_dimension_to_tile_per_tile as u8;
+                bufferize.self_loop_repeat = u16::try_from(input_dimension_to_tile_per_tile).expect("PMU repeat count exceeds u16");
 
                 let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
                 let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(

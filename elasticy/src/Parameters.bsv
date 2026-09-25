@@ -8,7 +8,8 @@
 #define STOP_TOKEN_C  4
 #define OFFCHIP_FRPS_C  8
 #define OFFCHIP_SETS_C  512
-#define BFS_DEPTH_C     2
+// Disable neighbor spilling; retain local -> off-chip allocation.
+#define BFS_DEPTH_C     0
 #define OFFCHIP_LATENCY_C  4
 `ifdef NODE_LAYOUT
 // A design's tile map, compiled per node class (see designs/README.md).

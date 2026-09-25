@@ -145,8 +145,8 @@ function MetaDecision metaControl(MetaInstruction c, MetaState s,
             if (h[0].valid && h[0].end_token) begin
                 d = metaEndDecision(s, active, h[0].id); d.consume = 1;
             end else if (h[0].valid && h[0].data_token) begin
-                UInt#(8) count = truncate(s.r[0]);
-                UInt#(8) limit = truncate(c.parameters[0]);
+                UInt#(16) count = truncate(s.r[0]);
+                UInt#(16) limit = truncate(c.parameters[0]);
                 Bool last = count == limit - 1;
                 d.valid = True; d.offers = active; d.consume = last ? 1 : 0;
                 d.results[0] = metaForward(h[0], 0);

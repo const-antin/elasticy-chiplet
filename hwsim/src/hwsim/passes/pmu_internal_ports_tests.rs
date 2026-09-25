@@ -8,7 +8,7 @@ use crate::hwsim::passes::codegen_config::{
 };
 use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
 
-fn fixture(repeats: u8, folded: bool, passthrough: bool) -> (NodeVec, PackedGroups, Vec<ChannelID>) {
+fn fixture(repeats: u16, folded: bool, passthrough: bool) -> (NodeVec, PackedGroups, Vec<ChannelID>) {
     let input = ChannelID::new();
     let data = ChannelID::new();
     let token_out = ChannelID::new();

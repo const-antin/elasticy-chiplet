@@ -1214,7 +1214,7 @@ pub struct Bufferize {
     pub token_promotes_t_st_level: bool,
     /// BSV `BufferizeConfig.self_loop_repeat`. When zero, packed BSV codegen may infer this
     /// from a [`RepeatStatic`] on the token loop in the same group.
-    pub self_loop_repeat: u8,
+    pub self_loop_repeat: u16,
     /// BSV `BufferizeConfig.storage_limit`. `None` keeps the previous packed-codegen default.
     pub storage_limit: Option<u32>,
 

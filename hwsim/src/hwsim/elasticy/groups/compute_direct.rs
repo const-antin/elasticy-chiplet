@@ -131,7 +131,7 @@ impl ComputeDirect {
         ));
         let mu1_extra = MetaUnitExtra::new(sim);
         let mu1 = Rc::new(MetaUnit::new(
-            sim.reg_bank::<u8, NUM_THREADS>(0),
+            sim.reg_bank::<u16, NUM_THREADS>(0),
             sim.reg_bank::<u16, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(false),
             sim.reg_bank::<bool, NUM_THREADS>(true),

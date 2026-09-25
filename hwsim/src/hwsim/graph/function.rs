@@ -85,6 +85,8 @@ pub enum Operation {
     Cos(BaseOp),
     Tanh(BaseOp),
     Silu(BaseOp),
+    /// beta=1 softplus. Shape/token-flow support in dfsim; hardware lowering is not implemented.
+    Softplus(BaseOp),
     Identity(BaseOp),
     /// Scalar routing conversions (Shuffle bucket masks are one-hot).
     ToConstInt(BaseOp),

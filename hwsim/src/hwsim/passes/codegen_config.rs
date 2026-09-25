@@ -254,7 +254,10 @@ pub fn collect_meta_cfg_for_group(
         if let Some(fl) = n.as_any().downcast_ref::<nodes::Flatten>() {
             let ii = *in_lane.get(&fl.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&fl.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::Flatten{ input_idx: ii as i32, output_idx: oo as i32, rank: fl.ranks[0] as u32 });
+            // dfsim saturates st - 1, whereas BSV uses unsigned subtraction.
+            // Rank 1 is equivalent to saturating rank 0 for every stop token,
+            // and prevents st=0 from wrapping to 15 in hardware.
+            m.insert(id, MetaCfg::Flatten{ input_idx: ii as i32, output_idx: oo as i32, rank: fl.ranks[0].max(1) as u32 });
             continue;
         }
         if let Some(pm) = n.as_any().downcast_ref::<nodes::Promote>() {
@@ -862,6 +865,7 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         U64ToMultihot(..) => "U64_TO_MULTIHOT",
         Exp(..) => "EXP_BF16",
         Silu(..) => "SILU_BF16",
+        Softplus(..) => panic!("Softplus hardware lowering is not implemented; supported only for structural dfsim"),
         RowWiseSum(..) => "ROWWISE_SUM_BF16",
         // Same status as `ROWWISE_SUM_BF16`: declared as a real opcode
         // tag (`Configs.bsv`) for IR/codegen consistency, but -- exactly
@@ -1092,7 +1096,7 @@ pub enum PMUCfg {
         size_hint: Option<u16>,
         evict_priority: u8,
         accum_rank: Option<u32>,
-        repeat_count: u8,
+        repeat_count: u16,
         // Stop-token level the self-loop repeat replays at. A token-loop repeat
         // replays the buffered *chunk* (closed at `rank`), so it must loop at the
         // chunk/token level — i.e. the bufferize's own `rank` — not element level
@@ -1117,7 +1121,7 @@ pub fn token_loop_repeat_static_count(
     nodes: &[Box<dyn Node>],
     node_ids: &[usize],
     b: &nodes::Bufferize,
-) -> u8 {
+) -> u16 {
     if b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
         return 0;
     }
@@ -1126,7 +1130,7 @@ pub fn token_loop_repeat_static_count(
     for &idx in node_ids {
         if let Some(rs) = nodes[idx].as_any().downcast_ref::<nodes::RepeatStatic>() {
             if &rs.input == t_out && &rs.output == t_in {
-                return rs.count.min(255) as u8;
+                return u16::try_from(rs.count).expect("PMU repeat count exceeds u16");
             }
         }
     }

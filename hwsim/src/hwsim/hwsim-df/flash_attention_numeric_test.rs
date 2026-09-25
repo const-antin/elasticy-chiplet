@@ -564,9 +564,9 @@ fn flash_attention_multi_subtile_cascade_s8_computes_correct_numbers() {
     // repeated C times consecutively to match the O scan's (step, r, c)
     // sub-tile layout (col folds innermost => consecutive repetition).
     let (s_rescale_o, r_rescale_o) = pb.unbounded();
-    pb.add_child(RepeatStatic::new(C as u8, r_rescale_o_raw, s_rescale_o));
+    pb.add_child(RepeatStatic::new(C as u16, r_rescale_o_raw, s_rescale_o));
     let (s_expterm_pv, r_expterm_pv) = pb.unbounded();
-    pb.add_child(RepeatStatic::new(C as u8, r_expterm_pv_raw, s_expterm_pv));
+    pb.add_child(RepeatStatic::new(C as u16, r_expterm_pv_raw, s_expterm_pv));
 
     // pv_j^{rc} = exp_term_j^r * v_j^c (v side's clean st is canonical --
     // RepeatStatic rewrites its output's st for its own stop-rank

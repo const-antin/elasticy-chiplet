@@ -182,7 +182,7 @@ in the phase that uses them. The complete cross-phase activation payload is:
 
 | Cut | Live tensors | Float32 bytes, L=8 |
 |---|---|---:|
-| 1 input/conv/delta → 2 selective recurrence | residual `[L,768]`; u, z, delta each `[L,1536]` | 172,032 (168 KiB) |
+| 1 input/conv/delta → 2 selective recurrence | residual `[L,768]`; u, z, delta each `[1536,L]` | 172,032 (168 KiB) |
 | 2 selective recurrence → 3 output/residual | residual `[L,768]`; y `[L,1536]` | 73,728 (72 KiB) |
 
 The residual is explicitly carried through phase 2; it is included in both
@@ -204,9 +204,9 @@ existing simulator issue where a singleton multi-axis buffer emits the wrong
 stop-token level. A future tiled lowering must preserve the full-activation
 barrier and validate stop tokens again.
 
-Only numerical dataflow execution and phase metadata are validated here.
-Elasticy scheduling, tiling, placement, capacity and hardware implementations
-of Log/Softplus remain future work. The phase metadata provides legal candidate
+The transposed-GEMM follow-up also passes structural dfsim at L=16, with
+Softplus Taylor lowering; see [current validation](../new-models/README.md#follow-up-taylor-lowering-and-explicit-transposed-gemms).
+Elasticy scheduling, placement and capacity remain unvalidated. The phase metadata provides legal candidate
 cuts; the numerical simulator does not model serial fabric reconfiguration.
 
 The retained length-8 phased run passes all **13 checkpoints** (u, z, delta,
@@ -214,3 +214,30 @@ eight recurrent states, y and output); output max absolute error is
 1.33844e-7 against the float64 reference. The layer has 3,771,648 parameters.
 Tests also pass at length 1 and check serialized phase IDs/names and exact
 cut payloads. Artifacts: `artifacts/mamba-dit-semantics/mamba-layer-phased/`.
+## Rolled single-layer Mamba
+
+`mamba_layer.py --schedule scan --length 16` uses the same `Scan(Mul, Add)`
+feedback pattern as Flash Decode's `scan_o` in
+`step_tl/end_to_end/attention/flashattn.py`. It reuses one token body rather
+than emitting one body per token. Five phases cover input projection,
+convolution, delta projection, selective recurrence, and output projection.
+The earlier `--schedule token` is a separate, unrolled 20-phase fallback at L=16.
+
+At B=1, L=16, the rolled graph has 140 nodes. Native float32 simulation agrees
+with PyTorch for every state, prior state, and final output; regression tests
+also cover L=1 and L=3. Dfsim completes in **15,213 cycles**. Packing, placement,
+and `PackedConfigs.bsv` generation pass for `designs/monolithic-n4-4x4.json`
+(physical 4x4, local GRID_N=1). These checks alone do not establish hardware
+execution or a hardware latency. Hardware execution is tracked separately.
+
+The largest logical phase cut is **336 bf16 tiles** (16x16 elements each);
+the recurrent state itself is **96 tiles**. This excludes diagnostic outputs,
+weights and allocator overhead. Graph node count is independent of L, but
+activation storage grows with L and selector/scatter constants grow as L².
+The shared recurrence GEMMs use one lane and bypass the experimental
+`tensor_parallel_gemms` reporting helper; that list is not exhaustive here.
+
+Preserving `st_from_input=0` on the state-times-C join is necessary: the scan
+supplies physical tile boundaries, while broadcast C supplies logical ones.
+Without this, dfsim's subsequent row reduction incorrectly reduces 96 row
+tiles into one and desynchronizes the skip connection.

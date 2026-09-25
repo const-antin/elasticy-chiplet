@@ -31,9 +31,9 @@ module mkRepeatStatic#(
     PulseWire reconfiguring <- mkPulseWireOR;
     
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
-    Reg#(UInt#(8)) num_repeats <- mkRegU;
-    Reg#(Maybe#(UInt#(8))) count <- mkReg(tagged Invalid);
-    Wire#(Maybe#(UInt#(8))) next_count <- mkDWire(tagged Invalid);
+    Reg#(UInt#(16)) num_repeats <- mkRegU;
+    Reg#(Maybe#(UInt#(16))) count <- mkReg(tagged Invalid);
+    Wire#(Maybe#(UInt#(16))) next_count <- mkDWire(tagged Invalid);
     
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);

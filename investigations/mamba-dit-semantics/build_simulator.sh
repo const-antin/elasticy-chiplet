@@ -3,6 +3,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
+mkdir -p step_tl/src/proto
 protoc --proto_path=step_tl/step_perf_ir/proto --python_out=step_tl/src/proto \
   step_tl/step_perf_ir/proto/{datatype,func,ops,graph}.proto
 (

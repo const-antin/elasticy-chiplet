@@ -50,6 +50,7 @@ impl NodeTypeVisitor {
             | Operation::RowWiseMax(..)
             | Operation::Rsqrt(..)
             | Operation::Silu(_)
+            | Operation::Softplus(_)
             | Operation::IsEqual(_, _)
             | Operation::RowWiseAppend(_, _)
             | Operation::ColWiseAppend(_, _)

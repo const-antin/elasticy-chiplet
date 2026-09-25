@@ -10,6 +10,8 @@ PUBLISHED = dict(hidden_size=2560, query_heads=32, kv_heads=8, head_dim=128,
 
 @dataclass(frozen=True)
 class Config:
+    schedule: str = 'unrolled'
+    tensor_parallel: int = 1  # experimental explicit sharding; not checkpoint architecture
     batch_size: int = 1
     isl: int = 64
     context_length: int | None = None
@@ -29,7 +31,7 @@ class Config:
             object.__setattr__(self, 'context_length', self.isl)
         nonnegative = {'isl', 'context_length', 'position_offset'}
         for f in fields(self):
-            if f.name in {'dtype', 'rope_theta', 'rms_norm_eps'}:
+            if f.name in {'dtype', 'schedule', 'rope_theta', 'rms_norm_eps'}:
                 continue
             value = getattr(self, f.name)
             minimum = 0 if f.name in nonnegative else 1
@@ -39,6 +41,10 @@ class Config:
             raise ValueError('context_length must be >= isl for full-history attention')
         if self.query_heads % self.kv_heads:
             raise ValueError('query_heads must be divisible by kv_heads')
+        if self.schedule not in {'unrolled', 'rolled'}:
+            raise ValueError('schedule must be unrolled or rolled')
+        if self.schedule == 'rolled' and self.tensor_parallel != 1:
+            raise ValueError('rolled schedule currently requires tensor_parallel=1')
         if self.head_dim % 2:
             raise ValueError('head_dim must be even for split-half RoPE')
         for name in ('rope_theta', 'rms_norm_eps'):

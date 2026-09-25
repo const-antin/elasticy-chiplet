@@ -247,7 +247,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
             ReconfigurableMetaUnitConfig::RepeatStatic(RepeatStaticConfig {
                 input_idx: *input_idx as usize,
                 output_idx: *output_idx as usize,
-                num_repeats: (*num_repeats as u8).min(255),
+                num_repeats: u16::try_from(*num_repeats).expect("RepeatStatic count exceeds u16"),
             })
         }
         MetaCfg::TiledReshape { chunk_size, num_cols, num_rows, pad_value, input_idx, output_idx } => {
