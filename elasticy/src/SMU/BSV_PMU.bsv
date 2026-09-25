@@ -5233,11 +5233,13 @@ module mkBSV_PMU#(
         Bool wr_w = False;
         if (rg_next_free matches tagged Valid .nf_guard
             &&& configured == CONFIGURED
-            // A speculative off-chip spare is not a write request while an
-            // accumulator updates its existing partial or waits for input.
-            // Advertising that spare steals credits from real memory traffic.
-            &&& (!isValid(rg_accum_rank)
-                 || (!rg_accum_filled && isValid(w_data_in_msg)))) begin
+            // Request for queued store data, not an idle off-chip spare. Keep
+            // requesting through a burst without waiting for a grant or banking
+            // one. Owner RMW and eviction advertise their own demand below.
+            &&& w_data_in_msg matches tagged Valid .store_msg
+            &&& store_msg.body matches tagged Tag_Data {.store_data, .*, .*}
+            &&& store_data matches tagged Tag_Tile .store_tile
+            &&& (!isValid(rg_accum_rank) || !rg_accum_filled)) begin
             VPStorageLoc loc = nf_guard;
             Bool is_local = vpLocIsLocal(loc, px, py);
             VPMapping loc_map = is_local ? w_nf_vp_map
