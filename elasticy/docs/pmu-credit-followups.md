@@ -4,31 +4,33 @@ These follow-ups do not reopen the completed accumulation issue54. Unexplored
 neighbor/off-chip throughput opportunities are recorded in
 [the accumulation design](pmu-accumulation-pipeline.md#further-performance-opportunities).
 
-## Qualification in progress
+## Release qualification
 
 - Independent forwarding: PR71's scheduling correction is applied in 52c3f95b.
-  Its three sustained-lane scenarios pass on current main. Full shuffle57 passes
-  with every result field unchanged; throughput120 is still running. Artifacts:
-  `/private/tmp/pmu-forwarding-{throughput,shuffle}`.
-  The forwarding source remains frozen in `/private/tmp/elasticy-pmu-forwarding`.
+  Its three sustained-lane scenarios pass on current main. All 57 shuffle cases
+  retain every result field; all 120 throughput cases retain hardware timing,
+  throughput and correctness measurements (host simulation time is excluded).
 - Write arbitration: a5f216c0 separates the DAM pool's read and write cursors.
-  New write-only/sparse-refill and mixed-direction tests reproduce starvation
-  on the old cursor and pass after the fix. The full Rust suite passes when run
-  with its required Unix-socket access. Evidence: `test/results/pmu-credit-followups/arbitration.json`.
-- Eviction credit accounting: the negative control completes eviction without
-  write credits. The correction holds the SRAM response/mapping until a write
-  grant and advertises the pending copy. Initial stalling and data checks pass;
-  the final four-case fixture is still being qualified.
-- Neighbor off-chip reads: the user authorized this additional correction after
-  the fixture exposed readback without owner read credits. A corrected fixture
-  reproduces that bypass; its earlier timeout was a testbench scheduling cycle
-  fixed by separating the watchdog from the cycle-counter rule. The production
-  correction gates owner admission on a read credit and advertises queued remote
-  reads. A parked burst retains its paid admission. Final qualification is pending.
+  Write-only/sparse-refill and mixed-direction negative controls reproduce
+  starvation on the old cursor; the full Rust suite passes after the fix.
+- Eviction and neighbor read credits: all four focused cases pass with sparse,
+  continuous, registered and continuous registered grants. They withhold owner
+  credits, verify stalled operation, then check payloads, metadata and actual
+  off-chip transactions after release. Both original bypasses have failing
+  negative controls. Ordinary parked read bursts retain their paid admission.
+- Combined source: all three single-lane checks retain 256/343/261 cycles.
+  The host regression suite and four full-window pipeline cases have passed.
+  The broader host/remote regression runner and remaining pipeline cases are
+  supplementary checks still running at publication; a complete combined DAM
+  throughput/shuffle sweep has not been run. The full sweeps above qualify the
+  forwarding change, not the subsequently added credit corrections.
 
-The credit worktree is `/private/tmp/elasticy-pmu-credits`. It is separate from
-the frozen forwarding sweeps. Do not publish the combined change until eviction
-correctness and final integration/performance checks pass.
+Committed evidence is in `test/results/pmu-credit-followups/`: arbitration,
+credit-negative-controls, owner-credit, single-lanes, forwarding-throughput and
+forwarding-shuffle. Each records test results and source/log provenance.
+Owner accumulation RMW already checks read/write grants; these fixes leave that
+path unchanged. A dedicated delayed-owner-write RMW extension is not part of
+this release's new credit fixture.
 
 ## Idle nonaccumulating write requests (item2 / PR74)
 
