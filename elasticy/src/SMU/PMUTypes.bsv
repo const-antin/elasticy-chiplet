@@ -186,6 +186,14 @@ typedef struct {
     // from data.et rather than being gated behind dealloc (which, in parallel
     // mode, lands on the sub-block head rather than the last tile).
     Bool                 par_read;
+    // Passthrough tail preview: the frame was the write tail when read, so
+    // its successor link was not yet known. The payload is emitted, but the
+    // frame is not retired; the reader reads it again once the link settles.
+    Bool                 pt_preview;
+    // That second read of a previewed frame. It retires the frame (dealloc,
+    // continuation, final-beat End) but is not presented: its payload has
+    // already been emitted by the preview.
+    Bool                 pt_resolve;
 } LoadBufEntry deriving (Bits, Eq, FShow);
 
 // ============================================================================
