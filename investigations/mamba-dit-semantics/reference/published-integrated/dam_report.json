@@ -21,7 +21,7 @@
   "execution_cycles": 41429,
   "start_cycle": 135,
   "observed_quiet_cycles": 164,
-  "wall_seconds": 40.76757975,
+  "wall_seconds": 41.11046875,
   "boundary_transfers": 213252,
   "credits": 1,
   "period": 1,
@@ -29,7 +29,7 @@
   "nodes": [
     {
       "index": 0,
-      "pid": 26313,
+      "pid": 33670,
       "x_offset": 0,
       "y_offset": 0,
       "configs_written": 126,
@@ -48,7 +48,7 @@
     },
     {
       "index": 1,
-      "pid": 26306,
+      "pid": 33673,
       "x_offset": 3,
       "y_offset": 0,
       "configs_written": 126,
@@ -67,7 +67,7 @@
     },
     {
       "index": 2,
-      "pid": 26317,
+      "pid": 33671,
       "x_offset": 5,
       "y_offset": 0,
       "configs_written": 126,
@@ -86,7 +86,7 @@
     },
     {
       "index": 3,
-      "pid": 26307,
+      "pid": 33674,
       "x_offset": 7,
       "y_offset": 0,
       "configs_written": 126,
@@ -105,7 +105,7 @@
     },
     {
       "index": 4,
-      "pid": 26315,
+      "pid": 33679,
       "x_offset": 0,
       "y_offset": 3,
       "configs_written": 126,
@@ -124,7 +124,7 @@
     },
     {
       "index": 5,
-      "pid": 26308,
+      "pid": 33675,
       "x_offset": 3,
       "y_offset": 3,
       "configs_written": 126,
@@ -143,7 +143,7 @@
     },
     {
       "index": 6,
-      "pid": 26310,
+      "pid": 33683,
       "x_offset": 5,
       "y_offset": 3,
       "configs_written": 126,
@@ -162,7 +162,7 @@
     },
     {
       "index": 7,
-      "pid": 26314,
+      "pid": 33680,
       "x_offset": 7,
       "y_offset": 3,
       "configs_written": 126,
@@ -181,7 +181,7 @@
     },
     {
       "index": 8,
-      "pid": 26321,
+      "pid": 33677,
       "x_offset": 0,
       "y_offset": 5,
       "configs_written": 126,
@@ -200,7 +200,7 @@
     },
     {
       "index": 9,
-      "pid": 26319,
+      "pid": 33672,
       "x_offset": 3,
       "y_offset": 5,
       "configs_written": 126,
@@ -219,7 +219,7 @@
     },
     {
       "index": 10,
-      "pid": 26316,
+      "pid": 33678,
       "x_offset": 5,
       "y_offset": 5,
       "configs_written": 126,
@@ -238,7 +238,7 @@
     },
     {
       "index": 11,
-      "pid": 26309,
+      "pid": 33682,
       "x_offset": 7,
       "y_offset": 5,
       "configs_written": 126,
@@ -257,7 +257,7 @@
     },
     {
       "index": 12,
-      "pid": 26312,
+      "pid": 33681,
       "x_offset": 0,
       "y_offset": 7,
       "configs_written": 126,
@@ -276,7 +276,7 @@
     },
     {
       "index": 13,
-      "pid": 26311,
+      "pid": 33676,
       "x_offset": 3,
       "y_offset": 7,
       "configs_written": 126,
@@ -295,7 +295,7 @@
     },
     {
       "index": 14,
-      "pid": 26318,
+      "pid": 33685,
       "x_offset": 5,
       "y_offset": 7,
       "configs_written": 126,
@@ -314,7 +314,7 @@
     },
     {
       "index": 15,
-      "pid": 26320,
+      "pid": 33684,
       "x_offset": 7,
       "y_offset": 7,
       "configs_written": 126,

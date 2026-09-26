@@ -62,12 +62,17 @@ investigations/dflash-layer/reproduce_published_elasticy.sh
 ```
 
 Use `--no-sim` to stop after numerical checking and placement. Add
-`--rerun-pnr` to regenerate configuration with the integrated compiler. Packing
-is sensitive to the seed because one phase occupies all 34 free PMUs; the
-script tries seeds until placement fits. Outputs go to
+`--rerun-pnr` to explore a new configuration with the integrated compiler.
+Packing is sensitive to the seed because one phase occupies all 34 free PMUs;
+the script tries seeds until placement fits. A fitting placement still needs
+hardware validation: the fresh seed-4 placement stalled after its last
+hardware event near 191,000 cycles. The checked-in placement completed with
+the integrated source and neighbor spilling enabled. The comparison is saved
+in [integrated-validation.json](investigations/new-models/integrated-validation.json).
+Outputs go to
 `artifacts/dflash-layer/published-residual-pt/` and
 `artifacts/new-models-elasticy/dflash-published-residual-pt-flow/`.
 
-The recorded 494,259-cycle DFlash completion predates the merge with main's
-#75 and #77 changes, the #80 fix, and restoration of neighbor spilling. Treat
-it as a comparison point until a run on this integrated branch completes.
+The checked-in DFlash placement completed all 16 DAM nodes in 472,803
+execution cycles on this integrated branch. Its full report is saved with the
+[DFlash reference placement](investigations/dflash-layer/reference/published-residual-pt/dam_report.json).

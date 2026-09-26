@@ -3,15 +3,16 @@
 # end to end: STeP compile + numerical check, placed configs, and the DAM/Bluesim
 # run on the monolithic-n4-4x4 fabric (4x4 DAM nodes, GRID_N=1 per node).
 #
-# Integrated graph and placement (2026-09-25):
+# Integrated graph and validated reference placement (2026-09-25):
 #   layer.pb          sha256 0a5b7489d29554a76c1134e1b2e515aae26949b7e1279442e2282b9d57b57d20
-#   PackedConfigs.bsv sha256 a749f95c227311065c065c73c2dbdc2d9a913463ed05f1afa2e5d527ad3e9383
-# The 494,259-cycle completion belongs to the earlier placement and source.
+#   PackedConfigs.bsv sha256 c15fe0fb8c3be46b88772076e8c98ae5b9a37f44cbcee8b469ff6fa31f78961d
+#   CHIPLET_EXECUTION_CYCLES=472803, all 16 nodes completed.
 #
 # hwsim packing is not deterministic across processes even with fixed seeds,
 # and this layer fills kv_projection exactly (34 of 34 free PMUs), so most
 # packings do not fit. By default the committed placement in reference/ is
 # used; --rerun-pnr places afresh, retrying pack seeds until the phases fit.
+# A fresh seed-4 placement fit but stalled in hardware on this integrated branch.
 #
 # Usage: investigations/dflash-layer/reproduce_published_elasticy.sh [--rerun-pnr] [--no-sim]
 set -euo pipefail

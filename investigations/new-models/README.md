@@ -71,12 +71,14 @@ program can finish sooner because placement and scheduling change. This is a
 first measured baseline, not a claim of roofline efficiency or implicit 16-way
 GEMM parallelism.
 
-Published-dimension numerical checks and placement now reproduce on the
-integrated main-based branch. The original hardware graphs stalled on wide
+Published-dimension numerical checks and hardware runs now reproduce on the
+integrated main-based branch. The saved Mamba and DFlash placements complete
+in 41,429 and 472,803 execution cycles, respectively, with all 16 nodes done.
+The original hardware graphs stalled on wide
 reconvergent paths. Explicit fast-path PMU buffers address the RMSNorm row
 reduction, and Mamba's B/C projections run beside delta and cross the existing
 cut as two small tensors. The recurrence remains one Scan body and the layer
-remains five phases. The integrated hardware run is documented in the
+remains five phases. The integrated hardware runs are documented in the
 [root reproduction guide](../../new-models.md); failed or unfinished runs are
 not cycle measurements. The historical sections below describe earlier
 versions and must not override this status.
