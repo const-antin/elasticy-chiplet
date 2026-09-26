@@ -71,14 +71,14 @@ program can finish sooner because placement and scheduling change. This is a
 first measured baseline, not a claim of roofline efficiency or implicit 16-way
 GEMM parallelism.
 
-Published-dimension hardware validation is still in progress. Native numerical
-and strict dfsim checks pass, but the initial hardware graphs stall on wide
-reconvergent paths. An RMSNorm row reduction needs a complete row while its
-multiply branch retains the input. Explicit fast-path PMU buffers address this;
-Mamba buffer-only variants still stalled, so B/C projections now run beside delta
-and cross the existing cut as two small tensors. The recurrence remains one Scan
-body and the layer remains five phases. Failed/unfinished runs
-are not cycle measurements. The historical sections below describe earlier
+Published-dimension numerical checks and placement now reproduce on the
+integrated main-based branch. The original hardware graphs stalled on wide
+reconvergent paths. Explicit fast-path PMU buffers address the RMSNorm row
+reduction, and Mamba's B/C projections run beside delta and cross the existing
+cut as two small tensors. The recurrence remains one Scan body and the layer
+remains five phases. The integrated hardware run is documented in the
+[root reproduction guide](../../new-models.md); failed or unfinished runs are
+not cycle measurements. The historical sections below describe earlier
 versions and must not override this status.
 
 Stale task-owned caches and regenerable tensor sidecars were removed after the

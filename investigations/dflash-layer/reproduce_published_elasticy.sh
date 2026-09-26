@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Reproduce the published-size DFlash layer (rolled schedule, ISL 64, block 16)
 # end to end: STeP compile + numerical check, placed configs, and the DAM/Bluesim
-# run on the monolithic-n4-4x4 fabric (one GRID_N=4 chip as 4x4 DAM nodes).
+# run on the monolithic-n4-4x4 fabric (4x4 DAM nodes, GRID_N=1 per node).
 #
-# Reference result (2026-09-25, this commit):
+# Integrated graph and placement (2026-09-25):
 #   layer.pb          sha256 0a5b7489d29554a76c1134e1b2e515aae26949b7e1279442e2282b9d57b57d20
-#   PackedConfigs.bsv sha256 c15fe0fb8c3be46b88772076e8c98ae5b9a37f44cbcee8b469ff6fa31f78961d
-#   CHIPLET_EXECUTION_CYCLES=494259, every stream terminated.
+#   PackedConfigs.bsv sha256 a749f95c227311065c065c73c2dbdc2d9a913463ed05f1afa2e5d527ad3e9383
+# The 494,259-cycle completion belongs to the earlier placement and source.
 #
 # hwsim packing is not deterministic across processes even with fixed seeds,
 # and this layer fills kv_projection exactly (34 of 34 free PMUs), so most
@@ -31,7 +31,14 @@ step_out=artifacts/dflash-layer/$variant
 hw_out=artifacts/new-models-elasticy/dflash-$variant
 flow=artifacts/new-models-elasticy/dflash-$variant-flow
 
-git submodule update --init --recursive step_tl hwsim/step_perf_ir
+if [ ! -f step_tl/step-perf/Cargo.toml ] || [ ! -f hwsim/step_perf_ir/proto/graph.proto ]; then
+  git submodule update --init --recursive step_tl hwsim/step_perf_ir
+fi
+if [ ! -f step_tl/src/proto/graph_pb2.py ]; then
+  mkdir -p step_tl/src/proto
+  protoc --proto_path=step_tl/step_perf_ir/proto --python_out=step_tl/src/proto \
+    step_tl/step_perf_ir/proto/{datatype,func,ops,graph}.proto
+fi
 
 # 1. Local STeP numerical simulator (with log/softplus) for validate.py.
 [ -f artifacts/step-perf-softplus/python/step_perf/__init__.py ] ||

@@ -455,7 +455,7 @@
   ],
   "chiplets": null,
   "initial": {
-    "cost": 3205.0,
+    "cost": 3225.0,
     "groups": [
       {
         "id": 0,
@@ -511,82 +511,82 @@
         "row": 1,
         "col": 6,
         "owner": null,
-        "global_id": 54
+        "global_id": 53
       },
       {
         "id": 8,
         "row": 1,
         "col": 8,
         "owner": null,
-        "global_id": 55
+        "global_id": 54
       }
     ]
   },
   "final": {
-    "cost": 1145.0,
+    "cost": 1110.0,
     "groups": [
       {
         "id": 0,
         "row": 9,
-        "col": 5,
+        "col": 7,
         "owner": null,
         "global_id": 0
       },
       {
         "id": 1,
-        "row": 0,
-        "col": 3,
+        "row": 9,
+        "col": 5,
         "owner": null,
         "global_id": 1
       },
       {
         "id": 2,
         "row": 8,
-        "col": 4,
+        "col": 8,
         "owner": null,
         "global_id": 34
       },
       {
         "id": 3,
-        "row": 9,
-        "col": 6,
+        "row": 8,
+        "col": 7,
         "owner": null,
         "global_id": 35
       },
       {
         "id": 4,
-        "row": 2,
-        "col": 5,
+        "row": 9,
+        "col": 6,
         "owner": null,
         "global_id": 36
       },
       {
         "id": 5,
-        "row": 4,
-        "col": 4,
+        "row": 6,
+        "col": 8,
         "owner": null,
         "global_id": 37
       },
       {
         "id": 6,
-        "row": 2,
-        "col": 4,
+        "row": 6,
+        "col": 6,
         "owner": null,
         "global_id": 46
       },
       {
         "id": 7,
-        "row": 2,
-        "col": 3,
+        "row": 8,
+        "col": 5,
         "owner": null,
-        "global_id": 54
+        "global_id": 53
       },
       {
         "id": 8,
-        "row": 1,
-        "col": 2,
+        "row": 7,
+        "col": 4,
         "owner": null,
-        "global_id": 55
+        "global_id": 54
       }
     ]
   },
@@ -622,7 +622,7 @@
       "traffic_volume": 1
     },
     {
-      "src": 4,
+      "src": 3,
       "dst": 7,
       "weight": 1,
       "traffic_volume": 160
@@ -635,7 +635,7 @@
     },
     {
       "src": 6,
-      "dst": 4,
+      "dst": 3,
       "weight": 1,
       "traffic_volume": 1
     },

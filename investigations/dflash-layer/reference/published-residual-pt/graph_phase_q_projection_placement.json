@@ -60,7 +60,7 @@
     {
       "row": 1,
       "col": 2,
-      "type": "PM"
+      "type": "--"
     },
     {
       "row": 1,
@@ -80,7 +80,7 @@
     {
       "row": 1,
       "col": 6,
-      "type": "--"
+      "type": "PM"
     },
     {
       "row": 1,
@@ -170,7 +170,7 @@
     {
       "row": 3,
       "col": 6,
-      "type": "--"
+      "type": "PM"
     },
     {
       "row": 3,
@@ -190,7 +190,7 @@
     {
       "row": 4,
       "col": 1,
-      "type": "--"
+      "type": "PM"
     },
     {
       "row": 4,
@@ -240,7 +240,7 @@
     {
       "row": 5,
       "col": 2,
-      "type": "PM"
+      "type": "--"
     },
     {
       "row": 5,
@@ -270,7 +270,7 @@
     {
       "row": 5,
       "col": 8,
-      "type": "PM"
+      "type": "--"
     },
     {
       "row": 6,
@@ -455,7 +455,7 @@
   ],
   "chiplets": null,
   "initial": {
-    "cost": 4180.0,
+    "cost": 3815.0,
     "groups": [
       {
         "id": 0,
@@ -495,14 +495,14 @@
       {
         "id": 5,
         "row": 1,
-        "col": 2,
+        "col": 4,
         "owner": null,
         "global_id": 30
       },
       {
         "id": 6,
         "row": 1,
-        "col": 4,
+        "col": 6,
         "owner": null,
         "global_id": 31
       },
@@ -532,35 +532,35 @@
         "row": 2,
         "col": 5,
         "owner": null,
-        "global_id": 58
+        "global_id": 57
       },
       {
         "id": 11,
         "row": 2,
         "col": 7,
         "owner": null,
-        "global_id": 63
+        "global_id": 62
       },
       {
         "id": 12,
         "row": 1,
         "col": 1,
         "owner": null,
-        "global_id": 64
+        "global_id": 63
       },
       {
         "id": 13,
         "row": 2,
         "col": 2,
         "owner": null,
-        "global_id": 71
+        "global_id": 75
       },
       {
         "id": 14,
         "row": 2,
         "col": 4,
         "owner": null,
-        "global_id": 75
+        "global_id": 76
       },
       {
         "id": 15,
@@ -586,217 +586,231 @@
       {
         "id": 18,
         "row": 3,
+        "col": 6,
+        "owner": null,
+        "global_id": 85
+      },
+      {
+        "id": 19,
+        "row": 3,
         "col": 8,
         "owner": null,
         "global_id": 86
       },
       {
-        "id": 19,
+        "id": 20,
         "row": 1,
         "col": 3,
         "owner": null,
         "global_id": 87
       },
       {
-        "id": 20,
+        "id": 21,
         "row": 2,
         "col": 8,
         "owner": null,
         "global_id": 89
       },
       {
-        "id": 21,
+        "id": 22,
         "row": 3,
         "col": 0,
-        "owner": null,
-        "global_id": 92
-      },
-      {
-        "id": 22,
-        "row": 4,
-        "col": 3,
         "owner": null,
         "global_id": 93
       },
       {
         "id": 23,
         "row": 4,
-        "col": 5,
+        "col": 1,
         "owner": null,
-        "global_id": 97
+        "global_id": 94
+      },
+      {
+        "id": 24,
+        "row": 4,
+        "col": 3,
+        "owner": null,
+        "global_id": 98
       }
     ]
   },
   "final": {
-    "cost": 1360.0,
+    "cost": 1315.0,
     "groups": [
       {
         "id": 0,
-        "row": 0,
-        "col": 3,
+        "row": 3,
+        "col": 0,
         "owner": null,
         "global_id": 12
       },
       {
         "id": 1,
         "row": 9,
-        "col": 5,
+        "col": 3,
         "owner": null,
         "global_id": 13
       },
       {
         "id": 2,
-        "row": 9,
-        "col": 3,
+        "row": 7,
+        "col": 0,
         "owner": null,
         "global_id": 14
       },
       {
         "id": 3,
-        "row": 0,
+        "row": 9,
         "col": 5,
         "owner": null,
         "global_id": 15
       },
       {
         "id": 4,
-        "row": 5,
-        "col": 0,
+        "row": 9,
+        "col": 1,
         "owner": null,
         "global_id": 16
       },
       {
         "id": 5,
-        "row": 8,
-        "col": 5,
+        "row": 6,
+        "col": 3,
         "owner": null,
         "global_id": 30
       },
       {
         "id": 6,
-        "row": 6,
-        "col": 3,
+        "row": 7,
+        "col": 2,
         "owner": null,
         "global_id": 31
       },
       {
         "id": 7,
-        "row": 7,
-        "col": 6,
+        "row": 8,
+        "col": 5,
         "owner": null,
         "global_id": 32
       },
       {
         "id": 8,
-        "row": 4,
-        "col": 5,
+        "row": 9,
+        "col": 2,
         "owner": null,
         "global_id": 33
       },
       {
         "id": 9,
-        "row": 3,
-        "col": 2,
+        "row": 1,
+        "col": 8,
         "owner": null,
         "global_id": 39
       },
       {
         "id": 10,
         "row": 2,
-        "col": 1,
+        "col": 3,
         "owner": null,
-        "global_id": 58
+        "global_id": 57
       },
       {
         "id": 11,
-        "row": 1,
-        "col": 2,
+        "row": 2,
+        "col": 1,
+        "owner": null,
+        "global_id": 62
+      },
+      {
+        "id": 12,
+        "row": 3,
+        "col": 1,
         "owner": null,
         "global_id": 63
       },
       {
-        "id": 12,
-        "row": 1,
-        "col": 3,
-        "owner": null,
-        "global_id": 64
-      },
-      {
         "id": 13,
-        "row": 2,
-        "col": 4,
-        "owner": null,
-        "global_id": 71
-      },
-      {
-        "id": 14,
-        "row": 4,
-        "col": 4,
+        "row": 8,
+        "col": 2,
         "owner": null,
         "global_id": 75
       },
       {
+        "id": 14,
+        "row": 6,
+        "col": 2,
+        "owner": null,
+        "global_id": 76
+      },
+      {
         "id": 15,
-        "row": 2,
-        "col": 3,
+        "row": 8,
+        "col": 7,
         "owner": null,
         "global_id": 81
       },
       {
         "id": 16,
         "row": 4,
-        "col": 6,
+        "col": 2,
         "owner": null,
         "global_id": 82
       },
       {
         "id": 17,
-        "row": 6,
-        "col": 5,
+        "row": 4,
+        "col": 1,
         "owner": null,
         "global_id": 84
       },
       {
         "id": 18,
-        "row": 7,
-        "col": 2,
+        "row": 6,
+        "col": 1,
         "owner": null,
-        "global_id": 86
+        "global_id": 85
       },
       {
         "id": 19,
         "row": 7,
-        "col": 3,
+        "col": 4,
+        "owner": null,
+        "global_id": 86
+      },
+      {
+        "id": 20,
+        "row": 7,
+        "col": 5,
         "owner": null,
         "global_id": 87
       },
       {
-        "id": 20,
-        "row": 6,
-        "col": 2,
+        "id": 21,
+        "row": 8,
+        "col": 4,
         "owner": null,
         "global_id": 89
       },
       {
-        "id": 21,
-        "row": 7,
-        "col": 0,
-        "owner": null,
-        "global_id": 92
-      },
-      {
         "id": 22,
-        "row": 5,
-        "col": 2,
+        "row": 9,
+        "col": 7,
         "owner": null,
         "global_id": 93
       },
       {
         "id": 23,
-        "row": 1,
-        "col": 8,
+        "row": 9,
+        "col": 4,
         "owner": null,
-        "global_id": 97
+        "global_id": 94
+      },
+      {
+        "id": 24,
+        "row": 4,
+        "col": 3,
+        "owner": null,
+        "global_id": 98
       }
     ]
   },
@@ -826,18 +840,6 @@
       "traffic_volume": 64
     },
     {
-      "src": 3,
-      "dst": 8,
-      "weight": 1,
-      "traffic_volume": 256
-    },
-    {
-      "src": 3,
-      "dst": 13,
-      "weight": 2,
-      "traffic_volume": 512
-    },
-    {
       "src": 4,
       "dst": 8,
       "weight": 1,
@@ -845,27 +847,33 @@
     },
     {
       "src": 5,
-      "dst": 17,
-      "weight": 1,
-      "traffic_volume": 256
-    },
-    {
-      "src": 6,
       "dst": 18,
       "weight": 1,
       "traffic_volume": 256
     },
     {
       "src": 6,
-      "dst": 20,
+      "dst": 19,
+      "weight": 1,
+      "traffic_volume": 256
+    },
+    {
+      "src": 6,
+      "dst": 21,
       "weight": 1,
       "traffic_volume": 256
     },
     {
       "src": 7,
-      "dst": 19,
+      "dst": 20,
       "weight": 1,
       "traffic_volume": 1
+    },
+    {
+      "src": 8,
+      "dst": 13,
+      "weight": 1,
+      "traffic_volume": 256
     },
     {
       "src": 8,
@@ -875,7 +883,7 @@
     },
     {
       "src": 8,
-      "dst": 20,
+      "dst": 21,
       "weight": 1,
       "traffic_volume": 256
     },
@@ -893,7 +901,7 @@
     },
     {
       "src": 12,
-      "dst": 3,
+      "dst": 8,
       "weight": 1,
       "traffic_volume": 256
     },
@@ -911,27 +919,33 @@
     },
     {
       "src": 16,
-      "dst": 8,
+      "dst": 17,
       "weight": 1,
       "traffic_volume": 32
     },
     {
       "src": 17,
+      "dst": 18,
+      "weight": 1,
+      "traffic_volume": 256
+    },
+    {
+      "src": 17,
+      "dst": 24,
+      "weight": 1,
+      "traffic_volume": 40
+    },
+    {
+      "src": 18,
       "dst": 6,
       "weight": 1,
       "traffic_volume": 256
     },
     {
-      "src": 18,
-      "dst": 19,
-      "weight": 1,
-      "traffic_volume": 1
-    },
-    {
       "src": 19,
       "dst": 20,
       "weight": 1,
-      "traffic_volume": 256
+      "traffic_volume": 1
     },
     {
       "src": 20,
@@ -940,8 +954,14 @@
       "traffic_volume": 256
     },
     {
-      "src": 20,
+      "src": 21,
       "dst": 22,
+      "weight": 1,
+      "traffic_volume": 256
+    },
+    {
+      "src": 21,
+      "dst": 23,
       "weight": 1,
       "traffic_volume": 256
     }
