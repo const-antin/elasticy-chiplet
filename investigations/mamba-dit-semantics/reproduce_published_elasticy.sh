@@ -2,6 +2,7 @@
 # Reproduce one published-width Mamba-130M mixer layer, length 16, on DAM/Bluesim.
 # Integrated graph sha256 a02ffdf1d2b93870e391b90e53016e5991e22e7ceb47e960f6bda3121a709e63
 # Integrated PackedConfigs.bsv sha256 acfbfb3f74ef5cfb3984bfccd8d1e71e7bb4aea86b1a8e1aa655c699ae5fa90c
+# Integrated DAM execution: 41,429 cycles, all 16 nodes completed.
 # By default use the committed placement; --rerun-pnr tries fresh pack seeds.
 set -euo pipefail
 
@@ -70,6 +71,8 @@ ln -sfn "$repo/$hw_out" "$flow/hwsim"
 
 # Reader hex sidecars are required for this graph's control inputs.
 python3.11 scripts/run_flow.py mamba-published-integrated -x --out-dir "$flow"
+CXX=/opt/homebrew/opt/llvm/bin/clang++ \
+  python3.11 investigations/new-models/prewarm_dam_nodes.py
 CXX=/opt/homebrew/opt/llvm/bin/clang++ DAM_MOCK_TENSOR_READS=1 DAM_MOCK_TENSOR_WRITES=1 \
 DAM_OFFCHIP_READ_REFILL=2 DAM_OFFCHIP_WRITE_REFILL=1 DAM_OFFCHIP_REFILL_PERIOD=1 \
   python3.11 scripts/run_flow.py mamba-published-integrated -e --out-dir "$flow" \
