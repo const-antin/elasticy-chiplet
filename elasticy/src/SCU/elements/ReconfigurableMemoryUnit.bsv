@@ -347,8 +347,8 @@ module mkMemoryUnit#(
                 // A stream already filling holds its reservation to its stop.
                 // A final storage read this cycle frees its slot this cycle.
                 UInt#(32) live_now = rank_count_r
-                    - ((!capacity_tiles && pmu.capacity_final_read) ? 1 : 0);
-                Bool capacity_available = pmu.capacity_pool_active || capacity_filling
+                    - ((!capacity_tiles && pmu.capacity_status.capacity_final_read) ? 1 : 0);
+                Bool capacity_available = pmu.capacity_status.capacity_pool_active || capacity_filling
                     || live_now + capacity_unit <= storage_limit;
                 Bool capacity_exempt = rg_shuffle || rg_passthrough_mode || capacity_external_accum;
                 if (isMyTile(cm) && !capacity_exempt && !capacity_available)
@@ -580,12 +580,12 @@ module mkMemoryUnit#(
                                 && !rg_shuffle && !capacity_external_accum);
         // Parallel accumulation may span several stored row groups in one
         // logical result. The PMU admits one such matrix at a time.
-        if (pmu.capacity_matrix_retired && isValid(rg_accum_rank))
+        if (pmu.capacity_status.capacity_matrix_retired && isValid(rg_accum_rank))
             w_rank_dec_amt <= rank_count_r;
         else if (capacity_tiles)
-            w_rank_dec_amt <= zeroExtend(pmu.capacity_parallel_tiles_read);
-        else if (!isValid(rg_accum_rank) || !pmu.capacity_parallel)
-            w_rank_dec_amt <= pmu.capacity_chunks_retired;
+            w_rank_dec_amt <= zeroExtend(pmu.capacity_status.capacity_parallel_tiles_read);
+        else if (!isValid(rg_accum_rank) || !pmu.capacity_status.capacity_parallel)
+            w_rank_dec_amt <= pmu.capacity_status.capacity_chunks_retired;
     endrule
 
     // ================================================================

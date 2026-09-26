@@ -18,7 +18,7 @@ typedef struct {
     Maybe#(StopToken) new_rank;
     Maybe#(UInt#(8)) new_evict_priority;
     Maybe#(StopToken) new_accum_rank;
-    UInt#(8) internal_repeat;
+    UInt#(16) internal_repeat;
     StopToken repeat_rank_in;
     Bool repeat_promotes_in;
     Maybe#(ParallelConfig) parallel_cfg;
@@ -27,10 +27,19 @@ typedef struct {
     Bool passthrough_in;
     Bool small_enabled;
     UInt#(32) small_slots;
-    UInt#(8) small_repeats;
+    UInt#(16) small_repeats;
     UInt#(16) small_length;
     Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset)) shuffle_setup;
 } SynthPMUConfig deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(32) capacity_chunks_retired;
+    Bool capacity_final_read;
+    UInt#(2) capacity_parallel_tiles_read;
+    Bool capacity_pool_active;
+    Bool capacity_matrix_retired;
+    Bool capacity_parallel;
+} SynthPMUCapacity deriving (Bits, Eq, FShow);
 
 interface SynthBSV_PMU_IFC;
     interface RecvCommit#(ChannelMessageBits) data_in;
@@ -51,6 +60,7 @@ interface SynthBSV_PMU_IFC;
     interface Put#(PMUNocBits) noc_in;
     method Action configure(SynthPMUConfig cfg);
     method Action configuration_applied();
+    method SynthPMUCapacity capacity_status();
     method Bool streams_empty();
     method Action print_stats();
     method Bool has_remote_output();
@@ -119,6 +129,23 @@ module mkSynthBSV_PMU#(
     // config rule that must precede the PMU's internal datapath rules.
     Reg#(Bool) transaction_busy <- mkReg(False);
     Bool blocked = transaction_busy || configuring;
+    // Retirement pulses are sampled inside the synthesis boundary. Exporting
+    // them combinationally creates a method -> configuration -> load-rule ->
+    // method scheduling cycle. The RMU refunds each sampled event once on the
+    // next cycle; rank_count has not yet consumed that refund when it credits
+    // capacity_final_read during admission.
+    Reg#(SynthPMUCapacity) capacity_snapshot <- mkReg(unpack(0));
+    rule snapshot_capacity (!blocked);
+        capacity_snapshot <= SynthPMUCapacity {
+            capacity_chunks_retired: pmu.capacity_chunks_retired(),
+            capacity_final_read: pmu.capacity_final_read(),
+            capacity_parallel_tiles_read: pmu.capacity_parallel_tiles_read(),
+            capacity_pool_active: pmu.capacity_pool_active(),
+            capacity_matrix_retired: pmu.capacity_matrix_retired(),
+            capacity_parallel: pmu.capacity_parallel()
+        };
+    endrule
+
     // Two entries permit concurrent producer/consumer activity at occupancy one.
     // Commit methods remain always-ready; accept pulses report actual admission.
     FIFOF#(ChannelMessageBits) data_ingress <- mkBoundaryFIFOF2;
@@ -152,7 +179,7 @@ module mkSynthBSV_PMU#(
     endrule
 
 
-    rule apply_ordinary (!ordinary_applied);
+    rule apply_ordinary (transaction_busy && !ordinary_applied);
         let c = pending.first;
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
@@ -164,7 +191,7 @@ module mkSynthBSV_PMU#(
             applied.enq(True);
         end
     endrule
-    rule apply_shuffle (ordinary_applied);
+    rule apply_shuffle (transaction_busy && ordinary_applied);
         let c = pending.first;
         match {.rank, .buckets, .offset} = fromMaybe(?, c.shuffle_setup);
         pmu.configure_shuffle(rank, buckets, offset);
@@ -179,6 +206,7 @@ module mkSynthBSV_PMU#(
         pending.enq(cfg);
         transaction_busy <= True;
         configuring.send();
+        capacity_snapshot <= unpack(0);
     endmethod
     method Action configuration_applied();
         applied.deq;
@@ -232,6 +260,7 @@ module mkSynthBSV_PMU#(
     interface noc_in = pmu.noc_in;
     method Bool streams_empty() = !transaction_busy && !data_ingress.notEmpty
         && !token_ingress.notEmpty && !data_egress.notEmpty && !token_egress.notEmpty;
+    method SynthPMUCapacity capacity_status() = capacity_snapshot;
     method Action print_stats() = pmu.print_stats();
     method Bool has_remote_output() = pmu.has_remote_output();
     method Bool offchip_read_credit_wanted() = pmu.offchip_read_credit_wanted();
