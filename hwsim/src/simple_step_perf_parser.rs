@@ -2552,14 +2552,41 @@ fn parse_to_nodes_graph_inner(
                 } else {
                     parallelize.switch_cycles.iter().map(|&c| c as usize).collect()
                 };
-                nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
-                    input,
-                    outputs,
-                    parallelize.parallelize_rank as usize,
-                    switch_cycles,
-                    to_symbolic(&parallelize.input_dtype),
-                    None,
-                )))
+                if matches!(parallelize.input_dtype.as_ref().and_then(|d| d.r#type.as_ref()),
+                    Some(step_perf_ir_proto::data_type::Type::Buffer(_))) {
+                    // Reference PromoteOuter has a separate legacy DFSIM contract.
+                    // Keep reference routing unchanged; this normalization is for
+                    // complete frontend data streams (including GEMM operands).
+                    nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
+                        input, outputs, parallelize.parallelize_rank as usize, switch_cycles,
+                        to_symbolic(&parallelize.input_dtype), None,
+                    )));
+                } else {
+                    // The raw routing operator preserves tags. Only the lane receiving
+                    // the global final tile would inherit the input's outer closure.
+                    // A frontend Parallelize returns complete independent streams:
+                    // remove that old closure, then restore one at each lane's End.
+                    // This is the split-side counterpart of StaticReassemble above.
+                    let tile = to_symbolic(&parallelize.input_dtype);
+                    let body = ChannelID::new();
+                    let lane_bodies: Vec<_> = outputs.iter().map(|_| ChannelID::new()).collect();
+                    nodes.push(Box::new(Flatten::new_with_tile_size(
+                        input, body, vec![parallelize.parallelize_rank as usize + 1], tile.clone(),
+                    )));
+                    nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
+                        body,
+                        lane_bodies.clone(),
+                        parallelize.parallelize_rank as usize,
+                        switch_cycles,
+                        tile.clone(),
+                        None,
+                    )));
+                    for (lane_body, output) in lane_bodies.into_iter().zip(outputs) {
+                        nodes.push(Box::new(PromoteOuter::new_with_tile_size(
+                            vec![lane_body], output, tile.clone(),
+                        )));
+                    }
+                }
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
                 // A consumer is a real sink: Shuffle's unused bucket mask must be
@@ -6284,6 +6311,63 @@ mod test {
             consumed.contains(&ix.unwrap()),
             "the surviving index edge must be the one the consumer reads"
         );
+    }
+
+    #[test]
+    fn parallelize_restores_each_lane_boundary() {
+        use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
+        use crate::hwsim::graph::nodes::StepParallelize;
+        let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+            row_size: Some(f32::RowSize::RowStatic(16)),
+            col_size: Some(f32::ColSize::ColStatic(16)),
+        })) });
+        let mut operators = vec![
+            Operation { id: 0, parallel_factor: 1,
+                op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+                    tensor_shape_tiled: vec![8], dtype: dtype.clone(), npy_path: "unused.npy".into(),
+                })), ..Default::default() },
+            Operation { id: 1, parallel_factor: 1,
+                op_type: Some(OpType::Parallelize(step_perf_ir_proto::Parallelize {
+                    input_id: 0, input_stream_idx: Some(0), parallelize_rank: 0,
+                    num_consumers: 4, switch_cycles: vec![1;4], input_dtype: dtype.clone(),
+                    ..Default::default()
+                })), ..Default::default() },
+        ];
+        for lane in 0..4 {
+            operators.push(Operation { id: lane+2, parallel_factor: 1,
+                op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                    input_id: 1, stream_idx: Some(lane), tensor_shape_tiled: vec![2],
+                    tile_row: 16, tile_col: 16, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
+                })), ..Default::default() });
+        }
+        let graph = ProgramGraph { name: "parallelize_boundary".into(), phases: vec![], operators };
+        let nodes = parse_to_nodes_graph(&graph);
+        let split = nodes.iter().find_map(|n| n.as_any().downcast_ref::<StepParallelize>()).unwrap();
+        let clip = nodes.iter().find_map(|n| n.as_any().downcast_ref::<Flatten>());
+        assert!(clip.is_some(), "frontend split must remove the old global outer closure");
+        let clip = clip.unwrap();
+        assert_eq!(clip.ranks, vec![1]);
+        assert_eq!(split.input, clip.output);
+        let promoted: Vec<_> = nodes.iter().filter_map(|n| n.as_any().downcast_ref::<PromoteOuter>()).collect();
+        assert_eq!(promoted.len(), 4, "every output needs its own terminal boundary");
+        for (lane, promote) in promoted.iter().enumerate() {
+            assert_eq!(promote.inputs, vec![split.outputs[lane]]);
+            assert!(nodes.iter().filter_map(|n| n.as_any().downcast_ref::<AddressWriter>())
+                .any(|w| w.get_inputs() == promote.get_outputs()));
+        }
+        // Do not change the legacy Ref path as a side effect of fixing data.
+        let mut refs = graph.clone();
+        if let Some(OpType::Parallelize(p)) = refs.operators[1].op_type.as_mut() {
+            p.input_dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::Buffer(
+                step_perf_ir_proto::Buffer { r#type: Some(step_perf_ir_proto::buffer::Type::F32(F32 {
+                    row_size: Some(f32::RowSize::RowStatic(16)),
+                    col_size: Some(f32::ColSize::ColStatic(16)),
+                })) }
+            )) });
+        }
+        let refs = parse_to_nodes_graph(&refs);
+        assert_eq!(refs.iter().filter(|n| n.as_any().is::<StepParallelize>()).count(), 1);
+        assert!(!refs.iter().any(|n| n.as_any().is::<Flatten>() || n.as_any().is::<PromoteOuter>()));
     }
 
     #[test]

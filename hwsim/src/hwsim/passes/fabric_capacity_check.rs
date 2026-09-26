@@ -88,17 +88,17 @@ pub fn resolve_packing_templates(
     let selected = hardware_groups();
 
     // Diagnostic (preserves the old CSV path's final coverage check): warn for
-    // any graph NodeType that no group can lead with — such a graph cannot be
+    // any graph NodeType that no group can host — such a graph cannot be
     // packed onto the fixed group set regardless of fabric size.
     let graph_nts: HashSet<NodeType> = nodes.iter().map(|n| node_to_nodetype(n)).collect();
-    let have_starts: HashSet<NodeType> =
-        selected.iter().filter_map(|t| t.types.first().copied()).collect();
+    let hosted: HashSet<NodeType> =
+        selected.iter().flat_map(|t| t.types.iter().copied()).collect();
     for nt in graph_nts {
-        if nt == NodeType::Meta || have_starts.contains(&nt) {
+        if nt == NodeType::Meta || hosted.contains(&nt) {
             continue;
         }
         eprintln!(
-            "FabricCapacityCheck: no hardware group starts with {nt:?}; \
+            "FabricCapacityCheck: no hardware group hosts {nt:?}; \
              graph contains nodes of this type but the fixed group set \
              cannot host them."
         );
@@ -668,7 +668,8 @@ mod tests {
         let mmu = &comp[&TileType::MMU];
         assert_eq!(mmu.get(&NodeType::Matmul).copied(), Some(1));
         assert_eq!(mmu.get(&NodeType::ElementWise).copied(), Some(1));
-        // MATMUL_0PRE_0POST hosts no pre/post meta-units, so the MMU tile
+        assert_eq!(mmu.get(&NodeType::PMU).copied(), Some(3));
+        // MATMUL_2BUF_1BUF hosts no pre/post meta-units, so the MMU tile
         // composition carries no Meta.
         assert_eq!(mmu.get(&NodeType::Meta).copied().unwrap_or(0), 0);
 
@@ -689,7 +690,7 @@ mod tests {
 
         assert_eq!(cap[&NodeType::IO], 12);
         assert_eq!(cap[&NodeType::Matmul], 16);
-        assert_eq!(cap[&NodeType::PMU], 36);
+        assert_eq!(cap[&NodeType::PMU], 36 + 3 * 16);
         // EW: MMU + PMU + CU contribute. Lower bound: 16+36+16*2 = 84.
         assert!(cap[&NodeType::ElementWise] >= 84);
         // Meta is much larger than 36 because every tile type can host metas.

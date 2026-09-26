@@ -1,0 +1,104 @@
+[
+  {
+    "name": "min-traffic-pr68",
+    "execution_cycles": 26948,
+    "compute_utilization": 0.6079857503339765,
+    "useful_flops_per_cycle": 79689.90826777497,
+    "output_tiles": 4096,
+    "writer_ends": 1,
+    "writer_first": 18796,
+    "writer_last": 27074,
+    "writer_span": 8279,
+    "blocks": [
+      {
+        "first": 18796,
+        "last": 20115,
+        "rate": 0.7757575757575758
+      },
+      {
+        "first": 20117,
+        "last": 23058,
+        "rate": 0.3480625424881033
+      },
+      {
+        "first": 23059,
+        "last": 25051,
+        "rate": 0.5137982940291018
+      },
+      {
+        "first": 25052,
+        "last": 27074,
+        "rate": 0.5061789421651013
+      }
+    ],
+    "result_file": "example/out/mmu-three-buffer/min-traffic-pr68/m1024_k128_n256/result.json"
+  },
+  {
+    "name": "tail-placement",
+    "execution_cycles": 28361,
+    "compute_utilization": 0.5776947216247664,
+    "useful_flops_per_cycle": 75719.60255280139,
+    "output_tiles": 4096,
+    "writer_ends": 1,
+    "writer_first": 19710,
+    "writer_last": 28479,
+    "writer_span": 8770,
+    "blocks": [
+      {
+        "first": 19710,
+        "last": 21901,
+        "rate": 0.46715328467153283
+      },
+      {
+        "first": 21902,
+        "last": 24094,
+        "rate": 0.46694026447788417
+      },
+      {
+        "first": 24095,
+        "last": 26286,
+        "rate": 0.46715328467153283
+      },
+      {
+        "first": 26287,
+        "last": 28479,
+        "rate": 0.46694026447788417
+      }
+    ],
+    "result_file": "example/out/mmu-three-buffer/tail-placement/m1024_k128_n256/result.json"
+  },
+  {
+    "name": "tail-placement-short-egress",
+    "execution_cycles": 25103,
+    "compute_utilization": 0.652670995498546,
+    "useful_flops_per_cycle": 85546.89272198542,
+    "output_tiles": 4096,
+    "writer_ends": 1,
+    "writer_first": 19680,
+    "writer_last": 25229,
+    "writer_span": 5550,
+    "blocks": [
+      {
+        "first": 19680,
+        "last": 20899,
+        "rate": 0.839344262295082
+      },
+      {
+        "first": 20900,
+        "last": 22068,
+        "rate": 0.8759623609923011
+      },
+      {
+        "first": 22069,
+        "last": 24060,
+        "rate": 0.5140562248995983
+      },
+      {
+        "first": 24061,
+        "last": 25229,
+        "rate": 0.8759623609923011
+      }
+    ],
+    "result_file": "example/out/mmu-three-buffer/tail-placement-short-egress/m1024_k128_n256/result.json"
+  }
+]

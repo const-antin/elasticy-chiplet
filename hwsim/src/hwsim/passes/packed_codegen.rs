@@ -435,7 +435,8 @@ impl ConvertPackedToDynamicBluespecPass {
     }
 
     fn ensure_templates_exist(&self, templates: &[String]) {
-        let dir = Path::new("examples/templates");
+        // Validate against the hardware the flow actually compiles, not legacy snapshots.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../elasticy/src/SCU/Groups");
         for t in templates {
             let f = dir.join(format!("Reconfigurable_{}.bsv", t));
             if !f.exists() {

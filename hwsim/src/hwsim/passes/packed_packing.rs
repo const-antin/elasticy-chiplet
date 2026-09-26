@@ -82,9 +82,9 @@ pub fn hardware_groups() -> Vec<GroupTemplate> {
             ],
         },
         GroupTemplate {
-            name: "MATMUL_0PRE_0POST".to_string(),
-            types: vec![NodeType::Matmul, NodeType::ElementWise],
-            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap)],
+            name: "MATMUL_2BUF_1BUF".to_string(),
+            types: vec![NodeType::PMU, NodeType::PMU, NodeType::Matmul, NodeType::ElementWise, NodeType::PMU],
+            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap), (3, 4, cap), (4, 5, cap)],
         },
         GroupTemplate {
             name: "COMPUTE_DIRECT".to_string(),

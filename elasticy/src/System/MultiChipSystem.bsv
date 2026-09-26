@@ -26,7 +26,7 @@ import SerDesInstruction::*;
 import Reconfigurable_Any::*;
 import Reconfigurable_IO_3META::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
-import Reconfigurable_MATMUL_0PRE_0POST::*;
+import Reconfigurable_MATMUL_2BUF_1BUF::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
 import ModernHeteroSystem::*;
 import ModernHeteroSystemImports::*;

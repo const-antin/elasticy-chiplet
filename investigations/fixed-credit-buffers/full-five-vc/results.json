@@ -1,0 +1,1289 @@
+{
+  "status": "PASS",
+  "scope": "Mocked 4-bit tensor model, full counts/End/drain and endpoint sequence/tag delivery checks. No physical FLOP/s claim.",
+  "report": {
+    "grid": [
+      2,
+      2
+    ],
+    "grid_n": 2,
+    "design": null,
+    "design_mode": null,
+    "channel_depth": 1,
+    "host_ticks_per_cycle": 2,
+    "transport_mode": 1,
+    "directed_channels": 220,
+    "instructions": 153,
+    "simulated_cycles": 78848,
+    "global_done_cycle": 77528,
+    "execution_cycles": 77366,
+    "start_cycle": 162,
+    "observed_quiet_cycles": 1320,
+    "wall_seconds": 1349.672136833,
+    "boundary_transfers": 2012329,
+    "credits": 1,
+    "period": 1,
+    "bypass": true,
+    "nodes": [
+      {
+        "index": 0,
+        "pid": 67764,
+        "x_offset": 0,
+        "y_offset": 0,
+        "configs_written": 153,
+        "start_cycle": 162,
+        "simulated_cycles": 78848,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 581570,
+        "received": 582736,
+        "full_port_cycles": 0,
+        "pending_polls": 726492961
+      },
+      {
+        "index": 1,
+        "pid": 67763,
+        "x_offset": 5,
+        "y_offset": 0,
+        "configs_written": 153,
+        "start_cycle": 162,
+        "simulated_cycles": 78848,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 578233,
+        "received": 577669,
+        "full_port_cycles": 0,
+        "pending_polls": 55815058
+      },
+      {
+        "index": 2,
+        "pid": 67766,
+        "x_offset": 0,
+        "y_offset": 6,
+        "configs_written": 153,
+        "start_cycle": 162,
+        "simulated_cycles": 78848,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 428257,
+        "received": 428170,
+        "full_port_cycles": 0,
+        "pending_polls": 422901238
+      },
+      {
+        "index": 3,
+        "pid": 67765,
+        "x_offset": 5,
+        "y_offset": 6,
+        "configs_written": 153,
+        "start_cycle": 162,
+        "simulated_cycles": 78848,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 424269,
+        "received": 423754,
+        "full_port_cycles": 0,
+        "pending_polls": 159665634
+      }
+    ],
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix"
+  },
+  "readers": {
+    "104": {
+      "tiles": 65536,
+      "first_issue": 4518,
+      "last_issue": 75273,
+      "first_output": 4520,
+      "last_output": 75281,
+      "active_span_cycles": 70762,
+      "active_span_tiles_per_cycle": 0.926146801955852,
+      "whole_execution_tiles_per_cycle": 0.8470904531706435
+    },
+    "120": {
+      "tiles": 65536,
+      "first_issue": 4494,
+      "last_issue": 75666,
+      "first_output": 4496,
+      "last_output": 75674,
+      "active_span_cycles": 71179,
+      "active_span_tiles_per_cycle": 0.9207209991711038,
+      "whole_execution_tiles_per_cycle": 0.8470904531706435
+    }
+  },
+  "busy_window": {
+    "window": [
+      10000,
+      15000
+    ],
+    "readers": [
+      {
+        "file_id": 104,
+        "counts": {
+          "issue": 4689,
+          "response": 4689,
+          "output": 4689
+        },
+        "rates": {
+          "issue": 0.9378,
+          "response": 0.9378,
+          "output": 0.9378
+        }
+      },
+      {
+        "file_id": 120,
+        "counts": {
+          "issue": 4686,
+          "response": 4686,
+          "output": 4686
+        },
+        "rates": {
+          "issue": 0.9372,
+          "response": 0.9372,
+          "output": 0.9372
+        }
+      }
+    ]
+  },
+  "common_reader_output_span": {
+    "first": 4496,
+    "last": 75674,
+    "cycles": 71179,
+    "mean_tiles_per_cycle": 0.9207209991711038
+  },
+  "kv_payload": {
+    "bits_per_tile": 1024,
+    "bytes_per_tile": 128,
+    "total_tiles": 131072,
+    "total_bytes": 16777216,
+    "busy_bytes_per_cycle": 240.0,
+    "whole_execution_bytes_per_cycle": 216.85515601168473
+  },
+  "roofline": {
+    "per_reader_interface_tiles_per_cycle": 1,
+    "paired_kv_interface_bytes_per_cycle": 256,
+    "whole_job_interface_min_cycles": 65536,
+    "whole_job_interface_efficiency": 0.8470904531706435,
+    "full_route_max_link_work": 70264,
+    "full_route_link_min_cycles": 70264,
+    "full_route_link_roof_tiles_per_cycle": 0.9327109188204485,
+    "full_route_link_efficiency": 0.9082025696042189,
+    "critical_window_fixed_mix_link_roof_tiles_per_cycle": 0.9375,
+    "critical_window_link_efficiency": 1.0,
+    "method": "Count every delivered payload/End/reference flit on its deterministic XY route. Each directed link carries at most one flit/cycle, so execution >= max link work. This is a necessary capacity bound, not an achievable schedule; it excludes control-plane and PMU neighbor/offchip traffic."
+  },
+  "full_route_links": [
+    {
+      "location": [
+        1,
+        4,
+        1
+      ],
+      "transfers": 70264,
+      "utilization": 0.9082025696042189,
+      "top_flows": {
+        "(2, 4, 0, 1, 5, 1, 0, 1, 1)": 32769,
+        "(6, 2, 1, 1, 8, 1, 1, 0, 2)": 32769,
+        "(2, 1, 2, 1, 7, 1, 2, 0, 1)": 4097,
+        "(0, 3, 0, 1, 11, 0, 0, 0, 1)": 257,
+        "(6, 4, 0, 1, 11, 1, 0, 0, 1)": 257,
+        "(1, 0, 0, 1, 6, 0, 0, 0, 1)": 65
+      }
+    },
+    {
+      "location": [
+        7,
+        7,
+        0
+      ],
+      "transfers": 69908,
+      "utilization": 0.9036010650673423,
+      "top_flows": {
+        "(7, 7, 3, 7, 4, 1, 3, 0, 1)": 65537,
+        "(7, 7, 1, 7, 1, 1, 1, 0, 2)": 4097,
+        "(5, 9, 0, 7, 5, 1, 1, 1, 1)": 257,
+        "(2, 11, 1, 7, 3, 0, 1, 0, 1)": 17
+      }
+    },
+    {
+      "location": [
+        7,
+        6,
+        0
+      ],
+      "transfers": 69908,
+      "utilization": 0.9036010650673423,
+      "top_flows": {
+        "(7, 7, 3, 7, 4, 1, 3, 0, 1)": 65537,
+        "(7, 7, 1, 7, 1, 1, 1, 0, 2)": 4097,
+        "(5, 9, 0, 7, 5, 1, 1, 1, 1)": 257,
+        "(2, 11, 1, 7, 3, 0, 1, 0, 1)": 17
+      }
+    },
+    {
+      "location": [
+        2,
+        5,
+        0
+      ],
+      "transfers": 69734,
+      "utilization": 0.9013520150970711,
+      "top_flows": {
+        "(1, 5, 0, 2, 4, 0, 3, 0, 2)": 32769,
+        "(2, 10, 0, 2, 4, 0, 3, 1, 2)": 32769,
+        "(1, 7, 0, 2, 2, 0, 3, 1, 2)": 4097,
+        "(2, 8, 0, 2, 1, 0, 1, 0, 1)": 33,
+        "(7, 7, 1, 2, 1, 0, 1, 1, 1)": 33,
+        "(9, 10, 0, 2, 3, 0, 1, 0, 1)": 33
+      }
+    },
+    {
+      "location": [
+        7,
+        5,
+        0
+      ],
+      "transfers": 69668,
+      "utilization": 0.9004989271773131,
+      "top_flows": {
+        "(7, 7, 3, 7, 4, 1, 3, 0, 1)": 65537,
+        "(7, 7, 1, 7, 1, 1, 1, 0, 2)": 4097,
+        "(3, 5, 0, 7, 4, 0, 3, 0, 1)": 17,
+        "(2, 11, 1, 7, 3, 0, 1, 0, 1)": 17
+      }
+    },
+    {
+      "location": [
+        7,
+        7,
+        1
+      ],
+      "transfers": 66620,
+      "utilization": 0.861101775973942,
+      "top_flows": {
+        "(7, 7, 2, 7, 9, 1, 1, 2, 1)": 32769,
+        "(8, 7, 0, 7, 10, 1, 3, 2, 1)": 32769,
+        "(8, 4, 0, 7, 8, 1, 3, 0, 1)": 513,
+        "(4, 7, 0, 7, 9, 1, 1, 0, 2)": 513,
+        "(3, 0, 1, 7, 8, 0, 3, 0, 1)": 33,
+        "(9, 5, 1, 7, 9, 0, 1, 0, 1)": 17
+      }
+    },
+    {
+      "location": [
+        8,
+        4,
+        2
+      ],
+      "transfers": 66596,
+      "utilization": 0.8607915621849391,
+      "top_flows": {
+        "(9, 4, 0, 7, 4, 1, 3, 1, 2)": 65537,
+        "(8, 4, 0, 7, 8, 1, 3, 0, 1)": 513,
+        "(9, 4, 1, 3, 10, 0, 1, 1, 1)": 513,
+        "(8, 4, 0, 2, 11, 1, 1, 0, 2)": 33
+      }
+    },
+    {
+      "location": [
+        5,
+        3,
+        2
+      ],
+      "transfers": 66503,
+      "utilization": 0.8595894837525528,
+      "top_flows": {
+        "(5, 3, 1, 4, 3, 0, 1, 1, 2)": 65025,
+        "(9, 3, 0, 0, 9, 1, 0, 0, 1)": 513,
+        "(5, 3, 0, 3, 4, 0, 1, 2, 2)": 513,
+        "(9, 3, 0, 4, 7, 0, 1, 1, 2)": 257,
+        "(7, 3, 0, 3, 1, 0, 2, 0, 1)": 129,
+        "(5, 3, 0, 1, 0, 1, 0, 1, 1)": 33
+      }
+    },
+    {
+      "location": [
+        9,
+        5,
+        0
+      ],
+      "transfers": 66406,
+      "utilization": 0.8583357030219994,
+      "top_flows": {
+        "(9, 8, 0, 9, 4, 1, 3, 0, 1)": 65537,
+        "(4, 5, 0, 9, 4, 0, 3, 1, 1)": 513,
+        "(6, 11, 0, 9, 1, 0, 1, 1, 1)": 257,
+        "(2, 5, 0, 9, 3, 1, 1, 0, 2)": 33,
+        "(8, 5, 2, 9, 4, 0, 3, 0, 1)": 33,
+        "(3, 11, 0, 9, 2, 0, 3, 1, 1)": 33
+      }
+    },
+    {
+      "location": [
+        6,
+        4,
+        2
+      ],
+      "transfers": 66357,
+      "utilization": 0.8577023498694517,
+      "top_flows": {
+        "(6, 4, 0, 4, 5, 1, 1, 0, 2)": 65537,
+        "(9, 4, 1, 3, 10, 0, 1, 1, 1)": 513,
+        "(6, 4, 0, 1, 11, 1, 0, 0, 1)": 257,
+        "(8, 4, 0, 2, 11, 1, 1, 0, 2)": 33,
+        "(7, 4, 0, 4, 10, 0, 3, 0, 1)": 17
+      }
+    },
+    {
+      "location": [
+        5,
+        4,
+        2
+      ],
+      "transfers": 66357,
+      "utilization": 0.8577023498694517,
+      "top_flows": {
+        "(6, 4, 0, 4, 5, 1, 1, 0, 2)": 65537,
+        "(9, 4, 1, 3, 10, 0, 1, 1, 1)": 513,
+        "(6, 4, 0, 1, 11, 1, 0, 0, 1)": 257,
+        "(8, 4, 0, 2, 11, 1, 1, 0, 2)": 33,
+        "(7, 4, 0, 4, 10, 0, 3, 0, 1)": 17
+      }
+    },
+    {
+      "location": [
+        4,
+        5,
+        2
+      ],
+      "transfers": 66149,
+      "utilization": 0.8550138303647598,
+      "top_flows": {
+        "(4, 5, 2, 2, 8, 1, 3, 1, 1)": 65537,
+        "(7, 5, 0, 3, 6, 0, 0, 0, 1)": 257,
+        "(9, 5, 1, 2, 9, 1, 1, 1, 2)": 257,
+        "(6, 5, 0, 2, 5, 0, 1, 0, 1)": 65,
+        "(6, 5, 0, 2, 5, 1, 1, 0, 2)": 33
+      }
+    }
+  ],
+  "busy_links": [
+    {
+      "location": [
+        1,
+        4,
+        1
+      ],
+      "transfers": 5000,
+      "utilization": 1.0,
+      "top_flows": {
+        "(2, 4, 0, 1, 5, 1, 0, 1, 1)": 2342,
+        "(6, 2, 1, 1, 8, 1, 1, 0, 2)": 2341,
+        "(2, 1, 2, 1, 7, 1, 2, 0, 1)": 299,
+        "(0, 3, 0, 1, 11, 0, 0, 0, 1)": 18
+      }
+    },
+    {
+      "location": [
+        2,
+        5,
+        0
+      ],
+      "transfers": 4986,
+      "utilization": 0.9972,
+      "top_flows": {
+        "(2, 10, 0, 2, 4, 0, 3, 1, 2)": 2343,
+        "(1, 5, 0, 2, 4, 0, 3, 0, 2)": 2339,
+        "(1, 7, 0, 2, 2, 0, 3, 1, 2)": 304
+      }
+    },
+    {
+      "location": [
+        7,
+        5,
+        0
+      ],
+      "transfers": 4982,
+      "utilization": 0.9964,
+      "top_flows": {
+        "(7, 7, 3, 7, 4, 1, 3, 0, 1)": 4694,
+        "(7, 7, 1, 7, 1, 1, 1, 0, 2)": 288
+      }
+    },
+    {
+      "location": [
+        7,
+        6,
+        0
+      ],
+      "transfers": 4982,
+      "utilization": 0.9964,
+      "top_flows": {
+        "(7, 7, 3, 7, 4, 1, 3, 0, 1)": 4694,
+        "(7, 7, 1, 7, 1, 1, 1, 0, 2)": 288
+      }
+    },
+    {
+      "location": [
+        7,
+        7,
+        0
+      ],
+      "transfers": 4982,
+      "utilization": 0.9964,
+      "top_flows": {
+        "(7, 7, 3, 7, 4, 1, 3, 0, 1)": 4694,
+        "(7, 7, 1, 7, 1, 1, 1, 0, 2)": 288
+      }
+    },
+    {
+      "location": [
+        7,
+        7,
+        1
+      ],
+      "transfers": 4734,
+      "utilization": 0.9468,
+      "top_flows": {
+        "(8, 7, 0, 7, 10, 1, 3, 2, 1)": 2351,
+        "(7, 7, 2, 7, 9, 1, 1, 2, 1)": 2343,
+        "(4, 7, 0, 7, 9, 1, 1, 0, 2)": 38,
+        "(3, 0, 1, 7, 8, 0, 3, 0, 1)": 2
+      }
+    },
+    {
+      "location": [
+        7,
+        8,
+        1
+      ],
+      "transfers": 4733,
+      "utilization": 0.9466,
+      "top_flows": {
+        "(8, 7, 0, 7, 10, 1, 3, 2, 1)": 2352,
+        "(7, 7, 2, 7, 9, 1, 1, 2, 1)": 2343,
+        "(4, 7, 0, 7, 9, 1, 1, 0, 2)": 38
+      }
+    },
+    {
+      "location": [
+        4,
+        3,
+        3
+      ],
+      "transfers": 4728,
+      "utilization": 0.9456,
+      "top_flows": {
+        "(4, 3, 0, 7, 3, 1, 1, 0, 2)": 4692,
+        "(4, 3, 3, 5, 1, 1, 0, 2, 1)": 36
+      }
+    },
+    {
+      "location": [
+        5,
+        3,
+        2
+      ],
+      "transfers": 4706,
+      "utilization": 0.9412,
+      "top_flows": {
+        "(5, 3, 1, 4, 3, 0, 1, 1, 2)": 4651,
+        "(5, 3, 0, 3, 4, 0, 1, 2, 2)": 36,
+        "(9, 3, 0, 4, 7, 0, 1, 1, 2)": 19
+      }
+    },
+    {
+      "location": [
+        2,
+        8,
+        1
+      ],
+      "transfers": 4706,
+      "utilization": 0.9412,
+      "top_flows": {
+        "(1, 8, 2, 2, 10, 1, 3, 0, 1)": 2344,
+        "(2, 8, 0, 2, 10, 1, 3, 1, 2)": 2343,
+        "(9, 5, 1, 2, 9, 1, 1, 1, 2)": 19
+      }
+    },
+    {
+      "location": [
+        8,
+        9,
+        1
+      ],
+      "transfers": 4706,
+      "utilization": 0.9412,
+      "top_flows": {
+        "(7, 9, 0, 8, 10, 1, 1, 0, 2)": 4688,
+        "(9, 9, 1, 8, 10, 1, 1, 1, 2)": 18
+      }
+    },
+    {
+      "location": [
+        9,
+        9,
+        0
+      ],
+      "transfers": 4705,
+      "utilization": 0.941,
+      "top_flows": {
+        "(8, 9, 0, 9, 8, 0, 3, 0, 1)": 4687,
+        "(4, 11, 2, 9, 7, 1, 1, 0, 1)": 18
+      }
+    }
+  ],
+  "reader_requests_by_chip": {
+    "chip_0.log": 176,
+    "chip_1.log": 65728,
+    "chip_2.log": 32,
+    "chip_3.log": 65600
+  },
+  "reader_payload_bytes_by_chip": {
+    "chip_0.log": 14592.0,
+    "chip_1.log": 8409216.0,
+    "chip_2.log": 128.0,
+    "chip_3.log": 8396800.0
+  },
+  "sink_data_events": {
+    "134": 512,
+    "190": 16,
+    "118": 512
+  },
+  "sink_end_events": {
+    "134": 1,
+    "190": 1,
+    "118": 1
+  },
+  "transport": {
+    "first_event": 225,
+    "last_event": 77491,
+    "connections": 228,
+    "injections": 2521339,
+    "arrival_sequences_tags_modes_equal": true
+  },
+  "matched_bounded_request_prefix": {
+    "104": 11811,
+    "120": 11414
+  },
+  "timeline_1000_cycles": [
+    {
+      "start": 0,
+      "end": 1000,
+      "counts": {
+        "104": 0,
+        "120": 0
+      },
+      "mean_tiles_per_cycle": 0.0
+    },
+    {
+      "start": 1000,
+      "end": 2000,
+      "counts": {
+        "104": 0,
+        "120": 0
+      },
+      "mean_tiles_per_cycle": 0.0
+    },
+    {
+      "start": 2000,
+      "end": 3000,
+      "counts": {
+        "104": 0,
+        "120": 0
+      },
+      "mean_tiles_per_cycle": 0.0
+    },
+    {
+      "start": 3000,
+      "end": 4000,
+      "counts": {
+        "104": 0,
+        "120": 0
+      },
+      "mean_tiles_per_cycle": 0.0
+    },
+    {
+      "start": 4000,
+      "end": 5000,
+      "counts": {
+        "104": 81,
+        "120": 163
+      },
+      "mean_tiles_per_cycle": 0.122
+    },
+    {
+      "start": 5000,
+      "end": 6000,
+      "counts": {
+        "104": 563,
+        "120": 6
+      },
+      "mean_tiles_per_cycle": 0.2845
+    },
+    {
+      "start": 6000,
+      "end": 7000,
+      "counts": {
+        "104": 843,
+        "120": 840
+      },
+      "mean_tiles_per_cycle": 0.8415
+    },
+    {
+      "start": 7000,
+      "end": 8000,
+      "counts": {
+        "104": 937,
+        "120": 991
+      },
+      "mean_tiles_per_cycle": 0.964
+    },
+    {
+      "start": 8000,
+      "end": 9000,
+      "counts": {
+        "104": 941,
+        "120": 958
+      },
+      "mean_tiles_per_cycle": 0.9495
+    },
+    {
+      "start": 9000,
+      "end": 10000,
+      "counts": {
+        "104": 935,
+        "120": 948
+      },
+      "mean_tiles_per_cycle": 0.9415
+    },
+    {
+      "start": 10000,
+      "end": 11000,
+      "counts": {
+        "104": 937,
+        "120": 939
+      },
+      "mean_tiles_per_cycle": 0.938
+    },
+    {
+      "start": 11000,
+      "end": 12000,
+      "counts": {
+        "104": 941,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 12000,
+      "end": 13000,
+      "counts": {
+        "104": 934,
+        "120": 945
+      },
+      "mean_tiles_per_cycle": 0.9395
+    },
+    {
+      "start": 13000,
+      "end": 14000,
+      "counts": {
+        "104": 937,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 14000,
+      "end": 15000,
+      "counts": {
+        "104": 940,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.9375
+    },
+    {
+      "start": 15000,
+      "end": 16000,
+      "counts": {
+        "104": 936,
+        "120": 944
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 16000,
+      "end": 17000,
+      "counts": {
+        "104": 937,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 17000,
+      "end": 18000,
+      "counts": {
+        "104": 940,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.9375
+    },
+    {
+      "start": 18000,
+      "end": 19000,
+      "counts": {
+        "104": 936,
+        "120": 944
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 19000,
+      "end": 20000,
+      "counts": {
+        "104": 938,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.9365
+    },
+    {
+      "start": 20000,
+      "end": 21000,
+      "counts": {
+        "104": 940,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.9375
+    },
+    {
+      "start": 21000,
+      "end": 22000,
+      "counts": {
+        "104": 935,
+        "120": 944
+      },
+      "mean_tiles_per_cycle": 0.9395
+    },
+    {
+      "start": 22000,
+      "end": 23000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 23000,
+      "end": 24000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 24000,
+      "end": 25000,
+      "counts": {
+        "104": 937,
+        "120": 943
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 25000,
+      "end": 26000,
+      "counts": {
+        "104": 937,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 26000,
+      "end": 27000,
+      "counts": {
+        "104": 939,
+        "120": 936
+      },
+      "mean_tiles_per_cycle": 0.9375
+    },
+    {
+      "start": 27000,
+      "end": 28000,
+      "counts": {
+        "104": 937,
+        "120": 943
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 28000,
+      "end": 29000,
+      "counts": {
+        "104": 938,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.9365
+    },
+    {
+      "start": 29000,
+      "end": 30000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 30000,
+      "end": 31000,
+      "counts": {
+        "104": 936,
+        "120": 944
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 31000,
+      "end": 32000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 32000,
+      "end": 33000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 33000,
+      "end": 34000,
+      "counts": {
+        "104": 936,
+        "120": 944
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 34000,
+      "end": 35000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 35000,
+      "end": 36000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 36000,
+      "end": 37000,
+      "counts": {
+        "104": 936,
+        "120": 944
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 37000,
+      "end": 38000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 38000,
+      "end": 39000,
+      "counts": {
+        "104": 937,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 39000,
+      "end": 40000,
+      "counts": {
+        "104": 937,
+        "120": 943
+      },
+      "mean_tiles_per_cycle": 0.94
+    },
+    {
+      "start": 40000,
+      "end": 41000,
+      "counts": {
+        "104": 939,
+        "120": 937
+      },
+      "mean_tiles_per_cycle": 0.938
+    },
+    {
+      "start": 41000,
+      "end": 42000,
+      "counts": {
+        "104": 937,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.935
+    },
+    {
+      "start": 42000,
+      "end": 43000,
+      "counts": {
+        "104": 937,
+        "120": 945
+      },
+      "mean_tiles_per_cycle": 0.941
+    },
+    {
+      "start": 43000,
+      "end": 44000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 44000,
+      "end": 45000,
+      "counts": {
+        "104": 937,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.935
+    },
+    {
+      "start": 45000,
+      "end": 46000,
+      "counts": {
+        "104": 938,
+        "120": 946
+      },
+      "mean_tiles_per_cycle": 0.942
+    },
+    {
+      "start": 46000,
+      "end": 47000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 47000,
+      "end": 48000,
+      "counts": {
+        "104": 938,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 48000,
+      "end": 49000,
+      "counts": {
+        "104": 937,
+        "120": 946
+      },
+      "mean_tiles_per_cycle": 0.9415
+    },
+    {
+      "start": 49000,
+      "end": 50000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 50000,
+      "end": 51000,
+      "counts": {
+        "104": 938,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 51000,
+      "end": 52000,
+      "counts": {
+        "104": 937,
+        "120": 945
+      },
+      "mean_tiles_per_cycle": 0.941
+    },
+    {
+      "start": 52000,
+      "end": 53000,
+      "counts": {
+        "104": 938,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.9365
+    },
+    {
+      "start": 53000,
+      "end": 54000,
+      "counts": {
+        "104": 938,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 54000,
+      "end": 55000,
+      "counts": {
+        "104": 937,
+        "120": 946
+      },
+      "mean_tiles_per_cycle": 0.9415
+    },
+    {
+      "start": 55000,
+      "end": 56000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 56000,
+      "end": 57000,
+      "counts": {
+        "104": 938,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 57000,
+      "end": 58000,
+      "counts": {
+        "104": 937,
+        "120": 945
+      },
+      "mean_tiles_per_cycle": 0.941
+    },
+    {
+      "start": 58000,
+      "end": 59000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 59000,
+      "end": 60000,
+      "counts": {
+        "104": 937,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.935
+    },
+    {
+      "start": 60000,
+      "end": 61000,
+      "counts": {
+        "104": 938,
+        "120": 946
+      },
+      "mean_tiles_per_cycle": 0.942
+    },
+    {
+      "start": 61000,
+      "end": 62000,
+      "counts": {
+        "104": 938,
+        "120": 934
+      },
+      "mean_tiles_per_cycle": 0.936
+    },
+    {
+      "start": 62000,
+      "end": 63000,
+      "counts": {
+        "104": 938,
+        "120": 933
+      },
+      "mean_tiles_per_cycle": 0.9355
+    },
+    {
+      "start": 63000,
+      "end": 64000,
+      "counts": {
+        "104": 937,
+        "120": 947
+      },
+      "mean_tiles_per_cycle": 0.942
+    },
+    {
+      "start": 64000,
+      "end": 65000,
+      "counts": {
+        "104": 939,
+        "120": 939
+      },
+      "mean_tiles_per_cycle": 0.939
+    },
+    {
+      "start": 65000,
+      "end": 66000,
+      "counts": {
+        "104": 939,
+        "120": 935
+      },
+      "mean_tiles_per_cycle": 0.937
+    },
+    {
+      "start": 66000,
+      "end": 67000,
+      "counts": {
+        "104": 939,
+        "120": 951
+      },
+      "mean_tiles_per_cycle": 0.945
+    },
+    {
+      "start": 67000,
+      "end": 68000,
+      "counts": {
+        "104": 939,
+        "120": 938
+      },
+      "mean_tiles_per_cycle": 0.9385
+    },
+    {
+      "start": 68000,
+      "end": 69000,
+      "counts": {
+        "104": 940,
+        "120": 936
+      },
+      "mean_tiles_per_cycle": 0.938
+    },
+    {
+      "start": 69000,
+      "end": 70000,
+      "counts": {
+        "104": 939,
+        "120": 950
+      },
+      "mean_tiles_per_cycle": 0.9445
+    },
+    {
+      "start": 70000,
+      "end": 71000,
+      "counts": {
+        "104": 940,
+        "120": 937
+      },
+      "mean_tiles_per_cycle": 0.9385
+    },
+    {
+      "start": 71000,
+      "end": 72000,
+      "counts": {
+        "104": 939,
+        "120": 936
+      },
+      "mean_tiles_per_cycle": 0.9375
+    },
+    {
+      "start": 72000,
+      "end": 73000,
+      "counts": {
+        "104": 940,
+        "120": 949
+      },
+      "mean_tiles_per_cycle": 0.9445
+    },
+    {
+      "start": 73000,
+      "end": 74000,
+      "counts": {
+        "104": 939,
+        "120": 938
+      },
+      "mean_tiles_per_cycle": 0.9385
+    },
+    {
+      "start": 74000,
+      "end": 75000,
+      "counts": {
+        "104": 941,
+        "120": 937
+      },
+      "mean_tiles_per_cycle": 0.939
+    },
+    {
+      "start": 75000,
+      "end": 76000,
+      "counts": {
+        "104": 266,
+        "120": 642
+      },
+      "mean_tiles_per_cycle": 0.454
+    },
+    {
+      "start": 76000,
+      "end": 77000,
+      "counts": {
+        "104": 0,
+        "120": 0
+      },
+      "mean_tiles_per_cycle": 0.0
+    },
+    {
+      "start": 77000,
+      "end": 78000,
+      "counts": {
+        "104": 0,
+        "120": 0
+      },
+      "mean_tiles_per_cycle": 0.0
+    }
+  ],
+  "steady_10000_70000_mean_tiles_per_cycle": 0.9380166666666667
+}

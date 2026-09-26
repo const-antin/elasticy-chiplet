@@ -1,10 +1,12 @@
-package Reconfigurable_MATMUL_0PRE_0POST;
+package Reconfigurable_MATMUL_2BUF_1BUF;
 
 import Types::*; import Parameters::*;
 import ConfigReg::*; import ALU::*;
 import Vector::*; import List::*;
 import ReconfigurableScalarUnit::*;
 import ReconfigurableMatmulUnit::*;
+import ReconfigurableMemoryUnit::*;
+import PMUTypes::*;
 import Configs::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -25,13 +27,13 @@ import FIFONto1::*;
 
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
-`define DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST 1
-`define DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(args) (`DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST != 0 ? $display args : noAction)
+`define DEBUG_RECONFIGURABLE_MATMUL_2BUF_1BUF 1
+`define DEBUG_RECONFIGURABLE_MATMUL_2BUF_1BUF_DISPLAY(args) (`DEBUG_RECONFIGURABLE_MATMUL_2BUF_1BUF != 0 ? $display args : noAction)
 
-typedef 2 NUM_STAGES;
+typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
-interface ReconfigurableMATMUL_0PRE_0POST;
+interface ReconfigurableMATMUL_2BUF_1BUF;
     method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
@@ -40,7 +42,7 @@ interface ReconfigurableMATMUL_0PRE_0POST;
     interface Vector#(NUM_PORTS, Put#(RequestChannel)) scheduler_requests;
     method Action transport_idle(Bool idle);
 
-    method Action write_config(ReconfigurableMATMUL_0PRE_0POST_Config cfg, Bool ready);
+    method Action write_config(ReconfigurableMATMUL_2BUF_1BUF_Config cfg, Bool ready);
     method Action start();
     method Bool is_finished();
 
@@ -76,7 +78,7 @@ function FIFOF#(ChannelMessageBits) as_bits_fifof(FIFOF#(ChannelMessage) f);
 endfunction
 
 (* synthesize *)
-module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATMUL_0PRE_0POST);
+module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMUL_2BUF_1BUF);
 
     Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
     Reg#(Bool) location_locked <- mkReg(False);
@@ -113,7 +115,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
     // Data into output: output_fifo -> output_handshakes
-    let output_fifo = internal_fifos[2];
+    let output_fifo = internal_fifos[valueOf(NUM_STAGES)];
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
     // Default True keeps legacy callers unchanged. Hybrid wrappers include
@@ -133,8 +135,38 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     PulseWire reconfig_applied_pulse <- mkPulseWire;
 
     /****** Internal Units ******/
-    let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[0], internal_fifos[1], id, 0);
-    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
+    // Each buffer owns a complete, existing-capacity PMU with local
+    // on-chip storage. Spill and neighbor routing are unavailable in this tile.
+    Vector#(3, FIFOF#(ChannelMessageBits)) local_neighbor_in <- replicateM(mkFIFOF);
+    Vector#(3, FIFOF#(ChannelMessageBits)) local_neighbor_out <- replicateM(mkFIFOF);
+    Int#(32) px = unpack(zeroExtend(pack(location.x)));
+    Int#(32) py = unpack(zeroExtend(pack(location.y)));
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, px, py, 0, local_neighbor_in[0], local_neighbor_out[0], replicate(False));
+    let pmu2 <- mkMemoryUnit(internal_fifos[1], internal_fifos[2], id, px, py, 1, local_neighbor_in[1], local_neighbor_out[1], replicate(False));
+    let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[2], internal_fifos[3], id, 2);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 3);
+    let pmu3 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id, px, py, 4, local_neighbor_in[2], local_neighbor_out[2], replicate(False));
+    Vector#(3, MemoryUnit) buffers = newVector;
+    buffers[0] = pmu1;
+    buffers[1] = pmu2;
+    buffers[2] = pmu3;
+    for (Integer b = 0; b < 3; b = b + 1) begin
+        // No off-chip bandwidth is added for embedded buffer stages.
+        rule drive_buffer_credits;
+            buffers[b].offchip_read_credit_grant(False);
+            buffers[b].offchip_write_credit_grant(False);
+        endrule
+`ifndef SYNTHESIS
+        rule reject_spill (buffers[b].offchip_read_credit_wanted() || buffers[b].offchip_write_credit_wanted());
+            $fatal(1, "MMU buffer %0d exceeded its local on-chip capacity", b);
+        endrule
+        // Observe queue occupancy without dequeuing: even a failing monitor
+        // must not add scheduling dependencies to the memory datapath.
+        rule reject_remote_output (buffers[b].has_remote_output() || local_neighbor_out[b].notEmpty);
+            $fatal(1, "MMU buffer %0d emitted unsupported remote memory traffic", b);
+        endrule
+`endif
+    end
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
@@ -160,10 +192,13 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     rule dbg_done_status if (configured && !done_sent);
         dbg_done_ctr <= dbg_done_ctr + 1;
         if (dbg_done_ctr[7:0] == 0)
-            $display("DONE_DBG MMU loc=(%0d,%0d) mmu1=%0d cu1=%0d",
+            $display("DONE_DBG MMU loc=(%0d,%0d) pmu1=%0d pmu2=%0d mmu1=%0d cu1=%0d pmu3=%0d",
                 active_location.x, active_location.y,
+                pmu1.all_outputs_end_token_dequeued(),
+                pmu2.all_outputs_end_token_dequeued(),
                 mmu1.all_outputs_end_token_dequeued(),
-                cu1.all_outputs_end_token_dequeued());
+                cu1.all_outputs_end_token_dequeued(),
+                pmu3.all_outputs_end_token_dequeued());
     endrule
 `endif
 
@@ -181,6 +216,9 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     rule detect_done if (transport_idle_wire && configured && !done_sent
         && pipeline_drained()
+        && pmu1.all_outputs_end_token_dequeued()
+        && pmu2.all_outputs_end_token_dequeued()
+        && pmu3.all_outputs_end_token_dequeued()
         && mmu1.all_outputs_end_token_dequeued()
         && cu1.all_outputs_end_token_dequeued());
         scheduler.put_done();
@@ -388,7 +426,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
                 if (output_fifo[i].notEmpty) begin
                     output_fifo[i].deq;
                 end else begin
-                    `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
+                    `DEBUG_RECONFIGURABLE_MATMUL_2BUF_1BUF_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
 `ifndef SYNTHESIS
@@ -412,6 +450,9 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         targets <= cfg.targets;
         let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
         id <= tagged Valid new_id;
+        pmu1.set_new_config(cfg.pmu1);
+        pmu2.set_new_config(cfg.pmu2);
+        pmu3.set_new_config(cfg.pmu3);
         mmu1.set_new_config(cfg.mmu1);
         cu1.set_new_config(cfg.cu1);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
@@ -435,7 +476,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         end
     endmethod
 
-    method Action write_config(ReconfigurableMATMUL_0PRE_0POST_Config cfg, Bool ready);
+    method Action write_config(ReconfigurableMATMUL_2BUF_1BUF_Config cfg, Bool ready);
         location_locked <= True;
         scheduler.write_config(cfg, ready);
     endmethod

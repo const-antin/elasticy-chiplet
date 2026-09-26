@@ -42,3 +42,7 @@ dot = ["dep:graphviz-rust"]
 
 [build-dependencies]
 prost-build = "0.11"
+
+# rustc 1.92 MIR inliner crashes on symbolica at opt-level=3.
+[profile.release.package.symbolica]
+opt-level = 0

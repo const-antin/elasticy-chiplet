@@ -103,7 +103,7 @@ bounded starvation freedom, including embedded local-scheduler ingress.
 
 - **BSV libraries**: `Vector`, `FIFOF`, `FIFO`, `GetPut`, `Connectable`, `StmtFSM`, `SpecialFIFOs`, `BuildVector`, `DReg`, `ConfigReg`
 - **Interconnect**: `VCInterconnect`, `NeighborInterconnect`, `Routing`, `InterconnectTypes`
-- **Resources**: `Reconfigurable_COMPUTE_DIRECT`, `Reconfigurable_MATMUL_0PRE_0POST`, `Reconfigurable_PMU_3META_COMPUTE`, `Reconfigurable_IO_3META`
+- **Resources**: `Reconfigurable_COMPUTE_DIRECT`, `Reconfigurable_MATMUL_2BUF_1BUF`, `Reconfigurable_PMU_3META_COMPUTE`, `Reconfigurable_IO_3META`
 - **Scheduler**: `Scheduler`, `SchedulerImport`
 - **Handshake/Config**: `Configs`, `Reconfigurable_Any`, `SerDesInstruction`, `CommitToFIFO`, `CommitIfc`, `HandshakeTypes`
 - **PMU subsystem**: `PMUTypes`, `OffChipCredit`

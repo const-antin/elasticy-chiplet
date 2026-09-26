@@ -1,0 +1,8 @@
+{
+  "source": "example/out/mmu-three-buffer/overlap-m512/m512_k128_n256/hwsim/graph/PackedConfigs.bsv",
+  "placement_reference": "example/out/mmu-three-buffer/tail-placement-short-egress/m1024_k128_n256/hwsim/graph/PackedConfigs.bsv",
+  "output": "example/out/mmu-three-buffer/overlap-m512-placed/m512_k128_n256/hwsim/graph/PackedConfigs.bsv",
+  "same_port_connectivity": true,
+  "same_group_types": true,
+  "exact_reference_positions": true
+}

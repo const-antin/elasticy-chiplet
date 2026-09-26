@@ -63,6 +63,8 @@ interface BSV_PMU_IFC;
     method Bool capacity_parallel();
     method Bool is_active();
     method Action print_stats();
+    // Non-consuming status for local-only integrations.
+    method Bool has_remote_output();
     method Bool offchip_read_credit_wanted();
     method Bool offchip_write_credit_wanted();
     (* always_ready, always_enabled *)
@@ -5627,6 +5629,15 @@ module mkBSV_PMU#(
     interface in_dealloc   = map(toPut, fifo_in_dealloc);
     interface in_upd       = map(toPut, fifo_in_upd);
     interface in_req_data  = map(toPut, fifo_in_req_data);
+
+    method Bool has_remote_output();
+        Bool pending = noc_out_fifo.notEmpty;
+        for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
+            pending = pending || fifo_out_req_space[d].notEmpty
+                || fifo_out_rsp_space[d].notEmpty || fifo_out_dealloc[d].notEmpty
+                || fifo_out_upd[d].notEmpty || fifo_out_req_data[d].notEmpty;
+        return pending;
+    endmethod
 
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);

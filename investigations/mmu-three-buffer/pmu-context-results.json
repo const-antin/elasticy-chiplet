@@ -1,0 +1,1786 @@
+{
+  "status": {
+    "state": "complete",
+    "total": 30,
+    "completed": 30,
+    "active": [],
+    "failures": [],
+    "modes": [
+      "accum_chunk",
+      "accum_group",
+      "baseline",
+      "repeat",
+      "retile_b2l",
+      "retile_l2b"
+    ],
+    "backend": "DAM",
+    "grid_x": 4,
+    "grid_y": 4,
+    "grid_n": 1,
+    "scalar_bits": 4
+  },
+  "raw_results": "/tmp/pmu-synth-boundary-v2/results",
+  "throughput_definition": "data_flits / (last_data_cycle - first_data_cycle + 1)",
+  "provenance": {
+    "backend": "DAM",
+    "grid_x": 4,
+    "grid_y": 4,
+    "grid_n": 1,
+    "scalar_bits": 4,
+    "revision": "df4294efb99cebab42ccd67b3a0cdf414ad02a7f",
+    "source_sha256": {
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Addr_Translator.bsv": "41feb1eea99cb7112f0565333ca961dcd415b3ba3f5046b18e69e33d66cdd0d9",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_BSV_RTL.bsv": "57d36823b3f5faea9d04a9a6b6980e6d143d9a6c9d3f9ced2d81da22bd68f990",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Clock_Crossers.bsv": "7e7e88fab507af22fa3ee7d4f89b7174dc2f21b94b4cebc893e9edfcd2954c56",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Deburster.bsv": "30b552a6197de571f513bc6874efa4e982bcba57a1a79ca81587f245cef18fbf",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Fabric.bsv": "42b0f4766a5d87966bcabdd1db7508baff76dc2a0c14823749a704452ffcda0c",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Gate.bsv": "251ad3f6ce2c7b5466f09d77a3fa641fb7cd7527b8f5b5f2609a184ae69907a4",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Mem_Model.bsv": "cba4c6d8edd3f62ae7bd77b15b548b7cb4423c7ca581076bb61ddb5f0c4682b3",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Types.bsv": "a914c2bfcc748353cc7cf9251c2699d3b6e8ce0fe1512d085926e3de1bababfd",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Widener.bsv": "616bf09390f892568b2e3ffb5f5ec263b36738b5de79fca5c52ec26a090ad23d",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_LD.bsv": "9563da98fc457753b5aaf63a99f9ed1c238c556a3b4a3e16aed12daa246f071d",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_LDST.bsv": "b81d8b768d3b4169570c81cfa3af96409d07b59110b870deb5b5dddd0c225790",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_LDST_utils.bsv": "36361d7af4a5e38acae8b4016abe671a7067cd72e9921d96ef8ebc75168a06b1",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_ST.bsv": "58eeee4f56f0eb850fd380be94f8b083814a471f39409c0b0450daed28eac8fc",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_ClockCrossing.bsv": "5778ee8e33e866f3b46b2d24144d6e49a0c8e0167dcde63860ca9eb5936f48e7",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Clock_Crossers.bsv": "11b564d567d1c6c42a0490a140a3437889148c9e0cf7e1830fa23416e5017476",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Fabric.bsv": "5472efd8259b85db41fd164b9600e16ccd9bc4c1393e959495b2db0d94145b65",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Gate.bsv": "9e775b99a8c1eb94fccf0718a5f2bdb33879593e3bfee1da63b8e032ada18db7",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Types.bsv": "7bac07b3254495c64f23bbb5b180fdf17830eda78c6d519cd08ec3b26a5624e6",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Xactors.bsv": "5be0817513c7580e832ad2db4dc78acd25928927bb863ff439210bc4d89eff59",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Stream/AXI4_Stream.bsv": "1a708960f838451cde90d832253f5202d77bce6dad14944a666aa5fb1b3e403c",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Adapters/AXI4L_S_to_AXI4_M_Adapter.bsv": "24001644e7dc09d252bb9c8db1e416839dc908f70045daa27cb8a976d4f91881",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Adapters/AXI4_AXI4L_Adapters.bsv": "8f117e941b9d51dbf4bb9941624b38d9c9d266dc96d3bdea40942f50d0c99191",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Utils/AXIx_SyncBuffer.bsv": "59ecbe212fa813878bf418ae182c4b6f1c40393d531b665831a4a1718bfda51c",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Utils/ByteLane.bsv": "4ea4874516db3b2d7388fe6070a49e95500da835b3327291ec23c0fc8071fb55",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHB.bsv": "de67b6b9d7e46f8c78c44fda367b6b39cdcef9c4160ad4f46884ec6249da257e",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBArbiter.bsv": "431c738e741c343fd158f584526ceb13d58b2a2ccb8018cd6dd9b047c795e9dc",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBArbiterSupport.bsv": "24f96aca924c2482482e0ec9536ae4e987324a9cc3ba57d2775a203d2c207693",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBBus.bsv": "0badaeafde46620f03579bbffe4e061e0801103a20f94703599f5f3d9d5c68b4",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBDefines.bsv": "146b71621488b439e12e91d0ed2db4453753b0d6af3c68d9e107fdb58a6898e5",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBFIFOs.bsv": "3d1297e38a6bc84734ff31fec00cd3b46077d74b80b93b796f52cf8e0989ddad",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBMaster.bsv": "9f4641c0bcf71c346d61d62878edbb712e31c4840ae0950d6b614ef02cd218c7",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBPC.bsv": "73834217d7a602fb733b704fdcbc30e65336d0c001d85504f9dc4e32d3a3ac12",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBSlave.bsv": "b2cbc97ad2fc1fab5f8799ec467bef3f639daf0377f319891ba1de4ffb64384e",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/Axi.bsv": "f6ae9e2e82b2b3e408b49592a2198ade4ac083ebe77db7a2512e8bb6883a4921",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/Axi.defines": "3d2b4dddea27571768e2ad46772d66d66ecccd19944d826d91022201cb83d0dc",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiDefines.bsv": "78716412f9a2a370221ce4f7f2641b7fe81468bd8e084b2f715390c3a42a0d5f",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiMaster.bsv": "9fd303e29e423e717279abe4063097ebaef7c60d9717aafc3b27ec5dfd2c0bab",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiMonitor.bsv": "d7b1079a039be94d2fbd347374056013d604818229dfbb02957b846027c6dd20",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiPC.bsv": "ddd4dc0e73a127050e4cd45991b5dad09fa0d8775055d4feeaa49fcabf3e7257",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiRdBus.bsv": "14c2054630fec5e427280c25cb60044f9a946190b66758fdf16981100e36dae0",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiSlave.bsv": "9b0e7221decb7863451a201d46035880d76666ba495780657546c42d171821d8",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiWrBus.bsv": "bf561421f2b09c9153a42b6088e2350e40d56b27888be839a785388a961b1dda",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/BusSwitch.bsv": "38d949c0465ac2eb6daea4cd48c84ea7f9de029854fe29b427ed2d55ada9ec0f",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/SPI.bsv": "c6a7d0433b397624caf36480ce5c658d0f0c376fbdf218142b61426dc0d85371",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM.bsv": "cfdabbeb8fc8879a8f124fa381906fb6609d4034da7abf5074cb17e312c6489c",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM.defines": "d52aeb48236c4f3100bd10adfc9afe36773e530f0f547a4042a3a138a54a5b45",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2.bsv": "ad9a7a2dedff41379a27e1d3424289b6533cf53fbead730a946873ba7cbb53f2",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2BRAM.bsv": "5b0cd59ff77a0671caffa77191488f7eef7a874ec53271d0ccea4600e4bbd72a",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2CBusAdapter.bsv": "f8ce98a3135ff7486e0cdfbae262dfdcb3b6c544b2f853341b3a99b320b3b3bc",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Defines.bsv": "38484f87d4c52d3cd43f80db7906905c72592e576b77b2d335b3c4a4e3bf5ff5",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Ram.bsv": "2f4437bf7d4c0d511108c8fe27482b6ae9093e69ab926e63d3e0575b0930172c",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2ReadWriteRam.bsv": "7929c75c005f16f640561b22ade35dd945bd3445e048436b6e1525000106aa35",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Reduce.bsv": "6ae92b4a61e7fb4449104b4d6b191079448707d3c3b3984b8e3d0b991514c6fc",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Utils.bsv": "c5fd6bf0316f4f5641cc9242e07cb4c417a9880a04cddce54ab9f738bfabba7a",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMCBusAdapter.bsv": "e91dc2f2502344301b6bd2283195729ea241b712a7404a250e882423a7cb6ab3",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMDefines.bsv": "2a2765520adee61eca1cb2819ce53b1dce32e53630c166c5bd3b22d0a65a561d",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMRam.bsv": "b2ec2d85841d39e7d1137a0d1bb0cc4d04cff151820d21dc28b4afc0009dac1d",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMReadWriteRam.bsv": "58b007392e058850604eb540d1cd23c24b53f91f7880a6e6e650a7ac51504077",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMReduce.bsv": "ee060dc4c34ae3963b691b74fb6a26714988c24baaadc7a41409abe81d41452a",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMUtils.bsv": "be2929038207e784255928c42b21a644432734339246bc60f49be5934245b28d",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/Ahb.bsv": "f865cd583b9598f3613aaa3a9d221c14b206ae54ee99d937faebacfe77321c1e",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbAddressRangeMatch.bsv": "56cee43b716c78b465aa34d16009cfc8a723da7adb291733446ffa57ead9aca0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbArbiter.bsv": "491fb43cd230e4eb5862f90d0024d5a57843c7cc66a3909f9519c46f2888dce0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbArbiterSupport.bsv": "b650f191ddee146837d460861d1de7f954947328c941bd443bd72f30bc213cf7",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbBus.bsv": "e5646ba638414d656e834536a985ef640a9ff247ad8f63d9c847e5a70055ba19",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbDefines.bsv": "fbe2d1ad16abf38290dea3cb7d4736029c651a713df71ea037bea6b7ff280e4a",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbMaster.bsv": "9cd555a2986d380562792ad5f30102cda7302f0aa2b7cbbe0783cfc933ade2a8",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbPC.bsv": "8b9624d676b5ac1a24e5d11e17e11308d1a5243a7b0ff22c2b192af075738775",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbSlave.bsv": "e56988fe419afdbf72a795a9c874081e1f9925f372c10c91851fbe5d749e9a3f",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbSource.bsv": "4d764e32441c3b2368df35a6d597c63ce5d9ca7825d190ae148bb3b91c2059de",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbToAhbBridge.bsv": "e287c26e2b40673726a0228b0c1b218ef58c232cb195529167a07a303515789e",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/Readable.bsv": "85e944d3406f51c12985be2a31e53b5935b8ede2f2f3df9c190218caa60e37d6",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/Apb.bsv": "f7c39f02a4daf3de93fa7903fa2b58be4b31813ed7e2c19965086d76ba5827b0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/Apb.defines": "5a3e748c9254913e9f4352698980b70ff33085209c78a8e6743abfcc304180af",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbBus.bsv": "750b9ef00429f110ee1f759e840934143a686d7945ce2eb56040191175535d65",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbDefines.bsv": "c0e480cda6704754137f964ee25b341571260ccab339086950b6d6b897d245b6",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbMaster.bsv": "337a3ab08fedd25b2517425f3bbdf980dc297e503b3fdc737c7258718aa36803",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbMasterAxi.bsv": "2f9e98d19565371a29bb4cd18666233f28bb16d037b67800c3ae62b76e08ad04",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbSlave.bsv": "86eec06848a4e7a3dd96d429c027e7c316c69ea11e9e094cc36af18709ced261",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/Axi.bsv": "6a1eff530ac441614274ba12f31b9db196c7844604c503c249a04a82dbff2a0f",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/Axi.defines": "39ef8cfe91c25a8b75d1545c86d2ab86d863fd725cda785cd7e2adc22f276258",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiDefines.bsv": "0f83c3f7412e189b150699441f77dc8aab2742ac1c2fcf94e6c3819156982310",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiExtend.bsv": "7b0f9c60816f26db745bc9ad02911c76ec078eefc56548e5d750f22ae689b568",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiMaster.bsv": "530c0129c6d443a312ab31827969e0eabe4bf9b68dc3f2ecbfc60a4dce4b4190",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiMonitor.bsv": "a5eda7d24ca93152566aa8411952a28a358394ea0f57601cbd96dc65b97d2e91",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiPC.bsv": "7373da0f0808cee14508e00fbad710b74e629d5dc5133e59d5adc90a9ebe1235",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiRdBus.bsv": "3b78edd2d715bd56e1dfb0071af963dedf930453b72b0d7b2240ce22213d6060",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiSlave.bsv": "83230004566b6ebf75c00a79f3e6e4b76cf4f3bd26f01a25b83c003f3efbb98b",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiWrBus.bsv": "ca9478471a0a6ceef478f228fda37e18fafcf6005da66a29d73535c89bdfbd49",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi3Defines.bsv": "ac596d34e9ebf0303cfb95998406403223134f11cf8387c1ba072108f9c97e14",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4.bsv": "88a0bc07d33804b0bae2778fb22c03d1126d85c1f12396ebeb459cfc95aa2d92",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4Defines.bsv": "7aac0fad520548b6d623fb1c352c265daa2590764acc580702765c3645fba645",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LDefines.bsv": "712e1ec3b03609479e6420f468f9e6ab76936832f361d47d4029c9251f2fb719",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LMaster.bsv": "1ed498cfa31684cf7331b9f3050d46ed0c0b9866ab407dd9ab5261bd02c0d0cf",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LPC.bsv": "613d0d2597077b3126ad99e7b2795a1ced9a2686d3fa1d13bc4a9169b18d0098",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LSlave.bsv": "459a1124dc2a1de6b3b3f4401f77403ee4f56853ceca231119ed0b88b4b92ea0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4Master.bsv": "3a4db53a9a466abff27a892f3bcd56370599719165d9e91990643f246d6c25b5",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4PC.bsv": "49b65f95c25a8c2e8ebf594c472b214c2a40864b6bc0d081846ffe5f0888bb20",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4Slave.bsv": "b68deb39c7f41071ad0ab1102cb714e9eb1a18dab304d11fccaded6509708336",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/BusSwitch.bsv": "b4a5fb8d428ab7ebbc8748579b5d6031ce7fdbd7834e8bb32e6b1dd5ea977750",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/CB.bsv": "fea2d7e3a0f77f5ee069f0ae6c4d20a928e39c4450a7ac9772d988e4ec4edacc",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/SYN.defines": "12206a2627a2073d1df4086c302b1c128bf21ed08ad7ef43ee873b8e0bc6e58f",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM.defines": "e5c0158bb6fa51edd27e8ae97fe1149ecc17b555923c6f32d694502398735dd9",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3.bsv": "63799e0ca9230cb2703d8cb17d6cc319e7b4967a45e3d957f3a5532c2fed50a6",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Api.bsv": "0af6966a6326df5bc16ed6ed442e0059ede6bf0bec2522959363270b3e6534f5",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3BRAM.bsv": "5deb32fc2622a1fcd1bcd22d6f152b0711f03f7040af426b02ce56867c604ec2",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3CBusAdapter.bsv": "98d2e425398675fe804bf85df7c1ed35c34a51662e2c392cd3bef683a6fcf679",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Defines.bsv": "8c3587cae38ffe880e0699d3e11a7faa740fa7a8fb5e5d4665ccad1384fa24c3",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3FlowControl.bsv": "1a3254355e4a5e8524598df3bbe7943ce6d0529b9561be117ffa2168c20be9bd",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Limit.bsv": "c1f1aefec50038e9614f6039a7439631ba6b6924f06fd37498a9f784a66a8653",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Ram.bsv": "fa537f1067e1179a0dd466db98256d7f3562f6edad2130126eb39583dde4618e",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3ReadWriteRam.bsv": "23414c157fb465e265829de38eda06d4ff81d67a45cf5e660fa96bf7ce1ff79a",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Reduce.bsv": "335521da0b1ac01cad0e00a3a24a420014cc2d1f5d74b0bb616375532ed2c023",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Reorder.bsv": "b7436da87dcc1970d61f13942b7bf3fb56f0aaa215307e9c4e9bd9858e32658a",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Stream.bsv": "8e53f98c45d35415c83af9f632591e6d9e9cfaab0e7171f6def2fa9d01930f14",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Utils.bsv": "7797c97532c23617389ec4bdc0772bff179a1421be26477777ff6e83f4f54f84",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TokenBuffer.bsv": "af00684befb615fdefdda5a907f80128e52092a06703e745d1518497bbb73f36",
+      "bsc-contrib/Libraries/Bus/Bus.bsv": "1f46b3a763eece3eca79ce6237e185e71f1fc329aa2d37842cdc3e4d0fc41b65",
+      "bsc-contrib/Libraries/Bus/BusDefines.bsv": "795892a7c011ac016f6795590286d8806e59ea7a9d4ccd16064d12f5f26244bc",
+      "bsc-contrib/Libraries/Bus/BusFIFO.bsv": "83b5bfc0c08eab581769affbf783acce9cd1cb3fe0d8edfa3342d38181821172",
+      "bsc-contrib/Libraries/FPGA/Altera/Altera.bsv": "884c503eb8ee3d5585d2fe4f4a446fc5d5fb0fb3e7e31e5639c0c17fd2521c35",
+      "bsc-contrib/Libraries/FPGA/Altera/AlteraCells.bsv": "6f08c46e912470a7c3ebf374b4d5151df326616c14eaca06c5f6a5bfdac2153e",
+      "bsc-contrib/Libraries/FPGA/DDR2/DDR2.bsv": "977e7d198324b90c4d5963e5e5b007227aec997d23c70d4354aa04b37917a813",
+      "bsc-contrib/Libraries/FPGA/DDR2/DDR2FakeBurst.bsv": "1270fed72badfe243ae9dd433b4b7dcccb1fa604ba25a1c86bbf28ae8786dd93",
+      "bsc-contrib/Libraries/FPGA/DDR2/DDR2Types.bsv": "96fad23695e344a6620d2dc4f17c5aad7428b5e77677516ee04834f67d098219",
+      "bsc-contrib/Libraries/FPGA/DDR2/ML507_DDR2.bsv": "c4c4608a7ef71660e7a352a9502033b5a7459a15acc691521252cfa7a84dec06",
+      "bsc-contrib/Libraries/FPGA/DDR2/ML507_mig_33_wrapper.bsv": "32be6173d5ae6761bf0e288b460426dedb020d331caf0643433ee54256745060",
+      "bsc-contrib/Libraries/FPGA/Misc/ClkCtrlServer.bsv": "380ec5d9faa41b9b2262fbc8e82bc7aa0797b7e42a5eeaa311f76bc8f6e8a8c4",
+      "bsc-contrib/Libraries/FPGA/Misc/DDR3.bsv": "9ae09b009add8a3541d83bc6f595ea81b22dd3ecc1a8f7dd9df7fffc70e5dd9e",
+      "bsc-contrib/Libraries/FPGA/Misc/DDR4.bsv": "11a95a7e043c47e903e76edf8f32c1b606edc9f49ef3eb8cc1da832a860ff2d3",
+      "bsc-contrib/Libraries/FPGA/Misc/FPGA_Misc.bsv": "339d9a55a871a312b40d54f73174ec5df80b061d30f6d05d5adcdd1e846ae0bb",
+      "bsc-contrib/Libraries/FPGA/Misc/I2C.bsv": "98990e37a8c9f75c6619520ecfdd8799dfb2c4e5b8b9971702d80d6fabccac48",
+      "bsc-contrib/Libraries/FPGA/Misc/PCIE.bsv": "176398f4cd32a4b477d3bb228a9ac077ffbcde52b111d93ff6729e3b981e13a5",
+      "bsc-contrib/Libraries/FPGA/Misc/PTMClocks.bsv": "2dc1760562ee20ef8215b0aa11bfeacb256398359b7c3087a4c9c1265d362594",
+      "bsc-contrib/Libraries/FPGA/Misc/RS232.bsv": "6ba9de1a8c1b1a878d15c4a49c0896b0ac868e3d58305df5f4fd5795c31cc4ee",
+      "bsc-contrib/Libraries/FPGA/Misc/Video.bsv": "02454d4eb11fc728ae485a365dbad9e1aa9104f470e289477e79c8f788289955",
+      "bsc-contrib/Libraries/FPGA/Xilinx/ButtonController.bsv": "f75b31b32d0ac18dbdd299b848527a7c51ff711e96b38ad3217c9b41e00b06b9",
+      "bsc-contrib/Libraries/FPGA/Xilinx/DIPSwitch.bsv": "e041c427a7a539778cb75a0a017e10e25b1b248c3404217a1380bc457b28f49f",
+      "bsc-contrib/Libraries/FPGA/Xilinx/DVIController.bsv": "3c9aa2ce800b4de748aae6c23ff578cdd43453093560b888a21a04c4753e17f5",
+      "bsc-contrib/Libraries/FPGA/Xilinx/GPIOController.bsv": "fabf04edb81c838535dc282ae1ef598d3dd17e11646913c06c0dabb1d4441a58",
+      "bsc-contrib/Libraries/FPGA/Xilinx/HDMIController.bsv": "e6743862fcb4949942878b59ae55598fd7f5088be360a71f7735d32d78b70b15",
+      "bsc-contrib/Libraries/FPGA/Xilinx/LCDController.bsv": "5b8855db7830c63e9f336ec7d6b010ce5e2f04f4ad746f9a1bdf6f1e57500178",
+      "bsc-contrib/Libraries/FPGA/Xilinx/LEDController.bsv": "8df163ae8da5930428713b86b0a43277fa8d285fbffecbd1833a18415c7badf0",
+      "bsc-contrib/Libraries/FPGA/Xilinx/Si570Controller.bsv": "81e407b3840a0f036e111e7b8ee87c23fee1a10dc3ed4d06f52a6306c04702c2",
+      "bsc-contrib/Libraries/FPGA/Xilinx/Xilinx.bsv": "af035ba278526a642934f68861a675bdd0334228a0785c85dcbe2ba542f616a7",
+      "bsc-contrib/Libraries/FPGA/Xilinx/XilinxCells.bsv": "60a2c65ef47e6e8327b142ecfeae4e98ac395cf3b319b9a50682f97d8b7a8a6b",
+      "bsc-contrib/Libraries/FPGA/Xilinx/XilinxClocks.bsv": "f6edf8f537c5fc7f713715dfec2b4d62565e1ce03eb843048e9217f522bd586a",
+      "bsc-contrib/Libraries/FPGA/Xilinx/XilinxUtils.bsv": "1de40b079f29f77012439f19bc30577e475c0388b24a9495f5ae9ff9db6fd9b1",
+      "bsc-contrib/Libraries/GenC/GenCMsg/msgclient.py": "fc0abfa1998d0af97d892a9511c4829ad5ad736a6ed762462f1cc318073098d7",
+      "bsc-contrib/Libraries/GenC/build_ffi.py": "f8790d45805b648c022d9ad9625e090bc67b7463d1c0a5b97e6b6d884a634941",
+      "bsc-contrib/Libraries/Misc/CreditCounter.bsv": "8b067fb906a4bf68abdc82134e6811fb0daaea035b50f647474913948cb4e780",
+      "bsc-contrib/Libraries/Misc/Cur_Cycle.bsv": "7efa3abea6cf744b665d167a0b6d26a1c2a0fcf1dd0942c27b1e02fe2a4d8cd5",
+      "bsc-contrib/Libraries/Misc/EdgeFIFOFs.bsv": "dfa21bcac1f194e8406340ccdabdc36fcc200f86fb587a942579da15c0d191d3",
+      "bsc-contrib/Libraries/Misc/GetPut_Aux.bsv": "b95a2d8112d05de883175bed5f42ae1c1f513d9667c752f6fb25fe87b99dc397",
+      "bsc-contrib/Libraries/Misc/Semi_FIFOF.bsv": "ade8980e054e7cd8c44ddb697fc3d54c6bdcc541f4b1699777a6a35f7a305c32",
+      "bsc-contrib/Libraries/Misc/VectorFIFOF.bsv": "1c5558a854bf6cf1ea8eee31734e85f4842a510889edad9ae67f7177b51766dc",
+      "res/bsc_cxx_wrapper.sh": "638db0a47a7205d95b0d6376089cafe2500eda6e59b5c5dfb649408c5a328a8c",
+      "res/check_shared_meta_storage.py": "769eb30213933e4e48143169f5c55d2d308861036f2b5855509596ea9febf18d",
+      "res/gen_bsv_deps.py": "8a3ae7359c1da3440aa1730aa1b3e8e52d77a58ac7e346ba0dd232b4d3f2e182",
+      "res/split_reset_helpers.py": "8ccbf0216089f438f848190f6c16baef86ae01cbaa274402e57a8c01161a6f0e",
+      "res/split_schedule.py": "8be9f1cff9d1ac11cce52df8b931efeb18c78e1c435df34eb4da439af6806364",
+      "res/test_generated_meta_cu.sh": "ee6615ede8b22fc6340a380f0ed000ac189a98ac5cb0796a44e3accf5ac8b71b",
+      "res/test_shared_meta.sh": "bb968340ce0a7dc8b769c7f5d947662be3b148bf7827f7020d1e0382dc37cb62",
+      "res/tests/test_split_reset_helpers.py": "f5327492422343f8edde4b6eb785f705f2932cb8a834003a33bbac8c7f788830",
+      "res/validate_program.py": "a1797b1b0541185dfc92cb8ebba30326d65ba33293be5832daad20b6499cba44",
+      "sim/dam/build/build_node.py": "94be5495c935eea0286438e2554e0886fd77217bfed3e3195c292f4177fdf1a1",
+      "sim/dam/build/cxx_wrapper.py": "646b4c53b0e87041af78dfbd9ab1c7f6ce5e1c903a2034716b2bee57792f8321",
+      "sim/dam/node/DamHybridEdge.bsv": "1b08bc003e700f34f0c27234114585b5450710fefc4534b5b2aa91865340fad0",
+      "sim/dam/node/DamNodeProtocol.bsv": "773b0a3bcf405634058a456f6e318e14d9a73cd34035fac74181765b856febfe",
+      "sim/dam/node/NodeWorker.bsv": "3b3037d120eb0d4f1346b95ac67d8a0c5403b98001edc584679459261ddae867",
+      "sim/dam/node/native/node_bridge.cpp": "92225509d307f8ac3178507c88afa04cea71cadb99f1bdaf40eb25382167cb18",
+      "sim/dam/node/native/stackfix.c": "30d976dc8ecbf73f86a913679714b0739b0dd43e4c6bb112912a0400c1b6d425",
+      "src/Cache/CacheImports.bsv": "92af48d4cbaa94c7b493df377232636cf1703a4eb67978a43f65107726a42349",
+      "src/Cache/CacheTypes.bsv": "dd61f101fed8d233b49f39c4912e5a2f2c245fe5cb58132d979636ebde0fb0b4",
+      "src/Cache/L1Cache.bsv": "703631ac5780a68fcea9bb3977d09c27eb29146d2568a6d6d21ae20a20d16fd9",
+      "src/Cache/L2Cache.bsv": "c1f6a0d5ae17b9e27a29b0d55c242dd7b71d0ee5c778a8b6e2a0de596e2af8bd",
+      "src/Cache/OffChipMemory.bsv": "54d3dcfbfe8b78c715cb40a48bd79916ef3853d0165b7256059c70eaa045d2f4",
+      "src/DebugCommon.bsv": "3e409864399f84c269173c9a002aa6f3ed65a57a5fcdd4acd9b17a5c1a357b80",
+      "src/DebugFlags.bsv": "b92421b625b6d5e60b35374ab43fa723965362d4c3a2659bb0bc8706a18ecb5c",
+      "src/DebugFlagsShared.bsv": "42386b8aaa67d6222f6d89a5a787f5f18472604ca2f73cf57a51fc3f91727e64",
+      "src/Handshake/HandshakeFabricBridge.bsv": "baebbf9ff81bfb4e43f847c734654315faec18ca533a7c7dde68439da080f777",
+      "src/Handshake/HandshakeInput.bsv": "bcb871bc21df28d5354fba5705710752086c0024150e643d86941b4d733f02ef",
+      "src/Handshake/HandshakeOutput.bsv": "aad5c2b29aa5093404318950fdd0a5bdcad2059f6e786d0d1ae5b5eb19bbc333",
+      "src/Handshake/HandshakeTypes.bsv": "5c3f1b58c9cfb1ac3703fde3c32c3f2973aba0e7cf7ce5a7849ca871a584a7a3",
+      "src/Handshake/HybridHandshakeFabricBridge.bsv": "53bcb7359a81396fb6b7c6872de09b81891de727f51cb9091a85624eead94f6f",
+      "src/Interconnect/ChipletBandwidth.bsv": "f8f98c3384bebebe20eb5d0c84a5f45ea2a90ac345c44693fbd91ffbcd8e7d00",
+      "src/Interconnect/HybridVCAllocation.bsv": "abfefa9a0afbb8374c0d134150db31153b8d6dca9fcbb2bf1dda9c27415c749f",
+      "src/Interconnect/HybridVCBoundary.bsv": "ce973f7199efaf0b30bf01ff3917ef1775d94b28018722c013e63cbdae780712",
+      "src/Interconnect/HybridVCControl.bsv": "c1be8e8a286d86b9c2f4cae00c20c19b7869f2ae64682e5649cf0967ee761a63",
+      "src/Interconnect/HybridVCDestinationEndpoint.bsv": "153d325e28a50cbca9f9790629f2a046f44b1af4ca676a459d9ea8f297d128ab",
+      "src/Interconnect/HybridVCMesh.bsv": "fd505f0134f20cd1b0580d38b179d84e0cbcc6bfe4e4b0f5d0783778f8b8c7f9",
+      "src/Interconnect/HybridVCNode.bsv": "21de15049a14baef44cb69d890701e7e39eb80a8a13ce235b5a5e4cfaa926291",
+      "src/Interconnect/HybridVCProtocol.bsv": "ced56c28071be2c16a46ce1bf3ac53fd54e69c2ef567501363581cfd17916e83",
+      "src/Interconnect/HybridVCRegisteredBoundary.bsv": "4b35ca94a76cd76cde5c156fee294f22ee39c46d76f652f55d18fc2d150b71c8",
+      "src/Interconnect/HybridVCRegisteredEdge.bsv": "2d3db4b8f26051d246e9cf07fa00832340bd3aa1cbe79ae67a772e99f4ff0684",
+      "src/Interconnect/HybridVCRouter.bsv": "228fa4d90ca45b648ea80a6f0cc840234d5f08c5384632171c8c5a00d734fe91",
+      "src/Interconnect/HybridVCSetup.bsv": "8827707365adbd3550b2c84302f0caa8939962cda3ec84471c9d615b6b9988a4",
+      "src/Interconnect/HybridVCSetupPending.bsv": "fb92e535d7b4369578f62473bbac4980b727ad0f7e26b6a07e09138884f185a5",
+      "src/Interconnect/HybridVCSourceEndpoint.bsv": "b864db7de0301c2c0c0b3c0939a6e17da5d9441c005c5f3e14896c0a08778d6f",
+      "src/Interconnect/HybridVCTransportNode.bsv": "33ea5757e462d841497a018affeda981d4b796702129c3ce6f8e025f4523ce65",
+      "src/Interconnect/HybridVCTypes.bsv": "77337821d48af5b0a3f576afde4240b804720c2256c93610a29a5a726411f8a7",
+      "src/Interconnect/Interconnect.bsv": "450db980d9e880e3ed40547139e2051eebf82f38a2ed01302db1e2ae2935b390",
+      "src/Interconnect/InterconnectTypes.bsv": "b18ba7b1ff5f74157b6ce90fc824ef4b6a3ff938863888004a75c34094ac2076",
+      "src/Interconnect/NeighborInterconnect.bsv": "7fa9a6750950c1053ee70a38b1181f39ed057c68a1e4d1ff4fcbaba906d5ea1b",
+      "src/Interconnect/Routing.bsv": "e125bad453800b1bb72a721a256ca97edbf2b679dba61c443005a2c608a7e3fd",
+      "src/Interconnect/VCInterconnect.bsv": "8754be2a07c28894a4f23ee9b7adb6f10958499c7df5783d92789fda5c2927ef",
+      "src/Interconnect/VCInterconnectTiled.bsv": "dc8fc17f6511e5775574d8df2ed1e9f0408bb9391726269db5a6ea8c294f5a5d",
+      "src/Misc/CommitToFIFO.bsv": "9bfc89a0269fbd7d63cde4e883aba5e17a36d0cf1f7c50465bfef3293c7c14bf",
+      "src/Misc/CommitToFIFO_DataPTarget.bsv": "e320e003536d725aaf8f9ec9eda1ad452a300e0e365419ecc0406061fc04bd32",
+      "src/Misc/SerDesInstruction.bsv": "0475aa8da39377183a1581bb6936572ec1d02b2faec61faff7d9d9c301034bea",
+      "src/Misc/Transpose_tile.bsv": "1e54b2f0776c5f11684d4addda0d737b0a8d7e6a261e38a7d9a328101a183964",
+      "src/OffChip/FileReader.bsv": "ab2826b4d9142196576b385f832cc59d8129c1985c09b21b5bbf87cd18353cde",
+      "src/OffChip/OffChipCredit.bsv": "11006d1b5de8b79294f0014ada14a7eccbc119c626c83f7467bd2f4dddc3eb32",
+      "src/OffChip/RamulatorArbiter.bsv": "b13f50dc4d5694e82ee60d628978f603dcb125eba8ce6b24478806d635fd2560",
+      "src/OffChip/RamulatorFIFO.bsv": "ccb81034bafd66bb1cca68cd1366aeb0e125c55a77b3d907ee93ad0e8d415301",
+      "src/OffChip/RamulatorInterface.bsv": "1c3a3624e6503a0c56e6b75a4bc0b27e79a6f1efb085e9bc9c00773a24796818",
+      "src/Operation.bsv": "dbf689e9f733ddaa259f5124094e13b94b5057e24c085795ecafb4f0242738af",
+      "src/Parameters.bsv": "73391a5168c2a76a9c63033308aa269cfc9404022c1566449fafa6dc7f3e5d93",
+      "src/PathForId.bsv": "fdd367aaf28185528386e3b20270ca84a98898c15041ab435ccb1b1e6f99bb9e",
+      "src/SCU/ALU.bsv": "e6143e6b07d343abff0f3129e486c582b8b36e54670d834b7d046443beebd54c",
+      "src/SCU/ActivityTypes.bsv": "7b4b278af6bb8999a0b9fd8f0fd4708acdaef03fd2b6610c8bd4a41bb9d2657c",
+      "src/SCU/Configs.bsv": "209d325e409edc3f0e128a72341b76239a3dd286ddf39e7346f8f24552af0285",
+      "src/SCU/Groups/Reconfigurable_Any.bsv": "fb404f0798f0db01bfa7345c8b9c4e2d803a17454df555557d62976c31a3371c",
+      "src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv": "fde045b0e5a2325c0c45205525faf2da1d310e9c0a057c801cbfe83b302ebd56",
+      "src/SCU/Groups/Reconfigurable_IO_3META.bsv": "dfca57a8915a8599a58b2f05779cbdeb80fb0604af53e166e81cb740fc9c2d14",
+      "src/SCU/Groups/Reconfigurable_MATMUL_2BUF_1BUF.bsv": "30dd6e898661f84b4a72c029e511acde20ceebce4c2908e1be48d1317061e4e3",
+      "src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv": "5ba587ad7f9702668336f5a75c513c8c369cf6f6ea476cf95f99cbf9e79af32a",
+      "src/SCU/Groups/Reconfigurable_META_CHAIN_3_Top.bsv": "f0c3f0b415190c176b93d3e44dfb3d4cc9ee677af2013c6e594d17747a92cfd5",
+      "src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv": "458c2c8760c9eb824d9218dd3afc8e0b50fd308e7ce3a48e8f52b72eadc8eef6",
+      "src/SCU/IOHelper.bsv": "7be1c35d8c98f333773221992da8f0bed5058d20b80eb31d285e80d4e10521c4",
+      "src/SCU/MetaComplexControl.bsv": "6bff5857cf04d694accb67e8cc6c976f872274dba785eb7668a490ad84114fac",
+      "src/SCU/MetaControl.bsv": "acee3729267e260d055247442d5446e1b191fc329e92929f50365fa399d7b75c",
+      "src/SCU/MetaControlTypes.bsv": "f7a11cce9eea856139b2a1171697684c9f500974b55bfb502e840a344938a9d0",
+      "src/SCU/MetaDataGenHelper.bsv": "d515dad2741442060e1ef40e6d5079a20b1fbc9c213a3873b5559282c42491c5",
+      "src/SCU/MetaDecode.bsv": "c4670c57904362048e8417194cc71154ed72f30c9f4d0ddf6ef25acabb76787d",
+      "src/SCU/MetaInstructions.bsv": "135811c0b12a3a1d74cfa3053f86cfe2efbe2754884f3a95370eca7567fabc3f",
+      "src/SCU/Operators/Accum.bsv": "8209c0a3b875cb56387b87565a15942a2d1d96c07834bda829a95d30df5a8cee",
+      "src/SCU/Operators/AccumBigTile.bsv": "f347eeb40e20fb56592027cab9dcb8417eb76a4c9922d32e952cb9582614df63",
+      "src/SCU/Operators/AccumRetile.bsv": "27f948cc40b9e12330e4a0ebe146620616ecb180750ff28bd76709ae1da70cea",
+      "src/SCU/Operators/BinaryMap.bsv": "b29f1bf65ae68e3c2617da17ac43dbf9b6eda4eba26d4deae7d356aa3df7979a",
+      "src/SCU/Operators/Broadcast.bsv": "b95662c45f371bce5b838b40b8224d338db68843394abbde4cf66a83c0021390",
+      "src/SCU/Operators/ColWiseAppend.bsv": "469221c0919fb4773c327d67509cd56bc43b42b49edb5168f2bf4559b9e9ab53",
+      "src/SCU/Operators/Deparallelize.bsv": "d001ce883bd926a2ae4d6d1ffc437032ef00356bf520f2edc6f69267af96bef7",
+      "src/SCU/Operators/EagerMerge.bsv": "ec8e3daa552742f11577dfd0f781e8a10b5186df8591ce93b76040fda6a198ce",
+      "src/SCU/Operators/ExpandRef.bsv": "c0d2744290d2534e963f0f0a680f905883668d39e6e7418de5007096caa53525",
+      "src/SCU/Operators/Filter.bsv": "a1e5f98661a632bb7039d207c8f5056d5c8eae0ea1af09ec9f1e27b090a2c7aa",
+      "src/SCU/Operators/FilterLastTile.bsv": "522126a659c6cceebd215540ea46d7570e91bd4c8c954014f2bed92b9880b997",
+      "src/SCU/Operators/Flatten.bsv": "9dfccd1ba9f12ee633104ff22e8849b50b307bc42197283faff242051a83fc7f",
+      "src/SCU/Operators/GemmNode.bsv": "292d7a76a0cc985acb9f3412daa1ba3c28118c4b1e926c7a30fd5109652fb481",
+      "src/SCU/Operators/HwSimCounter.bsv": "9189858aa87e3587ab3b866174deee28a7399f889a7a9461f4bba5365b1bc88d",
+      "src/SCU/Operators/ParallelHelper.bsv": "e4e53a867d9c0903c2080d08840f03646854fdc52e2c96c79ca5a0ff807b1103",
+      "src/SCU/Operators/ParallelSync.bsv": "5b46114c22a340ea2e6d4eadf62b04d9ff5112cc6f6033a7a2c09c151184dc6d",
+      "src/SCU/Operators/Parallelize.bsv": "26c116f455cb4f1e51df236855cdfa946689c70637d1293576c65d87e49b8461",
+      "src/SCU/Operators/Partition.bsv": "0fad6694cf972e56a49d7dde3806cd2ae4ae671820b429ba17b6a435c955219b",
+      "src/SCU/Operators/Printer.bsv": "59f9d20253fb3adda96b9b64d3a380c98c1bed8209a1a5f51438e1c2b047c54f",
+      "src/SCU/Operators/Promote.bsv": "4c2d44f13d3090ad119baecacfefbe9781f5874cf43e22278c5c450eaf26d7dd",
+      "src/SCU/Operators/PromoteOuter.bsv": "608b7257960eea0f149b6a7d9b9b53f93ad2135ebe0de06465167252dc049a79",
+      "src/SCU/Operators/Reassemble.bsv": "e68b417f699be7f44d05873e230127ce78d1c4ae96411b16513cc7a7bd6885b9",
+      "src/SCU/Operators/RepeatRef.bsv": "fa1e11bc87ee24f04ef7cec655916dc9c0c794170845a059be9de0ff07fa208d",
+      "src/SCU/Operators/RepeatStatic.bsv": "59c4b34ede9aed19eeb06a5fddc991fb8861ddb4e26c2ebaffedccecf8c39170",
+      "src/SCU/Operators/Reshape.bsv": "64424e024bca484635b24af66fb11d493fd7410d98e4c15b195513b0162674dd",
+      "src/SCU/Operators/Rotate.bsv": "e40ada67b92ebb897f29620737a55b633eed263e0112c6f68139f3379052eb07",
+      "src/SCU/Operators/RowWiseAppend.bsv": "ff1cf15b149560b3506eac5117e1e6c26a940c7a92d281e14d25b817ee0c06c4",
+      "src/SCU/Operators/Scan.bsv": "93d6743d4b4874da30a9a0348c74b55274fe3ebc7767428913faa2f053f405b9",
+      "src/SCU/Operators/Select.bsv": "cf75b02f6a8db0a7fe0b9e190d031a6977694ef66a6518db1ef0a57b21fd562f",
+      "src/SCU/Operators/StepDeparallelize.bsv": "c976ce500f743c29c492e9dd03d85fa453bd15e7ca59cd411ef7e25e341e1832",
+      "src/SCU/Operators/StepParallelize.bsv": "2048b1d7098116aaa1edba74cff9dcba04dc5d38c435f877836d3836f28345ca",
+      "src/SCU/Operators/TakeLast.bsv": "67c2b0fa948890927748396a14f115b7fa0ecfea67d14aa03b79c6f98ae86384",
+      "src/SCU/Operators/TiledReshape.bsv": "ef9809ea646fc657cf7b46d3d10585266db10b47e1ebfdcb1c44f2e3e48f47a1",
+      "src/SCU/Operators/TiledRetileStreamify.bsv": "b38a4bb6e2b4c9fa014b1f1a9e02ef5c6bb440c02531d725df0204e4afee5795",
+      "src/SCU/Operators/UnaryMap.bsv": "38ad7629e0269cb71bf7a8e106aa6311234a9865dbe3f97371b9be30b804ce8a",
+      "src/SCU/Operators/UnifiedMeta.bsv": "3688041ce837efc0539699ed7039fb516d6b621fb3e04ec970ae31e0913ab95e",
+      "src/SCU/elements/AddressStream.bsv": "6d8c002777e254fadfd30061abe516963d9b7db18a09d45f907d10e4ff79b222",
+      "src/SCU/elements/AddressStreamFile.bsv": "f2c9bcaf07fe72f2acefa71b3e4cdf661cf85c1b1b2a3f97adc1b221fde22962",
+      "src/SCU/elements/ReconfigurableIOUnit.bsv": "6c3eba8ecc4aa447e28988074c6a5c57486aa76112ae370d36e2c118c9c1b168",
+      "src/SCU/elements/ReconfigurableMatmulUnit.bsv": "58ce1862bd54527add2eaf266378099061edae5fe5028aa1481eaab4d8536c0d",
+      "src/SCU/elements/ReconfigurableMemoryUnit.bsv": "96d64ba518d50d5886bb6dfc4983fcb299983f09b2283b9f714a0c5201c35941",
+      "src/SCU/elements/ReconfigurableMetaUnit.bsv": "2219cba67c320b32dfc945bdd6b3a88c4604c70bc09768cc667597e1b777cdab",
+      "src/SCU/elements/ReconfigurableScalarUnit.bsv": "ab4345dfd179e32df8f409d73ddce099d208fb7775999e953e0a0df6453bae73",
+      "src/SMU/BSV_PMU.bsv": "0b127550f868b4b8ce5bb8cbdbb44bc04d1de7f6134158264818fcdbc7f7a770",
+      "src/SMU/CachePMU.bsv": "c3b6b431c32d59957e40101bbacc3794bb7cf115d500315277233356d6e78a60",
+      "src/SMU/CachePMUElabCheck.bsv": "23575ee5d9d9dfa4da7175639e53dc95e8a2346be5c9165029e81c309b3c3c61",
+      "src/SMU/DirectBRAM2Port.bsv": "92975f22712a7a7f106f2d5d7cea52f4ef85e7d207ef3f13ecc6638abc4a0b61",
+      "src/SMU/PMUFreeList.bsv": "8963710455157c59bebc4b5bb2f450aec20783817841d07d08e4ce8902923020",
+      "src/SMU/PMUTypes.bsv": "f2b7da7b703977a58fac2d10a67c29a2c875d8ae015ff31c16242a54e1f24301",
+      "src/SMU/SynthBSV_PMU.bsv": "3e543cddfafed6f3bdd34ce33925f8c21cd8c45cd0b6573ec257be6eb53f23d3",
+      "src/SMU/VPFreeList.bsv": "7473e44e11953ec8ee2ff50b54415cd4c49b5c577396df486ede3a94d9850f0e",
+      "src/Scheduler/Scheduler.bsv": "6c30a9b66a4616281730528ed42a0ff54b1091107c9aeec1b897cb8151a6c837",
+      "src/Scheduler/SchedulerImport.bsv": "983a6bcceef50d0f9538e0e64aaf122f1141a2e21b3cb03e44836f7a38b3ee93",
+      "src/Scheduler/Stack.bsv": "ca7561981974987320348b2cd409f5f89582740e6880797e655e5a78753c93ec",
+      "src/Scheduler/Synth/SynthComputeDirectScheduler.bsv": "aad4d7a375b7d5d43a833210debfcf1f52f595c0554a2d4d5b03705bc29c3a2d",
+      "src/Scheduler/Synth/SynthIOScheduler.bsv": "49a02dcac21712aa01e71a9376ff2564b20566e19aadaca0ff374981b59584a1",
+      "src/Scheduler/Synth/SynthMatmulScheduler.bsv": "e29732b3981f3906b06d094f488b2fb270dff479014d43cc558bf368f9d08cdc",
+      "src/Scheduler/Synth/SynthMetaScheduler.bsv": "8a90272b1524c3ce46fa77611625ca7483e2c5bf439560e1a24b24853a77e0d7",
+      "src/Scheduler/Synth/SynthPMUScheduler.bsv": "37d73d5fa463918c9230b94497f2a185dab98d3502554e1dccdb57b73d4a8d1d",
+      "src/Scheduler/Synth/SynthSchedulerSubs_GRID.bsv": "2f6584023bff50532010fd25b35fd62677f6ee34ec5984f9e9f573e00c506b90",
+      "src/Scheduler/Synth/SynthSchedulerSubs_IO.bsv": "79668eea950324c1ffc33e2303fd5b50a14edbb2ba167ad53093086cd0bda873",
+      "src/Scheduler/Synth/SynthSchedulerSubs_PMU.bsv": "4aef41b99d19a51ad24852f3c6ea96544e611d09f247168b29909019253f4f3d",
+      "src/SelectGenHelper.bsv": "e5e94c6d0486587e2b6a9b150e79a1a7cf74fdca76fd1758767dcf1ee7a9100e",
+      "src/System/ChipletSystem.bsv": "253ebb4a9ccf045f697e46415644c43e57cd4cc4efc14b1e5dc1a808e0621424",
+      "src/System/FIFONto1.bsv": "0f6de27b2616384c9492ffcc64253d563932a2c34e2f5aaa7517968be331612d",
+      "src/System/HybridChipletLinks.bsv": "6f4b2d823ea48963d84b40b66d44571098b717b7056ffd0ce99040e81d319750",
+      "src/System/HybridSystemFabric.bsv": "5def3f921b6387efd4d0fe533f638ecdf3253c8cee34411441f8abe3e3116e83",
+      "src/System/ModernHeteroSystem.bsv": "bbdfe5cd55cf9c99a14a74444d84afad3d15f4ccf766c6728984893ddf9032d3",
+      "src/System/ModernHeteroSystemImports.bsv": "1e8d8734575facacc4bffe5408ece0c88485243d8d8e9921ffb211b7c913d94e",
+      "src/System/MultiChipSystem.bsv": "5dfabd8f97022bb9a267772642f506b2a3192ade7b47c0c034565f8f46e1a0b4",
+      "src/System/Synth/SynthChipletBandwidth.bsv": "3a9456c3ce3b748793f4a54ccca6cc0ccf7e95f6ce3b462c2e91b517dcb492ad",
+      "src/System/Synth/SynthInstructionDecoder.bsv": "41a509f7b6459e64b27e5aeb1de7447e2c4efe2cd905b68e60bad469677c48f5",
+      "src/System/Synth/SynthInterconnect.bsv": "7922c7fc9eaaa732c2eee23e9bd7afb5a7053ad8753b6ca0a6ecf6e8caa71ce8",
+      "src/System/Synth/SynthInvalidationArbiter.bsv": "c35e3a33332040db60b619e3a1dae234cf4d86699ae15be2facc90da51445c95",
+      "src/System/Synth/SynthInvalidationBroadcast.bsv": "4a3407dc22c30b1f292bebea08ca70bc23fa209cd99f6a2c5d68575b6ed59199",
+      "src/System/Synth/SynthRequestArbiter.bsv": "0c7a20eb9fa5dadf55e2e92abd7d0013efab0fe1fbe8f4c0660023dcceca85ad",
+      "src/System/Synth/SynthResponseArbiter.bsv": "81a56d464bb81c1d7b66b68316ec315248b10c6963549c6e67c9250cce59ee09",
+      "src/System/Synth/SynthResponseBroadcast.bsv": "39d635a3a6f8e14a7c41763bb7eac9a3b51c1303dba1b1f545e1e676b3b50fdd",
+      "src/System/Synth/SynthUnblockArbiter.bsv": "edc17526c1c93b9c96f9971a35bc28906fc432e20141cb35933c76d6c9491f53",
+      "src/Types.bsv": "a936f1bc4d1ae7a55d282805b64b84ed9658ef9288c68602e6718dbb54e5dd06"
+    },
+    "model_sha256": "4110d0b57bc0ec9fa0fd0a3a680c7aead41595b4cf751b9f3455d4e257946832",
+    "driver_sha256": "0ac53b1933a451f9c526ce11092157683b9d63a94a1a95d81c13042813ce11a5",
+    "model": "/private/tmp/pmu-synth-boundary-v2/hardware/sim/dam/artifacts/node-cache/2d33bfa01a07bd9aaeaa7012b4251505ced5334189d3221e0257156368b879ce",
+    "driver": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/.worktrees/mmu-three-buffer/elasticy/sim/dam/runtime/target/release/elasticy-dam",
+    "command": [
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated-main/.worktrees/mmu-three-buffer/elasticy/test/run_throughput_sweep.py",
+      "--output",
+      "/tmp/pmu-synth-boundary-v2/results",
+      "--work",
+      "/tmp/pmu-synth-boundary-v2/hardware",
+      "--jobs",
+      "1",
+      "--timeout",
+      "1800"
+    ],
+    "modes": [
+      "accum_chunk",
+      "accum_group",
+      "baseline",
+      "repeat",
+      "retile_b2l",
+      "retile_l2b"
+    ],
+    "token_path": "self-loop",
+    "token_loop": "internal",
+    "self_loop_ranks": {
+      "baseline": 2,
+      "accum_chunk": 1,
+      "accum_group": 1
+    },
+    "scope_note": "External token loops are out of scope (interconnect latency) and are not measured. Every point below is an internal self loop, or -- for passthrough -- a self-draining read path with no token stream at all.",
+    "harness_sha256": {
+      "run_throughput_sweep.py": "5959dcc2507048bb6d64f5c86a20d3a2fc84e6fd29d117205ad5b7864ccf073d"
+    },
+    "payload_note": "Existing-mode tensor reads are mocked to zero, as in the preceding DAM sweep. Payload/count checks cannot detect reordering of identical zero tiles."
+  },
+  "plan": {
+    "cases": [
+      {
+        "mode": "baseline",
+        "storage_limit": 2,
+        "tiles": 2
+      },
+      {
+        "mode": "baseline",
+        "storage_limit": 2,
+        "tiles": 16
+      },
+      {
+        "mode": "baseline",
+        "storage_limit": 2,
+        "tiles": 64
+      },
+      {
+        "mode": "baseline",
+        "storage_limit": 20,
+        "tiles": 2
+      },
+      {
+        "mode": "baseline",
+        "storage_limit": 20,
+        "tiles": 16
+      },
+      {
+        "mode": "baseline",
+        "storage_limit": 20,
+        "tiles": 64
+      },
+      {
+        "mode": "accum_chunk",
+        "storage_limit": 2,
+        "tiles": 2
+      },
+      {
+        "mode": "accum_chunk",
+        "storage_limit": 2,
+        "tiles": 16
+      },
+      {
+        "mode": "accum_chunk",
+        "storage_limit": 2,
+        "tiles": 64
+      },
+      {
+        "mode": "accum_chunk",
+        "storage_limit": 20,
+        "tiles": 2
+      },
+      {
+        "mode": "accum_chunk",
+        "storage_limit": 20,
+        "tiles": 16
+      },
+      {
+        "mode": "accum_chunk",
+        "storage_limit": 20,
+        "tiles": 64
+      },
+      {
+        "mode": "accum_group",
+        "storage_limit": 2,
+        "tiles": 2
+      },
+      {
+        "mode": "accum_group",
+        "storage_limit": 2,
+        "tiles": 16
+      },
+      {
+        "mode": "accum_group",
+        "storage_limit": 2,
+        "tiles": 64
+      },
+      {
+        "mode": "accum_group",
+        "storage_limit": 20,
+        "tiles": 2
+      },
+      {
+        "mode": "accum_group",
+        "storage_limit": 20,
+        "tiles": 16
+      },
+      {
+        "mode": "accum_group",
+        "storage_limit": 20,
+        "tiles": 64
+      },
+      {
+        "mode": "repeat",
+        "storage_limit": 2,
+        "tiles": 2
+      },
+      {
+        "mode": "repeat",
+        "storage_limit": 2,
+        "tiles": 16
+      },
+      {
+        "mode": "repeat",
+        "storage_limit": 2,
+        "tiles": 64
+      },
+      {
+        "mode": "repeat",
+        "storage_limit": 20,
+        "tiles": 2
+      },
+      {
+        "mode": "repeat",
+        "storage_limit": 20,
+        "tiles": 16
+      },
+      {
+        "mode": "repeat",
+        "storage_limit": 20,
+        "tiles": 64
+      },
+      {
+        "mode": "retile_l2b",
+        "storage_limit": 20,
+        "tiles": 2
+      },
+      {
+        "mode": "retile_l2b",
+        "storage_limit": 20,
+        "tiles": 16
+      },
+      {
+        "mode": "retile_l2b",
+        "storage_limit": 20,
+        "tiles": 64
+      },
+      {
+        "mode": "retile_b2l",
+        "storage_limit": 20,
+        "tiles": 2
+      },
+      {
+        "mode": "retile_b2l",
+        "storage_limit": 20,
+        "tiles": 16
+      },
+      {
+        "mode": "retile_b2l",
+        "storage_limit": 20,
+        "tiles": 64
+      }
+    ],
+    "total": 30,
+    "host_opt_level": 0,
+    "scalar_bits": 4,
+    "native_build_jobs": 2,
+    "encoder_native_build_jobs": 2,
+    "topology": "4x4 chiplet DAM, local GRID_N=1, legacy transport",
+    "model_sources": "fresh same hardware snapshot used by encoder",
+    "encoder": "make lightning (host C++ O0)",
+    "validation": [
+      "exact input/output counts",
+      "captured-input payload oracle (zero mocked reads)",
+      "physical/logical stop-token sequence",
+      "one sink end token; no later payload"
+    ],
+    "limitation": "Zero mocked payloads cannot validate data permutations/arithmetic; retain nonzero focused tests. This scalar4 chiplet diagnostic differs from the scalar1 monolithic GEMM benchmark.",
+    "snapshot_sources_sha256": {
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Addr_Translator.bsv": "41feb1eea99cb7112f0565333ca961dcd415b3ba3f5046b18e69e33d66cdd0d9",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_BSV_RTL.bsv": "57d36823b3f5faea9d04a9a6b6980e6d143d9a6c9d3f9ced2d81da22bd68f990",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Clock_Crossers.bsv": "7e7e88fab507af22fa3ee7d4f89b7174dc2f21b94b4cebc893e9edfcd2954c56",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Deburster.bsv": "30b552a6197de571f513bc6874efa4e982bcba57a1a79ca81587f245cef18fbf",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Fabric.bsv": "42b0f4766a5d87966bcabdd1db7508baff76dc2a0c14823749a704452ffcda0c",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Gate.bsv": "251ad3f6ce2c7b5466f09d77a3fa641fb7cd7527b8f5b5f2609a184ae69907a4",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Mem_Model.bsv": "cba4c6d8edd3f62ae7bd77b15b548b7cb4423c7ca581076bb61ddb5f0c4682b3",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Types.bsv": "a914c2bfcc748353cc7cf9251c2699d3b6e8ce0fe1512d085926e3de1bababfd",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_Widener.bsv": "616bf09390f892568b2e3ffb5f5ec263b36738b5de79fca5c52ec26a090ad23d",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_LD.bsv": "9563da98fc457753b5aaf63a99f9ed1c238c556a3b4a3e16aed12daa246f071d",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_LDST.bsv": "b81d8b768d3b4169570c81cfa3af96409d07b59110b870deb5b5dddd0c225790",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_LDST_utils.bsv": "36361d7af4a5e38acae8b4016abe671a7067cd72e9921d96ef8ebc75168a06b1",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4/AXI4_to_ST.bsv": "58eeee4f56f0eb850fd380be94f8b083814a471f39409c0b0450daed28eac8fc",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_ClockCrossing.bsv": "5778ee8e33e866f3b46b2d24144d6e49a0c8e0167dcde63860ca9eb5936f48e7",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Clock_Crossers.bsv": "11b564d567d1c6c42a0490a140a3437889148c9e0cf7e1830fa23416e5017476",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Fabric.bsv": "5472efd8259b85db41fd164b9600e16ccd9bc4c1393e959495b2db0d94145b65",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Gate.bsv": "9e775b99a8c1eb94fccf0718a5f2bdb33879593e3bfee1da63b8e032ada18db7",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Types.bsv": "7bac07b3254495c64f23bbb5b180fdf17830eda78c6d519cd08ec3b26a5624e6",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite/AXI4L_Xactors.bsv": "5be0817513c7580e832ad2db4dc78acd25928927bb863ff439210bc4d89eff59",
+      "bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Stream/AXI4_Stream.bsv": "1a708960f838451cde90d832253f5202d77bce6dad14944a666aa5fb1b3e403c",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Adapters/AXI4L_S_to_AXI4_M_Adapter.bsv": "24001644e7dc09d252bb9c8db1e416839dc908f70045daa27cb8a976d4f91881",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Adapters/AXI4_AXI4L_Adapters.bsv": "8f117e941b9d51dbf4bb9941624b38d9c9d266dc96d3bdea40942f50d0c99191",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Utils/AXIx_SyncBuffer.bsv": "59ecbe212fa813878bf418ae182c4b6f1c40393d531b665831a4a1718bfda51c",
+      "bsc-contrib/Libraries/AMBA_Fabrics/Utils/ByteLane.bsv": "4ea4874516db3b2d7388fe6070a49e95500da835b3327291ec23c0fc8071fb55",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHB.bsv": "de67b6b9d7e46f8c78c44fda367b6b39cdcef9c4160ad4f46884ec6249da257e",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBArbiter.bsv": "431c738e741c343fd158f584526ceb13d58b2a2ccb8018cd6dd9b047c795e9dc",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBArbiterSupport.bsv": "24f96aca924c2482482e0ec9536ae4e987324a9cc3ba57d2775a203d2c207693",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBBus.bsv": "0badaeafde46620f03579bbffe4e061e0801103a20f94703599f5f3d9d5c68b4",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBDefines.bsv": "146b71621488b439e12e91d0ed2db4453753b0d6af3c68d9e107fdb58a6898e5",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBFIFOs.bsv": "3d1297e38a6bc84734ff31fec00cd3b46077d74b80b93b796f52cf8e0989ddad",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBMaster.bsv": "9f4641c0bcf71c346d61d62878edbb712e31c4840ae0950d6b614ef02cd218c7",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBPC.bsv": "73834217d7a602fb733b704fdcbc30e65336d0c001d85504f9dc4e32d3a3ac12",
+      "bsc-contrib/Libraries/AMBA_TLM2/AHB/AHBSlave.bsv": "b2cbc97ad2fc1fab5f8799ec467bef3f639daf0377f319891ba1de4ffb64384e",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/Axi.bsv": "f6ae9e2e82b2b3e408b49592a2198ade4ac083ebe77db7a2512e8bb6883a4921",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/Axi.defines": "3d2b4dddea27571768e2ad46772d66d66ecccd19944d826d91022201cb83d0dc",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiDefines.bsv": "78716412f9a2a370221ce4f7f2641b7fe81468bd8e084b2f715390c3a42a0d5f",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiMaster.bsv": "9fd303e29e423e717279abe4063097ebaef7c60d9717aafc3b27ec5dfd2c0bab",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiMonitor.bsv": "d7b1079a039be94d2fbd347374056013d604818229dfbb02957b846027c6dd20",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiPC.bsv": "ddd4dc0e73a127050e4cd45991b5dad09fa0d8775055d4feeaa49fcabf3e7257",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiRdBus.bsv": "14c2054630fec5e427280c25cb60044f9a946190b66758fdf16981100e36dae0",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiSlave.bsv": "9b0e7221decb7863451a201d46035880d76666ba495780657546c42d171821d8",
+      "bsc-contrib/Libraries/AMBA_TLM2/Axi/AxiWrBus.bsv": "bf561421f2b09c9153a42b6088e2350e40d56b27888be839a785388a961b1dda",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/BusSwitch.bsv": "38d949c0465ac2eb6daea4cd48c84ea7f9de029854fe29b427ed2d55ada9ec0f",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/SPI.bsv": "c6a7d0433b397624caf36480ce5c658d0f0c376fbdf218142b61426dc0d85371",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM.bsv": "cfdabbeb8fc8879a8f124fa381906fb6609d4034da7abf5074cb17e312c6489c",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM.defines": "d52aeb48236c4f3100bd10adfc9afe36773e530f0f547a4042a3a138a54a5b45",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2.bsv": "ad9a7a2dedff41379a27e1d3424289b6533cf53fbead730a946873ba7cbb53f2",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2BRAM.bsv": "5b0cd59ff77a0671caffa77191488f7eef7a874ec53271d0ccea4600e4bbd72a",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2CBusAdapter.bsv": "f8ce98a3135ff7486e0cdfbae262dfdcb3b6c544b2f853341b3a99b320b3b3bc",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Defines.bsv": "38484f87d4c52d3cd43f80db7906905c72592e576b77b2d335b3c4a4e3bf5ff5",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Ram.bsv": "2f4437bf7d4c0d511108c8fe27482b6ae9093e69ab926e63d3e0575b0930172c",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2ReadWriteRam.bsv": "7929c75c005f16f640561b22ade35dd945bd3445e048436b6e1525000106aa35",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Reduce.bsv": "6ae92b4a61e7fb4449104b4d6b191079448707d3c3b3984b8e3d0b991514c6fc",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLM2Utils.bsv": "c5fd6bf0316f4f5641cc9242e07cb4c417a9880a04cddce54ab9f738bfabba7a",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMCBusAdapter.bsv": "e91dc2f2502344301b6bd2283195729ea241b712a7404a250e882423a7cb6ab3",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMDefines.bsv": "2a2765520adee61eca1cb2819ce53b1dce32e53630c166c5bd3b22d0a65a561d",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMRam.bsv": "b2ec2d85841d39e7d1137a0d1bb0cc4d04cff151820d21dc28b4afc0009dac1d",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMReadWriteRam.bsv": "58b007392e058850604eb540d1cd23c24b53f91f7880a6e6e650a7ac51504077",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMReduce.bsv": "ee060dc4c34ae3963b691b74fb6a26714988c24baaadc7a41409abe81d41452a",
+      "bsc-contrib/Libraries/AMBA_TLM2/TLM/TLMUtils.bsv": "be2929038207e784255928c42b21a644432734339246bc60f49be5934245b28d",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/Ahb.bsv": "f865cd583b9598f3613aaa3a9d221c14b206ae54ee99d937faebacfe77321c1e",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbAddressRangeMatch.bsv": "56cee43b716c78b465aa34d16009cfc8a723da7adb291733446ffa57ead9aca0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbArbiter.bsv": "491fb43cd230e4eb5862f90d0024d5a57843c7cc66a3909f9519c46f2888dce0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbArbiterSupport.bsv": "b650f191ddee146837d460861d1de7f954947328c941bd443bd72f30bc213cf7",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbBus.bsv": "e5646ba638414d656e834536a985ef640a9ff247ad8f63d9c847e5a70055ba19",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbDefines.bsv": "fbe2d1ad16abf38290dea3cb7d4736029c651a713df71ea037bea6b7ff280e4a",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbMaster.bsv": "9cd555a2986d380562792ad5f30102cda7302f0aa2b7cbbe0783cfc933ade2a8",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbPC.bsv": "8b9624d676b5ac1a24e5d11e17e11308d1a5243a7b0ff22c2b192af075738775",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbSlave.bsv": "e56988fe419afdbf72a795a9c874081e1f9925f372c10c91851fbe5d749e9a3f",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbSource.bsv": "4d764e32441c3b2368df35a6d597c63ce5d9ca7825d190ae148bb3b91c2059de",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/AhbToAhbBridge.bsv": "e287c26e2b40673726a0228b0c1b218ef58c232cb195529167a07a303515789e",
+      "bsc-contrib/Libraries/AMBA_TLM3/Ahb/Readable.bsv": "85e944d3406f51c12985be2a31e53b5935b8ede2f2f3df9c190218caa60e37d6",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/Apb.bsv": "f7c39f02a4daf3de93fa7903fa2b58be4b31813ed7e2c19965086d76ba5827b0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/Apb.defines": "5a3e748c9254913e9f4352698980b70ff33085209c78a8e6743abfcc304180af",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbBus.bsv": "750b9ef00429f110ee1f759e840934143a686d7945ce2eb56040191175535d65",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbDefines.bsv": "c0e480cda6704754137f964ee25b341571260ccab339086950b6d6b897d245b6",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbMaster.bsv": "337a3ab08fedd25b2517425f3bbdf980dc297e503b3fdc737c7258718aa36803",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbMasterAxi.bsv": "2f9e98d19565371a29bb4cd18666233f28bb16d037b67800c3ae62b76e08ad04",
+      "bsc-contrib/Libraries/AMBA_TLM3/Apb/ApbSlave.bsv": "86eec06848a4e7a3dd96d429c027e7c316c69ea11e9e094cc36af18709ced261",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/Axi.bsv": "6a1eff530ac441614274ba12f31b9db196c7844604c503c249a04a82dbff2a0f",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/Axi.defines": "39ef8cfe91c25a8b75d1545c86d2ab86d863fd725cda785cd7e2adc22f276258",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiDefines.bsv": "0f83c3f7412e189b150699441f77dc8aab2742ac1c2fcf94e6c3819156982310",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiExtend.bsv": "7b0f9c60816f26db745bc9ad02911c76ec078eefc56548e5d750f22ae689b568",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiMaster.bsv": "530c0129c6d443a312ab31827969e0eabe4bf9b68dc3f2ecbfc60a4dce4b4190",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiMonitor.bsv": "a5eda7d24ca93152566aa8411952a28a358394ea0f57601cbd96dc65b97d2e91",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiPC.bsv": "7373da0f0808cee14508e00fbad710b74e629d5dc5133e59d5adc90a9ebe1235",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiRdBus.bsv": "3b78edd2d715bd56e1dfb0071af963dedf930453b72b0d7b2240ce22213d6060",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiSlave.bsv": "83230004566b6ebf75c00a79f3e6e4b76cf4f3bd26f01a25b83c003f3efbb98b",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi/AxiWrBus.bsv": "ca9478471a0a6ceef478f228fda37e18fafcf6005da66a29d73535c89bdfbd49",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi3Defines.bsv": "ac596d34e9ebf0303cfb95998406403223134f11cf8387c1ba072108f9c97e14",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4.bsv": "88a0bc07d33804b0bae2778fb22c03d1126d85c1f12396ebeb459cfc95aa2d92",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4Defines.bsv": "7aac0fad520548b6d623fb1c352c265daa2590764acc580702765c3645fba645",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LDefines.bsv": "712e1ec3b03609479e6420f468f9e6ab76936832f361d47d4029c9251f2fb719",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LMaster.bsv": "1ed498cfa31684cf7331b9f3050d46ed0c0b9866ab407dd9ab5261bd02c0d0cf",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LPC.bsv": "613d0d2597077b3126ad99e7b2795a1ced9a2686d3fa1d13bc4a9169b18d0098",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4LSlave.bsv": "459a1124dc2a1de6b3b3f4401f77403ee4f56853ceca231119ed0b88b4b92ea0",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4Master.bsv": "3a4db53a9a466abff27a892f3bcd56370599719165d9e91990643f246d6c25b5",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4PC.bsv": "49b65f95c25a8c2e8ebf594c472b214c2a40864b6bc0d081846ffe5f0888bb20",
+      "bsc-contrib/Libraries/AMBA_TLM3/Axi4/Axi4Slave.bsv": "b68deb39c7f41071ad0ab1102cb714e9eb1a18dab304d11fccaded6509708336",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/BusSwitch.bsv": "b4a5fb8d428ab7ebbc8748579b5d6031ce7fdbd7834e8bb32e6b1dd5ea977750",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/CB.bsv": "fea2d7e3a0f77f5ee069f0ae6c4d20a928e39c4450a7ac9772d988e4ec4edacc",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/SYN.defines": "12206a2627a2073d1df4086c302b1c128bf21ed08ad7ef43ee873b8e0bc6e58f",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM.defines": "e5c0158bb6fa51edd27e8ae97fe1149ecc17b555923c6f32d694502398735dd9",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3.bsv": "63799e0ca9230cb2703d8cb17d6cc319e7b4967a45e3d957f3a5532c2fed50a6",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Api.bsv": "0af6966a6326df5bc16ed6ed442e0059ede6bf0bec2522959363270b3e6534f5",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3BRAM.bsv": "5deb32fc2622a1fcd1bcd22d6f152b0711f03f7040af426b02ce56867c604ec2",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3CBusAdapter.bsv": "98d2e425398675fe804bf85df7c1ed35c34a51662e2c392cd3bef683a6fcf679",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Defines.bsv": "8c3587cae38ffe880e0699d3e11a7faa740fa7a8fb5e5d4665ccad1384fa24c3",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3FlowControl.bsv": "1a3254355e4a5e8524598df3bbe7943ce6d0529b9561be117ffa2168c20be9bd",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Limit.bsv": "c1f1aefec50038e9614f6039a7439631ba6b6924f06fd37498a9f784a66a8653",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Ram.bsv": "fa537f1067e1179a0dd466db98256d7f3562f6edad2130126eb39583dde4618e",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3ReadWriteRam.bsv": "23414c157fb465e265829de38eda06d4ff81d67a45cf5e660fa96bf7ce1ff79a",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Reduce.bsv": "335521da0b1ac01cad0e00a3a24a420014cc2d1f5d74b0bb616375532ed2c023",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Reorder.bsv": "b7436da87dcc1970d61f13942b7bf3fb56f0aaa215307e9c4e9bd9858e32658a",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Stream.bsv": "8e53f98c45d35415c83af9f632591e6d9e9cfaab0e7171f6def2fa9d01930f14",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TLM3Utils.bsv": "7797c97532c23617389ec4bdc0772bff179a1421be26477777ff6e83f4f54f84",
+      "bsc-contrib/Libraries/AMBA_TLM3/TLM3/TokenBuffer.bsv": "af00684befb615fdefdda5a907f80128e52092a06703e745d1518497bbb73f36",
+      "bsc-contrib/Libraries/Bus/Bus.bsv": "1f46b3a763eece3eca79ce6237e185e71f1fc329aa2d37842cdc3e4d0fc41b65",
+      "bsc-contrib/Libraries/Bus/BusDefines.bsv": "795892a7c011ac016f6795590286d8806e59ea7a9d4ccd16064d12f5f26244bc",
+      "bsc-contrib/Libraries/Bus/BusFIFO.bsv": "83b5bfc0c08eab581769affbf783acce9cd1cb3fe0d8edfa3342d38181821172",
+      "bsc-contrib/Libraries/FPGA/Altera/Altera.bsv": "884c503eb8ee3d5585d2fe4f4a446fc5d5fb0fb3e7e31e5639c0c17fd2521c35",
+      "bsc-contrib/Libraries/FPGA/Altera/AlteraCells.bsv": "6f08c46e912470a7c3ebf374b4d5151df326616c14eaca06c5f6a5bfdac2153e",
+      "bsc-contrib/Libraries/FPGA/DDR2/DDR2.bsv": "977e7d198324b90c4d5963e5e5b007227aec997d23c70d4354aa04b37917a813",
+      "bsc-contrib/Libraries/FPGA/DDR2/DDR2FakeBurst.bsv": "1270fed72badfe243ae9dd433b4b7dcccb1fa604ba25a1c86bbf28ae8786dd93",
+      "bsc-contrib/Libraries/FPGA/DDR2/DDR2Types.bsv": "96fad23695e344a6620d2dc4f17c5aad7428b5e77677516ee04834f67d098219",
+      "bsc-contrib/Libraries/FPGA/DDR2/ML507_DDR2.bsv": "c4c4608a7ef71660e7a352a9502033b5a7459a15acc691521252cfa7a84dec06",
+      "bsc-contrib/Libraries/FPGA/DDR2/ML507_mig_33_wrapper.bsv": "32be6173d5ae6761bf0e288b460426dedb020d331caf0643433ee54256745060",
+      "bsc-contrib/Libraries/FPGA/Misc/ClkCtrlServer.bsv": "380ec5d9faa41b9b2262fbc8e82bc7aa0797b7e42a5eeaa311f76bc8f6e8a8c4",
+      "bsc-contrib/Libraries/FPGA/Misc/DDR3.bsv": "9ae09b009add8a3541d83bc6f595ea81b22dd3ecc1a8f7dd9df7fffc70e5dd9e",
+      "bsc-contrib/Libraries/FPGA/Misc/DDR4.bsv": "11a95a7e043c47e903e76edf8f32c1b606edc9f49ef3eb8cc1da832a860ff2d3",
+      "bsc-contrib/Libraries/FPGA/Misc/FPGA_Misc.bsv": "339d9a55a871a312b40d54f73174ec5df80b061d30f6d05d5adcdd1e846ae0bb",
+      "bsc-contrib/Libraries/FPGA/Misc/I2C.bsv": "98990e37a8c9f75c6619520ecfdd8799dfb2c4e5b8b9971702d80d6fabccac48",
+      "bsc-contrib/Libraries/FPGA/Misc/PCIE.bsv": "176398f4cd32a4b477d3bb228a9ac077ffbcde52b111d93ff6729e3b981e13a5",
+      "bsc-contrib/Libraries/FPGA/Misc/PTMClocks.bsv": "2dc1760562ee20ef8215b0aa11bfeacb256398359b7c3087a4c9c1265d362594",
+      "bsc-contrib/Libraries/FPGA/Misc/RS232.bsv": "6ba9de1a8c1b1a878d15c4a49c0896b0ac868e3d58305df5f4fd5795c31cc4ee",
+      "bsc-contrib/Libraries/FPGA/Misc/Video.bsv": "02454d4eb11fc728ae485a365dbad9e1aa9104f470e289477e79c8f788289955",
+      "bsc-contrib/Libraries/FPGA/Xilinx/ButtonController.bsv": "f75b31b32d0ac18dbdd299b848527a7c51ff711e96b38ad3217c9b41e00b06b9",
+      "bsc-contrib/Libraries/FPGA/Xilinx/DIPSwitch.bsv": "e041c427a7a539778cb75a0a017e10e25b1b248c3404217a1380bc457b28f49f",
+      "bsc-contrib/Libraries/FPGA/Xilinx/DVIController.bsv": "3c9aa2ce800b4de748aae6c23ff578cdd43453093560b888a21a04c4753e17f5",
+      "bsc-contrib/Libraries/FPGA/Xilinx/GPIOController.bsv": "fabf04edb81c838535dc282ae1ef598d3dd17e11646913c06c0dabb1d4441a58",
+      "bsc-contrib/Libraries/FPGA/Xilinx/HDMIController.bsv": "e6743862fcb4949942878b59ae55598fd7f5088be360a71f7735d32d78b70b15",
+      "bsc-contrib/Libraries/FPGA/Xilinx/LCDController.bsv": "5b8855db7830c63e9f336ec7d6b010ce5e2f04f4ad746f9a1bdf6f1e57500178",
+      "bsc-contrib/Libraries/FPGA/Xilinx/LEDController.bsv": "8df163ae8da5930428713b86b0a43277fa8d285fbffecbd1833a18415c7badf0",
+      "bsc-contrib/Libraries/FPGA/Xilinx/Si570Controller.bsv": "81e407b3840a0f036e111e7b8ee87c23fee1a10dc3ed4d06f52a6306c04702c2",
+      "bsc-contrib/Libraries/FPGA/Xilinx/Xilinx.bsv": "af035ba278526a642934f68861a675bdd0334228a0785c85dcbe2ba542f616a7",
+      "bsc-contrib/Libraries/FPGA/Xilinx/XilinxCells.bsv": "60a2c65ef47e6e8327b142ecfeae4e98ac395cf3b319b9a50682f97d8b7a8a6b",
+      "bsc-contrib/Libraries/FPGA/Xilinx/XilinxClocks.bsv": "f6edf8f537c5fc7f713715dfec2b4d62565e1ce03eb843048e9217f522bd586a",
+      "bsc-contrib/Libraries/FPGA/Xilinx/XilinxUtils.bsv": "1de40b079f29f77012439f19bc30577e475c0388b24a9495f5ae9ff9db6fd9b1",
+      "bsc-contrib/Libraries/GenC/GenCMsg/msgclient.py": "fc0abfa1998d0af97d892a9511c4829ad5ad736a6ed762462f1cc318073098d7",
+      "bsc-contrib/Libraries/GenC/build_ffi.py": "f8790d45805b648c022d9ad9625e090bc67b7463d1c0a5b97e6b6d884a634941",
+      "bsc-contrib/Libraries/Misc/CreditCounter.bsv": "8b067fb906a4bf68abdc82134e6811fb0daaea035b50f647474913948cb4e780",
+      "bsc-contrib/Libraries/Misc/Cur_Cycle.bsv": "7efa3abea6cf744b665d167a0b6d26a1c2a0fcf1dd0942c27b1e02fe2a4d8cd5",
+      "bsc-contrib/Libraries/Misc/EdgeFIFOFs.bsv": "dfa21bcac1f194e8406340ccdabdc36fcc200f86fb587a942579da15c0d191d3",
+      "bsc-contrib/Libraries/Misc/GetPut_Aux.bsv": "b95a2d8112d05de883175bed5f42ae1c1f513d9667c752f6fb25fe87b99dc397",
+      "bsc-contrib/Libraries/Misc/Semi_FIFOF.bsv": "ade8980e054e7cd8c44ddb697fc3d54c6bdcc541f4b1699777a6a35f7a305c32",
+      "bsc-contrib/Libraries/Misc/VectorFIFOF.bsv": "1c5558a854bf6cf1ea8eee31734e85f4842a510889edad9ae67f7177b51766dc",
+      "res/bsc_cxx_wrapper.sh": "638db0a47a7205d95b0d6376089cafe2500eda6e59b5c5dfb649408c5a328a8c",
+      "res/check_shared_meta_storage.py": "769eb30213933e4e48143169f5c55d2d308861036f2b5855509596ea9febf18d",
+      "res/gen_bsv_deps.py": "8a3ae7359c1da3440aa1730aa1b3e8e52d77a58ac7e346ba0dd232b4d3f2e182",
+      "res/split_reset_helpers.py": "8ccbf0216089f438f848190f6c16baef86ae01cbaa274402e57a8c01161a6f0e",
+      "res/split_schedule.py": "8be9f1cff9d1ac11cce52df8b931efeb18c78e1c435df34eb4da439af6806364",
+      "res/test_generated_meta_cu.sh": "ee6615ede8b22fc6340a380f0ed000ac189a98ac5cb0796a44e3accf5ac8b71b",
+      "res/test_shared_meta.sh": "bb968340ce0a7dc8b769c7f5d947662be3b148bf7827f7020d1e0382dc37cb62",
+      "res/tests/test_split_reset_helpers.py": "f5327492422343f8edde4b6eb785f705f2932cb8a834003a33bbac8c7f788830",
+      "res/validate_program.py": "a1797b1b0541185dfc92cb8ebba30326d65ba33293be5832daad20b6499cba44",
+      "sim/dam/build/build_node.py": "94be5495c935eea0286438e2554e0886fd77217bfed3e3195c292f4177fdf1a1",
+      "sim/dam/build/cxx_wrapper.py": "646b4c53b0e87041af78dfbd9ab1c7f6ce5e1c903a2034716b2bee57792f8321",
+      "sim/dam/node/DamHybridEdge.bsv": "1b08bc003e700f34f0c27234114585b5450710fefc4534b5b2aa91865340fad0",
+      "sim/dam/node/DamNodeProtocol.bsv": "773b0a3bcf405634058a456f6e318e14d9a73cd34035fac74181765b856febfe",
+      "sim/dam/node/NodeWorker.bsv": "3b3037d120eb0d4f1346b95ac67d8a0c5403b98001edc584679459261ddae867",
+      "sim/dam/node/native/node_bridge.cpp": "92225509d307f8ac3178507c88afa04cea71cadb99f1bdaf40eb25382167cb18",
+      "sim/dam/node/native/stackfix.c": "30d976dc8ecbf73f86a913679714b0739b0dd43e4c6bb112912a0400c1b6d425",
+      "src/Cache/CacheImports.bsv": "92af48d4cbaa94c7b493df377232636cf1703a4eb67978a43f65107726a42349",
+      "src/Cache/CacheTypes.bsv": "dd61f101fed8d233b49f39c4912e5a2f2c245fe5cb58132d979636ebde0fb0b4",
+      "src/Cache/L1Cache.bsv": "703631ac5780a68fcea9bb3977d09c27eb29146d2568a6d6d21ae20a20d16fd9",
+      "src/Cache/L2Cache.bsv": "c1f6a0d5ae17b9e27a29b0d55c242dd7b71d0ee5c778a8b6e2a0de596e2af8bd",
+      "src/Cache/OffChipMemory.bsv": "54d3dcfbfe8b78c715cb40a48bd79916ef3853d0165b7256059c70eaa045d2f4",
+      "src/DebugCommon.bsv": "3e409864399f84c269173c9a002aa6f3ed65a57a5fcdd4acd9b17a5c1a357b80",
+      "src/DebugFlags.bsv": "b92421b625b6d5e60b35374ab43fa723965362d4c3a2659bb0bc8706a18ecb5c",
+      "src/DebugFlagsShared.bsv": "42386b8aaa67d6222f6d89a5a787f5f18472604ca2f73cf57a51fc3f91727e64",
+      "src/Handshake/HandshakeFabricBridge.bsv": "baebbf9ff81bfb4e43f847c734654315faec18ca533a7c7dde68439da080f777",
+      "src/Handshake/HandshakeInput.bsv": "bcb871bc21df28d5354fba5705710752086c0024150e643d86941b4d733f02ef",
+      "src/Handshake/HandshakeOutput.bsv": "aad5c2b29aa5093404318950fdd0a5bdcad2059f6e786d0d1ae5b5eb19bbc333",
+      "src/Handshake/HandshakeTypes.bsv": "5c3f1b58c9cfb1ac3703fde3c32c3f2973aba0e7cf7ce5a7849ca871a584a7a3",
+      "src/Handshake/HybridHandshakeFabricBridge.bsv": "53bcb7359a81396fb6b7c6872de09b81891de727f51cb9091a85624eead94f6f",
+      "src/Interconnect/ChipletBandwidth.bsv": "f8f98c3384bebebe20eb5d0c84a5f45ea2a90ac345c44693fbd91ffbcd8e7d00",
+      "src/Interconnect/HybridVCAllocation.bsv": "abfefa9a0afbb8374c0d134150db31153b8d6dca9fcbb2bf1dda9c27415c749f",
+      "src/Interconnect/HybridVCBoundary.bsv": "ce973f7199efaf0b30bf01ff3917ef1775d94b28018722c013e63cbdae780712",
+      "src/Interconnect/HybridVCControl.bsv": "c1be8e8a286d86b9c2f4cae00c20c19b7869f2ae64682e5649cf0967ee761a63",
+      "src/Interconnect/HybridVCDestinationEndpoint.bsv": "153d325e28a50cbca9f9790629f2a046f44b1af4ca676a459d9ea8f297d128ab",
+      "src/Interconnect/HybridVCMesh.bsv": "fd505f0134f20cd1b0580d38b179d84e0cbcc6bfe4e4b0f5d0783778f8b8c7f9",
+      "src/Interconnect/HybridVCNode.bsv": "21de15049a14baef44cb69d890701e7e39eb80a8a13ce235b5a5e4cfaa926291",
+      "src/Interconnect/HybridVCProtocol.bsv": "ced56c28071be2c16a46ce1bf3ac53fd54e69c2ef567501363581cfd17916e83",
+      "src/Interconnect/HybridVCRegisteredBoundary.bsv": "4b35ca94a76cd76cde5c156fee294f22ee39c46d76f652f55d18fc2d150b71c8",
+      "src/Interconnect/HybridVCRegisteredEdge.bsv": "2d3db4b8f26051d246e9cf07fa00832340bd3aa1cbe79ae67a772e99f4ff0684",
+      "src/Interconnect/HybridVCRouter.bsv": "228fa4d90ca45b648ea80a6f0cc840234d5f08c5384632171c8c5a00d734fe91",
+      "src/Interconnect/HybridVCSetup.bsv": "8827707365adbd3550b2c84302f0caa8939962cda3ec84471c9d615b6b9988a4",
+      "src/Interconnect/HybridVCSetupPending.bsv": "fb92e535d7b4369578f62473bbac4980b727ad0f7e26b6a07e09138884f185a5",
+      "src/Interconnect/HybridVCSourceEndpoint.bsv": "b864db7de0301c2c0c0b3c0939a6e17da5d9441c005c5f3e14896c0a08778d6f",
+      "src/Interconnect/HybridVCTransportNode.bsv": "33ea5757e462d841497a018affeda981d4b796702129c3ce6f8e025f4523ce65",
+      "src/Interconnect/HybridVCTypes.bsv": "77337821d48af5b0a3f576afde4240b804720c2256c93610a29a5a726411f8a7",
+      "src/Interconnect/Interconnect.bsv": "450db980d9e880e3ed40547139e2051eebf82f38a2ed01302db1e2ae2935b390",
+      "src/Interconnect/InterconnectTypes.bsv": "b18ba7b1ff5f74157b6ce90fc824ef4b6a3ff938863888004a75c34094ac2076",
+      "src/Interconnect/NeighborInterconnect.bsv": "7fa9a6750950c1053ee70a38b1181f39ed057c68a1e4d1ff4fcbaba906d5ea1b",
+      "src/Interconnect/Routing.bsv": "e125bad453800b1bb72a721a256ca97edbf2b679dba61c443005a2c608a7e3fd",
+      "src/Interconnect/VCInterconnect.bsv": "8754be2a07c28894a4f23ee9b7adb6f10958499c7df5783d92789fda5c2927ef",
+      "src/Interconnect/VCInterconnectTiled.bsv": "dc8fc17f6511e5775574d8df2ed1e9f0408bb9391726269db5a6ea8c294f5a5d",
+      "src/Misc/CommitToFIFO.bsv": "9bfc89a0269fbd7d63cde4e883aba5e17a36d0cf1f7c50465bfef3293c7c14bf",
+      "src/Misc/CommitToFIFO_DataPTarget.bsv": "e320e003536d725aaf8f9ec9eda1ad452a300e0e365419ecc0406061fc04bd32",
+      "src/Misc/SerDesInstruction.bsv": "0475aa8da39377183a1581bb6936572ec1d02b2faec61faff7d9d9c301034bea",
+      "src/Misc/Transpose_tile.bsv": "1e54b2f0776c5f11684d4addda0d737b0a8d7e6a261e38a7d9a328101a183964",
+      "src/OffChip/FileReader.bsv": "ab2826b4d9142196576b385f832cc59d8129c1985c09b21b5bbf87cd18353cde",
+      "src/OffChip/OffChipCredit.bsv": "11006d1b5de8b79294f0014ada14a7eccbc119c626c83f7467bd2f4dddc3eb32",
+      "src/OffChip/RamulatorArbiter.bsv": "b13f50dc4d5694e82ee60d628978f603dcb125eba8ce6b24478806d635fd2560",
+      "src/OffChip/RamulatorFIFO.bsv": "ccb81034bafd66bb1cca68cd1366aeb0e125c55a77b3d907ee93ad0e8d415301",
+      "src/OffChip/RamulatorInterface.bsv": "1c3a3624e6503a0c56e6b75a4bc0b27e79a6f1efb085e9bc9c00773a24796818",
+      "src/Operation.bsv": "dbf689e9f733ddaa259f5124094e13b94b5057e24c085795ecafb4f0242738af",
+      "src/Parameters.bsv": "73391a5168c2a76a9c63033308aa269cfc9404022c1566449fafa6dc7f3e5d93",
+      "src/PathForId.bsv": "fdd367aaf28185528386e3b20270ca84a98898c15041ab435ccb1b1e6f99bb9e",
+      "src/SCU/ALU.bsv": "e6143e6b07d343abff0f3129e486c582b8b36e54670d834b7d046443beebd54c",
+      "src/SCU/ActivityTypes.bsv": "7b4b278af6bb8999a0b9fd8f0fd4708acdaef03fd2b6610c8bd4a41bb9d2657c",
+      "src/SCU/Configs.bsv": "209d325e409edc3f0e128a72341b76239a3dd286ddf39e7346f8f24552af0285",
+      "src/SCU/Groups/Reconfigurable_Any.bsv": "fb404f0798f0db01bfa7345c8b9c4e2d803a17454df555557d62976c31a3371c",
+      "src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv": "fde045b0e5a2325c0c45205525faf2da1d310e9c0a057c801cbfe83b302ebd56",
+      "src/SCU/Groups/Reconfigurable_IO_3META.bsv": "dfca57a8915a8599a58b2f05779cbdeb80fb0604af53e166e81cb740fc9c2d14",
+      "src/SCU/Groups/Reconfigurable_MATMUL_2BUF_1BUF.bsv": "30dd6e898661f84b4a72c029e511acde20ceebce4c2908e1be48d1317061e4e3",
+      "src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv": "5ba587ad7f9702668336f5a75c513c8c369cf6f6ea476cf95f99cbf9e79af32a",
+      "src/SCU/Groups/Reconfigurable_META_CHAIN_3_Top.bsv": "f0c3f0b415190c176b93d3e44dfb3d4cc9ee677af2013c6e594d17747a92cfd5",
+      "src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv": "458c2c8760c9eb824d9218dd3afc8e0b50fd308e7ce3a48e8f52b72eadc8eef6",
+      "src/SCU/IOHelper.bsv": "7be1c35d8c98f333773221992da8f0bed5058d20b80eb31d285e80d4e10521c4",
+      "src/SCU/MetaComplexControl.bsv": "6bff5857cf04d694accb67e8cc6c976f872274dba785eb7668a490ad84114fac",
+      "src/SCU/MetaControl.bsv": "acee3729267e260d055247442d5446e1b191fc329e92929f50365fa399d7b75c",
+      "src/SCU/MetaControlTypes.bsv": "f7a11cce9eea856139b2a1171697684c9f500974b55bfb502e840a344938a9d0",
+      "src/SCU/MetaDataGenHelper.bsv": "d515dad2741442060e1ef40e6d5079a20b1fbc9c213a3873b5559282c42491c5",
+      "src/SCU/MetaDecode.bsv": "c4670c57904362048e8417194cc71154ed72f30c9f4d0ddf6ef25acabb76787d",
+      "src/SCU/MetaInstructions.bsv": "135811c0b12a3a1d74cfa3053f86cfe2efbe2754884f3a95370eca7567fabc3f",
+      "src/SCU/Operators/Accum.bsv": "8209c0a3b875cb56387b87565a15942a2d1d96c07834bda829a95d30df5a8cee",
+      "src/SCU/Operators/AccumBigTile.bsv": "f347eeb40e20fb56592027cab9dcb8417eb76a4c9922d32e952cb9582614df63",
+      "src/SCU/Operators/AccumRetile.bsv": "27f948cc40b9e12330e4a0ebe146620616ecb180750ff28bd76709ae1da70cea",
+      "src/SCU/Operators/BinaryMap.bsv": "b29f1bf65ae68e3c2617da17ac43dbf9b6eda4eba26d4deae7d356aa3df7979a",
+      "src/SCU/Operators/Broadcast.bsv": "b95662c45f371bce5b838b40b8224d338db68843394abbde4cf66a83c0021390",
+      "src/SCU/Operators/ColWiseAppend.bsv": "469221c0919fb4773c327d67509cd56bc43b42b49edb5168f2bf4559b9e9ab53",
+      "src/SCU/Operators/Deparallelize.bsv": "d001ce883bd926a2ae4d6d1ffc437032ef00356bf520f2edc6f69267af96bef7",
+      "src/SCU/Operators/EagerMerge.bsv": "ec8e3daa552742f11577dfd0f781e8a10b5186df8591ce93b76040fda6a198ce",
+      "src/SCU/Operators/ExpandRef.bsv": "c0d2744290d2534e963f0f0a680f905883668d39e6e7418de5007096caa53525",
+      "src/SCU/Operators/Filter.bsv": "a1e5f98661a632bb7039d207c8f5056d5c8eae0ea1af09ec9f1e27b090a2c7aa",
+      "src/SCU/Operators/FilterLastTile.bsv": "522126a659c6cceebd215540ea46d7570e91bd4c8c954014f2bed92b9880b997",
+      "src/SCU/Operators/Flatten.bsv": "9dfccd1ba9f12ee633104ff22e8849b50b307bc42197283faff242051a83fc7f",
+      "src/SCU/Operators/GemmNode.bsv": "292d7a76a0cc985acb9f3412daa1ba3c28118c4b1e926c7a30fd5109652fb481",
+      "src/SCU/Operators/HwSimCounter.bsv": "9189858aa87e3587ab3b866174deee28a7399f889a7a9461f4bba5365b1bc88d",
+      "src/SCU/Operators/ParallelHelper.bsv": "e4e53a867d9c0903c2080d08840f03646854fdc52e2c96c79ca5a0ff807b1103",
+      "src/SCU/Operators/ParallelSync.bsv": "5b46114c22a340ea2e6d4eadf62b04d9ff5112cc6f6033a7a2c09c151184dc6d",
+      "src/SCU/Operators/Parallelize.bsv": "26c116f455cb4f1e51df236855cdfa946689c70637d1293576c65d87e49b8461",
+      "src/SCU/Operators/Partition.bsv": "0fad6694cf972e56a49d7dde3806cd2ae4ae671820b429ba17b6a435c955219b",
+      "src/SCU/Operators/Printer.bsv": "59f9d20253fb3adda96b9b64d3a380c98c1bed8209a1a5f51438e1c2b047c54f",
+      "src/SCU/Operators/Promote.bsv": "4c2d44f13d3090ad119baecacfefbe9781f5874cf43e22278c5c450eaf26d7dd",
+      "src/SCU/Operators/PromoteOuter.bsv": "608b7257960eea0f149b6a7d9b9b53f93ad2135ebe0de06465167252dc049a79",
+      "src/SCU/Operators/Reassemble.bsv": "e68b417f699be7f44d05873e230127ce78d1c4ae96411b16513cc7a7bd6885b9",
+      "src/SCU/Operators/RepeatRef.bsv": "fa1e11bc87ee24f04ef7cec655916dc9c0c794170845a059be9de0ff07fa208d",
+      "src/SCU/Operators/RepeatStatic.bsv": "59c4b34ede9aed19eeb06a5fddc991fb8861ddb4e26c2ebaffedccecf8c39170",
+      "src/SCU/Operators/Reshape.bsv": "64424e024bca484635b24af66fb11d493fd7410d98e4c15b195513b0162674dd",
+      "src/SCU/Operators/Rotate.bsv": "e40ada67b92ebb897f29620737a55b633eed263e0112c6f68139f3379052eb07",
+      "src/SCU/Operators/RowWiseAppend.bsv": "ff1cf15b149560b3506eac5117e1e6c26a940c7a92d281e14d25b817ee0c06c4",
+      "src/SCU/Operators/Scan.bsv": "93d6743d4b4874da30a9a0348c74b55274fe3ebc7767428913faa2f053f405b9",
+      "src/SCU/Operators/Select.bsv": "cf75b02f6a8db0a7fe0b9e190d031a6977694ef66a6518db1ef0a57b21fd562f",
+      "src/SCU/Operators/StepDeparallelize.bsv": "c976ce500f743c29c492e9dd03d85fa453bd15e7ca59cd411ef7e25e341e1832",
+      "src/SCU/Operators/StepParallelize.bsv": "2048b1d7098116aaa1edba74cff9dcba04dc5d38c435f877836d3836f28345ca",
+      "src/SCU/Operators/TakeLast.bsv": "67c2b0fa948890927748396a14f115b7fa0ecfea67d14aa03b79c6f98ae86384",
+      "src/SCU/Operators/TiledReshape.bsv": "ef9809ea646fc657cf7b46d3d10585266db10b47e1ebfdcb1c44f2e3e48f47a1",
+      "src/SCU/Operators/TiledRetileStreamify.bsv": "b38a4bb6e2b4c9fa014b1f1a9e02ef5c6bb440c02531d725df0204e4afee5795",
+      "src/SCU/Operators/UnaryMap.bsv": "38ad7629e0269cb71bf7a8e106aa6311234a9865dbe3f97371b9be30b804ce8a",
+      "src/SCU/Operators/UnifiedMeta.bsv": "3688041ce837efc0539699ed7039fb516d6b621fb3e04ec970ae31e0913ab95e",
+      "src/SCU/elements/AddressStream.bsv": "6d8c002777e254fadfd30061abe516963d9b7db18a09d45f907d10e4ff79b222",
+      "src/SCU/elements/AddressStreamFile.bsv": "f2c9bcaf07fe72f2acefa71b3e4cdf661cf85c1b1b2a3f97adc1b221fde22962",
+      "src/SCU/elements/ReconfigurableIOUnit.bsv": "6c3eba8ecc4aa447e28988074c6a5c57486aa76112ae370d36e2c118c9c1b168",
+      "src/SCU/elements/ReconfigurableMatmulUnit.bsv": "58ce1862bd54527add2eaf266378099061edae5fe5028aa1481eaab4d8536c0d",
+      "src/SCU/elements/ReconfigurableMemoryUnit.bsv": "96d64ba518d50d5886bb6dfc4983fcb299983f09b2283b9f714a0c5201c35941",
+      "src/SCU/elements/ReconfigurableMetaUnit.bsv": "2219cba67c320b32dfc945bdd6b3a88c4604c70bc09768cc667597e1b777cdab",
+      "src/SCU/elements/ReconfigurableScalarUnit.bsv": "ab4345dfd179e32df8f409d73ddce099d208fb7775999e953e0a0df6453bae73",
+      "src/SMU/BSV_PMU.bsv": "0b127550f868b4b8ce5bb8cbdbb44bc04d1de7f6134158264818fcdbc7f7a770",
+      "src/SMU/CachePMU.bsv": "c3b6b431c32d59957e40101bbacc3794bb7cf115d500315277233356d6e78a60",
+      "src/SMU/CachePMUElabCheck.bsv": "23575ee5d9d9dfa4da7175639e53dc95e8a2346be5c9165029e81c309b3c3c61",
+      "src/SMU/DirectBRAM2Port.bsv": "92975f22712a7a7f106f2d5d7cea52f4ef85e7d207ef3f13ecc6638abc4a0b61",
+      "src/SMU/PMUFreeList.bsv": "8963710455157c59bebc4b5bb2f450aec20783817841d07d08e4ce8902923020",
+      "src/SMU/PMUTypes.bsv": "f2b7da7b703977a58fac2d10a67c29a2c875d8ae015ff31c16242a54e1f24301",
+      "src/SMU/SynthBSV_PMU.bsv": "3e543cddfafed6f3bdd34ce33925f8c21cd8c45cd0b6573ec257be6eb53f23d3",
+      "src/SMU/VPFreeList.bsv": "7473e44e11953ec8ee2ff50b54415cd4c49b5c577396df486ede3a94d9850f0e",
+      "src/Scheduler/Scheduler.bsv": "6c30a9b66a4616281730528ed42a0ff54b1091107c9aeec1b897cb8151a6c837",
+      "src/Scheduler/SchedulerImport.bsv": "983a6bcceef50d0f9538e0e64aaf122f1141a2e21b3cb03e44836f7a38b3ee93",
+      "src/Scheduler/Stack.bsv": "ca7561981974987320348b2cd409f5f89582740e6880797e655e5a78753c93ec",
+      "src/Scheduler/Synth/SynthComputeDirectScheduler.bsv": "aad4d7a375b7d5d43a833210debfcf1f52f595c0554a2d4d5b03705bc29c3a2d",
+      "src/Scheduler/Synth/SynthIOScheduler.bsv": "49a02dcac21712aa01e71a9376ff2564b20566e19aadaca0ff374981b59584a1",
+      "src/Scheduler/Synth/SynthMatmulScheduler.bsv": "e29732b3981f3906b06d094f488b2fb270dff479014d43cc558bf368f9d08cdc",
+      "src/Scheduler/Synth/SynthMetaScheduler.bsv": "8a90272b1524c3ce46fa77611625ca7483e2c5bf439560e1a24b24853a77e0d7",
+      "src/Scheduler/Synth/SynthPMUScheduler.bsv": "37d73d5fa463918c9230b94497f2a185dab98d3502554e1dccdb57b73d4a8d1d",
+      "src/Scheduler/Synth/SynthSchedulerSubs_GRID.bsv": "2f6584023bff50532010fd25b35fd62677f6ee34ec5984f9e9f573e00c506b90",
+      "src/Scheduler/Synth/SynthSchedulerSubs_IO.bsv": "79668eea950324c1ffc33e2303fd5b50a14edbb2ba167ad53093086cd0bda873",
+      "src/Scheduler/Synth/SynthSchedulerSubs_PMU.bsv": "4aef41b99d19a51ad24852f3c6ea96544e611d09f247168b29909019253f4f3d",
+      "src/SelectGenHelper.bsv": "e5e94c6d0486587e2b6a9b150e79a1a7cf74fdca76fd1758767dcf1ee7a9100e",
+      "src/System/ChipletSystem.bsv": "253ebb4a9ccf045f697e46415644c43e57cd4cc4efc14b1e5dc1a808e0621424",
+      "src/System/FIFONto1.bsv": "0f6de27b2616384c9492ffcc64253d563932a2c34e2f5aaa7517968be331612d",
+      "src/System/HybridChipletLinks.bsv": "6f4b2d823ea48963d84b40b66d44571098b717b7056ffd0ce99040e81d319750",
+      "src/System/HybridSystemFabric.bsv": "5def3f921b6387efd4d0fe533f638ecdf3253c8cee34411441f8abe3e3116e83",
+      "src/System/ModernHeteroSystem.bsv": "bbdfe5cd55cf9c99a14a74444d84afad3d15f4ccf766c6728984893ddf9032d3",
+      "src/System/ModernHeteroSystemImports.bsv": "1e8d8734575facacc4bffe5408ece0c88485243d8d8e9921ffb211b7c913d94e",
+      "src/System/MultiChipSystem.bsv": "5dfabd8f97022bb9a267772642f506b2a3192ade7b47c0c034565f8f46e1a0b4",
+      "src/System/Synth/SynthChipletBandwidth.bsv": "3a9456c3ce3b748793f4a54ccca6cc0ccf7e95f6ce3b462c2e91b517dcb492ad",
+      "src/System/Synth/SynthInstructionDecoder.bsv": "41a509f7b6459e64b27e5aeb1de7447e2c4efe2cd905b68e60bad469677c48f5",
+      "src/System/Synth/SynthInterconnect.bsv": "7922c7fc9eaaa732c2eee23e9bd7afb5a7053ad8753b6ca0a6ecf6e8caa71ce8",
+      "src/System/Synth/SynthInvalidationArbiter.bsv": "c35e3a33332040db60b619e3a1dae234cf4d86699ae15be2facc90da51445c95",
+      "src/System/Synth/SynthInvalidationBroadcast.bsv": "4a3407dc22c30b1f292bebea08ca70bc23fa209cd99f6a2c5d68575b6ed59199",
+      "src/System/Synth/SynthRequestArbiter.bsv": "0c7a20eb9fa5dadf55e2e92abd7d0013efab0fe1fbe8f4c0660023dcceca85ad",
+      "src/System/Synth/SynthResponseArbiter.bsv": "81a56d464bb81c1d7b66b68316ec315248b10c6963549c6e67c9250cce59ee09",
+      "src/System/Synth/SynthResponseBroadcast.bsv": "39d635a3a6f8e14a7c41763bb7eac9a3b51c1303dba1b1f545e1e676b3b50fdd",
+      "src/System/Synth/SynthUnblockArbiter.bsv": "edc17526c1c93b9c96f9971a35bc28906fc432e20141cb35933c76d6c9491f53",
+      "src/Types.bsv": "a936f1bc4d1ae7a55d282805b64b84ed9658ef9288c68602e6718dbb54e5dd06"
+    }
+  },
+  "result_file_sha256": {
+    "/tmp/pmu-synth-boundary-v2/results/accum_chunk/storage_limit_2/results.json": "c277f4ff459a3ebc77a7b3b226c600192fc16dacd961f5de81eaecf4d215cd75",
+    "/tmp/pmu-synth-boundary-v2/results/accum_chunk/storage_limit_20/results.json": "5cec6e36b73fcbe0a9ad9ca12281e4156993491203dfae2ecc2b8aefc00bfbc4",
+    "/tmp/pmu-synth-boundary-v2/results/accum_group/storage_limit_2/results.json": "b8f254257fd3c5e5edb3f43301ca19af6ef8ea26ec5cfeb29c54c5be797f09a8",
+    "/tmp/pmu-synth-boundary-v2/results/accum_group/storage_limit_20/results.json": "a65ef27e2e7151e79c987f26d0e0a1c6827215a5bbaf9e1241836dc38ab33d0a",
+    "/tmp/pmu-synth-boundary-v2/results/repeat/storage_limit_2/results.json": "69ce79e4ebe35cab9e01361aca9eedcbfe91d9e39616cd292e8fc82711ffb789",
+    "/tmp/pmu-synth-boundary-v2/results/repeat/storage_limit_20/results.json": "df0dd6c48eabfe37f4d875e4b271640ae1106c7e193e7115e96293036c727036",
+    "/tmp/pmu-synth-boundary-v2/results/retile_b2l/storage_limit_20/results.json": "cc3c31dec41739f75a9aa0f9b173cbfaf081399d1bddd88d74e22d2c8dacc535",
+    "/tmp/pmu-synth-boundary-v2/results/retile_l2b/storage_limit_20/results.json": "fb248df6042911ea6deca9622fbe83857d6e36d173a44ad3a8d2886137de20f8",
+    "/tmp/pmu-synth-boundary-v2/results/storage_limit_2/results.json": "910e2c8884412d625ad5e4796447dcdc557d92c9ae55ec9e5a0011abac2b4b0b",
+    "/tmp/pmu-synth-boundary-v2/results/storage_limit_20/results.json": "1af3d7ebaa192104160e1b89ccaf313817da0844fcd694026b0bb0c21b51b0f4"
+  },
+  "points": [
+    {
+      "mode": "accum_chunk",
+      "storage_limit": 2,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 733,
+        "throughput": 0.11169284467713787
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 659,
+        "last_cycle": 750,
+        "throughput": 0.34782608695652173
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "end_tokens": 1
+      },
+      "execution_cycles": 624,
+      "simulation_seconds": 8.39454495901009
+    },
+    {
+      "mode": "accum_chunk",
+      "storage_limit": 2,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1245,
+        "throughput": 0.471889400921659
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 669,
+        "last_cycle": 1258,
+        "throughput": 0.05423728813559322
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1132,
+      "simulation_seconds": 10.351969249983085
+    },
+    {
+      "mode": "accum_chunk",
+      "storage_limit": 2,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2781,
+        "throughput": 0.7813811522319726
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 717,
+        "last_cycle": 2794,
+        "throughput": 0.015399422521655439
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2668,
+      "simulation_seconds": 16.17936266597826
+    },
+    {
+      "mode": "accum_chunk",
+      "storage_limit": 20,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 723,
+        "throughput": 0.11367673179396093
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 675,
+        "last_cycle": 738,
+        "throughput": 0.5
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "end_tokens": 1
+      },
+      "execution_cycles": 612,
+      "simulation_seconds": 8.629561832989566
+    },
+    {
+      "mode": "accum_chunk",
+      "storage_limit": 20,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1245,
+        "throughput": 0.471889400921659
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 669,
+        "last_cycle": 1258,
+        "throughput": 0.05423728813559322
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1132,
+      "simulation_seconds": 10.588318875001278
+    },
+    {
+      "mode": "accum_chunk",
+      "storage_limit": 20,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2781,
+        "throughput": 0.7813811522319726
+      },
+      "read": {
+        "count": 32,
+        "first_cycle": 717,
+        "last_cycle": 2794,
+        "throughput": 0.015399422521655439
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 32,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2668,
+      "simulation_seconds": 16.562054625013843
+    },
+    {
+      "mode": "accum_group",
+      "storage_limit": 2,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 732,
+        "throughput": 0.11188811188811189
+      },
+      "read": {
+        "count": 16,
+        "first_cycle": 670,
+        "last_cycle": 748,
+        "throughput": 0.20253164556962025
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 16,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 16,
+        "end_tokens": 1
+      },
+      "execution_cycles": 622,
+      "simulation_seconds": 8.037385333009297
+    },
+    {
+      "mode": "accum_group",
+      "storage_limit": 2,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1187,
+        "throughput": 0.498539435248296
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 717,
+        "last_cycle": 1215,
+        "throughput": 0.2565130260521042
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 128,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 128,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1089,
+      "simulation_seconds": 10.263156959001208
+    },
+    {
+      "mode": "accum_group",
+      "storage_limit": 2,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2723,
+        "throughput": 0.7990635973468592
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 909,
+        "last_cycle": 2799,
+        "throughput": 0.27075621364357483
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2673,
+      "simulation_seconds": 15.833532125019701
+    },
+    {
+      "mode": "accum_group",
+      "storage_limit": 20,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 742,
+        "throughput": 0.10996563573883161
+      },
+      "read": {
+        "count": 16,
+        "first_cycle": 680,
+        "last_cycle": 758,
+        "throughput": 0.20253164556962025
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 16,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 16,
+        "end_tokens": 1
+      },
+      "execution_cycles": 632,
+      "simulation_seconds": 7.819818541989662
+    },
+    {
+      "mode": "accum_group",
+      "storage_limit": 20,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1187,
+        "throughput": 0.498539435248296
+      },
+      "read": {
+        "count": 128,
+        "first_cycle": 717,
+        "last_cycle": 1215,
+        "throughput": 0.2565130260521042
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 128,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 128,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1089,
+      "simulation_seconds": 10.26287824998144
+    },
+    {
+      "mode": "accum_group",
+      "storage_limit": 20,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2723,
+        "throughput": 0.7990635973468592
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 909,
+        "last_cycle": 2799,
+        "throughput": 0.27075621364357483
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2673,
+      "simulation_seconds": 14.667756458016811
+    },
+    {
+      "mode": "repeat",
+      "storage_limit": 2,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 833,
+        "throughput": 0.0950965824665676
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 663,
+        "last_cycle": 918,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "end_tokens": 1
+      },
+      "execution_cycles": 792,
+      "simulation_seconds": 8.212608083005762
+    },
+    {
+      "mode": "repeat",
+      "storage_limit": 2,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 2353,
+        "throughput": 0.23347013223894209
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 668,
+        "last_cycle": 2808,
+        "throughput": 0.9565623540401681
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2682,
+      "simulation_seconds": 14.584176457981812
+    },
+    {
+      "mode": "repeat",
+      "storage_limit": 2,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 7249,
+        "throughput": 0.2888982931302017
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 716,
+        "last_cycle": 9000,
+        "throughput": 0.9887748943874471
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 8192,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 8192,
+        "end_tokens": 1
+      },
+      "execution_cycles": 8874,
+      "simulation_seconds": 36.810798542021075
+    },
+    {
+      "mode": "repeat",
+      "storage_limit": 20,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 843,
+        "throughput": 0.09370424597364568
+      },
+      "read": {
+        "count": 256,
+        "first_cycle": 673,
+        "last_cycle": 928,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 256,
+        "end_tokens": 1
+      },
+      "execution_cycles": 802,
+      "simulation_seconds": 8.257220208004583
+    },
+    {
+      "mode": "repeat",
+      "storage_limit": 20,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 2221,
+        "throughput": 0.24842309558466763
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 668,
+        "last_cycle": 2808,
+        "throughput": 0.9565623540401681
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2682,
+      "simulation_seconds": 16.314503583998885
+    },
+    {
+      "mode": "repeat",
+      "storage_limit": 20,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 6733,
+        "throughput": 0.31157766621025407
+      },
+      "read": {
+        "count": 8192,
+        "first_cycle": 716,
+        "last_cycle": 9000,
+        "throughput": 0.9887748943874471
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 8192,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 8192,
+        "end_tokens": 1
+      },
+      "execution_cycles": 8874,
+      "simulation_seconds": 38.57315137499245
+    },
+    {
+      "mode": "retile_b2l",
+      "storage_limit": 20,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 707,
+        "throughput": 0.1170018281535649
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 685,
+        "last_cycle": 910,
+        "throughput": 0.2831858407079646
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "end_tokens": 1
+      },
+      "execution_cycles": 784,
+      "simulation_seconds": 7.436524792021373
+    },
+    {
+      "mode": "retile_b2l",
+      "storage_limit": 20,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1157,
+        "throughput": 0.5135406218655968
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 909,
+        "last_cycle": 1596,
+        "throughput": 0.7441860465116279
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1470,
+      "simulation_seconds": 10.25501995900413
+    },
+    {
+      "mode": "retile_b2l",
+      "storage_limit": 20,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2735,
+        "throughput": 0.7953398058252428
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 1677,
+        "last_cycle": 4044,
+        "throughput": 0.8648648648648649
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "end_tokens": 1
+      },
+      "execution_cycles": 3918,
+      "simulation_seconds": 20.277693625015672
+    },
+    {
+      "mode": "retile_l2b",
+      "storage_limit": 20,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 744,
+        "throughput": 0.1095890410958904
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 699,
+        "last_cycle": 810,
+        "throughput": 0.5714285714285714
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "end_tokens": 1
+      },
+      "execution_cycles": 686,
+      "simulation_seconds": 8.322891582996817
+    },
+    {
+      "mode": "retile_l2b",
+      "storage_limit": 20,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1236,
+        "throughput": 0.4758364312267658
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 923,
+        "last_cycle": 1509,
+        "throughput": 0.8722316865417377
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1383,
+      "simulation_seconds": 10.36617608301458
+    },
+    {
+      "mode": "retile_l2b",
+      "storage_limit": 20,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2916,
+        "throughput": 0.7431059506531205
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 1691,
+        "last_cycle": 3989,
+        "throughput": 0.8908220965637234
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "end_tokens": 1
+      },
+      "execution_cycles": 3863,
+      "simulation_seconds": 18.17843804199947
+    },
+    {
+      "mode": "baseline",
+      "storage_limit": 2,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 713,
+        "throughput": 0.11573236889692586
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 663,
+        "last_cycle": 726,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "end_tokens": 1
+      },
+      "execution_cycles": 600,
+      "simulation_seconds": 9.89483195898356
+    },
+    {
+      "mode": "baseline",
+      "storage_limit": 2,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1152,
+        "throughput": 0.5161290322580645
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 668,
+        "last_cycle": 1179,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1053,
+      "simulation_seconds": 9.8735175000038
+    },
+    {
+      "mode": "baseline",
+      "storage_limit": 2,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2688,
+        "throughput": 0.810126582278481
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 716,
+        "last_cycle": 2763,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2637,
+      "simulation_seconds": 17.639556250011083
+    },
+    {
+      "mode": "baseline",
+      "storage_limit": 20,
+      "tiles": 2,
+      "token_loop": "internal",
+      "save": {
+        "count": 64,
+        "first_cycle": 161,
+        "last_cycle": 723,
+        "throughput": 0.11367673179396093
+      },
+      "read": {
+        "count": 64,
+        "first_cycle": 673,
+        "last_cycle": 736,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 64,
+        "end_tokens": 1
+      },
+      "execution_cycles": 610,
+      "simulation_seconds": 8.870106124988524
+    },
+    {
+      "mode": "baseline",
+      "storage_limit": 20,
+      "tiles": 16,
+      "token_loop": "internal",
+      "save": {
+        "count": 512,
+        "first_cycle": 161,
+        "last_cycle": 1152,
+        "throughput": 0.5161290322580645
+      },
+      "read": {
+        "count": 512,
+        "first_cycle": 668,
+        "last_cycle": 1179,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 512,
+        "end_tokens": 1
+      },
+      "execution_cycles": 1053,
+      "simulation_seconds": 9.1615645000129
+    },
+    {
+      "mode": "baseline",
+      "storage_limit": 20,
+      "tiles": 64,
+      "token_loop": "internal",
+      "save": {
+        "count": 2048,
+        "first_cycle": 161,
+        "last_cycle": 2688,
+        "throughput": 0.810126582278481
+      },
+      "read": {
+        "count": 2048,
+        "first_cycle": 716,
+        "last_cycle": 2763,
+        "throughput": 1.0
+      },
+      "payload_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "oracle": "captured PMU input payloads in mode-specific order"
+      },
+      "boundary_correctness": {
+        "status": "passed",
+        "checked_flits": 2048,
+        "end_tokens": 1
+      },
+      "execution_cycles": 2637,
+      "simulation_seconds": 16.820460499991896
+    }
+  ]
+}

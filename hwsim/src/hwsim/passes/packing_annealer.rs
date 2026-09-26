@@ -180,6 +180,38 @@ impl<'a> Problem<'a> {
         }
     }
 
+    /// Reserve each complete GEMM data path before generic greedy/search moves
+    /// can consume its buffers or accumulator. The ordinary legality oracle
+    /// remains authoritative, including ownership, contexts and live lanes.
+    fn gemm_cores(&mut self) -> Vec<Group> {
+        use crate::hwsim::graph::nodes::{Accum, Bufferize};
+        let mut cores = Vec::new();
+        let mut reserved = HashSet::new();
+        for mm in 0..self.ctx.graph.len() {
+            if self.ctx.node_types[mm] != NodeType::Matmul { continue; }
+            let operands: Vec<_> = self.ctx.graph[mm].get_inputs().iter()
+                .filter_map(|ch| self.ctx.channel_producers.get(ch).copied()).collect();
+            if operands.len() != 2 || operands[0] == operands[1]
+                || !operands.iter().all(|&n| self.ctx.graph[n].as_any().is::<Bufferize>()) {
+                continue;
+            }
+            let acc = self.forward[mm].iter().copied()
+                .find(|&n| self.ctx.graph[n].as_any().is::<Accum>());
+            let Some(acc) = acc else { continue; };
+            let out = self.forward[acc].iter().copied()
+                .find(|&n| self.ctx.graph[n].as_any().is::<Bufferize>());
+            let Some(out) = out else { continue; };
+            let ids = vec![operands[0], operands[1], mm, acc, out];
+            if ids.iter().any(|n| reserved.contains(n)) { continue; }
+            if let Some(g) = self.layouts(ids).into_iter()
+                .find(|g| self.templates[g.template].name == "MATMUL_2BUF_1BUF") {
+                reserved.extend(g.nodes.iter().copied());
+                cores.push(g);
+            }
+        }
+        cores
+    }
+
     fn layouts(&mut self, mut ids: Vec<usize>) -> Vec<Group> {
         ids.sort_unstable();
         if let Some(cached) = self.layouts.get(&ids) {
@@ -383,8 +415,10 @@ pub fn pack(
 ) -> Result<PackingResult, String> {
     let mut p = Problem::new(nodes, fabric, phases);
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
-    let mut groups = Vec::new();
+    let mut groups = p.gemm_cores();
+    let reserved: HashSet<_> = groups.iter().flat_map(|g| g.nodes.iter().copied()).collect();
     for n in 0..nodes.len() {
+        if reserved.contains(&n) { continue; }
         let candidates = p.layouts(vec![n]);
         let Some(g) = candidates.into_iter().min_by_key(|g| {
             let mut trial = groups.clone();
@@ -436,6 +470,9 @@ pub fn pack(
         let temperature = hot * (0.005f64).powf(fraction);
         let mut trial = groups.clone();
         let a = rng.gen_range(0..trial.len());
+        // Complete GEMM cores are atomic hardware units. Search still packs
+        // every surrounding operator and can optimize incomplete GEMMs.
+        if trial[a].nodes.iter().any(|n| reserved.contains(n)) { continue; }
         let kind = rng.gen_range(0..100);
         if kind < 15 {
             let alternatives = p.layouts(trial[a].nodes.clone());
@@ -458,7 +495,7 @@ pub fn pack(
             } else {
                 rng.gen_range(0..trial.len())
             };
-            if a == b {
+            if a == b || trial[b].nodes.iter().any(|n| reserved.contains(n)) {
                 continue;
             }
             let mut left = trial[a].nodes.clone();

@@ -141,7 +141,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
     design, _ = load_build_design(design_path, node_class)
     if design is not None:
         grid_x, grid_y = design.grid_x, design.grid_y
-    identity = {'schema': 5, 'protocol': 5, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+    identity = {'schema': 6, 'protocol': 6, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}

@@ -10,7 +10,7 @@ import BuildVector::*;
 import FIFOF::*;
 import Configs::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
-import Reconfigurable_MATMUL_0PRE_0POST::*;
+import Reconfigurable_MATMUL_2BUF_1BUF::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
 import Reconfigurable_IO_3META::*;
 import Routing::*;
@@ -249,9 +249,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     end
 
     // MMU (Matmul) units
-    Vector#(NUM_MMU, ReconfigurableMATMUL_0PRE_0POST) matmul_units = newVector;
+    Vector#(NUM_MMU, ReconfigurableMATMUL_2BUF_1BUF) matmul_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
-        matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) });
+        matmul_units[i] <- mkReconfigurableMATMUL_2BUF_1BUF(Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) });
     end
 
     // PMU units
@@ -682,7 +682,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(c, c.ready);
             tagged Tag_COMPUTE_DIRECT .c:
                 for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].write_config(c, c.ready);
-            tagged Tag_MATMUL_0PRE_0POST .c:
+            tagged Tag_MATMUL_2BUF_1BUF .c:
                 for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].write_config(c, c.ready);
             tagged Tag_PMU_3META_COMPUTE .c:
                 for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) pmu_units[i].write_config(c, c.ready);

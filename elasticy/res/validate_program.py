@@ -133,7 +133,7 @@ def gen_cu_coords(n):
 TAG_TO_TILE = {
     "IO_3META":            "IO",
     "PMU_3META_COMPUTE":   "PMU",
-    "MATMUL_0PRE_0POST":   "MMU",
+    "MATMUL_2BUF_1BUF":   "MMU",
     "COMPUTE_DIRECT":      "CU",
     "META_CHAIN_3":        "MU",
 }
@@ -577,7 +577,7 @@ def check_cross_edge_budget(configs, n):
 PIPELINE = {
     "IO_3META":          ["io1", "mu1", "mu2", "mu3"],
     "PMU_3META_COMPUTE": ["pmu1", "mu1", "mu2", "mu3", "cu1"],
-    "MATMUL_0PRE_0POST": ["mmu1", "cu1"],
+    "MATMUL_2BUF_1BUF": ["pmu1", "pmu2", "mmu1", "cu1", "pmu3"],
     "META_CHAIN_3":      ["mu1", "mu2", "mu3"],
     "COMPUTE_DIRECT":    ["cu1", "cu2", "mu1"],
 }
