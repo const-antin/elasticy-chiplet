@@ -31,3 +31,7 @@ Run the scripts against the existing frozen baseline cache paths recorded in run
 ## Model rerun
 
 Corrected strict/numerically validated model input is artifacts/parallelize-flattening/dflash-closure-normalized2/layer.pb. New boundary-proof PnR is running in its pnr-boundary-proof directory with HWSIM_DEBUG_CROSSINGS=1, packing seed2 /1M iterations and placement seed42 /10k annealing iterations. Full hardware completion is not yet established by this report.
+
+### Successful bounded placement probe
+
+A20k-packing/1k-annealing probe completed all7phases and code generation. It reused the proven ordinary rank3 full-stream PMU on context1→2 and inserted17proper rank15 boundaries elsewhere. See placement-probe.json for source/config hashes, full crossing classifications and phase resource counts. The original1M-packing run remains separate. This proves compiler placement/codegen success; hardware replay is still required.
