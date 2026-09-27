@@ -299,6 +299,15 @@ struct ContextCrossing {
 fn group_buffers_input(
     nodes: &[Box<dyn Node>], group: &[usize], consumer: usize, channel: ChannelID,
 ) -> bool {
+    group_buffers_input_with(nodes, group, consumer, channel, true)
+}
+
+/// `whole_stream: false` accepts any non-passthrough Bufferize (the pre-fix
+/// rule); kept only so `HWSIM_DEBUG_CROSSINGS` can report what changed.
+fn group_buffers_input_with(
+    nodes: &[Box<dyn Node>], group: &[usize], consumer: usize, channel: ChannelID,
+    whole_stream: bool,
+) -> bool {
     use crate::hwsim::graph::nodes::Bufferize;
     let members: HashSet<usize> = group.iter().copied().collect();
     let mut pending = vec![(consumer, channel)];
@@ -306,7 +315,11 @@ fn group_buffers_input(
     while let Some((nid, input)) = pending.pop() {
         if !members.contains(&nid) || !seen.insert((nid, input)) { return false; }
         if let Some(buffer) = nodes[nid].as_any().downcast_ref::<Bufferize>() {
-            if buffer.data_inputs.contains(&input) && !buffer.passthrough { continue; }
+            // Only a whole-stream hold absorbs the crossing; a bounded
+            // window blocks the producer until the consumer's phase runs.
+            let holds = if whole_stream { placer::pmu_holds_whole_stream(nodes, nid) }
+                        else { !buffer.passthrough };
+            if buffer.data_inputs.contains(&input) && holds { continue; }
             return false;
         }
         if nodes[nid].get_inputs() != vec![input] { return false; }
@@ -368,12 +381,55 @@ fn classify_context_crossings(
                 CrossingKind::NeedsPmu
             };
 
+            if std::env::var("HWSIM_DEBUG_CROSSINGS").is_ok() {
+                debug_crossing(all_nodes, safe_packed, &ch_to_prod, prod_group, cons_group,
+                    prod_ctx, cons_ctx, cons_idx, ch, kind);
+            }
             crossings.push(ContextCrossing {
                 prod_idx, cons_idx, ch, prod_group, cons_group, prod_ctx, cons_ctx, kind,
             });
         }
     }
     crossings
+}
+
+/// `HWSIM_DEBUG_CROSSINGS`: one line per crossing with its kind, the verdict
+/// of the topology-only rule, and every PMU's rank against the depth of the
+/// stream it buffers (`out_shape` length of its data producer; `?` = unknown).
+#[allow(clippy::too_many_arguments)]
+fn debug_crossing(
+    all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroups,
+    ch_to_prod: &HashMap<ChannelID, usize>, prod_group: usize, cons_group: usize,
+    prod_ctx: usize, cons_ctx: usize, cons_idx: usize, ch: ChannelID, kind: CrossingKind,
+) {
+    use crate::hwsim::graph::nodes::{Bufferize, Shuffle};
+    let old_kind = if placer::group_all_data_behind_pmu(all_nodes, &safe_packed[prod_group].1) {
+        CrossingKind::ForwardBuffered
+    } else if group_buffers_input_with(all_nodes, &safe_packed[cons_group].1, cons_idx, ch, false) {
+        CrossingKind::BackwardBuffered
+    } else {
+        CrossingKind::NeedsPmu
+    };
+    let buffers = |gid: usize| -> String {
+        safe_packed[gid].1.iter().filter_map(|&nid| {
+            let (kind, rank, input, passthrough) =
+                if let Some(b) = all_nodes[nid].as_any().downcast_ref::<Bufferize>() {
+                    ("Bufferize", b.rank, *b.data_inputs.first()?, b.passthrough)
+                } else {
+                    let s = all_nodes[nid].as_any().downcast_ref::<Shuffle>()?;
+                    ("Shuffle", s.rank, s.input, false)
+                };
+            let depth = ch_to_prod.get(&input)
+                .and_then(|&p| all_nodes[p].get_meta().out_shape.as_ref()).map(|d| d.len());
+            Some(format!("{kind}#{nid}(rank {rank}, stream depth {}, passthrough {passthrough})",
+                depth.map_or("?".into(), |d| d.to_string())))
+        }).collect::<Vec<_>>().join(", ")
+    };
+    eprintln!(
+        "[crossings] g{prod_group}(ctx{prod_ctx}) -> g{cons_group}(ctx{cons_ctx}) {ch:?}: {kind:?}{} | producer buffers [{}] | consumer buffers [{}]",
+        if old_kind != kind { format!(" (was {old_kind:?})") } else { String::new() },
+        buffers(prod_group), buffers(cons_group),
+    );
 }
 
 /// [T5] A better place to put a [`CrossingKind::NeedsPmu`] boundary barrier
@@ -2587,11 +2643,86 @@ mod tests {
         let middle = ChannelID::new();
         let nodes: NodeVec = vec![
             Box::new(Flatten::new(input, middle, vec![1])),
-            Box::new(Bufferize::new(middle, ChannelID::new(), 1)),
+            Box::new(Bufferize::new(middle, ChannelID::new(), 15)),
         ];
         assert!(group_buffers_input(&nodes, &[0, 1], 0, input));
         assert!(group_buffers_input(&nodes, &[1], 1, middle));
         assert!(!group_buffers_input(&nodes, &[0], 0, input));
+        // A bounded window (rank < STOP_TOKEN_MAX) cannot absorb the stream.
+        let windowed: NodeVec = vec![
+            Box::new(Flatten::new(input, middle, vec![1])),
+            Box::new(Bufferize::new(middle, ChannelID::new(), 3)),
+        ];
+        assert!(!group_buffers_input(&windowed, &[0, 1], 0, input));
+    }
+
+    #[test]
+    fn replay_window_producer_is_not_a_forward_hold() {
+        // qwen16 RoPE->attention boundary: PromoteOuter -> [Bufferize(rank 3,
+        // replay x num_heads) -> Flatten] -> next phase. The window frees a
+        // slot only after the consumer's phase runs, so the crossing needs a
+        // real boundary barrier; a release-on-End hold does not.
+        // Strict: even a rank that covers the declared stream depth does not
+        // count, because declared depth (`out_shape`) can be too small.
+        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        use crate::hwsim::graph::tile::SymTileDim;
+        for (rank, depth, expected) in [
+            (3, Some(5), CrossingKind::NeedsPmu),
+            (3, None, CrossingKind::NeedsPmu),
+            (3, Some(3), CrossingKind::NeedsPmu),
+            (15, None, CrossingKind::ForwardBuffered),
+        ] {
+            let upstream = ChannelID::new();
+            let held = ChannelID::new();
+            let crossing = ChannelID::new();
+            let mut rope = Flatten::new(ChannelID::new(), upstream, vec![1]);
+            rope.get_meta_mut().out_shape = depth.map(|d| vec![SymTileDim::Static(2); d]);
+            let nodes: NodeVec = vec![
+                Box::new(rope),
+                Box::new(Bufferize::new(upstream, held, rank)),
+                Box::new(Flatten::new(held, crossing, vec![1])),
+                Box::new(Flatten::new(crossing, ChannelID::new(), vec![1])),
+            ];
+            let groups = vec![
+                ("rope".into(), vec![0], vec![NodeType::Meta]),
+                ("replay".into(), vec![1, 2], vec![NodeType::PMU, NodeType::Meta]),
+                ("attention".into(), vec![3], vec![NodeType::Meta]),
+            ];
+            let crossings = classify_context_crossings(&nodes, &groups, &[0, 0, 1]);
+            let c = crossings.iter().find(|c| c.ch == crossing).unwrap();
+            assert_eq!(c.kind, expected, "rank {rank}, stream depth {depth:?}");
+        }
+    }
+
+    #[test]
+    fn shuffle_is_not_a_forward_hold() {
+        // A Shuffle drains each rank region without accepting input and can
+        // never be release-on-End, so under the strict rule it never carries
+        // a stream across a phase boundary on its own.
+        use crate::hwsim::graph::nodes::{Flatten, Shuffle};
+        use crate::hwsim::graph::tile::SymTileDim;
+        for (rank, expected) in [(3, CrossingKind::NeedsPmu), (2, CrossingKind::NeedsPmu)] {
+            let data = ChannelID::new();
+            let index = ChannelID::new();
+            let crossing = ChannelID::new();
+            let mut tokens = Flatten::new(ChannelID::new(), data, vec![1]);
+            tokens.get_meta_mut().out_shape = Some(vec![SymTileDim::Static(2); 3]);
+            let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+            let nodes: NodeVec = vec![
+                Box::new(tokens),
+                Box::new(Flatten::new(ChannelID::new(), index, vec![1])),
+                Box::new(Shuffle::new(data, index, crossing, ChannelID::new(), rank, 4, tile)),
+                Box::new(Flatten::new(crossing, ChannelID::new(), vec![1])),
+            ];
+            let groups = vec![
+                ("sources".into(), vec![0, 1], vec![NodeType::Meta, NodeType::Meta]),
+                ("shuffle".into(), vec![2], vec![NodeType::PMU]),
+                ("experts".into(), vec![3], vec![NodeType::Meta]),
+            ];
+            let crossings = classify_context_crossings(&nodes, &groups, &[0, 0, 1]);
+            let c = crossings.iter().find(|c| c.ch == crossing).unwrap();
+            assert_eq!(c.kind, expected, "shuffle rank {rank} over depth 3");
+        }
     }
 
     #[test]

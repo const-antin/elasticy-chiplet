@@ -290,7 +290,31 @@ pub fn detect_cross_context_blocking(
 ///
 /// A singleton PMU group satisfies this trivially (the loop body never
 /// runs), so this is a strict relaxation of the old test.
+///
+/// - every PMU in the group holds a whole stream
+///   ([`pmu_holds_whole_stream`]). Topology alone is not enough: a
+///   rank-3 `Bufferize(storage_limit 5, repeat 16)` -- the per-head replay a
+///   multi-head decode layer puts at its RoPE->attention boundary -- keeps a
+///   five-chunk window and frees a slot only after the next phase consumes
+///   it. Treating it as a forward hold skipped the boundary barrier, so the
+///   producer upstream of it could never finish and release its site to the
+///   next phase (qwen16 deadlock, 2026-09-22).
 pub fn group_is_forward_holding_buffer(
+    nodes: &[Box<dyn Node>],
+    group_node_ids: &[usize],
+) -> bool {
+    use crate::hwsim::passes::packed_packing::node_to_nodetype;
+
+    let is_pmu = |nid: usize| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU);
+    group_all_data_behind_pmu(nodes, group_node_ids)
+        && group_node_ids.iter().copied().filter(|&nid| is_pmu(nid))
+            .all(|nid| pmu_holds_whole_stream(nodes, nid))
+}
+
+/// Topology half of [`group_is_forward_holding_buffer`]: the group has a PMU
+/// and no value can reach a group output without passing through one. Says
+/// nothing about whether that PMU can hold the whole stream.
+pub fn group_all_data_behind_pmu(
     nodes: &[Box<dyn Node>],
     group_node_ids: &[usize],
 ) -> bool {
@@ -329,6 +353,72 @@ pub fn group_is_forward_holding_buffer(
     }
     true
 }
+
+/// Proven capacity for ordinary chunk/replay PMUs. Reader loop extents are
+/// executable configuration, unlike NodeMeta::out_shape (which can omit
+/// token-driven replay dimensions). Only trace operations with an exact stop
+/// framing contract; unknown operations must not turn an estimate into proof.
+fn proven_input_shape(nodes: &[Box<dyn Node>], channel: ChannelID,
+                      seen: &mut HashSet<ChannelID>) -> Option<Vec<usize>> {
+    use crate::hwsim::graph::{nodes::{AddressReader, Broadcast}, tile::SymTileDim};
+    if !seen.insert(channel) { return None; }
+    let mut producers = nodes.iter().filter(|n| n.get_outputs().contains(&channel));
+    let producer = producers.next()?;
+    if producers.next().is_some() { return None; }
+    if let Some(reader) = producer.as_any().downcast_ref::<AddressReader>() {
+        if reader.out_shape_tiled.is_empty() || reader.ragged.iter().any(|&r| r) {
+            return None;
+        }
+        return reader.out_shape_tiled.iter().map(|d| match d {
+            SymTileDim::Static(v) if *v > 0 => Some(*v), _ => None,
+        }).collect();
+    }
+    if let Some(broadcast) = producer.as_any().downcast_ref::<Broadcast>() {
+        return proven_input_shape(nodes, broadcast.input, seen);
+    }
+    None
+}
+
+/// A release-on-End barrier, or an ordinary single-chunk PMU with proven
+/// executable reader framing and sufficient local capacity. Metadata-only
+/// shape estimates and multi-chunk windows are deliberately not certificates.
+pub fn pmu_holds_whole_stream(nodes: &[Box<dyn Node>], nid: usize) -> bool {
+    use crate::hwsim::graph::nodes::Bufferize;
+    use crate::hwsim::passes::codegen_config::STOP_TOKEN_MAX;
+    let Some(b) = nodes[nid].as_any().downcast_ref::<Bufferize>() else { return false; };
+    if b.passthrough { return false; }
+    if b.rank == STOP_TOKEN_MAX as usize { return true; }
+    // The ordinary proof covers the same chunk/replay mode as the regression
+    // fixture. Accumulators/retiles and externally driven reference streams
+    // have additional admission dependencies and require their own proof.
+    if b.rank == 0 || b.rank > STOP_TOKEN_MAX as usize || b.accum_rank.is_some()
+        || b.accum_fn.is_some() || b.retile.is_some() || b.retile_tile_dims.is_some()
+        || b.parallel_reorder.is_some() || b.transpose || !b.permute.is_empty()
+        || b.token_outputs.len() != 1 || b.token_requests != b.token_outputs
+        || b.data_inputs.len() != 1 || b.data_outputs.len() != 1 {
+        return false;
+    }
+    if nodes.iter().enumerate().any(|(other, node)| other != nid
+        && node.get_inputs().iter().any(|ch| b.token_outputs.contains(ch))) { return false; }
+    let Some(shape) = proven_input_shape(nodes, b.data_inputs[0], &mut HashSet::new())
+        else { return false; };
+    let split = shape.len().saturating_sub(b.rank);
+    let product = |dims: &[usize]| dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d));
+    let (Some(chunks), Some(chunk_tiles), Some(tiles)) =
+        (product(&shape[..split]), product(&shape[split..]), product(&shape))
+        else { return false; };
+    // size_hint drives a different fixed-pool mode for small chunks. Require
+    // it to agree with executable framing; never use it to invent a bound.
+    if b.size_hint.is_some_and(|hint| hint != 0 && usize::from(hint) != chunk_tiles) {
+        return false;
+    }
+    // Storage is not the only bound: multiple refs can fill the internal
+    // replay queues while output is blocked. A single full-stream chunk
+    // creates no earlier ref that could backpressure its own input.
+    chunks == 1 && chunks <= b.storage_limit.unwrap_or(5) as usize
+        && tiles < crate::phased_pnr::pmu_on_chip_entries()
+}
+
 ///
 /// Returns `group -> set of contexts that group must ALSO be reserved
 /// for`, meant to be unioned into [`detect_cross_context_blocking`]'s
@@ -338,7 +428,6 @@ pub fn detect_consumer_side_backward_blocking(
     packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
     group_context: &HashMap<usize, usize>,
 ) -> HashMap<usize, HashSet<usize>> {
-    use crate::hwsim::passes::packed_packing::node_to_nodetype;
 
     let mut node_to_group: HashMap<usize, usize> = HashMap::new();
     for (gid, (_, node_ids, _)) in packed_groups.iter().enumerate() {
@@ -376,7 +465,7 @@ pub fn detect_consumer_side_backward_blocking(
             }
             // Match phase_concat's per-edge test: entering a metadata bypass
             // beside a PMU does not mean this value reaches PMU storage.
-            if matches!(node_to_nodetype(&nodes[cons_node]), NodeType::PMU) {
+            if pmu_holds_whole_stream(nodes, cons_node) {
                 backward.entry(dst_group).or_default().insert(src_ctx);
             }
         }

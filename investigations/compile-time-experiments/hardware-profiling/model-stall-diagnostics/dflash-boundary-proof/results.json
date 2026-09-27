@@ -1,0 +1,11 @@
+{
+  "mkFoldBufferFive": [
+    "BLOCKED materialization limit=5 sent=202 received=0"
+  ],
+  "mkFoldBufferEight": [
+    "PASS materialized limit=8 sent=321 received=1280 cycles=2265"
+  ],
+  "mkFoldBufferOne": [
+    "PASS materialized limit=1 sent=321 received=1280 cycles=2252"
+  ]
+}
