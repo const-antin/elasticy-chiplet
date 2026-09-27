@@ -80,3 +80,7 @@ Approximate stage shares:9.5minutes before core (dependencies/schedulers/routers
 ## Later production sample (2026-09-26 20:32 PDT)
 
 Read-only one-second sample of BSC19769 after29minutes: physical footprint19.4GiB, peak19.4GiB.157main-thread samples included45evacuate and5ISyntax_cmpE frames. This is an instantaneous snapshot, not a whole-run GC fraction. It reinforces that psRSS understates actual compressed/swapped allocation and that a third fullcore compiler is unsafe. No production scheduling changes were made.
+
+## Routing micro width qualification and exact repeat
+
+Early routing slices used real endpoint tables but3-bit PMUCoord to include out-of-range coordinates. Current4×2/4×3 production geometry has2-bit coordinates. Exhaustive3-bit functional comparisons cover the production domain, but timing should use the new exact-width repeat. With11calls and two samples: six endpoints baseline1.004/1.002s vs packed+noinline0.414/0.415s (2.42× mean), allocations2.122→1.062GB. Five endpoints baseline0.859/0.693s vs0.368/0.381s (2.07× mean), allocations1.576→0.984GB. The spread in5-endpoint baseline shows host contention. Full-core snapshots have always used actual Parameters-derived widths.

@@ -1,0 +1,8 @@
+{"endpoints": 5, "coord_bits": 2, "calls": 11, "variant": "baseline", "rep": 0, "wall": 0.8594345840101596, "exit": 0, "allocated": 1575888784, "residency": 20362720, "rss": 318062592}
+{"endpoints": 5, "coord_bits": 2, "calls": 11, "variant": "baseline", "rep": 1, "wall": 0.6931968749850057, "exit": 0, "allocated": 1575888496, "residency": 20361800, "rss": 318046208}
+{"endpoints": 5, "coord_bits": 2, "calls": 11, "variant": "packed-noinline", "rep": 0, "wall": 0.36781179200625047, "exit": 0, "allocated": 983515224, "residency": 12655256, "rss": 315965440}
+{"endpoints": 5, "coord_bits": 2, "calls": 11, "variant": "packed-noinline", "rep": 1, "wall": 0.38056608400074765, "exit": 0, "allocated": 983522096, "residency": 12654792, "rss": 315981824}
+{"endpoints": 6, "coord_bits": 2, "calls": 11, "variant": "baseline", "rep": 0, "wall": 1.0043531249975786, "exit": 0, "allocated": 2122034128, "residency": 19456760, "rss": 321208320}
+{"endpoints": 6, "coord_bits": 2, "calls": 11, "variant": "baseline", "rep": 1, "wall": 1.0017007919959724, "exit": 0, "allocated": 2122034840, "residency": 19455840, "rss": 321110016}
+{"endpoints": 6, "coord_bits": 2, "calls": 11, "variant": "packed-noinline", "rep": 0, "wall": 0.41405250001116656, "exit": 0, "allocated": 1061981736, "residency": 16885320, "rss": 318029824}
+{"endpoints": 6, "coord_bits": 2, "calls": 11, "variant": "packed-noinline", "rep": 1, "wall": 0.41535404199385084, "exit": 0, "allocated": 1061987048, "residency": 16882512, "rss": 318046208}

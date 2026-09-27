@@ -11,11 +11,11 @@ cmd+=['-g','mkSynthBSV_PMU',str(d/'src/SMU/SynthBSV_PMU.bsv')]
 (d/'command.json').write_text(json.dumps(cmd,indent=2))
 manifest={str(f.relative_to(d)):hashlib.sha256(f.read_bytes()).hexdigest() for tree in ('src','layout') for f in (d/tree).rglob('*.bsv')}
 (d/'source-manifest.json').write_text(json.dumps(manifest,indent=2))
-start=time.monotonic();started_at=time.time()
+start=time.monotonic();started_at=time.time();load_before=os.getloadavg()
 (d/'memory-before.txt').write_text(subprocess.run(['memory_pressure','-Q'],capture_output=True,text=True).stdout)
 
 with (d/'core-build.log').open('w') as f:r=subprocess.run(cmd,cwd=d,env=dict(os.environ,LC_ALL="C"),stdout=f,stderr=subprocess.STDOUT)
-result={'variant':a.variant,'wall_seconds':time.monotonic()-start,'started_at':started_at,'finished_at':time.time(),'exit':r.returncode}
+result={'variant':a.variant,'wall_seconds':time.monotonic()-start,'started_at':started_at,'finished_at':time.time(),'exit':r.returncode,'system_load_before':load_before,'system_load_after':os.getloadavg(),'logical_cpu_count':os.cpu_count()}
 log=(d/'core-build.log').read_text(errors='replace')
 for k,pat in [('allocated_bytes',r'([\d,]+) bytes allocated'),('max_live_heap_bytes',r'([\d,]+) bytes maximum residency'),('peak_rss_bytes',r'(\d+)  maximum resident set size')]:
  m=re.search(pat,log);result[k]=int(m[1].replace(',','')) if m else None
