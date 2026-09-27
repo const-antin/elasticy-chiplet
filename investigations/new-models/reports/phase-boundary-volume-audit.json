@@ -402,5 +402,185 @@
       }
     ]
   },
-  "required_tail_commit": "143b3525d1854527d73b1768c806a6792b75cd59"
+  "required_tail_commit": "143b3525d1854527d73b1768c806a6792b75cd59",
+  "mamba_final_placement": {
+    "path": "artifacts/parallelize-flattening/closure-normalized/pnr-boundary-direct-200k",
+    "strict_cycles": 5050,
+    "input_sha256": "b2a37376d49b7019927a569a00d1ab521c1a86993b588ba1cb48e2c7f3a27e51",
+    "compiler_sha256": "34950cd33d265b7ccd5bd901de8d553783a2ac5cb53c4fb0d8149858d8945b82",
+    "emitted_barriers": [
+      {
+        "barrier_config": 297,
+        "graph_channel": 649,
+        "counts": {
+          "Tile": 48,
+          "End": 1
+        },
+        "sets": 6,
+        "source_group": 51
+      },
+      {
+        "barrier_config": 298,
+        "graph_channel": 891,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 94
+      },
+      {
+        "barrier_config": 299,
+        "graph_channel": 896,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 107
+      },
+      {
+        "barrier_config": 300,
+        "graph_channel": 667,
+        "counts": {
+          "Tile": 48,
+          "End": 1
+        },
+        "sets": 6,
+        "source_group": 53
+      },
+      {
+        "barrier_config": 301,
+        "graph_channel": 899,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 52
+      },
+      {
+        "barrier_config": 302,
+        "graph_channel": 1028,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 133
+      },
+      {
+        "barrier_config": 303,
+        "graph_channel": 685,
+        "counts": {
+          "Tile": 48,
+          "End": 1
+        },
+        "sets": 6,
+        "source_group": 61
+      },
+      {
+        "barrier_config": 304,
+        "graph_channel": 902,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 108
+      },
+      {
+        "barrier_config": 305,
+        "graph_channel": 1079,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 187
+      },
+      {
+        "barrier_config": 306,
+        "graph_channel": 917,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 112
+      },
+      {
+        "barrier_config": 307,
+        "graph_channel": 1099,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 191
+      },
+      {
+        "barrier_config": 308,
+        "graph_channel": 1128,
+        "counts": {
+          "Tile": 1,
+          "End": 1
+        },
+        "sets": 1,
+        "source_group": 197
+      },
+      {
+        "barrier_config": 309,
+        "graph_channel": 1130,
+        "counts": {
+          "Tile": 1,
+          "End": 1
+        },
+        "sets": 1,
+        "source_group": 198
+      },
+      {
+        "barrier_config": 310,
+        "graph_channel": 1238,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 111
+      },
+      {
+        "barrier_config": 311,
+        "graph_channel": 1240,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 225
+      },
+      {
+        "barrier_config": 312,
+        "graph_channel": 702,
+        "counts": {
+          "Tile": 48,
+          "End": 1
+        },
+        "sets": 6,
+        "source_group": 66
+      },
+      {
+        "barrier_config": 313,
+        "graph_channel": 1436,
+        "counts": {
+          "Tile": 96,
+          "End": 1
+        },
+        "sets": 12,
+        "source_group": 267
+      }
+    ],
+    "source_label_mismatch_channels": [],
+    "packed_configs_sha256": "b24ca9c7bde9784eeec9fc9c0260314d86ab4f310cc5c0b10524784970a5a42e"
+  }
 }
