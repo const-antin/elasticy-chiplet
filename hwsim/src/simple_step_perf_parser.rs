@@ -2562,30 +2562,23 @@ fn parse_to_nodes_graph_inner(
                         to_symbolic(&parallelize.input_dtype), None,
                     )));
                 } else {
-                    // The raw routing operator preserves tags. Only the lane receiving
-                    // the global final tile would inherit the input's outer closure.
-                    // A frontend Parallelize returns complete independent streams:
-                    // remove that old closure, then restore one at each lane's End.
-                    // This is the split-side counterpart of StaticReassemble above.
+                    // Parallelize flattens the old global closure once, while
+                    // preserving inner stop tags. Each lane terminates with End;
+                    // consumers that need a shape must request reconstruction.
+                    // PromoteOuter is emitted only for explicitly authored ops.
                     let tile = to_symbolic(&parallelize.input_dtype);
                     let body = ChannelID::new();
-                    let lane_bodies: Vec<_> = outputs.iter().map(|_| ChannelID::new()).collect();
                     nodes.push(Box::new(Flatten::new_with_tile_size(
                         input, body, vec![parallelize.parallelize_rank as usize + 1], tile.clone(),
                     )));
                     nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
                         body,
-                        lane_bodies.clone(),
+                        outputs,
                         parallelize.parallelize_rank as usize,
                         switch_cycles,
-                        tile.clone(),
+                        tile,
                         None,
                     )));
-                    for (lane_body, output) in lane_bodies.into_iter().zip(outputs) {
-                        nodes.push(Box::new(PromoteOuter::new_with_tile_size(
-                            vec![lane_body], output, tile.clone(),
-                        )));
-                    }
                 }
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
@@ -6314,7 +6307,7 @@ mod test {
     }
 
     #[test]
-    fn parallelize_restores_each_lane_boundary() {
+    fn parallelize_flattens_without_implicit_promote_outer() {
         use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
         use crate::hwsim::graph::nodes::StepParallelize;
         let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
@@ -6348,13 +6341,25 @@ mod test {
         let clip = clip.unwrap();
         assert_eq!(clip.ranks, vec![1]);
         assert_eq!(split.input, clip.output);
-        let promoted: Vec<_> = nodes.iter().filter_map(|n| n.as_any().downcast_ref::<PromoteOuter>()).collect();
-        assert_eq!(promoted.len(), 4, "every output needs its own terminal boundary");
-        for (lane, promote) in promoted.iter().enumerate() {
-            assert_eq!(promote.inputs, vec![split.outputs[lane]]);
+        assert!(!nodes.iter().any(|n| n.as_any().is::<PromoteOuter>()),
+            "Parallelize must not synthesize per-lane outer restoration");
+        for output in &split.outputs {
             assert!(nodes.iter().filter_map(|n| n.as_any().downcast_ref::<AddressWriter>())
-                .any(|w| w.get_inputs() == promote.get_outputs()));
+                .any(|w| w.get_inputs() == vec![*output]));
         }
+        // Explicit user-authored PromoteOuter remains supported.
+        let mut explicit = graph.clone();
+        explicit.operators.insert(2, Operation { id: 100, parallel_factor: 1,
+            op_type: Some(OpType::PromoteOuter(step_perf_ir_proto::PromoteOuter {
+                input_id: 1, stream_idx: Some(0), dtype: dtype.clone(),
+                ..Default::default()
+            })), ..Default::default() });
+        if let Some(OpType::OffChipStore(store)) = explicit.operators[3].op_type.as_mut() {
+            store.input_id = 100;
+            store.stream_idx = Some(0);
+        }
+        let explicit = parse_to_nodes_graph(&explicit);
+        assert_eq!(explicit.iter().filter(|n| n.as_any().is::<PromoteOuter>()).count(), 1);
         // Do not change the legacy Ref path as a side effect of fixing data.
         let mut refs = graph.clone();
         if let Some(OpType::Parallelize(p)) = refs.operators[1].op_type.as_mut() {

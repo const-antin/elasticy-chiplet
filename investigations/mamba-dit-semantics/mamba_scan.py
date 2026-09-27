@@ -76,6 +76,10 @@ def recurrence(s, p, u_t, z_t, delta_t, b_t, c_t, length, inner, state_size,
     repeated_c = RepeatStatic(s.g, c_t, length, group_id=s.phase)
     repeated_c = Flatten(s.g, repeated_c, 0, 1, group_id=s.phase)
     c_row = s.b(mf.Matmul(True), select, repeated_c)
+    # Shared token operands must match the state lanes' flattened closure.
+    from mamba_parallel import clip_global_closure
+    b_col = clip_global_closure(s, b_col)
+    c_row = clip_global_closure(s, c_row)
     skips = split(skip_t) if skip_t is not None else [None]*state_parallel
     ys, states, priors = [], [], []
     for i in range(state_parallel):
@@ -136,6 +140,12 @@ def _lane(s, p, u_t, z_t, delta_t, b_t, c_t, length, inner, state_size,
         z_col = mm(z, select)
     # A is a model constant; evaluate its coefficient once when loading weights.
     a = None if decay_input is not None else constant(-torch.exp(p['A_log'])) if return_state else repeat(s.scale(s.u(mf.Exp(), s.load(p['A_log'])), -1))
+    if a is not None and return_state and token_inputs:
+        # State-sharded inputs have explicitly flattened global closure. Match
+        # that contract for the independent repeated coefficient, retaining
+        # all token boundaries and payload values.
+        from mamba_parallel import clip_global_closure
+        a = clip_global_closure(s, a)
     ctr = MetadataGen(torch.tensor([length], dtype=torch.uint64), group_id=s.phase)
     dtype = Tile(shape=(inner, state_size), tile_dtype=Float32())
     update = mm(u_col, b_col) if precompute_update else mm(s.materialize(s.mul(dt_col, u_col)), b_col)

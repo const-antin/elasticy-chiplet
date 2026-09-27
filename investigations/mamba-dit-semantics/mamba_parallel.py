@@ -44,6 +44,7 @@ def delta_projection(s, weights, low_dt, bias, degree):
     cols = original.stream_dtype.shape[0]
     if getattr(s, "compact_loop_frames", False):
         low_dt = Flatten(s.g, low_dt, 0, original.rank, group_id=s.phase)
+        low_dt = clip_global_closure(s, low_dt)
     if degree < 1 or rows % (16*degree):
         raise ValueError('Delta lanes require whole sixteen-row tiles')
     def split(value):
@@ -61,7 +62,7 @@ def delta_projection(s, weights, low_dt, bias, degree):
     from probe import mf
     ws,bs=split(s.load(weights)),split(s.load(bias[:,None]))
     ys=[s.u(mf.Softplus(),s.add(s.b(mf.Matmul(True),w,low_dt),b)) for w,b in zip(ws,bs)]
-    merged=StaticReassemble(s.g,[(y if getattr(s, "compact_loop_frames", False) else Flatten(s.g,y,0,get_stream(y).rank,group_id=s.phase)) for y in ys],merge_rank=0,group_id=s.phase)
+    merged=StaticReassemble(s.g,[Flatten(s.g,y,0,get_stream(y).rank,group_id=s.phase) for y in ys],merge_rank=0,group_id=s.phase)
     grouped=Reshape(s.g,merged,chunk_size=degree,reshape_rank=0,write_back_mu=False,group_id=s.phase)
     result=Accum(s.g,grouped,Tile(shape=(rows,cols),tile_dtype=Float32()),accum_fn.RetileRow(),init_fn.Empty(shape=(0,cols),dtype=Float32()),accum_rank=1,write_back_mu=False,compute_bw=256,group_id=s.phase)
     for axis in range(original.rank):
@@ -85,7 +86,7 @@ def gate(s, raw, skip, z, degree):
             lanes.append(lane)
         return lanes
     ys=[s.mul(s.add(a,b),c) for a,b,c in zip(split(raw),split(skip),split(z))]
-    merged=StaticReassemble(s.g,[(y if getattr(s, "compact_loop_frames", False) else Flatten(s.g,y,0,get_stream(y).rank,group_id=s.phase)) for y in ys],merge_rank=0,group_id=s.phase)
+    merged=StaticReassemble(s.g,[Flatten(s.g,y,0,get_stream(y).rank,group_id=s.phase) for y in ys],merge_rank=0,group_id=s.phase)
     grouped=Reshape(s.g,merged,chunk_size=degree,reshape_rank=0,write_back_mu=False,group_id=s.phase)
     result=Accum(s.g,grouped,Tile(shape=(rows,cols),tile_dtype=Float32()),accum_fn.RetileRow(),init_fn.Empty(shape=(0,cols),dtype=Float32()),accum_rank=1,write_back_mu=False,compute_bw=256,group_id=s.phase)
     for axis in range(original.rank):
@@ -171,6 +172,19 @@ def rms_norm(s, x, norm, degree, epsilon=1e-5, reload_input=None):
     for axis in range(original.rank):result=Reshape(s.g,result,chunk_size=prod(original.shape[axis+1:]),reshape_rank=0,write_back_mu=False,group_id=s.phase)
     return result
 
+def clip_global_closure(s, value):
+    """Explicitly strip only the implicit outer End closure on this operand.
+
+    Flatten's public shape range excludes this control-only rank. Construct
+    an identity shape transform, then serialize the additional implicit rank;
+    the stream shape, payloads, inner stop tags and tile stop tags are retained.
+    This is authored by the model, never inferred for Parallelize consumers.
+    """
+    rank = get_stream(value).rank
+    clipped = StepFlatten(s.g, value, rank, rank, group_id=s.phase)
+    clipped.max_rank = rank + 1
+    return clipped
+
 def causal_conv(s, u, weights, bias, length, degree, activation_degree):
     """Parallelize the depthwise convolution's independent channel maps."""
     import torch
@@ -195,6 +209,7 @@ def causal_conv(s, u, weights, bias, length, degree, activation_degree):
         loaded = None if lag == 0 else s.load(shift)
         if loaded is not None and getattr(s, "compact_loop_frames", False):
             loaded = Flatten(s.g, loaded, 0, get_stream(loaded).rank, group_id=s.phase)
+            loaded = clip_global_closure(s, loaded)
         shifts.append(loaded)
     ys=[]
     for i,x in enumerate(xs):
