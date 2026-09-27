@@ -7,6 +7,7 @@ root=Path(__file__).resolve().parents[3]
 parser=argparse.ArgumentParser()
 parser.add_argument('--cache',type=Path,required=True,help='profile directory containing source/, build/, build.log')
 parser.add_argument('--output',type=Path,required=True)
+parser.add_argument('--absorption',action='store_true',help='probe eight/nine chunks with output blocked until complete input admission')
 parser.add_argument('--pooled',action='store_true',help='exercise size_hint4 pool eligibility')
 a=parser.parse_args();a.cache=a.cache.resolve();a.output=a.output.resolve()
 sha=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -24,11 +25,13 @@ cmd=shlex.split(line);cmd=cmd[:cmd.index('-u')]
 cmd=[x for x in cmd if x not in ['-v','-show-stats','-show-schedule']]
 cmd+=['-aggressive-conditions']
 for flag,d in [('-bdir','bsv'),('-simdir','cxx'),('-info-dir','bsv')]:cmd[cmd.index(flag)+1]=str(a.output/d)
-fixture=root/'elasticy/test/PMUIdentityFeedbackTest.bsv'
+fixture=root/'elasticy/test'/('PMUWholeStreamAbsorptionTest.bsv' if a.absorption else 'PMUIdentityFeedbackTest.bsv')
 manifest={'cache':str(a.cache),'cache_snapshot_sha256':sha(a.cache/'snapshot.json'),'fixture_sha256':sha(fixture),
  'sources':{name:sha(root/'elasticy/src'/name) for name in essential},'results':[]}
 env=dict(os.environ,LC_ALL='C')
-for top in ['mkPMUIdentityInternalTest','mkPMUIdentityExternalTest','mkPMUIdentityAccumInternalTest','mkPMUIdentityAccumExternalTest']:
+tops=['mkPMUAbsorbEightOnceTest','mkPMUAbsorbEightFourTest','mkPMUAbsorbNineOnceTest','mkPMUAbsorbNineFourTest'] if a.absorption else ['mkPMUIdentityInternalTest','mkPMUIdentityExternalTest','mkPMUIdentityAccumInternalTest','mkPMUIdentityAccumExternalTest']
+marker='PASS: whole-stream absorption' if a.absorption else 'PASS: identity feedback'
+for top in tops:
  if a.pooled:top=top.replace('Identity','IdentityPool')
  print('BUILD',top,flush=True)
  compile_cmd=cmd+['-u','-g',top,str(fixture)]
@@ -38,6 +41,6 @@ for top in ['mkPMUIdentityInternalTest','mkPMUIdentityExternalTest','mkPMUIdenti
   with (a.output/f'{top}-{suffix}.log').open('w') as out:subprocess.run(command,env=env,stdout=out,stderr=subprocess.STDOUT,check=True,timeout=600)
  r=subprocess.run([str(a.output/top)],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
  (a.output/f'{top}.log').write_text(r.stdout)
- assert r.returncode==0 and 'PASS: identity feedback' in r.stdout and not any(x in r.stdout for x in ['FAIL:','Error:','Conflict-free rules']),r.stdout
+ assert r.returncode==0 and marker in r.stdout and not any(x in r.stdout for x in ['FAIL:','Error:','Conflict-free rules']),r.stdout
  print(r.stdout,flush=True);manifest['results'].append({'top':top,'result':'PASS'})
  (a.output/'validation.json').write_text(json.dumps(manifest,indent=2)+'\n')
