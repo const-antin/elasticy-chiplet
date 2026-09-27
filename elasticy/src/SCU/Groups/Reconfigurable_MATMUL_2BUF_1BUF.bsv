@@ -7,10 +7,12 @@ import ReconfigurableScalarUnit::*;
 import ReconfigurableMatmulUnit::*;
 import ReconfigurableMemoryUnit::*;
 import PMUTypes::*;
+import PMUSpillPort::*;
 import Configs::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;
+import CommitToFIFO_DataPTarget::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
 import InterconnectTypes::*;
@@ -34,6 +36,7 @@ typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurableMATMUL_2BUF_1BUF;
+    interface Vector#(3, PMUSpillEndpoint) spill_ports;
     method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
@@ -77,8 +80,9 @@ function FIFOF#(ChannelMessageBits) as_bits_fifof(FIFOF#(ChannelMessage) f);
     endinterface;
 endfunction
 
-(* synthesize *)
-module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMUL_2BUF_1BUF);
+module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
+    Vector#(3, Location) neighbor_locations, Vector#(3, Bit#(4)) neighbor_flags_bits, Bool spill_enabled)
+    (ReconfigurableMATMUL_2BUF_1BUF);
 
     Reg#(Maybe#(Location)) relocated_location <- mkConfigReg(tagged Invalid);
     Reg#(Bool) location_locked <- mkReg(False);
@@ -135,17 +139,20 @@ module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMU
     PulseWire reconfig_applied_pulse <- mkPulseWire;
 
     /****** Internal Units ******/
-    // Each buffer owns a complete, existing-capacity PMU with local
-    // on-chip storage. Spill and neighbor routing are unavailable in this tile.
-    Vector#(3, FIFOF#(ChannelMessageBits)) local_neighbor_in <- replicateM(mkFIFOF);
-    Vector#(3, FIFOF#(ChannelMessageBits)) local_neighbor_out <- replicateM(mkFIFOF);
-    Int#(32) px = unpack(zeroExtend(pack(location.x)));
-    Int#(32) py = unpack(zeroExtend(pack(location.y)));
-    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, px, py, 0, local_neighbor_in[0], local_neighbor_out[0], replicate(False));
-    let pmu2 <- mkMemoryUnit(internal_fifos[1], internal_fifos[2], id, px, py, 1, local_neighbor_in[1], local_neighbor_out[1], replicate(False));
+    // Existing PMUs retain their storage/synthesis boundaries; endpoint wiring
+    // joins the system's existing neighbor fabric and shared off-chip credits.
+    Vector#(3, RecvCommitToFIFOF#(ChannelMessageBits)) neighborInAdapters <- replicateM(mkRecvCommitToFIFOF);
+    Vector#(3, SendCommitToFIFOF#(DataWithPTarget)) neighborOutAdapters <- replicateM(mkFIFOFToSendCommitDataWithPTarget);
+    Vector#(3, Wire#(Bool)) read_grants <- replicateM(mkDWire(False));
+    Vector#(3, Wire#(Bool)) write_grants <- replicateM(mkDWire(False));
+    function Int#(32) coord_x(Integer b) = unpack(zeroExtend(pack(neighbor_locations[b].x)));
+    function Int#(32) coord_y(Integer b) = unpack(zeroExtend(pack(neighbor_locations[b].y)));
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, coord_x(0), coord_y(0), 0, neighborInAdapters[0].fifof, neighborOutAdapters[0].fifof, unpack(neighbor_flags_bits[0]));
+    let pmu2 <- mkMemoryUnit(internal_fifos[1], internal_fifos[2], id, coord_x(1), coord_y(1), 1, neighborInAdapters[1].fifof, neighborOutAdapters[1].fifof, unpack(neighbor_flags_bits[1]));
     let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 3);
-    let pmu3 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id, px, py, 4, local_neighbor_in[2], local_neighbor_out[2], replicate(False));
+    let pmu3 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id, coord_x(2), coord_y(2), 4, neighborInAdapters[2].fifof, neighborOutAdapters[2].fifof, unpack(neighbor_flags_bits[2]));
+    Vector#(3, Reg#(Bool)) spill_completion <- replicateM(mkReg(True));
     Vector#(3, MemoryUnit) buffers = newVector;
     buffers[0] = pmu1;
     buffers[1] = pmu2;
@@ -153,16 +160,16 @@ module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMU
     for (Integer b = 0; b < 3; b = b + 1) begin
         // No off-chip bandwidth is added for embedded buffer stages.
         rule drive_buffer_credits;
-            buffers[b].offchip_read_credit_grant(False);
-            buffers[b].offchip_write_credit_grant(False);
+            buffers[b].offchip_read_credit_grant(read_grants[b]);
+            buffers[b].offchip_write_credit_grant(write_grants[b]);
         endrule
 `ifndef SYNTHESIS
-        rule reject_spill (buffers[b].offchip_read_credit_wanted() || buffers[b].offchip_write_credit_wanted());
+        rule reject_spill (!spill_enabled && (buffers[b].offchip_read_credit_wanted() || buffers[b].offchip_write_credit_wanted()));
             $fatal(1, "MMU buffer %0d exceeded its local on-chip capacity", b);
         endrule
         // Observe queue occupancy without dequeuing: even a failing monitor
         // must not add scheduling dependencies to the memory datapath.
-        rule reject_remote_output (buffers[b].has_remote_output() || local_neighbor_out[b].notEmpty);
+        rule reject_remote_output (!spill_enabled && (buffers[b].has_remote_output() || neighborOutAdapters[b].fifof.notEmpty));
             $fatal(1, "MMU buffer %0d emitted unsupported remote memory traffic", b);
         endrule
 `endif
@@ -465,6 +472,40 @@ module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMU
         reconfig_applied_pulse.send();
     endrule
 
+    // Public value methods must not directly observe RMU CRegs: those reads
+    // conflict in both directions with configuration and can starve it.
+    (* preempts = "apply_scheduler_config, sample_spill_completion" *)
+    rule sample_spill_completion;
+        for (Integer b = 0; b < 3; b = b + 1)
+            spill_completion[b] <= buffers[b].all_outputs_end_token_dequeued();
+    endrule
+
+    function PMUSpillEndpoint spill_endpoint(Integer b);
+        return interface PMUSpillEndpoint;
+            interface neighbor_in = neighborInAdapters[b].recv;
+            interface neighbor_out = neighborOutAdapters[b].send;
+            interface bfs_out_req_space = buffers[b].pmu_out_req_space;
+            interface bfs_out_rsp_space = buffers[b].pmu_out_rsp_space;
+            interface bfs_out_dealloc = buffers[b].pmu_out_dealloc;
+            interface bfs_out_upd = buffers[b].pmu_out_upd;
+            interface bfs_out_req_data = buffers[b].pmu_out_req_data;
+            interface bfs_in_req_space = buffers[b].pmu_in_req_space;
+            interface bfs_in_rsp_space = buffers[b].pmu_in_rsp_space;
+            interface bfs_in_dealloc = buffers[b].pmu_in_dealloc;
+            interface bfs_in_upd = buffers[b].pmu_in_upd;
+            interface bfs_in_req_data = buffers[b].pmu_in_req_data;
+            interface bfs_noc_out = buffers[b].pmu_noc_out;
+            interface bfs_noc_in = buffers[b].pmu_noc_in;
+            method Action print_pmu_stats() = buffers[b].print_stats();
+            method Bool offchip_read_credit_wanted() = buffers[b].offchip_read_credit_wanted();
+            method Bool offchip_write_credit_wanted() = buffers[b].offchip_write_credit_wanted();
+            method Action offchip_read_credit_grant(Bool g); read_grants[b] <= g; endmethod
+            method Action offchip_write_credit_grant(Bool g); write_grants[b] <= g; endmethod
+            method Bool has_remote_output() = buffers[b].has_remote_output();
+            method Bool all_outputs_end_token_dequeued() = spill_completion[b];
+        endinterface;
+    endfunction
+
     method Action set_location(Location new_location)
         if (!location_locked && !isValid(relocated_location));
         location_locked <= True;
@@ -490,6 +531,8 @@ module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMU
         transport_idle_wire <= idle;
     endmethod
 
+    interface spill_ports = genWith(spill_endpoint);
+
     interface scheduler_requests = genWith(scheduler_request_port);
 
     interface recvs = map(get_recv, frominterconnect_fifof);
@@ -501,4 +544,20 @@ module mkReconfigurableMATMUL_2BUF_1BUF#(Location location) (ReconfigurableMATMU
     endmethod
 endmodule
 
+// Both public constructors retain the MMU synthesis boundary. Neighbor presence
+// and spill enable are independent: endpoints with no neighbors can use HBM.
+(* synthesize *)
+module mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors#(Location location,
+    Vector#(3, Location) neighbor_locations, Vector#(3, Bit#(4)) neighbor_flags_bits)
+    (ReconfigurableMATMUL_2BUF_1BUF);
+    let group <- mkReconfigurableMATMUL_2BUF_1BUF_Impl(location, neighbor_locations, neighbor_flags_bits, True);
+    return group;
+endmodule
+
+// Compatibility constructor: disabled spill endpoints preserve legacy tests.
+(* synthesize *)
+module mkReconfigurableMATMUL_2BUF_1BUF#(Location location)(ReconfigurableMATMUL_2BUF_1BUF);
+    let group <- mkReconfigurableMATMUL_2BUF_1BUF_Impl(location, replicate(location), replicate(0), False);
+    return group;
+endmodule
 endpackage

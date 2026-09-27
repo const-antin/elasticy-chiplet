@@ -19,6 +19,7 @@ import ConfigReg::*;
 import Connectable::*;
 import CommitToFIFO_DataPTarget::*;
 import PMUTypes::*;
+import PMUSpillPort::*;
 import GetPut::*;
 import Scheduler::*;
 import SchedulerImport::*;
@@ -52,6 +53,7 @@ typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
+    interface PMUSpillEndpoint spill_port;
     method Action set_location(Location new_location);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
@@ -155,6 +157,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Reg#(Bool) configured <- mkConfigReg(False);
     Reg#(Bool) done_sent <- mkReg(True);
     PulseWire reconfig_applied_pulse <- mkPulseWire;
+    Reg#(Bool) spill_completion <- mkReg(True);
 
     // Convenience: convert `Location` coords to BDPI-friendly ints
     Int#(32) x = unpack(zeroExtend(pack(neighbor_location.x)));
@@ -502,6 +505,11 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         reconfig_applied_pulse.send();
     endrule
 
+    (* preempts = "apply_scheduler_config, sample_spill_completion" *)
+    rule sample_spill_completion;
+        spill_completion <= pmu1.all_outputs_end_token_dequeued();
+    endrule
+
     method Action set_location(Location new_location)
         if (!location_locked && !isValid(relocated_location));
         location_locked <= True;
@@ -542,6 +550,30 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         method Bool accept() = neighborInAdapter.recv.accept();
     endinterface
     interface neighbor_out = neighborOutAdapter.send;
+
+    interface PMUSpillEndpoint spill_port;
+            interface neighbor_in = neighborInAdapter.recv;
+            interface neighbor_out = neighborOutAdapter.send;
+            interface bfs_out_req_space = pmu1.pmu_out_req_space;
+            interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
+            interface bfs_out_dealloc = pmu1.pmu_out_dealloc;
+            interface bfs_out_upd = pmu1.pmu_out_upd;
+            interface bfs_out_req_data = pmu1.pmu_out_req_data;
+            interface bfs_in_req_space = pmu1.pmu_in_req_space;
+            interface bfs_in_rsp_space = pmu1.pmu_in_rsp_space;
+            interface bfs_in_dealloc = pmu1.pmu_in_dealloc;
+            interface bfs_in_upd = pmu1.pmu_in_upd;
+            interface bfs_in_req_data = pmu1.pmu_in_req_data;
+            interface bfs_noc_out = pmu1.pmu_noc_out;
+            interface bfs_noc_in = pmu1.pmu_noc_in;
+            method Action print_pmu_stats() = pmu1.print_stats();
+            method Bool offchip_read_credit_wanted() = pmu1.offchip_read_credit_wanted();
+            method Bool offchip_write_credit_wanted() = pmu1.offchip_write_credit_wanted();
+            method Action offchip_read_credit_grant(Bool g); oc_rd_grant_w <= g; endmethod
+            method Action offchip_write_credit_grant(Bool g); oc_wr_grant_w <= g; endmethod
+            method Bool has_remote_output() = pmu1.has_remote_output();
+            method Bool all_outputs_end_token_dequeued() = spill_completion;
+    endinterface
 
     interface bfs_out_req_space = pmu1.pmu_out_req_space;
     interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;

@@ -1,15 +1,17 @@
 """Explicit phase metadata/barriers and graph-derived live-cut accounting."""
+from math import prod
 from probe import Step, mf
 from step_py.ops import (Bufferize, Streamify, OffChipStore, RetileStreamify,
                          Flatten, Parallelize, Reshape, get_stream)
 
 
 class PhasedStep(Step):
-    def __init__(self, tensor_parallel=1):
+    def __init__(self, tensor_parallel=1, phase_parallel_caps=None):
         if type(tensor_parallel) is not int or tensor_parallel < 1:
             raise ValueError('tensor_parallel must be a positive integer')
         super().__init__()
         self.tensor_parallel = tensor_parallel
+        self.phase_parallel_caps = phase_parallel_caps or {}
         self.g.graph['tensor_parallel_gemms'] = []
         self.phase = None
         self.g.graph['phases'] = {}
@@ -37,12 +39,14 @@ class PhasedStep(Step):
         sa, sb = get_stream(a), get_stream(b)
         m, k = sa.stream_dtype.shape
         n, kb = sb.stream_dtype.shape
-        if k != kb or sa.shape != sb.shape or any(d != 1 for d in sa.shape):
-            raise ValueError('Tensor parallel helper requires matching whole-matrix streams')
+        if k != kb or sa.shape != sb.shape:
+            raise ValueError('Tensor parallel helper requires matching matrix streams')
         # Retain exact shapes. Small/odd reductions cannot use sixteen
         # tile-aligned K shards; report their actual width explicitly.
-        degree = next((p for p in range(self.tensor_parallel, 1, -1)
-                       if self.tensor_parallel % p == 0 and k % (16*p) == 0), 1)
+        limit = min(self.tensor_parallel, self.phase_parallel_caps.get(self.phase, self.tensor_parallel))
+        # Widen projections, not narrow selection/rotary/recurrence work.
+        degree = next((p for p in range(limit, 1, -1)
+                       if k >= 256 and self.tensor_parallel % p == 0 and k % (16*p) == 0), 1)
         record = dict(phase=self.phase, m=m, n=n, k=k, requested=self.tensor_parallel,
                       degree=degree, shard_k=k//degree, compute_node_ids=[])
         self.g.graph['tensor_parallel_gemms'].append(record)
@@ -62,8 +66,10 @@ class PhasedStep(Step):
             shards = []
             for lane in range(degree):
                 shard = (route, lane)
-                for _ in range(sa.rank):
-                    shard = Reshape(self.g, shard, chunk_size=1, reshape_rank=0,
+                # Restore from outside in using only rank-zero splits; the
+                # hardware downtiler does not preserve higher-rank reshapes.
+                for axis in range(sa.rank):
+                    shard = Reshape(self.g, shard, chunk_size=prod(sa.shape[axis+1:]), reshape_rank=0,
                                     write_back_mu=False, group_id=self.phase)
                 shards.append(shard)
             return shards

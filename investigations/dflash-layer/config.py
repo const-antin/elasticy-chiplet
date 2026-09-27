@@ -12,6 +12,8 @@ PUBLISHED = dict(hidden_size=2560, query_heads=32, kv_heads=8, head_dim=128,
 class Config:
     schedule: str = 'unrolled'
     tensor_parallel: int = 1  # experimental explicit sharding; not checkpoint architecture
+    mlp_partition: str = 'reduction'
+    attention_parallel: int = 1  # independent streamed head lanes
     batch_size: int = 1
     isl: int = 64
     context_length: int | None = None
@@ -31,7 +33,7 @@ class Config:
             object.__setattr__(self, 'context_length', self.isl)
         nonnegative = {'isl', 'context_length', 'position_offset'}
         for f in fields(self):
-            if f.name in {'dtype', 'schedule', 'rope_theta', 'rms_norm_eps'}:
+            if f.name in {'dtype', 'schedule', 'mlp_partition', 'rope_theta', 'rms_norm_eps'}:
                 continue
             value = getattr(self, f.name)
             minimum = 0 if f.name in nonnegative else 1
@@ -41,10 +43,17 @@ class Config:
             raise ValueError('context_length must be >= isl for full-history attention')
         if self.query_heads % self.kv_heads:
             raise ValueError('query_heads must be divisible by kv_heads')
-        if self.schedule not in {'unrolled', 'rolled'}:
-            raise ValueError('schedule must be unrolled or rolled')
-        if self.schedule == 'rolled' and self.tensor_parallel != 1:
-            raise ValueError('rolled schedule currently requires tensor_parallel=1')
+        if self.schedule not in {'unrolled', 'rolled', 'rolled-staged'}:
+            raise ValueError('schedule must be unrolled, rolled or rolled-staged')
+        if self.query_heads % self.attention_parallel:
+            raise ValueError('query_heads must be divisible by attention_parallel')
+        if self.attention_parallel != 1 and not self.schedule.startswith('rolled'):
+            raise ValueError('attention_parallel requires a rolled schedule')
+        if self.mlp_partition not in {'reduction', 'intermediate'}:
+            raise ValueError('mlp_partition must be reduction or intermediate')
+        if self.mlp_partition == 'intermediate':
+            if self.schedule != 'rolled-staged' or self.intermediate_size % (16*self.tensor_parallel):
+                raise ValueError('Intermediate partition requires rolled-staged and tile-aligned channel shards')
         if self.head_dim % 2:
             raise ValueError('head_dim must be even for split-half RoPE')
         for name in ('rope_theta', 'rms_norm_eps'):

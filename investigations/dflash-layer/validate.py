@@ -40,6 +40,7 @@ def run(c, out, seed=42):
                       dtype_override=c.dtype != 'bfloat16', pretrained=False,
                       scope='one complete decoder layer; prepared context input; synthetic weights',
                       seed=seed, parameters=sum(v.numel() for v in p.values()), nodes=len(graph),
+                      compute_timing=graph.graph['compute_timing'],
                       functional_sim=True, mock_bf16=False, atol=2e-5, rtol=2e-4,
                       simulator_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                       simulator_binary=str(binary), graph_sha256=hashlib.sha256(Path('layer.pb').read_bytes()).hexdigest(),
@@ -59,7 +60,7 @@ def run(c, out, seed=42):
         checks = {}
         for name, ref in expected.items():
             actual = np.load(name+'.npy')
-            if c.schedule == 'rolled' and name.split('.')[-1] in {'q0', 'k0', 'v0', 'probabilities0'}:
+            if c.schedule.startswith('rolled') and name.split('.')[-1] in {'q0', 'k0', 'v0', 'probabilities0'}:
                 heads = c.kv_heads if name.endswith(('k0', 'v0')) else c.query_heads
                 # Streamed head tiles are concatenated along store columns.
                 actual = actual.reshape(ref.shape[0], heads, ref.shape[1])[:, 0, :]
@@ -86,7 +87,7 @@ def main():
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--describe', action='store_true', help='print config and shapes without running')
     for f in fields(Config):
-        ty = str if f.name in ('dtype', 'schedule') else float if f.name in ('rope_theta', 'rms_norm_eps') else int
+        ty = str if f.name in ('dtype', 'schedule', 'mlp_partition') else float if f.name in ('rope_theta', 'rms_norm_eps') else int
         parser.add_argument('--'+f.name.replace('_', '-'), type=ty)
     args = parser.parse_args()
     overrides = {f.name: getattr(args, f.name) for f in fields(Config) if getattr(args, f.name) is not None}

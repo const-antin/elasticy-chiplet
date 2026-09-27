@@ -11,6 +11,9 @@ import ConfigReg::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
+`ifdef NODE_LAYOUT
+import NodeLayout::*;
+`endif
 import Configs::*;
 import PMUTypes::*;
 import BSV_PMU::*;
@@ -36,7 +39,7 @@ import CacheImports::*;
 // ----------
 // Tiles occupy a monotone tile_idx per PMU. Because the L2 and off-chip memory
 // are shared across all 36 PMUs, the VirtualAddr stream field must distinguish
-// PMU instances: it carries the flattened PMU index (px * NUM_PMUS_Y + py, so
+// PMU instances: it carries the flattened PMU index (px * NEIGHBOR_HEIGHT + py, so
 // 0..35 for a 4x9 grid), which fits in the 7 OC_VPN_ID_BITS that the off-chip
 // VPN reserves for it.
 //
@@ -279,12 +282,27 @@ module mkCachePMU#(
              + zeroExtend(tile);
     endfunction
 
-    // The stream field distinguishes PMU instances in the shared L2 / off-chip
-    // address space. NUM_PMUS_X * NUM_PMUS_Y must stay within OC_VPN_ID_BITS.
+    // Sparse router slots are not memory identities: dense endpoint IDs keep
+    // the 84-memory monolithic fabric within the seven-bit VPN stream field.
     function StreamID myStream();
-        UInt#(16) flat = zeroExtend(px) * fromInteger(valueOf(NUM_PMUS_Y))
-                       + zeroExtend(py);
-        return StreamID { id: flat, compute_type: ComputeType_PMU };
+        UInt#(16) dense = 0;
+        for (Integer y = 0; y < valueOf(NEIGHBOR_HEIGHT); y = y + 1) begin
+            for (Integer x = 0; x < valueOf(NEIGHBOR_WIDTH); x = x + 1) begin
+`ifdef NODE_LAYOUT
+                Integer e = layout_neighbor_slot_endpoint(y * valueOf(NEIGHBOR_WIDTH) + x);
+`else
+                Integer e = -1;
+                if (x % 4 == 1) e = y * valueOf(NUM_PMUS_X) + x / 4;
+                else if (y % 2 == 0 && y < 2 * valueOf(GRID_N))
+                    e = valueOf(NUM_PMUS_X) * valueOf(NUM_PMUS_Y)
+                      + 3 * ((y / 2) * valueOf(GRID_N) + x / 4)
+                      + (x % 4 == 0 ? 0 : x % 4 - 1);
+`endif
+                if (e >= 0 && px == fromInteger(x) && py == fromInteger(y))
+                    dense = fromInteger(e);
+            end
+        end
+        return StreamID { id: dense, compute_type: ComputeType_PMU };
     endfunction
 
     function VirtualAddr addrOf(TileIdx idx) =

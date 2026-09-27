@@ -150,9 +150,9 @@ module mkNeighborInterconnect(NeighborInterconnectIfc#(width, height));
     interface get_maybe = map(map(do_send_maybe), output_units);
 endmodule
 
-// Convenience instantiation matching PMU grid size (NUM_PMUS_X x NUM_PMUS_Y)
+// Convenience instantiation matching PMU grid size (NEIGHBOR_WIDTH x NEIGHBOR_HEIGHT)
 (* synthesize *)
-module mkNeighborInterconnect_PMUGrid(NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y));
+module mkNeighborInterconnect_PMUGrid(NeighborInterconnectIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT));
     let ic <- mkNeighborInterconnect;
     return ic;
 endmodule

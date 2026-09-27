@@ -3,6 +3,7 @@ import Interconnect::*;
 import VCInterconnect::*;
 `endif
 import NeighborInterconnect::*;
+import PMUSpillPort::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
@@ -137,7 +138,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `else
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
 `endif
-    NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
+    NeighborInterconnectIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
 
     Reg#(Bool) rg_act_inject <- mkDReg(False);
@@ -236,6 +237,40 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
 `endif
 
+    // Memory-neighbor coordinates never change compiler placement coordinates.
+`ifdef NODE_LAYOUT
+    function Integer spill_x(Integer e) = layout_neighbor_endpoint_x(e);
+    function Integer spill_y(Integer e) = layout_neighbor_endpoint_y(e);
+    function Integer spill_slot(Integer x, Integer y) = layout_neighbor_slot_endpoint(y * valueOf(NEIGHBOR_WIDTH) + x);
+    function Bit#(4) spill_flags(Integer e) = fromInteger(layout_neighbor_flags(e));
+`else
+    function Integer spill_x(Integer e);
+        if (e < valueOf(NUM_PMU)) return 4 * (e % valueOf(NUM_PMUS_X)) + 1;
+        else begin
+            Integer m = (e - valueOf(NUM_PMU)) / 3;
+            Integer b = (e - valueOf(NUM_PMU)) % 3;
+            return 4 * (m % n) + (b == 0 ? 0 : b + 1);
+        end
+    endfunction
+    function Integer spill_y(Integer e);
+        if (e < valueOf(NUM_PMU)) return e / valueOf(NUM_PMUS_X);
+        else return 2 * ((e - valueOf(NUM_PMU)) / (3*n));
+    endfunction
+    function Integer spill_slot(Integer x, Integer y);
+        Integer found = -1;
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+            if (spill_x(e) == x && spill_y(e) == y) found = e;
+        return found;
+    endfunction
+    function Bit#(4) spill_flags(Integer e);
+        Integer x = spill_x(e); Integer y = spill_y(e);
+        return {pack(x + 1 < valueOf(NEIGHBOR_WIDTH) && spill_slot(x+1,y) >= 0),
+                pack(x > 0 && spill_slot(x-1,y) >= 0),
+                pack(y > 0 && spill_slot(x,y-1) >= 0),
+                pack(y + 1 < valueOf(NEIGHBOR_HEIGHT) && spill_slot(x,y+1) >= 0)};
+    endfunction
+`endif
+
     // IO units (off-chip credit client ids 0 .. n_io-1)
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
@@ -251,27 +286,32 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // MMU (Matmul) units
     Vector#(NUM_MMU, ReconfigurableMATMUL_2BUF_1BUF) matmul_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
-        matmul_units[i] <- mkReconfigurableMATMUL_2BUF_1BUF(Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) });
+        Vector#(3, Location) memory_locations = newVector;
+        Vector#(3, Bit#(4)) memory_flags = newVector;
+        for (Integer b = 0; b < 3; b = b + 1) begin
+            Integer e = valueOf(NUM_PMU) + 3*i + b;
+            memory_locations[b] = Location {x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e))};
+            memory_flags[b] = spill_flags(e);
+        end
+        matmul_units[i] <- mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors(
+            Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) },
+            memory_locations, memory_flags);
     end
 
     // PMU units
     Vector#(NUM_PMU, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
-        Integer npx = valueOf(NUM_PMUS_X);
-        Integer nx_i = i % npx;
-        Integer ny_i = i / npx;
-        Bool has_n = ny_i < valueOf(NUM_PMUS_Y) - 1;
-        Bool has_s = ny_i > 0;
-        Bool has_w = nx_i > 0;
-        Bool has_e = nx_i < valueOf(NUM_PMUS_X) - 1;
-        Vector#(NUM_DIRS, Bool) nflags = newVector;
-        nflags[0] = has_n; nflags[1] = has_s; nflags[2] = has_w; nflags[3] = has_e;
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
             Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
-            Location { x: fromInteger(nx_i), y: fromInteger(ny_i) },
-            pack(nflags)
-        );
+            Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) },
+            spill_flags(i));
     end
+    Vector#(NUM_SPILL_ENDPOINTS, PMUSpillEndpoint) spill_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1)
+        spill_units[i] = pmu_units[i].spill_port;
+    for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
+        for (Integer b = 0; b < 3; b = b + 1)
+            spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_units[i].spill_ports[b];
 
     // One rule per client: sampling all wants in a single rule makes BSC schedule/codegen a
     // cross-product across every PMU (huge VP muxes, multi-GB compile RAM).
@@ -287,6 +327,47 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         rule oc_sample_pmu_offchip_want;
             oc_rd_want[n_io + i] <= pmu_units[i].offchip_read_credit_wanted();
             oc_wr_want[n_io + i] <= pmu_units[i].offchip_write_credit_wanted();
+        endrule
+    end
+    // Three embedded PMUs share one external credit client per MMU. Fair
+    // local selection preserves the existing eight-client DAM grant envelope.
+    for (Integer m = 0; m < n_mmu; m = m + 1) begin
+        Reg#(UInt#(2)) read_rr <- mkReg(0);
+        Reg#(UInt#(2)) write_rr <- mkReg(0);
+        rule oc_sample_mmu_offchip_want;
+            Bool rd = False; Bool wr = False;
+            for (Integer b = 0; b < 3; b = b + 1) begin
+                rd = rd || matmul_units[m].spill_ports[b].offchip_read_credit_wanted();
+                wr = wr || matmul_units[m].spill_ports[b].offchip_write_credit_wanted();
+            end
+            oc_rd_want[n_io+n_pmu+m] <= rd;
+            oc_wr_want[n_io+n_pmu+m] <= wr;
+        endrule
+        rule oc_drive_mmu_grants;
+            Bool rd_found = False; Bool wr_found = False;
+            UInt#(2) rd_choice = 0; UInt#(2) wr_choice = 0;
+            for (Integer offset = 0; offset < 3; offset = offset + 1) begin
+                UInt#(3) ri = zeroExtend(read_rr) + fromInteger(offset);
+                UInt#(3) wi = zeroExtend(write_rr) + fromInteger(offset);
+                if (ri >= 3) ri = ri - 3;
+                if (wi >= 3) wi = wi - 3;
+                for (Integer b = 0; b < 3; b = b + 1) begin
+                    if (!rd_found && ri == fromInteger(b) && matmul_units[m].spill_ports[b].offchip_read_credit_wanted()) begin
+                        rd_found = True; rd_choice = fromInteger(b);
+                    end
+                    if (!wr_found && wi == fromInteger(b) && matmul_units[m].spill_ports[b].offchip_write_credit_wanted()) begin
+                        wr_found = True; wr_choice = fromInteger(b);
+                    end
+                end
+            end
+            Bool rg = ocReadGranted(n_io+n_pmu+m) && rd_found;
+            Bool wg = ocWriteGranted(n_io+n_pmu+m) && wr_found;
+            for (Integer b = 0; b < 3; b = b + 1) begin
+                matmul_units[m].spill_ports[b].offchip_read_credit_grant(rg && rd_choice == fromInteger(b));
+                matmul_units[m].spill_ports[b].offchip_write_credit_grant(wg && wr_choice == fromInteger(b));
+            end
+            if (rg) read_rr <= rd_choice == 2 ? 0 : rd_choice + 1;
+            if (wg) write_rr <= wr_choice == 2 ? 0 : wr_choice + 1;
         endrule
     end
     // Slots [n_oci .. OFFCHIP_HUB_MAX_CLIENTS) stay False (Reg reset). Do not add per-index
@@ -543,81 +624,52 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endrule
 
 `endif
-    // Wire PMU neighbor ports into the neighbor interconnect.
-    // NOTE: NUM_PMU (actual unit count) can be smaller than NUM_PMUS_X*NUM_PMUS_Y (the
-    // conceptual full grid the neighbor/BFS fabrics are sized for -- pre-existing since the
-    // grid was downsized for faster iteration ahead of this decentralization plan). Guard
-    // every pmu_units[] access by the real vector bound; grid cells beyond NUM_PMU simply
-    // have no unit to wire and are left unconnected.
-    for (Integer grid_y = 0; grid_y < fromInteger(valueOf(NUM_PMUS_Y)); grid_y = grid_y + 1) begin
-        for (Integer grid_x = 0; grid_x < fromInteger(valueOf(NUM_PMUS_X)); grid_x = grid_x + 1) begin
-            Integer idx = grid_y * valueOf(NUM_PMUS_X) + grid_x;
-            if (idx < valueOf(NUM_PMU)) begin
-                mkConnection(pmu_units[idx].neighbor_out, neighbor_interconnect.recv[grid_y][grid_x]);
-                mkConnection(pmu_units[idx].neighbor_in,  neighbor_interconnect.get[grid_y][grid_x]);
-            end
-        end
+    // Every occupied memory endpoint participates, including embedded MMU PMUs.
+    for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
+        mkConnection(spill_units[e].neighbor_out, neighbor_interconnect.recv[spill_y(e)][spill_x(e)]);
+        mkConnection(spill_units[e].neighbor_in, neighbor_interconnect.get[spill_y(e)][spill_x(e)]);
     end
-
-    // Wire BFS channels between adjacent PMU units (same NUM_PMU-vs-grid guard as above).
-    for (Integer gy = 0; gy < fromInteger(valueOf(NUM_PMUS_Y)); gy = gy + 1) begin
-        for (Integer gx = 0; gx < fromInteger(valueOf(NUM_PMUS_X)); gx = gx + 1) begin
-            Integer idx = gy * valueOf(NUM_PMUS_X) + gx;
-            if (idx < valueOf(NUM_PMU)) begin
-                if (gx + 1 < fromInteger(valueOf(NUM_PMUS_X))) begin
-                    Integer n_idx = gy * valueOf(NUM_PMUS_X) + (gx + 1);
-                    if (n_idx < valueOf(NUM_PMU)) begin
-                        mkConnection(pmu_units[idx].bfs_out_req_space[3], pmu_units[n_idx].bfs_in_req_space[2]);
-                        mkConnection(pmu_units[n_idx].bfs_out_req_space[2], pmu_units[idx].bfs_in_req_space[3]);
-                        mkConnection(pmu_units[idx].bfs_out_rsp_space[3], pmu_units[n_idx].bfs_in_rsp_space[2]);
-                        mkConnection(pmu_units[n_idx].bfs_out_rsp_space[2], pmu_units[idx].bfs_in_rsp_space[3]);
-                        mkConnection(pmu_units[idx].bfs_out_dealloc[3], pmu_units[n_idx].bfs_in_dealloc[2]);
-                        mkConnection(pmu_units[n_idx].bfs_out_dealloc[2], pmu_units[idx].bfs_in_dealloc[3]);
-                        mkConnection(pmu_units[idx].bfs_out_upd[3], pmu_units[n_idx].bfs_in_upd[2]);
-                        mkConnection(pmu_units[n_idx].bfs_out_upd[2], pmu_units[idx].bfs_in_upd[3]);
-                        mkConnection(pmu_units[idx].bfs_out_req_data[3], pmu_units[n_idx].bfs_in_req_data[2]);
-                        mkConnection(pmu_units[n_idx].bfs_out_req_data[2], pmu_units[idx].bfs_in_req_data[3]);
-                    end
-                end
-                if (gy + 1 < fromInteger(valueOf(NUM_PMUS_Y))) begin
-                    Integer n_idx = (gy + 1) * valueOf(NUM_PMUS_X) + gx;
-                    if (n_idx < valueOf(NUM_PMU)) begin
-                        mkConnection(pmu_units[idx].bfs_out_req_space[0], pmu_units[n_idx].bfs_in_req_space[1]);
-                        mkConnection(pmu_units[n_idx].bfs_out_req_space[1], pmu_units[idx].bfs_in_req_space[0]);
-                        mkConnection(pmu_units[idx].bfs_out_rsp_space[0], pmu_units[n_idx].bfs_in_rsp_space[1]);
-                        mkConnection(pmu_units[n_idx].bfs_out_rsp_space[1], pmu_units[idx].bfs_in_rsp_space[0]);
-                        mkConnection(pmu_units[idx].bfs_out_dealloc[0], pmu_units[n_idx].bfs_in_dealloc[1]);
-                        mkConnection(pmu_units[n_idx].bfs_out_dealloc[1], pmu_units[idx].bfs_in_dealloc[0]);
-                        mkConnection(pmu_units[idx].bfs_out_upd[0], pmu_units[n_idx].bfs_in_upd[1]);
-                        mkConnection(pmu_units[n_idx].bfs_out_upd[1], pmu_units[idx].bfs_in_upd[0]);
-                        mkConnection(pmu_units[idx].bfs_out_req_data[0], pmu_units[n_idx].bfs_in_req_data[1]);
-                        mkConnection(pmu_units[n_idx].bfs_out_req_data[1], pmu_units[idx].bfs_in_req_data[0]);
-                    end
+    for (Integer y = 0; y < valueOf(NEIGHBOR_HEIGHT); y = y + 1) begin
+        for (Integer x = 0; x < valueOf(NEIGHBOR_WIDTH); x = x + 1) begin
+            Integer e = spill_slot(x,y);
+            for (Integer axis = 0; axis < 2; axis = axis + 1) begin
+                Integer nx = x + (axis == 0 ? 1 : 0);
+                Integer ny = y + (axis == 1 ? 1 : 0);
+                Integer other = spill_slot(nx,ny);
+                Integer dir = axis == 0 ? 3 : 0;
+                Integer rev = axis == 0 ? 2 : 1;
+                if (nx < valueOf(NEIGHBOR_WIDTH) && ny < valueOf(NEIGHBOR_HEIGHT) && e >= 0 && other >= 0) begin
+                    mkConnection(spill_units[e].bfs_out_req_space[dir], spill_units[other].bfs_in_req_space[rev]);
+                    mkConnection(spill_units[other].bfs_out_req_space[rev], spill_units[e].bfs_in_req_space[dir]);
+                    mkConnection(spill_units[e].bfs_out_rsp_space[dir], spill_units[other].bfs_in_rsp_space[rev]);
+                    mkConnection(spill_units[other].bfs_out_rsp_space[rev], spill_units[e].bfs_in_rsp_space[dir]);
+                    mkConnection(spill_units[e].bfs_out_dealloc[dir], spill_units[other].bfs_in_dealloc[rev]);
+                    mkConnection(spill_units[other].bfs_out_dealloc[rev], spill_units[e].bfs_in_dealloc[dir]);
+                    mkConnection(spill_units[e].bfs_out_upd[dir], spill_units[other].bfs_in_upd[rev]);
+                    mkConnection(spill_units[other].bfs_out_upd[rev], spill_units[e].bfs_in_upd[dir]);
+                    mkConnection(spill_units[e].bfs_out_req_data[dir], spill_units[other].bfs_in_req_data[rev]);
+                    mkConnection(spill_units[other].bfs_out_req_data[rev], spill_units[e].bfs_in_req_data[dir]);
                 end
             end
         end
     end
-
-    // PMU NoC: shared bus with per-destination delivery
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
-    Vector#(TMul#(NUM_PMUS_X, NUM_PMUS_Y), FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
-
-    for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
-        mkConnection(toGet(noc_dst[i]), pmu_units[i].bfs_noc_in);
+    Vector#(NUM_SPILL_ENDPOINTS, FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
+    for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
+        mkConnection(toGet(noc_dst[e]), spill_units[e].bfs_noc_in);
         rule noc_src;
-            let b <- pmu_units[i].bfs_noc_out.get();
-            noc_bus.enq(b);
+            let bits <- spill_units[e].bfs_noc_out.get();
+            noc_bus.enq(bits);
+        endrule
+        function Bool noc_targets_endpoint(PMUNocBits bits);
+            PMUNocMsg msg = unpack(bits);
+            return msg.hdr.target_x == fromInteger(spill_x(e)) && msg.hdr.target_y == fromInteger(spill_y(e));
+        endfunction
+        rule noc_deliver (noc_bus.notEmpty && noc_targets_endpoint(noc_bus.first));
+            noc_dst[e].enq(noc_bus.first);
+            noc_bus.deq;
         endrule
     end
-
-    rule noc_deliver (noc_bus.notEmpty);
-        PMUNocMsg msg = unpack(noc_bus.first);
-        UInt#(8) idx = extend(msg.hdr.target_y) * fromInteger(valueOf(NUM_PMUS_X)) + extend(msg.hdr.target_x);
-        if (noc_dst[idx].notFull) begin
-            noc_bus.deq;
-            noc_dst[idx].enq(noc_bus.first);
-        end
-    endrule
 
     function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
     function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
@@ -732,8 +784,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                              || rg_act_egress_mmu || rg_act_egress_cu;
 
     method Action print_all_pmu_stats();
-        for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
-            pmu_units[i].print_pmu_stats();
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+            spill_units[e].print_pmu_stats();
     endmethod
 
 `ifdef OFFCHIP_EXTERNAL_POOL

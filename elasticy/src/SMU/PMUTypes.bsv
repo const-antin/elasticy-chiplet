@@ -2,12 +2,15 @@ package PMUTypes;
 
 import Parameters::*;
 import Vector::*;
+`ifdef NODE_LAYOUT
+import NodeLayout::*;
+`endif
 
 // ============================================================================
 // PMU-specific field-width types, derived from compile-time parameters
 // ============================================================================
 
-typedef TMax#(1, TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) PMU_COORD_SZ;
+typedef TMax#(1, TLog#(TMax#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT))) PMU_COORD_SZ;
 typedef TMax#(1, TLog#(TMax#(SETS, OFFCHIP_SETS)))     PMU_SET_SZ;
 typedef TMax#(1, TLog#(TMax#(FRAMES_PER_SET, OFFCHIP_FRPS))) PMU_IDX_SZ;
 
@@ -123,11 +126,51 @@ typedef 4 NUM_DIRS;
 
 function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
                                           PMUCoord tx, PMUCoord ty);
-    if (ty > fy)      return tagged Valid DIR_N;
-    else if (ty < fy) return tagged Valid DIR_S;
-    else if (tx > fx) return tagged Valid DIR_E;
-    else if (tx < fx) return tagged Valid DIR_W;
-    else              return tagged Invalid;
+`ifdef NODE_LAYOUT
+    Maybe#(PMUDir) result = tagged Invalid;
+    for (Integer source = 0; source < valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS); source = source + 1) begin
+        for (Integer target = 0; target < valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS); target = target + 1) begin
+            Integer direction = layout_neighbor_route(source * valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS) + target);
+            if (direction >= 0 && fx == fromInteger(layout_neighbor_endpoint_x(source))
+                && fy == fromInteger(layout_neighbor_endpoint_y(source))
+                && tx == fromInteger(layout_neighbor_endpoint_x(target))
+                && ty == fromInteger(layout_neighbor_endpoint_y(target)))
+                result = tagged Valid unpack(fromInteger(direction));
+        end
+    end
+    return result;
+`else
+    // Control packets travel through memory endpoints, not the data routers
+    // occupying holes. Cross-column travel therefore needs an MMU-bearing
+    // row, and vertical travel must use a standalone-PMU backbone.
+    Maybe#(PMUDir) result = tagged Invalid;
+    if (ty > fy)      result = tagged Valid DIR_N;
+    else if (ty < fy) result = tagged Valid DIR_S;
+    else if (tx > fx) result = tagged Valid DIR_E;
+    else if (tx < fx) result = tagged Valid DIR_W;
+    UInt#(32) source_x = zeroExtend(fx);
+    UInt#(32) source_y = zeroExtend(fy);
+    UInt#(32) target_x = zeroExtend(tx);
+    UInt#(32) target_y = zeroExtend(ty);
+    Bool source_occupied = source_x % 4 == 1 || (source_y % 2 == 0 && source_y < fromInteger(2 * valueOf(GRID_N)));
+    Bool target_occupied = target_x % 4 == 1 || (target_y % 2 == 0 && target_y < fromInteger(2 * valueOf(GRID_N)));
+    if (source_occupied && target_occupied) begin
+        UInt#(32) backbone = (source_x / 4) * 4 + 1;
+        if (source_x / 4 != target_x / 4) begin
+            if (source_y % 2 == 0 && source_y < fromInteger(2 * valueOf(GRID_N)))
+                result = tagged Valid (target_x > source_x ? DIR_E : DIR_W);
+            // An odd row has only vertical backbones. Prefer a horizontal
+            // row toward the destination; the bottom extra row goes upward.
+            else if (target_y > source_y && source_y + 1 < fromInteger(2 * valueOf(GRID_N)))
+                result = tagged Valid DIR_N;
+            else result = tagged Valid DIR_S;
+        end
+        else if (source_y != target_y && source_x != backbone)
+            result = tagged Valid (backbone > source_x ? DIR_E : DIR_W);
+    end
+    // Also preserves legacy isolated-PMU test coordinates outside this mesh.
+    return result;
+`endif
 endfunction
 
 // ============================================================================

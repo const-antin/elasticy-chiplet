@@ -213,6 +213,18 @@ fn run_pipeline(
     write_packing_summary(&output_name, &safe_packed);
 
     let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
+    if std::env::var_os("HWSIM_DUMP_PACKING_DETAILS").is_some() {
+        let details: Vec<_> = safe_packed.iter().enumerate().map(|(gid, (name, ids, types))| {
+            serde_json::json!({"group": gid, "context": group_ctxs[gid],
+                "template": name, "types": format!("{:?}", types),
+                "nodes": ids.iter().map(|&id| serde_json::json!({"index": id,
+                    "id": all_nodes[id].get_id(), "operator": format!("{:?}", all_nodes[id])}))
+                    .collect::<Vec<_>>()})
+        }).collect();
+        std::fs::write(format!("{out_dir}/packing-details.json"),
+            serde_json::to_string_pretty(&details).unwrap()).unwrap();
+    }
+
     let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
 
     let fabric_capacity = placer::default_fabric().type_counts();

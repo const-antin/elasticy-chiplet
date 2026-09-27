@@ -224,7 +224,7 @@ impl Context for BinaryMap {
                                             ),
                                         );
                                     }
-                                    debug_assert_eq!(ta.st, tb.st);
+                                    assert_eq!(ta.st, tb.st, "BinaryMap: inputs have different stop tokens (graph node {:?})", self.graph_trace_id);
                                     (ta.st, ta.t_st)
                                 }
                             };

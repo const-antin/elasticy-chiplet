@@ -87,7 +87,7 @@ typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
 typedef TAdd#(TMul#(FRAMES_PER_SET, 2), 8) AccumReclaimCycles;
 typedef UInt#(TLog#(TAdd#(AccumReclaimCycles, 1))) AccumReclaimWait;
 
-typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) AccumRequesters;
+typedef TMul#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT) AccumRequesters;
 typedef 4 AccumWindow;
 typedef TMul#(AccumRequesters, AccumWindow) AccumOwnerCapacity;
 typedef struct {

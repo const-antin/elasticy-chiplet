@@ -147,6 +147,10 @@ class Design:
             raise DesignError(f'{self.name}: {width}x{len(self.grid)} exceeds the '
                               f'{MAX_COORD}x{MAX_COORD} hardware coordinate space')
         self._validate_pmu_grid()
+        # Embedded MMU PMUs must have an unambiguous local backbone anchor.
+        from neighbor_topology import topology
+        for node in self.nodes():
+            topology(self, node)
 
     def _validate_pmu_grid(self) -> None:
         """The PMU neighbor mesh is a rectangle, and each node owns a sub-rectangle.

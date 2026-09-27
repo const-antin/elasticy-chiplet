@@ -92,7 +92,7 @@ def reference(c, p, draft, context):
 def build(c, p, draft, context):
     c.require_simulator_dtype()
     validate_inputs(c, p, draft, context)
-    if c.schedule == 'rolled':
+    if c.schedule.startswith('rolled'):
         from rolled import build_rolled
         return build_rolled(c, p, draft, context)
     s = PhasedStep(tensor_parallel=c.tensor_parallel)

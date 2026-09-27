@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
+import argparse
 from pathlib import Path
 import sys
 
@@ -12,6 +13,10 @@ import backend  # noqa: E402
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--transport-mode", choices=("legacy", "hybrid"), default="legacy")
+    parser.add_argument("--opt-level", type=int, choices=range(4), default=2)
+    args = parser.parse_args()
     repo = ROOT / "elasticy"
     design_path = ROOT / "designs/monolithic-n4-4x4.json"
     design = backend.design_modules().Design.load(design_path)
@@ -22,8 +27,8 @@ def main() -> None:
 
     def build(key: str) -> tuple[str, Path]:
         path = backend.ensure_model(
-            repo, 1, 2, 1, "ordinary", design_path=design_path,
-            node_class=key, transport_mode="legacy", grid_x=4, grid_y=4,
+            repo, 1, args.opt_level, 1, "ordinary", design_path=design_path,
+            node_class=key, transport_mode=args.transport_mode, grid_x=4, grid_y=4,
         )
         return key, path
 

@@ -17,6 +17,7 @@ import argparse
 from pathlib import Path
 
 from design import Design, Node
+from neighbor_topology import topology
 
 SHORT = {'Rsv': '..', 'MMU': 'MM', 'PMU': 'PM', 'IO': 'IO', 'CU': 'CU', 'MU': 'MU'}
 
@@ -39,6 +40,7 @@ def emit(design: Design, node: Node) -> str:
     """The NodeLayout package for the class this node belongs to."""
     kinds = {kind: node.units(kind) for kind in ('IO', 'CU', 'MMU', 'MU', 'PMU')}
     pmus = kinds['PMU']
+    neighbors = topology(design, node)
 
     # PMU index order must satisfy (nx, ny) == (i % NUM_PMUS_X, i / NUM_PMUS_X):
     # ModernHeteroSystem derives neighbour flags and NoC addresses that way.
@@ -82,6 +84,11 @@ def emit(design: Design, node: Node) -> str:
         f'typedef {max(pmus_x, 1)} LAYOUT_NUM_PMUS_X;',
         f'typedef {max(pmus_y, 1)} LAYOUT_NUM_PMUS_Y;',
         '',
+        '// Local spill network. DAM cuts currently do not connect these meshes.',
+        f'typedef {neighbors.width} LAYOUT_NEIGHBOR_WIDTH;',
+        f'typedef {neighbors.height} LAYOUT_NEIGHBOR_HEIGHT;',
+        f'typedef {len(neighbors.endpoints)} LAYOUT_NUM_NEIGHBOR_ENDPOINTS;',
+        '',
         '// Router coordinates, local to this node; set_location adds the chip offset.',
     ]
     for kind, prefix in (('IO', 'io'), ('MMU', 'mmu'), ('MU', 'mu'), ('CU', 'cu')):
@@ -89,6 +96,14 @@ def emit(design: Design, node: Node) -> str:
         lines.append(_table(f'layout_{prefix}_y', [u.local_y for u in kinds[kind]]))
     lines.append(_table('layout_pmu_x', [u.local_x for u in pmus]))
     lines.append(_table('layout_pmu_y', [u.local_y for u in pmus]))
+    for prefix, coords in [('pmu', neighbors.standalone), ('mmu', neighbors.embedded), ('endpoint', neighbors.endpoints)]:
+        name = f'layout_{prefix}_neighbor' if prefix != 'endpoint' else 'layout_neighbor_endpoint'
+        lines.append(_table(name + '_x', [x for x,y in coords]))
+        lines.append(_table(name + '_y', [y for x,y in coords]))
+    lines.append(_table('layout_neighbor_route', list(neighbors.routes)))
+    lines.append(_table('layout_neighbor_flags', list(neighbors.flags)))
+    lines.append(_table('layout_neighbor_slot_endpoint', list(neighbors.slots)))
+    lines.append(_table('layout_neighbor_slot_occupied', [int(i >= 0) for i in neighbors.slots]))
     lines.append('endpackage\n')
     return '\n'.join(lines)
 

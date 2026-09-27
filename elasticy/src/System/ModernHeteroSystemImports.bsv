@@ -23,7 +23,9 @@ typedef NUM_CU NUM_MMU;
 typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
 `endif
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
-typedef TAdd#(NUM_IO, NUM_PMU) OFFCHIP_CREDIT_CLIENTS;
+typedef TAdd#(NUM_PMU, TMul#(3, NUM_MMU)) NUM_SPILL_ENDPOINTS;
+// Embedded buffers share one fair credit client per MMU group.
+typedef TAdd#(NUM_IO, TAdd#(NUM_PMU, NUM_MMU)) OFFCHIP_CREDIT_CLIENTS;
 typedef 2 OFFCHIP_READ_REFILL_PER_CYCLE;
 typedef 1 OFFCHIP_WRITE_REFILL_PER_CYCLE;
 typedef 2 OFFCHIP_READ_BUCKET_MAX;

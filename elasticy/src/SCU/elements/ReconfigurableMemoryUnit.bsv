@@ -306,6 +306,17 @@ module mkMemoryUnit#(
         end
     endrule
 
+    // Observe pipeline FIFO heads before either consumer runs. A forwarding
+    // guard that reads the selected data FIFO directly conflicts with its
+    // same-cycle dequeue on production CReg FIFOs, even when bypass is disabled.
+    // These wires preserve the pre-dequeue head without adding a clock of delay.
+    Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessageBits))) w_input_head <- replicateM(mkDWire(tagged Invalid));
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+        rule classify_input_head (!reconfiguring && input_fifos[i].notEmpty);
+            w_input_head[i] <= tagged Valid input_fifos[i].first;
+        endrule
+    end
+
     // Output-port space for the configured data output, and the resulting
     // bypass decision. attach_data_input and dequeue_and_pass below read the
     // SAME expression, so exactly one of the two paths claims a beat in a cycle.
@@ -323,8 +334,8 @@ module mkMemoryUnit#(
     Bool pt_in_ready = False;
     ChannelMessage pt_message = unpack(0);
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-        if (fromInteger(i) == rg_data_in_idx && input_fifos[i].notEmpty) begin
-            ChannelMessage pt_head = unpack(input_fifos[i].first);
+        if (fromInteger(i) == rg_data_in_idx && isValid(w_input_head[i])) begin
+            ChannelMessage pt_head = unpack(fromMaybe(0, w_input_head[i]));
             pt_message = pt_head;
             pt_in_ready = isMyTile(pt_head) || isMyEndToken(pt_head);
         end
@@ -500,7 +511,7 @@ module mkMemoryUnit#(
                 && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
             Bool has_passthrough = !is_data_in_port && !is_ref_input
                 && !has_ref_output && !has_tile_output
-                && input_fifos[i].notEmpty && output_fifos[i].notFull;
+                && isValid(w_input_head[i]) && output_fifos[i].notFull;
             // Match actions in dequeue_and_pass, not merely pending inputs.
             has_work = has_work || (has_ref_output && can_forward_ref)
                 || has_tile_output || has_passthrough;
@@ -568,9 +579,9 @@ module mkMemoryUnit#(
                     if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
                 end 
 
-            end else if (!is_data_in_port && input_fifos[i].notEmpty && output_fifos[i].notFull) begin
+            end else if (!is_data_in_port && isValid(w_input_head[i]) && output_fifos[i].notFull) begin
                 input_fifos[i].deq;
-                output_fifos[i].enq(input_fifos[i].first);
+                output_fifos[i].enq(fromMaybe(0, w_input_head[i]));
             end
         end
 

@@ -37,6 +37,15 @@ typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 `endif
 
+// Spill mesh coordinates are separate from standalone PMU resource counts.
+`ifdef NODE_LAYOUT
+typedef LAYOUT_NEIGHBOR_WIDTH NEIGHBOR_WIDTH;
+typedef LAYOUT_NEIGHBOR_HEIGHT NEIGHBOR_HEIGHT;
+`else
+typedef TMul#(4, NUM_PMUS_X) NEIGHBOR_WIDTH;
+typedef NUM_PMUS_Y NEIGHBOR_HEIGHT;
+`endif
+
 // Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
 // Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
 // absolute coordinate grid (see mkMultiChipSystem).
@@ -174,7 +183,7 @@ typedef struct {
     PortID pid;
 } GlobalPortID deriving (Bits, Eq, FShow);
 
-typedef UInt#(TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) CoordType;
+typedef UInt#(TMax#(1, TLog#(TMax#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT)))) CoordType;
 
 typedef struct {
     CoordType x;

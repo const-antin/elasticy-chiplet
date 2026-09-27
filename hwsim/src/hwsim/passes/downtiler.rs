@@ -4633,6 +4633,72 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             panic!("RetileStreamify: input dimension to tile ({}) is not a multiple or 1/2^nth of hardware tile size ({})", input_dimension_to_tile, self.hardware_tile_size);
         };
 
+        if node.split_row && output_dimension_to_tile % self.hardware_tile_size == 0
+            && input_dimension_to_tile % self.hardware_tile_size == 0 {
+            // Whole-row partitioning never changes row-major payload order.
+            // Merge the old matrix boundary into the row axis, then split
+            // that axis at the target row count. Preserve all column stops.
+            let (ctx, mut result) = self.begin_visit(node, cropped.clone());
+            for par_idx in 0..ctx.pf {
+                let mut copy = node.clone();
+                ctx.wire_copy(&mut copy, par_idx);
+                let rows = ChannelID::new();
+                result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    copy.input, rows, vec![2], cropped.clone())) as Box<dyn Node>);
+                result.push(Box::new(nodes::Reshape::new_with_tile_size(
+                    rows, copy.output, None, vec![1],
+                    vec![output_dimension_to_tile / self.hardware_tile_size], None,
+                    cropped.clone())) as Box<dyn Node>);
+            }
+            return Box::new(result);
+        }
+
+        // A column partition of several physical rows must shuffle complete
+        // tiles into chunk-major order. The scalar path cannot retain each
+        // row boundary. Use the PMU's existing forward block permutation.
+        let physical_rows = *other_output_dimension / self.hardware_tile_size;
+        let physical_cols = *input_dimension_to_tile / self.hardware_tile_size;
+        let chunk_cols = output_dimension_to_tile / self.hardware_tile_size;
+        if !node.split_row && *other_output_dimension % self.hardware_tile_size == 0
+            && output_dimension_to_tile % self.hardware_tile_size == 0
+            && input_dimension_to_tile % self.hardware_tile_size == 0
+            && (2..=32).contains(&physical_rows) && physical_cols <= 255
+            && chunk_cols > 0 && physical_cols % chunk_cols == 0 {
+            let (ctx, mut result) = self.begin_visit(node, cropped.clone());
+            for par_idx in 0..ctx.pf {
+                let mut copy = node.clone();
+                ctx.wire_copy(&mut copy, par_idx);
+                let reordered = ChannelID::new();
+                let grouped = ChannelID::new();
+                let token = ChannelID::new();
+                let mut buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![copy.input], vec![token], vec![token], vec![reordered],
+                    1, vec![], false, None, next_id(), cropped.clone());
+                buffer.retile = Some(RetileConfig {
+                    n_heads: physical_rows as u8, burst: chunk_cols as u8,
+                    source_tile: 1, target_tile: physical_rows as u8,
+                    inverse: false, rank: 1,
+                });
+                buffer.parallel_reorder = Some(nodes::ParallelReorder {
+                    rows_per_mgroup: physical_rows as u8,
+                    cols_per_chunk: chunk_cols as u8, linear_to_blocked: true,
+                });
+                buffer.retile_tile_dims = Some([physical_rows as u8, physical_cols as u8]);
+                buffer.size_hint = Some(physical_cols as u16);
+                // All row heads are needed before the first column chunk.
+                buffer.storage_limit = Some(physical_rows as u32);
+                buffer.evict_priority = Some(3);
+                result.push(Box::new(buffer) as Box<dyn Node>);
+                // Remove the singleton row-group axis and merge the old
+                // innermost stream axis with the new column-chunk axis.
+                result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    reordered, grouped, vec![4], cropped.clone())) as Box<dyn Node>);
+                result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    grouped, copy.output, vec![3], cropped.clone())) as Box<dyn Node>);
+            }
+            return Box::new(result);
+        }
+
         if output_dimension_to_tile == 1 {
             let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
@@ -4703,7 +4769,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     let flatten_2 = nodes::Flatten::new(interm_1, interm_2, vec![1]);
                     println!("Output dimension to tile: {}, input dimension to tile: {}", output_dimension_to_tile, input_dimension_to_tile);
                     let retile = nodes::Reshape::new(interm_2, interm_3, None, vec![0], vec![output_dimension_to_tile / self.hardware_tile_size], None);
-                    let promote_2 = nodes::Promote::new(interm_3, par_node.output, 1);
+                    // Restore the singleton physical axis removed above. Row
+                    // partitioning leaves a column vector (one column), so
+                    // every tile closes that innermost axis. Column partitioning
+                    // leaves a row vector (one row), closed only after its cols.
+                    let singleton_rank = if node.split_row { 0 } else { 1 };
+                    let promote_2 = nodes::Promote::new(interm_3, par_node.output, singleton_rank);
 
                     result.push(Box::new(flatten_1) as Box<dyn Node>);
                     result.push(Box::new(flatten_2) as Box<dyn Node>);
@@ -5276,6 +5347,16 @@ impl<'a> Downtiler<'a> {
         for par_idx in 0..ctx.pf {
             let mut par_node = node.clone();
             ctx.wire_copy(&mut par_node, par_idx);
+
+            // Whole row tiles are already in concatenation order. Remove
+            // the consumed chunk axis while keeping each physical row's
+            // column boundary. An inverse retile would strip two inner
+            // levels from a stream that was never block-shuffled.
+            if node.axis == AccumRetileAxis::Row && node.rank == 1 {
+                result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    par_node.input, par_node.output, vec![2], cropped.clone())) as Box<dyn Node>);
+                continue;
+            }
 
             let promote_to_buf = ChannelID::new();
 

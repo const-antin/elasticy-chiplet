@@ -4,19 +4,20 @@ Batch instances remain explicit. KV projections are evaluated once per KV head,
 then replayed for GQA. No implicit hardware tensor-parallel expansion is assumed.
 """
 import torch
+from math import prod
 from probe import mf, infer_broadcast
 from phase_support import PhasedStep
 from step_py.ops import (LinearOffChipLoad, RepeatStatic, Flatten, Bufferize,
-                         Streamify, Accum, Reshape)
+                         Streamify, Accum, Reshape, Parallelize, StaticReassemble, get_stream)
 from step_py.datatype import Tile, Float32
 from step_py.functions import accum_fn, init_fn
 
 
 def build_rolled(c, p, draft, context):
-    s = PhasedStep()
+    s = PhasedStep(tensor_parallel=c.tensor_parallel, phase_parallel_caps={2: 1})
     n, d, e = c.context_length+c.block_length, c.block_length, c.head_dim
     def mm(a, b):
-        return s.b(mf.Matmul(True), a, b)
+        return s.mm(a, b, True)
     def repeat(x, count):
         return Flatten(s.g, RepeatStatic(s.g, x, count, group_id=s.phase),
                        0, 1, group_id=s.phase)
@@ -85,20 +86,94 @@ def build_rolled(c, p, draft, context):
         v = handoff(dict(residual=x, queries=q, keys=k, values=vt), 4, 'attention')
         x, q, k, vt = (v[key] for key in ('residual', 'queries', 'keys', 'values'))
         groups = c.query_heads//c.kv_heads
-        probs = s.softmax(s.scale(mm(q, repeat(k, groups)), e**-.5))
-        store('probabilities0', probs)
-        per_head = mm(mm(probs, repeat(vt, groups)), heads(p['o'].split(e, dim=1)))
-        projected = Accum(s.g, per_head, Tile(shape=(d, c.hidden_size), tile_dtype=Float32()),
-                          accum_fn.Add(), init_fn.Zero(shape=(d, c.hidden_size), dtype=Float32()),
-                          accum_rank=1, write_back_mu=False, compute_bw=256, group_id=s.phase)
-        projected = Reshape(s.g, projected, chunk_size=1, reshape_rank=0,
-                            write_back_mu=False, group_id=s.phase)
+        kr, vr = repeat(k, groups), repeat(vt, groups)
+        ow = heads(p['o'].split(e, dim=1))
+        lanes = c.attention_parallel
+        def split_heads(value):
+            flat = Flatten(s.g, value, 0, get_stream(value).rank, group_id=s.phase)
+            route = Parallelize(s.g, flat, parallelize_rank=0,
+                                num_consumers=lanes, group_id=s.phase)
+            result = []
+            for lane in range(lanes):
+                part = (route, lane)
+                shape = get_stream(value).shape
+                for axis in range(get_stream(value).rank):
+                    chunk = prod(shape[axis+1:]) // lanes
+                    part = Reshape(s.g, part, chunk_size=max(1, chunk), reshape_rank=0,
+                                   write_back_mu=False, group_id=s.phase)
+                result.append(part)
+            return result
+        if lanes == 1:
+            qs, ks, vs, os = [q], [kr], [vr], [ow]
+        else:
+            qs, ks, vs, os = map(split_heads, (q, kr, vr, ow))
+        probabilities, partials = [], []
+        for qh, kh, vh, oh in zip(qs, ks, vs, os):
+            probs = s.softmax(s.scale(mm(qh, kh), e**-.5))
+            probabilities.append(probs)
+            per_head = mm(mm(probs, vh), oh)
+            projected = Accum(s.g, per_head, Tile(shape=(d, c.hidden_size), tile_dtype=Float32()),
+                              accum_fn.Add(), init_fn.Zero(shape=(d, c.hidden_size), dtype=Float32()),
+                              accum_rank=1, write_back_mu=False, compute_bw=256, group_id=s.phase)
+            partials.append(Reshape(s.g, projected, chunk_size=1, reshape_rank=0,
+                                    write_back_mu=False, group_id=s.phase))
+        if lanes == 1:
+            store('probabilities0', probabilities[0])
+        else:
+            flat = [Flatten(s.g, value, 0, get_stream(value).rank, group_id=s.phase)
+                    for value in probabilities]
+            merged = StaticReassemble(s.g, flat, merge_rank=0, group_id=s.phase)
+            shape = get_stream(q).shape
+            for axis in range(get_stream(q).rank):
+                merged = Reshape(s.g, merged, chunk_size=prod(shape[axis+1:]), reshape_rank=0,
+                                 write_back_mu=False, group_id=s.phase)
+            store('probabilities0', merged)
+        projected = partials[0]
+        for partial in partials[1:]:
+            projected = s.add(projected, partial)
         store('attention', projected)
         residual = handoff(dict(residual=s.add(x, projected)), 5, 'mlp')['residual']
         post = norm(residual, s.load(p['post_norm']), c.hidden_size)
         store('post_norm', post)
-        mlp = mm(s.mul(s.u(mf.Silu(), mm(post, s.load(p['gate']))),
-                       mm(post, s.load(p['up']))), s.load(p['down']))
+        if c.schedule == 'rolled-staged':
+            v = handoff(dict(residual=residual, post=post), 6, 'mlp_gate_up')
+            residual, post = v['residual'], v['post']
+        if c.mlp_partition == 'intermediate':
+            width = c.intermediate_size // c.tensor_parallel
+            values = dict(residual=residual)
+            def lane_mm(a, b, lane):
+                node = s.b(mf.Matmul(True), a, b)
+                s.g.nodes[node]['tensor_parallel_lane'] = lane
+                sa, sb = get_stream(a), get_stream(b)
+                s.g.graph['tensor_parallel_gemms'].append(dict(
+                    phase=s.phase, m=sa.stream_dtype.shape[0], n=sb.stream_dtype.shape[0],
+                    k=sa.stream_dtype.shape[1], requested=c.tensor_parallel,
+                    degree=1, partition='intermediate', lane=lane,
+                    compute_node_ids=[node.instance_id]))
+                return node
+            for lane in range(c.tensor_parallel):
+                lo, hi = lane*width, (lane+1)*width
+                local = s.materialize(post)
+                gate = lane_mm(local, s.load(p['gate'][lo:hi]), lane)
+                up = lane_mm(local, s.load(p['up'][lo:hi]), lane)
+                values[f'activation{lane}'] = s.mul(s.u(mf.Silu(), gate), up)
+            values = handoff(values, 7, 'mlp_down')
+            residual = values['residual']
+            partials = [lane_mm(values[f'activation{lane}'],
+                               s.load(p['down'][:, lane*width:(lane+1)*width]), lane)
+                        for lane in range(c.tensor_parallel)]
+            while len(partials) > 1:
+                partials = [s.add(partials[i], partials[i+1]) if i+1 < len(partials)
+                            else partials[i] for i in range(0, len(partials), 2)]
+            mlp = partials[0]
+        else:
+            activated = s.mul(s.u(mf.Silu(), mm(post, s.load(p['gate']))),
+                              mm(post, s.load(p['up'])))
+            if c.schedule == 'rolled-staged':
+                # Published cut: 16x9728 bf16 plus 16x2560 residual = 384 KiB.
+                v = handoff(dict(residual=residual, activated=activated), 7, 'mlp_down')
+                residual, activated = v['residual'], v['activated']
+            mlp = mm(activated, s.load(p['down']))
         store('mlp', mlp)
         # The skip branch must hold the whole hidden row until the MLP's first
         # output tile, which depends on all of it; FIFO slack alone deadlocks.

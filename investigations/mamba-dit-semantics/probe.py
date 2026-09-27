@@ -110,6 +110,17 @@ def reference(w, image, t, label):
 class Step:
     def __init__(self):
         self.g = MultiDiGraph()
+        timing = os.environ.get('MODEL_COMPUTE_TIMING', 'unlimited')
+        if timing not in ('unlimited', 'tile'):
+            raise ValueError('MODEL_COMPUTE_TIMING must be unlimited or tile')
+        self.g.graph['compute_timing'] = dict(mode=timing,
+            gemm_flops_per_cycle=8192 if timing == 'tile' else 1000000000,
+            other_ops_per_cycle=256 if timing == 'tile' else 1000000000)
+
+    def compute_bandwidth(self, fn):
+        timing = self.g.graph['compute_timing']
+        return timing['gemm_flops_per_cycle' if isinstance(fn, mf.Matmul)
+                      else 'other_ops_per_cycle']
 
     def load(self, x):
         x = x.detach().float().reshape(1, -1) if x.ndim < 2 else x.detach().float()
@@ -117,10 +128,10 @@ class Step:
                                  tile_row=x.shape[0], tile_col=x.shape[1], par_dispatch=2048)
 
     def u(self, fn, x):
-        return UnaryMap(self.g, x, fn, write_back_mu=False, compute_bw=1000000000)
+        return UnaryMap(self.g, x, fn, write_back_mu=False, compute_bw=self.compute_bandwidth(fn))
 
     def b(self, fn, a, b):
-        return BinaryMap(self.g, a, b, fn, write_back_mu=False, compute_bw=1000000000)
+        return BinaryMap(self.g, a, b, fn, write_back_mu=False, compute_bw=self.compute_bandwidth(fn))
 
     def add(self, a, b): return self.b(mf.Add(), a, b)
     def mul(self, a, b): return self.b(mf.Mul(), a, b)
