@@ -10,3 +10,7 @@ These are measured slices, not full PMU/system improvements. Deferred full-core 
 ## Arithmetic with original rule expansion retained
 
 A more representative slice includes two competing bank writers, eight conditional write sites each, original split attributes,256-bit payloads, completion FIFOs, and backpressure. Only addition changes. Both versions retain515 generated rules. Baseline9.619s/16.472GB allocation; packed5.307s/7.895GB (1.81× time,52% less allocation). Cycle comparison PASS131072cycles: writer completion counts and rotating bank contents match every cycle. Peak RSS did not improve (364→414MB); allocation reduction is not a peak-memory guarantee.
+
+## Pure decoder inside split-rule arbitration
+
+A16-entry pure lookup decoder drives bank selection inside the unchanged split structure. Four conditional call sites yield35 rules: inline0.481s versus noinline0.426s; PASS131072cycle/backpressure comparisons. Eight sites yield515 rules: inline was manually stopped at134.201s (exit-15, no completed baseline), whereas noinline completed5.725s/7.969GB allocation with515rules. This demonstrates superlinear interaction between decoder expressions and scheduling in a synthetic slice. It is a censored timing comparison, not a measured whole-PMU speedup; the515-rule pair has not passed equivalence because its baseline did not finish. The smaller comparison addresses the risk that hiding pure expressions could alter arbitration. Whole-PMU gates remain required.

@@ -23,6 +23,10 @@ m=re.search(r'([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys',log)
 if m:result.update(time_real_seconds=float(m[1]),user_cpu_seconds=float(m[2]),system_cpu_seconds=float(m[3]))
 m=re.search(r'GC\s+time\s+([\d.]+)s\s+\(\s*([\d.]+)s elapsed',log)
 if m:result.update(gc_cpu_seconds=float(m[1]),gc_wall_seconds=float(m[2]))
+schedule=d/'bsv/mkSynthBSV_PMU.sched'
+if schedule.exists():result['generated_rules']=len(re.findall(r'^Rule:',schedule.read_text(),re.M))
+result['artifacts']={str(f.relative_to(d)):{'bytes':f.stat().st_size,'mtime':f.stat().st_mtime} for f in (d/'bsv').iterdir() if f.suffix in ('.bo','.ba','.sched')}
+result['timing_scope']='Cold mkSynthBSV_PMU build including package dependencies; per-module mtimes and verbose stages retained.'
 (d/'memory-after.txt').write_text(subprocess.run(['memory_pressure','-Q'],capture_output=True,text=True).stdout)
 (d/'core-result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result),flush=True)
 

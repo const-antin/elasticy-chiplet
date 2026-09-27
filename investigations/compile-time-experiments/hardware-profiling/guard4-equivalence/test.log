@@ -1,0 +1,129 @@
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/pmu-build-profile/guard4-equivalence
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+checking package dependencies
+compiling /tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv
+code generation for mkOldBank starts
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 32, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/OldBank.bsv", line 36, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F' can never
+  fire.
+Elaborated module file created: /tmp/pmu-build-profile/guard4-equivalence/mkOldBank.ba
+compiling /tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv
+code generation for mkNewBank starts
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 33, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F' can never
+  fire.
+Warning: "/tmp/pmu-build-profile/guard4-equivalence/NewBank.bsv", line 37, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F' can never
+  fire.
+Elaborated module file created: /tmp/pmu-build-profile/guard4-equivalence/mkNewBank.ba
+code generation for module_mapped starts
+Elaborated module file created: /tmp/pmu-build-profile/guard4-equivalence/module_mapped.ba
+compiling /tmp/pmu-build-profile/guard4-equivalence/BankEquivalence.bsv
+code generation for mkBankEquivalence starts
+Elaborated module file created: /tmp/pmu-build-profile/guard4-equivalence/mkBankEquivalence.ba
+All packages are up to date.
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/pmu-build-profile/guard4-equivalence
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+Bluesim object created: /tmp/pmu-build-profile/guard4-equivalence/mkBankEquivalence.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/guard4-equivalence/mkOldBank.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/guard4-equivalence/mkNewBank.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/guard4-equivalence/module_mapped.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/guard4-equivalence/model_mkBankEquivalence.{h,o}
+Simulation shared library created: /tmp/pmu-build-profile/guard4-equivalence/test.so
+Simulation executable created: /tmp/pmu-build-profile/guard4-equivalence/test
+PASS131072cycle comparisons
