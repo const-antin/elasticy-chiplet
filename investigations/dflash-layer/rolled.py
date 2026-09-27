@@ -13,6 +13,14 @@ from step_py.datatype import Tile, Float32
 from step_py.functions import accum_fn, init_fn
 
 
+def clip_global_closure(s, value):
+    """Match an explicitly flattened consumer without altering tensor axes."""
+    rank = get_stream(value).rank
+    value = Flatten(s.g, value, rank, rank, group_id=s.phase)
+    value.max_rank = rank + 1  # implicit control closure, outside tensor shape
+    return value
+
+
 def build_rolled(c, p, draft, context):
     s = PhasedStep(tensor_parallel=c.tensor_parallel, phase_parallel_caps={2: 1})
     n, d, e = c.context_length+c.block_length, c.block_length, c.head_dim
@@ -52,9 +60,11 @@ def build_rolled(c, p, draft, context):
     rot = torch.zeros(e, e)
     for j in range(e//2):
         rot[j+e//2, j], rot[j, j+e//2] = -1, 1
-    def rope(x, co, si, count):
-        return s.add(s.mul(x, constant(co, count)),
-                     s.mul(mm(x, constant(rot.T, count)), constant(si, count)))
+    def rope(x, co, si, count, flattened_q=False):
+        co, si, rotation = (constant(v, count) for v in (co, si, rot.T))
+        if flattened_q:
+            co, si, rotation = (clip_global_closure(s, v) for v in (co, si, rotation))
+        return s.add(s.mul(x, co), s.mul(mm(x, rotation), si))
     for batch in range(c.batch_size):
         def store(name, value):
             s.store(f'b{batch}.{name}', value)
@@ -81,7 +91,12 @@ def build_rolled(c, p, draft, context):
         v = handoff(dict(residual=x, normalized=a, keys=k, values=vt), 3, 'q_projection')
         x, a, k, vt = (v[key] for key in ('residual', 'normalized', 'keys', 'values'))
         q = mm(repeat(a, c.query_heads), heads(p['q'].split(e)))
-        q = rope(norm(q, constant(p['q_norm'], c.query_heads), e), cos[-d:], sin[-d:], c.query_heads)
+        flattened_q = s.g.graph['tensor_parallel_gemms'][-1]['degree'] > 1
+        q_norm = constant(p['q_norm'], c.query_heads)
+        if flattened_q:
+            q_norm = clip_global_closure(s, q_norm)
+        q = rope(norm(q, q_norm, e), cos[-d:], sin[-d:], c.query_heads,
+                 flattened_q=flattened_q)
         store('q0', q)
         v = handoff(dict(residual=x, queries=q, keys=k, values=vt), 4, 'attention')
         x, q, k, vt = (v[key] for key in ('residual', 'queries', 'keys', 'values'))
@@ -132,8 +147,14 @@ def build_rolled(c, p, draft, context):
         for partial in partials[1:]:
             projected = s.add(projected, partial)
         store('attention', projected)
+        flattened_attention = lanes > 1 or flattened_q
+        if flattened_attention:
+            x = clip_global_closure(s, x)
         residual = handoff(dict(residual=s.add(x, projected)), 5, 'mlp')['residual']
-        post = norm(residual, s.load(p['post_norm']), c.hidden_size)
+        post_weight = s.load(p['post_norm'])
+        if flattened_attention:
+            post_weight = clip_global_closure(s, post_weight)
+        post = norm(residual, post_weight, c.hidden_size)
         store('post_norm', post)
         if c.schedule == 'rolled-staged':
             v = handoff(dict(residual=residual, post=post), 6, 'mlp_gate_up')
@@ -142,6 +163,8 @@ def build_rolled(c, p, draft, context):
             width = c.intermediate_size // c.tensor_parallel
             values = dict(residual=residual)
             def lane_mm(a, b, lane):
+                if flattened_attention:
+                    b = clip_global_closure(s, b)
                 node = s.b(mf.Matmul(True), a, b)
                 s.g.nodes[node]['tensor_parallel_lane'] = lane
                 sa, sb = get_stream(a), get_stream(b)
