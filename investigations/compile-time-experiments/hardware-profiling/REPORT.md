@@ -76,3 +76,7 @@ Additional source-candidate runtime checks passed: 65,536 eviction mask/rank com
 First class: start18:54:52, BSV_PMU.bo19:04:19, mkSynthBSV_PMU.ba19:22:02, mkDamNode.ba19:25:02, node.so19:28:56:34m04 total. Second class: start18:54:52, BSV_PMU.bo19:04:20, PMU.ba19:21:51, DamNode.ba19:25:05, node.so19:29:41:34m49 total.
 
 Approximate stage shares:9.5minutes before core (dependencies/schedulers/routers/etc.),17.5–17.7minutes PMU core (51–52%),3minutes remaining BSV groups/system,4–4.6minutes Bluesim C++generation/compilation/link. These are wall-clock intervals inferred from artifacts under concurrent compilation, not isolated CPU measurements. Even a10x PMU-only speedup yields only about1.85x complete-node speedup. The full-system10x target requires improvements beyond that core.
+
+## Later production sample (2026-09-26 20:32 PDT)
+
+Read-only one-second sample of BSC19769 after29minutes: physical footprint19.4GiB, peak19.4GiB.157main-thread samples included45evacuate and5ISyntax_cmpE frames. This is an instantaneous snapshot, not a whole-run GC fraction. It reinforces that psRSS understates actual compressed/swapped allocation and that a third fullcore compiler is unsafe. No production scheduling changes were made.
