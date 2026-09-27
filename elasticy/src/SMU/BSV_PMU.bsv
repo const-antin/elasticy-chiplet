@@ -109,6 +109,15 @@ typedef struct {
     Bool emit_now;
 } PMUStoreControl deriving (Bits, Eq, FShow);
 
+// Share this pure priority encoder across its callers; no state or rule changes.
+(* noinline *)
+function UInt#(7) firstShuffleBucket(Bit#(128) mask);
+    UInt#(7) result = 0;
+    for (Integer i = 127; i >= 0; i = i - 1)
+        if (mask[i] == 1) result = fromInteger(i);
+    return result;
+endfunction
+
 function PMUFrameId frpsMaxIdx(LocKind k);
     return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS) - 1)
                               : fromInteger(valueOf(FRAMES_PER_SET) - 1);
@@ -382,12 +391,6 @@ module mkBSV_PMU#(
     Vector#(128, Reg#(VPStorageLoc)) vr_shuffle_tails <- replicateM(mkRegU);
     Vector#(128, Reg#(VPStorageLoc)) vr_shuffle_final_tile <- replicateM(mkRegU);
 
-    function UInt#(7) firstShuffleBucket(Bit#(128) mask);
-        UInt#(7) result = 0;
-        for (Integer i = 127; i >= 0; i = i - 1)
-            if (mask[i] == 1) result = fromInteger(i);
-        return result;
-    endfunction
     // A self-loop token may arrive in the cycle that its final head is stored.
     Wire#(Maybe#(Tuple2#(UInt#(7), VPStorageLoc))) w_new_row_head <- mkDWire(tagged Invalid);
     function VPStorageLoc snapshotRowHead(UInt#(7) index);
