@@ -700,8 +700,11 @@ impl Module for Pmu {
                                 // the promoted terminator and the end token land
                                 // together, as in dfsim.
                                 //
-                                // `self_loop_repeat > 0` means codegen folded an
-                                // external `RepeatStatic` on the token loop into
+                                // Only promoting repeats add a level. A closed
+                                // identity loop also uses count=1 internally,
+                                // but preserves the original stop hierarchy.
+                                // A promoting replay folds an external
+                                // `RepeatStatic` on the token loop into
                                 // this PMU. dfsim keeps that node, and its `Ref`
                                 // handling (`repeat_static.rs`, mirrored by
                                 // `ref_message_for_repeat`) bumps the final
@@ -713,7 +716,7 @@ impl Module for Pmu {
                                 // carries the bumped `st`, and adding another
                                 // would double-count.
                                 let folded_repeat_bump =
-                                    if cfg.self_loop_repeat > 0 { 1 } else { 0 };
+                                    if cfg.self_loop_repeat > 0 && cfg.self_loop_promotes { 1 } else { 0 };
                                 let is_last = idx == last_idx;
                                 let stop_out = if !is_last {
                                     tstop
@@ -1032,6 +1035,48 @@ mod tests {
             accum_reduces_t_st_level: false,
             token_promotes_t_st_level: false,
             passthrough: false,
+        }
+    }
+
+    #[test]
+    fn nonparallel_identity_repeat_respects_promotes_flag() {
+        for (count, promotes, expected_stop) in [(0, false, 2), (1, false, 2), (1, true, 3)] {
+            let mut sim = Simulation::new();
+            let data_in = sim.fifo::<ChannelMessage>();
+            let token_in = sim.fifo::<ChannelMessage>();
+            let data_out = sim.fifo::<ChannelMessage>();
+            let token_out = sim.fifo::<ChannelMessage>();
+            let pmu = Rc::new(Pmu::new(gid(), data_in.clone(), token_in.clone(),
+                data_out.clone(), token_out.clone()));
+            let mut config = cfg();
+            config.self_loop_repeat = count;
+            config.self_loop_promotes = promotes;
+            config.storage_limit = 5;
+            pmu.reconfigure(Some(config));
+            sim.add_module(pmu);
+            for (i, (stop, end)) in [(0,0),(2,1)].into_iter().enumerate() {
+                data_in.enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(i as i64)),
+                    stop,end,7,gid()));
+                data_in.commit(); sim.run(2);
+            }
+            assert!(token_out.not_empty());
+            token_in.enq(token_out.first()); token_in.commit();
+            token_out.deq(); token_out.commit();
+            let mut observed = Vec::new();
+            for _ in 0..60 {
+                sim.run(1);
+                if data_out.not_empty() {
+                    observed.push(data_out.first()); data_out.deq(); data_out.commit();
+                }
+            }
+            assert_eq!(observed.len(),2);
+            for (i,msg) in observed.iter().enumerate() {
+                let ChannelMessageBody::Inner((Data::Tile(tile),stop,end,tst))=&msg.body else {panic!("expected tile")};
+                assert_eq!(*tile,Tile::from_scalar(i as i64));
+                assert_eq!(*stop,if i==1 {expected_stop} else {0},"count={count}, promotes={promotes}");
+                assert_eq!(*end,if i==1 {1} else {0});
+                assert_eq!(*tst,7);
+            }
         }
     }
 

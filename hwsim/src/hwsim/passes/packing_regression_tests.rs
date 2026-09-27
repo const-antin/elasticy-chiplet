@@ -317,9 +317,9 @@ fn lowered_gemm_core_is_seeded_and_codegen_keeps_all_five_slots() {
             for &id in &core.1[..2] {
                 let b = nodes[id].as_any().downcast_ref::<Bufferize>().unwrap();
                 assert_eq!(b.token_outputs, b.token_requests);
-                assert_eq!(b.self_loop_repeat, (size / 16) as u8);
+                assert_eq!(b.self_loop_repeat, (size / 16) as u16);
                 let PMUCfg::Bufferize { repeat_count, repeat_promotes, token_input_idx, token_output_idx, .. } = cfgs[&nodes[id].get_id()] else { panic!("buffer config") };
-                assert_eq!(repeat_count, (size / 16) as u8);
+                assert_eq!(repeat_count, (size / 16) as u16);
                 assert!(repeat_promotes, "count-one replay must promote physical stop level");
                 assert_eq!((token_input_idx, token_output_idx), (DISABLED_PMU_TOKEN_PORT, DISABLED_PMU_TOKEN_PORT));
             }

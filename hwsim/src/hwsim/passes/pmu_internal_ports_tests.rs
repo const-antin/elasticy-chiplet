@@ -121,9 +121,8 @@ fn annealing_keeps_supported_internal_pmu_credit_loops() {
 
 #[test]
 fn external_pmu_feedback_still_consumes_ports() {
-    // repeat=0 is the physical token round trip; passthrough also disables
-    // internal replay in hardware even if a repeat count is present in the IR.
-    for (repeats, folded, passthrough) in [(0, false, false), (3, false, true), (0, true, false)] {
+    // A transformed reference stream still needs its physical round trip.
+    for (repeats, folded, passthrough) in [(0, true, false)] {
         let (graph, groups, _) = fixture(repeats, folded, passthrough);
         assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
         assert!(!port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
@@ -146,5 +145,90 @@ fn repeat_in_another_group_is_not_internal() {
     for ch in tokens {
         assert!(ports.ch_to_port.contains_key(&ch));
         assert!(ports.ch_to_dst.contains_key(&ch));
+    }
+}
+
+#[test]
+fn passthrough_has_no_reference_feedback_ports_or_targets() {
+    for repeats in [0, 3] {
+        let (graph, groups, tokens) = fixture(repeats, false, true);
+        let internal = internal_pmu_token_channels(&graph, &groups[0].1);
+        assert!(tokens.iter().all(|ch| internal.contains(ch)));
+        assert!(port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
+        let ports = port_assignment::assign_ports(&graph, &groups, 4);
+        for ch in &tokens {
+            assert!(!ports.ch_to_port.contains_key(ch));
+            assert!(!ports.ch_to_dst.contains_key(ch));
+        }
+        let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
+        let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane, 0);
+        let PMUCfg::Bufferize { token_input_idx, token_output_idx, passthrough, .. } =
+            &cfgs[&graph[0].get_id()] else { panic!("expected Bufferize") };
+        assert!(*passthrough);
+        assert_eq!((*token_input_idx,*token_output_idx),(DISABLED_PMU_TOKEN_PORT,DISABLED_PMU_TOKEN_PORT));
+        let dir=std::env::temp_dir().join(format!("hwsim-passthrough-no-ref-{}-{repeats}",std::process::id()));
+        let mut codegen=ConvertPackedToDynamicBluespecPass::new(16,dir.to_string_lossy().into_owned());
+        let placement=(0..groups.len()).map(|g|(g,(0,g))).collect();
+        codegen.convert_to_bluespec(&graph,&groups,&placement);
+        let routes=std::fs::read_to_string(dir.join("bluesim_channel_map.json")).unwrap();
+        for ch in &tokens { assert!(!routes.contains(&format!("{:?}",ch))); }
+        let bsv=std::fs::read_to_string(dir.join("PackedConfigs.bsv")).unwrap();
+        assert!(bsv.contains("token_output_idx: 0 /* internal PMU token loop; no physical port */"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+#[should_panic(expected="passthrough PMU cannot expose a reference stream")]
+fn passthrough_rejects_observed_reference_output() {
+    let (mut graph,groups,tokens)=fixture(0,false,true);
+    graph.push(Box::new(nodes::Printer::new(tokens[0])));
+    internal_pmu_token_channels(&graph,&groups[0].1);
+}
+
+#[test]
+fn direct_identity_ref_loop_uses_internal_nonpromoting_replay() {
+    for accum in [None, Some(4)] {
+        let (mut graph, groups, tokens) = fixture(0, false, false);
+        let pmu=graph[0].as_any_mut().downcast_mut::<nodes::Bufferize>().unwrap();
+        pmu.storage_limit=Some(5);
+        pmu.accum_rank=accum;
+        pmu.accum_reduces_t_st_level=accum.is_some();
+        pmu.token_promotes_t_st_level=true;
+        let internal=internal_pmu_token_channels(&graph,&groups[0].1);
+        assert!(tokens.iter().all(|ch|internal.contains(ch)));
+        assert!(port_assignment::group_fits_ports(&graph,&groups[0].1,&groups[0].2,4));
+        let ports=port_assignment::assign_ports(&graph,&groups,4);
+        let in_lane=ports.ch_to_dst.iter().map(|(&ch,&(_,lane))|(ch,lane)).collect();
+        let cfgs=collect_pmu_cfg_for_group(&graph,&groups[0].1,&ports.ch_to_port,&in_lane,0);
+        let PMUCfg::Bufferize {repeat_count,repeat_promotes,storage_limit,accum_rank,
+            accum_reduces_t_st_level,token_promotes_t_st_level,token_input_idx,token_output_idx,..}=
+            &cfgs[&graph[0].get_id()] else {panic!("expected PMU")};
+        assert_eq!((*repeat_count,*repeat_promotes),(1,false));
+        assert_eq!(*storage_limit,5);
+        assert_eq!(*accum_rank,accum.map(u32::from));
+        assert_eq!(*accum_reduces_t_st_level,accum.is_some());
+        assert!(*token_promotes_t_st_level);
+        assert_eq!((*token_input_idx,*token_output_idx),(DISABLED_PMU_TOKEN_PORT,DISABLED_PMU_TOKEN_PORT));
+        assert_eq!(graph[0].as_any().downcast_ref::<nodes::Bufferize>().unwrap().self_loop_repeat,0,
+            "logical DFSIM stream must not gain a singleton axis");
+        let dir=std::env::temp_dir().join(format!("hwsim-identity-ref-{}-{accum:?}",std::process::id()));
+        let mut codegen=ConvertPackedToDynamicBluespecPass::new(16,dir.to_string_lossy().into_owned());
+        let placement=(0..groups.len()).map(|g|(g,(0,g))).collect();
+        codegen.convert_to_bluespec(&graph,&groups,&placement);
+        let bsv=std::fs::read_to_string(dir.join("PackedConfigs.bsv")).unwrap();
+        assert!(bsv.contains("RepeatConfig { count: 1, rank: 1, promotes: False }"));
+        let routes=std::fs::read_to_string(dir.join("bluesim_channel_map.json")).unwrap();
+        for ch in tokens {assert!(!routes.contains(&format!("{:?}",ch)));}
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn observed_direct_reference_loop_is_not_internal() {
+    for count in [0,1,3] {
+        let (mut graph,groups,tokens)=fixture(count,false,false);
+        graph.push(Box::new(nodes::Printer::new(tokens[0])));
+        assert!(internal_pmu_token_channels(&graph,&groups[0].1).is_empty());
     }
 }

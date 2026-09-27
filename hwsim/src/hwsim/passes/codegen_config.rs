@@ -127,10 +127,12 @@ pub fn closes_bufferize_token_loop(
 /// by the group's FIFO lanes and routing ports. Keep them in the logical graph
 /// for dfsim, but omit them from packing, lane assignment and routing together.
 ///
-/// Only closed loops are eligible: a direct self-loop with internal replay
-/// enabled, or a RepeatStatic folded into the PMU in this same group. A direct
-/// loop with repeat=0 still uses external feedback. Passthrough disables the
-/// hardware's internal replay, and a repeat in another group cannot be folded.
+/// Only closed loops are eligible: an unobserved direct self-loop, or a
+/// RepeatStatic folded into the PMU in this same group. A direct loop with
+/// repeat=0 becomes one internal replay without adding a rank. Passthrough disables the
+/// hardware's reference stream entirely: a closed direct passthrough token loop
+/// is logical bookkeeping only and must not allocate a physical port. A repeat
+/// in another group cannot be folded.
 pub fn internal_pmu_token_channels(
     nodes: &[Box<dyn Node>],
     node_ids: &[usize],
@@ -138,17 +140,37 @@ pub fn internal_pmu_token_channels(
     let mut internal = HashSet::new();
     for &idx in node_ids {
         let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() else { continue; };
-        if b.passthrough || b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
+        if b.passthrough {
+            // Passthrough is a data-only, self-draining FIFO in BSV: it emits
+            // neither references nor a reference End. A physical target would
+            // eagerly open a hybrid connection that can never close.
+            let closed = b.token_outputs.len() == 1 && b.token_requests == b.token_outputs;
+            let unobserved = closed && nodes.iter().enumerate().all(|(other_idx, other)|
+                other_idx == idx || !other.get_inputs().contains(&b.token_outputs[0]));
+            assert!(unobserved,
+                "passthrough PMU cannot expose a reference stream; expected an unobserved direct token self-loop");
+            internal.insert(b.token_outputs[0]);
+            continue;
+        }
+        if b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
             continue;
         }
         let folded_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
-        let direct_internal = b.self_loop_repeat > 0 && b.token_outputs == b.token_requests;
+        let direct_internal = closed_direct_pmu_token_loop(nodes, b);
         if direct_internal || folded_repeat > 0 {
             internal.insert(b.token_outputs[0]);
             internal.insert(b.token_requests[0]);
         }
     }
     internal
+}
+
+/// A direct reference return may be hidden only if no other node observes it.
+/// Keep the logical graph unchanged; this predicate governs physical emission.
+fn closed_direct_pmu_token_loop(nodes: &[Box<dyn Node>], b: &nodes::Bufferize) -> bool {
+    b.token_outputs.len() == 1 && b.token_requests == b.token_outputs
+        && nodes.iter().all(|other| other.get_id() == b.get_id()
+            || !other.get_inputs().contains(&b.token_outputs[0]))
 }
 
 /// Disabled physical token index. Rustsim treats an out-of-range index as
@@ -1172,7 +1194,13 @@ pub fn collect_pmu_cfg_for_group(
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
             let token_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
-            let repeat_count = if b.self_loop_repeat > 0 {
+            // Identity feedback is physically internal, but unlike a real
+            // RepeatStatic(1) it must not introduce a singleton rank.
+            let identity_feedback = !b.passthrough && b.self_loop_repeat == 0
+                && token_repeat == 0 && closed_direct_pmu_token_loop(nodes, b);
+            let repeat_count = if identity_feedback {
+                1
+            } else if b.self_loop_repeat > 0 {
                 b.self_loop_repeat
             } else {
                 token_repeat
@@ -1354,7 +1382,7 @@ pub fn collect_pmu_cfg_for_group(
                 // Promote whenever a repeat exists: a `RepeatStatic` emits its last
                 // (only) copy at `st+1` even for count==1 (`c==0==num_repeats-1`),
                 // so the inlined buffer must promote too — `> 0`, not `> 1`.
-                repeat_promotes: repeat_count > 0,
+                repeat_promotes: repeat_count > 0 && !identity_feedback,
                 accum_reduces_t_st_level: b.accum_reduces_t_st_level,
                 token_promotes_t_st_level: b.token_promotes_t_st_level,
                 parallel,
