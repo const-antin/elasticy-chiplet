@@ -1,0 +1,70 @@
+{
+  "driver": 57352,
+  "children": [
+    {
+      "pid": 57354,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9f18c063a521/node.so mkDamNode --script_name node --creation_time 1790478058 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57355,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9f18c063a521/node.so mkDamNode --script_name node --creation_time 1790478058 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57356,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/ec570e0daf5a/node.so mkDamNode --script_name node --creation_time 1790475988 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57357,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/b7be448516fc/node.so mkDamNode --script_name node --creation_time 1790478084 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57358,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9ea74373ac1d/node.so mkDamNode --script_name node --creation_time 1790484069 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57359,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/b7be448516fc/node.so mkDamNode --script_name node --creation_time 1790478084 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57360,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9ea74373ac1d/node.so mkDamNode --script_name node --creation_time 1790484069 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57361,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/fd1680d1a667/node.so mkDamNode --script_name node --creation_time 1790484193 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57362,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/ec570e0daf5a/node.so mkDamNode --script_name node --creation_time 1790475988 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57363,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9f18c063a521/node.so mkDamNode --script_name node --creation_time 1790478058 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57364,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9f18c063a521/node.so mkDamNode --script_name node --creation_time 1790478058 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57365,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9ea74373ac1d/node.so mkDamNode --script_name node --creation_time 1790484069 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57366,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/7fcd6893fd9d/node.so mkDamNode --script_name node --creation_time 1790476022 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57367,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9f18c063a521/node.so mkDamNode --script_name node --creation_time 1790478058 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57368,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/ec570e0daf5a/node.so mkDamNode --script_name node --creation_time 1790475988 +mock-tensor-writes +mock-tensor-reads"
+    },
+    {
+      "pid": 57369,
+      "command": "/Users/konstantinhossfeld/bluespec_compiler/bin/core/bluetcl /Users/konstantinhossfeld/bluespec_compiler/lib/tcllib/bluespec/bluesim.tcl -quiet -- /private/tmp/model-stall-diagnostics/9f18c063a521/node.so mkDamNode --script_name node --creation_time 1790478058 +mock-tensor-writes +mock-tensor-reads"
+    }
+  ],
+  "signal": "SIGTERM"
+}
