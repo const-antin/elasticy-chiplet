@@ -3,7 +3,15 @@
 Baseline source: fc2d79c6. Independent route candidate: 2845a99b.
 Production integration is never modified by these experiments.
 
-## Current status
+## Frozen end-to-end measurement
+
+User requested a freeze after the completed bounded tests. Hardware is frozen at `c96c2d2f15358963bd470cedfdec11f982ccd1d6`: routing, shuffle bucket, metadata renderer, and scalar-width-1 packed addition. Baseline is `fc2d79c6`. No further candidate exploration. The old automatic full-core worker was stopped before it launched.
+
+`whole_node.py prepare baseline` and `prepare combined` produced immutable source snapshots in `/tmp/pmu-whole-node-profile/{baseline,combined}/source`, with file hashes and the exact bsc-contrib revision. After explicit parent coordination (production builds and model simulations have priority), run `whole_node.py run baseline`, then `whole_node.py run combined`. Each starts with an absent build directory, uses the same existing build_node runner and diagnostic-only compiler wrapper, and includes dependencies, synthesized BSV, Bluesim C++, native compile/link, and ABI probe. Settings match production: monolithic-n4-4x4, class 9ea74373ac1d (six endpoints), scalar1, tile16, hybrid, C++ O0, ordinary link, two link jobs. No cache reuse. This measures a complete representative node class, not all six classes of the full system. Full-system claims require additional accounting.
+
+Results: command.json, snapshot.json, build.log, result.json, memory-before.txt under each variant. Existing four functional fixtures and schedule comparison remain required before accepting the candidate. No full-node or full-core candidate results exist yet.
+
+## Previous diagnostic plan (superseded)
 
 The experimental worktree contains independent routing (2845a99b), pure shuffle priority encoder (5b73c73d), and metadata renderer (abdd44f9) candidates. The deferred full-core comparison uses immutable combined-pure (routing, bucket, packed add), baseline, and routing-only snapshots; metaRender remains separate. Full-core benchmark is deferred until the production queue finishes and memory headroom permits. Micros do NOT establish whole-core or system speedups.
 

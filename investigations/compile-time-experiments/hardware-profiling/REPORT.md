@@ -40,7 +40,7 @@ Small fanout example mirrored Maybe#Message -> Message.body union -> Data union,
 
 ## Pending escalation
 
-Prepared isolated baseline and packed-priority full source snapshots plus benchmark_core.py. This measures only mkSynthBSV_PMU with actual five-endpoint NODE_LAYOUT and production flags, verbose stages/RTSstats/peakRSS. Not launched: adding a third~10GiB compiler while two are active would intensify swapping. Reserve a heavyweight slot before running. Need whole-core before/after and existing loan/2,304tile spill regressions before applying proposed patch. No checks, capacities, bandwidth, synthesis boundaries or runtime behavior intentionally changed.
+Prepared isolated baseline and packed-priority full source snapshots plus benchmark_core.py. This measures only mkSynthBSV_PMU with actual five-endpoint NODE_LAYOUT and production flags, verbose stages/RTSstats/peakRSS. Not launched: adding a third~10GiB compiler while two are active would intensify swapping. The automatic worker has been stopped following the user’s optimization freeze. See README.md for the complete-node baseline/combined measurement plan, immutable snapshots, and coordination gate. Need whole-core before/after and existing loan/2,304tile spill regressions before applying proposed patch. No checks, capacities, bandwidth, synthesis boundaries or runtime behavior intentionally changed.
 
 Files: refined-results.jsonl (filter exit0; early syntax-error probes retained), scaling-results.jsonl, union-results.jsonl, equivalence-{5,6}/test.log, packed-route.patch, benchmark_core.py. Live stack samples /tmp/bsc-profile-95427.txt and /tmp/bsc-profile-95428.txt.
 
