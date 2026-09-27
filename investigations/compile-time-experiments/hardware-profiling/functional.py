@@ -1,7 +1,7 @@
 """Run unchanged spill fixtures with the same NODE_LAYOUT/flags as the core benchmark."""
 from pathlib import Path
 import argparse,json,subprocess,os,re,hashlib
-p=argparse.ArgumentParser();p.add_argument('variant',choices=['baseline','packed-noinline']);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('variant',choices=['baseline','packed-noinline','combined-pure']);a=p.parse_args()
 root=Path('/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/pmu-compile-experiments');base=Path('/tmp/pmu-worktree-profile');d=base/a.variant
 core=json.loads((d/'command.json').read_text());common=core[2:-3];common=[x for x in common if x not in ['-u','-show-schedule','-show-stats']]
 # The prepared core command begins with time -l then bsc. Keep its exact defines.

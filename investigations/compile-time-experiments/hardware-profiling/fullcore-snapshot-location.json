@@ -2,5 +2,15 @@
   "path": "/tmp/pmu-worktree-profile",
   "baseline": "fc2d79c6",
   "candidate": "PMUTypes packed priority + noinline only",
-  "cold_dependencies": true
+  "cold_dependencies": true,
+  "sequence": [
+    "combined-pure",
+    "baseline",
+    "packed-noinline"
+  ],
+  "combined_commits": [
+    "2845a99b",
+    "5b73c73d",
+    "d9237058"
+  ]
 }

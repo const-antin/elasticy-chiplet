@@ -1,7 +1,7 @@
 """Run sequentially only during a naturally memory-safe production-build window."""
 from pathlib import Path
 import argparse,shutil,subprocess,time,json,re,hashlib,os
-p=argparse.ArgumentParser();p.add_argument('variant',choices=['baseline','packed-priority','packed-noinline']);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('variant',choices=['baseline','packed-priority','packed-noinline','combined-pure']);a=p.parse_args()
 root=Path('/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration');base=Path('/tmp/pmu-worktree-profile');d=base/a.variant
 for sub in ['bsv','cxx']:(d/sub).mkdir(exist_ok=True)
 paths=[str(d/'src')]+[str(x) for x in sorted((d/'src').rglob('*')) if x.is_dir()]+[str(d/'layout')]

@@ -5,13 +5,13 @@ Production integration is never modified by these experiments.
 
 ## Current status
 
-The experimental worktree contains independent routing (2845a99b), pure shuffle priority encoder (5b73c73d), and metadata renderer (abdd44f9) candidates. The deferred full-core comparison still uses immutable baseline and routing-only snapshots. Full-core benchmark is deferred until the production queue finishes and memory headroom permits. Micros do NOT establish whole-core or system speedups.
+The experimental worktree contains independent routing (2845a99b), pure shuffle priority encoder (5b73c73d), and metadata renderer (abdd44f9) candidates. The deferred full-core comparison uses immutable combined-pure (routing, bucket, packed add), baseline, and routing-only snapshots; metaRender remains separate. Full-core benchmark is deferred until the production queue finishes and memory headroom permits. Micros do NOT establish whole-core or system speedups.
 
 Measured candidates and rejected cases are in REPORT.md and BANK-CANDIDATES.md; raw timing JSONL files and equivalence logs are adjacent. Earlier exploratory scripts use `/tmp/pmu-build-profile` for fixtures and scratch output. The documented full-core snapshots use `/tmp/pmu-worktree-profile`; each variant has a source hash manifest, exact compiler command, and captured machine memory status. See fullcore-snapshot-location.json.
 
 ## Full-core experiment
 
-`benchmark_core.py packed-noinline`, then `benchmark_core.py baseline`, sequentially in an otherwise idle compiler window. Both snapshots start with cold dependency caches; scalar bits=1, 16x16 tile, GRID_N=1, five-endpoint NODE_LAYOUT, hybrid fabric. No checks disabled. The worker waits for three safe memory samples and never signals production. `functional.py` uses the same flags/cache for existing MMU loan/return and 2304-tile local+neighbor+offchip fixtures, checking PASS markers, offchip counters, and synthesis boundaries. Runner compares complete runtime logs after normalizing only snapshot paths.
+`benchmark_core.py combined-pure`, then `benchmark_core.py baseline`, then `benchmark_core.py packed-noinline`, sequentially in an otherwise idle compiler window. All snapshots start with cold dependency caches; scalar bits=1, 16x16 tile, GRID_N=1, five-endpoint NODE_LAYOUT, hybrid fabric. No checks disabled. The worker waits for three safe memory samples and never signals production. `functional.py` uses the same flags/cache for existing MMU loan/return and 2304-tile local+neighbor+offchip fixtures, checking PASS markers, offchip counters, and synthesis boundaries. Runner compares complete runtime logs after normalizing only snapshot paths.
 
 ## Bank experiments
 
