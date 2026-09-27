@@ -6,3 +6,7 @@
 - Rejected: making128-entry dynamic row-head selector noinline,16calls0.284→1.244s and0.677→3.017GB allocation (worse). No source change.
 
 These are measured slices, not full PMU/system improvements. Deferred full-core run still measures baseline versus routing-only snapshots; combining extra candidates requires a new named manifest and separate run.
+
+## Arithmetic with original rule expansion retained
+
+A more representative slice includes two competing bank writers, eight conditional write sites each, original split attributes,256-bit payloads, completion FIFOs, and backpressure. Only addition changes. Both versions retain515 generated rules. Baseline9.619s/16.472GB allocation; packed5.307s/7.895GB (1.81× time,52% less allocation). Cycle comparison PASS131072cycles: writer completion counts and rotating bank contents match every cycle. Peak RSS did not improve (364→414MB); allocation reduction is not a peak-memory guarantee.
