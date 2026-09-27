@@ -106,6 +106,8 @@ pub struct BufferNode {
     accum_buf: Vec<TaggedTile>,
     /// Current write position within accum_buf (wraps at sub-piece boundaries).
     accum_pos: usize,
+    /// Logical stop of the latest accepted contribution (including RMW).
+    accum_last_t_st: u8,
 
     // --- Retile mode state ---
     retile_config: Option<RetileConfig>,
@@ -242,6 +244,7 @@ impl BufferNode {
             token_promotes_t_st_level,
             accum_buf: Vec::new(),
             accum_pos: 0,
+            accum_last_t_st: 0,
             retile_config,
             retile_rank,
             row_chains: Vec::new(),
@@ -309,6 +312,7 @@ impl BufferNode {
     /// *Drain*: when the drain threshold is reached, the last tile is added,
     ///          its `st` is set to `st - 1`, and the chunk is finalized.
     fn accum_ingest(&mut self, t: TaggedTile, ar: u8) {
+        self.accum_last_t_st = t.t_st;
         let eff = ar.saturating_sub(1);
         // eff=0 only when ar=1; keep drain at st>=1 so we do not drain every tile.
         let drain_at = if eff == 0 { 1 } else { eff };
@@ -369,27 +373,23 @@ impl BufferNode {
         }
     }
 
-    /// Force-finalize the running accumulator when the data input ends with
-    /// data still buffered. Mirrors [`Self::accum_ingest`]'s drain branch as
-    /// if a virtual trigger tile with `st = accum_rank` (one rank higher than
-    /// the regular drain threshold `ar - 1`, with `data = 0` so it does not
-    /// perturb the running sum) had just arrived: the last buffered tile's
-    /// `st` is bumped to `ar - 1` and `t_st` is decremented when this
-    /// accumulator collapses a logical (t_st-tracked) dim. The chunk is
-    /// then promoted into `current_chunk` and finalised so the partial
-    /// result is emitted on `data_output` instead of being lost.
-    ///
-    /// No-op when not in accum mode or when the accumulator is already empty.
+    /// End closes a pending arithmetic reduction just as BSV_PMU's
+    /// nonparallel forced drain: virtual stop npDrain(ar)+1, then remove
+    /// one physical level. Preserve the latest store's logical stop, with
+    /// the normal logical-reduction transform when enabled. Inner tiles
+    /// retain their existing boundaries. Empty drains are a no-op.
     fn force_drain_accum_on_close(&mut self) {
         let Some(ar) = self.accum_rank else { return };
         if self.accum_buf.is_empty() {
             return;
         }
         let last = self.accum_buf.last_mut().expect("accum_buf non-empty");
-        last.st = ar.saturating_sub(1);
-        if self.accum_reduces_t_st_level {
-            last.t_st = last.t_st.saturating_sub(1);
-        }
+        last.st = ar.saturating_sub(1).max(1);
+        last.t_st = if self.accum_reduces_t_st_level {
+            self.accum_last_t_st.saturating_sub(1)
+        } else {
+            self.accum_last_t_st
+        };
         self.current_chunk = std::mem::take(&mut self.accum_buf);
         self.finalize_chunk();
         self.accum_pos = 0;
@@ -542,6 +542,10 @@ impl BufferNode {
                         }
                     }
                     Message::End => {
+                        // Gather has already delivered every complete tile;
+                        // flush PMU arithmetic before any reference End can
+                        // retire this phase, exactly as direct data input.
+                        self.force_drain_accum_on_close();
                         self.data_input_ended = true;
                     }
                     Message::Ref(_) => {
@@ -1420,6 +1424,68 @@ use super::*;
     use graphviz_rust::print;
     use crate::hwsim::hwsim_df::data::Tile;
 use crate::hwsim::hwsim_df::test_utils::test_utils::*;
+
+    fn accum_fixture(ar: u8, logical: bool) -> BufferNode {
+        let mut pb = ProgramBuilder::default();
+        let (_, rd) = pb.unbounded::<Message>();
+        let (so, _) = pb.unbounded::<Message>();
+        let (st, rt) = pb.unbounded::<Message>();
+        BufferNode::new(1, rd, so, rt, st, 0, None, Some(ar), logical, false)
+    }
+
+    fn tagged(data: u128, st: u8, t_st: u8) -> TaggedTile {
+        TaggedTile {tile: Tile {data}, st, t_st}
+    }
+
+    #[test]
+    fn accum_end_flush_uses_latest_logical_stop_and_preserves_inner_boundaries() {
+        for logical in [false, true] {
+            let mut node = accum_fixture(4, logical);
+            for t in [tagged(1, 1, 1), tagged(2, 2, 2),
+                      tagged(10, 1, 6), tagged(20, 2, 7)] {
+                node.accum_ingest(t, 4);
+            }
+            node.force_drain_accum_on_close();
+            assert_eq!(node.buffers[&0], vec![tagged(11,1,1), tagged(22,3,if logical {6} else {7})]);
+            assert!(node.accum_buf.is_empty());
+            assert_eq!(node.pending_refs.len(), 1);
+            node.force_drain_accum_on_close();
+            assert_eq!(node.pending_refs.len(), 1, "End must not duplicate a drain");
+        }
+    }
+
+    #[test]
+    fn accum_end_flush_rank_one_retains_minimum_drain_boundary() {
+        let mut node = accum_fixture(1, false);
+        node.accum_ingest(tagged(3,0,4),1);
+        node.accum_ingest(tagged(5,0,6),1);
+        node.force_drain_accum_on_close();
+        assert_eq!(node.buffers[&0], vec![tagged(8,1,6)]);
+    }
+
+    #[test]
+    fn accum_end_flush_from_gather_bridge_precedes_reference_retirement() {
+        let mut node = accum_fixture(4, false);
+        // This unit fixture exercises only the in-memory data bridge.
+        node.token_request_ended = true;
+        node.retile_bridge.extend([Message::Tile(tagged(3,2,4)),
+            Message::Tile(tagged(5,2,6)), Message::End]);
+        assert!(node.accept_all_inputs_from_bridge());
+        assert!(node.data_input_ended);
+        assert!(node.accum_buf.is_empty());
+        assert_eq!(node.buffers[&0], vec![tagged(8,3,6)]);
+        assert_eq!(node.pending_refs.len(),1);
+        assert!(!node.token_response_end_emitted);
+        assert!(!node.data_output_end_emitted);
+    }
+
+    #[test]
+    fn accum_end_flush_empty_creates_no_reference() {
+        let mut node = accum_fixture(4,false);
+        node.force_drain_accum_on_close();
+        assert!(node.buffers.is_empty());
+        assert!(node.pending_refs.is_empty());
+    }
 
     #[test]
     fn internal_repeat_preserves_singleton_axis() {

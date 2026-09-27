@@ -57,10 +57,17 @@ impl Context for Accum {
                     wait_until(&self.time, el.time);
                     let data = self.input.dequeue(&self.time).unwrap().data;
                     if matches!(data, Message::End) {
-                        debug_assert!(
-                            self.acc.is_none(),
-                            "Accum: End arrived with non-empty accumulator"
-                        );
+                        // Match the hardware arithmetic accumulator: End closes
+                        // a partial reduction, then follows its result. Enqueue
+                        // may block, preserving this order under backpressure.
+                        if let Some(tile) = self.acc.take() {
+                            enqueue_now(&self.time, &self.output, Message::Tile(TaggedTile {
+                                tile,
+                                st: self.rank,
+                                t_st: 0,
+                            }));
+                            self.time.incr_cycles(1);
+                        }
                         enqueue_now(&self.time, &self.output, Message::End);
                         self.time.incr_cycles(1);
                         return;
