@@ -41,6 +41,8 @@ endfunction
 // The only wide logic: input selection, simple generated values, metadata
 // replacement and output selection. No wide register, queue, accumulator or
 // payload-holding pipeline exists anywhere in this module.
+// Keep repeated renderers combinational while sharing compiler elaboration.
+(* noinline *)
 function ChannelMessageBits metaRender(MetaResult r, Scalar fill,
                                       Vector#(NUM_PORTS, Maybe#(ChannelMessageBits)) inputs);
     ChannelMessage source = unpack(fromMaybe(0, inputs[r.input_port]));
