@@ -35,3 +35,9 @@ Corrected strict/numerically validated model input is artifacts/parallelize-flat
 ### Successful bounded placement probe
 
 A20k-packing/1k-annealing probe completed all7phases and code generation. It reused the proven ordinary rank3 full-stream PMU on context1→2 and inserted17proper rank15 boundaries elsewhere. See placement-probe.json for source/config hashes, full crossing classifications and phase resource counts. The original1M-packing run remains separate. This proves compiler placement/codegen success; hardware replay is still required.
+
+### Hardware replay started
+
+Runtime config /tmp/dflash-boundary-replay/runtime-config.json; logs run/chip_*.log; live monitor progress.json. Uses existing6native diagnostic node copies, scalar1/tile16, original2read/1write refill and original tensor-read/write mock flags. Native numerical and strictDFSIM validation remain separate. There are31tensor readers and0metadata readers; no control data is mocked. All critical diagnostic and production cache hashes were checked before launch.
+
+First startup omitted the prior mock flags and failed atcycle247 because serialized native f32 words are not256bit hardware address images. Failed logs preserved in run-startup-format-failure. Restart restored original flags, then showed thousands of successful DATA_OUT events. Hardware completion remains pending. See hardware-launch.json for hashes/settings and reproducible runtime command.
