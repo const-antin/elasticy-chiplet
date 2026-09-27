@@ -20,7 +20,7 @@ for stem,marker in [('MMUSpillEndpointTest','PASS embedded MMU three endpoint lo
  assert 'ENDPOINT_CONFIG_APPLIED' in log
  assert 'Dequeuing from empty fifo' not in log.split('ENDPOINT_CONFIG_APPLIED',1)[1]
  if stem=='MMUEmbeddedLargeSpillTest':
-  counters=re.findall(r'OFFCHIP_TRANSACTIONS stores=(\d+) reads=(\d+)',log)
+  counters=re.findall(r'Off-chip tiles:\s+(\d+) written, (\d+) read',log)
   assert any(int(s)>0 and int(r)>0 for s,r in counters)
  header=(d/'cxx'/f'{top}.h').read_text();mmu=(d/'cxx/mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors.h').read_text()
  assert 'MOD_mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors ' in header
