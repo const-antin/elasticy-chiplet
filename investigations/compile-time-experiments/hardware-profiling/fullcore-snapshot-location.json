@@ -1,0 +1,6 @@
+{
+  "path": "/tmp/pmu-worktree-profile",
+  "baseline": "fc2d79c6",
+  "candidate": "PMUTypes packed priority + noinline only",
+  "cold_dependencies": true
+}

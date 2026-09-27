@@ -1,0 +1,4 @@
+{"calls": 44, "variant": "baseline", "wall": 3.145030665997183, "exit": 0, "allocated": 5740172376, "residency": 38386200, "rss": 325959680}
+{"calls": 44, "variant": "packed-priority", "wall": 1.1946355830004904, "exit": 0, "allocated": 2891994352, "residency": 26336888, "rss": 324517888}
+{"calls": 88, "variant": "baseline", "wall": 5.987315792008303, "exit": 0, "allocated": 10665914200, "residency": 125459312, "rss": 326877184}
+{"calls": 88, "variant": "packed-priority", "wall": 2.211103917012224, "exit": 0, "allocated": 4893700776, "residency": 44986032, "rss": 328941568}

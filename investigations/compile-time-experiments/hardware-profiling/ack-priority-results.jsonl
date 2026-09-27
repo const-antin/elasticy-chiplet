@@ -1,0 +1,4 @@
+{"n": 8, "variant": "action-union", "wall": 0.2933067500125617, "exit": 0, "allocated": 638093856, "residency": 7487216, "rss": 316784640}
+{"n": 8, "variant": "explicit-owner", "wall": 0.2761303340084851, "exit": 0, "allocated": 672552896, "residency": 7324776, "rss": 316833792}
+{"n": 32, "variant": "action-union", "wall": 0.4747005419922061, "exit": 0, "allocated": 1188738424, "residency": 15819640, "rss": 316850176}
+{"n": 32, "variant": "explicit-owner", "wall": 0.40596737500163727, "exit": 0, "allocated": 979599360, "residency": 16353472, "rss": 315801600}

@@ -1,0 +1,11 @@
+--- /tmp/pmu-build-profile/baseline/src/SCU/Operators/UnifiedMeta.bsv	2026-09-25 16:52:40
++++ /tmp/pmu-build-profile/more-candidates/src/SCU/Operators/UnifiedMeta.bsv	2026-09-26 19:53:26
+@@ -41,6 +41,8 @@
+ // The only wide logic: input selection, simple generated values, metadata
+ // replacement and output selection. No wide register, queue, accumulator or
+ // payload-holding pipeline exists anywhere in this module.
++// Reuse one combinational rendering boundary without adding storage or latency.
++(* noinline *)
+ function ChannelMessageBits metaRender(MetaResult r, Scalar fill,
+                                       Vector#(NUM_PORTS, Maybe#(ChannelMessageBits)) inputs);
+     ChannelMessage source = unpack(fromMaybe(0, inputs[r.input_port]));

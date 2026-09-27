@@ -1,0 +1,11 @@
+--- /tmp/pmu-build-profile/baseline/src/Interconnect/HybridVCTypes.bsv	2026-09-25 19:48:20
++++ /tmp/pmu-build-profile/more-candidates/src/Interconnect/HybridVCTypes.bsv	2026-09-26 19:33:24
+@@ -93,6 +93,8 @@
+     Bool reverse_path;
+ } HybridControl deriving (Bits, Eq, FShow);
+ 
++// Pure combinational boundary; no buffering or cycle latency.
++(* noinline *)
+ function HybridDirection hybridRoute(Location here, Location target, Bool reverse_path);
+     HybridDirection result = HLocal;
+     if (reverse_path) begin

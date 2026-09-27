@@ -1,0 +1,57 @@
+diff --git a/elasticy/src/SMU/BSV_PMU.bsv b/elasticy/src/SMU/BSV_PMU.bsv
+index ebc6d445..7a054e87 100644
+--- a/elasticy/src/SMU/BSV_PMU.bsv
++++ b/elasticy/src/SMU/BSV_PMU.bsv
+@@ -1762,6 +1762,10 @@ module mkBSV_PMU#(
+         Bool remote_upd_ok = storeRemoteUpdateReady(loc);
+ 
+         Bool updated_mem = False;
++        // Select the mutually exclusive predecessor update before invoking the
++        // split bank writer once. Repeating the split at every call site makes
++        // the compiler form a cross-product of branches in this store rule.
++        Maybe#(Tuple2#(Bit#(ON_ADDR_W), NextKind)) next_kind_write = tagged Invalid;
+ 
+         if (!token_blocked && remote_upd_ok && is_local) begin
+             if (loc_map.kind == LOC_ONCHIP) begin
+@@ -1773,12 +1777,12 @@ module mkBSV_PMU#(
+                 rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
+ 
+                 if (loc.idx > 0) begin
+-                    writeNextKind(onAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
++                    next_kind_write = tagged Valid tuple2(onAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
+                 end else if (rg_last_written matches tagged Valid .lw) begin
+                     if (vpLocIsLocal(lw, px, py)) begin
+                         VPMapping lw_map = w_lw_vp_map;
+                         if (lw_map.kind == LOC_ONCHIP) begin
+-                            writeNextKind(onAddr(lw_map.set, lw.idx), NEXT_SET);
++                            next_kind_write = tagged Valid tuple2(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                             mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                             `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->on: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                      $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
+@@ -1829,7 +1833,7 @@ module mkBSV_PMU#(
+                                 // for lw's frame or its deferred NONE later
+                                 // clobbers this NEXT_SET (GH #2 wedge #2).
+                                 cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
+-                                writeNextKind(onAddr(lw_map.set, lw.idx), NEXT_SET);
++                                next_kind_write = tagged Valid tuple2(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                                 mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                                 `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->oc: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                          $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
+@@ -1862,7 +1866,7 @@ module mkBSV_PMU#(
+                         // Remote successor: no local pending is refreshed at
+                         // all, so cancel a stale one of either kind.
+                         cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
+-                        writeNextKind(onAddr(lw_map.set, lw.idx), NEXT_SET);
++                        next_kind_write = tagged Valid tuple2(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                         mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                         `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->remote: prev vp=%0d idx=%0d set=%0d -> next vp=%0d owner=(%0d,%0d)",
+                                  $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp, loc.x, loc.y));
+@@ -2188,6 +2192,8 @@ module mkBSV_PMU#(
+             end
+ 
+         end
++        if (next_kind_write matches tagged Valid {.next_addr, .next_kind})
++            writeNextKind(next_addr, next_kind);
+     endrule
+ 
+     function Action publishParallelAccumResult(StopToken reduced_st, EndToken et);
