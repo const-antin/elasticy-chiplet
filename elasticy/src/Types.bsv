@@ -24,15 +24,20 @@ function Tile scalar_to_tile(Scalar s);
 endfunction
 
 function Tile add_tile (Tile a, Tile b);
-  Integer w = valueOf(SCALAR_W);
-  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
-  Tile out = 0;
-  for (Integer i = 0; i < n; i = i + 1) begin
-    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
-    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
-    out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
+  // Int#(1) addition is modulo two independently in each tile lane.
+  // Skip constructing 256 scalar expressions for the one-bit simulation mode.
+  if (valueOf(SCALAR_W) == 1) return a ^ b;
+  else begin
+    Integer w = valueOf(SCALAR_W);
+    Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+    Tile out = 0;
+    for (Integer i = 0; i < n; i = i + 1) begin
+      Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+      Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+      out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
+    end
+    return out;
   end
-  return out;
 endfunction
 
 function Tile sub_tile (Tile a, Tile b);

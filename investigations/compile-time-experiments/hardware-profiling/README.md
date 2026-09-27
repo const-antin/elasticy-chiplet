@@ -5,7 +5,7 @@ Production integration is never modified by these experiments.
 
 ## Current status
 
-Only routing packed+noinline is applied in this worktree. Full-core benchmark is deferred until the production queue finishes and memory headroom permits. Micros do NOT establish whole-core or system speedups.
+The experimental worktree contains independent routing (2845a99b), pure shuffle priority encoder (5b73c73d), and metadata renderer (abdd44f9) candidates. The deferred full-core comparison still uses immutable baseline and routing-only snapshots. Full-core benchmark is deferred until the production queue finishes and memory headroom permits. Micros do NOT establish whole-core or system speedups.
 
 Measured candidates and rejected cases are in REPORT.md and BANK-CANDIDATES.md; raw timing JSONL files and equivalence logs are adjacent. Earlier exploratory scripts use `/tmp/pmu-build-profile` for fixtures and scratch output. The documented full-core snapshots use `/tmp/pmu-worktree-profile`; each variant has a source hash manifest, exact compiler command, and captured machine memory status. See fullcore-snapshot-location.json.
 

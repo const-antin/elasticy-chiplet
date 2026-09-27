@@ -1,0 +1,22 @@
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/pmu-build-profile/tile-equivalence
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+checking package dependencies
+compiling /tmp/pmu-build-profile/tile-equivalence/TileEquivalence.bsv
+code generation for mkTileEquivalence starts
+Elaborated module file created: /tmp/pmu-build-profile/tile-equivalence/mkTileEquivalence.ba
+All packages are up to date.
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/pmu-build-profile/tile-equivalence
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+Bluesim object created: /tmp/pmu-build-profile/tile-equivalence/mkTileEquivalence.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/tile-equivalence/model_mkTileEquivalence.{h,o}
+Simulation shared library created: /tmp/pmu-build-profile/tile-equivalence/test.so
+Simulation executable created: /tmp/pmu-build-profile/tile-equivalence/test
+PASS65536tile comparisons and all four one-bit truth-table inputs

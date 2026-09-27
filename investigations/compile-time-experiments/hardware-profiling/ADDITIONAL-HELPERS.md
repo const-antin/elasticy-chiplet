@@ -1,0 +1,8 @@
+# Additional pure helper candidates
+
+- `firstShuffleBucket`: four actual call sites,128-entry priority search. Pure combinational noinline:0.448→0.276s (1.62×), allocation0.920→0.600GB.32-call stress1.752→0.294s.65536 comparisons PASS including every one-hot/one-clear mask and zero/all ones. Commit5b73c73d.
+- `metaRender`:12-call slice7.812→5.958s,24.550→21.327GB allocation, includes package overhead.65536 runtime comparisons PASS and raw padding bits identical. Commitabdd44f9. Wholeoperator measurements still needed.
+- `add_tile` in scalar-width1 mode:256 signed1-bit lane additions are exactly XOR. Four-call slice1.671→0.197s (8.48×), allocation3.311→0.474GB;16-call6.004→0.221s. Actual patched function compared against baseline for65536 inputs at each width1 and4 (fallback), both PASS. No interfaces/rules/state changes. Wider scalar implementations remain unchanged.
+- Rejected: making128-entry dynamic row-head selector noinline,16calls0.284→1.244s and0.677→3.017GB allocation (worse). No source change.
+
+These are measured slices, not full PMU/system improvements. Deferred full-core run still measures baseline versus routing-only snapshots; combining extra candidates requires a new named manifest and separate run.
