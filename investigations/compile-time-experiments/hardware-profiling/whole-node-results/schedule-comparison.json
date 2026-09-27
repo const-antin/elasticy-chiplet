@@ -1,0 +1,9 @@
+{
+  "candidate": "combined",
+  "baseline_rules": 368,
+  "candidate_rules": 368,
+  "added_rules": [],
+  "removed_rules": [],
+  "changed_blocking_rules": [],
+  "method_schedule_text_identical": true
+}

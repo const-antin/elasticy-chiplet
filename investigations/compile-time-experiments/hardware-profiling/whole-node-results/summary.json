@@ -1,0 +1,167 @@
+{
+  "scope": "One complete representative six-endpoint node class 9ea74373ac1d, not six-class whole system",
+  "variants": {
+    "baseline": {
+      "revision": "fc2d79c6",
+      "wall_seconds": 4185.9791831970215,
+      "user_cpu": 3329.22,
+      "system_cpu": 168.18,
+      "compiler_allocated_bytes": [
+        5014142963600,
+        194286165472
+      ],
+      "compiler_max_residency_bytes": [
+        7001505928,
+        1640395672
+      ],
+      "compiler_total_memory_MiB": [
+        19429,
+        4338
+      ],
+      "peak_RSS": null,
+      "ABI_recovery": {
+        "abi_probe_passed": true,
+        "recovery_seconds": 0.41356706619262695,
+        "no_rebuild": true,
+        "original_result_preserved": true,
+        "failure_classification": "Sandbox denied Unix socket bind after successful BSV and native link",
+        "peak_rss_status": "Unavailable: original /usr/bin/time sysctl denied; no fabricated replacement",
+        "descriptor": {
+          "lanes": 50,
+          "data_words": 19,
+          "config_words": 256,
+          "width": 2,
+          "height": 3,
+          "transport_mode": 1,
+          "data_bits": 603,
+          "control_bits": 473,
+          "data_vcs": 5,
+          "data_depth": 2,
+          "control_depth": 2,
+          "skid_slots": 5,
+          "grid_x": 4,
+          "grid_y": 4
+        }
+      }
+    },
+    "combined": {
+      "revision": "c96c2d2f15358963bd470cedfdec11f982ccd1d6",
+      "wall_seconds": 996.2448136806488,
+      "user_cpu": 1008.79,
+      "system_cpu": 13.12,
+      "compiler_allocated_bytes": [
+        1831195594048,
+        159335889672
+      ],
+      "compiler_max_residency_bytes": [
+        1401773832,
+        1678985840
+      ],
+      "compiler_total_memory_MiB": [
+        3411,
+        4392
+      ],
+      "peak_RSS": null,
+      "ABI_recovery": {
+        "abi_probe_passed": true,
+        "recovery_seconds": 0.27072691917419434,
+        "no_rebuild": true,
+        "original_result_preserved": true,
+        "failure_classification": "Sandbox denied Unix socket bind after successful BSV and native link",
+        "peak_rss_status": "Unavailable: original /usr/bin/time sysctl denied; no fabricated replacement",
+        "descriptor": {
+          "lanes": 50,
+          "data_words": 19,
+          "config_words": 256,
+          "width": 2,
+          "height": 3,
+          "transport_mode": 1,
+          "data_bits": 603,
+          "control_bits": 473,
+          "data_vcs": 5,
+          "data_depth": 2,
+          "control_depth": 2,
+          "skid_slots": 5,
+          "grid_x": 4,
+          "grid_y": 4
+        }
+      }
+    }
+  },
+  "fixtures": [
+    {
+      "test": "MMUSpillEndpointTest",
+      "byte_identical_runtime_logs": true,
+      "baseline": {
+        "sha256": "fe5f70f741decff15be6f766855c06275764d327258c8e8b23a742175f319199",
+        "last_printed_time": null,
+        "PASS_lines": [
+          "PASS embedded MMU three endpoint loan/return forwarding"
+        ]
+      },
+      "combined": {
+        "sha256": "fe5f70f741decff15be6f766855c06275764d327258c8e8b23a742175f319199",
+        "last_printed_time": null,
+        "PASS_lines": [
+          "PASS embedded MMU three endpoint loan/return forwarding"
+        ]
+      }
+    },
+    {
+      "test": "MMUEmbeddedLargeSpillTest",
+      "byte_identical_runtime_logs": true,
+      "baseline": {
+        "sha256": "3fe01bd38890a1a57295250b891ce9777321769f4e81570d98f57f3dbe1be347",
+        "last_printed_time": 94550,
+        "PASS_lines": [
+          "PASS embedded 2304 tile spill payload/stop/End neighbor_stores=1024 neighbor_reads=1024"
+        ]
+      },
+      "combined": {
+        "sha256": "3fe01bd38890a1a57295250b891ce9777321769f4e81570d98f57f3dbe1be347",
+        "last_printed_time": 94550,
+        "PASS_lines": [
+          "PASS embedded 2304 tile spill payload/stop/End neighbor_stores=1024 neighbor_reads=1024"
+        ]
+      }
+    },
+    {
+      "test": "PMUInputCompletionTest",
+      "byte_identical_runtime_logs": true,
+      "baseline": {
+        "sha256": "46b3387842d32317b2ee60cf1d06fe0ccc41b39e29c51988545005f3f8d0d857",
+        "last_printed_time": 6650,
+        "PASS_lines": [
+          "PASS: accumulator consumed all input Ends before Shuffle reconfiguration"
+        ]
+      },
+      "combined": {
+        "sha256": "46b3387842d32317b2ee60cf1d06fe0ccc41b39e29c51988545005f3f8d0d857",
+        "last_printed_time": 6650,
+        "PASS_lines": [
+          "PASS: accumulator consumed all input Ends before Shuffle reconfiguration"
+        ]
+      }
+    },
+    {
+      "test": "PMUAccumWindowTimingTest",
+      "byte_identical_runtime_logs": true,
+      "baseline": {
+        "sha256": "72934b88acc7098c7ab81c4e7ee174c66b952b18063d879cb2e7dc6a3a3a3b8e",
+        "last_printed_time": 24790,
+        "PASS_lines": [
+          "PASS issuer timing requests=8 replies=8 outputs=4 update_cycles=27"
+        ]
+      },
+      "combined": {
+        "sha256": "72934b88acc7098c7ab81c4e7ee174c66b952b18063d879cb2e7dc6a3a3a3b8e",
+        "last_printed_time": 24790,
+        "PASS_lines": [
+          "PASS issuer timing requests=8 replies=8 outputs=4 update_cycles=27"
+        ]
+      }
+    }
+  ],
+  "wall_speedup": 4.201757565725063,
+  "CPU_speedup": 3.422414889765243
+}

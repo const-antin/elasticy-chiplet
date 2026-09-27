@@ -1,0 +1,22 @@
+[
+  "/usr/bin/time",
+  "-l",
+  "/opt/homebrew/opt/python@3.13/bin/python3.13",
+  "/tmp/pmu-whole-node-profile/combined/source/elasticy/sim/dam/build/build_node.py",
+  "--design",
+  "/tmp/pmu-whole-node-profile/combined/source/designs/monolithic-n4-4x4.json",
+  "--node-class",
+  "9ea74373ac1d",
+  "--transport-mode",
+  "hybrid",
+  "--scalar-bits",
+  "1",
+  "--opt-level",
+  "0",
+  "--link-mode",
+  "ordinary",
+  "--jobs",
+  "2",
+  "--build-dir",
+  "/tmp/pmu-whole-node-profile/combined/build"
+]

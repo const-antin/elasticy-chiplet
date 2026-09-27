@@ -1,7 +1,7 @@
 """Run unchanged spill fixtures with the same NODE_LAYOUT/flags as the core benchmark."""
 from pathlib import Path
 import argparse,json,subprocess,os,re,hashlib
-p=argparse.ArgumentParser();p.add_argument('variant',choices=['baseline','combined']);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('variant',choices=['baseline','combined']);p.add_argument('--verify-only',action='store_true');a=p.parse_args()
 base=Path('/tmp/pmu-whole-node-profile');variant=base/a.variant;root=variant/'source';d=variant/'build'
 assert (d/'model.json').exists(), 'Complete-node build must pass before regression gates'
 paths=sorted({str(f.parent) for tree in [root/'elasticy/src',root/'elasticy/res',root/'elasticy/bsc-contrib/Libraries',d/'layout'] for f in tree.rglob('*.bsv')})
@@ -14,7 +14,7 @@ for stem,marker in [('MMUSpillEndpointTest','PASS embedded MMU three endpoint lo
  try:
   top='mk'+stem;fixture=root/'elasticy/test'/f'{stem}.bsv';testdir=d/stem;testdir.mkdir(exist_ok=True)
   cmds=[('compile',common+['-u','-g',top,str(fixture)]),('link',common+['-e',top,'-Xc++','-O0','-Xc++','-fbracket-depth=4096','-parallel-sim-link','1','-o',str(testdir/'test')]),('run',[str(testdir/'test')])]
-  for name,cmd in cmds:
+  for name,cmd in ([] if a.verify_only else cmds):
    (testdir/f'{name}-command.json').write_text(json.dumps(cmd,indent=2))
    with (testdir/f'{name}.log').open('w') as f:
     subprocess.run(cmd,cwd=d,env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=3600)
@@ -24,7 +24,8 @@ for stem,marker in [('MMUSpillEndpointTest','PASS embedded MMU three endpoint lo
    assert 'ENDPOINT_CONFIG_APPLIED' in log
    assert 'Dequeuing from empty fifo' not in log.split('ENDPOINT_CONFIG_APPLIED',1)[1]
   if stem=='MMUEmbeddedLargeSpillTest':
-   counters=re.findall(r'Off-chip tiles:\s+(\d+) written, (\d+) read',log)
+   counters=re.findall(r'OFFCHIP_TRANSACTIONS stores=(\d+) reads=(\d+)',log)
+   if not counters: counters=re.findall(r'Off-chip tiles:\s+(\d+) written, (\d+) read',log)
    assert any(int(s)>0 and int(r)>0 for s,r in counters)
   header=(d/'cxx'/f'{top}.h').read_text();mmu=(d/'cxx/mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors.h').read_text()
   if stem.startswith('MMU'):assert 'MOD_mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors ' in header
