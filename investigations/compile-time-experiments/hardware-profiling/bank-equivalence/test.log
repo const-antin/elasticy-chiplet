@@ -1,0 +1,1482 @@
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/pmu-build-profile/bank-equivalence
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+checking package dependencies
+compiling /tmp/pmu-build-profile/bank-equivalence/OldBank.bsv
+code generation for mkOldBank starts
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_T_F_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_T_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_T_F_F_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_T_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_T_F_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_T_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 27, column 6: (G0021)
+  According to the generated schedule, rule `producer0_F_F_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_T_F_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_T_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_T_F_F_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_T_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_T_F_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_T_F_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_T_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_T_F_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_F_T_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_F_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_F_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_T_F_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_F_T_T_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_F_T_F_T' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_F_T_F_F' can
+  never fire.
+Warning: "/tmp/pmu-build-profile/bank-equivalence/OldBank.bsv", line 31, column 6: (G0021)
+  According to the generated schedule, rule `producer1_F_F_F_F_F_F_T_F' can
+  never fire.
+Elaborated module file created: /tmp/pmu-build-profile/bank-equivalence/mkOldBank.ba
+compiling /tmp/pmu-build-profile/bank-equivalence/NewBank.bsv
+code generation for mkNewBank starts
+Warning: "/tmp/pmu-build-profile/bank-equivalence/NewBank.bsv", line 10, column 25: (G0010)
+  Rule "initialize" was treated as more urgent than "writeHead". Conflicts:
+    "initialize" cannot fire before "writeHead":
+      calls to head.upd vs. head.upd
+    "writeHead" cannot fire before "initialize":
+      calls to head.upd vs. head.upd
+Warning: "/tmp/pmu-build-profile/bank-equivalence/NewBank.bsv", line 10, column 25: (G0010)
+  Rule "initialize" was treated as more urgent than "writeBody". Conflicts:
+    "initialize" cannot fire before "writeBody":
+      calls to body.upd vs. body.upd
+    "writeBody" cannot fire before "initialize":
+      calls to body.upd vs. body.upd
+Elaborated module file created: /tmp/pmu-build-profile/bank-equivalence/mkNewBank.ba
+compiling /tmp/pmu-build-profile/bank-equivalence/BankEquivalence.bsv
+code generation for mkBankEquivalence starts
+Elaborated module file created: /tmp/pmu-build-profile/bank-equivalence/mkBankEquivalence.ba
+All packages are up to date.
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/pmu-build-profile/bank-equivalence
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+Bluesim object created: /tmp/pmu-build-profile/bank-equivalence/mkBankEquivalence.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/bank-equivalence/mkOldBank.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/bank-equivalence/mkNewBank.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/bank-equivalence/model_mkBankEquivalence.{h,o}
+Simulation shared library created: /tmp/pmu-build-profile/bank-equivalence/test.so
+Simulation executable created: /tmp/pmu-build-profile/bank-equivalence/test
+FAIL counts cycle    895 old 0000014b000000dd new 0000014b000000dc

@@ -1,0 +1,13 @@
+checking package dependencies
+compiling /tmp/pmu-build-profile/more-equivalence/MoreEquivalence.bsv
+code generation for mkMoreEquivalence starts
+Elaborated module file created: /tmp/pmu-build-profile/more-equivalence/mkMoreEquivalence.ba
+code generation for module_route_noinline starts
+Elaborated module file created: /tmp/pmu-build-profile/more-equivalence/module_route_noinline.ba
+All packages are up to date.
+Bluesim object created: /tmp/pmu-build-profile/more-equivalence/mkMoreEquivalence.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/more-equivalence/module_route_noinline.{h,o}
+Bluesim object created: /tmp/pmu-build-profile/more-equivalence/model_mkMoreEquivalence.{h,o}
+Simulation shared library created: /tmp/pmu-build-profile/more-equivalence/test.so
+Simulation executable created: /tmp/pmu-build-profile/more-equivalence/test
+PASS 65536 eviction mask/rank cases and131072 hybrid route comparisons
