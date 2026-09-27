@@ -124,10 +124,12 @@ typedef enum { DIR_N, DIR_S, DIR_W, DIR_E } PMUDir deriving (Bits, Eq, FShow);
 
 typedef 4 NUM_DIRS;
 
+(* noinline *)
 function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
                                           PMUCoord tx, PMUCoord ty);
 `ifdef NODE_LAYOUT
-    Maybe#(PMUDir) result = tagged Invalid;
+    // Keep the validity tag and direction packed across the priority mux.
+    Bit#(3) result = 0;
     for (Integer source = 0; source < valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS); source = source + 1) begin
         for (Integer target = 0; target < valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS); target = target + 1) begin
             Integer direction = layout_neighbor_route(source * valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS) + target);
@@ -135,10 +137,10 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
                 && fy == fromInteger(layout_neighbor_endpoint_y(source))
                 && tx == fromInteger(layout_neighbor_endpoint_x(target))
                 && ty == fromInteger(layout_neighbor_endpoint_y(target)))
-                result = tagged Valid unpack(fromInteger(direction));
+                result = fromInteger(direction + 4);
         end
     end
-    return result;
+    return unpack(result);
 `else
     // Control packets travel through memory endpoints, not the data routers
     // occupying holes. Cross-column travel therefore needs an MMU-bearing
