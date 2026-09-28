@@ -183,7 +183,7 @@ path via `HWSIM_PACK_REPLAY_SNAPSHOT` and the matching budget JSON above.
 The final snapshot can replay with repair disabled; use the derived-budget
 snapshot with repair enabled to repeat the second repair. Retain the existing
 six-core, boundary-MMU, graph, trace-volume, and placement-seed settings from
-the fit command. Hardware timing is still pending.
+the fit command. The subsequent hardware result is recorded below.
 
 ### Hardware outcome and remaining limits
 
@@ -197,8 +197,9 @@ library copies, so its library identity is not the comparison here.
 Production source traffic and GEMM work are unchanged: 15,477 read tiles and
 16,624 tile GEMMs. Thus source-memory roof utilization is 60.58%, and useful
 GEMM utilization is 8.13% of 16 MMUs at one tile GEMM/cycle. This compute metric
-excludes scalar/non-GEMM FLOPs. Runtime grants 15,541 reads/460 writes include
-control and diagnostic traffic. Numerical tests use real values; hardware
+excludes scalar/non-GEMM FLOPs. Runtime grants are 15,541 reads/460 writes; these exceed the production
+source counts and are not used as useful-work numerators. The excess reads
+have not been attributed to specific causes. Numerical tests use real values; hardware
 uses mock tensor payloads with real stream/control behavior.
 
 The two early shards lower recurrence's largest measured channel/destination
