@@ -59,7 +59,11 @@ backpressure as observed there but does not exclude congestion within the BSV
 routers and virtual channels.
 
 See `PLAN.md` for the diagnostic sequence. Static packing/link and dynamic
-phase analyses are in progress; no candidate performance change is adopted yet.
+phase analyses continue. The current hardware-passing Mamba selection uses
+Meta separation plus trace-volume placement: 12,975 execution cycles, 7.72%
+fewer than baseline, 59.64% of the source-read roof and 8.01% of scheduled
+GEMM peak. See `REPRODUCE.md` for its pinned reproduction procedure. DFlash
+candidates remain unselected until hardware completion.
 
 ## Local compute versus aggregate compute
 

@@ -25,5 +25,11 @@ The independently calculated wirelength is 310 and maximum directional load is
 
 Validation logs: `/tmp/placer-anchor-red.log` and
 `/tmp/placer-anchor-green.log`. The latter passed one focused release test.
-Full phased integration, serialized endpoint mapping, and hardware performance
-remain pending; the focused result does not establish end-to-end benefit.
+Full phased integration now passes for Mamba: phases contain 0/3/3/3/7/4
+fixed endpoints, all retaining their earlier coordinates. Every serialized
+connection resolves both endpoints; the independent emitted-route audit has
+zero missing edges. Its phase peaks of 1,200/192/108/288/1,936/672 tiles
+match the compiler objective (reported excess congestion plus one).
+Evidence: `/tmp/model-performance/mamba-anchor-placement/` and
+`/tmp/model-performance/mamba-anchor-routes.json`. Hardware replay is pending;
+correct accounting alone does not establish a performance improvement.

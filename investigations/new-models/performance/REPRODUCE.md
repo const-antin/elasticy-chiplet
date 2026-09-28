@@ -35,7 +35,11 @@ that they cannot silently change this selection. The selected config remains
 fixed even if a future search chooses another valid placement.
 
 Verification so far: performance and both baseline pin checks pass, including
-all decompressed instruction bytes. The underlying selected native, strict,
+all decompressed instruction bytes. The new wrapper also regenerated the exact
+pinned Mamba graph (all native numerical checks passed), and its strict
+real-reader simulation completed in 5,050 cycles. Evidence is in
+`/tmp/performance-wrapper-check/mamba/{generate.log,strict.log}`.
+The underlying selected native, strict,
 encoder and hardware stages have recorded successful runs. The complete new
 wrapper pipeline has not been rerun from a cold hardware checkout; no claim of
 such a run is made. No tensors or hardware build caches are included.
