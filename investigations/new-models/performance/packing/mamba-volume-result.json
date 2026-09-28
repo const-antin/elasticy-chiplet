@@ -20,6 +20,13 @@
   "global_done_cycle": 13549,
   "start_cycle": 326,
   "run_dir": "/tmp/model-performance/mamba-volume-replay/repro/mamba/hardware/run",
-  "selected": true,
-  "caveat": "Same graph and hardware; physical placement/codegen changes can affect spill/control traffic, and total grant counts are not identical. Mock tensor hardware timing."
+  "selected": false,
+  "caveat": "Same graph and hardware; physical placement/codegen changes can affect spill/control traffic, and total grant counts are not identical. Mock tensor hardware timing.",
+  "operator_config_audit": {
+    "baseline_configs": 317,
+    "candidate_configs": 317,
+    "differing_operator_configs": 0,
+    "normalization": "Only top-level id, targets, placement, order_index masked; remaining configuration bodies compared byte-for-byte."
+  },
+  "superseded_by": "mamba-meta-result.json"
 }
