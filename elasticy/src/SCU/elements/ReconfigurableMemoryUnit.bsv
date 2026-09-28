@@ -102,8 +102,6 @@ module mkMemoryUnit#(
     Int#(32) x,
     Int#(32) y,
     Bit#(4) stage_position,
-    FIFOF#(ChannelMessageBits) neighbor_in,
-    FIFOF#(ChannelMessageBits) neighbor_out,
     Vector#(NUM_DIRS, Bool) neighbor_flags
 ) (MemoryUnit);
 

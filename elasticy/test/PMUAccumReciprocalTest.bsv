@@ -22,10 +22,8 @@ module mkPMUAccumReciprocalTest(Empty);
     rule tick; cycle <= cycle + 1; endrule
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) a_in <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) a_out <- replicateM(mkFIFOF);
-    FIFOF#(ChannelMessageBits) a_nb_in <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) a_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) a_id <- mkReg(tagged Valid gid);
-    let a <- mkMemoryUnit(a_in, a_out, a_id, 0, 0, 0, a_nb_in, a_nb_out, unpack(4'b1000));
+    let a <- mkMemoryUnit(a_in, a_out, a_id, 0, 0, 0, unpack(4'b1000));
     FIFOF#(VPReference) a_leases <- mkSizedFIFOF(valueOf(SETS));
     Reg#(UInt#(32)) a_reserved <- mkReg(0);
     Reg#(Bool) a_pending <- mkReg(False);
@@ -93,10 +91,8 @@ module mkPMUAccumReciprocalTest(Empty);
     endrule
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) b_in <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) b_out <- replicateM(mkFIFOF);
-    FIFOF#(ChannelMessageBits) b_nb_in <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) b_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) b_id <- mkReg(tagged Valid gid);
-    let b <- mkMemoryUnit(b_in, b_out, b_id, 1, 0, 0, b_nb_in, b_nb_out, unpack(4'b0100));
+    let b <- mkMemoryUnit(b_in, b_out, b_id, 1, 0, 0, unpack(4'b0100));
     FIFOF#(VPReference) b_leases <- mkSizedFIFOF(valueOf(SETS));
     Reg#(UInt#(32)) b_reserved <- mkReg(0);
     Reg#(Bool) b_pending <- mkReg(False);

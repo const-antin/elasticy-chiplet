@@ -57,16 +57,6 @@ module mkMMUEmbeddedLargeSpillTest(Empty);
         if (message.operation == NocData && message.is_load)
             remote_reads <= remote_reads + 1;
     endrule
-    rule borrower_neighbor;
-        let packet = borrower.neighbor_out.dataout;
-        lender.neighbor_in.datain(packet.data);
-    endrule
-    rule borrower_neighbor_ack(lender.neighbor_in.accept); borrower.neighbor_out.ack; endrule
-    rule lender_neighbor;
-        let packet = lender.neighbor_out.dataout;
-        borrower.neighbor_in.datain(packet.data);
-    endrule
-    rule lender_neighbor_ack(borrower.neighbor_in.accept); lender.neighbor_out.ack; endrule
     rule credits;
         for (Integer i = 0; i < 3; i = i + 1) begin
             mmu.spill_ports[i].offchip_read_credit_grant(True);

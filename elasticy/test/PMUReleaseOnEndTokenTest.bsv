@@ -43,10 +43,8 @@ module mkPMUReleaseOnEndTokenTest(Test);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) fifos_in <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) fifos_out <- replicateM(mkFIFOF);
 
-    FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
-    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, replicate(False));
 
     (* no_implicit_conditions, fire_when_enabled *)
     rule grant_offchip_credits;

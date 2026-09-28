@@ -23,20 +23,17 @@ import Connectable::*;
 module mkPMUAccumWideHarness#(Bool available_neighbor)(Empty);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid gid);
-    let rmu <- mkMemoryUnit(ins, outs, my_id, 0, 0, 0, nb_in, nb_out, available_neighbor ? unpack(4'b1000) : replicate(False));
+    let rmu <- mkMemoryUnit(ins, outs, my_id, 0, 0, 0, available_neighbor ? unpack(4'b1000) : replicate(False));
     Reg#(UInt#(32)) remote_requests <- mkReg(0);
     if (available_neighbor) begin
         Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) peer_in <- replicateM(mkFIFOF);
         Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) peer_out <- replicateM(mkFIFOF);
-        FIFOF#(ChannelMessageBits) peer_nb_in <- mkFIFOF;
         FIFOF#(ChannelMessageBits) peer_nb_out <- mkFIFOF;
         Reg#(Maybe#(GlobalPortID)) peer_id <- mkReg(tagged Invalid);
-        let peer <- mkMemoryUnit(peer_in, peer_out, peer_id, 1, 0, 0,
-                                peer_nb_in, peer_nb_out, unpack(4'b0100));
+        let peer <- mkMemoryUnit(peer_in, peer_out, peer_id, 1, 0, 0, unpack(4'b0100));
         mkConnection(rmu.pmu_out_req_space[3], peer.pmu_in_req_space[2]);
         mkConnection(peer.pmu_out_req_space[2], rmu.pmu_in_req_space[3]);
         mkConnection(rmu.pmu_out_rsp_space[3], peer.pmu_in_rsp_space[2]);

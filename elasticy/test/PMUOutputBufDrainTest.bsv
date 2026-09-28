@@ -35,10 +35,9 @@ typedef 6 NUM_GROUPS;        // rank-3 groups before the single rank-4 close
 module mkPMUOutputBufDrainTest(Empty);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let pmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let pmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -201,10 +200,9 @@ endmodule
 module mkPMUOutOfSpaceTest(Empty);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let pmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let pmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)

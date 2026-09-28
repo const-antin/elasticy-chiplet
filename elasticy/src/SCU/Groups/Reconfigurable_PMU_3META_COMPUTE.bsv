@@ -17,7 +17,6 @@ import HandshakeInput::*;
 import HandshakeOutput::*;
 import ConfigReg::*;
 import Connectable::*;
-import CommitToFIFO_DataPTarget::*;
 import PMUTypes::*;
 import PMUSpillPort::*;
 import GetPut::*;
@@ -58,8 +57,6 @@ interface ReconfigurablePMU_3META_COMPUTE;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
-    interface RecvCommit#(ChannelMessageBits) neighbor_in;
-    interface SendCommit#(DataWithPTarget) neighbor_out;
 
     method Action write_config(ReconfigurablePMU_3META_COMPUTE_Config cfg, Bool ready);
     method Action start();
@@ -164,16 +161,10 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Int#(32) y = unpack(zeroExtend(pack(neighbor_location.y)));
 
     /****** Internal Units ******/
-    // Neighbor adapters bridge RecvCommit/SendCommit (external interconnect) to local FIFOFs (used by mkMemoryUnit).
-    // These adapters simply wrap a FIFO with commit-style methods (recv/send) so the fabric can apply
-    // backpressure/ack semantics without changing mkMemoryUnit's FIFO-based implementation.
-    RecvCommitToFIFOF#(ChannelMessageBits) neighborInAdapter <- mkRecvCommitToFIFOF;
-    SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
-
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
-    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof, neighbor_flags);
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighbor_flags);
 
     rule drive_pmu1_credit_grants;
         pmu1.offchip_read_credit_grant(oc_rd_grant_w);
@@ -541,19 +532,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     interface sends = map(get_send, output_handshakes);
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
-    // Expose neighbor ports for interconnect wiring (commit-style interfaces)
-    // The interconnect connects to these; internally we feed mkMemoryUnit with the adapters' FIFOs.
-    interface RecvCommit neighbor_in;
-        method Action datain(ChannelMessageBits data);
-            neighborInAdapter.recv.datain(data);
-        endmethod
-        method Bool accept() = neighborInAdapter.recv.accept();
-    endinterface
-    interface neighbor_out = neighborOutAdapter.send;
-
     interface PMUSpillEndpoint spill_port;
-            interface neighbor_in = neighborInAdapter.recv;
-            interface neighbor_out = neighborOutAdapter.send;
             interface bfs_out_req_space = pmu1.pmu_out_req_space;
             interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
             interface bfs_out_dealloc = pmu1.pmu_out_dealloc;

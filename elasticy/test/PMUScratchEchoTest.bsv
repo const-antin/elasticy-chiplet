@@ -37,10 +37,9 @@ module mkPMUScratchEchoTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -218,10 +217,9 @@ module mkPMUScratchChainClobberTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -412,23 +410,21 @@ module mkPMUNeighborSpillChainTest(Empty);
     // ---- Unit A: the configured scratch PMU, has an EAST neighbor (dir 3).
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  a_in   <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) a_out  <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) a_nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) a_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) a_id <- mkReg(tagged Invalid);
     Vector#(NUM_DIRS, Bool) a_flags = replicate(False);
     // dirs: 0=N 1=S 2=W 3=E (see routingDirection / ModernHeteroSystem wiring)
     a_flags[3] = True;
-    let rmuA <- mkMemoryUnit(a_in, a_out, a_id, 0, 0, 0, a_nb_in, a_nb_out, a_flags);
+    let rmuA <- mkMemoryUnit(a_in, a_out, a_id, 0, 0, 0, a_flags);
 
     // ---- Unit B: spill storage only, never configured, has a WEST neighbor.
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  b_in   <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) b_out  <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) b_nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) b_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) b_id <- mkReg(tagged Invalid);
     Vector#(NUM_DIRS, Bool) b_flags = replicate(False);
     b_flags[2] = True;
-    let rmuB <- mkMemoryUnit(b_in, b_out, b_id, 1, 0, 0, b_nb_in, b_nb_out, b_flags);
+    let rmuB <- mkMemoryUnit(b_in, b_out, b_id, 1, 0, 0, b_flags);
 
     // ---- Neighbor mesh links A[E=3] <-> B[W=2], mirroring ModernHeteroSystem.
     mkConnection(rmuA.pmu_out_req_space[3], rmuB.pmu_in_req_space[2]);

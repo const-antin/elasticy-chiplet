@@ -16,12 +16,10 @@ module mkRMUPipelineAccumulatorConflictTest(Empty);
     // and token forwarding in the hierarchical fabric.
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs <- replicateM(mkPipelineFIFOF);
-    FIFOF#(ChannelMessageBits) ni <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) no <- mkFIFOF;
     FIFOF#(ChannelMessageBits) loopback <- mkSizedFIFOF(4);
     GlobalPortID gid = GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_PMU}, pid: 0};
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Valid gid);
-    let unit <- mkMemoryUnit(inputs, outputs, id, 0, 0, 0, ni, no, replicate(False));
+    let unit <- mkMemoryUnit(inputs, outputs, id, 0, 0, 0, replicate(False));
     Reg#(UInt#(32)) cycle <- mkReg(0);
     Reg#(Bool) configured <- mkReg(False);
     Reg#(UInt#(4)) sent <- mkReg(0);

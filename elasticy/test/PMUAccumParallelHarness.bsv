@@ -21,10 +21,9 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, available_neighbor ? unpack(4'b1000) : replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, available_neighbor ? unpack(4'b1000) : replicate(False));
 
     Reg#(Bool) reordered_ack <- mkReg(False);
     Reg#(UInt#(32)) reserved_local <- mkReg(0);
@@ -38,11 +37,9 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
     if (available_neighbor) begin
         Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) peer_in <- replicateM(mkFIFOF);
         Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) peer_out <- replicateM(mkFIFOF);
-        FIFOF#(ChannelMessageBits) peer_nb_in <- mkFIFOF;
         FIFOF#(ChannelMessageBits) peer_nb_out <- mkFIFOF;
         Reg#(Maybe#(GlobalPortID)) peer_id <- mkReg(tagged Invalid);
-        let peer <- mkMemoryUnit(peer_in, peer_out, peer_id, 1, 0, 0,
-                                peer_nb_in, peer_nb_out, unpack(4'b0100));
+        let peer <- mkMemoryUnit(peer_in, peer_out, peer_id, 1, 0, 0, unpack(4'b0100));
         Reg#(UInt#(32)) pressure_idx <- mkReg(0);
         mkAutoFSM(seq
             await(pressure_start);

@@ -57,10 +57,9 @@ module mkPassthroughFeedback#(Bool end_after_output, UInt#(32) window,
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <-
         replicateM(mkUGSizedFIFOF(n_tiles + 16));
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     // The configured ports and shape of the Mamba feedback Bufferize (rank 1,
     // data port 1 in and out, internal token loop on port 0, size_hint 96).

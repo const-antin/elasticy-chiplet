@@ -12,7 +12,6 @@ import Configs::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;
-import CommitToFIFO_DataPTarget::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
 import InterconnectTypes::*;
@@ -141,17 +140,15 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
     /****** Internal Units ******/
     // Existing PMUs retain their storage/synthesis boundaries; endpoint wiring
     // joins the system's existing neighbor fabric and shared off-chip credits.
-    Vector#(3, RecvCommitToFIFOF#(ChannelMessageBits)) neighborInAdapters <- replicateM(mkRecvCommitToFIFOF);
-    Vector#(3, SendCommitToFIFOF#(DataWithPTarget)) neighborOutAdapters <- replicateM(mkFIFOFToSendCommitDataWithPTarget);
     Vector#(3, Wire#(Bool)) read_grants <- replicateM(mkDWire(False));
     Vector#(3, Wire#(Bool)) write_grants <- replicateM(mkDWire(False));
     function Int#(32) coord_x(Integer b) = unpack(zeroExtend(pack(neighbor_locations[b].x)));
     function Int#(32) coord_y(Integer b) = unpack(zeroExtend(pack(neighbor_locations[b].y)));
-    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, coord_x(0), coord_y(0), 0, neighborInAdapters[0].fifof, neighborOutAdapters[0].fifof, unpack(neighbor_flags_bits[0]));
-    let pmu2 <- mkMemoryUnit(internal_fifos[1], internal_fifos[2], id, coord_x(1), coord_y(1), 1, neighborInAdapters[1].fifof, neighborOutAdapters[1].fifof, unpack(neighbor_flags_bits[1]));
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, coord_x(0), coord_y(0), 0, unpack(neighbor_flags_bits[0]));
+    let pmu2 <- mkMemoryUnit(internal_fifos[1], internal_fifos[2], id, coord_x(1), coord_y(1), 1, unpack(neighbor_flags_bits[1]));
     let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 3);
-    let pmu3 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id, coord_x(2), coord_y(2), 4, neighborInAdapters[2].fifof, neighborOutAdapters[2].fifof, unpack(neighbor_flags_bits[2]));
+    let pmu3 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id, coord_x(2), coord_y(2), 4, unpack(neighbor_flags_bits[2]));
     Vector#(3, Reg#(Bool)) spill_completion <- replicateM(mkReg(True));
     Vector#(3, MemoryUnit) buffers = newVector;
     buffers[0] = pmu1;
@@ -169,7 +166,7 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
         endrule
         // Observe queue occupancy without dequeuing: even a failing monitor
         // must not add scheduling dependencies to the memory datapath.
-        rule reject_remote_output (!spill_enabled && (buffers[b].has_remote_output() || neighborOutAdapters[b].fifof.notEmpty));
+        rule reject_remote_output (!spill_enabled && buffers[b].has_remote_output());
             $fatal(1, "MMU buffer %0d emitted unsupported remote memory traffic", b);
         endrule
 `endif
@@ -482,8 +479,6 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
 
     function PMUSpillEndpoint spill_endpoint(Integer b);
         return interface PMUSpillEndpoint;
-            interface neighbor_in = neighborInAdapters[b].recv;
-            interface neighbor_out = neighborOutAdapters[b].send;
             interface bfs_out_req_space = buffers[b].pmu_out_req_space;
             interface bfs_out_rsp_space = buffers[b].pmu_out_rsp_space;
             interface bfs_out_dealloc = buffers[b].pmu_out_dealloc;

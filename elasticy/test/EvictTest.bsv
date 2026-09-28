@@ -65,21 +65,17 @@ module mkEvictTest(Test);
     Vector#(4, FIFOF#(ChannelMessageBits)) in00  <- replicateM(mkPipelineFIFOF);
     Vector#(4, FIFOF#(ChannelMessageBits)) out00 <- replicateM(mkPipelineFIFOF);
     Reg#(Maybe#(GlobalPortID)) id00 <- mkReg(tagged Invalid);
-    FIFOF#(ChannelMessageBits) nb_in00  <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) nb_out00 <- mkFIFOF;
 
     // PMU(1,0) - spiller: stores at rank 2, overflows into PMU(0,0)
     Vector#(4, FIFOF#(ChannelMessageBits)) in10  <- replicateM(mkPipelineFIFOF);
     Vector#(4, FIFOF#(ChannelMessageBits)) out10 <- replicateM(mkPipelineFIFOF);
     Reg#(Maybe#(GlobalPortID)) id10 <- mkReg(tagged Invalid);
-    FIFOF#(ChannelMessageBits) nb_in10  <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) nb_out10 <- mkFIFOF;
 
     Vector#(4, Bool) flags00 = unpack(4'b1000); // E(3) only
     Vector#(4, Bool) flags10 = unpack(4'b0100); // W(2) only
 
-    let pmu00 <- mkMemoryUnit(in00, out00, id00, 0, 0, 0, nb_in00, nb_out00, flags00);
-    let pmu10 <- mkMemoryUnit(in10, out10, id10, 1, 0, 0, nb_in10, nb_out10, flags10);
+    let pmu00 <- mkMemoryUnit(in00, out00, id00, 0, 0, 0, flags00);
+    let pmu10 <- mkMemoryUnit(in10, out10, id10, 1, 0, 0, flags10);
 
     // PMU(0,0) E <-> PMU(1,0) W
     mkConnection(pmu00.pmu_out_req_space[3], pmu10.pmu_in_req_space[2]);

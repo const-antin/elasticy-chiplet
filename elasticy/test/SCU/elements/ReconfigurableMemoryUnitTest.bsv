@@ -17,10 +17,8 @@ module mkReconfigurableMemoryUnitTest(Test);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos <- replicateM(mkFIFOF);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
 
-    FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
 
-    let memory_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+    let memory_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, replicate(False));
 
     // A lone PMU always gets its off-chip credits (no bandwidth contention to arbitrate).
     (* no_implicit_conditions, fire_when_enabled *)

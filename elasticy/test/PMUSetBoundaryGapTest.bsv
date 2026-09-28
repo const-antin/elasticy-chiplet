@@ -35,10 +35,9 @@ module mkPMUSetBoundaryGapTest(Empty);
     // ======== Weight PMU (RMU wrapper) ========
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  wt_in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) wt_out_fifos <- replicateM(mkSizedFIFOF(4));
-    FIFOF#(ChannelMessageBits) wt_nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) wt_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) wt_id <- mkReg(tagged Invalid);
-    let wt_rmu <- mkMemoryUnit(wt_in_fifos, wt_out_fifos, wt_id, 0, 0, 0, wt_nb_in, wt_nb_out, replicate(False));
+    let wt_rmu <- mkMemoryUnit(wt_in_fifos, wt_out_fifos, wt_id, 0, 0, 0, replicate(False));
 
     // ======== Cycle counter ========
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);

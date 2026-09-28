@@ -39,10 +39,9 @@ typedef 2000000 TIMEOUT_CYCLES;
 module mkPMUOffchipWantTest(Empty);
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) in_b  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_b <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in_b  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out_b <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id_b <- mkReg(tagged Invalid);
-    let pmu <- mkMemoryUnit(in_b, out_b, id_b, 0, 0, 0, nb_in_b, nb_out_b, replicate(False));
+    let pmu <- mkMemoryUnit(in_b, out_b, id_b, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)

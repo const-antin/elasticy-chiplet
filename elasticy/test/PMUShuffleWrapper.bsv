@@ -18,11 +18,9 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
     // even when the upstream producer supplies another beat in the same cycle.
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs <- replicateM(mkPipelineFIFOF);
-    FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Valid GlobalPortID {
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
-    let unit <- mkMemoryUnit(inputs, outputs, id, 0, 0, 0, neighbor_in, neighbor_out, neighbors);
+    let unit <- mkMemoryUnit(inputs, outputs, id, 0, 0, 0, neighbors);
     Reg#(StopToken) rank <- mkReg(0);
     PulseWire data_accepted <- mkPulseWire;
     PulseWire index_accepted <- mkPulseWire;

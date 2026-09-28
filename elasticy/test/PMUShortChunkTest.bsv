@@ -21,10 +21,9 @@ module mkPMUShortChunkCase#(Integer repeats, Bool backpressure, Integer internal
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkPipelineFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)

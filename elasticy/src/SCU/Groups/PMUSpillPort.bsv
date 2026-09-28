@@ -1,15 +1,9 @@
 package PMUSpillPort;
-import Types::*;
 import Parameters::*;
 import PMUTypes::*;
 import Vector::*;
 import GetPut::*;
-import CommitIfc::*;
-import InterconnectTypes::*;
-import HandshakeTypes::*;
 interface PMUSpillEndpoint;
-    interface RecvCommit#(ChannelMessageBits) neighbor_in;
-    interface SendCommit#(DataWithPTarget) neighbor_out;
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) bfs_out_req_space;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) bfs_out_rsp_space;
     interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  bfs_out_dealloc;

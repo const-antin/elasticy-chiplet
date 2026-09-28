@@ -17,7 +17,7 @@ Each file in this directory composes individual reconfigurable elements (from `s
 | File | Description |
 |------|-------------|
 | `Reconfigurable_Any.bsv` | Defines per-group configuration structs (e.g. `ReconfigurablePMU_3META_COMPUTE_Config`) and the `Reconfigurable_Any_Config` tagged union that unifies them. Also provides `HasStreamID`, `HasPlacement`, `HasOrderIndex`, and `ToReconfigurableAnyConfig` typeclass instances so the scheduler can manipulate configs generically. |
-| `Reconfigurable_PMU_3META_COMPUTE.bsv` | 5-stage tile: **PMU → Meta → Meta → Meta → Compute**. The most complex group — additionally exposes `neighbor_in`/`neighbor_out` CommitIfc ports for the PMU's inter-tile data path, a full set of BFS 2D-mesh interfaces (`req_space`, `rsp_space`, `dealloc`, `upd`, `req_data` × `NUM_DIRS`), a NOC interface, and off-chip read/write credit methods. |
+| `Reconfigurable_PMU_3META_COMPUTE.bsv` | 5-stage tile: **PMU → Meta → Meta → Meta → Compute**. The most complex group — additionally exposes its PMU's spill endpoint: a full set of BFS 2D-mesh interfaces (`req_space`, `rsp_space`, `dealloc`, `upd`, `req_data` × `NUM_DIRS`), a NOC interface, and off-chip read/write credit methods. |
 | `Reconfigurable_IO_3META.bsv` | 4-stage tile: **IOUnit → Meta → Meta → Meta**. Handles off-chip memory traffic (DMA reads/writes) followed by three metadata-processing stages. Exposes off-chip read/write credit want/grant methods; uses a CReg-based snapshot to decouple credit signals from reconfiguration scheduling. |
 | `Reconfigurable_MATMUL_2BUF_1BUF.bsv` | 5-stage tile: **PMU → PMU → MatmulUnit → Compute → PMU**. Each embedded buffer has independent existing-capacity on-chip storage; remote access and off-chip spill fail explicitly in simulation. Introduces `mkCommitLink`, an explicit alternative to `mkConnection` that avoids `fire_when_enabled` assertions. |
 | `Reconfigurable_COMPUTE_DIRECT.bsv` | 3-stage tile: **Compute → Compute → Meta**. Pure scalar ALU pipeline with a trailing meta stage for stream control. |
@@ -45,8 +45,6 @@ offchip_write_credit_wanted / offchip_write_credit_grant
 The PMU group uniquely adds:
 
 ```
-neighbor_in  : RecvCommit#(ChannelMessageBits)  -- inter-tile PMU data input
-neighbor_out : SendCommit#(DataWithPTarget)     -- inter-tile PMU data output
 bfs_out_*/bfs_in_* : Vector#(NUM_DIRS, Get/Put) -- 2D mesh network for BFS space management
 bfs_noc_out/bfs_noc_in : Get/Put#(PMUNocBits)  -- NOC overlay
 ```

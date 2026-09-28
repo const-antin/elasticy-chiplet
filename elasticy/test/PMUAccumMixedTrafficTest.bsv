@@ -31,22 +31,20 @@ module mkPMUAccumMixedTrafficTest(Empty);
     // ---- Spiller PMU (1,0): repeat feeder ----
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) in_s  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_s <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in_s  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out_s <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id_s <- mkReg(tagged Invalid);
 
     // ---- Neighbor PMU (0,0): default, just absorbs spill ----
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) in_n  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_n <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in_n  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out_n <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id_n <- mkReg(tagged Invalid);
 
     Vector#(4, Bool) flags_s = unpack(4'b0100); // W(2) only  (neighbor is to the west)
     Vector#(4, Bool) flags_n = unpack(4'b1000); // E(3) only
 
-    let pmu_s <- mkMemoryUnit(in_s, out_s, id_s, 1, 0, 0, nb_in_s, nb_out_s, flags_s);
-    let pmu_n <- mkMemoryUnit(in_n, out_n, id_n, 0, 0, 0, nb_in_n, nb_out_n, flags_n);
+    let pmu_s <- mkMemoryUnit(in_s, out_s, id_s, 1, 0, 0, flags_s);
+    let pmu_n <- mkMemoryUnit(in_n, out_n, id_n, 0, 0, 0, flags_n);
 
     // Spiller(1,0).W <-> Neighbor(0,0).E protocol channels
     // A denied neighbor lease selects the normal local off-chip fallback.

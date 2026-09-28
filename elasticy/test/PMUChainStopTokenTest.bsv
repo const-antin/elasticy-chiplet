@@ -32,27 +32,24 @@ module mkPMUChainStopTokenTest(Empty);
     // ================================================================
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  a_in  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) a_out <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) a_nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) a_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) a_id <- mkReg(tagged Invalid);
-    let pmu_a <- mkMemoryUnit(a_in, a_out, a_id, 0, 0, 0, a_nb_in, a_nb_out, replicate(False));
+    let pmu_a <- mkMemoryUnit(a_in, a_out, a_id, 0, 0, 0, replicate(False));
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  b_in  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) b_out <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) b_nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) b_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) b_id <- mkReg(tagged Invalid);
-    let pmu_b <- mkMemoryUnit(b_in, b_out, b_id, 1, 0, 0, b_nb_in, b_nb_out, replicate(False));
+    let pmu_b <- mkMemoryUnit(b_in, b_out, b_id, 1, 0, 0, replicate(False));
 
     // ================================================================
     // Path 2: PMU_D with external token repeats
     // ================================================================
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  d_in  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) d_out <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) d_nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) d_nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) d_id <- mkReg(tagged Invalid);
-    let pmu_d <- mkMemoryUnit(d_in, d_out, d_id, 3, 0, 0, d_nb_in, d_nb_out, replicate(False));
+    let pmu_d <- mkMemoryUnit(d_in, d_out, d_id, 3, 0, 0, replicate(False));
 
     // Intermediate FIFOs for the token repeat chain
     FIFOF#(ChannelMessageBits) fifo_r1_out <- mkFIFOF;

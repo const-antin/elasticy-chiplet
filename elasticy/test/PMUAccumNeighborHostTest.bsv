@@ -56,21 +56,19 @@ module mkPMUAccumNeighborHostTest(Empty);
     // ---- A (0,0): accumulator ----
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) in_a  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_a <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in_a  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out_a <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id_a <- mkReg(tagged Invalid);
     // ---- B (1,0): barrier ----
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) in_b  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_b <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in_b  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out_b <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id_b <- mkReg(tagged Invalid);
 
     Vector#(4, Bool) flags_a = unpack(4'b1000); // E(3) only
     Vector#(4, Bool) flags_b = unpack(4'b0100); // W(2) only
 
-    let pmu_a <- mkMemoryUnit(in_a, out_a, id_a, 0, 0, 0, nb_in_a, nb_out_a, flags_a);
-    let pmu_b <- mkMemoryUnit(in_b, out_b, id_b, 1, 0, 0, nb_in_b, nb_out_b, flags_b);
+    let pmu_a <- mkMemoryUnit(in_a, out_a, id_a, 0, 0, 0, flags_a);
+    let pmu_b <- mkMemoryUnit(in_b, out_b, id_b, 1, 0, 0, flags_b);
 
     // B(1,0).W <-> A(0,0).E neighbour protocol
     mkConnection(pmu_b.pmu_out_req_space[2], pmu_a.pmu_in_req_space[3]);

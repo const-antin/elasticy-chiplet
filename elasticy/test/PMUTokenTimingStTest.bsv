@@ -78,15 +78,12 @@ module mkPMUTokenTimingStTest(Test);
 
     Vector#(3, Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits))) fin  <- replicateM(replicateM(mkFIFOF));
     Vector#(3, Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits))) fout <- replicateM(replicateM(mkBypassFIFOF));
-    Vector#(3, FIFOF#(ChannelMessageBits)) nbr_in  <- replicateM(mkFIFOF);
-    Vector#(3, FIFOF#(ChannelMessageBits)) nbr_out <- replicateM(mkFIFOF);
     Vector#(3, Reg#(Maybe#(GlobalPortID))) ids <- replicateM(mkReg(tagged Valid GlobalPortID {
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }));
 
     Vector#(3, MemoryUnit) mu;
     for (Integer i = 0; i < 3; i = i + 1)
-        mu[i] <- mkMemoryUnit(fin[i], fout[i], ids[i], 0, 0, 0,
-                              nbr_in[i], nbr_out[i], replicate(False));
+        mu[i] <- mkMemoryUnit(fin[i], fout[i], ids[i], 0, 0, 0, replicate(False));
 
     GlobalPortID gid = GlobalPortID {
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };

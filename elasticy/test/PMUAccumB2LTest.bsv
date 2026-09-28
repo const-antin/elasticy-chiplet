@@ -132,10 +132,9 @@ module mkPMUAccumB2LTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -311,10 +310,9 @@ module mkPMUAccumB2L_outerTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -501,10 +499,9 @@ module mkPMUAccumB2L_throttledTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -695,10 +692,9 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -899,10 +895,9 @@ module mkPMUAccumB2LRepeatTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -1095,10 +1090,9 @@ module mkPMUAccumB2L_m3Test(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -1298,10 +1292,9 @@ module mkPMUAccumB2L_n4Test(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -1499,18 +1492,16 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     // the PMU double-stores every back-to-back tile (harness-only artifact).
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in1  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out1 <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in1  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out1 <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id1 <- mkReg(tagged Invalid);
-    let rmu1 <- mkMemoryUnit(in1, out1, id1, 0, 0, 0, nb_in1, nb_out1, replicate(False));
+    let rmu1 <- mkMemoryUnit(in1, out1, id1, 0, 0, 0, replicate(False));
 
     // ---- stage 2 (config_12) ----
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in2  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out2 <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in2  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out2 <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) id2 <- mkReg(tagged Invalid);
-    let rmu2 <- mkMemoryUnit(in2, out2, id2, 1, 1, 0, nb_in2, nb_out2, replicate(False));
+    let rmu2 <- mkMemoryUnit(in2, out2, id2, 1, 1, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -1725,10 +1716,9 @@ module mkPMUC12ReplayTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     // 512-entry captured config_10 output trace.
     RegFile#(Bit#(9), Bit#(40)) trace <- mkRegFileLoad("test/c10_trace.hex", 0, 511);
@@ -1899,14 +1889,14 @@ module mkPMUDeparJoinTest(Empty);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outA <- replicateM(mkBypassFIFOF);
     FIFOF#(ChannelMessageBits) nbAin <- mkFIFOF;  FIFOF#(ChannelMessageBits) nbAout <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) idA <- mkReg(tagged Invalid);
-    let pmuA <- mkMemoryUnit(inA, outA, idA, 0, 0, 0, nbAin, nbAout, replicate(False));
+    let pmuA <- mkMemoryUnit(inA, outA, idA, 0, 0, 0, replicate(False));
 
     // ---- PMU B = config_13 (data_in 3, data_out 0, token self-loop port 2) ----
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  inB  <- replicateM(mkSizedFIFOF(520));
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outB <- replicateM(mkBypassFIFOF);
     FIFOF#(ChannelMessageBits) nbBin <- mkFIFOF;  FIFOF#(ChannelMessageBits) nbBout <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) idB <- mkReg(tagged Invalid);
-    let pmuB <- mkMemoryUnit(inB, outB, idB, 0, 0, 0, nbBin, nbBout, replicate(False));
+    let pmuB <- mkMemoryUnit(inB, outB, idB, 0, 0, 0, replicate(False));
 
     // ---- Deparallelize join ----
     let dp <- mkDeparallelize(0);
@@ -2090,10 +2080,9 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkSizedFIFOF(640));
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     RegFile#(Bit#(10), Bit#(40)) trace    <- mkRegFileLoad(traceF, 0, fromInteger(inHi));
     RegFile#(Bit#(10), Bit#(24)) expected <- mkRegFileLoad(expF, 0, fromInteger(expCount - 1));
@@ -2273,10 +2262,9 @@ module mkPMUAccumB2L_sysExactTest(Empty);
     // mkPipelineFIFOF to match the fabric (see mkPMUAccumB2L_twoStageTest).
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
@@ -2477,10 +2465,9 @@ module mkPMUAccumNPLaneBufTest(Empty);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, replicate(False));
 
     Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
     (* no_implicit_conditions, fire_when_enabled *)
