@@ -1,0 +1,9 @@
+{
+  "exit_code": 1,
+  "wall_seconds": 122.96683979034424,
+  "command": [
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/runtime/target/release/elasticy-dam",
+    "fabric",
+    "/tmp/mamba-rmu-diagnostics/runtime-config.json"
+  ]
+}

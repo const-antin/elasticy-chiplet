@@ -162,7 +162,12 @@ def build(p, hidden, tensor_parallel=1, schedule='coarse', state_parallel=1, sta
     if precompute_update:
         if not defer_gating:
             raise ValueError('Precomputed delta*u requires deferred gating')
-        recurrent_inputs['u'] = s.mul(delta_t, u_t)
+        # Delta's projection needs the entire input before it can produce the
+        # matching multiplier operand. A FIFO on this direct branch prevents
+        # the fork from blocking that projection after the short path fills.
+        # Passthrough preserves framing and uses no physical reference loop.
+        update_u = s.materialize(u_t)
+        recurrent_inputs['u'] = s.mul(delta_t, update_u)
     deferred = {}
     if defer_gating:
         if schedule != 'scan' or state_parallel == 1:
