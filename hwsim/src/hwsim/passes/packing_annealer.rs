@@ -212,6 +212,40 @@ impl<'a> Problem<'a> {
         cores
     }
 
+    /// Opt-in PMU-only cores free standalone slots before native packing.
+    /// Unlike PMU->external Flatten->EW grouping, singleton PMUs are convex.
+    /// The normal layouts() gate still checks ports, ownership and stage order.
+    fn replay_cores(&mut self, context: usize, count: usize, reserved: &HashSet<usize>) -> Result<Vec<Group>,String> {
+        use crate::hwsim::graph::nodes::Bufferize;
+        if count==0 {return Err("Replay MMU count must be positive".into());}
+        let mut candidates=Vec::new();
+        for (i,node) in self.ctx.graph.iter().enumerate() {
+            let Some(b)=node.as_any().downcast_ref::<Bufferize>() else {continue;};
+            if reserved.contains(&i) || b.meta.context!=Some(context)
+                || b.self_loop_repeat<=1 || b.data_inputs.len()!=1 || b.data_outputs.len()!=1
+                || b.token_outputs.len()!=1 || b.token_requests!=b.token_outputs
+                || b.passthrough || b.transpose || !b.permute.is_empty()
+                || b.accum_rank.is_some() || b.accum_fn.is_some() || b.retile.is_some()
+                || b.retile_tile_dims.is_some() || b.parallel_reorder.is_some()
+                || self.ctx.graph.iter().enumerate().any(|(j,n)|j!=i&&n.get_inputs().contains(&b.token_outputs[0]))
+                || b.meta.placement_group.is_some_and(|pg|self.ctx.graph.iter().enumerate()
+                    .any(|(j,n)|j!=i&&n.get_meta().placement_group==Some(pg)))
+            {continue;}
+            candidates.push((std::cmp::Reverse(b.size_hint.unwrap_or(0)),b.id,i));
+        }
+        candidates.sort_unstable();
+        let mut result=Vec::new();
+        for (_,id,i) in candidates {
+            if let Some(g)=self.layouts(vec![i]).into_iter()
+                .find(|g|self.templates[g.template].name=="MATMUL_2BUF_1BUF") {
+                eprintln!("Convex replay MMU core: context={context} Bufferize#{id} node_index={i}");
+                result.push(g);
+                if result.len()==count {return Ok(result);}
+            }
+        }
+        Err(format!("context {context}: {} eligible convex replay cores, requested {count}",result.len()))
+    }
+
     fn layouts(&mut self, mut ids: Vec<usize>) -> Vec<Group> {
         ids.sort_unstable();
         if let Some(cached) = self.layouts.get(&ids) {
@@ -416,6 +450,13 @@ pub fn pack(
     let mut p = Problem::new(nodes, fabric, phases);
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
+    if let Ok(value)=std::env::var("HWSIM_REPLAY_MMU_CONTEXT") {
+        let context=value.parse::<usize>().map_err(|_|"HWSIM_REPLAY_MMU_CONTEXT must be a context index")?;
+        let count=std::env::var("HWSIM_REPLAY_MMU_COUNT").map_err(|_|"HWSIM_REPLAY_MMU_COUNT is required")?
+            .parse::<usize>().map_err(|_|"HWSIM_REPLAY_MMU_COUNT must be positive")?;
+        let used=groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
+        groups.extend(p.replay_cores(context,count,&used)?);
+    }
     let reserved: HashSet<_> = groups.iter().flat_map(|g| g.nodes.iter().copied()).collect();
     for n in 0..nodes.len() {
         if reserved.contains(&n) { continue; }
@@ -600,6 +641,36 @@ mod tests {
                 Box::new(n) as Box<dyn Node>
             })
             .collect()
+    }
+
+    #[test]
+    fn replay_mmu_core_is_convex_preserves_identity_and_rejects_external_ref() {
+        use crate::hwsim::graph::{nodes, tile::SymTileDim};
+        let a=ChannelID::new(); let b=ChannelID::new(); let c=ChannelID::new();
+        let d=ChannelID::new(); let token=ChannelID::new();
+        let mut buffer=nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![a],vec![token],vec![token],vec![b],2,vec![],false,None,
+            nodes::next_id(),[SymTileDim::Static(16),SymTileDim::Static(16)]);
+        buffer.self_loop_repeat=16; buffer.size_hint=Some(48); buffer.meta.context=Some(5);
+        let mut graph: NodeVec=vec![Box::new(buffer),Box::new(nodes::Flatten::new(b,c,vec![2])),
+            Box::new(nodes::TiledRetileStreamify::new(c,d,false,16,None))];
+        let fabric=CgraFabric::new(vec![vec![TileType::MMU,TileType::PMU,TileType::CU]]);
+        let before=format!("{:?}",graph);
+        let mut p=Problem::new(&graph,&fabric,&[]);
+        assert!(!p.convex(&[0,2]),"external Flatten detour must remain disallowed");
+        let cores=p.replay_cores(5,1,&HashSet::new()).unwrap();
+        assert_eq!(cores.len(),1);
+        assert_eq!(cores[0].nodes,vec![0]);
+        assert_eq!(p.templates[cores[0].template].name,"MATMUL_2BUF_1BUF");
+        assert!(p.convex(&cores[0].nodes));
+        assert!(port_assignment::group_fits_ports(&graph,&cores[0].nodes,&p.templates[cores[0].template].types,4));
+        assert_eq!(format!("{:?}",graph),before);
+        assert!(p.replay_cores(5,1,&HashSet::from([0])).is_err());
+        drop(p);
+        graph[0].as_any_mut().downcast_mut::<nodes::Bufferize>().unwrap().token_requests=vec![ChannelID::new()];
+        graph.push(Box::new(nodes::Printer::new(token)));
+        let mut p=Problem::new(&graph,&fabric,&[]);
+        assert!(p.replay_cores(5,1,&HashSet::new()).is_err());
     }
 
     #[test]

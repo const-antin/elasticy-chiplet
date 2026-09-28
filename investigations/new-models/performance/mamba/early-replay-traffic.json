@@ -1,0 +1,32 @@
+{
+  "baseline": {
+    "graph_sha256": "fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15",
+    "compiler_sha256": "34950cd33d265b7ccd5bd901de8d553783a2ac5cb53c4fb0d8149858d8945b82",
+    "production_output_file_id": 384,
+    "production": {
+      "read_tiles": 15477,
+      "gemm_tiles": 16624,
+      "write_tiles": 48
+    },
+    "with_diagnostics": {
+      "read_tiles": 15477,
+      "gemm_tiles": 16816,
+      "write_tiles": 432
+    }
+  },
+  "early2": {
+    "graph_sha256": "5c6a627639e69675bf3bf479a88387a9638bcd7a4720ca7e6ffb40b5656b9cf8",
+    "compiler_sha256": "e0edc7d9bc9f4618a948e1d5b66f3229aaaa401503bea856d827b90606f13476",
+    "production_output_file_id": 394,
+    "production": {
+      "read_tiles": 15477,
+      "gemm_tiles": 16624,
+      "write_tiles": 48
+    },
+    "with_diagnostics": {
+      "read_tiles": 15477,
+      "gemm_tiles": 16816,
+      "write_tiles": 432
+    }
+  }
+}

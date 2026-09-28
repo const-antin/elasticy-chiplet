@@ -1,0 +1,75 @@
+# Early row shards before recurrence replay (opt-in experiment)
+
+The selected 12,975-cycle model remains the default. This experiment partitions
+both recurrence inputs into two contiguous 768-row shards before scalar-column
+streamification. Each shard produces 768 physical tiles and then feeds two of
+the existing 384-row state lanes, in `outer_shard * 2 + inner_lane` order.
+
+The previous order produced one 1,536-tile stream for each input before dividing
+it into four lanes. Payload work and tensor mathematics remain unchanged.
+
+## Gates so far
+
+- New all-state/prior-state/output numerical test first failed because the
+  opt-in argument was absent, then passed, including nonuniform skip weights.
+- Published dimensions: native float32 versus float64 reference passed.
+- Tile-timed graph SHA256:
+  `5c6a627639e69675bf3bf479a88387a9638bcd7a4720ca7e6ffb40b5656b9cf8`.
+- Real-reader strict DFSIM passed in 4,235 cycles. Exact trace contains four
+  768-tile retile outputs. This is not a hardware cycle measurement.
+- Lowering adds 22 nodes: two Bufferize, two retile EW, ten Flatten, four Reshape,
+  and four Parallelize. No extra global row-retile buffer appears. Four buffers
+  with size_hint=48/repeat=16 replace two size_hint=96/repeat=16 buffers.
+- Default regeneration with tile timing preserves the original graph SHA256
+  `fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15`.
+
+## Rejected mapping and revised capacity gate
+
+The real port allocator accepted replay PMU + retile EW in an MMU with the
+intervening Flatten outside. That is insufficient: the existing packer rejects
+this nonconvex dependency detour. The postpacking pair hook has been removed.
+Its 200,000-proposal run also failed final recurrence capacity: PMU42/36,
+MMU10/16, IO11/12, CU12/16. It was never run on hardware.
+
+The revised opt-in seeds **singleton closed replay PMUs** as MMU cores before
+native packing. These are convex; normal layouts() enforces ownership, pipeline
+order and real port allocation. Flatten and EW remain separately packed.
+No operator, channel, or hardware semantics change. Existing GEMM cores are
+excluded, as are externally consumed references and incompatible modes.
+
+Generator: `--early-replay-shards 2` (default 1).
+Packing: `HWSIM_REPLAY_MMU_CONTEXT=5 HWSIM_REPLAY_MMU_COUNT=6`.
+Count is explicit and capacity remains a hard gate. Environment unset retains
+the original packing path. Regression first failed because zero cores were
+selected. All seven annealer tests now pass, including convex singleton
+selection, the nonconvex detour rejection, external references, and existing
+resource/ownership regressions. The first six-core 200,000-proposal run
+(seed2) passed native packing but failed final unchanged conv-activation phase
+capacity: PMU38/36, CU16/16, IO4/12, MMU5/16. A single seed3 attempt is
+pending; no capacity gate is bypassed. No hardware replay
+has been launched and no performance improvement is claimed.
+
+Initial exploratory generation omitted `MODEL_COMPUTE_TIMING=tile`; its
+4,286-cycle result is superseded. Candidate numbers above use tile timing.
+
+## Fair roofline denominators
+
+The exact strict traces agree before and after sharding: production reads
+15,477 tiles, GEMM work 16,624 tile operations, output writes 48 tiles.
+Including diagnostics: reads 15,477, GEMM work 16,816, writes 432.
+`early-replay-traffic.json` records both sides. Production counts traverse
+producer/input ancestry from the unique 48-tile output writer; diagnostic
+work is not subtracted using an assumed constant. Thus the expression change
+adds no offchip source traffic and does not change either roof denominator.
+
+Recount without running a simulator:
+
+```sh
+python3 investigations/new-models/performance/mamba/audit_early_replay_traffic.py \
+  artifacts/parallelize-flattening/reconvergence-fifo/strict-volume-audit \
+  /tmp/model-performance/mamba-early2/trace-tile
+```
+
+The second path is the archived local experiment location; substitute the
+regenerated candidate's completed trace directory in a fresh checkout. The
+report pins both input graph hashes and the tracing compiler hashes.

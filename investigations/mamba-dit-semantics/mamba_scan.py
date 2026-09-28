@@ -17,6 +17,35 @@ def recurrence(s, p, u_t, z_t, delta_t, b_t, c_t, length, inner, state_size,
         raise ValueError('State shards must contain a whole number of 16-row tiles')
     width = inner // state_parallel
     def split(x, compact=False):
+        early = getattr(s, 'early_replay_shards', 1)
+        if early > 1:
+            from mamba_parallel import Flatten as flatten_axes
+            # Partition dense rows before the 16-fold scalar-column replay.
+            # Each outer shard owns contiguous final lanes; flatten dispatch
+            # framing explicitly, then rebuild the original token axes below.
+            rows = RetileStreamify(s.g, x, split_row=True,
+                                   chunk=inner // early, group_id=s.phase)
+            rows = flatten_axes(s.g, rows, 0, get_stream(rows).rank, group_id=s.phase)
+            outer = Parallelize(s.g, rows, parallelize_rank=0,
+                                num_consumers=early, group_id=s.phase)
+            lanes = []
+            for shard in range(early):
+                tokens = RetileStreamify(s.g, (outer, shard), split_row=False,
+                                         chunk=1, group_id=s.phase)
+                chunks = RetileStreamify(s.g, tokens, split_row=True,
+                                         chunk=width, group_id=s.phase)
+                flat = flatten_axes(s.g, chunks, 0, get_stream(chunks).rank,
+                               group_id=s.phase)
+                route = Parallelize(s.g, flat, parallelize_rank=0,
+                                    num_consumers=state_parallel // early,
+                                    group_id=s.phase)
+                for local in range(state_parallel // early):
+                    lane = (route, local)
+                    for _ in range(0 if compact else get_stream(x).rank):
+                        lane = Reshape(s.g, lane, chunk_size=length, reshape_rank=0,
+                                       write_back_mu=False, group_id=s.phase)
+                    lanes.append(lane)
+            return lanes
         # Token-major channel shards: distribute each token's channel slices
         # directly. This shares token streamification across the lanes rather
         # than making every lane allocate its own whole-sequence buffer.
