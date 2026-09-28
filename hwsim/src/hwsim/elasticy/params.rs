@@ -21,7 +21,7 @@ pub const SETS: usize = 128;
 /// `FRAMES_PER_SET`.
 pub const FRAMES_PER_SET: usize = 8;
 /// `OFFCHIP_SETS`.
-pub const OFFCHIP_SETS: usize = 256;
+pub const OFFCHIP_SETS: usize = 1024;
 /// `OFFCHIP_FRPS`.
 pub const OFFCHIP_FRPS: usize = 8;
 /// `MAX_ENTRIES` — total on-chip frames.

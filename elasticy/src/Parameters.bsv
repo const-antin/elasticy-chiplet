@@ -7,7 +7,7 @@
 #define SCALAR_C `SIM_SCALAR_BITS
 #define STOP_TOKEN_C  4
 #define OFFCHIP_FRPS_C  8
-#define OFFCHIP_SETS_C  512
+#define OFFCHIP_SETS_C  1024
 #define BFS_DEPTH_C     2
 #define OFFCHIP_LATENCY_C  4
 `ifdef NODE_LAYOUT
