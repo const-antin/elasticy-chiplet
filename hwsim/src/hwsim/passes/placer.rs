@@ -1254,6 +1254,8 @@ pub struct AnnealConfig {
     /// When true, disable full-swap moves that rearrange tile types in the grid.
     /// Use for a fixed fabric layout where only placement within columns changes.
     pub fixed_fabric: bool,
+    /// Carried traffic endpoints on reserved tiles; IDs are absent from movable groups.
+    pub fixed_positions: HashMap<usize, (usize, usize)>,
 }
 
 impl Default for AnnealConfig {
@@ -1265,6 +1267,7 @@ impl Default for AnnealConfig {
             max_iterations: 50_000,
             max_outer: 500,
             fixed_fabric: false,
+            fixed_positions: HashMap::new(),
         }
     }
 }
@@ -1277,6 +1280,22 @@ pub fn anneal_seconds(default_secs: f64) -> f64 {
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(default_secs)
+}
+
+/// Add carried endpoints to routing state without adding movable resources.
+fn place_fixed_endpoints(problem: &PlacementProblem, config: &AnnealConfig, state: &mut PlacementState) {
+    if config.fixed_positions.is_empty() { return; }
+    assert!(config.fixed_fabric, "fixed endpoints require fixed-fabric placement");
+    assert!(problem.fabric.chiplets.is_none() && problem.groups.iter().all(|g| g.chiplet_placement.is_none()),
+        "fixed endpoints currently support monolithic placement only");
+    for (&gid, &(row, col)) in &config.fixed_positions {
+        assert!(!problem.groups.iter().any(|g| g.id == gid), "fixed endpoint must not be a movable group");
+        assert!(problem.cluster_membership.get(&gid).is_some_and(|c| !c.is_empty()),
+            "fixed endpoint requires cluster membership for traffic accounting");
+        assert_eq!(problem.fabric.grid.get(row).and_then(|r| r.get(col)), Some(&TileType::Reserved),
+            "fixed endpoint must occupy a reserved tile");
+        state.place(gid, row, col);
+    }
 }
 
 /// Run simulated annealing to optimize placement.
@@ -1438,6 +1457,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         &weighted
     } else { problem };
     if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
+        assert!(config.fixed_positions.is_empty(), "fixed endpoints are unsupported for chiplet placement");
         return chiplet_placer::anneal(problem, config);
     }
     let start_time = std::time::Instant::now();
@@ -1445,6 +1465,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     let mut fabric = problem.fabric.clone();
     let mut local_problem = problem.clone();
     let mut state = initial_placement(&local_problem);
+    place_fixed_endpoints(&local_problem, config, &mut state);
 
     let initial_state = state.clone();
 
@@ -1571,7 +1592,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_proposals={}",
         t_init, config.t_min, inner_iters, iter_budget);
     let mut outer = 0;
-    while total_iters < iter_budget {
+    while total_iters < iter_budget && n_groups > 0 {
         let frac = total_iters as f64 / iter_budget as f64;
         temperature = t_init * (config.t_min / t_init).powf(frac);
 
@@ -2001,6 +2022,7 @@ pub fn anneal_co_optimize(
     problem: &PlacementProblem,
     config: &AnnealConfig,
 ) -> CoOptResult {
+    assert!(config.fixed_positions.is_empty(), "fixed endpoints require anneal_with_config on a fixed fabric");
     let weighted;
     let problem = if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
         eprintln!("Trace-volume placement: congestion/cost use whole-trace tile loads (zero-data control edges have weight 1), not simultaneous rates or VC utilization; renderings retain logical channel counts.");
@@ -2609,6 +2631,14 @@ impl PlacementResult {
                     "col": p.map(|p| p.1), "owner": g.chiplet_placement.map(|o|
                         serde_json::json!({"domain": o.domain, "shard": o.shard}))})
             }).collect();
+            // Reserved carried endpoints are absent from the movable group list,
+            // but every serialized connection needs a visible endpoint.
+            for (&id, &(row, col)) in &state.pos {
+                if !problem.groups.iter().any(|g| g.id == id) {
+                    groups.push(serde_json::json!({"id": id, "row": row, "col": col,
+                        "owner": null, "fixed": true}));
+                }
+            }
             groups.sort_by_key(|g| g["id"].as_u64());
             groups
         };
@@ -2995,6 +3025,33 @@ pub fn write_group_phase_dot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_anchor_traffic_guides_movable_group_without_moving_reservations() {
+        // Removing anchor traffic would report zero cost and ignore carried load.
+        let groups = vec![GroupInfo { id: 0, tile_type: TileType::CU, chiplet_placement: None }];
+        let problem = PlacementProblem {
+            fabric: CgraFabric::new(vec![vec![TileType::Reserved, TileType::CU, TileType::CU, TileType::Reserved]]),
+            groups,
+            connections: vec![
+                Connection { src: 10, dst: 11, weight: 100, traffic_volume: 100 },
+                Connection { src: 10, dst: 0, weight: 10, traffic_volume: 10 },
+            ],
+            cluster_membership: HashMap::from([(0, vec![0]), (10, vec![0]), (11, vec![0])]),
+            co_location_sets: vec![], group_context: HashMap::new(), blocked_contexts: HashMap::new(),
+        };
+        let config = AnnealConfig {
+            fixed_fabric: true, max_iterations: 1000,
+            fixed_positions: HashMap::from([(10, (0, 0)), (11, (0, 3))]),
+            ..Default::default()
+        };
+        let result = anneal_with_config(&problem, &config);
+        assert_eq!(result.state.pos[&10], (0, 0));
+        assert_eq!(result.state.pos[&11], (0, 3));
+        assert_eq!(result.state.pos[&0], (0, 1));
+        assert_eq!(result.total_wirelength, 310);
+        assert_eq!(result.max_congestion, 109);
+    }
 
     #[test]
     fn trace_volume_objective_prefers_verified_mamba_swap() {

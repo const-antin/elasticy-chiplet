@@ -13,16 +13,39 @@ for phase,name in enumerate(phases):
 trace=json.loads((a.trace/'channel-counts.json').read_text())['counts']
 edges=json.loads((a.trace/'df-graph.json').read_text())['edges']
 vol={e['graph_edge']:trace.get(str(e['dam_ch']),{}).get('Tile',0) for e in edges}
-# Compiler-inserted barriers inherit exact audited traffic from their input.
-barriers={}
+# Match audited boundary inputs in the current emitted graph. Group indices
+# change when packing adds/removes groups, so old group IDs are not identities.
+physical_edges=json.loads((a.placement/'graph/bluesim_channel_map.json').read_text())['edges']
+barrier_rows=[]
 if (a.trace/'emitted-barrier-audit.json').exists():
- barriers={r['group']:r['counts']['Tile'] for r in json.loads((a.trace/'emitted-barrier-audit.json').read_text())}
+ barrier_rows.extend((r['group'],r['graph_channel'],r['counts']['Tile'])
+  for r in json.loads((a.trace/'emitted-barrier-audit.json').read_text()))
 if a.barrier_audit:
- barriers.update({r['barrier']:r['counts']['Tile'] for r in json.loads(a.barrier_audit.read_text())['barriers']})
+ barrier_rows.extend((r['barrier'],r['input_graph_channel'],r['counts']['Tile'])
+  for r in json.loads(a.barrier_audit.read_text())['barriers'])
+barrier_identities=[]
+labels={}
+if barrier_rows:
+ labels=dict((int(g),label) for g,label in re.findall(r'g(\d+) \[label="([^"\n]+)',
+  (a.placement/'graph_groups_by_phase.dot').read_text()))
+for old_gid,input_id,tiles in barrier_rows:
+ channel=f'ChannelID {{ id: {input_id} }}'
+ incoming=[e for e in physical_edges if e['channel_id']==channel]
+ assert len(incoming)==1, f'audited boundary input {channel} has {len(incoming)} physical consumers'
+ gid=incoming[0]['dst_gid']
+ outputs=[e for e in physical_edges if e['src_gid']==gid]
+ assert labels.get(gid,'').endswith(' [Bufferize]'), f'boundary {gid} is not a singleton Bufferize'
+ assert len(outputs)==1 and sum(e['dst_gid']==gid for e in physical_edges)==1, f'ambiguous boundary {gid}'
+ assert vol.get(channel)==tiles, f'audited boundary input count changed on {channel}'
+ output=outputs[0]['channel_id']
+ assert output not in vol or vol[output]==tiles, f'boundary output count disagrees on {output}'
+ vol[output]=tiles
+ barrier_identities.append(dict(audited_group=old_gid,current_group=gid,input_channel=channel,
+  output_channel=output,tiles=tiles))
 endpoints=[collections.Counter() for _ in phases];max_channels=[0 for _ in phases]
 links=[collections.defaultdict(list) for _ in phases];pairs=[collections.defaultdict(list) for _ in phases];missing=[];same=[]
-for e in json.loads((a.placement/'graph/bluesim_channel_map.json').read_text())['edges']:
- s,d=e['src_gid'],e['dst_gid'];phase=max(first[s],first[d]);n=vol.get(e['channel_id'],barriers.get(s,barriers.get(d)))
+for e in physical_edges:
+ s,d=e['src_gid'],e['dst_gid'];phase=max(first[s],first[d]);n=vol.get(e['channel_id'])
  record={'source_group':s,'target_group':d,'channel':e['channel_id'],'target_port':e['dst_pid'],'tiles':n}
  if n is None:missing.append(record);continue
  endpoints[phase][d,e['dst_pid']]+=n;max_channels[phase]=max(max_channels[phase],n)
@@ -33,7 +56,7 @@ for e in json.loads((a.placement/'graph/bluesim_channel_map.json').read_text())[
   xx=x+(1 if goal[0]>x else -1) if x!=goal[0] else x
   yy=y if x!=goal[0] else y+(1 if goal[1]>y else -1)
   links[phase][(x,y,xx,yy)].append(record);x,y=xx,yy
-result={'assumptions':__doc__,'unmapped_channels':missing,'same_group_mesh_channels':same,'phases':[]}
+result={'assumptions':__doc__,'unmapped_channels':missing,'same_group_mesh_channels':same,'barrier_identities':barrier_identities,'phases':[]}
 for i,name in enumerate(phases):
  def summaries(items):
   return sorted([{'physical_endpoints':list(k),'tiles':sum(r['tiles'] for r in v),'logical_channels':len(v),'channels':v} for k,v in items],key=lambda x:x['tiles'],reverse=True)
