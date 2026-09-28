@@ -1,0 +1,717 @@
+{
+  "assumptions": "Count exact lowered Matmul tile executions per placed MMU, by phase.\nA MatmulT Map produces one tile per tile GEMM; this assumes unit throughput\nof one tile GEMM/cycle for each independently configured physical MMU.\nPhase-floor sums assume serial phases and omit pipeline/dependency overhead.\n",
+  "total_tile_gemms": 16816,
+  "operators": [
+    {
+      "trace_node": 46,
+      "packed_node": 187,
+      "group": 82,
+      "position": [
+        7,
+        5
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 48,
+      "packed_node": 191,
+      "group": 83,
+      "position": [
+        3,
+        1
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 50,
+      "packed_node": 195,
+      "group": 84,
+      "position": [
+        3,
+        3
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 52,
+      "packed_node": 199,
+      "group": 85,
+      "position": [
+        5,
+        5
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 68,
+      "packed_node": 203,
+      "group": 86,
+      "position": [
+        1,
+        7
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 70,
+      "packed_node": 207,
+      "group": 87,
+      "position": [
+        3,
+        7
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 72,
+      "packed_node": 211,
+      "group": 88,
+      "position": [
+        5,
+        1
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 74,
+      "packed_node": 215,
+      "group": 89,
+      "position": [
+        1,
+        1
+      ],
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "tile_gemms": 1152
+    },
+    {
+      "trace_node": 252,
+      "packed_node": 270,
+      "group": 108,
+      "position": [
+        3,
+        3
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 96
+    },
+    {
+      "trace_node": 144,
+      "packed_node": 285,
+      "group": 115,
+      "position": [
+        7,
+        7
+      ],
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "tile_gemms": 48
+    },
+    {
+      "trace_node": 146,
+      "packed_node": 289,
+      "group": 116,
+      "position": [
+        3,
+        7
+      ],
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "tile_gemms": 48
+    },
+    {
+      "trace_node": 148,
+      "packed_node": 293,
+      "group": 117,
+      "position": [
+        7,
+        5
+      ],
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "tile_gemms": 48
+    },
+    {
+      "trace_node": 155,
+      "packed_node": 300,
+      "group": 119,
+      "position": [
+        5,
+        3
+      ],
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "tile_gemms": 48
+    },
+    {
+      "trace_node": 157,
+      "packed_node": 304,
+      "group": 121,
+      "position": [
+        1,
+        3
+      ],
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "tile_gemms": 48
+    },
+    {
+      "trace_node": 159,
+      "packed_node": 308,
+      "group": 122,
+      "position": [
+        3,
+        3
+      ],
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "tile_gemms": 48
+    },
+    {
+      "trace_node": 215,
+      "packed_node": 465,
+      "group": 190,
+      "position": [
+        1,
+        1
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 96
+    },
+    {
+      "trace_node": 216,
+      "packed_node": 476,
+      "group": 61,
+      "position": [
+        1,
+        3
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 288
+    },
+    {
+      "trace_node": 257,
+      "packed_node": 481,
+      "group": 194,
+      "position": [
+        3,
+        1
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 96
+    },
+    {
+      "trace_node": 259,
+      "packed_node": 485,
+      "group": 195,
+      "position": [
+        3,
+        5
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 96
+    },
+    {
+      "trace_node": 308,
+      "packed_node": 509,
+      "group": 202,
+      "position": [
+        1,
+        7
+      ],
+      "phase": "graph_phase_selective_recurrence_placement.json",
+      "tile_gemms": 16
+    },
+    {
+      "trace_node": 233,
+      "packed_node": 514,
+      "group": 203,
+      "position": [
+        3,
+        7
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 72
+    },
+    {
+      "trace_node": 236,
+      "packed_node": 518,
+      "group": 196,
+      "position": [
+        7,
+        3
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 72
+    },
+    {
+      "trace_node": 239,
+      "packed_node": 522,
+      "group": 204,
+      "position": [
+        5,
+        3
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 72
+    },
+    {
+      "trace_node": 242,
+      "packed_node": 526,
+      "group": 205,
+      "position": [
+        7,
+        5
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 72
+    },
+    {
+      "trace_node": 254,
+      "packed_node": 573,
+      "group": 225,
+      "position": [
+        5,
+        1
+      ],
+      "phase": "graph_phase_delta_projection_placement.json",
+      "tile_gemms": 96
+    },
+    {
+      "trace_node": 315,
+      "packed_node": 627,
+      "group": 239,
+      "position": [
+        3,
+        3
+      ],
+      "phase": "graph_phase_selective_recurrence_placement.json",
+      "tile_gemms": 384
+    },
+    {
+      "trace_node": 329,
+      "packed_node": 631,
+      "group": 241,
+      "position": [
+        7,
+        1
+      ],
+      "phase": "graph_phase_selective_recurrence_placement.json",
+      "tile_gemms": 384
+    },
+    {
+      "trace_node": 343,
+      "packed_node": 635,
+      "group": 242,
+      "position": [
+        1,
+        1
+      ],
+      "phase": "graph_phase_selective_recurrence_placement.json",
+      "tile_gemms": 384
+    },
+    {
+      "trace_node": 357,
+      "packed_node": 639,
+      "group": 243,
+      "position": [
+        7,
+        3
+      ],
+      "phase": "graph_phase_selective_recurrence_placement.json",
+      "tile_gemms": 384
+    },
+    {
+      "trace_node": 416,
+      "packed_node": 760,
+      "group": 276,
+      "position": [
+        3,
+        7
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 96
+    },
+    {
+      "trace_node": 418,
+      "packed_node": 769,
+      "group": 280,
+      "position": [
+        3,
+        5
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 420,
+      "packed_node": 773,
+      "group": 281,
+      "position": [
+        5,
+        5
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 422,
+      "packed_node": 777,
+      "group": 282,
+      "position": [
+        3,
+        1
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 424,
+      "packed_node": 781,
+      "group": 283,
+      "position": [
+        1,
+        1
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 426,
+      "packed_node": 785,
+      "group": 284,
+      "position": [
+        1,
+        5
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 428,
+      "packed_node": 789,
+      "group": 286,
+      "position": [
+        7,
+        1
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 430,
+      "packed_node": 793,
+      "group": 287,
+      "position": [
+        5,
+        1
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    },
+    {
+      "trace_node": 432,
+      "packed_node": 797,
+      "group": 288,
+      "position": [
+        7,
+        5
+      ],
+      "phase": "graph_phase_output_residual_placement.json",
+      "tile_gemms": 576
+    }
+  ],
+  "phases": {
+    "graph_phase_input_conv_delta_placement.json": {
+      "local_compute_floor": 1152,
+      "physical_mmus": [
+        {
+          "position": [
+            7,
+            5
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            3,
+            1
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            3,
+            3
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            5,
+            5
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            1,
+            7
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            3,
+            7
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            5,
+            1
+          ],
+          "tile_gemms": 1152
+        },
+        {
+          "position": [
+            1,
+            1
+          ],
+          "tile_gemms": 1152
+        }
+      ]
+    },
+    "graph_phase_delta_projection_placement.json": {
+      "local_compute_floor": 288,
+      "physical_mmus": [
+        {
+          "position": [
+            1,
+            3
+          ],
+          "tile_gemms": 288
+        },
+        {
+          "position": [
+            3,
+            3
+          ],
+          "tile_gemms": 96
+        },
+        {
+          "position": [
+            1,
+            1
+          ],
+          "tile_gemms": 96
+        },
+        {
+          "position": [
+            3,
+            1
+          ],
+          "tile_gemms": 96
+        },
+        {
+          "position": [
+            3,
+            5
+          ],
+          "tile_gemms": 96
+        },
+        {
+          "position": [
+            5,
+            1
+          ],
+          "tile_gemms": 96
+        },
+        {
+          "position": [
+            3,
+            7
+          ],
+          "tile_gemms": 72
+        },
+        {
+          "position": [
+            7,
+            3
+          ],
+          "tile_gemms": 72
+        },
+        {
+          "position": [
+            5,
+            3
+          ],
+          "tile_gemms": 72
+        },
+        {
+          "position": [
+            7,
+            5
+          ],
+          "tile_gemms": 72
+        }
+      ]
+    },
+    "graph_phase_causal_convolution_placement.json": {
+      "local_compute_floor": 48,
+      "physical_mmus": [
+        {
+          "position": [
+            7,
+            7
+          ],
+          "tile_gemms": 48
+        },
+        {
+          "position": [
+            3,
+            7
+          ],
+          "tile_gemms": 48
+        },
+        {
+          "position": [
+            7,
+            5
+          ],
+          "tile_gemms": 48
+        },
+        {
+          "position": [
+            5,
+            3
+          ],
+          "tile_gemms": 48
+        },
+        {
+          "position": [
+            1,
+            3
+          ],
+          "tile_gemms": 48
+        },
+        {
+          "position": [
+            3,
+            3
+          ],
+          "tile_gemms": 48
+        }
+      ]
+    },
+    "graph_phase_selective_recurrence_placement.json": {
+      "local_compute_floor": 384,
+      "physical_mmus": [
+        {
+          "position": [
+            3,
+            3
+          ],
+          "tile_gemms": 384
+        },
+        {
+          "position": [
+            7,
+            1
+          ],
+          "tile_gemms": 384
+        },
+        {
+          "position": [
+            1,
+            1
+          ],
+          "tile_gemms": 384
+        },
+        {
+          "position": [
+            7,
+            3
+          ],
+          "tile_gemms": 384
+        },
+        {
+          "position": [
+            1,
+            7
+          ],
+          "tile_gemms": 16
+        }
+      ]
+    },
+    "graph_phase_output_residual_placement.json": {
+      "local_compute_floor": 576,
+      "physical_mmus": [
+        {
+          "position": [
+            3,
+            5
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            5,
+            5
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            3,
+            1
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            1,
+            1
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            1,
+            5
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            7,
+            1
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            5,
+            1
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            7,
+            5
+          ],
+          "tile_gemms": 576
+        },
+        {
+          "position": [
+            3,
+            7
+          ],
+          "tile_gemms": 96
+        }
+      ]
+    }
+  }
+}

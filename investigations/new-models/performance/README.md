@@ -22,8 +22,9 @@ probe reused the baseline runtime JSON with only `offchip_read_refill` and
 
 Source-tile roofline fractions use the execution window; the driver's pool
 utilization uses all pool cycles, including configuration/quiet overhead.
-They are different measurements. The baseline grant totals include 63 extra
-reads beyond graph tensor-read counts for both models. Neither represents
+They are different measurements. Baseline grant totals exceed graph tensor-read
+counts by 63 for both models; the origin of the extra grants is not yet
+classified (they must not automatically be treated as consumed tensor reads). Neither represents
 measured physical DRAM traffic; these are credits in the hardware simulator.
 
 The host's full-port counters were zero, which excludes host boundary queue
@@ -32,3 +33,29 @@ routers and virtual channels.
 
 See `PLAN.md` for the diagnostic sequence. Static packing/link and dynamic
 phase analyses are in progress; no candidate performance change is adopted yet.
+
+## Local compute versus aggregate compute
+
+`local_compute_audit.py` joins exact strict-DFSIM MatmulT output-tile counts
+through channel IDs and packed node membership to physical MMUs. The totals
+match the complete mapped GEMM counts including diagnostics: 16,816 Mamba
+and 489,728 DFlash. Each tile product consumes one MMU issue slot. This
+counts scheduled work, not numerical floating-point execution in scalar1.
+
+DFlash KV groups 54 and 55, at (1,7) and (5,7), each execute 40,960 tile
+GEMMs. That phase therefore has at least 40,960 issue cycles with this mapping,
+although its aggregate 16-MMU and source-memory floors are far smaller.
+Combining local compute with the per-phase endpoint and shared-memory floors
+gives a **269,120-cycle serial-phase lower bound**, versus 390,310 observed.
+Its implied maximum source-roof fraction is 73.51%, before pipeline,
+dependency and reconfiguration cost. This is conditional on serial phases;
+it is not an impossibility proof for programs that overlap or repartition work.
+The corresponding Mamba floor remains 9,314.5 cycles (83.08% of its source
+roof), because its known endpoint and memory floors exceed local GEMM work.
+Non-GEMM unit throughput and recurrence dependencies can tighten both bounds.
+
+Thus ideal routes alone do not establish >80% for the existing DFlash mapping.
+The opt-in Q/KV head partition experiment addresses exposed parallelism as
+well as network load. The first Mamba placement-only swap separately passed
+at 13,348 cycles versus 14,061 (5.07% fewer cycles), with equal read/write
+grant totals and unchanged memory ceiling. See `packing/` for that A/B.
