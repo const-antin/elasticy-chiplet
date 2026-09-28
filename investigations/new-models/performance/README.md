@@ -63,29 +63,46 @@ phase analyses continue. The current hardware-passing Mamba selection uses
 Meta separation plus trace-volume placement: 12,975 execution cycles, 7.72%
 fewer than baseline, 59.64% of the source-read roof and 8.01% of scheduled
 GEMM peak. See `REPRODUCE.md` for its pinned reproduction procedure. DFlash
-candidates remain unselected until hardware completion.
+head-partition candidates have now all passed hardware; the two-reader version
+is the fastest (see below).
 
-## First completed DFlash improvement
+## Completed DFlash improvements
 
-The Q4 head-partition candidate completed on the identical cached hardware in
-**327,089 execution cycles**, versus 390,310 baseline: **16.20% fewer cycles**
-and **1.1933× speedup**. Production traffic and GEMM work are unchanged.
-It reaches **60.48% of the source-read roof**, **9.33% of scheduled GEMM peak**,
-and **0.0489% of the independent write peak**. Numerical native checks and
-strict token checks passed separately; the hardware replay returned exit 0,
-global completion and no reported errors. All six cached launchers and their
-six companion libraries retained the baseline hashes.
+All three candidates passed on the identical cached hardware. Each returned
+exit 0, global completion and no reported errors; all six launchers and six
+companion libraries retained their baseline hashes. Native numerical checks
+and strict token checks passed separately.
 
-The inferred MLP tail lasts about 146,071 cycles versus its 145,920-cycle
-source-read floor. Approximately 61,439 of the 63,221 saved cycles precede
-that tail; baseline phase attribution is limited by sampled credit counters.
-This supports head parallelism improving the early phases while the late MLP
-already saturates the shared read budget. It does not establish that all early
-phase delay is interconnect congestion. See `dflash/q4-hardware-outcome.json`
-and `timeline/dflash-q4.json` for exact completion and timeline evidence.
+| Program | Execution cycles | Fewer cycles vs baseline | Speedup | Read bandwidth | Scheduled GEMM peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 390,310 | — | 1.000× | 50.68% | 7.82% |
+| Q4 | 327,089 | 16.20% | 1.193× | 60.48% | 9.33% |
+| Q4 + shared K4/V4 + separate postprocess | 275,567 | 29.40% | 1.416× | 71.91% | 11.07% |
+| Above + two attention weight readers | **254,620** | **34.76%** | **1.533×** | **77.82%** | **11.98%** |
 
-The two further candidates remain in hardware simulation; final selection
-waits for their results.
+The final two programs read 396,315 production source tiles, 665 more than
+baseline; their GEMM work remains 488,128 tile products and production writes
+remain 160. Using the original traffic denominator, the fastest version attains
+**77.69% of the original-work memory roof**. Its independent useful-write
+utilization is **0.06284%**. Extra reads are included in resource utilization
+but do not inflate the original-work performance score.
+
+For Q4, the inferred MLP tail lasts about 146,071 cycles versus its
+145,920-cycle source-read floor. Approximately 61,439 of its 63,221 saved cycles
+precede that tail; baseline phase attribution is limited by sampled credit
+counters. Head parallelism improves early phases while late MLP already
+saturates the shared read budget. This does not establish that all early phase
+delay is interconnect congestion. Exact outcomes and sampled timelines are in
+`dflash/*-hardware-outcome.json` and `timeline/dflash-*.json`.
+
+The winner is still 7,338.75 cycles above the original-work 80% target of
+247,281.25 cycles. Its ideal-transport serial-phase floor is 210,284 cycles,
+versus a fixed-route service floor of 211,084. Both omit dynamic dependencies,
+operator latency, arbitration and control overhead. The 44,336-cycle gap from
+observed runtime to the ideal floor cannot be attributed entirely to routing,
+and the 800-cycle difference between the two floors is not an upper bound on
+network delay. See `packing/dflash-ow2-routes.md`. We have a measured substantial
+improvement, not a proof that this mapping can attain 80%.
 
 ## DFlash completion bounds
 
@@ -105,7 +122,7 @@ read grants per cycle, including its maximum credit balance.
 | Above + two attention weight readers | 253,768.5 cycles | 77.95% |
 
 These are bounds recorded while runs were incomplete, **not measured final
-runtimes or speedups**. Q4 subsequently completed as reported above. The 80% target is 247,281.25 cycles, using the original 395,650
+runtimes or speedups**. All candidates subsequently completed as reported above. The 80% target is 247,281.25 cycles, using the original 395,650
 source tiles. The latter two candidates read 396,315 tiles; the calculation
 includes that extra 665-tile cost instead of inflating the original-work
 performance score. Their scheduled production GEMM work remains 488,128 tiles.
