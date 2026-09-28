@@ -1,0 +1,10 @@
+warning: `hwsim` (bin "pnr") generated 2 warnings (run `cargo fix --bin "pnr" -p hwsim` to apply 2 suggestions)
+    Finished `release` profile [optimized] target(s) in 26.96s
+     Running tests/reconvergence_fifo.rs (hwsim/target/release/deps/reconvergence_fifo-3ed1229c16ba59f5)
+
+running 2 tests
+test reconvergence_child ... ok
+test shallow_reconvergence_requires_fifo_while_deep_channels_hide_it ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.07s
+
