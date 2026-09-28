@@ -1,0 +1,274 @@
+{
+  "window_cycles": [
+    8350,
+    10000
+  ],
+  "fifo_valid_bit": 296,
+  "trace_sha256": {
+    "refined-chip-5.tsv": "778bb96441d0a4cc080f19961db3ff68efec09e39a09b24c3b8765daa9131f4f",
+    "refined-chip-9.tsv": "bc65154eb467534f9c95cab0d112e2585a3c9a31a783f174fbf728acff2057b8",
+    "refined-chip-2.tsv": "59dac59698b7779a2c26364bb3c9776077ed9bc051d57661afd139d858539638",
+    "refined-chip-10.tsv": "c2619b66c32d7bac7826c6a7e0e3b0a18d2c3f9aeae2186ad1e0b617cdf28bc3",
+    "refined-chip-14.tsv": "d47da55d34521dcdb552665213d91e611e3e1ff73a7daabedb0a2963b0095efa"
+  },
+  "limitations": [
+    "Operand absence is an actual inability to execute; absence counts overlap and are not additive attribution.",
+    "Output occupied does not prove a blocked cycle because PipelineFIFOF can dequeue and enqueue in the same cycle.",
+    "Configuration/opcode filter excludes reconfigured suffix; 0-width PulseWire signals are not used.",
+    "Trace counts FIFO state, not ALU fire or committed output transactions."
+  ],
+  "operators": [
+    {
+      "lane": 0,
+      "chip": 5,
+      "unit": "compute_units_0",
+      "op": "mul",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10911,
+      "operand_physical_ports": [
+        0,
+        1
+      ],
+      "internal_input_stage": 0,
+      "internal_output_stage": 1,
+      "output_physical_port": 0,
+      "configured_cycles": 1650,
+      "operand0_absent_cycles": 180,
+      "operand1_absent_cycles": 1217,
+      "both_operands_present_cycles": 371,
+      "both_operands_present_output_occupied_cycles": 0,
+      "occupancy_cycles": {
+        "(1, 0, 0)": 730,
+        "(1, 1, 0)": 371,
+        "(1, 0, 1)": 369,
+        "(0, 0, 1)": 2,
+        "(0, 0, 0)": 116,
+        "(0, 1, 0)": 62
+      }
+    },
+    {
+      "lane": 0,
+      "chip": 5,
+      "unit": "compute_units_0",
+      "op": "add",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10911,
+      "operand_physical_ports": [
+        0,
+        2
+      ],
+      "internal_input_stage": 1,
+      "internal_output_stage": 2,
+      "output_physical_port": 0,
+      "configured_cycles": 1650,
+      "operand0_absent_cycles": 1279,
+      "operand1_absent_cycles": 114,
+      "both_operands_present_cycles": 371,
+      "both_operands_present_output_occupied_cycles": 0,
+      "occupancy_cycles": {
+        "(0, 1, 1)": 371,
+        "(0, 1, 0)": 794,
+        "(1, 1, 0)": 371,
+        "(0, 0, 1)": 1,
+        "(0, 0, 0)": 113
+      }
+    },
+    {
+      "lane": 1,
+      "chip": 9,
+      "unit": "compute_units_0",
+      "op": "mul",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10720,
+      "operand_physical_ports": [
+        0,
+        1
+      ],
+      "internal_input_stage": 0,
+      "internal_output_stage": 1,
+      "output_physical_port": 0,
+      "configured_cycles": 1612,
+      "operand0_absent_cycles": 156,
+      "operand1_absent_cycles": 61,
+      "both_operands_present_cycles": 1456,
+      "both_operands_present_output_occupied_cycles": 1452,
+      "occupancy_cycles": {
+        "(1, 1, 1)": 1452,
+        "(0, 1, 1)": 15,
+        "(0, 1, 0)": 80,
+        "(1, 1, 0)": 4,
+        "(0, 0, 1)": 1,
+        "(0, 0, 0)": 60
+      }
+    },
+    {
+      "lane": 1,
+      "chip": 9,
+      "unit": "compute_units_0",
+      "op": "add",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10720,
+      "operand_physical_ports": [
+        0,
+        2
+      ],
+      "internal_input_stage": 1,
+      "internal_output_stage": 2,
+      "output_physical_port": 0,
+      "configured_cycles": 1612,
+      "operand0_absent_cycles": 144,
+      "operand1_absent_cycles": 1169,
+      "both_operands_present_cycles": 371,
+      "both_operands_present_output_occupied_cycles": 0,
+      "occupancy_cycles": {
+        "(1, 0, 0)": 731,
+        "(1, 1, 0)": 371,
+        "(1, 0, 1)": 366,
+        "(0, 0, 1)": 3,
+        "(0, 0, 0)": 69,
+        "(0, 1, 0)": 70,
+        "(0, 1, 1)": 2
+      }
+    },
+    {
+      "lane": 2,
+      "chip": 2,
+      "unit": "compute_units_0",
+      "op": "mul",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10999,
+      "operand_physical_ports": [
+        2,
+        0
+      ],
+      "internal_input_stage": 1,
+      "internal_output_stage": 2,
+      "output_physical_port": 0,
+      "configured_cycles": 1650,
+      "operand0_absent_cycles": 1224,
+      "operand1_absent_cycles": 46,
+      "both_operands_present_cycles": 382,
+      "both_operands_present_output_occupied_cycles": 8,
+      "occupancy_cycles": {
+        "(1, 0, 0)": 22,
+        "(1, 1, 0)": 374,
+        "(1, 0, 1)": 22,
+        "(1, 1, 1)": 8,
+        "(0, 0, 1)": 1,
+        "(0, 0, 0)": 1,
+        "(0, 1, 0)": 871,
+        "(0, 1, 1)": 351
+      }
+    },
+    {
+      "lane": 2,
+      "chip": 10,
+      "unit": "pmu_units_1",
+      "op": "add",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10694,
+      "operand_physical_ports": [
+        1,
+        2
+      ],
+      "internal_input_stage": 4,
+      "internal_output_stage": 5,
+      "output_physical_port": 1,
+      "configured_cycles": 1650,
+      "operand0_absent_cycles": 826,
+      "operand1_absent_cycles": 642,
+      "both_operands_present_cycles": 377,
+      "both_operands_present_output_occupied_cycles": 6,
+      "occupancy_cycles": {
+        "(0, 1, 0)": 427,
+        "(1, 1, 0)": 371,
+        "(0, 1, 1)": 204,
+        "(0, 0, 1)": 28,
+        "(0, 0, 0)": 167,
+        "(1, 0, 0)": 308,
+        "(1, 0, 1)": 139,
+        "(1, 1, 1)": 6
+      }
+    },
+    {
+      "lane": 3,
+      "chip": 14,
+      "unit": "compute_units_0",
+      "op": "mul",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10999,
+      "operand_physical_ports": [
+        0,
+        1
+      ],
+      "internal_input_stage": 0,
+      "internal_output_stage": 1,
+      "output_physical_port": 0,
+      "configured_cycles": 1650,
+      "operand0_absent_cycles": 0,
+      "operand1_absent_cycles": 133,
+      "both_operands_present_cycles": 1517,
+      "both_operands_present_output_occupied_cycles": 1492,
+      "occupancy_cycles": {
+        "(1, 0, 0)": 106,
+        "(1, 1, 0)": 25,
+        "(1, 0, 1)": 27,
+        "(1, 1, 1)": 1492
+      }
+    },
+    {
+      "lane": 3,
+      "chip": 14,
+      "unit": "compute_units_0",
+      "op": "add",
+      "window": [
+        8350,
+        10000
+      ],
+      "sample_through": 10999,
+      "operand_physical_ports": [
+        0,
+        2
+      ],
+      "internal_input_stage": 1,
+      "internal_output_stage": 2,
+      "output_physical_port": 0,
+      "configured_cycles": 1650,
+      "operand0_absent_cycles": 131,
+      "operand1_absent_cycles": 1204,
+      "both_operands_present_cycles": 375,
+      "both_operands_present_output_occupied_cycles": 5,
+      "occupancy_cycles": {
+        "(0, 0, 0)": 59,
+        "(0, 1, 0)": 48,
+        "(1, 1, 0)": 370,
+        "(0, 1, 1)": 23,
+        "(0, 0, 1)": 1,
+        "(1, 0, 0)": 798,
+        "(1, 0, 1)": 346,
+        "(1, 1, 1)": 5
+      }
+    }
+  ]
+}

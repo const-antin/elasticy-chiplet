@@ -1,0 +1,578 @@
+[
+  [
+    {
+      "node": 872,
+      "operator": "Select",
+      "ops": null,
+      "packed_node": 684,
+      "group": 27,
+      "xy": [
+        3,
+        9
+      ],
+      "inputs": [
+        1375,
+        610,
+        1377
+      ],
+      "outputs": [
+        1376
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 3,
+      "type": "ComputeType_IO",
+      "config": "mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 1, init_t_st: 0, num_contexts: 24, index_output_idx: tagged Invalid }),"
+    },
+    {
+      "node": 874,
+      "operator": "Map",
+      "ops": [
+        "Mul"
+      ],
+      "packed_node": 685,
+      "group": 308,
+      "xy": [
+        4,
+        4
+      ],
+      "inputs": [
+        1376,
+        1369
+      ],
+      "outputs": [
+        1379
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 4,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 875,
+      "operator": "Map",
+      "ops": [
+        "Add"
+      ],
+      "packed_node": 686,
+      "group": 308,
+      "xy": [
+        4,
+        4
+      ],
+      "inputs": [
+        1379,
+        1337
+      ],
+      "outputs": [
+        1380
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 4,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 876,
+      "operator": "Broadcast",
+      "ops": null,
+      "packed_node": 687,
+      "group": 309,
+      "xy": [
+        4,
+        1
+      ],
+      "inputs": [
+        1380
+      ],
+      "outputs": [
+        1381,
+        1373
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 0,
+      "type": "ComputeType_PMU"
+    },
+    {
+      "node": 877,
+      "operator": "Bufferize",
+      "ops": null,
+      "packed_node": 688,
+      "group": 310,
+      "xy": [
+        3,
+        3
+      ],
+      "inputs": [
+        1381,
+        1382
+      ],
+      "outputs": [
+        1377,
+        1382
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        null
+      ],
+      "sid": 3,
+      "type": "ComputeType_MMU"
+    }
+  ],
+  [
+    {
+      "node": 879,
+      "operator": "Select",
+      "ops": null,
+      "packed_node": 690,
+      "group": 29,
+      "xy": [
+        5,
+        0
+      ],
+      "inputs": [
+        1385,
+        612,
+        1387
+      ],
+      "outputs": [
+        1386
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 2,
+      "type": "ComputeType_IO",
+      "config": "mu3: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 3, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 1, init_data: unpack(truncate(16'h0000)), init_st: 1, init_t_st: 0, num_contexts: 24, index_output_idx: tagged Invalid }),"
+    },
+    {
+      "node": 881,
+      "operator": "Map",
+      "ops": [
+        "Mul"
+      ],
+      "packed_node": 691,
+      "group": 311,
+      "xy": [
+        4,
+        6
+      ],
+      "inputs": [
+        1386,
+        1370
+      ],
+      "outputs": [
+        1389
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 2,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 882,
+      "operator": "Map",
+      "ops": [
+        "Add"
+      ],
+      "packed_node": 692,
+      "group": 311,
+      "xy": [
+        4,
+        6
+      ],
+      "inputs": [
+        1389,
+        1345
+      ],
+      "outputs": [
+        1390
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 2,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 883,
+      "operator": "Broadcast",
+      "ops": null,
+      "packed_node": 693,
+      "group": 312,
+      "xy": [
+        3,
+        4
+      ],
+      "inputs": [
+        1390
+      ],
+      "outputs": [
+        1391,
+        1383
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 4,
+      "type": "ComputeType_PMU"
+    },
+    {
+      "node": 884,
+      "operator": "Bufferize",
+      "ops": null,
+      "packed_node": 694,
+      "group": 289,
+      "xy": [
+        2,
+        1
+      ],
+      "inputs": [
+        1391,
+        1392
+      ],
+      "outputs": [
+        1387,
+        1392
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        null
+      ],
+      "sid": 3,
+      "type": "ComputeType_PMU"
+    }
+  ],
+  [
+    {
+      "node": 886,
+      "operator": "Select",
+      "ops": null,
+      "packed_node": 696,
+      "group": 31,
+      "xy": [
+        0,
+        3
+      ],
+      "inputs": [
+        1395,
+        614,
+        1397
+      ],
+      "outputs": [
+        1396
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 0,
+      "type": "ComputeType_IO",
+      "config": "mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 1, init_t_st: 0, num_contexts: 24, index_output_idx: tagged Invalid }),"
+    },
+    {
+      "node": 888,
+      "operator": "Map",
+      "ops": [
+        "Mul"
+      ],
+      "packed_node": 697,
+      "group": 297,
+      "xy": [
+        6,
+        2
+      ],
+      "inputs": [
+        1396,
+        1371
+      ],
+      "outputs": [
+        1399
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 3,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 889,
+      "operator": "Map",
+      "ops": [
+        "Add"
+      ],
+      "packed_node": 698,
+      "group": 291,
+      "xy": [
+        5,
+        6
+      ],
+      "inputs": [
+        1399,
+        1353
+      ],
+      "outputs": [
+        1400
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 4,
+      "type": "ComputeType_PMU"
+    },
+    {
+      "node": 890,
+      "operator": "Broadcast",
+      "ops": null,
+      "packed_node": 699,
+      "group": 63,
+      "xy": [
+        7,
+        2
+      ],
+      "inputs": [
+        1400
+      ],
+      "outputs": [
+        1401,
+        1393
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 0,
+      "type": "ComputeType_PMU"
+    },
+    {
+      "node": 891,
+      "operator": "Bufferize",
+      "ops": null,
+      "packed_node": 700,
+      "group": 292,
+      "xy": [
+        1,
+        4
+      ],
+      "inputs": [
+        1401,
+        1402
+      ],
+      "outputs": [
+        1397,
+        1402
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        null
+      ],
+      "sid": 2,
+      "type": "ComputeType_PMU"
+    }
+  ],
+  [
+    {
+      "node": 893,
+      "operator": "Select",
+      "ops": null,
+      "packed_node": 702,
+      "group": 33,
+      "xy": [
+        7,
+        9
+      ],
+      "inputs": [
+        1405,
+        616,
+        1407
+      ],
+      "outputs": [
+        1406
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 3,
+      "type": "ComputeType_IO",
+      "config": "mu3: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 3, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 1, init_data: unpack(truncate(16'h0000)), init_st: 1, init_t_st: 0, num_contexts: 24, index_output_idx: tagged Invalid }),"
+    },
+    {
+      "node": 895,
+      "operator": "Map",
+      "ops": [
+        "Mul"
+      ],
+      "packed_node": 703,
+      "group": 313,
+      "xy": [
+        6,
+        8
+      ],
+      "inputs": [
+        1406,
+        1372
+      ],
+      "outputs": [
+        1409
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 2,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 896,
+      "operator": "Map",
+      "ops": [
+        "Add"
+      ],
+      "packed_node": 704,
+      "group": 313,
+      "xy": [
+        6,
+        8
+      ],
+      "inputs": [
+        1409,
+        1361
+      ],
+      "outputs": [
+        1410
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 2,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 897,
+      "operator": "Broadcast",
+      "ops": null,
+      "packed_node": 705,
+      "group": 313,
+      "xy": [
+        6,
+        8
+      ],
+      "inputs": [
+        1410
+      ],
+      "outputs": [
+        1411,
+        1403
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        {
+          "Tile": 384,
+          "End": 1
+        }
+      ],
+      "sid": 2,
+      "type": "ComputeType_CU"
+    },
+    {
+      "node": 898,
+      "operator": "Bufferize",
+      "ops": null,
+      "packed_node": 706,
+      "group": 294,
+      "xy": [
+        5,
+        8
+      ],
+      "inputs": [
+        1411,
+        1412
+      ],
+      "outputs": [
+        1407,
+        1412
+      ],
+      "counts": [
+        {
+          "Tile": 384,
+          "End": 1
+        },
+        null
+      ],
+      "sid": 5,
+      "type": "ComputeType_PMU"
+    }
+  ]
+]
