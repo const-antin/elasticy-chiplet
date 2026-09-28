@@ -20,6 +20,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 PINS = Path(__file__).resolve().parent / "selected-models"
 DEFAULT_OUT = ROOT / "artifacts/selected-model-reproduction"
+EXPERIMENTAL_PLACEMENT_ENV = (
+    "HWSIM_PMU_ONLY_MMU_CONTEXT", "HWSIM_REPLAY_MMU_CONTEXT",
+    "HWSIM_REPLAY_MMU_COUNT", "HWSIM_PLACER_TRACE_VOLUMES",
+    "HWSIM_PLACER_CARRY_TRAFFIC", "HWSIM_SEPARATE_META_CONTEXT",
+    "HWSIM_PACK_CONTEXT_RESERVATIONS", "HWSIM_PACK_SNAPSHOT_OUT",
+    "HWSIM_PACK_REPLAY_SNAPSHOT", "HWSIM_PACK_REPAIR_INCUMBENT",
+)
 MODELS = {
     "mamba": {
         "graph": "mamba_layer.pb",
@@ -147,10 +154,7 @@ def place(model: str, work: Path, pnr: str, timeout: int) -> None:
     else:
         env.pop("HWSIM_NO_UPSTREAM_BARRIER_SPLICE", None)
         env.pop("HWSIM_BOUNDARY_MMU_CONTEXT", None)
-    for key in ("HWSIM_PMU_ONLY_MMU_CONTEXT", "HWSIM_REPLAY_MMU_CONTEXT",
-                "HWSIM_REPLAY_MMU_COUNT", "HWSIM_PLACER_TRACE_VOLUMES",
-                "HWSIM_PLACER_CARRY_TRAFFIC", "HWSIM_SEPARATE_META_CONTEXT",
-                "HWSIM_PACK_CONTEXT_RESERVATIONS"):
+    for key in EXPERIMENTAL_PLACEMENT_ENV:
         env.pop(key, None)
     env.update(MODELS[model].get("placement_env", {}))
     invoke([pnr, "--pb", str(pb), "--out-dir", str(work / "placement")],

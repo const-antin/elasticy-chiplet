@@ -44,6 +44,9 @@ class PlacementEnvironmentTest(unittest.TestCase):
         flags = {
             'HWSIM_REPLAY_MMU_CONTEXT': '99', 'HWSIM_REPLAY_MMU_COUNT': '99',
             'HWSIM_PACK_CONTEXT_RESERVATIONS': '{"5":{"PMU":99}}',
+            'HWSIM_PACK_SNAPSHOT_OUT': '/unrelated/output.json',
+            'HWSIM_PACK_REPLAY_SNAPSHOT': '/unrelated/input.json',
+            'HWSIM_PACK_REPAIR_INCUMBENT': '1',
             'HWSIM_PLACER_TRACE_VOLUMES': '/unrelated/trace.json',
             'HWSIM_PLACER_CARRY_TRAFFIC': '1', 'HWSIM_SEPARATE_META_CONTEXT': '99',
         }
@@ -67,7 +70,9 @@ class PlacementEnvironmentTest(unittest.TestCase):
 
     def test_explicit_selected_placement_flags_are_applied(self):
         selected = {'HWSIM_REPLAY_MMU_CONTEXT': '5', 'HWSIM_REPLAY_MMU_COUNT': '6',
-                    'HWSIM_PACK_CONTEXT_RESERVATIONS': '{"5":{"PMU":6,"MMU":1}}'}
+                    'HWSIM_PACK_CONTEXT_RESERVATIONS': '{"5":{"PMU":6,"MMU":1}}',
+                    'HWSIM_PACK_REPLAY_SNAPSHOT': '/pinned/incumbent.json',
+                    'HWSIM_PACK_REPAIR_INCUMBENT': '1'}
         env, _ = self.captured_environment(selected)
         for key, value in selected.items():
             self.assertEqual(env[key], value)
