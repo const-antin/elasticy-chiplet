@@ -119,3 +119,34 @@ cannot co-locate, and the external-Flatten detour remains rejected. All eight
 annealer regression tests pass. The one bounded fit uses the same seed2/200k
 and carry JSON, with compiler SHA256
 `77c49a61c9f55bec49838ec654ba1268b2db8a722ae6a9247bcb444e83d5d6c4`.
+
+The flexible-core fit also failed the hard packing gate: recurrence demanded
+13 IO groups against 12, with CU16, native MMU15 plus one carry, and native
+PMU30 plus six carries. This is not proof that the graph cannot fit. The
+lowered recurrence has 125 metadata operators versus 142 theoretical metadata
+slots after carry reservations, but connectivity and ports still constrain
+which operators may share those slots.
+
+### Exact-incumbent recovery and bounded repair
+
+The opt-in diagnostic path records the failed arrangement before the normal
+failure gate discards it:
+
+- `HWSIM_PACK_SNAPSHOT_OUT=/path/incumbent.json` records the original incumbent.
+- `HWSIM_PACK_REPLAY_SNAPSHOT=/path/incumbent.json` skips annealing and restores
+  a validated arrangement. It checks format version, source PB hash, all lowered
+  node fingerprints, phase/capacity/reservation/anchor identity, each node exactly
+  once, ordinary group legality, and complete GEMM core membership.
+- `HWSIM_PACK_REPAIR_INCUMBENT=1` attempts to evacuate one group of at most three
+  operators from an over-capacity phase/resource class into existing groups.
+  It preserves GEMM cores and pinned replay anchors, uses the normal allocator,
+  and accepts only strictly lower overflow. Recursive states and all destination
+  allocator attempts share a 100,000-operation budget. This is a bounded repair,
+  not an exhaustive proof of feasibility or impossibility.
+
+If adopted, the repaired arrangement is saved separately as
+`<snapshot>.repaired.json`. Neither replay nor repair skips the final capacity,
+port assignment, phase reservation, or placement gates. Default search is
+unchanged when these options are unset. The snapshot records the compiler hash,
+seed and proposal count; a different compiler can inspect/replay only if the
+other identity and legality checks still hold.

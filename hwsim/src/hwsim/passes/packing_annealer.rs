@@ -481,6 +481,95 @@ impl<'a> Problem<'a> {
     }
 }
 
+// Exact-incumbent diagnostics deliberately reuse the production legality checks.
+fn snapshot_identity(p: &Problem, atomic: &[Group]) -> serde_json::Value {
+    let mut reservations: Vec<_> = p.reservations.iter().map(|((ph,ty),n)| (*ph,format!("{ty:?}"),*n)).collect();
+    reservations.sort();
+    let mut anchors: Vec<_> = p.replay_anchors.iter().copied().collect(); anchors.sort();
+    let mut capacity:Vec<_>=p.capacity.iter().map(|(t,n)|(format!("{t:?}"),*n)).collect(); capacity.sort();
+    serde_json::json!({"nodes":p.ctx.graph.iter().map(|n|format!("{n:?}")).collect::<Vec<_>>(),
+        "phase":p.phase,"reservations":reservations,"anchors":anchors,
+        "atomic":atomic.iter().map(|g|(&g.nodes,&p.templates[g.template].name)).collect::<Vec<_>>(),
+        "fabric":capacity})
+}
+
+fn load_snapshot(p: &mut Problem, atomic: &[Group], value: &serde_json::Value) -> Result<Vec<Group>,String> {
+    if value["version"].as_u64()!=Some(1) {return Err("unsupported packing snapshot version".into());}
+    let expected=snapshot_identity(p,atomic);
+    let actual=value["identity"].clone();
+    if actual!=expected {return Err("packing snapshot graph/phase/reservation/core identity mismatch".into());}
+    let mut groups=Vec::new();
+    for entry in value["groups"].as_array().ok_or("missing groups")? {
+        let ids:Vec<usize>=serde_json::from_value(entry["nodes"].clone()).map_err(|e|e.to_string())?;
+        if ids.is_empty() || ids.iter().any(|n|*n>=p.ctx.graph.len()) {return Err("empty or out-of-range snapshot group".into());}
+        let template=entry["template"].as_str().ok_or("missing template")?;
+        let g=p.layouts(ids.clone()).into_iter().find(|g|g.nodes==ids&&p.templates[g.template].name==template)
+            .ok_or("snapshot group fails normal template/convexity/ports/ownership checks")?;
+        groups.push(g);
+    }
+    let mut ids:Vec<_>=groups.iter().flat_map(|g|g.nodes.iter().copied()).collect(); ids.sort();
+    if ids!=(0..p.ctx.graph.len()).collect::<Vec<_>>() {return Err("snapshot nodes must occur exactly once".into());}
+    if atomic.iter().any(|a|!groups.contains(a)) {return Err("snapshot changed an atomic GEMM core".into());}
+    Ok(groups)
+}
+
+/// Bounded evacuation of one small non-atomic group. Every intermediate
+/// group remains legal; only a strict capacity improvement is adopted.
+fn repair_incumbent(p: &mut Problem, groups: &[Group], reserved: &HashSet<usize>) -> Option<Vec<Group>> {
+    fn evacuate(p:&mut Problem, groups:Vec<Group>, source:usize, remaining:&[usize],
+        reserved:&HashSet<usize>, initial:Score, budget:&mut usize)->Option<Vec<Group>> {
+        if *budget==0 {return None;} *budget-=1;
+        if remaining.is_empty() {
+            let mut result=groups; result.remove(source);
+            return (p.score(&result).overflow<initial.overflow).then_some(result);
+        }
+        let n=remaining[0];
+        for target in 0..groups.len() {
+            if target==source || groups[target].nodes.iter().any(|n|reserved.contains(n))
+                || p.phase[groups[target].nodes[0]]!=p.phase[n] {continue;}
+            if *budget==0 {return None;} *budget-=1; // Count rejected allocator probes too.
+            let mut ids=groups[target].nodes.clone(); ids.push(n);
+            for layout in p.layouts(ids) {
+                let mut trial=groups.clone(); trial[target]=layout;
+                // Source is only a staging list. It is removed before scoring;
+                // all newly formed destination groups use the normal allocator.
+                trial[source].nodes.retain(|x|*x!=n);
+                if let Some(result)=evacuate(p,trial,source,&remaining[1..],reserved,initial,budget) {return Some(result);}
+                if *budget==0 {return None;}
+            }
+        }
+        None
+    }
+    let initial=p.score(groups); let mut budget=100_000usize;
+    for source in 0..groups.len() {
+        let ids=&groups[source].nodes;
+        let phase=p.phase[ids[0]];
+        let ty=node_type_to_tile_type(&p.templates[groups[source].template].types);
+        let used=groups.iter().filter(|g|p.phase[g.nodes[0]]==phase && node_type_to_tile_type(&p.templates[g.template].types)==ty).count();
+        if used+p.reservations.get(&(phase,ty)).copied().unwrap_or(0)<=p.capacity.get(&ty).copied().unwrap_or(0) {continue;}
+        if ids.len()>3 || ids.iter().any(|n|reserved.contains(n)||!p.can_extract_node(*n)) {continue;}
+        if let Some(result)=evacuate(p,groups.to_vec(),source,ids,reserved,initial,&mut budget) {
+            eprintln!("Packing legal repair evacuated nodes {:?}: {:?} -> {:?}; probes={}",ids,initial,p.score(&result),100_000-budget);
+            return Some(result);
+        }
+    }
+    eprintln!("Packing legal repair found no improvement in {} probes",100_000-budget);
+    None
+}
+
+fn save_snapshot(p: &Problem, atomic: &[Group], groups: &[Group], path: &str, config: &PackingConfig) -> Result<(),String> {
+    use sha2::{Digest,Sha256};
+    let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+    let binary=std::fs::read(exe).map_err(|e|e.to_string())?;
+    let source=std::env::var("HWSIM_PACK_SOURCE_PB").ok().map(|path|std::fs::read(path).map(|b|format!("{:x}",Sha256::digest(b)))).transpose().map_err(|e|e.to_string())?;
+    let score=p.score(groups);
+    let value=serde_json::json!({"version":1,"identity":snapshot_identity(p,atomic),"source_pb_sha256":source,
+        "compiler_sha256":format!("{:x}",Sha256::digest(binary)),"seed":config.seed,"iterations":config.iterations,
+        "score":{"overflow":score.overflow,"groups":score.groups,"external_connections":score.external_connections,"unused_slots":score.unused_slots},
+        "groups":groups.iter().map(|g|serde_json::json!({"nodes":g.nodes,"template":p.templates[g.template].name})).collect::<Vec<_>>()});
+    std::fs::write(path,serde_json::to_vec_pretty(&value).unwrap()).map_err(|e|e.to_string())
+}
+
 /// Empty `phases` scores resources per context (automatic phase planning
 /// follows). Explicit phases score the combined demand of their contexts.
 /// Capacity is a search objective; stage/port/ownership legality is mandatory.
@@ -498,6 +587,7 @@ pub fn pack(
     }
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
+    let atomic = groups.clone();
     let reserved: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
     if let Ok(value)=std::env::var("HWSIM_REPLAY_MMU_CONTEXT") {
         let context=value.parse::<usize>().map_err(|_|"HWSIM_REPLAY_MMU_CONTEXT must be a context index")?;
@@ -526,6 +616,18 @@ pub fn pack(
         };
         groups.push(g);
     }
+    let replay=std::env::var("HWSIM_PACK_REPLAY_SNAPSHOT").ok();
+    if let Some(path)=&replay {
+        let value:serde_json::Value=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        if let Ok(pb)=std::env::var("HWSIM_PACK_SOURCE_PB") {
+            use sha2::{Digest,Sha256};
+            let hash=format!("{:x}",Sha256::digest(std::fs::read(pb).map_err(|e|e.to_string())?));
+            if value["source_pb_sha256"].as_str()!=Some(&hash) {return Err("snapshot source PB hash mismatch".into());}
+        }
+        groups=load_snapshot(&mut p,&atomic,&value)?;
+        eprintln!("Replaying validated packing incumbent {path}");
+    }
+    let iterations=if replay.is_some(){0}else{config.iterations};
     let mut current = p.score(&groups);
     let mut best_score = current;
     let mut best = groups.clone();
@@ -541,7 +643,7 @@ pub fn pack(
             + s.external_connections as f64
             + s.unused_slots as f64 / ((nodes.len() * max_slots + 1) as f64)
     };
-    for iteration in 0..config.iterations {
+    for iteration in 0..iterations {
         if groups.is_empty() {
             break;
         }
@@ -631,6 +733,18 @@ pub fn pack(
             }
         }
     }
+    if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
+        save_snapshot(&p,&atomic,&best,&path,config)?;
+        eprintln!("Saved packing incumbent {path}: {best_score:?}");
+    }
+    if std::env::var("HWSIM_PACK_REPAIR_INCUMBENT").as_deref()==Ok("1") && best_score.overflow>0 {
+        if let Some(repaired)=repair_incumbent(&mut p,&best,&reserved) {
+            best=repaired; best_score=p.score(&best);
+            if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
+                save_snapshot(&p,&atomic,&best,&format!("{path}.repaired.json"),config)?;
+            }
+        }
+    }
     best.sort_by_key(|g| *g.nodes.iter().min().unwrap());
     let groups: PackedGroups = best
         .into_iter()
@@ -700,6 +814,38 @@ mod tests {
                 Box::new(n) as Box<dyn Node>
             })
             .collect()
+    }
+
+    #[test]
+    fn bounded_repair_evacuates_group_without_changing_nodes_or_atomic_core() {
+        let nodes=chain(&[0,0]);
+        let fabric=CgraFabric::new(vec![vec![TileType::IO]]);
+        let mut p=Problem::new(&nodes,&fabric,&[]);
+        let groups=vec![p.layouts(vec![0]).remove(0),p.layouts(vec![1]).remove(0)];
+        assert_eq!(p.score(&groups).overflow,1);
+        assert!(repair_incumbent(&mut p,&groups,&HashSet::from([0,1])).is_none());
+        let repaired=repair_incumbent(&mut p,&groups,&HashSet::new()).unwrap();
+        assert_eq!(p.score(&repaired).overflow,0);
+        let mut ids:Vec<_>=repaired.iter().flat_map(|g|g.nodes.iter().copied()).collect(); ids.sort();
+        assert_eq!(ids,vec![0,1]);
+        for g in repaired {assert!(p.layouts(g.nodes.clone()).contains(&g));}
+    }
+
+    #[test]
+    fn snapshot_roundtrip_rejects_duplicate_missing_and_illegal_groups() {
+        let nodes=chain(&[0,0]);
+        let fabric=CgraFabric::new(vec![vec![TileType::IO,TileType::CU]]);
+        let mut p=Problem::new(&nodes,&fabric,&[]);
+        let groups=vec![p.layouts(vec![0]).remove(0),p.layouts(vec![1]).remove(0)];
+        let value=serde_json::json!({"version":1,"identity":snapshot_identity(&p,&[]),"groups":groups.iter().map(|g|serde_json::json!({"nodes":g.nodes,"template":p.templates[g.template].name})).collect::<Vec<_>>()});
+        assert_eq!(load_snapshot(&mut p,&[],&value).unwrap(),groups);
+        let mut bad=value.clone(); bad["groups"][1]=bad["groups"][0].clone();
+        assert!(load_snapshot(&mut p,&[],&bad).is_err());
+        let mut bad=value.clone(); bad["groups"][0]["nodes"]=serde_json::json!([999]);
+        assert!(load_snapshot(&mut p,&[],&bad).is_err());
+        let mut bad=value.clone(); bad["groups"][0]["template"]=serde_json::json!("invalid");
+        assert!(load_snapshot(&mut p,&[],&bad).is_err());
+        assert!(load_snapshot(&mut p,&[groups[0].clone()],&value).is_err());
     }
 
     #[test]

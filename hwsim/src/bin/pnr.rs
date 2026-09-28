@@ -67,6 +67,7 @@ fn run_pipeline(
     dfsim_only: bool
 ) {
 
+    std::env::set_var("HWSIM_PACK_SOURCE_PB",pb_file);
     placer::validate_trace_volume_graph(pb_file);
     let hardware_tile_size = 16;
     let declared_phases = read_phases_from_pb(pb_file);
