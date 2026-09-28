@@ -100,4 +100,22 @@ merged-phase budgets. `early-replay-crossings.json` preserves the exact common
 The first reservation-aware run uses seed2/200,000 proposals, six convex replay
 cores, graph `5c6a6276…`, compiler
 `04a5b26f7355c883dc5dbcd64ee90fc0c3f4b821c5a5c6c7933aae7503ee3c4a`,
-the JSON above, direct boundaries and boundary-MMU context5. Full fit is pending.
+the JSON above, direct boundaries and boundary-MMU context5. It reached
+PMU30+6carry=36 but failed with recurrence IO13/12; CU16/16 and MMU15+1carry
+also saturated. Other phase/resource budgets were satisfied.
+
+The next bounded change opens unused slots alongside the replay anchors. Each
+anchor remains on an MMU and cannot be extracted by split/move/swap proposals;
+two replay anchors cannot be merged onto one MMU. Independent operators may
+join through the normal convexity, ownership, stage-order and port checks.
+Complete GEMM cores remain atomic. This replaces the artificial rule that
+made an entire five-slot MMU unavailable around a singleton PMU. The original
+PMU→external Flatten→EW grouping remains forbidden. Hardware has not run.
+
+The flexible-core regression first failed because singleton anchor layouts
+could still select a standalone PMU template. It now passes: the anchor stays
+MMU, an independent PMU can join, extracting an anchor is forbidden, two anchors
+cannot co-locate, and the external-Flatten detour remains rejected. All eight
+annealer regression tests pass. The one bounded fit uses the same seed2/200k
+and carry JSON, with compiler SHA256
+`77c49a61c9f55bec49838ec654ba1268b2db8a722ae6a9247bcb444e83d5d6c4`.

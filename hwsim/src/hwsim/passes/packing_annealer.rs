@@ -72,6 +72,7 @@ struct Problem<'a> {
     capacity: HashMap<TileType, usize>,
     owner_capacity: HashMap<(ChipletPlacement, TileType), usize>,
     reservations: HashMap<(usize, TileType), usize>,
+    replay_anchors: HashSet<usize>,
     // Keys use stable vector indices, never process-global node/channel IDs.
     layouts: BTreeMap<Vec<usize>, Vec<Group>>,
 }
@@ -177,6 +178,7 @@ impl<'a> Problem<'a> {
             capacity,
             owner_capacity,
             reservations: HashMap::new(),
+            replay_anchors: HashSet::new(),
             shared_placement_groups,
             layouts: BTreeMap::new(),
         }
@@ -273,8 +275,21 @@ impl<'a> Problem<'a> {
         Err(format!("context {context}: {} eligible convex replay cores, requested {count}",result.len()))
     }
 
+    fn pin_replay_cores(&mut self, cores: &[Group]) {
+        self.replay_anchors.extend(cores.iter().flat_map(|g|g.nodes.iter().copied()));
+        self.layouts.clear();
+    }
+
+    fn can_extract_node(&self, node: usize) -> bool {
+        !self.replay_anchors.contains(&node)
+    }
+
     fn layouts(&mut self, mut ids: Vec<usize>) -> Vec<Group> {
         ids.sort_unstable();
+        let anchors=ids.iter().filter(|i|self.replay_anchors.contains(i)).count();
+        // Keep parallel replay lanes on distinct MMUs, while allowing unused
+        // slots alongside each anchor to host other compatible operators.
+        if anchors>1 {return vec![];}
         if let Some(cached) = self.layouts.get(&ids) {
             return cached.clone();
         }
@@ -308,6 +323,7 @@ impl<'a> Problem<'a> {
         {
             let topo = internal_topo_order(&self.ctx, &ids);
             for (template, tpl) in self.templates.iter().enumerate() {
+                if anchors==1 && tpl.name!="MATMUL_2BUF_1BUF" {continue;}
                 if self
                     .capacity
                     .get(&node_type_to_tile_type(&tpl.types))
@@ -482,16 +498,18 @@ pub fn pack(
     }
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
+    let reserved: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
     if let Ok(value)=std::env::var("HWSIM_REPLAY_MMU_CONTEXT") {
         let context=value.parse::<usize>().map_err(|_|"HWSIM_REPLAY_MMU_CONTEXT must be a context index")?;
         let count=std::env::var("HWSIM_REPLAY_MMU_COUNT").map_err(|_|"HWSIM_REPLAY_MMU_COUNT is required")?
             .parse::<usize>().map_err(|_|"HWSIM_REPLAY_MMU_COUNT must be positive")?;
-        let used=groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
-        groups.extend(p.replay_cores(context,count,&used)?);
+        let cores=p.replay_cores(context,count,&reserved)?;
+        p.pin_replay_cores(&cores);
+        groups.extend(cores);
     }
-    let reserved: HashSet<_> = groups.iter().flat_map(|g| g.nodes.iter().copied()).collect();
+    let assigned: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
     for n in 0..nodes.len() {
-        if reserved.contains(&n) { continue; }
+        if assigned.contains(&n) { continue; }
         let candidates = p.layouts(vec![n]);
         let Some(g) = candidates.into_iter().min_by_key(|g| {
             let mut trial = groups.clone();
@@ -552,7 +570,9 @@ pub fn pack(
             trial[a] = alternatives[rng.gen_range(0..alternatives.len())].clone();
         } else if kind < 30 && trial[a].nodes.len() > 1 {
             let index = rng.gen_range(0..trial[a].nodes.len());
-            let n = trial[a].nodes.remove(index);
+            let n = trial[a].nodes[index];
+            if !p.can_extract_node(n) {continue;}
+            trial[a].nodes.remove(index);
             let left = p.layouts(trial[a].nodes.clone());
             let right = p.layouts(vec![n]);
             if left.is_empty() || right.is_empty() {
@@ -576,9 +596,11 @@ pub fn pack(
             if kind < 65 {
                 right.append(&mut left);
             } else {
+                if !p.can_extract_node(n) {continue;}
                 left.retain(|&id| id != n);
                 if kind >= 85 {
                     let i = rng.gen_range(0..right.len());
+                    if !p.can_extract_node(right[i]) {continue;}
                     left.push(right.remove(i));
                 }
                 right.push(n);
@@ -718,6 +740,12 @@ mod tests {
         buffer.self_loop_repeat=16; buffer.size_hint=Some(48); buffer.meta.context=Some(5);
         let mut graph: NodeVec=vec![Box::new(buffer),Box::new(nodes::Flatten::new(b,c,vec![2])),
             Box::new(nodes::TiledRetileStreamify::new(c,d,false,16,None))];
+        let extra_token=ChannelID::new();
+        let mut extra=nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![ChannelID::new()],vec![extra_token],vec![extra_token],vec![ChannelID::new()],2,vec![],false,None,
+            nodes::next_id(),[SymTileDim::Static(16),SymTileDim::Static(16)]);
+        extra.meta.context=Some(5);
+        graph.push(Box::new(extra));
         let fabric=CgraFabric::new(vec![vec![TileType::MMU,TileType::PMU,TileType::CU]]);
         let before=format!("{:?}",graph);
         let mut p=Problem::new(&graph,&fabric,&[]);
@@ -726,6 +754,16 @@ mod tests {
         assert_eq!(cores.len(),1);
         assert_eq!(cores[0].nodes,vec![0]);
         assert_eq!(p.templates[cores[0].template].name,"MATMUL_2BUF_1BUF");
+        p.pin_replay_cores(&cores);
+        assert!(p.layouts(vec![0]).iter().all(|g|p.templates[g.template].name=="MATMUL_2BUF_1BUF"));
+        let joined=p.layouts(vec![0,3]);
+        assert!(!joined.is_empty(),"independent legal PMU must use spare slots");
+        assert!(joined.iter().all(|g|p.templates[g.template].name=="MATMUL_2BUF_1BUF"));
+        assert!(!p.can_extract_node(0)); assert!(p.can_extract_node(3));
+        assert!(p.layouts(vec![0,2]).is_empty(),"external Flatten detour remains forbidden");
+        let second=p.layouts(vec![3]).into_iter().find(|g|p.templates[g.template].name=="MATMUL_2BUF_1BUF").unwrap();
+        p.pin_replay_cores(&[second]);
+        assert!(p.layouts(vec![0,3]).is_empty(),"parallel replay anchors must retain separate MMUs");
         assert!(p.convex(&cores[0].nodes));
         assert!(port_assignment::group_fits_ports(&graph,&cores[0].nodes,&p.templates[cores[0].template].types,4));
         assert_eq!(format!("{:?}",graph),before);
