@@ -6,6 +6,7 @@
     "graph_sha256": "fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15",
     "packed_config_sha256": "afc152c557818e02415548a90e43daedb89d409c4f1d908d742f1711432c5c53",
     "instructions_sha256": "15a069e89abb3a577f1ecceb5efb87792c8679654926215288256a5694b4c1e7",
+    "wrapper_encoder_reproduced_instruction_sha256": true,
     "native_checks": "5/5 production and 7/7 nontrivial-D diagnostics passed",
     "strict_dfsim_cycles": 5050,
     "native_timing_heuristic_cycles": 7019,

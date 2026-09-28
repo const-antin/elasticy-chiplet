@@ -63,7 +63,7 @@ make a separate checkout of commit `fc2d79c6`, initialize its submodules and
 DAM fork, then pass its `elasticy` directory:
 
 ```sh
-git clone <repository-url> /path/to/hardware-fc2d79c6
+git clone https://github.com/const-antin/elasticy-integrated.git /path/to/hardware-fc2d79c6
 git -C /path/to/hardware-fc2d79c6 checkout fc2d79c6
 git -C /path/to/hardware-fc2d79c6 submodule update --init --recursive
 python3 /path/to/hardware-fc2d79c6/elasticy/sim/dam/setup_dam.py
@@ -79,6 +79,9 @@ rerun. The roofline assumptions and fractions are in
 This wrapper itself has passed `--stage check`, native generation and exact
 graph-hash checks, and strict DFSIM for both models using the original
 compatible `step_tl` source snapshot (Mamba 5,050; DFlash 159,870 cycles).
+The Mamba standalone encoder generated 318 instruction lines with SHA-256
+`15a069e89abb3a577f1ecceb5efb87792c8679654926215288256a5694b4c1e7`,
+exactly matching the completed hardware replay.
 The historical DFlash strict run used random tensor reader values and reported
 161,152 cycles; the wrapper uses the real native `.npy` reader values. Metadata
 readers use real values in both modes. This DFSIM timing variation does not
