@@ -1,0 +1,30 @@
+{
+  "scope": "selected single-layer, batch-one graphs; synthetic weights; scalar width 1; 16x16 tiles; 4x4 neighbor-enabled design",
+  "cached_node_source_snapshot": "fc2d79c6",
+  "hardware_mode": "mocked tensor payload reads/writes; real metadata and control; numerical validation separate",
+  "mamba": {
+    "graph_sha256": "fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15",
+    "packed_config_sha256": "afc152c557818e02415548a90e43daedb89d409c4f1d908d742f1711432c5c53",
+    "instructions_sha256": "15a069e89abb3a577f1ecceb5efb87792c8679654926215288256a5694b4c1e7",
+    "native_checks": "5/5 production and 7/7 nontrivial-D diagnostics passed",
+    "strict_dfsim_cycles": 5050,
+    "native_timing_heuristic_cycles": 7019,
+    "hardware_execution_cycles": 14061,
+    "hardware_global_done_cycle": 14387,
+    "source_read_tiles": 15477,
+    "source_read_roof_fraction": 0.5504
+  },
+  "dflash": {
+    "graph_sha256": "56419ae66f00d4e52a35c2aa3d7635b2104886252549eadb7a4a484d081af7e2",
+    "packed_config_sha256": "24ab6cc03ab338bc12d09c596e958c448b794d3aa75db2856f1b0b7bff7528a2",
+    "instructions_sha256": "327ca34edaf5814b97472fa66e75a455175a0932a4c4ebeacfac2eab991e7001",
+    "native_checks": "8/8 passed",
+    "strict_dfsim_cycles_historical_random_tensor_readers": 161152,
+    "strict_dfsim_cycles_wrapper_real_tensor_readers": 159870,
+    "native_timing_heuristic_cycles": 185658,
+    "hardware_execution_cycles": 390310,
+    "hardware_global_done_cycle": 390541,
+    "source_read_tiles": 395650,
+    "source_read_roof_fraction": 0.5068
+  }
+}
