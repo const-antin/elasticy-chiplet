@@ -2,7 +2,7 @@
   "candidates": {
     "q4": {
       "candidate": "q4",
-      "captured_utc": "2026-09-28T06:32:42.801333+00:00",
+      "captured_utc": "2026-09-28T06:35:13.748378+00:00",
       "run_dir": "/tmp/dflash-q4-replay/run2",
       "reader_plan": "/tmp/dflash-qgroups-closure/dfsim_reader_hex_plan.json",
       "packed_configs": "/tmp/dflash-q4-replay/PackedConfigs.bsv",
@@ -11,12 +11,25 @@
         "graph": "ef7271a31e85719ef5cca96d5fdc93fbe7f51adbdccad84e0d17130e40e8edfe",
         "reader_plan": "2f8fb640e7f99c89dfe414a87fa158abc51296fbef63fa22dd86d20e787eb3f3",
         "packed_configs": "3124d84365036b36c14fd790f206d973c68df1fddcc92ffd36e41165a11bb88e",
-        "runtime_config": "e375098d89614585f2336db2990472afcea7b18c2e7a5fbc8de8c80153347226"
+        "runtime_config": "e375098d89614585f2336db2990472afcea7b18c2e7a5fbc8de8c80153347226",
+        "runtime_instructions": "a97024aa19a7126658086a4aea86a1a8180c30d6437355ab70a441abbfce23c5"
       },
-      "aligned_cycle": 302080,
+      "candidate_manifest_binding": {
+        "path": "investigations/new-models/performance/dflash/candidates.json",
+        "sha256": "3ad3073875dd88c5c1047b660c6a428e6ba8b4945df3424f0a23553bafd9a99e",
+        "graph_config_instructions": true
+      },
+      "runtime_memory_pool": {
+        "design_mode": "non-chiplet",
+        "chiplet": false,
+        "offchip_read_refill": 2,
+        "offchip_write_refill": 1,
+        "offchip_refill_period": 1
+      },
+      "aligned_cycle": 308224,
       "credit_window": [
-        301056,
-        302080
+        307200,
+        308224
       ],
       "per_chip_credit_snapshots": {
         "0": {
@@ -30,8 +43,8 @@
           "delta": 0
         },
         "2": {
-          "previous": 76597,
-          "current": 77109,
+          "previous": 79669,
+          "current": 80181,
           "delta": 512
         },
         "3": {
@@ -60,8 +73,8 @@
           "delta": 0
         },
         "8": {
-          "previous": 45880,
-          "current": 46392,
+          "previous": 48952,
+          "current": 49464,
           "delta": 512
         },
         "9": {
@@ -85,8 +98,8 @@
           "delta": 0
         },
         "13": {
-          "previous": 46059,
-          "current": 46571,
+          "previous": 49131,
+          "current": 49643,
           "delta": 512
         },
         "14": {
@@ -95,8 +108,8 @@
           "delta": 0
         },
         "15": {
-          "previous": 45811,
-          "current": 46323,
+          "previous": 48883,
+          "current": 49395,
           "delta": 512
         }
       },
@@ -279,14 +292,14 @@
           ],
           "longest_sustained_run": [
             279552,
-            302080,
-            22
+            308224,
+            28
           ]
         }
       },
       "graph_source_read_tiles": 395650,
-      "cumulative_read_grants": 345574,
-      "source_tiles_still_needed_at_least": 50076,
+      "cumulative_read_grants": 357862,
+      "source_tiles_still_needed_at_least": 37788,
       "original_work_source_read_tiles": 395650,
       "original_work_80_percent_cycle_target": 247281.25,
       "optimistic_completion_lower_bound_cycles": 326455.0,
@@ -296,7 +309,7 @@
     },
     "q4kv4": {
       "candidate": "q4kv4",
-      "captured_utc": "2026-09-28T06:32:43.253046+00:00",
+      "captured_utc": "2026-09-28T06:35:14.331199+00:00",
       "run_dir": "/tmp/dflash-q4kv4-post-replay/run2",
       "reader_plan": "/tmp/dflash-q4kv4-post/dfsim_reader_hex_plan.json",
       "packed_configs": "/tmp/dflash-q4kv4-post-replay/PackedConfigs.bsv",
@@ -305,22 +318,35 @@
         "graph": "1cc1463a062ac5d9727107561ae60493304a8f907c800b49d0ed424cd30d20cd",
         "reader_plan": "b21baa19cdc30582e1f4155e039be83e9667965bfa9705b241b62d78e28a1cf8",
         "packed_configs": "046d2360a548a866f69cadcc2c34c07e7d6ab4039e77e0ab984a8ca4f55974fb",
-        "runtime_config": "0ac394be6069fcf9e501c50c881e82444530f99b4cce186eb660dc469bfc958c"
+        "runtime_config": "0ac394be6069fcf9e501c50c881e82444530f99b4cce186eb660dc469bfc958c",
+        "runtime_instructions": "ff968e1d2122842d78231790e3ecdcfa5d4ec45b2d832d7d959e81824a13d29a"
       },
-      "aligned_cycle": 221184,
+      "candidate_manifest_binding": {
+        "path": "investigations/new-models/performance/dflash/candidates.json",
+        "sha256": "3ad3073875dd88c5c1047b660c6a428e6ba8b4945df3424f0a23553bafd9a99e",
+        "graph_config_instructions": true
+      },
+      "runtime_memory_pool": {
+        "design_mode": "non-chiplet",
+        "chiplet": false,
+        "offchip_read_refill": 2,
+        "offchip_write_refill": 1,
+        "offchip_refill_period": 1
+      },
+      "aligned_cycle": 226304,
       "credit_window": [
-        220160,
-        221184
+        225280,
+        226304
       ],
       "per_chip_credit_snapshots": {
         "0": {
-          "previous": 84207,
-          "current": 84463,
+          "previous": 85487,
+          "current": 85743,
           "delta": 256
         },
         "1": {
-          "previous": 23349,
-          "current": 23605,
+          "previous": 24629,
+          "current": 24885,
           "delta": 256
         },
         "2": {
@@ -329,13 +355,13 @@
           "delta": 0
         },
         "3": {
-          "previous": 22683,
-          "current": 22939,
+          "previous": 23963,
+          "current": 24219,
           "delta": 256
         },
         "4": {
-          "previous": 32967,
-          "current": 33223,
+          "previous": 34247,
+          "current": 34503,
           "delta": 256
         },
         "5": {
@@ -354,8 +380,8 @@
           "delta": 0
         },
         "8": {
-          "previous": 22851,
-          "current": 23107,
+          "previous": 24131,
+          "current": 24387,
           "delta": 256
         },
         "9": {
@@ -374,8 +400,8 @@
           "delta": 0
         },
         "12": {
-          "previous": 22670,
-          "current": 22926,
+          "previous": 23950,
+          "current": 24206,
           "delta": 256
         },
         "13": {
@@ -384,13 +410,13 @@
           "delta": 0
         },
         "14": {
-          "previous": 22732,
-          "current": 22988,
+          "previous": 24012,
+          "current": 24268,
           "delta": 256
         },
         "15": {
-          "previous": 33715,
-          "current": 33971,
+          "previous": 34995,
+          "current": 35251,
           "delta": 256
         }
       },
@@ -556,8 +582,8 @@
           ],
           "longest_sustained_run": [
             130048,
-            221184,
-            89
+            226304,
+            94
           ]
         },
         "mlp_down": {
@@ -572,8 +598,8 @@
         }
       },
       "graph_source_read_tiles": 396315,
-      "cumulative_read_grants": 287873,
-      "source_tiles_still_needed_at_least": 108442,
+      "cumulative_read_grants": 298113,
+      "source_tiles_still_needed_at_least": 98202,
       "original_work_source_read_tiles": 395650,
       "original_work_80_percent_cycle_target": 247281.25,
       "optimistic_completion_lower_bound_cycles": 274742.0,
@@ -583,7 +609,7 @@
     },
     "ow2": {
       "candidate": "ow2",
-      "captured_utc": "2026-09-28T06:32:43.713007+00:00",
+      "captured_utc": "2026-09-28T06:35:14.932582+00:00",
       "run_dir": "/tmp/dflash-q4kv4-post-ow2-replay/run2",
       "reader_plan": "/tmp/dflash-q4kv4-post-ow2-closure/dfsim_reader_hex_plan.json",
       "packed_configs": "/tmp/dflash-q4kv4-post-ow2-replay/PackedConfigs.bsv",
@@ -592,22 +618,35 @@
         "graph": "2a9651a08f110262d7860d41929250bf133b2c06983825ba3bdd372d0c8fcc8c",
         "reader_plan": "243f58f23b5308a01fef5a8960c3b49303fdddec8d02e104ebb0a9f4c396a33e",
         "packed_configs": "d55af68f37c5da6f52716c9f3a161cf25f622cdda75b63bd2c6bc0f73bfc6272",
-        "runtime_config": "580a102f81dc2138cedef03b8072cd78887c2100334e0d531fb5cd74751c3623"
+        "runtime_config": "580a102f81dc2138cedef03b8072cd78887c2100334e0d531fb5cd74751c3623",
+        "runtime_instructions": "aac1a87d3ec91a6ac6420a08bca73b104a009c0c93b4bf6d468b49749f40e83f"
       },
-      "aligned_cycle": 184320,
+      "candidate_manifest_binding": {
+        "path": "investigations/new-models/performance/dflash/candidates.json",
+        "sha256": "3ad3073875dd88c5c1047b660c6a428e6ba8b4945df3424f0a23553bafd9a99e",
+        "graph_config_instructions": true
+      },
+      "runtime_memory_pool": {
+        "design_mode": "non-chiplet",
+        "chiplet": false,
+        "offchip_read_refill": 2,
+        "offchip_write_refill": 1,
+        "offchip_refill_period": 1
+      },
+      "aligned_cycle": 189440,
       "credit_window": [
-        183296,
-        184320
+        188416,
+        189440
       ],
       "per_chip_credit_snapshots": {
         "0": {
-          "previous": 57929,
-          "current": 58441,
+          "previous": 60489,
+          "current": 61001,
           "delta": 512
         },
         "1": {
-          "previous": 18703,
-          "current": 18959,
+          "previous": 19983,
+          "current": 20239,
           "delta": 256
         },
         "2": {
@@ -616,13 +655,13 @@
           "delta": 0
         },
         "3": {
-          "previous": 18719,
-          "current": 18975,
+          "previous": 19999,
+          "current": 20255,
           "delta": 256
         },
         "4": {
-          "previous": 28964,
-          "current": 29220,
+          "previous": 30244,
+          "current": 30500,
           "delta": 256
         },
         "5": {
@@ -641,8 +680,8 @@
           "delta": 0
         },
         "8": {
-          "previous": 29081,
-          "current": 29337,
+          "previous": 30361,
+          "current": 30617,
           "delta": 256
         },
         "9": {
@@ -666,8 +705,8 @@
           "delta": 0
         },
         "13": {
-          "previous": 39840,
-          "current": 40096,
+          "previous": 41120,
+          "current": 41376,
           "delta": 256
         },
         "14": {
@@ -676,8 +715,8 @@
           "delta": 0
         },
         "15": {
-          "previous": 18686,
-          "current": 18942,
+          "previous": 19966,
+          "current": 20222,
           "delta": 256
         }
       },
@@ -842,8 +881,8 @@
           ],
           "longest_sustained_run": [
             109568,
-            184320,
-            73
+            189440,
+            78
           ]
         },
         "mlp_down": {
@@ -858,8 +897,8 @@
         }
       },
       "graph_source_read_tiles": 396315,
-      "cumulative_read_grants": 256092,
-      "source_tiles_still_needed_at_least": 140223,
+      "cumulative_read_grants": 266332,
+      "source_tiles_still_needed_at_least": 129983,
       "original_work_source_read_tiles": 395650,
       "original_work_80_percent_cycle_target": 247281.25,
       "optimistic_completion_lower_bound_cycles": 253768.5,

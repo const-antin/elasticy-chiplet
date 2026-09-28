@@ -33,7 +33,7 @@ def digest(path: Path) -> str:
 
 
 def audit(name: str, root: Path, plan_path: Path, graph_path: Path,
-          original_reads: int) -> dict:
+          original_reads: int, candidate_manifest: Path | None = None) -> dict:
     plan = json.loads(plan_path.read_text())
     source_reads = sum(int(row['total_tiles']) for row in plan)
     mlp_ids = {int(row['file_path_id']) for row in plan if row['total_tiles'] == 24_320}
@@ -48,7 +48,27 @@ def audit(name: str, root: Path, plan_path: Path, graph_path: Path,
                for fid in mlp_ids)
 
     runtime = json.loads((root / 'runtime-config2.json').read_text())
+    assert runtime['design_mode'] == 'non-chiplet' and runtime['chiplet'] is False
+    assert runtime['offchip_read_refill'] == 2
+    assert runtime['offchip_refill_period'] == 1
     nodes = runtime['nodes']
+    instruction_path = Path(runtime['instructions'])
+    hashes = dict(graph=digest(graph_path), reader_plan=digest(plan_path),
+                  packed_configs=digest(root / 'PackedConfigs.bsv'),
+                  runtime_config=digest(root / 'runtime-config2.json'),
+                  runtime_instructions=digest(instruction_path))
+    manifest_match = None
+    if candidate_manifest:
+        manifest = json.loads(candidate_manifest.read_text())
+        selected = next(row for row in manifest['candidates']
+                        if row['candidate'] == name)
+        expected = selected['artifacts']
+        assert hashes['graph'] == expected['graph']['sha256']
+        assert hashes['packed_configs'] == expected['config']['sha256']
+        assert hashes['runtime_instructions'] == expected['instructions']['sha256']
+        manifest_match = dict(path=str(candidate_manifest),
+                              sha256=digest(candidate_manifest),
+                              graph_config_instructions=True)
     placements = []
     for match in CONFIG.finditer((root / 'PackedConfigs.bsv').read_text()):
         body = match.group(2)
@@ -157,10 +177,13 @@ def audit(name: str, root: Path, plan_path: Path, graph_path: Path,
                 run_dir=str(run), reader_plan=str(plan_path),
                 packed_configs=str(root / 'PackedConfigs.bsv'),
                 graph=str(graph_path),
-                immutable_sha256=dict(graph=digest(graph_path),
-                                      reader_plan=digest(plan_path),
-                                      packed_configs=digest(root / 'PackedConfigs.bsv'),
-                                      runtime_config=digest(root / 'runtime-config2.json')),
+                immutable_sha256=hashes,
+                candidate_manifest_binding=manifest_match,
+                runtime_memory_pool=dict(design_mode=runtime['design_mode'],
+                                         chiplet=runtime['chiplet'],
+                                         offchip_read_refill=runtime['offchip_read_refill'],
+                                         offchip_write_refill=runtime['offchip_write_refill'],
+                                         offchip_refill_period=runtime['offchip_refill_period']),
                 aligned_cycle=cycle, credit_window=[cycle - 1024, cycle],
                 per_chip_credit_snapshots=per_chip,
                 total_window_read_grants=sum(row['delta'] for row in per_chip.values()),
@@ -194,11 +217,13 @@ def main() -> None:
     parser.add_argument('reader_plan', type=Path)
     parser.add_argument('graph_pb', type=Path)
     parser.add_argument('--original-reads', type=int, default=395_650)
+    parser.add_argument('--candidate-manifest', type=Path,
+                        default=Path(__file__).with_name('candidates.json'))
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     result = audit(args.name, args.replay_root, args.reader_plan,
                    args.graph_pb,
-                   args.original_reads)
+                   args.original_reads, args.candidate_manifest)
     rendered = json.dumps(result, indent=2) + '\n'
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
