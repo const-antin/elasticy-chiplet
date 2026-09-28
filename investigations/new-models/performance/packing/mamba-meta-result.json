@@ -22,5 +22,10 @@
   "start_cycle": 328,
   "run_dir": "/tmp/model-performance/mamba-meta-replay/repro/mamba/hardware/run",
   "selected": true,
-  "caveat": "Same graph nodes and hardware; regrouping changes physical placement and319configs vs317. Total grant counts are not identical. Mock tensor hardware timing."
+  "caveat": "Same graph nodes and hardware; regrouping changes physical placement and319configs vs317. Total grant counts are not identical. Mock tensor hardware timing.",
+  "snapshots": {
+    "config": "snapshots/mamba-meta/PackedConfigs.bsv.gz",
+    "instructions": "snapshots/mamba-meta/instructions.hex.gz",
+    "format": "gzip, mtime0; SHA256 fields refer to decompressed bytes"
+  }
 }
