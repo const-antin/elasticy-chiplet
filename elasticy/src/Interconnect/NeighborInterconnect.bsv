@@ -1,158 +1,73 @@
 import FIFOF::*;
 import Vector::*;
 import Connectable::*;
-import SpecialFIFOs::*;
 import GetPut::*;
 import InterconnectTypes::*;
-import Types::*;
-import CommitIfc::*;
-import Parameters::*;
-
-`include "DebugFlagsShared.bsv"
-`include "DebugCommon.bsv"
-`define DEBUG_INTERCONNECT_DISPLAY(args) (`DEBUG_INTERCONNECT != 0 ? $display args : noAction)
-
-interface NeighborInputIfc;
-    method ActionValue#(DataFlit) get_next();
-    interface RecvCommit#(DataWithTarget) recv;
-endinterface
-
-module mkNeighborInput#(Integer x, Integer y) (NeighborInputIfc);
-    Wire#(DataWithTarget) data_attached <- mkWire;
-    Wire#(Bool) accepted <- mkDWire(False);
-    FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
-
-    rule handle_input;
-        let t <- get_time();
-        `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Neighbor CU -> Interconnect: Flit: ", t, fshow(data_attached)));
-        data_in.enq(data_attached);
-        accepted <= True;
-    endrule
-
-    method ActionValue#(DataFlit) get_next();
-        data_in.deq;
-        return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y };
-    endmethod
-
-    interface RecvCommit recv;
-        method Action datain(DataWithTarget data);
-            data_attached <= data;
-        endmethod
-        method Bool accept();
-            return accepted;
-        endmethod
-    endinterface
-endmodule
-
-interface NeighborOutputIfc;
-    interface FIFOF#(DataFlit) put;
-    interface SendCommit#(ChannelMessageBits) send;
-    interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
-endinterface
-
-module mkNeighborOutput#(Integer x, Integer y) (NeighborOutputIfc);
-    FIFOF#(DataFlit) data_out <- mkBypassFIFOF;
-    PulseWire deq_pulse <- mkPulseWire;
-
-    rule do_deq if (deq_pulse);
-        data_out.deq;
-    endrule
-
-    interface FIFOF put;
-        method Action enq(DataFlit data);
-            data_out.enq(data);
-        endmethod
-        method Bool notFull();
-            return data_out.notFull;
-        endmethod
-        method DataFlit first();
-            let _unused = `DEBUG_INTERCONNECT_DISPLAY(("NeighborOutput.first not supported"));
-            let z = $finish(-1);
-            return ?;
-        endmethod
-        method Action deq();
-            let _unused = `DEBUG_INTERCONNECT_DISPLAY(("NeighborOutput.deq not supported"));
-            let z = $finish(-1);
-        endmethod
-    endinterface
-
-    interface SendCommit send;
-        method ChannelMessageBits dataout() if (data_out.notEmpty);
-            return data_out.first.data;
-        endmethod
-        method Action ack();
-            if (data_out.notEmpty)
-                deq_pulse.send();
-        endmethod
-    endinterface
-
-    interface SendCommit send_maybe;
-        method Maybe#(ChannelMessageBits) dataout();
-            Maybe#(ChannelMessageBits) result = tagged Invalid;
-            if (data_out.notEmpty) begin
-                result = tagged Valid data_out.first.data;
-            end
-            return result;
-        endmethod
-        method Action ack();
-            if (data_out.notEmpty)
-                deq_pulse.send();
-        endmethod
-    endinterface
-endmodule
-
-interface NeighborInterconnectIfc#(numeric type width, numeric type height);
-    interface Vector#(height, Vector#(width, RecvCommit#(DataWithTarget))) recv;
-    interface Vector#(height, Vector#(width, SendCommit#(ChannelMessageBits))) get;
-    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessageBits)))) get_maybe;
-endinterface
-
-// Reuse mkRouter from Interconnect.bsv for XY routing
 import Interconnect::*;
+import Parameters::*;
+import PMUTypes::*;
 
-module mkNeighborInterconnect(NeighborInterconnectIfc#(width, height));
-    Vector#(height, Vector#(width, NeighborInputIfc)) input_units = newVector;
-    Vector#(height, Vector#(width, NeighborOutputIfc)) output_units = newVector;
-    Vector#(height, Vector#(width, Router#(ChannelMessageBits))) data_routers = newVector;
+// PMU-to-PMU payloads (stores, load responses, accumulation traffic) cross the
+// neighbor grid on an XY mesh of mkRouters. Every slot has a router, holes
+// included, so every endpoint pair has a route; a hole's router only forwards.
+// A pair always takes the same route through FIFOs, so its messages stay in
+// order, which is the only ordering the shared bus this replaces provided.
+interface NeighborMeshIfc#(numeric type width, numeric type height);
+    interface Vector#(height, Vector#(width, Put#(PMUNocBits))) inject;
+    interface Vector#(height, Vector#(width, Get#(PMUNocBits))) eject;
+endinterface
+
+(* synthesize *)
+module mkPMUNocRouter#(UInt#(32) x, UInt#(32) y) (Router#(PMUNocBits));
+    let r <- mkRouter(x, y);
+    return r;
+endmodule
+
+module mkNeighborMesh(NeighborMeshIfc#(width, height));
+    Vector#(height, Vector#(width, Router#(PMUNocBits))) routers = newVector;
+    // As deep as the bus's destination queues: an endpoint that pauses briefly
+    // does not back traffic into routers other pairs share.
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) arrivals <- replicateM(replicateM(mkSizedFIFOF(8)));
+    Vector#(height, Vector#(width, Put#(PMUNocBits))) injectors = newVector;
 
     for (Integer y = 0; y < valueOf(height); y = y + 1) begin
         for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-            data_routers[y][x] <- mkChannelMessageRouter(fromInteger(x), fromInteger(y));
-            input_units[y][x] <- mkNeighborInput(x, y);
-            output_units[y][x] <- mkNeighborOutput(x, y);
-            mkConnection(input_units[y][x].get_next(), data_routers[y][x].put_ext());
-            mkConnection(data_routers[y][x].into_ext(), output_units[y][x].put.enq());
+            routers[y][x] <- mkPMUNocRouter(fromInteger(x), fromInteger(y));
+            rule eject_arrival;
+                let flit <- routers[y][x].into_ext();
+                arrivals[y][x].enq(flit.data);
+            endrule
+            injectors[y][x] = (interface Put;
+                method Action put(PMUNocBits bits);
+                    PMUNocMsg msg = unpack(bits);
+                    routers[y][x].put_ext(Flit {
+                        src_x: fromInteger(x), src_y: fromInteger(y),
+                        x: extend(msg.hdr.target_x), y: extend(msg.hdr.target_y),
+                        data: bits });
+                endmethod
+            endinterface);
         end
     end
 
-    // Horizontal connections
     for (Integer y = 0; y < valueOf(height); y = y + 1) begin
         for (Integer x = 0; x < valueOf(width)-1; x = x + 1) begin
-            mkConnection(data_routers[y][x].into_right(), data_routers[y][x+1].put_left());
-            mkConnection(data_routers[y][x+1].into_left(), data_routers[y][x].put_right());
+            mkConnection(routers[y][x].into_right(), routers[y][x+1].put_left());
+            mkConnection(routers[y][x+1].into_left(), routers[y][x].put_right());
         end
     end
-
-    // Vertical connections
     for (Integer y = 0; y < valueOf(height)-1; y = y + 1) begin
         for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-            mkConnection(data_routers[y][x].into_bottom(), data_routers[y+1][x].put_top());
-            mkConnection(data_routers[y+1][x].into_top(), data_routers[y][x].put_bottom());
+            mkConnection(routers[y][x].into_bottom(), routers[y+1][x].put_top());
+            mkConnection(routers[y+1][x].into_top(), routers[y][x].put_bottom());
         end
     end
 
-    function RecvCommit#(DataWithTarget) do_recv(NeighborInputIfc x) = x.recv;
-    function SendCommit#(ChannelMessageBits) do_send(NeighborOutputIfc x) = x.send;
-    function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(NeighborOutputIfc x) = x.send_maybe;
-
-    interface recv = map(map(do_recv), input_units);
-    interface get = map(map(do_send), output_units);
-    interface get_maybe = map(map(do_send_maybe), output_units);
+    interface inject = injectors;
+    interface eject = map(map(toGet), arrivals);
 endmodule
 
-// Convenience instantiation matching PMU grid size (NEIGHBOR_WIDTH x NEIGHBOR_HEIGHT)
 (* synthesize *)
-module mkNeighborInterconnect_PMUGrid(NeighborInterconnectIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT));
-    let ic <- mkNeighborInterconnect;
-    return ic;
+module mkNeighborMesh_PMUGrid(NeighborMeshIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT));
+    let mesh <- mkNeighborMesh;
+    return mesh;
 endmodule

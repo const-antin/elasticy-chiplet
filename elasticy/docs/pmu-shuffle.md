@@ -91,8 +91,9 @@ PMU NoC. A `NEXT_SET` update can overtake the predecessor page's final store.
 That store publishes `NEXT_NONE` for an item ending, so applying the update
 early loses the successor and truncates the bucket even though every payload
 was stored. The direct two-PMU test connection hid this ordering; the neighbor
-fixture now includes the production NoC's 16-entry bus and 8-entry destination
-queues.
+fixture now includes the then-production NoC's 16-entry bus and 8-entry
+destination queues. Production now routes the NoC over a mesh; the fixture keeps
+the bus, whose deep shared queue maximises the reordering window.
 
 A one-bit completion table per on-chip set now holds incoming remote link
 updates until the predecessor page's final store commits. A local page grant

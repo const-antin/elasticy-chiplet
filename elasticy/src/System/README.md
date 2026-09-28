@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The System directory contains the top-level composition of the Elasticy accelerator. `mkModernHeteroSystem` instantiates every functional unit (IO, CU, MMU, PMU), the VC interconnect mesh, the neighbor interconnect for PMU-to-PMU communication, the PMU NoC bus, the off-chip credit arbiter, and all four per-type schedulers — then wires them together. It is the single entry point for both simulation (`mkModernHeteroSystemTest`) and synthesis.
+The System directory contains the top-level composition of the Elasticy accelerator. `mkModernHeteroSystem` instantiates every functional unit (IO, CU, MMU, PMU), the VC interconnect mesh, the PMU NoC mesh for PMU-to-PMU payloads, the off-chip credit arbiter, and all four per-type schedulers — then wires them together. It is the single entry point for both simulation (`mkModernHeteroSystemTest`) and synthesis.
 
 ## Subdirectory Inventory
 
@@ -114,5 +114,5 @@ bounded starvation freedom, including embedded local-scheduler ingress.
 - **Per-client off-chip credit sampling**: Each IO unit and PMU gets its own `oc_sample_*` rule that writes a `ConfigReg` for read/write want bits. A central `mkOffChipCreditMultiArbiter` reads all want bits and issues grants. Splitting into per-client rules avoids a single monolithic rule whose guard would create a cross-product mux over all PMUs (multi-GB compile RAM).
 - **Request demuxing by `ComputeType`**: Incoming handshake requests from all units are first merged into a single `requests_all` FIFO, then demultiplexed by `compute_type` into per-scheduler FIFOs. This keeps each scheduler's `put_request` interface clean and avoids N² wiring.
 - **Fabric injection at (0,0)**: All scheduler-generated packets (reconfig commands, forwarded requests) are injected into the VC interconnect at grid node (0,0) through a 4-way arbiter. This simplifies routing — every scheduler output enters the fabric at the same origin.
-- **PMU NoC bus**: PMU-to-PMU bulk data transfer uses a shared bus (`noc_bus`) with per-destination delivery FIFOs. The `noc_deliver` rule routes messages by target coordinates. This is simpler than a full mesh for the PMU grid.
+- **PMU NoC mesh**: PMU-to-PMU payloads (stores, load responses, accumulation traffic) route XY over `mkNeighborMesh`, one `mkRouter` per neighbor-grid slot with an 8-entry arrival queue. The five BFS control channels stay point-to-point between adjacent endpoints and relay through the PMUs.
 - **Testbench FSM pattern**: `mkModernHeteroSystemTest` uses `mkAutoFSM` with a three-phase sequence: (1) decode and load all configs via the instruction decoder, (2) start all schedulers, (3) `await` all schedulers finished. This is the standard pattern for all Elasticy test harnesses.

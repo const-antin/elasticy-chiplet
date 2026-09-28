@@ -138,7 +138,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `else
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
 `endif
-    NeighborInterconnectIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
+    NeighborMeshIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT) noc_mesh <- mkNeighborMesh_PMUGrid;
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
 
     Reg#(Bool) rg_act_inject <- mkDReg(False);
@@ -635,8 +635,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
     // Every occupied memory endpoint participates, including embedded MMU PMUs.
     for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
-        mkConnection(spill_units[e].neighbor_out, neighbor_interconnect.recv[spill_y(e)][spill_x(e)]);
-        mkConnection(spill_units[e].neighbor_in, neighbor_interconnect.get[spill_y(e)][spill_x(e)]);
+        mkConnection(spill_units[e].bfs_noc_out, noc_mesh.inject[spill_y(e)][spill_x(e)]);
+        mkConnection(noc_mesh.eject[spill_y(e)][spill_x(e)], spill_units[e].bfs_noc_in);
     end
     for (Integer y = 0; y < valueOf(NEIGHBOR_HEIGHT); y = y + 1) begin
         for (Integer x = 0; x < valueOf(NEIGHBOR_WIDTH); x = x + 1) begin
@@ -661,23 +661,6 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 end
             end
         end
-    end
-    FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
-    Vector#(NUM_SPILL_ENDPOINTS, FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
-    for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
-        mkConnection(toGet(noc_dst[e]), spill_units[e].bfs_noc_in);
-        rule noc_src;
-            let bits <- spill_units[e].bfs_noc_out.get();
-            noc_bus.enq(bits);
-        endrule
-        function Bool noc_targets_endpoint(PMUNocBits bits);
-            PMUNocMsg msg = unpack(bits);
-            return msg.hdr.target_x == fromInteger(spill_x(e)) && msg.hdr.target_y == fromInteger(spill_y(e));
-        endfunction
-        rule noc_deliver (noc_bus.notEmpty && noc_targets_endpoint(noc_bus.first));
-            noc_dst[e].enq(noc_bus.first);
-            noc_bus.deq;
-        endrule
     end
 
     function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
