@@ -49,7 +49,9 @@ plus the same scalar/tile/topology settings. If already built node classes
 are available, `--cached-runtime /path/to/runtime-config.json` accepts a
 complete runtime configuration with explicit `nodes` and `links`; the caller
 must verify that cache's source provenance. The runner hashes each referenced
-node binary before and after execution and checks global completion. Use a new
+node executable, its companion Bluesim shared library when present, and the
+runtime driver before and after execution. It saves `cache-provenance.json`
+and checks global completion. Use a new
 `--out` directory for a second hardware run to avoid stale reports.
 
 The reported **14,061 Mamba** and **390,310 DFlash** execution cycles came

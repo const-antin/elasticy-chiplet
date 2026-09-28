@@ -46,6 +46,22 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def cached_model_hashes(config: dict) -> dict[str, str]:
+    """Include compiled Bluesim libraries hidden behind shell launchers."""
+    hashes = {}
+    for path in sorted({Path(node["model"]) for node in config["nodes"]}):
+        hashes[str(path)] = digest(path)
+        with path.open("rb") as stream:
+            prefix = stream.read(4096)
+        companion = Path(str(path) + ".so")
+        references_companion = prefix.startswith(b"#!") and (
+            b"$0.so" in prefix or b"${0}.so" in prefix)
+        if references_companion or companion.is_file():
+            # A missing library referenced by the launcher is an error.
+            hashes[str(companion)] = digest(companion)
+    return hashes
+
+
 def checked(path: Path, expected: str, label: str) -> None:
     actual = digest(path)
     if actual != expected:
@@ -229,14 +245,26 @@ def hardware(model: str, work: Path, timeout: int, cached_runtime: Path | None,
     os.environ.update(controlled)
     try:
         if cached_runtime:
-            model_files = sorted({Path(node["model"]) for node in config["nodes"]})
-            before = {str(path): digest(path) for path in model_files}
+            before = cached_model_hashes(config)
             driver = backend.ensure_driver(hardware_root)
-            rc = backend.run_process([str(driver), "fabric", str(runtime)], data,
-                                     run_dir / "driver.log", timeout)
+            driver_before = digest(driver)
+            provenance = {"models_before": before, "driver": str(driver),
+                          "driver_before": driver_before}
+            provenance_path = run_dir / "cache-provenance.json"
+            provenance_path.write_text(json.dumps(provenance, indent=2) + "\n")
+            rc = None
+            try:
+                rc = backend.run_process([str(driver), "fabric", str(runtime)], data,
+                                         run_dir / "driver.log", timeout)
+            finally:
+                after = cached_model_hashes(config)
+                driver_after = digest(driver)
+                provenance.update(models_after=after, driver_after=driver_after,
+                                  return_code=rc,
+                                  unchanged=before == after and driver_before == driver_after)
+                provenance_path.write_text(json.dumps(provenance, indent=2) + "\n")
             errors = backend.merge_logs(run_dir, run_dir / "simulation.log", 16)
-            after = {str(path): digest(path) for path in model_files}
-            success = rc == 0 and not errors and before == after
+            success = rc == 0 and not errors and provenance["unchanged"]
             log = run_dir / "driver.log"
         else:
             success, log = backend.run_config(runtime, timeout_secs=timeout,
