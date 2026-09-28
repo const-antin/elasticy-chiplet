@@ -17,7 +17,9 @@ traffic, so they establish completion/timing rather than floating-point hardware
 accuracy. Mamba retains four state shards and six phases; its branch FIFO and
 one boundary buffer placed in a spare MMU remove the reconvergence stall.
 
-See [recovery status](reports/model-recovery-status.md) and
+See [reproduction commands and pinned snapshots](selected-models/README.md),
+[roofline accounting](reports/final-hardware-roofline.md),
+[recovery status](reports/model-recovery-status.md), and
 [Mamba hardware evidence](reports/mamba-reconvergence-hardware.md).
 The included compile-time changes measured a 4.20× cold build improvement for
 one representative node, with matching schedules and four fixture traces;
