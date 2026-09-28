@@ -1,0 +1,27 @@
+{
+  "placement": "/tmp/model-performance/mamba-anchor-placement",
+  "config_sha256": "a5c63aa7dc0bd7055d4ba2d51ca80af09b674307bcdd446de6edf2730cccf94b",
+  "pnr_binary_sha256": "4b8117ef970936caab3f3582bfacbf924794ead81fc4f3e82d47f1ede9040858",
+  "unmapped_channels": 0,
+  "max_phase_link_tiles": [
+    1200,
+    192,
+    108,
+    288,
+    1936,
+    672
+  ],
+  "fixed_anchors_per_phase": [
+    0,
+    3,
+    3,
+    3,
+    7,
+    4
+  ],
+  "fixed_coordinates_unchanged": true,
+  "compiler_max_congestion_plus_one_matches_full_audit": true,
+  "hardware_status": "pending",
+  "flag": "HWSIM_PLACER_CARRY_TRAFFIC=1",
+  "phase_attribution": "max(first-active endpoints), with first-active=min(native phase, reservation start); whole-trace convention, not temporal overlap proof"
+}

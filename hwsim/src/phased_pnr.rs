@@ -196,6 +196,13 @@ pub fn separate_heavy_meta_streams(
     Ok(selected)
 }
 
+// Whole-trace attribution convention, not a proof of cycle-level overlap.
+fn connection_first_active_phase(src: usize, dst: usize, native: &[usize],
+    hold: &HashMap<usize,(usize,usize,TileType)>) -> usize {
+    let first = |gid| hold.get(&gid).map_or(native[gid], |&(a,_,_)| a.min(native[gid]));
+    first(src).max(first(dst))
+}
+
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).
@@ -2569,11 +2576,23 @@ pub fn place_packed_phases(
             }
         }
 
-        let old_to_new: HashMap<usize, usize> = annealer_indices
+        let mut old_to_new: HashMap<usize, usize> = annealer_indices
             .iter()
             .enumerate()
             .map(|(new_id, &old_id)| (old_id, new_id))
             .collect();
+
+        let include_carry = std::env::var_os("HWSIM_PLACER_CARRY_TRAFFIC").is_some();
+        let mut fixed_positions = HashMap::new();
+        if include_carry {
+            let mut fixed: Vec<_> = reserved_only.iter().copied().collect();
+            fixed.sort_unstable();
+            for gid in fixed {
+                let local = old_to_new.len();
+                assert!(old_to_new.insert(gid, local).is_none());
+                fixed_positions.insert(local, placed_positions[&gid]);
+            }
+        }
 
         let phase_groups: Vec<placer::GroupInfo> = annealer_indices
             .iter()
@@ -2588,6 +2607,9 @@ pub fn place_packed_phases(
         let phase_connections: Vec<placer::Connection> = connections
             .iter()
             .filter_map(|c| {
+                if include_carry && connection_first_active_phase(c.src,c.dst,&group_phase,&hold) != phase_idx {
+                    return None;
+                }
                 if let (Some(&src), Some(&dst)) =
                     (old_to_new.get(&c.src), old_to_new.get(&c.dst))
                 {
@@ -2632,7 +2654,11 @@ pub fn place_packed_phases(
 
         let output_name_phase = format!("{out_dir}/graph_phase_{phase_name}");
 
-        let cluster_membership = placer::single_cluster(&phase_groups);
+        let mut cluster_membership = placer::single_cluster(&phase_groups);
+        for &id in fixed_positions.keys() { cluster_membership.insert(id, vec![0]); }
+        if include_carry {
+            eprintln!("Carry-traffic objective: phase={phase_name} fixed_anchors={} attributed_connections={} (whole-trace first-active attribution, not temporal overlap)",fixed_positions.len(),phase_connections.len());
+        }
         let problem = placer::PlacementProblem {
             fabric: phase_fabric.clone(),
             groups: phase_groups.clone(),
@@ -2645,6 +2671,7 @@ pub fn place_packed_phases(
 
         let config = placer::AnnealConfig {
             fixed_fabric: true,
+            fixed_positions,
             max_seconds: placer::anneal_seconds(30.0),
             ..Default::default()
         };
@@ -2720,6 +2747,19 @@ fn run_bluespec_codegen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carried_connection_attribution_does_not_repeat_old_traffic() {
+        let native=vec![0,1,4,4];
+        let hold=HashMap::from([(0,(0,4,TileType::PMU)),(1,(1,4,TileType::PMU)),(2,(1,4,TileType::PMU))]);
+        // Earlier fixed-to-fixed traffic belongs only to phase1.
+        assert_eq!(connection_first_active_phase(0,1,&native,&hold),1);
+        // Forward-held producer feeding the current phase belongs to phase4.
+        assert_eq!(connection_first_active_phase(0,3,&native,&hold),4);
+        // Backward-held buffer starts in phase1, then feeds phase4's consumer.
+        assert_eq!(connection_first_active_phase(2,3,&native,&hold),4);
+        assert_eq!(connection_first_active_phase(0,2,&native,&hold),1);
+    }
 
     #[test]
     fn heavy_meta_separation_preserves_nodes_and_checks_ports() {
