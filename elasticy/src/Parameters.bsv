@@ -42,7 +42,8 @@ typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 typedef LAYOUT_NEIGHBOR_WIDTH NEIGHBOR_WIDTH;
 typedef LAYOUT_NEIGHBOR_HEIGHT NEIGHBOR_HEIGHT;
 `else
-typedef TMul#(4, NUM_PMUS_X) NEIGHBOR_WIDTH;
+// One 3x2 cell per PMU column: A B P0 / C P1 . (see designs/neighbor_topology.py).
+typedef TMul#(3, NUM_PMUS_X) NEIGHBOR_WIDTH;
 typedef NUM_PMUS_Y NEIGHBOR_HEIGHT;
 `endif
 

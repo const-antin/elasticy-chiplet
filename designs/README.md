@@ -44,7 +44,7 @@ in size.
 | A seam is | an arbitrary cut through on-chip wiring | a package boundary |
 | Off-chip credits | one chip-wide pool | one pool per chiplet |
 | Boundary bandwidth | unthrottled (on-chip wires) | throttled per side/direction |
-| PMU neighbor mesh | crosses seams | stops at the chiplet edge |
+| PMU neighbor mesh | per node today; seam links not yet built | stops at the chiplet edge |
 | Placement | flat fabric | chiplet-aware annealing |
 
 In non-chiplet mode the composite is exactly the monolithic fabric: a 4x4 mesh

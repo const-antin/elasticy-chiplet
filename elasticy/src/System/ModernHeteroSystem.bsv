@@ -244,17 +244,26 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Integer spill_slot(Integer x, Integer y) = layout_neighbor_slot_endpoint(y * valueOf(NEIGHBOR_WIDTH) + x);
     function Bit#(4) spill_flags(Integer e) = fromInteger(layout_neighbor_flags(e));
 `else
+    // Each MMU and its PMUs form a 3x2 cell, A B P0 / C P1 . , mirroring the
+    // tiles: P0 east of the MMU, P1 south of it, the MMU's buffers together.
+    // The bottom row's extra PMU sits under P1. Same map as neighbor_topology.
     function Integer spill_x(Integer e);
-        if (e < valueOf(NUM_PMU)) return 4 * (e % valueOf(NUM_PMUS_X)) + 1;
-        else begin
+        if (e < valueOf(NUM_PMU)) begin
+            Integer y = e / valueOf(NUM_PMUS_X);
+            return 3 * (e % valueOf(NUM_PMUS_X)) + ((y % 2 == 0 && y < 2 * n) ? 2 : 1);
+        end else begin
             Integer m = (e - valueOf(NUM_PMU)) / 3;
             Integer b = (e - valueOf(NUM_PMU)) % 3;
-            return 4 * (m % n) + (b == 0 ? 0 : b + 1);
+            return 3 * (m % n) + (b == 1 ? 1 : 0);
         end
     endfunction
     function Integer spill_y(Integer e);
         if (e < valueOf(NUM_PMU)) return e / valueOf(NUM_PMUS_X);
-        else return 2 * ((e - valueOf(NUM_PMU)) / (3*n));
+        else begin
+            Integer m = (e - valueOf(NUM_PMU)) / 3;
+            Integer b = (e - valueOf(NUM_PMU)) % 3;
+            return 2 * (m / n) + (b == 2 ? 1 : 0);
+        end
     endfunction
     function Integer spill_slot(Integer x, Integer y);
         Integer found = -1;

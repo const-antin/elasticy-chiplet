@@ -117,49 +117,10 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
-    // Own live chunks, including the chunk currently being filled. References
-    // accepted into active/lookahead readers retain their reservation until the
-    // final deallocating storage read; accepting a reference is not consumption.
-    Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
-    Reg#(UInt#(32)) rank_count_r <- mkConfigReg(0);
-    Reg#(StopToken) capacity_rank <- mkConfigReg(0);
-    Reg#(Bool) capacity_filling <- mkConfigReg(False);
-    PulseWire pw_rank_inc <- mkPulseWire;
-    PulseWire pw_rank_reset <- mkPulseWire;
-    Wire#(UInt#(32)) w_rank_dec_amt <- mkDWire(0);
-    PulseWire capacity_stalled <- mkPulseWire;
-    // Admission is per whole stream: a stream reserves on its first stored
-    // tile, and once reserved its remainder is never capacity-stalled.
-    Reg#(Bool) capacity_pool <- mkConfigReg(False);
-    // Retile units have a fixed length from ParallelConfig, so their capacity
-    // is counted in tiles: a unit starts only if a whole unit fits, then each
-    // stored tile reserves one and each final-pass read returns one.
-    Reg#(Bool) capacity_tiles <- mkConfigReg(False);
-    Reg#(UInt#(32)) capacity_unit <- mkConfigReg(1);
-    (* fire_when_enabled, no_implicit_conditions *)
-    rule canon_rank_count;
-        if (pw_rank_reset)
-            rank_count_r <= 0;
-        else begin
-            UInt#(32) next_count = rank_count_r + (pw_rank_inc ? 1 : 0) - w_rank_dec_amt;
-            rank_count_r <= next_count;
-`ifdef STORAGE_CAPACITY_TRACE
-            if (pw_rank_inc || w_rank_dec_amt != 0 || capacity_stalled)
-                $display("[%0t] STORAGE_CAPACITY[%0d,%0d] reserve=%0d retire=%0d live=%0d limit=%0d stalled=%0d pool=%0d unit=%0d",
-                         $time, x, y, pack(pw_rank_inc), w_rank_dec_amt,
-                         next_count, storage_limit, pack(capacity_stalled), pack(capacity_pool), capacity_unit);
-            if (w_rank_dec_amt > rank_count_r + (pw_rank_inc ? 1 : 0)
-                || (pw_rank_inc && next_count > storage_limit && next_count - storage_limit > (capacity_pool ? 1 : 0)))
-                $fatal(1, "STORAGE_CAPACITY invariant failed");
-`endif
-        end
-    endrule
-    // Passthrough ignores storage_limit and holds no reservation: it spills
-    // rather than backpressuring its producer (credit-less cross-chip use).
+    // storage_limit accounting and admission live in mkSynthBSV_PMU, where the
+    // PMU's final-read refund is visible in the cycle it happens; this unit
+    // derives the per-configuration parameters (SynthPMUCapacityConfig).
     Reg#(Bool) rg_passthrough_mode <- mkConfigReg(False);
-    // External-loop accumulation also ignores storage_limit: its consumer may
-    // retain arbitrarily many results before returning any reference.
-    Reg#(Bool) capacity_external_accum <- mkConfigReg(False);
 
     // Cut-through bypass arming (passthrough only).
     //
@@ -356,20 +317,8 @@ module mkMemoryUnit#(
             Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
             if (!external_ref && data_port && !pt_bypass_now && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
-                // The active pool's free-slot FIFO is its capacity gate. An extra
-                // RMU gate here serializes scalar fill against same-cycle reclaim.
-                // If reservation fell back to general storage, retain this gate.
-                // A stream already filling holds its reservation to its stop.
-                // A final storage read this cycle frees its slot this cycle.
-                UInt#(32) live_now = rank_count_r
-                    - ((!capacity_tiles && pmu.capacity_status.capacity_final_read) ? 1 : 0);
-                Bool capacity_available = pmu.capacity_status.capacity_pool_active || capacity_filling
-                    || live_now + capacity_unit <= storage_limit;
-                Bool capacity_exempt = rg_shuffle || rg_passthrough_mode || capacity_external_accum;
-                if (isMyTile(cm) && !capacity_exempt && !capacity_available)
-                    capacity_stalled.send();
-                if (isMyEndToken(cm)
-                    || (isMyTile(cm) && (capacity_exempt || capacity_available)))
+                // The PMU core applies storage_limit admission to tiles.
+                if (isMyEndToken(cm) || isMyTile(cm))
                     pmu.data_in.datain(input_fifos[i].first);
             end
         end
@@ -378,9 +327,7 @@ module mkMemoryUnit#(
     // ================================================================
     // Dequeue data tile: separated from dequeue_and_pass so that
     // token-in / data-out / token-out implicit guards cannot block
-    // the data FIFO dequeue. Storage accounting is pulsed to
-    // canon_rank_count rather than written here, so the two
-    // conflict_free rules share no state.
+    // the data FIFO dequeue.
     // ================================================================
     rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && pmu.data_in.accept);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -389,20 +336,7 @@ module mkMemoryUnit#(
                 && (isMyTile(unpack(input_fifos[i].first))
                     || isMyEndToken(unpack(input_fifos[i].first)))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
-                Bool is_et = isMyEndToken(cm);
-                if (is_et) rg_data_input_ended[1] <= True;
-                if (!rg_shuffle && !rg_passthrough_mode && !capacity_external_accum) begin
-                    if (!is_et && (capacity_tiles || !capacity_filling))
-                        pw_rank_inc.send();
-                    // Accumulation addends belong to the same live result. Its
-                    // input closes at npDrain(ar), matching the PMU, not at the
-                    // lower fill/subpiece rank. ET never reserves an empty chunk.
-                    StopToken close_rank = capacity_rank;
-                    Bool boundary = is_et;
-                    if (cm.body matches tagged Tag_Data {.inner_data, .st, .*})
-                        boundary = st >= close_rank;
-                    capacity_filling <= !boundary;
-                end
+                if (isMyEndToken(cm)) rg_data_input_ended[1] <= True;
                 // One beat in the spill path is enough to forbid the bypass for
                 // the rest of the stream: see rg_pt_bypass_armed.
                 if (rg_passthrough_mode) rg_pt_bypass_armed <= False;
@@ -591,18 +525,6 @@ module mkMemoryUnit#(
 
     endrule
 
-    rule refund_retired_chunks (!reconfiguring && configured == CONFIGURED
-                                && !rg_shuffle && !capacity_external_accum);
-        // Parallel accumulation may span several stored row groups in one
-        // logical result. The PMU admits one such matrix at a time.
-        if (pmu.capacity_status.capacity_matrix_retired && isValid(rg_accum_rank))
-            w_rank_dec_amt <= rank_count_r;
-        else if (capacity_tiles)
-            w_rank_dec_amt <= zeroExtend(pmu.capacity_status.capacity_parallel_tiles_read);
-        else if (!isValid(rg_accum_rank) || !pmu.capacity_status.capacity_parallel)
-            w_rank_dec_amt <= pmu.capacity_status.capacity_chunks_retired;
-    endrule
-
     // ================================================================
     // Configuration methods
     // ================================================================
@@ -617,6 +539,10 @@ module mkMemoryUnit#(
         Maybe#(StopToken) new_accum_rank = tagged Invalid;
         Bool shuffle_enabled = False;
         Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset)) shuffle_setup = tagged Invalid;
+        // Shuffle and unselected units neither reserve nor refund.
+        SynthPMUCapacityConfig capacity = SynthPMUCapacityConfig {
+            limit: maxBound, unit: 1, tiles: False, rank: 0, accum: False,
+            exempt: True, refunds: False, pool: False };
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Shuffle .sh: begin
@@ -630,11 +556,6 @@ module mkMemoryUnit#(
                     rg_token_out_idx <= sh.index_output_idx;
                     if (sh.data_output_idx == sh.index_output_idx)
                         $fatal(1, "shuffle data and index outputs must use distinct ports");
-                    storage_limit <= maxBound;
-                    capacity_pool <= False;
-                    capacity_tiles <= False;
-                    capacity_unit <= 1;
-                    capacity_external_accum <= False;
                     rg_passthrough_mode <= False;
                     rg_pt_bypass_armed <= False;
                     rank <= sh.rank;
@@ -644,15 +565,12 @@ module mkMemoryUnit#(
                     rg_self_loop_repeat <= 0;
                     rg_self_loop_active[1] <= False;
                     rg_self_loop_end_pending[1] <= False;
-                    pw_rank_reset.send();
-                    capacity_filling <= False;
                     rg_data_end_token_acked[0] <= False;
                     rg_ref_end_token_acked[0] <= False;
                     rg_data_input_ended[0] <= False;
                     rg_token_input_ended[0] <= False;
                 end
                 tagged Tag_Bufferize .buff: begin
-                    if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count_r);
                     rg_data_in_idx   <= buff.data_input_idx;
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
@@ -678,8 +596,10 @@ module mkMemoryUnit#(
                         if (buff.accum_rank matches tagged Valid .ar)
                             cr = isValid(buff.parallel) ? ar : (ar >= 2 ? ar - 1 : 1);
                     end
-                    capacity_rank <= cr;
-                    capacity_pool <= useSmallPool(buff);
+                    // Retile units have a fixed length from ParallelConfig, so
+                    // their capacity is counted in tiles: a unit starts only if
+                    // a whole unit fits, then each stored tile reserves one and
+                    // each final-pass read returns one.
                     Bool tile_capacity = False;
                     UInt#(32) unit = 1;
                     UInt#(32) unit_count = buff.storage_limit;
@@ -700,13 +620,24 @@ module mkMemoryUnit#(
                                            ? heads * zeroExtend(pc.m) : heads;
                         unit_count = min(buff.storage_limit, atomic + 1);
                     end
-                    capacity_tiles <= tile_capacity;
-                    capacity_unit <= unit;
-                    capacity_external_accum <= !buff.passthrough && isValid(buff.accum_rank)
+                    // Passthrough ignores storage_limit and holds no reservation:
+                    // it spills rather than backpressuring its producer
+                    // (credit-less cross-chip use). External-loop accumulation
+                    // also ignores it: its consumer may retain arbitrarily many
+                    // results before returning any reference.
+                    Bool external_accum = !buff.passthrough && isValid(buff.accum_rank)
                         && buff.repeat_cfg.count == 0;
                     UInt#(64) unit_limit = zeroExtend(unit_count) * zeroExtend(unit);
-                    storage_limit    <= useSmallPool(buff) ? smallPoolSlots(buff)
-                        : (unit_limit > zeroExtend(UInt#(32)'(maxBound)) ? maxBound : truncate(unit_limit));
+                    capacity = SynthPMUCapacityConfig {
+                        limit: useSmallPool(buff) ? smallPoolSlots(buff)
+                            : (unit_limit > zeroExtend(UInt#(32)'(maxBound)) ? maxBound : truncate(unit_limit)),
+                        unit: unit,
+                        tiles: tile_capacity,
+                        rank: cr,
+                        accum: !buff.passthrough && isValid(buff.accum_rank),
+                        exempt: buff.passthrough || external_accum,
+                        refunds: !external_accum,
+                        pool: useSmallPool(buff) };
                     rg_passthrough_mode  <= buff.passthrough;
                     rg_pt_bypass_armed <= buff.passthrough;
                     rank             <= buff.rank;
@@ -725,8 +656,6 @@ module mkMemoryUnit#(
                     rg_self_loop_end_pending[1] <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
-                    pw_rank_reset.send();
-                    capacity_filling <= False;
                     rg_data_end_token_acked[0] <= False;
                     // A passthrough bufferize is a data-only self-draining FIFO: the
                     // PMU suppresses store-side token emit and the self-read drains
@@ -740,13 +669,8 @@ module mkMemoryUnit#(
                 end
             endcase
         end else begin
-            capacity_pool <= False;
-            capacity_tiles <= False;
-            capacity_unit <= 1;
-            capacity_external_accum <= False;
             rg_passthrough_mode <= False;
             rg_pt_bypass_armed <= False;
-            capacity_filling <= False;
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
             rg_data_input_ended[0] <= True;
@@ -803,7 +727,8 @@ module mkMemoryUnit#(
             small_slots: small_slots,
             small_repeats: small_repeats,
             small_length: small_length,
-            shuffle_setup: shuffle_setup
+            shuffle_setup: shuffle_setup,
+            capacity: capacity
         });
     endmethod
 

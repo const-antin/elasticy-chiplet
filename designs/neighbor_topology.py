@@ -62,7 +62,17 @@ class NeighborTopology:
 
 
 def topology(design, node=None):
-    """Global geometry or node-local geometry, with stable unit index order."""
+    """Global geometry or node-local geometry, with stable unit index order.
+
+    Each MMU and the PMUs around it form a 3x2 cell that mirrors the tiles:
+
+        A  B  P0      A, B, C: the MMU's embedded PMUs, kept together
+        C  P1  .      P0: east of the MMU;  P1: south of it
+
+    A PMU with no MMU to its west (P1, or the bottom row's extra PMU) takes
+    the cell's middle column. Across cells, P0 meets the next MMU's A and P1
+    the next MMU's B: the same neighbours the router grid gives them.
+    """
     from design import DesignError
     nodes = [node] if node is not None else design.nodes()
     pmus = sorted((u for n in nodes for u in n.units('PMU')),
@@ -77,8 +87,13 @@ def topology(design, node=None):
     x0, y0 = min(x for x,y in coords), min(y for x,y in coords)
     width = max(x for x,y in coords)-x0+1
     height = max(y for x,y in coords)-y0+1
+
+    def mmu_at(x, y):
+        return 0 <= y < design.height and 0 <= x < design.width and design.grid[y][x] == 'MMU'
+
     by_router = {(u.abs_x,u.abs_y):xy for u,xy in zip(pmus,coords)}
-    standalone = tuple((4*(x-x0)+1,y-y0) for x,y in coords)
+    standalone = tuple((3*(x-x0) + (2 if mmu_at(u.abs_x-1, u.abs_y) else 1), y-y0)
+                       for u,(x,y) in zip(pmus, coords))
     embedded = []
     for mmu in mmus:
         east = (mmu.abs_x+1,mmu.abs_y)
@@ -86,10 +101,14 @@ def topology(design, node=None):
             raise DesignError(f'{design.name}: MMU ({mmu.abs_x},{mmu.abs_y}) '
                               'requires an immediately east PMU in the same DAM node')
         x,y = by_router[east]
-        embedded.extend((4*(x-x0)+dx,y-y0) for dx in (0,2,3))
+        cx, cy = 3*(x-x0), y-y0
+        if cy+1 >= height:
+            raise DesignError(f'{design.name}: MMU ({mmu.abs_x},{mmu.abs_y}) '
+                              'requires a PMU row below it in the same DAM node')
+        embedded.extend(((cx,cy), (cx+1,cy), (cx,cy+1)))
     endpoints = standalone+tuple(embedded)
     if len(set(endpoints)) != len(endpoints):
         raise DesignError(f'{design.name}: duplicate neighbor endpoint coordinates')
-    if 4*width > 64 or height > 64:
+    if 3*width > 64 or height > 64:
         raise DesignError(f'{design.name}: expanded neighbor mesh exceeds 64x64 coordinates')
-    return NeighborTopology(4*width,height,standalone,tuple(embedded))
+    return NeighborTopology(3*width,height,standalone,tuple(embedded))

@@ -291,12 +291,18 @@ module mkCachePMU#(
 `ifdef NODE_LAYOUT
                 Integer e = layout_neighbor_slot_endpoint(y * valueOf(NEIGHBOR_WIDTH) + x);
 `else
+                // Inverse of ModernHeteroSystem's spill_x/spill_y: 3x2 cells
+                // A B P0 / C P1 . , and the bottom row's P2 under P1.
                 Integer e = -1;
-                if (x % 4 == 1) e = y * valueOf(NUM_PMUS_X) + x / 4;
-                else if (y % 2 == 0 && y < 2 * valueOf(GRID_N))
-                    e = valueOf(NUM_PMUS_X) * valueOf(NUM_PMUS_Y)
-                      + 3 * ((y / 2) * valueOf(GRID_N) + x / 4)
-                      + (x % 4 == 0 ? 0 : x % 4 - 1);
+                Integer cell = x / 3;
+                Integer column = x % 3;
+                Bool mmu_row = y % 2 == 0 && y < 2 * valueOf(GRID_N);
+                Integer mmus_before = valueOf(NUM_PMUS_X) * valueOf(NUM_PMUS_Y)
+                    + 3 * ((y / 2) * valueOf(GRID_N) + cell);
+                if ((mmu_row && column == 2) || (!mmu_row && column == 1))
+                    e = y * valueOf(NUM_PMUS_X) + cell;
+                else if (mmu_row) e = mmus_before + column;
+                else if (y % 2 == 1 && column == 0) e = mmus_before + 2;
 `endif
                 if (e >= 0 && px == fromInteger(x) && py == fromInteger(y))
                     dense = fromInteger(e);

@@ -143,8 +143,9 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
     return unpack(result);
 `else
     // Control packets travel through memory endpoints, not the data routers
-    // occupying holes. Cross-column travel therefore needs an MMU-bearing
-    // row, and vertical travel must use a standalone-PMU backbone.
+    // occupying holes. Each MMU cell is  A B P0 / C P1 .  and the bottom row
+    // is  . P2 . , so only MMU rows cross cells, column 3c+1 runs through
+    // every row, and column 3c through every row but the bottom one.
     Maybe#(PMUDir) result = tagged Invalid;
     if (ty > fy)      result = tagged Valid DIR_N;
     else if (ty < fy) result = tagged Valid DIR_S;
@@ -154,21 +155,23 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
     UInt#(32) source_y = zeroExtend(fy);
     UInt#(32) target_x = zeroExtend(tx);
     UInt#(32) target_y = zeroExtend(ty);
-    Bool source_occupied = source_x % 4 == 1 || (source_y % 2 == 0 && source_y < fromInteger(2 * valueOf(GRID_N)));
-    Bool target_occupied = target_x % 4 == 1 || (target_y % 2 == 0 && target_y < fromInteger(2 * valueOf(GRID_N)));
-    if (source_occupied && target_occupied) begin
-        UInt#(32) backbone = (source_x / 4) * 4 + 1;
-        if (source_x / 4 != target_x / 4) begin
-            if (source_y % 2 == 0 && source_y < fromInteger(2 * valueOf(GRID_N)))
+    UInt#(32) rows = fromInteger(2 * valueOf(GRID_N));
+    function Bool occupied(UInt#(32) x, UInt#(32) y) =
+        (y % 2 == 0 && y < rows) || (y % 2 == 1 && x % 3 != 2) || (y == rows && x % 3 == 1);
+    if (occupied(source_x, source_y) && occupied(target_x, target_y)) begin
+        UInt#(32) column = source_x % 3;
+        if (source_x / 3 != target_x / 3) begin
+            if (source_y % 2 == 0 && source_y < rows)
                 result = tagged Valid (target_x > source_x ? DIR_E : DIR_W);
-            // An odd row has only vertical backbones. Prefer a horizontal
-            // row toward the destination; the bottom extra row goes upward.
-            else if (target_y > source_y && source_y + 1 < fromInteger(2 * valueOf(GRID_N)))
+            // Leave a CU or bottom row for the nearest MMU row toward the
+            // destination; the bottom row can only go upward.
+            else if (target_y > source_y && source_y + 1 < rows)
                 result = tagged Valid DIR_N;
             else result = tagged Valid DIR_S;
         end
-        else if (source_y != target_y && source_x != backbone)
-            result = tagged Valid (backbone > source_x ? DIR_E : DIR_W);
+        // Within a cell, change rows on a column that reaches the target row.
+        else if (source_y != target_y && !(column == 1 || (column == 0 && target_y < rows)))
+            result = tagged Valid (column == 0 ? DIR_E : DIR_W);
     end
     // Also preserves legacy isolated-PMU test coordinates outside this mesh.
     return result;

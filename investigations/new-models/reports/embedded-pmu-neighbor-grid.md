@@ -1,5 +1,9 @@
 # Embedded MMU PMU neighbor grid
 
+> **Superseded (2026-09-28).** The spill mesh now uses one 3x2 cell per MMU,
+> `A B P0 / C P1 .`, mirroring the tiles; see `designs/neighbor_topology.py`.
+> The layout below is the original embedded-PMU design this report measured.
+
 ## Topology
 
 The standalone PMU mesh remains a vertical backbone. Each old coordinate `(x,y)` becomes `(4*x+1,y)`. On a row with an MMU immediately west of that standalone PMU, its operand A, operand B and output PMUs occupy `(4*x,y)`, `(4*x+2,y)` and `(4*x+3,y)`:

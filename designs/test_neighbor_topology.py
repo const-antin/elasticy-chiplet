@@ -11,11 +11,11 @@ class NeighborTopologyTests(unittest.TestCase):
     def test_global_geometry_and_capacity(self):
         design = build('non-chiplet', 1, 4, 4)
         grid = topology(design)
-        self.assertEqual((grid.width, grid.height), (16,9))
+        self.assertEqual((grid.width, grid.height), (12,9))
         self.assertEqual((len(grid.standalone),len(grid.embedded)), (36,48))
         self.assertEqual(len(set(grid.endpoints)),84)
         self.assertEqual(sum(i >= 0 for i in grid.slots),84)
-        self.assertEqual(sum(i < 0 for i in grid.slots),60)
+        self.assertEqual(sum(i < 0 for i in grid.slots),24)
         self.assertEqual(design.counts()['PMU'],36)
         # Occupied endpoints alone connect through the standalone backbones.
         occupied = set(grid.endpoints)
@@ -39,12 +39,13 @@ class NeighborTopologyTests(unittest.TestCase):
                     self.assertEqual(grid.slots[y*grid.width+x],i)
                     expected=sum(1<<b for b,(dx,dy) in enumerate(((0,1),(0,-1),(-1,0),(1,0))) if (x+dx,y+dy) in occupied)
                     self.assertEqual(grid.flags[i],expected)
+                # Each MMU's cell is  A B P0 / C P1 .
                 for i in range(0,len(grid.embedded),3):
                     a,b,c=grid.embedded[i:i+3]
-                    own=(a[0]+1,a[1])
+                    own=(a[0]+2,a[1])
                     self.assertIn(own,grid.standalone)
-                    self.assertEqual(b,(own[0]+1,own[1]))
-                    self.assertEqual(c,(own[0]+2,own[1]))
+                    self.assertEqual(b,(a[0]+1,a[1]))
+                    self.assertEqual(c,(a[0],a[1]+1))
                 text=emit(design,node)
                 self.assertIn(f'typedef {grid.width} LAYOUT_NEIGHBOR_WIDTH;',text)
                 self.assertIn('layout_neighbor_flags',text)
@@ -73,15 +74,20 @@ class NeighborTopologyTests(unittest.TestCase):
             self.assertLessEqual(3*n+pmus+n*n,64)
             for e in range(endpoints):
                 if e < pmus:
-                    x,y = 4*(e%n)+1,e//n
+                    x,y = e%n,e//n
+                    x,y = 3*x+(2 if y%2 == 0 and y < 2*n else 1),y
                 else:
                     m,b = divmod(e-pmus,3)
-                    x,y = 4*(m%n)+(0 if b==0 else b+1),2*(m//n)
+                    x,y = 3*(m%n)+(1 if b == 1 else 0),2*(m//n)+(1 if b == 2 else 0)
                 self.assertEqual(grid.endpoints[e],(x,y))
-                if x%4 == 1:
-                    dense = y*n+x//4
-                elif y%2 == 0 and y < 2*n:
-                    dense = pmus+3*((y//2)*n+x//4)+(0 if x%4==0 else x%4-1)
+                c,k = divmod(x,3)
+                mmu_row = y%2 == 0 and y < 2*n
+                if (mmu_row and k == 2) or (not mmu_row and k == 1):
+                    dense = y*n+c
+                elif mmu_row:
+                    dense = pmus+3*((y//2)*n+c)+k
+                elif y%2 == 1 and k == 0:
+                    dense = pmus+3*((y//2)*n+c)+2
                 else:
                     dense = -1
                 self.assertEqual(dense,e)
@@ -128,15 +134,16 @@ class NeighborTopologyTests(unittest.TestCase):
     def test_regular_bsv_control_route_reaches_every_endpoint(self):
         def direction(fx,fy,tx,ty,n):
             # PMUTypes.bsv regular-layout branch, independent of generated BFS.
-            source_occupied=fx%4==1 or (fy%2==0 and fy<2*n)
-            target_occupied=tx%4==1 or (ty%2==0 and ty<2*n)
-            if source_occupied and target_occupied:
-                backbone=(fx//4)*4+1
-                if fx//4 != tx//4:
-                    if fy%2==0 and fy<2*n: return 3 if tx>fx else 2
-                    elif ty>fy and fy+1<2*n: return 0
+            def occupied(x,y):
+                return (y%2 == 0 and y < 2*n) or (y%2 == 1 and x%3 != 2) or (y == 2*n and x%3 == 1)
+            if occupied(fx,fy) and occupied(tx,ty):
+                if fx//3 != tx//3:
+                    if fy%2 == 0 and fy < 2*n: return 3 if tx>fx else 2
+                    elif ty>fy and fy+1 < 2*n: return 0
                     else: return 1
-                if fy!=ty and fx!=backbone: return 3 if backbone>fx else 2
+                k=fx%3
+                if fy != ty and not (k == 1 or (k == 0 and ty < 2*n)):
+                    return 3 if k == 0 else 2
             if ty>fy: return 0
             if ty<fy: return 1
             if tx>fx: return 3
@@ -158,6 +165,24 @@ class NeighborTopologyTests(unittest.TestCase):
                         self.assertIn(point,occupied,(n,source,target))
                     self.assertEqual(direction(*point,*target,n),-1)
         self.assertEqual(direction(0,0,0,1,4),0) # legacy two-PMU test
+
+    def test_physical_pmu_mmu_neighbours_are_mesh_neighbours(self):
+        # Router-grid PMU/MMU adjacency is kept: a PMU touches one of the
+        # buffers of every MMU next to it, inside a node and across seams.
+        for design in (build('non-chiplet',1,4,4), build('chiplet',4,1,1)):
+            grid = topology(design)
+            pmus = sorted((u for n in design.nodes() for u in n.units('PMU')), key=lambda u: (u.abs_y, u.abs_x))
+            mmus = sorted((u for n in design.nodes() for u in n.units('MMU')), key=lambda u: (u.abs_y, u.abs_x))
+            spill = dict(zip(((u.abs_x,u.abs_y) for u in pmus), grid.standalone))
+            buffers = {(u.abs_x,u.abs_y): grid.embedded[3*i:3*i+3] for i,u in enumerate(mmus)}
+            links = 0
+            for (px,py),(sx,sy) in spill.items():
+                for mmu in ((px-1,py),(px+1,py),(px,py-1),(px,py+1)):
+                    if mmu in buffers:
+                        self.assertTrue(any(abs(sx-bx)+abs(sy-by) == 1 for bx,by in buffers[mmu]),
+                                        (design.name, (px,py), mmu))
+                        links += 1
+            self.assertGreater(links, 0)
 
     def test_disconnected_custom_routes_are_invalid(self):
         from neighbor_topology import NeighborTopology
