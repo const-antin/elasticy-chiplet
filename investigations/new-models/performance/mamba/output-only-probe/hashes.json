@@ -1,0 +1,8 @@
+{
+  "mamba_layer.pb": "dc1d06640214e24df5370f49359587291b5cd5d0d5c1222cd86eb91543b9a41a",
+  "PackedConfigs.bsv.gz": "66fed42c598029028e4f22d299c7fe663ca0c381d2c787e462264bdefa30163a",
+  "instructions.hex.gz": "7fee5dd97bd484802388d48fcf66142fdc71f3dcebbbfaf061722a916f8b6bff",
+  "packing-snapshot.json": "84577ebf65796bd107fedccce8b6c416825121861acab2e089a7eaf5263ef0ac",
+  "native-results.json": "9aff08359473a58f00c55fd6e62e659c841e8aaa6d2f2460624b29fd4f512c5b",
+  "traffic-comparison.json": "0183c652cc58cabf758983f0f7ab790f433c2f9482481525509987da56ee1eba"
+}

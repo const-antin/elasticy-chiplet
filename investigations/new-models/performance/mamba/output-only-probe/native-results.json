@@ -1,0 +1,514 @@
+{
+  "model": "Mamba single mixer layer",
+  "layers": 1,
+  "length": 16,
+  "batch_size": 1,
+  "published_dimensions": true,
+  "hidden_size": 768,
+  "inner_size": 1536,
+  "state_size": 16,
+  "dt_rank": 48,
+  "dtype": "float32",
+  "reference_dtype": "float64",
+  "seed": 42,
+  "pretrained": false,
+  "parameters": 3771648,
+  "nodes": 406,
+  "compute_timing": {
+    "mode": "tile",
+    "gemm_flops_per_cycle": 8192,
+    "other_ops_per_cycle": 256
+  },
+  "functional_sim": true,
+  "mock_bf16": false,
+  "atol": 2e-05,
+  "rtol": 0.0002,
+  "phase_boundaries": {
+    "phases": {
+      "1": "input_conv_delta",
+      "2": "causal_convolution",
+      "3": "conv_activation",
+      "4": "delta_projection",
+      "5": "selective_recurrence",
+      "6": "output_residual"
+    },
+    "crossings": [
+      {
+        "producer_id": 73,
+        "consumer_id": 76,
+        "producer_type": "Bufferize",
+        "source_phase": 1,
+        "target_phase": 2,
+        "tensor": "residual",
+        "bytes": 49152,
+        "tile_shape": [
+          16,
+          768
+        ]
+      },
+      {
+        "producer_id": 74,
+        "consumer_id": 77,
+        "producer_type": "Bufferize",
+        "source_phase": 1,
+        "target_phase": 2,
+        "tensor": "u",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 75,
+        "consumer_id": 78,
+        "producer_type": "Bufferize",
+        "source_phase": 1,
+        "target_phase": 2,
+        "tensor": "z",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 138,
+        "consumer_id": 141,
+        "producer_type": "Bufferize",
+        "source_phase": 2,
+        "target_phase": 3,
+        "tensor": "residual",
+        "bytes": 49152,
+        "tile_shape": [
+          16,
+          768
+        ]
+      },
+      {
+        "producer_id": 139,
+        "consumer_id": 142,
+        "producer_type": "Bufferize",
+        "source_phase": 2,
+        "target_phase": 3,
+        "tensor": "u",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 140,
+        "consumer_id": 143,
+        "producer_type": "Bufferize",
+        "source_phase": 2,
+        "target_phase": 3,
+        "tensor": "z",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 166,
+        "consumer_id": 169,
+        "producer_type": "Bufferize",
+        "source_phase": 3,
+        "target_phase": 4,
+        "tensor": "residual",
+        "bytes": 49152,
+        "tile_shape": [
+          16,
+          768
+        ]
+      },
+      {
+        "producer_id": 167,
+        "consumer_id": 170,
+        "producer_type": "Bufferize",
+        "source_phase": 3,
+        "target_phase": 4,
+        "tensor": "u",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 168,
+        "consumer_id": 171,
+        "producer_type": "Bufferize",
+        "source_phase": 3,
+        "target_phase": 4,
+        "tensor": "z",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 217,
+        "consumer_id": 332,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 6,
+        "tensor": "residual deferred",
+        "bytes": 49152,
+        "tile_shape": [
+          16,
+          768
+        ]
+      },
+      {
+        "producer_id": 218,
+        "consumer_id": 333,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 6,
+        "tensor": "z deferred",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 219,
+        "consumer_id": 334,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 6,
+        "tensor": "skip deferred",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 220,
+        "consumer_id": 224,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 5,
+        "tensor": "u",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 221,
+        "consumer_id": 225,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 5,
+        "tensor": "delta",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      },
+      {
+        "producer_id": 222,
+        "consumer_id": 226,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 5,
+        "tensor": "b",
+        "bytes": 1024,
+        "tile_shape": [
+          16,
+          16
+        ]
+      },
+      {
+        "producer_id": 223,
+        "consumer_id": 227,
+        "producer_type": "Bufferize",
+        "source_phase": 4,
+        "target_phase": 5,
+        "tensor": "c",
+        "bytes": 1024,
+        "tile_shape": [
+          16,
+          16
+        ]
+      },
+      {
+        "producer_id": 330,
+        "consumer_id": 331,
+        "producer_type": "Bufferize",
+        "source_phase": 5,
+        "target_phase": 6,
+        "tensor": "raw_y",
+        "bytes": 98304,
+        "tile_shape": [
+          1536,
+          16
+        ]
+      }
+    ],
+    "cuts": [
+      {
+        "after_phase": 1,
+        "after_name": "input_conv_delta",
+        "live_bytes": 245760,
+        "tensors": [
+          "residual",
+          "u",
+          "z"
+        ]
+      },
+      {
+        "after_phase": 2,
+        "after_name": "causal_convolution",
+        "live_bytes": 245760,
+        "tensors": [
+          "residual",
+          "u",
+          "z"
+        ]
+      },
+      {
+        "after_phase": 3,
+        "after_name": "conv_activation",
+        "live_bytes": 245760,
+        "tensors": [
+          "residual",
+          "u",
+          "z"
+        ]
+      },
+      {
+        "after_phase": 4,
+        "after_name": "delta_projection",
+        "live_bytes": 444416,
+        "tensors": [
+          "residual deferred",
+          "z deferred",
+          "skip deferred",
+          "u",
+          "delta",
+          "b",
+          "c"
+        ]
+      },
+      {
+        "after_phase": 5,
+        "after_name": "selective_recurrence",
+        "live_bytes": 344064,
+        "tensors": [
+          "residual deferred",
+          "z deferred",
+          "skip deferred",
+          "raw_y"
+        ]
+      }
+    ],
+    "max_live_bytes": 444416,
+    "accounting": "logical live activation payload; excludes PMU allocation, weights reloaded per phase, and off-chip diagnostic outputs"
+  },
+  "tensor_parallel": 4,
+  "schedule": "scan",
+  "state_parallel": 4,
+  "state_diagnostics": false,
+  "activation_parallel": 8,
+  "precompute_skip": false,
+  "output_only": true,
+  "state_readout_gemm": false,
+  "pad_readout_timing": false,
+  "delta_parallel": 4,
+  "input_activation_parallel": 1,
+  "balanced_conv": true,
+  "defer_gating": true,
+  "precompute_update": true,
+  "gate_parallel": 4,
+  "source_shard_weights": false,
+  "projection_output_shards": true,
+  "fuse_projection_activation": false,
+  "norm_parallel": 2,
+  "reload_normalization_input": false,
+  "conv_parallel": 2,
+  "prefix_scan": false,
+  "separate_conv_activation": true,
+  "separate_decay_stage": false,
+  "decay_parallel": 1,
+  "compact_loop_frames": true,
+  "output_projection_parallel": 8,
+  "early_replay_shards": 2,
+  "tensor_parallel_gemms": [
+    {
+      "phase": 1,
+      "m": 1536,
+      "n": 16,
+      "k": 768,
+      "degree": 4,
+      "requested": 4,
+      "shard_m": 384,
+      "compute_node_ids": [
+        39,
+        41,
+        43,
+        45
+      ],
+      "source_output_sharded": true
+    },
+    {
+      "phase": 1,
+      "m": 1536,
+      "n": 16,
+      "k": 768,
+      "degree": 4,
+      "requested": 4,
+      "shard_m": 384,
+      "compute_node_ids": [
+        56,
+        58,
+        60,
+        62
+      ],
+      "source_output_sharded": true
+    },
+    {
+      "phase": 4,
+      "m": 16,
+      "n": 1536,
+      "k": 16,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 16,
+      "compute_node_ids": [
+        173
+      ]
+    },
+    {
+      "phase": 4,
+      "m": 16,
+      "n": 48,
+      "k": 1536,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 1536,
+      "compute_node_ids": [
+        175
+      ]
+    },
+    {
+      "phase": 4,
+      "m": 16,
+      "n": 1536,
+      "k": 16,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 16,
+      "compute_node_ids": [
+        204
+      ]
+    },
+    {
+      "phase": 4,
+      "m": 16,
+      "n": 1536,
+      "k": 16,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 16,
+      "compute_node_ids": [
+        206
+      ]
+    },
+    {
+      "phase": 4,
+      "m": 16,
+      "n": 16,
+      "k": 1536,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 1536,
+      "compute_node_ids": [
+        209
+      ]
+    },
+    {
+      "phase": 4,
+      "m": 16,
+      "n": 16,
+      "k": 1536,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 1536,
+      "compute_node_ids": [
+        211
+      ]
+    },
+    {
+      "phase": 6,
+      "m": 16,
+      "n": 1536,
+      "k": 16,
+      "requested": 4,
+      "degree": 1,
+      "shard_k": 16,
+      "compute_node_ids": [
+        358
+      ]
+    },
+    {
+      "phase": 6,
+      "m": 16,
+      "n": 768,
+      "k": 1536,
+      "degree": 8,
+      "requested": 8,
+      "shard_m": 96,
+      "compute_node_ids": [
+        361,
+        363,
+        365,
+        367,
+        369,
+        371,
+        373,
+        375
+      ],
+      "source_output_sharded": true
+    }
+  ],
+  "performance_validated": false,
+  "simulator_binary": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/pmu-compile-experiments/artifacts/step-perf-softplus/python/step_perf/step_perf.cpython-311-darwin.so",
+  "simulator_sha256": "34fdabe6148d07067ec8e326b27e07d1531b3c1be48fdb65f7a3672c84935045",
+  "graph_sha256": "dc1d06640214e24df5370f49359587291b5cd5d0d5c1222cd86eb91543b9a41a",
+  "source_sha256": {
+    "mamba_layer.py": "f66e7b161ee21bc53e996f370824535dd0687a00001d518902f33df82a16a60f",
+    "phase_support.py": "260bf7bcfffb658a69d1bccea8878ed92804f142b3b8071d381120de12e97e3e",
+    "probe.py": "3fd6230f455cb84e5b4f5851823a83c74783760cd6f427312baf1f614520102d",
+    "mamba_scan.py": "30d9e1f1bf4a43b2a521aec54c31fc3b8b3c9dc14d765f9109684418ffd720be",
+    "mamba_parallel.py": "2315d18fddf297577c87d25978eafff17d369da53a0617554261d79e198fad20"
+  },
+  "simulator_result": [
+    true,
+    7022,
+    55,
+    0
+  ],
+  "elapsed_s": 0.0984171669697389,
+  "checks": {
+    "output": {
+      "shape": [
+        16,
+        768
+      ],
+      "max_abs_error": 1.4019799707276626e-07,
+      "finite": true,
+      "passed": true
+    }
+  },
+  "passed": true
+}
