@@ -1,0 +1,25 @@
+{
+  "status": "passed",
+  "baseline_cycles": 14061,
+  "candidate_cycles": 13223,
+  "cycle_reduction_fraction": 0.05959746817438305,
+  "baseline_counts": {
+    "offchip_read_grants": 15540,
+    "offchip_write_grants": 459
+  },
+  "candidate_counts": {
+    "offchip_read_grants": 15531,
+    "offchip_write_grants": 460
+  },
+  "graph_sha256": "fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15",
+  "config_sha256": "b8662056d387d26585356d1664f048c827db00dcd0f0320254e2f87ca32921df",
+  "instructions_sha256": "b6969b8d68b0929d12f4b574fc92d8254e8a6efbdc39c7bb4236790111b1265f",
+  "runtime_sha256": "7b6b3b50e8c8d2b3acd6bca398d5efdec2e9af8ad4040b3e4d2671eb1b270d6f",
+  "read_refill": 2,
+  "write_refill": 1,
+  "global_done_cycle": 13549,
+  "start_cycle": 326,
+  "run_dir": "/tmp/model-performance/mamba-volume-replay/repro/mamba/hardware/run",
+  "selected": true,
+  "caveat": "Same graph and hardware; physical placement/codegen changes can affect spill/control traffic, and total grant counts are not identical. Mock tensor hardware timing."
+}
