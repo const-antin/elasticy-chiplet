@@ -7,6 +7,24 @@ Rolled single-layer Mamba and DFlash now pass Elasticy placement and code
 generation on the monolithic 4x4/local GRID_N=1 design; hardware execution
 is tracked separately below. Earlier unrolled results remain historical.
 
+## Latest recovery runs (2026-09-27)
+
+The neighbor-enabled scalar-width-1, 16×16-tile hardware simulations complete for
+both selected larger single-layer models: **Mamba 14,061 execution cycles** and
+**DFlash 390,310 execution cycles**. Native floating-point validation and strict
+DFSIM pass separately. Hardware runs use mock tensor payloads and real control
+traffic, so they establish completion/timing rather than floating-point hardware
+accuracy. Mamba retains four state shards and six phases; its branch FIFO and
+one boundary buffer placed in a spare MMU remove the reconvergence stall.
+
+See [recovery status](reports/model-recovery-status.md) and
+[Mamba hardware evidence](reports/mamba-reconvergence-hardware.md).
+The included compile-time changes measured a 4.20× cold build improvement for
+one representative node, with matching schedules and four fixture traces;
+[scope and evidence](../compile-time-experiments/hardware-profiling/WHOLE-NODE-RESULTS.md).
+These model timing runs used the original cached hardware, not the optimized
+hardware build. The measurements below are historical smaller-model results.
+
 ## Current main-based hardware validation
 
 The isolated branch `feature/new-models-main` starts at `origin/main` commit
