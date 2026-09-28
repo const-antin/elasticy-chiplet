@@ -550,6 +550,29 @@ pub fn pack(
     assigned.sort_unstable();
     assert_eq!(assigned, (0..nodes.len()).collect::<Vec<_>>());
     port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
+    if best_score.overflow != 0 {
+        // The scalar overflow includes both resource demand and cross-context
+        // co-location type conflicts. Expose which constraint actually failed.
+        let mut demand = BTreeMap::new();
+        let mut shared_types: BTreeMap<usize, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for (_, ids, types) in &groups {
+            let ty = node_type_to_tile_type(types);
+            let key = (p.phase[ids[0]], format!("{ty:?}"));
+            let entry = demand.entry(key).or_insert((0usize, *p.capacity.get(&ty).unwrap_or(&0)));
+            entry.0 += 1;
+            for &id in ids {
+                if let Some(pg) = nodes[id].get_meta().placement_group.filter(|pg| p.shared_placement_groups.contains(pg)) {
+                    shared_types.entry(pg).or_default().insert(format!("{ty:?}"));
+                }
+            }
+        }
+        for ((phase, ty), (used, available)) in demand {
+            eprintln!("Packing demand: phase={phase} type={ty} used={used} capacity={available} excess={}", used.saturating_sub(available));
+        }
+        for (pg, types) in shared_types.into_iter().filter(|(_, types)| types.len() > 1) {
+            eprintln!("Packing co-location conflict: placement_group={pg} types={types:?}");
+        }
+    }
     Ok(PackingResult {
         groups,
         score: best_score,
