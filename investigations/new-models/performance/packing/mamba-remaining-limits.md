@@ -1,4 +1,9 @@
-# Mamba measured improvement and remaining limits
+# Mamba unchanged-graph experiments and remaining limits
+
+This is the historical unchanged-graph comparison. The later two-shard program
+passed at 12,773 cycles and is the current selection; see
+`../mamba/early-replay-shards.md`. References below to the selected Meta version
+mean the winner within this earlier comparison, not the final selection.
 
 All runs use the same selected graph, original hardware caches, and shared read2/write1 limits. Hardware tensors are mocked: these are measured transport/scheduling timings, with native numerics and strict graph semantics verified separately. Placement can change spill/control grants; counts are recorded per result and are not asserted identical.
 

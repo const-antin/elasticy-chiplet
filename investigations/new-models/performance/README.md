@@ -88,10 +88,14 @@ compiler path. See `mamba/early-replay-shards.md` and `mamba/early2-packing/`.
 The earlier same-graph placement experiments remain useful controlled evidence:
 trace-volume placement and separating heavy Meta lanes improved timing, while
 adding carried traffic to the objective made it worse. Static maximum link
-load alone did not predict the fastest program. The existing 9,314.5-cycle
-ideal-transport floor below applies to the original graph, not automatically
-to this changed two-shard graph. Neither that floor nor the measured result
-establishes that 80% is attainable for Mamba.
+load alone did not predict the fastest program. The original graph's ideal-transport floor is 9,314.5 cycles. The new
+candidate's separately audited floor is **8,546.5 cycles**, with the recurrence
+endpoint floor halved from 1,536 to 768 cycles. Actual whole-program timing
+improved only 202 cycles over the previous best: reducing this service floor
+did not remove all recurrence, operator, synchronization or routing costs.
+Neither floor predicts an actual ideal-network runtime or establishes that
+80% is attainable. See `mamba/early2-bounds.json`; its service assumptions omit
+latency and non-GEMM issue details.
 
 ## Completed DFlash improvements
 
