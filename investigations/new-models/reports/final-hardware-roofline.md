@@ -83,13 +83,25 @@ This configuration passes the full hardware replay; see
 
 ## Recount command
 
-From the experimental checkout, using the already built native extension:
+Initialize the checkout's submodules and install its Python dependencies. In an
+activated Python environment, build the native extension from this same checkout
+(requires Python 3.11 dependencies, Rust, `protoc`, and populated Cargo dependency
+caches for the repository's offline build script):
 
 ```sh
-PYTHONPATH=artifacts/step-perf-softplus/python:../new-models-main-integration/step_tl/src:../new-models-main-integration/step_tl/src/proto:../new-models-main-integration/step_tl:investigations/mamba-dit-semantics:investigations/dflash-layer MODEL_COMPUTE_TIMING=tile python3.11 investigations/new-models/tools/recount_final_roofline.py
+bash investigations/mamba-dit-semantics/build_simulator.sh
+PYTHONPATH="$PWD/artifacts/step-perf-softplus/python:$PWD/step_tl/src:$PWD/step_tl/src/proto:$PWD/step_tl" MODEL_COMPUTE_TIMING=tile python3.11 investigations/new-models/tools/recount_final_roofline.py --output final-roofline-counts.json
 ```
 
-This builds the frontend graphs without running simulations, prints the per-phase
-counts and utilization formulas, and writes `/tmp/final-roofline-counts.json`.
-The compact final emitted-config audit is committed alongside this report as
-`mamba-final-config-audit.json`.
+The helper resolves its repository paths from its own location, so it can also
+be invoked by absolute path from another directory. It builds frontend graphs
+without running simulations. Omit `--output` to print JSON to stdout; there is
+no implicit temporary-file write. `step_tl/src` and `step_tl/src/proto` are
+resolved from this checkout, not an adjacent worktree. An existing native
+extension installation can be used instead of rebuilding it.
+
+The build script creates `artifacts/step-perf-softplus/python` locally; the command
+does not require an archived binary. The original partial worktree borrowed
+Python source modules from its adjacent integration worktree; a clean checkout
+must initialize its own `step_tl` sources instead. The compact final emitted-config
+audit is committed as `mamba-final-config-audit.json`.

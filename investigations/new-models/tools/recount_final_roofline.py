@@ -1,9 +1,19 @@
-"""Recount final selected frontend graphs; run from the repository root with
-step_py/native extension and model directories on PYTHONPATH. Does not simulate
-or modify selected artifacts. Prints JSON (also writes /tmp/final-roofline-counts.json).
+"""Recount selected frontend graphs without simulation or implicit file writes.
+Requires the repository's Python dependencies and built step_perf extension.
 """
-import sys,json,torch
-sys.path.insert(0,'investigations/new-models')
+import argparse
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / relative) for relative in (
+    'investigations/new-models', 'investigations/mamba-dit-semantics',
+    'investigations/dflash-layer', 'step_tl/src', 'step_tl/src/proto', 'step_tl')]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output', type=Path, help='write JSON here instead of stdout')
+args = parser.parse_args()
+import torch
 import tiny_roofline as r
 from mamba_layer import make_inputs,build
 from config import Config
@@ -20,5 +30,8 @@ for name,cycles in [('mamba',14061),('dflash',390310)]:
         counts=result[name][mode]
         counts['read_bandwidth_fraction']=counts['read_tiles']/(2*cycles)
         counts['gemm_peak_fraction']=counts['gemm_tiles']/(16*cycles)
-open('/tmp/final-roofline-counts.json','w').write(json.dumps(result,indent=2))
-print(json.dumps(result,indent=2))
+text = json.dumps(result, indent=2) + '\n'
+if args.output is None:
+    sys.stdout.write(text)
+else:
+    args.output.write_text(text)
