@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit live DFlash MLP reader activation and a conservative completion bound.
 
-Usage: python audit_live_mlp.py NAME REPLAY_ROOT READER_PLAN --output report.json
+Usage: python audit_live_mlp.py NAME REPLAY_ROOT READER_PLAN GRAPH_PB --output report.json
 REPLAY_ROOT contains PackedConfigs.bsv, runtime-config2.json, and run2/chip_*.log.
 The command reads logs without changing the running simulation.
 """
@@ -10,9 +10,15 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import datetime
+import hashlib
 import json
 import re
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / 'step_tl/src/proto'))
+import graph_pb2
 
 
 CONFIG = re.compile(r'ReconfigurableIO_3META_Config config_(\d+) = (.*?)(?=\n };)', re.S)
@@ -22,11 +28,24 @@ CREDIT = re.compile(r'^\[OC_CREDIT\] cc=(\d+) rd_grants=(\d+)', re.M)
 DATA_OUT = re.compile(r'^\[(\d+)\] RMU\[.*?DATA_OUT:', re.M)
 
 
-def audit(name: str, root: Path, plan_path: Path, original_reads: int) -> dict:
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def audit(name: str, root: Path, plan_path: Path, graph_path: Path,
+          original_reads: int) -> dict:
     plan = json.loads(plan_path.read_text())
     source_reads = sum(int(row['total_tiles']) for row in plan)
     mlp_ids = {int(row['file_path_id']) for row in plan if row['total_tiles'] == 24_320}
     assert len(mlp_ids) == 12, (name, len(mlp_ids))
+
+    graph = graph_pb2.ProgramGraph()
+    graph.ParseFromString(graph_path.read_bytes())
+    phases = {phase.group_id: phase.name for phase in graph.phases}
+    operators = {op.id: op for op in graph.operators}
+    assert all(fid in operators and
+               operators[fid].WhichOneof('op_type') == 'linear_off_chip_load'
+               for fid in mlp_ids)
 
     runtime = json.loads((root / 'runtime-config2.json').read_text())
     nodes = runtime['nodes']
@@ -42,9 +61,14 @@ def audit(name: str, root: Path, plan_path: Path, original_reads: int) -> dict:
                  if node['x'] <= x < node['x'] + node['width']
                  and node['y'] <= y < node['y'] + node['height']]
         assert len(chips) == 1, (name, x, y, chips)
+        fid = int(file_id.group(1))
+        group_id = operators[fid].group_id
+        phase = phases[group_id]
+        assert phase in {'mlp_gate_up', 'mlp_down'}, (fid, group_id, phase)
         placements.append(dict(file_path_id=int(file_id.group(1)),
                                config_id=int(match.group(1)), location=[x, y],
-                               chip=chips[0]))
+                               chip=chips[0], phase_group_id=group_id,
+                               phase_name=phase))
     assert len(placements) == 12, (name, len(placements))
     assert {row['file_path_id'] for row in placements} == mlp_ids
 
@@ -74,16 +98,18 @@ def audit(name: str, root: Path, plan_path: Path, original_reads: int) -> dict:
                                 delta=rows[cycle] - rows[cycle - 1024])
                 for chip, rows in sorted(samples.items())}
     active = {int(chip): row['delta'] for chip, row in per_chip.items() if row['delta']}
-    gate, down = placements[:8], placements[8:]
+    gate = [row for row in placements if row['phase_name'] == 'mlp_gate_up']
+    down = [row for row in placements if row['phase_name'] == 'mlp_down']
+    assert len(gate) == 8 and len(down) == 4
     gate_chips = {row['chip'] for row in gate}
     down_chips = {row['chip'] for row in down}
     if set(active) == down_chips and set(active.values()) == {512}:
-        phase = 'mlp_down'
+        inferred_phase = 'mlp_down'
     elif set(active) == gate_chips and set(active.values()).issubset({256, 512}):
-        phase = 'mlp_gate_up'
+        inferred_phase = 'mlp_gate_up'
     else:
-        phase = 'unclassified'
-    assert phase != 'unclassified', (name, cycle, active, gate_chips, down_chips)
+        inferred_phase = 'unclassified'
+    assert inferred_phase != 'unclassified', (name, cycle, active, gate_chips, down_chips)
 
     # A sustained exact per-chip credit pattern identifies the MLP reader
     # phase without inferring it from cumulative reads or elapsed time.
@@ -130,12 +156,17 @@ def audit(name: str, root: Path, plan_path: Path, original_reads: int) -> dict:
                     datetime.timezone.utc).isoformat(),
                 run_dir=str(run), reader_plan=str(plan_path),
                 packed_configs=str(root / 'PackedConfigs.bsv'),
+                graph=str(graph_path),
+                immutable_sha256=dict(graph=digest(graph_path),
+                                      reader_plan=digest(plan_path),
+                                      packed_configs=digest(root / 'PackedConfigs.bsv'),
+                                      runtime_config=digest(root / 'runtime-config2.json')),
                 aligned_cycle=cycle, credit_window=[cycle - 1024, cycle],
                 per_chip_credit_snapshots=per_chip,
                 total_window_read_grants=sum(row['delta'] for row in per_chip.values()),
                 first_rmu_output=first_output,
                 mlp_gate_up_readers=gate, mlp_down_readers=down,
-                classified_active_phase=phase,
+                inferred_active_phase_from_chip_credits=inferred_phase,
                 matched_full_rate_windows=matched_windows,
                 graph_source_read_tiles=source_reads,
                 cumulative_read_grants=grants,
@@ -147,7 +178,10 @@ def audit(name: str, root: Path, plan_path: Path, original_reads: int) -> dict:
                     completion_floor - original_work_target),
                 formula='(aligned_cycle - first_RMU_output_cycle) + '
                         'max(0, graph_source_read_tiles - cumulative_read_grants) / 2',
-                assumptions='First RMU output is an upper bound on program start; '
+                assumptions='The phase label is inferred from exact per-chip read-grant '
+                            'patterns matching emitted reader placements; grants are not '
+                            'directly attributed to individual readers. First RMU output '
+                            'is an upper bound on program start; '
                             'every cumulative grant is treated as useful; '
                             'remaining reads use the full two-tile/cycle shared credit pool; '
                             'future compute, write, routing, and reconfiguration are free.')
@@ -158,10 +192,12 @@ def main() -> None:
     parser.add_argument('name')
     parser.add_argument('replay_root', type=Path)
     parser.add_argument('reader_plan', type=Path)
+    parser.add_argument('graph_pb', type=Path)
     parser.add_argument('--original-reads', type=int, default=395_650)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     result = audit(args.name, args.replay_root, args.reader_plan,
+                   args.graph_pb,
                    args.original_reads)
     rendered = json.dumps(result, indent=2) + '\n'
     if args.output:

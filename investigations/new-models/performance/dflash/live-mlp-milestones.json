@@ -2,14 +2,21 @@
   "candidates": {
     "q4": {
       "candidate": "q4",
-      "captured_utc": "2026-09-28T06:29:18.521714+00:00",
+      "captured_utc": "2026-09-28T06:32:42.801333+00:00",
       "run_dir": "/tmp/dflash-q4-replay/run2",
       "reader_plan": "/tmp/dflash-qgroups-closure/dfsim_reader_hex_plan.json",
       "packed_configs": "/tmp/dflash-q4-replay/PackedConfigs.bsv",
-      "aligned_cycle": 292864,
+      "graph": "/tmp/dflash-qgroups-closure/layer.pb",
+      "immutable_sha256": {
+        "graph": "ef7271a31e85719ef5cca96d5fdc93fbe7f51adbdccad84e0d17130e40e8edfe",
+        "reader_plan": "2f8fb640e7f99c89dfe414a87fa158abc51296fbef63fa22dd86d20e787eb3f3",
+        "packed_configs": "3124d84365036b36c14fd790f206d973c68df1fddcc92ffd36e41165a11bb88e",
+        "runtime_config": "e375098d89614585f2336db2990472afcea7b18c2e7a5fbc8de8c80153347226"
+      },
+      "aligned_cycle": 302080,
       "credit_window": [
-        291840,
-        292864
+        301056,
+        302080
       ],
       "per_chip_credit_snapshots": {
         "0": {
@@ -23,8 +30,8 @@
           "delta": 0
         },
         "2": {
-          "previous": 71989,
-          "current": 72501,
+          "previous": 76597,
+          "current": 77109,
           "delta": 512
         },
         "3": {
@@ -53,8 +60,8 @@
           "delta": 0
         },
         "8": {
-          "previous": 41272,
-          "current": 41784,
+          "previous": 45880,
+          "current": 46392,
           "delta": 512
         },
         "9": {
@@ -78,8 +85,8 @@
           "delta": 0
         },
         "13": {
-          "previous": 41451,
-          "current": 41963,
+          "previous": 46059,
+          "current": 46571,
           "delta": 512
         },
         "14": {
@@ -88,8 +95,8 @@
           "delta": 0
         },
         "15": {
-          "previous": 41203,
-          "current": 41715,
+          "previous": 45811,
+          "current": 46323,
           "delta": 512
         }
       },
@@ -108,7 +115,9 @@
             0,
             1
           ],
-          "chip": 0
+          "chip": 0,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 215,
@@ -117,7 +126,9 @@
             7,
             0
           ],
-          "chip": 3
+          "chip": 3,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 222,
@@ -126,7 +137,9 @@
             3,
             0
           ],
-          "chip": 1
+          "chip": 1,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 225,
@@ -135,7 +148,9 @@
             3,
             9
           ],
-          "chip": 13
+          "chip": 13,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 232,
@@ -144,7 +159,9 @@
             5,
             0
           ],
-          "chip": 2
+          "chip": 2,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 235,
@@ -153,7 +170,9 @@
             5,
             9
           ],
-          "chip": 14
+          "chip": 14,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 242,
@@ -162,7 +181,9 @@
             0,
             5
           ],
-          "chip": 8
+          "chip": 8,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 245,
@@ -171,7 +192,9 @@
             7,
             9
           ],
-          "chip": 15
+          "chip": 15,
+          "phase_group_id": 6,
+          "phase_name": "mlp_gate_up"
         }
       ],
       "mlp_down_readers": [
@@ -182,7 +205,9 @@
             5,
             0
           ],
-          "chip": 2
+          "chip": 2,
+          "phase_group_id": 7,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 263,
@@ -191,7 +216,9 @@
             7,
             9
           ],
-          "chip": 15
+          "chip": 15,
+          "phase_group_id": 7,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 266,
@@ -200,7 +227,9 @@
             0,
             5
           ],
-          "chip": 8
+          "chip": 8,
+          "phase_group_id": 7,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 269,
@@ -209,10 +238,12 @@
             3,
             9
           ],
-          "chip": 13
+          "chip": 13,
+          "phase_group_id": 7,
+          "phase_name": "mlp_down"
         }
       ],
-      "classified_active_phase": "mlp_down",
+      "inferred_active_phase_from_chip_credits": "mlp_down",
       "matched_full_rate_windows": {
         "mlp_gate_up": {
           "expected_grants_by_chip": {
@@ -248,41 +279,48 @@
           ],
           "longest_sustained_run": [
             279552,
-            292864,
-            13
+            302080,
+            22
           ]
         }
       },
       "graph_source_read_tiles": 395650,
-      "cumulative_read_grants": 327142,
-      "source_tiles_still_needed_at_least": 68508,
+      "cumulative_read_grants": 345574,
+      "source_tiles_still_needed_at_least": 50076,
       "original_work_source_read_tiles": 395650,
       "original_work_80_percent_cycle_target": 247281.25,
       "optimistic_completion_lower_bound_cycles": 326455.0,
       "excess_over_original_work_80_percent_target_cycles": 79173.75,
       "formula": "(aligned_cycle - first_RMU_output_cycle) + max(0, graph_source_read_tiles - cumulative_read_grants) / 2",
-      "assumptions": "First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
+      "assumptions": "The phase label is inferred from exact per-chip read-grant patterns matching emitted reader placements; grants are not directly attributed to individual readers. First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
     },
     "q4kv4": {
       "candidate": "q4kv4",
-      "captured_utc": "2026-09-28T06:29:19.105030+00:00",
+      "captured_utc": "2026-09-28T06:32:43.253046+00:00",
       "run_dir": "/tmp/dflash-q4kv4-post-replay/run2",
       "reader_plan": "/tmp/dflash-q4kv4-post/dfsim_reader_hex_plan.json",
       "packed_configs": "/tmp/dflash-q4kv4-post-replay/PackedConfigs.bsv",
-      "aligned_cycle": 211968,
+      "graph": "/tmp/dflash-q4kv4-post/layer.pb",
+      "immutable_sha256": {
+        "graph": "1cc1463a062ac5d9727107561ae60493304a8f907c800b49d0ed424cd30d20cd",
+        "reader_plan": "b21baa19cdc30582e1f4155e039be83e9667965bfa9705b241b62d78e28a1cf8",
+        "packed_configs": "046d2360a548a866f69cadcc2c34c07e7d6ab4039e77e0ab984a8ca4f55974fb",
+        "runtime_config": "0ac394be6069fcf9e501c50c881e82444530f99b4cce186eb660dc469bfc958c"
+      },
+      "aligned_cycle": 221184,
       "credit_window": [
-        210944,
-        211968
+        220160,
+        221184
       ],
       "per_chip_credit_snapshots": {
         "0": {
-          "previous": 81903,
-          "current": 82159,
+          "previous": 84207,
+          "current": 84463,
           "delta": 256
         },
         "1": {
-          "previous": 21045,
-          "current": 21301,
+          "previous": 23349,
+          "current": 23605,
           "delta": 256
         },
         "2": {
@@ -291,13 +329,13 @@
           "delta": 0
         },
         "3": {
-          "previous": 20379,
-          "current": 20635,
+          "previous": 22683,
+          "current": 22939,
           "delta": 256
         },
         "4": {
-          "previous": 30663,
-          "current": 30919,
+          "previous": 32967,
+          "current": 33223,
           "delta": 256
         },
         "5": {
@@ -316,8 +354,8 @@
           "delta": 0
         },
         "8": {
-          "previous": 20547,
-          "current": 20803,
+          "previous": 22851,
+          "current": 23107,
           "delta": 256
         },
         "9": {
@@ -336,8 +374,8 @@
           "delta": 0
         },
         "12": {
-          "previous": 20366,
-          "current": 20622,
+          "previous": 22670,
+          "current": 22926,
           "delta": 256
         },
         "13": {
@@ -346,13 +384,13 @@
           "delta": 0
         },
         "14": {
-          "previous": 20428,
-          "current": 20684,
+          "previous": 22732,
+          "current": 22988,
           "delta": 256
         },
         "15": {
-          "previous": 31411,
-          "current": 31667,
+          "previous": 33715,
+          "current": 33971,
           "delta": 256
         }
       },
@@ -371,7 +409,9 @@
             7,
             9
           ],
-          "chip": 15
+          "chip": 15,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 384,
@@ -380,7 +420,9 @@
             7,
             0
           ],
-          "chip": 3
+          "chip": 3,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 391,
@@ -389,7 +431,9 @@
             0,
             7
           ],
-          "chip": 12
+          "chip": 12,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 394,
@@ -398,7 +442,9 @@
             5,
             9
           ],
-          "chip": 14
+          "chip": 14,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 401,
@@ -407,7 +453,9 @@
             3,
             0
           ],
-          "chip": 1
+          "chip": 1,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 404,
@@ -416,7 +464,9 @@
             0,
             3
           ],
-          "chip": 4
+          "chip": 4,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 411,
@@ -425,7 +475,9 @@
             0,
             5
           ],
-          "chip": 8
+          "chip": 8,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 414,
@@ -434,7 +486,9 @@
             0,
             1
           ],
-          "chip": 0
+          "chip": 0,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         }
       ],
       "mlp_down_readers": [
@@ -445,7 +499,9 @@
             3,
             0
           ],
-          "chip": 1
+          "chip": 1,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 432,
@@ -454,7 +510,9 @@
             0,
             7
           ],
-          "chip": 12
+          "chip": 12,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 435,
@@ -463,7 +521,9 @@
             0,
             3
           ],
-          "chip": 4
+          "chip": 4,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 438,
@@ -472,10 +532,12 @@
             0,
             5
           ],
-          "chip": 8
+          "chip": 8,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         }
       ],
-      "classified_active_phase": "mlp_gate_up",
+      "inferred_active_phase_from_chip_credits": "mlp_gate_up",
       "matched_full_rate_windows": {
         "mlp_gate_up": {
           "expected_grants_by_chip": {
@@ -494,8 +556,8 @@
           ],
           "longest_sustained_run": [
             130048,
-            211968,
-            80
+            221184,
+            89
           ]
         },
         "mlp_down": {
@@ -510,35 +572,42 @@
         }
       },
       "graph_source_read_tiles": 396315,
-      "cumulative_read_grants": 269441,
-      "source_tiles_still_needed_at_least": 126874,
+      "cumulative_read_grants": 287873,
+      "source_tiles_still_needed_at_least": 108442,
       "original_work_source_read_tiles": 395650,
       "original_work_80_percent_cycle_target": 247281.25,
       "optimistic_completion_lower_bound_cycles": 274742.0,
       "excess_over_original_work_80_percent_target_cycles": 27460.75,
       "formula": "(aligned_cycle - first_RMU_output_cycle) + max(0, graph_source_read_tiles - cumulative_read_grants) / 2",
-      "assumptions": "First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
+      "assumptions": "The phase label is inferred from exact per-chip read-grant patterns matching emitted reader placements; grants are not directly attributed to individual readers. First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
     },
     "ow2": {
       "candidate": "ow2",
-      "captured_utc": "2026-09-28T06:29:19.545102+00:00",
+      "captured_utc": "2026-09-28T06:32:43.713007+00:00",
       "run_dir": "/tmp/dflash-q4kv4-post-ow2-replay/run2",
       "reader_plan": "/tmp/dflash-q4kv4-post-ow2-closure/dfsim_reader_hex_plan.json",
       "packed_configs": "/tmp/dflash-q4kv4-post-ow2-replay/PackedConfigs.bsv",
-      "aligned_cycle": 175104,
+      "graph": "/tmp/dflash-q4kv4-post-ow2-closure/layer.pb",
+      "immutable_sha256": {
+        "graph": "2a9651a08f110262d7860d41929250bf133b2c06983825ba3bdd372d0c8fcc8c",
+        "reader_plan": "243f58f23b5308a01fef5a8960c3b49303fdddec8d02e104ebb0a9f4c396a33e",
+        "packed_configs": "d55af68f37c5da6f52716c9f3a161cf25f622cdda75b63bd2c6bc0f73bfc6272",
+        "runtime_config": "580a102f81dc2138cedef03b8072cd78887c2100334e0d531fb5cd74751c3623"
+      },
+      "aligned_cycle": 184320,
       "credit_window": [
-        174080,
-        175104
+        183296,
+        184320
       ],
       "per_chip_credit_snapshots": {
         "0": {
-          "previous": 53321,
-          "current": 53833,
+          "previous": 57929,
+          "current": 58441,
           "delta": 512
         },
         "1": {
-          "previous": 16399,
-          "current": 16655,
+          "previous": 18703,
+          "current": 18959,
           "delta": 256
         },
         "2": {
@@ -547,13 +616,13 @@
           "delta": 0
         },
         "3": {
-          "previous": 16415,
-          "current": 16671,
+          "previous": 18719,
+          "current": 18975,
           "delta": 256
         },
         "4": {
-          "previous": 26660,
-          "current": 26916,
+          "previous": 28964,
+          "current": 29220,
           "delta": 256
         },
         "5": {
@@ -572,8 +641,8 @@
           "delta": 0
         },
         "8": {
-          "previous": 26777,
-          "current": 27033,
+          "previous": 29081,
+          "current": 29337,
           "delta": 256
         },
         "9": {
@@ -597,8 +666,8 @@
           "delta": 0
         },
         "13": {
-          "previous": 37536,
-          "current": 37792,
+          "previous": 39840,
+          "current": 40096,
           "delta": 256
         },
         "14": {
@@ -607,8 +676,8 @@
           "delta": 0
         },
         "15": {
-          "previous": 16382,
-          "current": 16638,
+          "previous": 18686,
+          "current": 18942,
           "delta": 256
         }
       },
@@ -627,7 +696,9 @@
             3,
             9
           ],
-          "chip": 13
+          "chip": 13,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 381,
@@ -636,7 +707,9 @@
             7,
             9
           ],
-          "chip": 15
+          "chip": 15,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 388,
@@ -645,7 +718,9 @@
             3,
             0
           ],
-          "chip": 1
+          "chip": 1,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 391,
@@ -654,7 +729,9 @@
             7,
             0
           ],
-          "chip": 3
+          "chip": 3,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 398,
@@ -663,7 +740,9 @@
             1,
             0
           ],
-          "chip": 0
+          "chip": 0,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 401,
@@ -672,7 +751,9 @@
             0,
             1
           ],
-          "chip": 0
+          "chip": 0,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 408,
@@ -681,7 +762,9 @@
             0,
             5
           ],
-          "chip": 8
+          "chip": 8,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         },
         {
           "file_path_id": 411,
@@ -690,7 +773,9 @@
             0,
             3
           ],
-          "chip": 4
+          "chip": 4,
+          "phase_group_id": 8,
+          "phase_name": "mlp_gate_up"
         }
       ],
       "mlp_down_readers": [
@@ -701,7 +786,9 @@
             3,
             0
           ],
-          "chip": 1
+          "chip": 1,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 429,
@@ -710,7 +797,9 @@
             0,
             5
           ],
-          "chip": 8
+          "chip": 8,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 432,
@@ -719,7 +808,9 @@
             5,
             9
           ],
-          "chip": 14
+          "chip": 14,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         },
         {
           "file_path_id": 435,
@@ -728,10 +819,12 @@
             3,
             9
           ],
-          "chip": 13
+          "chip": 13,
+          "phase_group_id": 9,
+          "phase_name": "mlp_down"
         }
       ],
-      "classified_active_phase": "mlp_gate_up",
+      "inferred_active_phase_from_chip_credits": "mlp_gate_up",
       "matched_full_rate_windows": {
         "mlp_gate_up": {
           "expected_grants_by_chip": {
@@ -749,8 +842,8 @@
           ],
           "longest_sustained_run": [
             109568,
-            175104,
-            64
+            184320,
+            73
           ]
         },
         "mlp_down": {
@@ -765,14 +858,14 @@
         }
       },
       "graph_source_read_tiles": 396315,
-      "cumulative_read_grants": 237660,
-      "source_tiles_still_needed_at_least": 158655,
+      "cumulative_read_grants": 256092,
+      "source_tiles_still_needed_at_least": 140223,
       "original_work_source_read_tiles": 395650,
       "original_work_80_percent_cycle_target": 247281.25,
       "optimistic_completion_lower_bound_cycles": 253768.5,
       "excess_over_original_work_80_percent_target_cycles": 6487.25,
       "formula": "(aligned_cycle - first_RMU_output_cycle) + max(0, graph_source_read_tiles - cumulative_read_grants) / 2",
-      "assumptions": "First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
+      "assumptions": "The phase label is inferred from exact per-chip read-grant patterns matching emitted reader placements; grants are not directly attributed to individual readers. First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
     }
   }
 }
