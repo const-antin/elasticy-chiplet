@@ -21,7 +21,7 @@
   ],
   "fixed_coordinates_unchanged": true,
   "compiler_max_congestion_plus_one_matches_full_audit": true,
-  "hardware_status": "pending",
+  "hardware_status": "passed,13546cycles;not selected",
   "flag": "HWSIM_PLACER_CARRY_TRAFFIC=1",
   "phase_attribution": "max(first-active endpoints), with first-active=min(native phase, reservation start); whole-trace convention, not temporal overlap proof"
 }
