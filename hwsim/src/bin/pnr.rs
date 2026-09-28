@@ -34,7 +34,7 @@ use hwsim::hwsim::passes::{
 };
 use hwsim::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
-    buffer_scan_fold_streams, compute_group_ctxs, retarget_one_buffer_to_mmu,
+    buffer_scan_fold_streams, compute_group_ctxs, retarget_one_buffer_to_mmu, separate_heavy_meta_streams,
     derive_phases_from_color_dag, phase_concat, phase_declared, read_phases_from_pb, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
@@ -209,12 +209,30 @@ fn run_pipeline(
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
     let (all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
-    let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
+    let mut group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
     if let Some(value) = std::env::var_os("HWSIM_PMU_ONLY_MMU_CONTEXT") {
         let context = value.to_str().and_then(|s| s.parse::<usize>().ok())
             .expect("HWSIM_PMU_ONLY_MMU_CONTEXT must be a nonnegative context index");
         retarget_one_buffer_to_mmu(&all_nodes, &mut safe_packed, &group_ctxs, context)
             .unwrap_or_else(|e| panic!("PMU-only MMU hand placement failed: {e}"));
+    }
+    if let Ok(value) = std::env::var("HWSIM_SEPARATE_META_CONTEXT") {
+        let context: usize = value.parse().expect("HWSIM_SEPARATE_META_CONTEXT must be a context index");
+        let path = std::env::var("HWSIM_PLACER_TRACE_VOLUMES")
+            .expect("Meta separation requires pinned exact trace volumes");
+        let trace: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut volumes = std::collections::HashMap::new();
+        for node in &all_nodes {
+            for ch in node.get_outputs() {
+                if let Some(entry) = trace["channels"].get(format!("{ch:?}")) {
+                    assert_eq!(entry["producer_id"].as_u64(),Some(node.get_id() as u64),"stale Meta trace producer for {ch:?}");
+                    volumes.insert(ch,entry["tiles"].as_u64().expect("trace tiles must be nonnegative integers"));
+                }
+            }
+        }
+        separate_heavy_meta_streams(&all_nodes,&mut safe_packed,&group_ctxs,context,&volumes,2)
+            .unwrap_or_else(|e| panic!("Meta separation failed: {e}"));
+        group_ctxs=compute_group_ctxs(&all_nodes,&safe_packed);
     }
     let output_name = format!("{out_dir}/graph");
     write_packing_dot(&output_name, &all_nodes, &safe_packed);

@@ -150,6 +150,52 @@ pub fn retarget_one_buffer_to_mmu(
     Ok((gid, nid))
 }
 
+/// Opt-in separation of independently routed heavy Flatten streams.
+pub fn separate_heavy_meta_streams(
+    nodes: &NodeVec, groups: &mut PackedGroups, contexts: &[usize], context: usize,
+    volumes: &HashMap<ChannelID, u64>, count: usize,
+) -> Result<Vec<usize>, String> {
+    use crate::hwsim::graph::nodes::Flatten;
+    use crate::hwsim::passes::port_assignment;
+    if count == 0 { return Err("Meta separation count must be positive".into()); }
+    let cu = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+    let mut candidates = Vec::new();
+    for (gid, (name, ids, types)) in groups.iter().enumerate() {
+        if contexts[gid] != context || name != "PMU_3META_COMPUTE" || ids.len() <= count { continue; }
+        // Restrict the first implementation to independent Flatten lanes. No
+        // operator is composed or changed, and no co-location hint is broken.
+        if ids.iter().any(|&i| nodes[i].as_any().downcast_ref::<Flatten>().is_none()) { continue; }
+        let outputs: HashSet<_> = ids.iter().flat_map(|&i| nodes[i].get_outputs()).collect();
+        if ids.iter().any(|&i| nodes[i].get_inputs().iter().any(|c| outputs.contains(c))) { continue; }
+        if ids.iter().any(|&i| nodes[i].get_meta().placement_group.map_or(false, |pg|
+            nodes.iter().filter(|n| n.get_meta().placement_group == Some(pg)).count() != 1)) { continue; }
+        let mut weighted = Vec::new();
+        for &i in ids {
+            let ch = nodes[i].get_outputs()[0];
+            let tiles = *volumes.get(&ch).ok_or_else(|| format!("missing exact Meta output count for {ch:?}"))?;
+            weighted.push((tiles, nodes[i].get_id(), i));
+        }
+        weighted.sort_by_key(|&(tiles,id,_)| (std::cmp::Reverse(tiles), id));
+        let selected: Vec<_> = weighted[..count].iter().map(|x|x.2).collect();
+        let remaining: Vec<_> = ids.iter().copied().filter(|i| !selected.contains(i)).collect();
+        if selected.iter().any(|&i| !port_assignment::group_fits_ports(nodes,&vec![i],&cu.types,4))
+            || !port_assignment::group_fits_ports(nodes,&remaining,types,4) { continue; }
+        // Optimize the smaller extracted lane first: separating one tiny lane
+        // while leaving two large independent lanes together is ineffective.
+        candidates.push((weighted[count-1].0, weighted[0].0, gid, selected, remaining));
+    }
+    candidates.sort_by_key(|(small,large,gid,_,_)| (std::cmp::Reverse(*small),std::cmp::Reverse(*large),*gid));
+    let (_,_,gid,selected,remaining) = candidates.into_iter().next()
+        .ok_or_else(|| format!("context {context} has no independent port-compatible Meta group for {count} CU lanes"))?;
+    groups[gid].1=remaining;
+    for &i in &selected {
+        let new_gid=groups.len();
+        groups.push((cu.name.clone(),vec![i],cu.types.clone()));
+        eprintln!("Meta separation: context={context} source_group={gid} new_group={new_gid} node_index={i} node_id={} tiles={}",nodes[i].get_id(),volumes[&nodes[i].get_outputs()[0]]);
+    }
+    Ok(selected)
+}
+
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).
@@ -2674,6 +2720,36 @@ fn run_bluespec_codegen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heavy_meta_separation_preserves_nodes_and_checks_ports() {
+        use crate::hwsim::graph::nodes::{Flatten, NodeMeta};
+        let mut graph: NodeVec = (0..3).map(|i| {
+            let mut f = Flatten::new(ChannelID::new(), ChannelID::new(), vec![4]);
+            f.meta = NodeMeta { context: Some(5), placement_group: Some(100+i), ..Default::default() };
+            Box::new(f) as Box<dyn Node>
+        }).collect();
+        let pmu = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let original = vec![(pmu.name, vec![0,1,2], pmu.types)];
+        let mut groups = original.clone();
+        let volumes: HashMap<_,_> = graph.iter().enumerate().map(|(i,n)| (n.get_outputs()[0], if i==0 {16} else {1536})).collect();
+        let before = format!("{:?}", graph);
+        assert_eq!(separate_heavy_meta_streams(&graph,&mut groups,&[5],5,&volumes,2).unwrap(),vec![1,2]);
+        assert_eq!(format!("{:?}",graph),before);
+        assert_eq!(groups[0].1,vec![0]);
+        assert_eq!(groups.len(),3);
+        for group in &groups[1..] {
+            assert_eq!(group.0,"COMPUTE_DIRECT");
+            assert!(crate::hwsim::passes::port_assignment::group_fits_ports(&graph,&group.1,&group.2,4));
+        }
+        let (physical,_) = placer::extract_problem(&graph,&groups);
+        assert_eq!(physical.iter().filter(|g| g.tile_type==TileType::CU).count(),2);
+        // A co-location constraint cannot be separated, even though ports fit.
+        graph[1].get_meta_mut().placement_group=Some(100);
+        let mut rejected=original.clone();
+        assert!(separate_heavy_meta_streams(&graph,&mut rejected,&[5],5,&volumes,2).is_err());
+        assert_eq!(rejected,original);
+    }
 
     #[test]
     fn handpack_single_buffer_mmu_preserves_ports_and_physical_cost() {
