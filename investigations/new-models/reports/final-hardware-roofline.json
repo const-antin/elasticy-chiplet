@@ -1,0 +1,272 @@
+{
+  "mamba": {
+    "production": {
+      "phases": {
+        "1": {
+          "name": "input_conv_delta",
+          "gemm_tiles": 9216,
+          "read_tiles": 9312,
+          "write_tiles": 0,
+          "ideal_cycles": 4656.0,
+          "rounded_ideal_cycles": 4656
+        },
+        "2": {
+          "name": "causal_convolution",
+          "gemm_tiles": 288,
+          "read_tiles": 483,
+          "write_tiles": 0,
+          "ideal_cycles": 241.5,
+          "rounded_ideal_cycles": 242
+        },
+        "3": {
+          "name": "conv_activation",
+          "gemm_tiles": 0,
+          "read_tiles": 0,
+          "write_tiles": 0,
+          "ideal_cycles": 0.0,
+          "rounded_ideal_cycles": 0
+        },
+        "4": {
+          "name": "delta_projection",
+          "gemm_tiles": 864,
+          "read_tiles": 961,
+          "write_tiles": 0,
+          "ideal_cycles": 480.5,
+          "rounded_ideal_cycles": 481
+        },
+        "5": {
+          "name": "selective_recurrence",
+          "gemm_tiles": 1552,
+          "read_tiles": 112,
+          "write_tiles": 0,
+          "ideal_cycles": 97.0,
+          "rounded_ideal_cycles": 97
+        },
+        "6": {
+          "name": "output_residual",
+          "gemm_tiles": 4704,
+          "read_tiles": 4609,
+          "write_tiles": 48,
+          "ideal_cycles": 2304.5,
+          "rounded_ideal_cycles": 2305
+        }
+      },
+      "gemm_tiles": 16624,
+      "read_tiles": 15477,
+      "write_tiles": 48,
+      "intensity_gemm_per_read_tile": 1.0741099696323577,
+      "aggregate_ideal_cycles": 7738.5,
+      "phased_ideal_cycles": 7779.5,
+      "rounded_phased_ideal_cycles": 7781,
+      "aggregate_roof_gemm_per_cycle": 2.1482199392647154,
+      "read_bandwidth_fraction": 0.5503520375506721,
+      "gemm_peak_fraction": 0.07389232629258231
+    },
+    "with_diagnostics": {
+      "phases": {
+        "1": {
+          "name": "input_conv_delta",
+          "gemm_tiles": 9216,
+          "read_tiles": 9312,
+          "write_tiles": 0,
+          "ideal_cycles": 4656.0,
+          "rounded_ideal_cycles": 4656
+        },
+        "2": {
+          "name": "causal_convolution",
+          "gemm_tiles": 288,
+          "read_tiles": 483,
+          "write_tiles": 0,
+          "ideal_cycles": 241.5,
+          "rounded_ideal_cycles": 242
+        },
+        "3": {
+          "name": "conv_activation",
+          "gemm_tiles": 0,
+          "read_tiles": 0,
+          "write_tiles": 0,
+          "ideal_cycles": 0.0,
+          "rounded_ideal_cycles": 0
+        },
+        "4": {
+          "name": "delta_projection",
+          "gemm_tiles": 1056,
+          "read_tiles": 961,
+          "write_tiles": 288,
+          "ideal_cycles": 480.5,
+          "rounded_ideal_cycles": 481
+        },
+        "5": {
+          "name": "selective_recurrence",
+          "gemm_tiles": 1552,
+          "read_tiles": 112,
+          "write_tiles": 0,
+          "ideal_cycles": 97.0,
+          "rounded_ideal_cycles": 97
+        },
+        "6": {
+          "name": "output_residual",
+          "gemm_tiles": 4704,
+          "read_tiles": 4609,
+          "write_tiles": 144,
+          "ideal_cycles": 2304.5,
+          "rounded_ideal_cycles": 2305
+        }
+      },
+      "gemm_tiles": 16816,
+      "read_tiles": 15477,
+      "write_tiles": 432,
+      "intensity_gemm_per_read_tile": 1.0865154745751762,
+      "aggregate_ideal_cycles": 7738.5,
+      "phased_ideal_cycles": 7779.5,
+      "rounded_phased_ideal_cycles": 7781,
+      "aggregate_roof_gemm_per_cycle": 2.1730309491503523,
+      "read_bandwidth_fraction": 0.5503520375506721,
+      "gemm_peak_fraction": 0.07474575065784794
+    },
+    "hardware_execution_cycles": 14061
+  },
+  "dflash": {
+    "production": {
+      "phases": {
+        "1": {
+          "name": "input_norm",
+          "gemm_tiles": 0,
+          "read_tiles": 320,
+          "write_tiles": 0,
+          "ideal_cycles": 160.0,
+          "rounded_ideal_cycles": 160
+        },
+        "2": {
+          "name": "kv_projection",
+          "gemm_tiles": 109760,
+          "read_tiles": 21322,
+          "write_tiles": 0,
+          "ideal_cycles": 10661.0,
+          "rounded_ideal_cycles": 10661
+        },
+        "3": {
+          "name": "q_projection",
+          "gemm_tiles": 43008,
+          "read_tiles": 41048,
+          "write_tiles": 0,
+          "ideal_cycles": 20524.0,
+          "rounded_ideal_cycles": 20524
+        },
+        "4": {
+          "name": "attention",
+          "gemm_tiles": 43520,
+          "read_tiles": 40960,
+          "write_tiles": 0,
+          "ideal_cycles": 20480.0,
+          "rounded_ideal_cycles": 20480
+        },
+        "5": {
+          "name": "mlp",
+          "gemm_tiles": 0,
+          "read_tiles": 160,
+          "write_tiles": 0,
+          "ideal_cycles": 80.0,
+          "rounded_ideal_cycles": 80
+        },
+        "6": {
+          "name": "mlp_gate_up",
+          "gemm_tiles": 194560,
+          "read_tiles": 194560,
+          "write_tiles": 0,
+          "ideal_cycles": 97280.0,
+          "rounded_ideal_cycles": 97280
+        },
+        "7": {
+          "name": "mlp_down",
+          "gemm_tiles": 97280,
+          "read_tiles": 97280,
+          "write_tiles": 160,
+          "ideal_cycles": 48640.0,
+          "rounded_ideal_cycles": 48640
+        }
+      },
+      "gemm_tiles": 488128,
+      "read_tiles": 395650,
+      "write_tiles": 160,
+      "intensity_gemm_per_read_tile": 1.2337368886642235,
+      "aggregate_ideal_cycles": 197825.0,
+      "phased_ideal_cycles": 197825.0,
+      "rounded_phased_ideal_cycles": 197825,
+      "aggregate_roof_gemm_per_cycle": 2.467473777328447,
+      "read_bandwidth_fraction": 0.5068407163536676,
+      "gemm_peak_fraction": 0.07816351105531501
+    },
+    "with_diagnostics": {
+      "phases": {
+        "1": {
+          "name": "input_norm",
+          "gemm_tiles": 0,
+          "read_tiles": 320,
+          "write_tiles": 0,
+          "ideal_cycles": 160.0,
+          "rounded_ideal_cycles": 160
+        },
+        "2": {
+          "name": "kv_projection",
+          "gemm_tiles": 111360,
+          "read_tiles": 21322,
+          "write_tiles": 640,
+          "ideal_cycles": 10661.0,
+          "rounded_ideal_cycles": 10661
+        },
+        "3": {
+          "name": "q_projection",
+          "gemm_tiles": 43008,
+          "read_tiles": 41048,
+          "write_tiles": 256,
+          "ideal_cycles": 20524.0,
+          "rounded_ideal_cycles": 20524
+        },
+        "4": {
+          "name": "attention",
+          "gemm_tiles": 43520,
+          "read_tiles": 40960,
+          "write_tiles": 320,
+          "ideal_cycles": 20480.0,
+          "rounded_ideal_cycles": 20480
+        },
+        "5": {
+          "name": "mlp",
+          "gemm_tiles": 0,
+          "read_tiles": 160,
+          "write_tiles": 160,
+          "ideal_cycles": 160,
+          "rounded_ideal_cycles": 160
+        },
+        "6": {
+          "name": "mlp_gate_up",
+          "gemm_tiles": 194560,
+          "read_tiles": 194560,
+          "write_tiles": 0,
+          "ideal_cycles": 97280.0,
+          "rounded_ideal_cycles": 97280
+        },
+        "7": {
+          "name": "mlp_down",
+          "gemm_tiles": 97280,
+          "read_tiles": 97280,
+          "write_tiles": 320,
+          "ideal_cycles": 48640.0,
+          "rounded_ideal_cycles": 48640
+        }
+      },
+      "gemm_tiles": 489728,
+      "read_tiles": 395650,
+      "write_tiles": 1696,
+      "intensity_gemm_per_read_tile": 1.2377808669278403,
+      "aggregate_ideal_cycles": 197825.0,
+      "phased_ideal_cycles": 197905.0,
+      "rounded_phased_ideal_cycles": 197905,
+      "aggregate_roof_gemm_per_cycle": 2.4755617338556806,
+      "read_bandwidth_fraction": 0.5068407163536676,
+      "gemm_peak_fraction": 0.07841971766032128
+    },
+    "hardware_execution_cycles": 390310
+  }
+}
