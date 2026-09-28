@@ -1,0 +1,24 @@
+{
+  "models": {
+    "mamba": {
+      "graph": "mamba_layer.pb",
+      "sha_graph": "fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15",
+      "sha_config": "7d41cca929a4be41ba24b80792347b6086978e9919769aeb9103da319d939d49",
+      "sha_instructions": "bd3ea5c86466c16957d9ab2d3c027d7e6338744d5301976c6f7a1b4d2661728c",
+      "max_cycles": 200000,
+      "pack_iters": 200000,
+      "generator_args": [],
+      "graph_path": "../selected-models/mamba/mamba_layer.pb",
+      "config_path": "packing/snapshots/mamba-meta/PackedConfigs.bsv.gz",
+      "instructions_path": "packing/snapshots/mamba-meta/instructions.hex.gz",
+      "placement_env": {
+        "HWSIM_SEPARATE_META_CONTEXT": "5",
+        "HWSIM_PLACER_TRACE_VOLUMES": {
+          "path": "packing/snapshots/mamba-meta/trace-volumes.json",
+          "sha256": "74a865d14713e7fa514113d292bef46cda752b97bda333fc731b9fd509d29ebc"
+        }
+      },
+      "evidence": "packing/mamba-meta-result.json"
+    }
+  }
+}

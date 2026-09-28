@@ -19,6 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = Path(__file__).resolve().parent / "selected-models"
+DEFAULT_OUT = ROOT / "artifacts/selected-model-reproduction"
 MODELS = {
     "mamba": {
         "graph": "mamba_layer.pb",
@@ -92,6 +93,7 @@ def generate(model: str, work: Path, python: str) -> None:
                 "--dtype", "float32", "--schedule", "rolled-staged",
                 "--tensor-parallel", "4", "--attention-parallel", "2",
                 "--mlp-partition", "intermediate", "--out", str(out)]
+    args.extend(MODELS[model].get("generator_args", []))
     invoke(args, env=native_env(python), log=work / "generate.log")
     result = json.loads((out / "results.json").read_text())
     if not result.get("passed") or not all(v.get("passed") for v in result["checks"].values()):
@@ -130,6 +132,7 @@ def place(model: str, work: Path, pnr: str, timeout: int) -> None:
         env.pop("HWSIM_NO_UPSTREAM_BARRIER_SPLICE", None)
         env.pop("HWSIM_BOUNDARY_MMU_CONTEXT", None)
     env.pop("HWSIM_PMU_ONLY_MMU_CONTEXT", None)
+    env.update(MODELS[model].get("placement_env", {}))
     invoke([pnr, "--pb", str(pb), "--out-dir", str(work / "placement")],
            env=env, log=work / "placement.log", timeout=timeout)
     selected = work / "placement/graph/PackedConfigs.bsv"
@@ -183,6 +186,8 @@ def encode(model: str, work: Path, bsc: str, python: str, timeout: int,
     lines = (data / "instructions.hex").read_text().splitlines()
     if not lines:
         raise RuntimeError("encoder emitted empty instructions")
+    if not use_placed and MODELS[model].get("sha_instructions"):
+        checked(data / "instructions.hex", MODELS[model]["sha_instructions"], "encoded instructions")
     print(f"{model}: encoded {len(lines)} instructions; SHA-256 {digest(data / 'instructions.hex')}")
 
 
@@ -259,14 +264,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=MODELS)
     parser.add_argument("--stage", choices=["check", "generate", "strict", "place", "encode", "hardware", "all"], default="check")
-    parser.add_argument("--out", type=Path, default=ROOT / "artifacts/selected-model-reproduction")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--python", default="python3.11")
     parser.add_argument("--pnr", default=str(ROOT / "hwsim/target/release/pnr"))
     parser.add_argument("--bsc", default=os.environ.get("BSC", "bsc"))
     parser.add_argument("--strict-timeout", type=int, default=600)
     parser.add_argument("--placement-timeout", type=int, default=3600)
     parser.add_argument("--encoder-timeout", type=int, default=1200)
-    parser.add_argument("--hardware-timeout", type=int, default=3600)
+    parser.add_argument("--hardware-timeout", type=int, default=10800)
     parser.add_argument("--use-placed-config", action="store_true", help="encode current search result instead of pinned successful config")
     parser.add_argument("--cached-runtime", type=Path, help="use a complete prebuilt runtime configuration; provenance is caller's responsibility")
     parser.add_argument("--hardware-root", type=Path, default=ROOT / "elasticy",
@@ -287,7 +292,10 @@ def main() -> None:
         elif stage == "strict": strict(args.model, work, args.pnr, args.python, args.strict_timeout)
         elif stage == "place": place(args.model, work, args.pnr, args.placement_timeout)
         elif stage == "encode": encode(args.model, work, args.bsc, args.python, args.encoder_timeout, args.use_placed_config)
-        elif stage == "hardware": hardware(args.model, work, args.hardware_timeout, args.cached_runtime, args.force_rebuild_nodes, args.hardware_root)
+        elif stage == "hardware":
+            if not args.use_placed_config and spec.get("sha_instructions"):
+                checked(work / "hardware/data/instructions.hex", spec["sha_instructions"], "hardware instructions")
+            hardware(args.model, work, args.hardware_timeout, args.cached_runtime, args.force_rebuild_nodes, args.hardware_root)
 
 
 if __name__ == "__main__":
