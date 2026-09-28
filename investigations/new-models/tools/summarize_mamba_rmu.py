@@ -17,7 +17,7 @@ for (x,y,k,sid,u),d in sorted(state.items()):
  # Actual StreamID bits include compute type in low? choose scheduler sid.
  active=sched.get((x,y,'PMU' if k=='PMC' else k))
  if active is None:continue
- 
+
  if sid!=active:continue
  gid,c=cfg.get((x,y,'PMU' if k=='PMC' else k,sid),(-1,''))
  if d['configured']=='0':continue

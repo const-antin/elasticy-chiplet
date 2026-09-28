@@ -29,4 +29,3 @@ result['artifacts']={str(f.relative_to(d)):{'bytes':f.stat().st_size,'mtime':f.s
 result['timing_scope']='Cold mkSynthBSV_PMU build including package dependencies; per-module mtimes and verbose stages retained.'
 (d/'memory-after.txt').write_text(subprocess.run(['memory_pressure','-Q'],capture_output=True,text=True).stdout)
 (d/'core-result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result),flush=True)
-
