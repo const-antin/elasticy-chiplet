@@ -288,10 +288,14 @@ fn three_buffers_share_the_matmul_accum_group() {
 #[test]
 fn lowered_gemm_core_is_seeded_and_codegen_keeps_all_five_slots() {
     use crate::hwsim::{
-        graph::{nodes::{AddressReader, Bufferize, Map, Accum}, tile::SymTileDim::Static,
+        graph::{nodes::{AddressReader, Bufferize, Map, Accum, Promote}, tile::SymTileDim::Static,
             function::{BaseOp, Operation, TypelessFunction, ValueType}},
         scalar::Scalar, passes::{downtiler::Downtiler, fabric::CgraFabric, codegen_config::*},
     };
+    // At 16x16 both operand replays are one pass, so the downtiler lowers them
+    // to Promote instead of operand PMUs (HWSIM_MATMUL_KEEP_SINGLETON_BUFFERS
+    // restores the buffers). Only the output PMU remains; there is no
+    // five-slot core to seed.
     for size in [16, 32, 64] {
         let ch: Vec<_> = (0..8).map(|_| ChannelID::new()).collect();
         let tile = [Static(size), Static(size)];
@@ -306,6 +310,12 @@ fn lowered_gemm_core_is_seeded_and_codegen_keeps_all_five_slots() {
             Box::new(Accum::new_with_tile_size(vec![ch[4]], ch[5], f(Operation::Add(var(0), var(1))), 1, Scalar::FP32(0.0), tile.clone())),
         ];
         let nodes = Downtiler::downtile_uniform(graph, 16, 1);
+        if size == 16 && std::env::var_os("HWSIM_MATMUL_KEEP_SINGLETON_BUFFERS").is_none() {
+            let count = |is: fn(&dyn std::any::Any) -> bool| nodes.iter().filter(|n| is(n.as_any())).count();
+            assert_eq!(count(|n| n.is::<Promote>()), 2, "one-pass operand replays lower to Promote");
+            assert_eq!(count(|n| n.is::<Bufferize>()), 1, "only the output PMU remains");
+            continue;
+        }
         let fabric = CgraFabric::new(vec![vec![TileType::MMU, TileType::IO, TileType::IO, TileType::PMU, TileType::CU]]);
         for iterations in [0, 1000] {
             let packed = annealer::pack(&nodes, &fabric, &[], &annealer::PackingConfig { seed: 7, iterations }).unwrap().groups;
