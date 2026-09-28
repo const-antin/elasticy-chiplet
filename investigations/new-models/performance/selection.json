@@ -19,6 +19,26 @@
         }
       },
       "evidence": "packing/mamba-meta-result.json"
+    },
+    "dflash": {
+      "graph": "layer.pb",
+      "sha_graph": "2a9651a08f110262d7860d41929250bf133b2c06983825ba3bdd372d0c8fcc8c",
+      "sha_config": "d55af68f37c5da6f52716c9f3a161cf25f622cdda75b63bd2c6bc0f73bfc6272",
+      "sha_instructions": "aac1a87d3ec91a6ac6420a08bca73b104a009c0c93b4bf6d468b49749f40e83f",
+      "max_cycles": 800000,
+      "pack_iters": 20000,
+      "generator_args": [
+        "--q-head-groups",
+        "4",
+        "--kv-head-groups",
+        "4",
+        "--attention-weight-groups",
+        "2"
+      ],
+      "graph_path": "dflash/snapshots/ow2/layer.pb.gz",
+      "config_path": "dflash/snapshots/ow2/PackedConfigs.bsv.gz",
+      "instructions_path": "dflash/snapshots/ow2/instructions.hex.gz",
+      "evidence": "dflash/ow2-hardware-outcome.json"
     }
   }
 }

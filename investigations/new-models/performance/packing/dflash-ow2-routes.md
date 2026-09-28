@@ -1,7 +1,10 @@
 # DFlash two-reader candidate: complete physical route audit
 
 This is the Q4/shared-K4/V4/separate-postprocess/two-attention-reader candidate.
-Hardware timing is pending. `dflash-ow2-routes.json` covers every emitted
+Its original-fabric hardware run [passed in 254,620 execution cycles](../dflash/ow2-hardware-outcome.json),
+or 77.69% of the original-work source roof (77.82% using the candidate's
+665 extra source reads). It remains 7,338.75 cycles above the original-work
+80% target of 247,281.25 cycles. `dflash-ow2-routes.json` covers every emitted
 physical channel, including all24 verified phase barriers; no unknown channel
 volumes remain. Graph/config hashes and per-phase floors are in
 `dflash-ow2-route-floors.json`.
@@ -10,6 +13,10 @@ All mesh single-channel and destination-port floors are no larger than the
 previously counted per-phase resource floors. Their ideal-transport serial
 sum is **210,284 cycles**. Including this placement's busiest physical
 directional link raises the analogous service floor to **211,084 cycles**.
+The measured run is 44,336 cycles above the 210,284-cycle floor; this gap
+includes PMU and elementwise service, dependencies, synchronization,
+reconfiguration, and routing. It is not a measurement of pure network
+congestion.
 That800-cycle difference is **not an upper bound on actual network delay**:
 whole-phase totals omit burst timing, dependencies, control flits, router
 arbitration and queue occupancy. Both figures are optimistic conditional

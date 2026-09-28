@@ -1,6 +1,8 @@
 {
   "candidate": "Q4, shared-reader K4/V4, separate KV postprocess, two attention output-weight readers",
-  "status": "native, strict real-reader DFSIM, and full 4x4 placement pass; hardware timing pending",
+  "status": "native, strict real-reader DFSIM, full 4x4 placement and hardware passed",
+  "hardware_execution_cycles": 254620,
+  "hardware_outcome": "../dflash/ow2-hardware-outcome.json",
   "graph_sha256": "2a9651a08f110262d7860d41929250bf133b2c06983825ba3bdd372d0c8fcc8c",
   "packed_config_sha256": "d55af68f37c5da6f52716c9f3a161cf25f622cdda75b63bd2c6bc0f73bfc6272",
   "native_heuristic_cycles": 164743,
@@ -29,6 +31,11 @@
   "aggregate_source_memory_floor_cycles": 198157.5,
   "original_work_80_percent_cycle_target": 247281.25,
   "headroom_to_original_work_80_percent_target_cycles": 36997.25,
+  "hardware_cycles_above_serial_conditional_floor": 44336,
+  "original_work_80_percent_target_gap_cycles": 7338.75,
+  "original_work_roof_fraction": 0.7769421098106983,
+  "mapped_source_roof_fraction": 0.7782479773780535,
+  "hardware_gap_caveat": "The gap above the serial conditional floor includes routing, PMU and elementwise service, dependencies, synchronization, and reconfiguration; it is not measured pure congestion.",
   "attention_reader_channels": [
     {"dam_channel": 1875, "tiles": 20480, "end_markers": 1},
     {"dam_channel": 2668, "tiles": 20480, "end_markers": 1}

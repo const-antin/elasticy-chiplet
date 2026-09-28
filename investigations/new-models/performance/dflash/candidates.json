@@ -59,7 +59,7 @@
     },
     {
       "candidate": "ow2",
-      "status": "native, strict and placement passed; hardware completion pending",
+      "status": "native, strict, placement and hardware passed; execution 254620 cycles; exit 0",
       "generator_args": [
         "--q-head-groups",
         "4",
@@ -85,7 +85,8 @@
           "sha256": "aac1a87d3ec91a6ac6420a08bca73b104a009c0c93b4bf6d468b49749f40e83f",
           "decompressed_bytes": 346302
         }
-      }
+      },
+      "hardware_outcome": "ow2-hardware-outcome.json"
     }
   ],
   "source_commit": "beda468d",
