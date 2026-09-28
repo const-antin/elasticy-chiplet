@@ -2,6 +2,15 @@ use std::env;
 use std::path::PathBuf;
 use std::process;
 
+/// Advisory queue-depth override; this does not model physical transport queues.
+fn parse_channel_capacity(value: Option<&str>, default: usize) -> Result<usize, String> {
+    match value {
+        None => Ok(default),
+        Some(text) => text.trim().parse::<usize>().ok().filter(|n| *n > 0)
+            .ok_or_else(|| format!("HWSIM_DF_CHANNEL_CAPACITY must be a positive integer, got {text:?}")),
+    }
+}
+
 pub fn dfsim_real_hex_enabled() -> bool {
     env::var("HWSIM_DFSIM_REAL_HEX")
         .map(|v| {
@@ -117,10 +126,16 @@ pub fn run_dfsim_only(
 
     let reader_hex_base_dir =
         std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
+    let defaults = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default();
+    let override_value = env::var("HWSIM_DF_CHANNEL_CAPACITY").ok();
+    let channel_capacity = parse_channel_capacity(override_value.as_deref(), defaults.channel_capacity)
+        .unwrap_or_else(|error| { eprintln!("{error}"); process::exit(1) });
+    println!("DF sim: graph channel capacity = {channel_capacity}");
     let cfg = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
         reader_hex_base_dir,
         hardware_tile_size: Some(hardware_tile_size),
-        ..Default::default()
+        channel_capacity,
+        ..defaults
     };
     let mut pb = dam::simulation::ProgramBuilder::default();
     match hwsim::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
@@ -205,6 +220,16 @@ pub fn run_dfsim_subprocess(pb_file: &str, out_dir: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channel_capacity_override_keeps_default_and_rejects_invalid_depths() {
+        assert_eq!(super::parse_channel_capacity(None, 4096), Ok(4096));
+        assert_eq!(super::parse_channel_capacity(Some(" 16 "), 4096), Ok(16));
+        assert_eq!(super::parse_channel_capacity(Some("1"), 4096), Ok(1));
+        for value in ["0", "", "-2", "3.5", "sixteen", "999999999999999999999999999999"] {
+            assert!(super::parse_channel_capacity(Some(value), 4096).is_err(), "{value:?}");
+        }
+    }
+
     use dam::channel::ChannelID;
     use hwsim::hwsim::graph::nodes::{AddressReader, Broadcast, Node, SelectGen};
     use hwsim::hwsim::graph::tile::SymTileDim;
