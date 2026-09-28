@@ -130,3 +130,27 @@ The result demonstrates that aggregate whole-phase load is a heuristic: it omits
 dependency timing and scheduling interactions. `mamba-greedy-result.json` records
 the non-selected run; `swap_configs.py --config` chains isolated swaps while
 checking original phase lifetimes and current full identities at each step.
+
+## Co-packed channels with identical endpoints
+
+`same-endpoint-packing.json` extracts the largest repeated physical endpoint
+pair in each phase from the exact route audits. This directly checks the
+user's same-source/same-target packing concern. Baseline DFlash Q groups
+62→43 carry two10,240-tile channels to distinct input ports: they require at
+least20,480 shared-link service cycles under deterministic XY routing. Moving
+these two groups cannot separate the paths; separating operators or changing
+the mapping is required. Distinct private VCs do not add physical lanes.
+
+Mamba recurrence has several paired384-tile channels (768 shared-link cycles),
+including43→230. The maximum same-endpoint pair remains768 in the measured
+Meta-separated winner. Meta separation instead disperses heavy outputs to
+different targets. Thus the measured gain does not claim to eliminate all
+co-packing-induced serialization.
+
+Neither figure proves two simultaneous tx=1 requests: exact dynamic demand
+is not measured. Also neither independently dominates its baseline phase's
+known bound: Mamba already has a1,536-tile single channel, and DFlash Q has
+a40,960-tile single reader channel. These floors cannot be added together
+without proving serial execution; they may overlap. The findings justify
+tracking both traffic volume and endpoint sharing, not a blanket ban on
+co-packing two channels or an unsupported claim of measured VC saturation.
