@@ -14,6 +14,9 @@ class Config:
     tensor_parallel: int = 1  # experimental explicit sharding; not checkpoint architecture
     mlp_partition: str = 'reduction'
     attention_parallel: int = 1  # independent streamed head lanes
+    attention_weight_groups: int = 1  # separate output-weight readers per lane
+    q_head_groups: int = 1  # independent Q-weight readers and output-head lanes
+    kv_head_groups: int = 1  # K/V compute lanes fed by one reader per projection
     batch_size: int = 1
     isl: int = 64
     context_length: int | None = None
@@ -47,6 +50,16 @@ class Config:
             raise ValueError('schedule must be unrolled, rolled or rolled-staged')
         if self.query_heads % self.attention_parallel:
             raise ValueError('query_heads must be divisible by attention_parallel')
+        if self.attention_weight_groups not in (1, self.attention_parallel):
+            raise ValueError('attention_weight_groups must be 1 or attention_parallel')
+        if self.query_heads % self.q_head_groups:
+            raise ValueError('query_heads must be divisible by q_head_groups')
+        if self.kv_heads % self.kv_head_groups:
+            raise ValueError('kv_heads must be divisible by kv_head_groups')
+        if self.q_head_groups != 1 and not self.schedule.startswith('rolled'):
+            raise ValueError('q_head_groups requires a rolled schedule')
+        if self.kv_head_groups != 1 and not self.schedule.startswith('rolled'):
+            raise ValueError('kv_head_groups requires a rolled schedule')
         if self.attention_parallel != 1 and not self.schedule.startswith('rolled'):
             raise ValueError('attention_parallel requires a rolled schedule')
         if self.mlp_partition not in {'reduction', 'intermediate'}:

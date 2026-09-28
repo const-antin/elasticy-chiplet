@@ -1,4 +1,4 @@
-"""Stream heads through shared operators; five fixed phases per layer.
+"""Stream heads through shared operators and bounded phase handoffs.
 
 Batch instances remain explicit. KV projections are evaluated once per KV head,
 then replayed for GQA. No implicit hardware tensor-parallel expansion is assumed.
@@ -22,7 +22,11 @@ def clip_global_closure(s, value):
 
 
 def build_rolled(c, p, draft, context):
-    s = PhasedStep(tensor_parallel=c.tensor_parallel, phase_parallel_caps={2: 1})
+    kv_stages = 2 * int(c.kv_head_groups > 1)
+    phase_caps = {2: 1}
+    if kv_stages:
+        phase_caps[3] = 1
+    s = PhasedStep(tensor_parallel=c.tensor_parallel, phase_parallel_caps=phase_caps)
     n, d, e = c.context_length+c.block_length, c.block_length, c.head_dim
     def mm(a, b):
         return s.mm(a, b, True)
@@ -74,35 +78,154 @@ def build_rolled(c, p, draft, context):
         v = handoff(dict(residual=x, normalized=a), 2, 'kv_projection')
         x, a = v['residual'], v['normalized']
         count = c.kv_heads
-        ar = repeat(a, count)
-        identity = constant(torch.eye(n), count)
-        if c.context_length:
-            ctx = constant(context[batch], count)
-            ce = constant(torch.eye(n)[:, :c.context_length], count)
-            de = constant(torch.eye(n)[:, c.context_length:], count)
-        def project(weight):
-            dt = mm(weight, ar)
-            return s.add(mm(mm(weight, ctx), ce), mm(dt, de)) if c.context_length else dt
-        k = mm(identity, project(heads(p['k'].split(e))))
-        k = rope(norm(k, constant(p['k_norm'], count), e), cos, sin, count)
-        vt = project(heads(p['v'].split(e)))
-        store('k0', k)
-        store('v0', mm(identity, vt))
-        v = handoff(dict(residual=x, normalized=a, keys=k, values=vt), 3, 'q_projection')
+        if c.kv_head_groups == 1:
+            # Preserve the published graph order for the default and the
+            # independently validated Q-only mapping.
+            ar = repeat(a, count)
+            identity = constant(torch.eye(n), count)
+            if c.context_length:
+                ctx = constant(context[batch], count)
+                ce = constant(torch.eye(n)[:, :c.context_length], count)
+                de = constant(torch.eye(n)[:, c.context_length:], count)
+            def project(weight):
+                dt = mm(weight, ar)
+                return s.add(mm(mm(weight, ctx), ce), mm(dt, de)) if c.context_length else dt
+            k = mm(identity, project(heads(p['k'].split(e))))
+            k = rope(norm(k, constant(p['k_norm'], count), e), cos, sin, count)
+            vt = project(heads(p['v'].split(e)))
+            store('k0', k)
+            store('v0', mm(identity, vt))
+            v = handoff(dict(residual=x, normalized=a, keys=k, values=vt),
+                        3, 'q_projection')
+        else:
+            # Split the expensive context/draft projections across physical
+            # readers and MMUs. A lane handles strided head indices because
+            # StaticReassemble consumes one head from each lane in turn.
+            # Reassemble before normalization/RoPE so the original consumers
+            # and GQA repetition still see the full eight-head stream.
+            def route_head_lanes(value):
+                stream = get_stream(value)
+                flat = Flatten(s.g, value, 0, stream.rank, group_id=s.phase)
+                route = Parallelize(s.g, flat, parallelize_rank=0,
+                                    num_consumers=c.kv_head_groups,
+                                    group_id=s.phase)
+                lanes = []
+                for lane in range(c.kv_head_groups):
+                    part = (route, lane)
+                    for axis in range(stream.rank):
+                        chunk = max(1, prod(stream.shape[axis+1:]) // c.kv_head_groups)
+                        part = Reshape(s.g, part, chunk_size=chunk,
+                                       reshape_rank=0, write_back_mu=False,
+                                       group_id=s.phase)
+                    lanes.append(part)
+                return lanes
+            def project_lanes(key):
+                parts = []
+                # A single packed K or V reader supplies all four MMU lanes.
+                # Head-level Parallelize sends one whole logical head to each
+                # lane, preserving the original one-reader source traffic.
+                weights = route_head_lanes(heads(p[key].split(e)))
+                activations = route_head_lanes(repeat(a, count))
+                if c.context_length:
+                    contexts = route_head_lanes(constant(context[batch], count))
+                    selectors_c = route_head_lanes(constant(
+                        torch.eye(n)[:, :c.context_length], count))
+                    selectors_d = route_head_lanes(constant(
+                        torch.eye(n)[:, c.context_length:], count))
+                for lane in range(c.kv_head_groups):
+                    weight = weights[lane]
+                    lane_dt = mm(weight, activations[lane])
+                    if c.context_length:
+                        lane_dt = s.add(mm(mm(weight, contexts[lane]),
+                                           selectors_c[lane]),
+                                        mm(lane_dt, selectors_d[lane]))
+                    parts.append(lane_dt)
+                s.g.graph['tensor_parallel_gemms'].append(dict(
+                    phase=s.phase, m=n, n=c.kv_width, k=c.hidden_size,
+                    requested=c.kv_head_groups, degree=c.kv_head_groups,
+                    partition=f'{key}_head_groups',
+                    compute_node_ids=[node.instance_id for node in parts]))
+                flat = [Flatten(s.g, part, 0, get_stream(part).rank,
+                                group_id=s.phase) for part in parts]
+                merged = StaticReassemble(s.g, flat, merge_rank=0,
+                                          group_id=s.phase)
+                for axis in range(2):
+                    shape = (1, 1, count)
+                    merged = Reshape(s.g, merged,
+                                     chunk_size=prod(shape[axis+1:]),
+                                     reshape_rank=0, write_back_mu=False,
+                                     group_id=s.phase)
+                return merged
+            projected_k = project_lanes('k')
+            # Four head lanes already occupy all sixteen phase MMUs. Carry
+            # their 640-tile raw K result to the V phase; postprocessing of
+            # both projections runs after their MMU-heavy phases.
+            v = handoff(dict(residual=x, normalized=a, raw_keys=projected_k),
+                        3, 'v_projection')
+            x, a, projected_k = (v[key] for key in
+                                 ('residual', 'normalized', 'raw_keys'))
+            vt = project_lanes('v')
+            v = handoff(dict(residual=x, normalized=a,
+                             raw_keys=projected_k, values=vt),
+                        4, 'kv_postprocess')
+            x, a, projected_k, vt = (v[key] for key in
+                                   ('residual', 'normalized', 'raw_keys', 'values'))
+            identity = constant(torch.eye(n), count)
+            k = mm(identity, projected_k)
+            k = rope(norm(k, constant(p['k_norm'], count), e),
+                     cos, sin, count)
+            store('k0', k)
+            store('v0', mm(identity, vt))
+            v = handoff(dict(residual=x, normalized=a, keys=k, values=vt),
+                        5, 'q_projection')
         x, a, k, vt = (v[key] for key in ('residual', 'normalized', 'keys', 'values'))
-        q = mm(repeat(a, c.query_heads), heads(p['q'].split(e)))
-        flattened_q = s.g.graph['tensor_parallel_gemms'][-1]['degree'] > 1
+        if c.q_head_groups == 1:
+            q = mm(repeat(a, c.query_heads), heads(p['q'].split(e)))
+            flattened_q = s.g.graph['tensor_parallel_gemms'][-1]['degree'] > 1
+        else:
+            # Head rows are independent. Interleave head indices across
+            # sources because StaticReassemble consumes one tile from each
+            # lane in turn; switch_cycles describes latency, not chunk size.
+            # Every source holds its own prepacked contiguous host tensor.
+            # Each group outputs only (block_length/16)*(heads_per_group*e/16)
+            # physical tiles (64 for the selected published Q4 program).
+            group_heads = c.query_heads // c.q_head_groups
+            weight_heads = list(p['q'].split(e))
+            q_parts = []
+            for lane in range(c.q_head_groups):
+                weight = heads(weight_heads[lane::c.q_head_groups])
+                q_parts.append(s.b(mf.Matmul(True), repeat(a, group_heads), weight))
+            s.g.graph['tensor_parallel_gemms'].append(dict(
+                phase=s.phase, m=d, n=c.query_width, k=c.hidden_size,
+                requested=c.q_head_groups, degree=c.q_head_groups,
+                partition='q_head_groups',
+                compute_node_ids=[node.instance_id for node in q_parts]))
+            flattened = [Flatten(s.g, part, 0, get_stream(part).rank,
+                                 group_id=s.phase) for part in q_parts]
+            q = StaticReassemble(s.g, flattened, merge_rank=0,
+                                 group_id=s.phase)
+            target_shape = (1, 1, c.query_heads)
+            for axis in range(len(target_shape)-1):
+                q = Reshape(s.g, q, chunk_size=prod(target_shape[axis+1:]),
+                            reshape_rank=0, write_back_mu=False,
+                            group_id=s.phase)
+            # StaticReassemble restores the final outer closure; Reshape
+            # rebuilds the frontend shape. Preserve closure on Q constants.
+            flattened_q = False
         q_norm = constant(p['q_norm'], c.query_heads)
         if flattened_q:
             q_norm = clip_global_closure(s, q_norm)
         q = rope(norm(q, q_norm, e), cos[-d:], sin[-d:], c.query_heads,
                  flattened_q=flattened_q)
         store('q0', q)
-        v = handoff(dict(residual=x, queries=q, keys=k, values=vt), 4, 'attention')
+        v = handoff(dict(residual=x, queries=q, keys=k, values=vt),
+                    4+kv_stages, 'attention')
         x, q, k, vt = (v[key] for key in ('residual', 'queries', 'keys', 'values'))
         groups = c.query_heads//c.kv_heads
         kr, vr = repeat(k, groups), repeat(vt, groups)
-        ow = heads(p['o'].split(e, dim=1))
+        if c.attention_weight_groups == 1:
+            # Preserve the published reader and node construction order.
+            ow = heads(p['o'].split(e, dim=1))
         lanes = c.attention_parallel
         def split_heads(value):
             flat = Flatten(s.g, value, 0, get_stream(value).rank, group_id=s.phase)
@@ -121,7 +244,18 @@ def build_rolled(c, p, draft, context):
         if lanes == 1:
             qs, ks, vs, os = [q], [kr], [vr], [ow]
         else:
-            qs, ks, vs, os = map(split_heads, (q, kr, vr, ow))
+            if c.attention_weight_groups == 1:
+                qs, ks, vs, os = map(split_heads, (q, kr, vr, ow))
+            else:
+                qs, ks, vs = map(split_heads, (q, kr, vr))
+                # Parallelize sends consecutive heads round-robin to lanes.
+                # Each reader therefore stores its lane's strided heads in
+                # local order and exposes the same (1, 1, heads/lanes) shape.
+                # split_heads clips the extra global closure when flattening;
+                # align only these replacement readers to that operand contract.
+                weights = list(p['o'].split(e, dim=1))
+                os = [clip_global_closure(s, heads(weights[lane::lanes]))
+                      for lane in range(lanes)]
         probabilities, partials = [], []
         for qh, kh, vh, oh in zip(qs, ks, vs, os):
             probs = s.softmax(s.scale(mm(qh, kh), e**-.5))
@@ -150,14 +284,16 @@ def build_rolled(c, p, draft, context):
         flattened_attention = lanes > 1 or flattened_q
         if flattened_attention:
             x = clip_global_closure(s, x)
-        residual = handoff(dict(residual=s.add(x, projected)), 5, 'mlp')['residual']
+        residual = handoff(dict(residual=s.add(x, projected)),
+                           5+kv_stages, 'mlp')['residual']
         post_weight = s.load(p['post_norm'])
         if flattened_attention:
             post_weight = clip_global_closure(s, post_weight)
         post = norm(residual, post_weight, c.hidden_size)
         store('post_norm', post)
         if c.schedule == 'rolled-staged':
-            v = handoff(dict(residual=residual, post=post), 6, 'mlp_gate_up')
+            v = handoff(dict(residual=residual, post=post),
+                        6+kv_stages, 'mlp_gate_up')
             residual, post = v['residual'], v['post']
         if c.mlp_partition == 'intermediate':
             width = c.intermediate_size // c.tensor_parallel
@@ -180,7 +316,7 @@ def build_rolled(c, p, draft, context):
                 gate = lane_mm(local, s.load(p['gate'][lo:hi]), lane)
                 up = lane_mm(local, s.load(p['up'][lo:hi]), lane)
                 values[f'activation{lane}'] = s.mul(s.u(mf.Silu(), gate), up)
-            values = handoff(values, 7, 'mlp_down')
+            values = handoff(values, 7+kv_stages, 'mlp_down')
             residual = values['residual']
             partials = [lane_mm(values[f'activation{lane}'],
                                s.load(p['down'][:, lane*width:(lane+1)*width]), lane)
@@ -194,7 +330,8 @@ def build_rolled(c, p, draft, context):
                               mm(post, s.load(p['up'])))
             if c.schedule == 'rolled-staged':
                 # Published cut: 16x9728 bf16 plus 16x2560 residual = 384 KiB.
-                v = handoff(dict(residual=residual, activated=activated), 7, 'mlp_down')
+                v = handoff(dict(residual=residual, activated=activated),
+                            7+kv_stages, 'mlp_down')
                 residual, activated = v['residual'], v['activated']
             mlp = mm(activated, s.load(p['down']))
         store('mlp', mlp)
