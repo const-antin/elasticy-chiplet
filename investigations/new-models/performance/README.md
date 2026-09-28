@@ -58,13 +58,40 @@ The host's full-port counters were zero, which excludes host boundary queue
 backpressure as observed there but does not exclude congestion within the BSV
 routers and virtual channels.
 
-See `PLAN.md` for the diagnostic sequence. Static packing/link and dynamic
-phase analyses continue. The current hardware-passing Mamba selection uses
-Meta separation plus trace-volume placement: 12,975 execution cycles, 7.72%
-fewer than baseline, 59.64% of the source-read roof and 8.01% of scheduled
-GEMM peak. See `REPRODUCE.md` for its pinned reproduction procedure. DFlash
-head-partition candidates have now all passed hardware; the two-reader version
-is the fastest (see below).
+See `PLAN.md` for the diagnostic sequence and `REPRODUCE.md` for the
+pinned reproduction procedure.
+
+## Completed Mamba improvements
+
+The fastest passing program uses two early replay shards and executes in
+**12,773 cycles**, versus 14,061 baseline: **9.16% fewer cycles / 1.1008×
+speedup**. It is 202 cycles (1.56%) faster than the previous 12,975-cycle
+Meta-separated placement. Production work is unchanged: 15,477 source reads,
+48 writes and 16,624 GEMM tile products. It reaches **60.58% of source-read
+bandwidth**, **8.13% of scheduled GEMM peak**, and **0.3758% of useful-write
+bandwidth**.
+
+Native numerical checks, strict real-reader token checks, all six phase
+capacity/placement checks, and the hardware completion gate passed. The
+hardware report records start 398, global completion 13,171, and 12,773 execution
+cycles. All twelve launcher/library hashes match the original Mamba cache
+identities in `../reports/phase-boundary-volume-audit.json`; the driver is also
+unchanged. DFlash uses its own pinned baseline cache identities.
+
+The new graph exposes replay parallelism before the global retile. Packing
+keeps legal PMU-only work in spare MMU slots, accounts for incoming and outgoing
+boundary buffers, and repairs the saved incumbent using ordinary template,
+port and convexity checks. Final recurrence capacity is exactly 36 PMUs and
+16 MMUs including carried state. These opt-in changes preserve the default
+compiler path. See `mamba/early-replay-shards.md` and `mamba/early2-packing/`.
+
+The earlier same-graph placement experiments remain useful controlled evidence:
+trace-volume placement and separating heavy Meta lanes improved timing, while
+adding carried traffic to the objective made it worse. Static maximum link
+load alone did not predict the fastest program. The existing 9,314.5-cycle
+ideal-transport floor below applies to the original graph, not automatically
+to this changed two-shard graph. Neither that floor nor the measured result
+establishes that 80% is attainable for Mamba.
 
 ## Completed DFlash improvements
 
