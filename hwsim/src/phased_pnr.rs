@@ -1348,6 +1348,7 @@ fn trial_cost(
     crossings: &[ContextCrossing],
     bundle_of_ctx: &HashMap<usize, usize>,
     live: &[LiveEntry],
+    mmu_crossing: Option<usize>,
 ) -> HashMap<TileType, usize> {
     let mut total: HashMap<TileType, usize> = HashMap::new();
     for bi in s..end {
@@ -1364,7 +1365,7 @@ fn trial_cost(
         for &ci in &outgoing[bi] {
             let c = &crossings[ci];
             if c.kind == CrossingKind::NeedsPmu && bundle_of_ctx[&c.cons_ctx] >= end {
-                *total.entry(TileType::PMU).or_insert(0) += 1;
+                *total.entry(if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU }).or_insert(0) += 1;
             }
         }
     }
@@ -1400,6 +1401,7 @@ fn close_window(
     reservations: &mut Vec<ReservedGroup>,
     splice_order: &mut Vec<usize>,
     next_new_gid: &mut usize,
+    mmu_crossing: Option<usize>,
 ) {
     for bi in s..end {
         for &ci in &outgoing[bi] {
@@ -1432,7 +1434,7 @@ fn close_window(
                             }
                         }
                     }
-                    (gid, TileType::PMU, false)
+                    (gid, if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU }, false)
                 }
                 CrossingKind::ForwardBuffered => (c.prod_group, tile_type_of[c.prod_group], false),
                 CrossingKind::BackwardBuffered => (c.cons_group, tile_type_of[c.cons_group], true),
@@ -1491,6 +1493,20 @@ fn plan_phases_with_policy(
     fabric_capacity: &HashMap<TileType, usize>,
     exact: bool,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
+    plan_phases_with_boundary_host(bundles, crossings, upstream_splices, native_demand,
+        tile_type_of, fabric_capacity, exact, None)
+}
+
+fn plan_phases_with_boundary_host(
+    bundles: &[PhaseSpec],
+    crossings: &[ContextCrossing],
+    upstream_splices: &[Option<UpstreamSplice>],
+    native_demand: &[HashMap<TileType, usize>],
+    tile_type_of: &[TileType],
+    fabric_capacity: &HashMap<TileType, usize>,
+    exact: bool,
+    mmu_crossing: Option<usize>,
+) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
     let bundle_of_ctx: HashMap<usize, usize> = bundles.iter().enumerate()
@@ -1514,12 +1530,12 @@ fn plan_phases_with_policy(
         if exact && i > s {
             close_window(s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
                 &bundle_of_ctx, tile_type_of, &mut live, &mut reservations,
-                &mut splice_order, &mut next_new_gid);
+                &mut splice_order, &mut next_new_gid, mmu_crossing);
             final_phases.push(bundles[s].clone());
             s = i;
             window_end = i;
         }
-        let candidate = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live);
+        let candidate = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live, mmu_crossing);
         if fits(&candidate, fabric_capacity) {
             window_end = i + 1;
             continue;
@@ -1535,12 +1551,12 @@ fn plan_phases_with_policy(
         let phase_idx = final_phases.len();
         close_window(
             s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
-            tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
+            tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
         );
         final_phases.push(merged_phase_spec(s, window_end, bundles));
         s = window_end;
 
-        let solo = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live);
+        let solo = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live, mmu_crossing);
         if !fits(&solo, fabric_capacity) {
             return Err(format!(
                 "bundle {s} (colors {:?}) alone needs {solo:?}, which fabric_capacity {fabric_capacity:?} cannot supply",
@@ -1553,7 +1569,7 @@ fn plan_phases_with_policy(
     let phase_idx = final_phases.len();
     close_window(
         s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
-        tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
+        tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
     );
     final_phases.push(if exact { bundles[s].clone() } else { merged_phase_spec(s, window_end, bundles) });
 
@@ -1648,8 +1664,23 @@ fn phase_concat_with_policy(
         d
     }).collect();
 
+    // Explicitly target one closed, inserted boundary (not an existing PMU's
+    // possibly exposed references). Select a stable source/consumer node pair.
+    let mmu_crossing = std::env::var("HWSIM_BOUNDARY_MMU_CONTEXT").ok().map(|value| {
+        let context: usize = value.parse().expect("HWSIM_BOUNDARY_MMU_CONTEXT must be a context index");
+        let mut candidates: Vec<_> = crossings.iter().enumerate()
+            .filter(|(ci,c)| c.cons_ctx == context && c.kind == CrossingKind::NeedsPmu
+                && upstream_splices[*ci].is_none())
+            .map(|(ci,c)| (packed.all_nodes[c.prod_idx].get_id(), packed.all_nodes[c.cons_idx].get_id(), ci))
+            .collect();
+        candidates.sort_unstable();
+        let &(producer, consumer, ci) = candidates.first().expect("no direct inserted boundary eligible for MMU hand placement");
+        eprintln!("Boundary MMU hand placement: context={} crossing={} producer_node={} consumer_node={}", context, ci, producer, consumer);
+        ci
+    });
+
     let (final_phases, reservations, splice_order) =
-        match plan_phases_with_policy(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity, exact) {
+        match plan_phases_with_boundary_host(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity, exact, mmu_crossing) {
             Ok(v) => v,
             Err(msg) => {
                 eprintln!("{msg}. No legal phase fit found with the packing search budget; phase annotations were not changed.");
@@ -1876,10 +1907,18 @@ fn phase_concat_with_policy(
     }
 
     for &ci in &splice_order {
-        splice_boundary_pmu(
+        let gid = splice_boundary_pmu(
             &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
             &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
         );
+        if mmu_crossing == Some(ci) {
+            let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
+            assert!(crate::hwsim::passes::port_assignment::group_fits_ports(
+                &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));
+            packed.safe_packed[gid].0 = template.name;
+            packed.safe_packed[gid].2 = template.types;
+            assert!(reservations.iter().any(|r| r.gid == gid && r.tile_type == TileType::MMU));
+        }
     }
 
     // [T1] A spliced boundary PMU is a release-on-end-token barrier: it emits
@@ -2692,6 +2731,25 @@ mod tests {
         // An exposed reference is ineligible even if data ports would fit.
         graph.push(Box::new(nodes::Printer::new(token)));
         assert!(retarget_one_buffer_to_mmu(&graph, &mut groups, &[5,4,6], 5).is_err());
+    }
+
+    #[test]
+    fn injected_boundary_mmu_cost_matches_full_carry_lifetime() {
+        let bundles = [bundle("a", &[4]), bundle("b", &[5]), bundle("c", &[6])];
+        let crossings = [ContextCrossing { prod_idx: 0, cons_idx: 1, ch: ChannelID::new(),
+            prod_group: 0, cons_group: 1, prod_ctx: 4, cons_ctx: 6, kind: CrossingKind::NeedsPmu }];
+        let native = [demand(&[(TileType::CU,1)]), demand(&[(TileType::CU,1)]), demand(&[(TileType::CU,1)])];
+        let capacity = cap(&[(TileType::CU,1),(TileType::MMU,1),(TileType::PMU,0)]);
+        assert!(plan_phases(&bundles, &crossings, &[None], &native, &[TileType::CU;2], &capacity).is_err());
+        let (phases, reservations, order) = plan_phases_with_boundary_host(
+            &bundles, &crossings, &[None], &native, &[TileType::CU;2], &capacity, false, Some(0)).unwrap();
+        assert_eq!(phases.len(),3);
+        assert_eq!(order,vec![0]);
+        assert_eq!(reservations.len(),1);
+        assert_eq!(reservations[0].gid,2);
+        assert_eq!(reservations[0].tile_type,TileType::MMU);
+        assert_eq!(reservations[0].anneal_phase,0);
+        assert_eq!(reservations[0].hold_through_phase,2);
     }
 
     fn cap(pairs: &[(TileType, usize)]) -> HashMap<TileType, usize> {
