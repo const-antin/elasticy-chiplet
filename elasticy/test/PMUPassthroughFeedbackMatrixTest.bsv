@@ -304,6 +304,10 @@ module mkPMUPassthroughFeedbackMatrixTest(Empty);
             start_cycle <= cycle;
             last_progress <= cycle;
         endaction
+        // The PMU applies the configuration later and holds every lane until
+        // then. Producing earlier would queue the stream ahead of it and hide
+        // the gaps and stalls under test.
+        await(!rmu.configuration_pending);
         action gen_active <= True; endaction
 
         while (!finished && !stuck && cycle < fromInteger(valueOf(FB_DEADLINE)))

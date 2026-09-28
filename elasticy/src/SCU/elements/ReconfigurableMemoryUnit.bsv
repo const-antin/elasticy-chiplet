@@ -62,6 +62,10 @@ endfunction
 
 interface MemoryUnit;
     method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
+    // True from set_new_config until the synthesized PMU has applied it. Every
+    // lane is held meanwhile; fixtures that time their inputs wait on this.
+    (* always_ready *)
+    method Bool configuration_pending();
     (* always_ready *)
     method Bool all_outputs_end_token_dequeued();
 
@@ -817,6 +821,8 @@ module mkMemoryUnit#(
 
     interface pmu_noc_out = pmu.noc_out;
     interface pmu_noc_in  = pmu.noc_in;
+
+    method Bool configuration_pending() = rg_pmu_config_pending;
 
     method Bool all_outputs_end_token_dequeued();
         return !rg_pmu_config_pending && pmu.streams_empty()
