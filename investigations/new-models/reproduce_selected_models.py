@@ -149,7 +149,8 @@ def place(model: str, work: Path, pnr: str, timeout: int) -> None:
         env.pop("HWSIM_BOUNDARY_MMU_CONTEXT", None)
     for key in ("HWSIM_PMU_ONLY_MMU_CONTEXT", "HWSIM_REPLAY_MMU_CONTEXT",
                 "HWSIM_REPLAY_MMU_COUNT", "HWSIM_PLACER_TRACE_VOLUMES",
-                "HWSIM_PLACER_CARRY_TRAFFIC", "HWSIM_SEPARATE_META_CONTEXT"):
+                "HWSIM_PLACER_CARRY_TRAFFIC", "HWSIM_SEPARATE_META_CONTEXT",
+                "HWSIM_PACK_CONTEXT_RESERVATIONS"):
         env.pop(key, None)
     env.update(MODELS[model].get("placement_env", {}))
     invoke([pnr, "--pb", str(pb), "--out-dir", str(work / "placement")],
