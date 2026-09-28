@@ -1,0 +1,85 @@
+{
+  "interpretation": "Absolute simulator-cycle windows, not aligned per-phase boundaries. Low-read window still carries RMU traffic. RMU events are transport outputs, not GEMM issue counts. Credit denials are request counts, not stalled cycles. No decomposition into additive causes is justified.",
+  "baseline": {
+    "source_run": "/tmp/mamba-reconvergence-replay/run",
+    "execution_cycles": 14061,
+    "actual_read_grants": 15540,
+    "actual_write_grants": 459,
+    "windows": [
+      {
+        "start_cycle": 0,
+        "end_cycle": 6144,
+        "read_grants": 10021,
+        "rmu_data_out_events": 10390,
+        "read_stalls": 27890
+      },
+      {
+        "start_cycle": 6144,
+        "end_cycle": 8192,
+        "read_grants": 935,
+        "rmu_data_out_events": 2761,
+        "read_stalls": 70
+      },
+      {
+        "start_cycle": 8192,
+        "end_cycle": 10240,
+        "read_grants": 0,
+        "rmu_data_out_events": 5052,
+        "read_stalls": 0
+      },
+      {
+        "start_cycle": 10240,
+        "end_cycle": 13312,
+        "read_grants": 3001,
+        "rmu_data_out_events": 5901,
+        "read_stalls": 7503
+      }
+    ]
+  },
+  "meta": {
+    "source_run": "/tmp/model-performance/mamba-meta-replay/repro/mamba/hardware/run",
+    "execution_cycles": 12975,
+    "actual_read_grants": 15541,
+    "actual_write_grants": 464,
+    "windows": [
+      {
+        "start_cycle": 0,
+        "end_cycle": 6144,
+        "read_grants": 10025,
+        "rmu_data_out_events": 10394,
+        "read_stalls": 27892
+      },
+      {
+        "start_cycle": 6144,
+        "end_cycle": 8192,
+        "read_grants": 966,
+        "rmu_data_out_events": 2546,
+        "read_stalls": 73
+      },
+      {
+        "start_cycle": 8192,
+        "end_cycle": 10240,
+        "read_grants": 132,
+        "rmu_data_out_events": 7594,
+        "read_stalls": 47
+      },
+      {
+        "start_cycle": 10240,
+        "end_cycle": 13312,
+        "read_grants": 4418,
+        "rmu_data_out_events": 5214,
+        "read_stalls": 12169
+      }
+    ]
+  },
+  "meta_roofline": {
+    "scheduled_production_gemm_tiles": 16624,
+    "production_source_read_tiles": 15477,
+    "production_write_tiles": 48,
+    "compute_peak_fraction": 0.08007707129094413,
+    "source_read_peak_fraction": 0.5964161849710983,
+    "production_write_peak_fraction": 0.003699421965317919,
+    "read_grant_peak_fraction": 0.5988824662813103,
+    "write_grant_peak_fraction": 0.035761078998073216
+  }
+}
