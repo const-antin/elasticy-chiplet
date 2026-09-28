@@ -17,7 +17,9 @@ def main() -> None:
     module_spec.loader.exec_module(runner)
     selections = json.loads((HERE/'selection.json').read_text())['models']
     # Prevent an unrelated shell experiment from changing the selected search.
-    for key in ('HWSIM_PLACER_TRACE_VOLUMES', 'HWSIM_PLACER_CARRY_TRAFFIC', 'HWSIM_SEPARATE_META_CONTEXT'):
+    for key in ('HWSIM_PLACER_TRACE_VOLUMES', 'HWSIM_PLACER_CARRY_TRAFFIC',
+                'HWSIM_SEPARATE_META_CONTEXT', 'HWSIM_REPLAY_MMU_CONTEXT',
+                'HWSIM_REPLAY_MMU_COUNT'):
         os.environ.pop(key, None)
     with tempfile.TemporaryDirectory(prefix='performance-model-pins-') as temp:
         runner.PINS = Path(temp)
