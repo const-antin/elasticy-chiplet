@@ -19,6 +19,7 @@ def audit(directory):
         for channel in node.get('out_channels', []):
             assert channel not in owners, 'Ambiguous producer'
             owners[channel] = i
+    assert all(ch in owners for n in nodes for ch in n.get('in_channels', [])), 'Missing producer in trace graph'
     def tiles(channels):
         return sum(counts[str(ch)].get('Tile', 0) for ch in channels)
     outputs = [i for i, n in enumerate(nodes)
@@ -30,7 +31,7 @@ def audit(directory):
         if i in seen:
             continue
         seen.add(i)
-        pending.extend(owners[ch] for ch in nodes[i].get('in_channels', []) if ch in owners)
+        pending.extend(owners[ch] for ch in nodes[i].get('in_channels', []))
     def totals(indices):
         return dict(
             read_tiles=sum(tiles(nodes[i].get('out_channels', [])) for i in indices

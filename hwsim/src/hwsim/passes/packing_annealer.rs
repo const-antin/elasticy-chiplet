@@ -71,6 +71,7 @@ struct Problem<'a> {
     shared_placement_groups: HashSet<usize>,
     capacity: HashMap<TileType, usize>,
     owner_capacity: HashMap<(ChipletPlacement, TileType), usize>,
+    reservations: HashMap<(usize, TileType), usize>,
     // Keys use stable vector indices, never process-global node/channel IDs.
     layouts: BTreeMap<Vec<usize>, Vec<Group>>,
 }
@@ -175,6 +176,7 @@ impl<'a> Problem<'a> {
             phase,
             capacity,
             owner_capacity,
+            reservations: HashMap::new(),
             shared_placement_groups,
             layouts: BTreeMap::new(),
         }
@@ -210,6 +212,31 @@ impl<'a> Problem<'a> {
             }
         }
         cores
+    }
+
+    /// Explicit carry-budget guidance for monolithic native packing. Actual
+    /// placement still inserts/checks all barriers and physical reservations.
+    fn reserve_context_capacity(&mut self, json: &str) -> Result<(),String> {
+        let budgets: BTreeMap<usize,BTreeMap<String,usize>>=serde_json::from_str(json)
+            .map_err(|e|format!("invalid context reservation JSON: {e}"))?;
+        let mut reserved=HashMap::new(); let mut used_phases=HashSet::new();
+        for (context,resources) in budgets {
+            let phase=self.ctx.graph.iter().enumerate().find(|(_,n)|n.get_meta().context==Some(context))
+                .map(|(i,_)|self.phase[i]).ok_or_else(||format!("unknown reservation context {context}"))?;
+            if !used_phases.insert(phase) {return Err(format!("multiple reservation contexts map to phase {phase}"));}
+            for (name,count) in resources {
+                let ty=match name.as_str() {
+                    "PMU"=>TileType::PMU,"MMU"=>TileType::MMU,
+                    "CU"=>TileType::CU,"IO"=>TileType::IO,
+                    _=>return Err(format!("unknown reserved resource type {name}")),
+                };
+                let capacity=*self.capacity.get(&ty).unwrap_or(&0);
+                if count>capacity {return Err(format!("context {context} reserves {count} {name}, capacity {capacity}"));}
+                reserved.insert((phase,ty),count);
+            }
+        }
+        self.reservations=reserved;
+        Ok(())
     }
 
     /// Opt-in PMU-only cores free standalone slots before native packing.
@@ -362,7 +389,7 @@ impl<'a> Problem<'a> {
     }
 
     fn score(&self, groups: &[Group]) -> Score {
-        let mut usage = HashMap::new();
+        let mut usage = self.reservations.clone();
         let mut owned = HashMap::new();
         let mut node_group = vec![usize::MAX; self.ctx.graph.len()];
         let mut node_stage = vec![0; self.ctx.graph.len()];
@@ -448,6 +475,11 @@ pub fn pack(
     config: &PackingConfig,
 ) -> Result<PackingResult, String> {
     let mut p = Problem::new(nodes, fabric, phases);
+    if let Ok(json)=std::env::var("HWSIM_PACK_CONTEXT_RESERVATIONS") {
+        if fabric.chiplets.is_some() {return Err("Context carry budgets currently require monolithic fabric".into());}
+        p.reserve_context_capacity(&json)?;
+        eprintln!("Packing context carry reservations: {json}");
+    }
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
     if let Ok(value)=std::env::var("HWSIM_REPLAY_MMU_CONTEXT") {
@@ -607,8 +639,13 @@ pub fn pack(
                 }
             }
         }
+        for (&(phase,ty),&reserved) in &p.reservations {
+            demand.entry((phase,format!("{ty:?}"))).or_insert((0,*p.capacity.get(&ty).unwrap_or(&0)));
+            eprintln!("Packing carry reservation: phase={phase} type={ty:?} reserved={reserved}");
+        }
         for ((phase, ty), (used, available)) in demand {
-            eprintln!("Packing demand: phase={phase} type={ty} used={used} capacity={available} excess={}", used.saturating_sub(available));
+            let reserved=p.reservations.iter().filter(|((ph,t),_)|*ph==phase&&format!("{t:?}")==ty).map(|(_,n)|*n).sum::<usize>();
+            eprintln!("Packing demand: phase={phase} type={ty} used={used} reserved={reserved} capacity={available} excess={}", (used+reserved).saturating_sub(available));
         }
         for (pg, types) in shared_types.into_iter().filter(|(_, types)| types.len() > 1) {
             eprintln!("Packing co-location conflict: placement_group={pg} types={types:?}");
@@ -641,6 +678,33 @@ mod tests {
                 Box::new(n) as Box<dyn Node>
             })
             .collect()
+    }
+
+    #[test]
+    fn carried_reservations_prefer_fitting_layout_and_validate_budgets() {
+        let nodes=chain(&[2,2]);
+        let fabric=CgraFabric::new(vec![vec![TileType::PMU,TileType::PMU,TileType::CU]]);
+        let mut p=Problem::new(&nodes,&fabric,&[vec![2]]);
+        let mut layout=|i,name|p.layouts(vec![i]).into_iter().find(|g|p.templates[g.template].name==name).unwrap();
+        let a=layout(0,"PMU_3META_COMPUTE");
+        let b=layout(1,"PMU_3META_COMPUTE");
+        let c=layout(1,"COMPUTE_DIRECT");
+        let native=vec![a.clone(),b]; let fitting=vec![a,c];
+        assert_eq!(p.score(&native).overflow,0);
+        p.reserve_context_capacity(r#"{"2":{"PMU":1}}"#).unwrap();
+        assert_eq!(p.score(&native).overflow,1);
+        assert_eq!(p.score(&fitting).overflow,0);
+        assert!(p.score(&fitting)<p.score(&native));
+        let before=p.reservations.clone();
+        for invalid in [r#"{"999":{"PMU":1}}"#,r#"{"2":{"Bogus":1}}"#,
+            r#"{"2":{"PMU":-1}}"#,r#"{"2":{"PMU":3}}"#] {
+            assert!(p.reserve_context_capacity(invalid).is_err());
+            assert_eq!(p.reservations,before);
+        }
+        let merged=chain(&[2,3]);
+        let mut p=Problem::new(&merged,&fabric,&[vec![2,3]]);
+        assert!(p.reserve_context_capacity(r#"{"2":{"PMU":1},"3":{"CU":1}}"#).is_err());
+        assert!(p.reservations.is_empty());
     }
 
     #[test]

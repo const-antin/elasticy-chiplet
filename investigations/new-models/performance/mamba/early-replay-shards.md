@@ -45,8 +45,9 @@ selected. All seven annealer tests now pass, including convex singleton
 selection, the nonconvex detour rejection, external references, and existing
 resource/ownership regressions. The first six-core 200,000-proposal run
 (seed2) passed native packing but failed final unchanged conv-activation phase
-capacity: PMU38/36, CU16/16, IO4/12, MMU5/16. A single seed3 attempt is
-pending; no capacity gate is bypassed. No hardware replay
+capacity: PMU38/36, CU16/16, IO4/12, MMU5/16. Seed3 also passed native packing but failed final recurrence: PMU41/36,
+MMU12/16, CU13/16, IO12/12. Its native PMU35 count omitted the six carried
+PMUs. Neither candidate reached hardware. No hardware replay
 has been launched and no performance improvement is claimed.
 
 Initial exploratory generation omitted `MODEL_COMPUTE_TIMING=tile`; its
@@ -73,3 +74,30 @@ python3 investigations/new-models/performance/mamba/audit_early_replay_traffic.p
 The second path is the archived local experiment location; substitute the
 regenerated candidate's completed trace directory in a fresh checkout. The
 report pins both input graph hashes and the tracing compiler hashes.
+
+## Reservation-aware packing experiment
+
+`HWSIM_PACK_CONTEXT_RESERVATIONS` is an opt-in JSON object from context IDs
+(not zero-based phase indices) to carried physical-resource counts:
+
+```json
+{"2":{"PMU":3},"3":{"PMU":3},"4":{"PMU":3},"5":{"PMU":6,"MMU":1},"6":{"PMU":4}}
+```
+
+The native score starts from these occupied counts. Final phase placement still
+independently adds and validates actual barriers/reservations; this option does
+not relax any hardware limit. Unknown contexts/types, negative/noninteger or
+over-capacity counts, and multiple budgets for one merged phase are rejected.
+The current option rejects chiplet fabrics because it does not model owned
+per-chiplet reservations. Environment unset is unchanged.
+
+The regression failed with zero overflow for a native-fitting two-PMU layout,
+then passed with one reserved PMU: the two-PMU layout now overflows and a
+PMU+CU alternative fits. All eight annealer tests pass, including invalid and
+merged-phase budgets. `early-replay-crossings.json` preserves the exact common
+17-crossing and five-cut inventory supporting these particular carry budgets.
+
+The first reservation-aware run uses seed2/200,000 proposals, six convex replay
+cores, graph `5c6a6276…`, compiler
+`04a5b26f7355c883dc5dbcd64ee90fc0c3f4b821c5a5c6c7933aae7503ee3c4a`,
+the JSON above, direct boundaries and boundary-MMU context5. Full fit is pending.
