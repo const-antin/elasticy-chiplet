@@ -1,0 +1,129 @@
+{
+  "assumptions": "Combine resource and endpoint floors without counting network contention twice.\n\nThis is an optimistic lower bound, not a predicted no-congestion runtime.\nThe phase sum requires serial phase execution. Local non-GEMM work, pipeline\nlatency, token dependencies, scheduling and reconfiguration can raise it.\n",
+  "models": {
+    "mamba": {
+      "baseline_cycles": 14061,
+      "aggregate_roof_cycles": 7738.5,
+      "target_cycles_for_80_percent": 9673.125,
+      "serial_phase_ideal_transport_lower_bound": 9314.5,
+      "conditional_roof_fraction_upper_bound": 0.8308014386172097,
+      "maximum_cycles_removable_under_this_bound": 4746.5,
+      "phases": [
+        {
+          "phase": "input_conv_delta",
+          "aggregate_resource_floor": 4656.0,
+          "single_channel_floor": 1152,
+          "destination_port_floor": 1152,
+          "local_gemm_floor": 1152,
+          "ideal_transport_lower_bound": 4656.0
+        },
+        {
+          "phase": "causal_convolution",
+          "aggregate_resource_floor": 241.5,
+          "single_channel_floor": 96,
+          "destination_port_floor": 96,
+          "local_gemm_floor": 48,
+          "ideal_transport_lower_bound": 241.5
+        },
+        {
+          "phase": "conv_activation",
+          "aggregate_resource_floor": 0.0,
+          "single_channel_floor": 96,
+          "destination_port_floor": 96,
+          "local_gemm_floor": 0,
+          "ideal_transport_lower_bound": 96
+        },
+        {
+          "phase": "delta_projection",
+          "aggregate_resource_floor": 480.5,
+          "single_channel_floor": 288,
+          "destination_port_floor": 288,
+          "local_gemm_floor": 288,
+          "ideal_transport_lower_bound": 480.5
+        },
+        {
+          "phase": "selective_recurrence",
+          "aggregate_resource_floor": 97.0,
+          "single_channel_floor": 1536,
+          "destination_port_floor": 1536,
+          "local_gemm_floor": 384,
+          "ideal_transport_lower_bound": 1536
+        },
+        {
+          "phase": "output_residual",
+          "aggregate_resource_floor": 2304.5,
+          "single_channel_floor": 576,
+          "destination_port_floor": 576,
+          "local_gemm_floor": 576,
+          "ideal_transport_lower_bound": 2304.5
+        }
+      ]
+    },
+    "dflash": {
+      "baseline_cycles": 390310,
+      "aggregate_roof_cycles": 197825.0,
+      "target_cycles_for_80_percent": 247281.25,
+      "serial_phase_ideal_transport_lower_bound": 269120.0,
+      "conditional_roof_fraction_upper_bound": 0.7350810047562426,
+      "maximum_cycles_removable_under_this_bound": 121190.0,
+      "phases": [
+        {
+          "phase": "input_norm",
+          "aggregate_resource_floor": 160.0,
+          "single_channel_floor": 160,
+          "destination_port_floor": 160,
+          "local_gemm_floor": 0,
+          "ideal_transport_lower_bound": 160.0
+        },
+        {
+          "phase": "kv_projection",
+          "aggregate_resource_floor": 10661.0,
+          "single_channel_floor": 10240,
+          "destination_port_floor": 10240,
+          "local_gemm_floor": 40960,
+          "ideal_transport_lower_bound": 40960
+        },
+        {
+          "phase": "q_projection",
+          "aggregate_resource_floor": 20524.0,
+          "single_channel_floor": 40960,
+          "destination_port_floor": 40960,
+          "local_gemm_floor": 10240,
+          "ideal_transport_lower_bound": 40960
+        },
+        {
+          "phase": "attention",
+          "aggregate_resource_floor": 20480.0,
+          "single_channel_floor": 40960,
+          "destination_port_floor": 40960,
+          "local_gemm_floor": 20480,
+          "ideal_transport_lower_bound": 40960
+        },
+        {
+          "phase": "mlp",
+          "aggregate_resource_floor": 160,
+          "single_channel_floor": 160,
+          "destination_port_floor": 160,
+          "local_gemm_floor": 0,
+          "ideal_transport_lower_bound": 160
+        },
+        {
+          "phase": "mlp_gate_up",
+          "aggregate_resource_floor": 97280.0,
+          "single_channel_floor": 24320,
+          "destination_port_floor": 24320,
+          "local_gemm_floor": 24320,
+          "ideal_transport_lower_bound": 97280.0
+        },
+        {
+          "phase": "mlp_down",
+          "aggregate_resource_floor": 48640.0,
+          "single_channel_floor": 24320,
+          "destination_port_floor": 24320,
+          "local_gemm_floor": 24320,
+          "ideal_transport_lower_bound": 48640.0
+        }
+      ]
+    }
+  }
+}

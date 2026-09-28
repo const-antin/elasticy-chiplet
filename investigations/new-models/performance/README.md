@@ -4,6 +4,33 @@ Work starts from published `0d3ce979` after both hardware programs completed.
 The active target includes both compute and memory ceilings. The previous >80%
 roofline estimate is being tested, not assumed.
 
+## Both sides of the roofline
+
+For the simulated substrate, the optimistic cycle floor is
+`max(GEMM_tile_products / 16, read_tiles / 2, write_tiles / 1)`.
+This accounts separately for compute and the independent shared read/write
+credit pools. One GEMM tile product represents 8,192 scheduled FLOPs;
+16 MMUs provide 131,072 scheduled FLOPs/cycle. The scalar1 mock-payload run
+measures scheduling and transport, not physical floating-point execution.
+
+| Published baseline | Mamba | DFlash |
+| --- | ---: | ---: |
+| Execution cycles | 14,061 | 390,310 |
+| Production GEMM-only compute floor, cycles | 1,039 | 30,508 |
+| Source-read floor, cycles | 7,738.5 | 197,825 |
+| Production-write floor, cycles | 48 | 160 |
+| Production GEMM peak utilization | 7.39% | 7.82% |
+| Source-read bandwidth utilization | 55.04% | 50.68% |
+| Attained fraction of this aggregate roof | 55.04% | 50.68% |
+
+Read bandwidth sets the aggregate roof for these workloads. That does not
+exclude local compute bottlenecks: idle MMUs elsewhere cannot execute work
+assigned to a saturated MMU. The local compute audit below addresses this.
+Non-GEMM arithmetic is not included in the GEMM utilization numerator and
+must not be represented as a complete count of useful model FLOPs. Candidate
+comparisons must report both utilization measures, unchanged substrate caps,
+and any change in graph work or memory traffic.
+
 ## Controlled memory-cap sensitivity
 
 The unchanged Mamba graph, placement, instructions, runtime binary and cached
@@ -50,6 +77,10 @@ gives a **269,120-cycle serial-phase lower bound**, versus 390,310 observed.
 Its implied maximum source-roof fraction is 73.51%, before pipeline,
 dependency and reconfiguration cost. This is conditional on serial phases;
 it is not an impossibility proof for programs that overlap or repartition work.
+`counterfactual_bounds.py` regenerates the combined bounds in
+`counterfactual-bounds.json` from the endpoint and local-compute audit files.
+These are lower bounds, not predictions of a measured ideal-network runtime.
+
 The corresponding Mamba floor remains 9,314.5 cycles (83.08% of its source
 roof), because its known endpoint and memory floors exceed local GEMM work.
 Non-GEMM unit throughput and recurrence dependencies can tighten both bounds.
