@@ -1,0 +1,103 @@
+{
+  "mamba": {
+    "phases": [
+      {
+        "phase": "input_conv_delta",
+        "resource_floor": 4656.0,
+        "single_channel_floor": 1152,
+        "input_port_floor": 1152,
+        "ideal_routes_floor": 4656.0
+      },
+      {
+        "phase": "causal_convolution",
+        "resource_floor": 241.5,
+        "single_channel_floor": 96,
+        "input_port_floor": 96,
+        "ideal_routes_floor": 241.5
+      },
+      {
+        "phase": "conv_activation",
+        "resource_floor": 0.0,
+        "single_channel_floor": 96,
+        "input_port_floor": 96,
+        "ideal_routes_floor": 96
+      },
+      {
+        "phase": "delta_projection",
+        "resource_floor": 480.5,
+        "single_channel_floor": 288,
+        "input_port_floor": 288,
+        "ideal_routes_floor": 480.5
+      },
+      {
+        "phase": "selective_recurrence",
+        "resource_floor": 97.0,
+        "single_channel_floor": 1536,
+        "input_port_floor": 1536,
+        "ideal_routes_floor": 1536
+      },
+      {
+        "phase": "output_residual",
+        "resource_floor": 2304.5,
+        "single_channel_floor": 576,
+        "input_port_floor": 576,
+        "ideal_routes_floor": 2304.5
+      }
+    ],
+    "sum_ideal_routes_floor": 9314.5
+  },
+  "dflash": {
+    "phases": [
+      {
+        "phase": "input_norm",
+        "resource_floor": 160.0,
+        "single_channel_floor": 160,
+        "input_port_floor": 160,
+        "ideal_routes_floor": 160.0
+      },
+      {
+        "phase": "kv_projection",
+        "resource_floor": 10661.0,
+        "single_channel_floor": 10240,
+        "input_port_floor": 10240,
+        "ideal_routes_floor": 10661.0
+      },
+      {
+        "phase": "q_projection",
+        "resource_floor": 20524.0,
+        "single_channel_floor": 40960,
+        "input_port_floor": 40960,
+        "ideal_routes_floor": 40960
+      },
+      {
+        "phase": "attention",
+        "resource_floor": 20480.0,
+        "single_channel_floor": 40960,
+        "input_port_floor": 40960,
+        "ideal_routes_floor": 40960
+      },
+      {
+        "phase": "mlp",
+        "resource_floor": 160,
+        "single_channel_floor": 160,
+        "input_port_floor": 160,
+        "ideal_routes_floor": 160
+      },
+      {
+        "phase": "mlp_gate_up",
+        "resource_floor": 97280.0,
+        "single_channel_floor": 24320,
+        "input_port_floor": 24320,
+        "ideal_routes_floor": 97280.0
+      },
+      {
+        "phase": "mlp_down",
+        "resource_floor": 48640.0,
+        "single_channel_floor": 24320,
+        "input_port_floor": 24320,
+        "ideal_routes_floor": 48640.0
+      }
+    ],
+    "sum_ideal_routes_floor": 238821.0
+  }
+}

@@ -44,11 +44,11 @@ They are whole-phase data-service lower bounds, **not measured congestion rates*
 | Mamba output |768|(7,0)→(7,1)|
 | DFlash input norm |320|(5,0)→(4,0)|
 | DFlash KV |20480|(0,3)→(1,3)|
-| DFlash Q |41280|see `dflash-routes.json`|
+| DFlash Q |41280|(1,6)→(1,5)|
 | DFlash attention |41120|(6,6)→(6,5)|
 | DFlash post norm |160|(7,9)→(8,9)|
 | DFlash MLP gate/up |48792|(7,8)→(7,7)|
-| DFlash MLP down |24472|see `dflash-routes.json`|
+| DFlash MLP down |24472|(3,1)→(3,2)|
 
 DFlash Q has a single40960-tile reader channel g12→g39; attention has another
 g17→g52. A shorter placement alone cannot make these single physical channels
@@ -88,7 +88,13 @@ other phases have live configuration slots at both positions.
 
 Baseline config SHA256: `afc152c557818e02415548a90e43daedb89d409c4f1d908d742f1711432c5c53`.
 Proposed config SHA256: `acee9fa8235bd160af611032a588a565536168916d524ae7cad4fd84ce35229c`.
-Hardware A/B is pending; no production compiler objective has been changed.
+Hardware A/B **passed**, execution13,348cycles versus14,061 baseline (713cycles,
+5.07% reduction). Global completion13,674; start326 unchanged. Read grants15,540
+and write grants459 exactly match baseline. Original2read/1write limits, same
+cached nodes and driver SHA7b6b3b50... were retained. Numerical semantics are
+unchanged by the independently checked address bijection; this hardware run
+uses mocked tensors like baseline. `mamba-swap-result.json` preserves hashes and
+counters. No production compiler objective has been changed.
 
 ## Reproduction
 
@@ -101,3 +107,14 @@ python3.11 investigations/new-models/performance/packing/swap_configs.py artifac
 ```
 
 For DFlash add `--barrier-audit investigations/new-models/reports/phase-boundary-volume-audit.json` to the route audit and use its selected placement and trace directories recorded in the baseline report. JSON companions list contributing channels and repeated physical endpoint pairs per phase.
+
+## Optimistic endpoint floor (not a complete fixed-mapping bound)
+
+`endpoint-floors.json` takes per-phase max of global16-MMU compute,2read/1write
+bandwidth, largest exact mesh channel and largest summed destination-port input.
+The sum is9,314.5cycles Mamba and238,821 DFlash. This omits **local compute
+concentration**: GEMMs assigned to one MMU cannot borrow unused units elsewhere.
+It also omits internal operator streams, startup and dependencies. It must not
+be interpreted as an achievable target or a complete no-congestion floor.
+The root agent is separately adding exact per-physical-MMU work; in particular,
+DFlash K/V projection assigns substantial work to only two MMUs.

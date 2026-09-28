@@ -19,11 +19,13 @@ if (a.trace/'emitted-barrier-audit.json').exists():
  barriers={r['group']:r['counts']['Tile'] for r in json.loads((a.trace/'emitted-barrier-audit.json').read_text())}
 if a.barrier_audit:
  barriers.update({r['barrier']:r['counts']['Tile'] for r in json.loads(a.barrier_audit.read_text())['barriers']})
+endpoints=[collections.Counter() for _ in phases];max_channels=[0 for _ in phases]
 links=[collections.defaultdict(list) for _ in phases];pairs=[collections.defaultdict(list) for _ in phases];missing=[];same=[]
 for e in json.loads((a.placement/'graph/bluesim_channel_map.json').read_text())['edges']:
  s,d=e['src_gid'],e['dst_gid'];phase=max(first[s],first[d]);n=vol.get(e['channel_id'],barriers.get(s,barriers.get(d)))
  record={'source_group':s,'target_group':d,'channel':e['channel_id'],'target_port':e['dst_pid'],'tiles':n}
  if n is None:missing.append(record);continue
+ endpoints[phase][d,e['dst_pid']]+=n;max_channels[phase]=max(max_channels[phase],n)
  if s==d:same.append(record)
  xy,goal=pos[s],pos[d];pairs[phase][(*xy,*goal)].append(record)
  x,y=xy
@@ -35,7 +37,9 @@ result={'assumptions':__doc__,'unmapped_channels':missing,'same_group_mesh_chann
 for i,name in enumerate(phases):
  def summaries(items):
   return sorted([{'physical_endpoints':list(k),'tiles':sum(r['tiles'] for r in v),'logical_channels':len(v),'channels':v} for k,v in items],key=lambda x:x['tiles'],reverse=True)
- result['phases'].append({'name':name,'worst_directed_links':summaries(links[i].items())[:5],
+ result['phases'].append({'name':name,'max_channel_tiles':max_channels[i],
+ 'max_input_port_tiles':max(endpoints[i].values(),default=0),
+ 'max_input_port':list(max(endpoints[i],key=endpoints[i].get)) if endpoints[i] else None,'worst_directed_links':summaries(links[i].items())[:5],
  'multiple_channels_same_coordinates':summaries((k,v) for k,v in pairs[i].items() if len(v)>1)})
 s=json.dumps(result,indent=2)+'\n'
 if a.output:a.output.write_text(s)

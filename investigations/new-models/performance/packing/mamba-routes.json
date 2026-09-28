@@ -5,6 +5,12 @@
   "phases": [
     {
       "name": "graph_phase_input_conv_delta_placement.json",
+      "max_channel_tiles": 1152,
+      "max_input_port_tiles": 1152,
+      "max_input_port": [
+        84,
+        2
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -305,6 +311,12 @@
     },
     {
       "name": "graph_phase_causal_convolution_placement.json",
+      "max_channel_tiles": 96,
+      "max_input_port_tiles": 96,
+      "max_input_port": [
+        52,
+        0
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -567,6 +579,12 @@
     },
     {
       "name": "graph_phase_conv_activation_placement.json",
+      "max_channel_tiles": 96,
+      "max_input_port_tiles": 96,
+      "max_input_port": [
+        307,
+        0
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -862,6 +880,12 @@
     },
     {
       "name": "graph_phase_delta_projection_placement.json",
+      "max_channel_tiles": 288,
+      "max_input_port_tiles": 288,
+      "max_input_port": [
+        61,
+        2
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -1030,6 +1054,12 @@
     },
     {
       "name": "graph_phase_selective_recurrence_placement.json",
+      "max_channel_tiles": 1536,
+      "max_input_port_tiles": 1536,
+      "max_input_port": [
+        231,
+        0
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -1384,6 +1414,12 @@
     },
     {
       "name": "graph_phase_output_residual_placement.json",
+      "max_channel_tiles": 576,
+      "max_input_port_tiles": 576,
+      "max_input_port": [
+        280,
+        1
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [

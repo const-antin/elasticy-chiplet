@@ -5,6 +5,12 @@
   "phases": [
     {
       "name": "graph_phase_input_norm_placement.json",
+      "max_channel_tiles": 160,
+      "max_input_port_tiles": 160,
+      "max_input_port": [
+        45,
+        1
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -154,6 +160,12 @@
     },
     {
       "name": "graph_phase_kv_projection_placement.json",
+      "max_channel_tiles": 10240,
+      "max_input_port_tiles": 10240,
+      "max_input_port": [
+        54,
+        0
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -303,6 +315,12 @@
     },
     {
       "name": "graph_phase_q_projection_placement.json",
+      "max_channel_tiles": 40960,
+      "max_input_port_tiles": 40960,
+      "max_input_port": [
+        39,
+        0
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -516,6 +534,12 @@
     },
     {
       "name": "graph_phase_attention_placement.json",
+      "max_channel_tiles": 40960,
+      "max_input_port_tiles": 40960,
+      "max_input_port": [
+        52,
+        1
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -658,6 +682,12 @@
     },
     {
       "name": "graph_phase_mlp_placement.json",
+      "max_channel_tiles": 160,
+      "max_input_port_tiles": 160,
+      "max_input_port": [
+        152,
+        0
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -759,6 +789,12 @@
     },
     {
       "name": "graph_phase_mlp_gate_up_placement.json",
+      "max_channel_tiles": 24320,
+      "max_input_port_tiles": 24320,
+      "max_input_port": [
+        174,
+        1
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
@@ -1054,6 +1090,12 @@
     },
     {
       "name": "graph_phase_mlp_down_placement.json",
+      "max_channel_tiles": 24320,
+      "max_input_port_tiles": 24320,
+      "max_input_port": [
+        199,
+        1
+      ],
       "worst_directed_links": [
         {
           "physical_endpoints": [
