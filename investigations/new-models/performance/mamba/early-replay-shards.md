@@ -150,3 +150,37 @@ port assignment, phase reservation, or placement gates. Default search is
 unchanged when these options are unset. The snapshot records the compiler hash,
 seed and proposal count; a different compiler can inspect/replay only if the
 other identity and legality checks still hold.
+
+### Recovered incumbent and full phase fit
+
+The first repair removed IO-only group `[605,606,612]` in 55 bounded probes,
+reducing native overflow to zero. The final planner still rejected PMU37/36.
+The cause was an incomplete guidance budget: placement's reported *native*
+count already includes newly inserted outgoing boundaries, but the guidance
+had copied only incoming carry reservations. No crossing classification or
+lifetime changed: all 17 crossings remain `NeedsPmu`.
+
+The corrected prepacking overhead, including each inserted barrier throughout
+its producer-to-consumer lifetime, is:
+
+```json
+{"1":{"PMU":3},"2":{"PMU":6},"3":{"PMU":6},"4":{"PMU":9,"MMU":1},"5":{"PMU":7,"MMU":1},"6":{"PMU":4}}
+```
+
+An explicitly derived snapshot updates only this budget identity, preserving
+all groups and lowered nodes and recording its parent snapshot hash. Replaying
+it with the unchanged loader and bounded repair evacuated PMU metadata group
+`[626,634,659]` in 65 probes. **All six phases then passed full placement and
+code generation.** Recurrence uses exactly PMU36/MMU16/CU16/IO12 including
+boundaries. This replay performs zero annealing proposals; the displayed
+`proposals=200000` in the current CLI reflects the inherited configuration,
+not newly executed search.
+
+Compressed exact before/after snapshots, hashes, corrected-budget provenance
+and the 17 exact transfer counts are in `early2-packing/`. To inspect or replay,
+decompress a snapshot with `gzip -dc snapshot.json.gz > snapshot.json`; pass its
+path via `HWSIM_PACK_REPLAY_SNAPSHOT` and the matching budget JSON above.
+The final snapshot can replay with repair disabled; use the derived-budget
+snapshot with repair enabled to repeat the second repair. Retain the existing
+six-core, boundary-MMU, graph, trace-volume, and placement-seed settings from
+the fit command. Hardware timing is still pending.

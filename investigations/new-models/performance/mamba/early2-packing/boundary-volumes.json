@@ -1,0 +1,138 @@
+[
+  {
+    "group": 372,
+    "graph_channel": 665,
+    "counts": {
+      "Tile": 48,
+      "End": 1
+    }
+  },
+  {
+    "group": 375,
+    "graph_channel": 683,
+    "counts": {
+      "Tile": 48,
+      "End": 1
+    }
+  },
+  {
+    "group": 378,
+    "graph_channel": 701,
+    "counts": {
+      "Tile": 48,
+      "End": 1
+    }
+  },
+  {
+    "group": 373,
+    "graph_channel": 907,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 374,
+    "graph_channel": 912,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 376,
+    "graph_channel": 915,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 379,
+    "graph_channel": 918,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 381,
+    "graph_channel": 933,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 377,
+    "graph_channel": 1044,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 380,
+    "graph_channel": 1095,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 382,
+    "graph_channel": 1117,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 383,
+    "graph_channel": 1146,
+    "counts": {
+      "Tile": 1,
+      "End": 1
+    }
+  },
+  {
+    "group": 384,
+    "graph_channel": 1148,
+    "counts": {
+      "Tile": 1,
+      "End": 1
+    }
+  },
+  {
+    "group": 385,
+    "graph_channel": 1256,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 386,
+    "graph_channel": 1258,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 388,
+    "graph_channel": 1478,
+    "counts": {
+      "Tile": 96,
+      "End": 1
+    }
+  },
+  {
+    "group": 387,
+    "graph_channel": 718,
+    "counts": {
+      "Tile": 48,
+      "End": 1
+    }
+  }
+]
