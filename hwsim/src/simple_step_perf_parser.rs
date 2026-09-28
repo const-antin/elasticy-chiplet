@@ -2852,6 +2852,7 @@ fn parse_to_nodes_graph_inner(
                     scan_node.chunk_factor = chunk_factor;
                 }
                 scan_node.output_index = output_index;
+                scan_node.feedback_buffer = scan.feedback_buffer;
                 nodes.push(Box::new(scan_node))
             }
             Some(step_perf_ir_proto::operation::OpType::TakeLast(take_last)) => {
@@ -6253,6 +6254,7 @@ mod test {
                     compute_bw: 1,
                     write_back_mu: false,
                     chunk_factor: None,
+                    feedback_buffer: None,
                 })),
                 store(3, "store_next", 2, 0),
             ];

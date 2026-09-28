@@ -4245,6 +4245,13 @@ pub struct Scan {
     /// (rescale-and-sum, see FLASH_DECODING_FEASIBILITY.md) combines the
     /// `C` finals that `TakeLast` now emits per invocation.
     pub chunk_factor: usize,
+    /// Whether the lowered loop gets a carry PMU on its feedback path.
+    /// `Select` emits one initial state per context before it consumes
+    /// feedback, so the loop must hold a full round. `None` (the default)
+    /// buffers every multi-context Scan; `Some(false)` is the frontend's
+    /// assertion that the round drains on network buffering alone (proto
+    /// `feedback_buffer`).
+    pub feedback_buffer: Option<bool>,
     /// THIRD output: the per-step index along the scanned axis (GH#3
     /// ragged-padding mask). `None` -- the default -- means the lowered
     /// `Select` creates no such port, so a scan that needs no mask costs
@@ -4281,6 +4288,7 @@ impl Scan {
             output_prior: None,
             loop_init: None,
             chunk_factor: 1,
+            feedback_buffer: None,
             output_index: None,
         }
     }
@@ -4308,6 +4316,7 @@ impl Scan {
             output_prior: None,
             loop_init: None,
             chunk_factor: 1,
+            feedback_buffer: None,
             output_index: None,
         }
     }
@@ -4347,6 +4356,7 @@ impl Scan {
             output_prior: Some(output_prior),
             loop_init,
             chunk_factor: 1,
+            feedback_buffer: None,
             output_index: None,
         }
     }

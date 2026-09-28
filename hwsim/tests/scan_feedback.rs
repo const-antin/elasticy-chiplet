@@ -7,7 +7,7 @@ use hwsim::hwsim::{
 
 #[test]
 fn multi_tile_scan_retains_a_full_round_of_feedback() {
-    for contexts in [2, 16, 96] {
+    for (contexts, feedback_buffer) in [(2, None), (16, None), (96, None), (16, Some(false)), (96, Some(false))] {
         let data = ChannelID::new();
         let ctr = ChannelID::new();
         let output = ChannelID::new();
@@ -22,6 +22,7 @@ fn multi_tile_scan_retains_a_full_round_of_feedback() {
             fold, Some(nodes::SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
             4, None, None, true, Some(tile.clone()));
         scan.meta.out_shape = Some(vec![Static(1), Static(4)]);
+        scan.feedback_buffer = feedback_buffer;
         let graph: Vec<Box<dyn Node>> = vec![
             Box::new(nodes::AddressReader::new_with_tile_size(data, 90, tile,
                 vec![Static(4)], vec![Static(1)], vec![Static(4)], false, Scalar::FP32(0.0))),
@@ -33,8 +34,12 @@ fn multi_tile_scan_retains_a_full_round_of_feedback() {
         let select = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Select>()).unwrap();
         assert_eq!(select.num_contexts, contexts);
         let carry = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()
-            .filter(|b| b.data_outputs.contains(&select.feedback_input)))
-            .expect("feedback must retain a complete state round before Select wraps its output context");
+            .filter(|b| b.data_outputs.contains(&select.feedback_input)));
+        if feedback_buffer == Some(false) {
+            assert!(carry.is_none(), "the frontend asserted the round drains without storage");
+            continue;
+        }
+        let carry = carry.expect("feedback must retain a complete state round before Select wraps its output context");
         assert!(carry.passthrough, "a storing buffer can wait for a stop that the carry loop cannot issue");
         assert!(usize::from(carry.size_hint.unwrap_or(0)) >= contexts);
         assert!(!carry.token_promotes_t_st_level, "feedback storage must preserve stream tags");
@@ -45,7 +50,8 @@ fn multi_tile_scan_retains_a_full_round_of_feedback() {
 fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
     use hwsim::hwsim::{types::Tile, passes::prepack_df_sim::{
         attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig}};
-    for contexts in [1, 2, 96] {
+    // Two-entry channels. An opted-out round must fit them: two contexts do.
+    for (contexts, feedback_buffer) in [(1, None), (2, None), (96, None), (2, Some(false))] {
         let data = ChannelID::new();
         let ctr = ChannelID::new();
         let output = ChannelID::new();
@@ -61,6 +67,7 @@ fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
             fold, Some(nodes::SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
             4, None, None, true, Some(tile.clone()));
         scan.meta.out_shape = Some(shape.clone());
+        scan.feedback_buffer = feedback_buffer;
         let graph: Vec<Box<dyn Node>> = vec![
             Box::new(nodes::AddressReader::new_with_tile_size(data, 90, tile.clone(),
                 shape.clone(), vec![Static(1); 2], shape.clone(), false, Scalar::FP32(0.0))),
@@ -74,7 +81,7 @@ fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
         let select = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Select>()).unwrap();
         let carry = lowered.iter().any(|n| n.as_any().downcast_ref::<nodes::Bufferize>()
             .is_some_and(|b| b.passthrough && b.data_outputs.contains(&select.feedback_input)));
-        assert_eq!(carry, contexts > 1);
+        assert_eq!(carry, contexts > 1 && feedback_buffer != Some(false));
         let mut builder = dam::simulation::ProgramBuilder::default();
         attach_prepack_df_simulation(&mut builder, &lowered, PrepackDfSimConfig {
             channel_capacity: 2, ..Default::default()

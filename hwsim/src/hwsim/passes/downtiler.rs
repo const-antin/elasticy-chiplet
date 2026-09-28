@@ -3993,17 +3993,20 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // removing the `Filter` step fixes the misalignment for dual-tap
         // consumers and is a no-op for single-tap consumers (who now just
         // see one more, still-meaningful, boundary element than before).
-        let feedback_write = if num_contexts > 1 { ChannelID::new() } else { feedback };
+        // Select emits one round of initial states before it consumes
+        // feedback, so the loop must hold a full round; network credits
+        // alone deadlock once the round exceeds their finite capacity
+        // (Mamba's 96 contexts stalled after 43). The carry PMU costs every
+        // iteration a round trip through it, so a frontend that knows its
+        // round drains without storage opts out (`feedback_buffer`).
+        let carry_buffer = num_contexts > 1 && node.feedback_buffer != Some(false);
+        let feedback_write = if carry_buffer { ChannelID::new() } else { feedback };
         result.push(Box::new(nodes::Broadcast::new_with_tile_size(
             loop_value,
             vec![feedback_write, final_out_next],
             tile_size,
         )));
-        if num_contexts > 1 {
-            // Select emits one round of initial states before it consumes
-            // feedback. The loop therefore needs storage for a full round;
-            // network credits alone deadlock once the state fold exceeds
-            // their finite capacity (Mamba's 96 contexts stalled after 43).
+        if carry_buffer {
             // Cut-through storage preserves all tags and never waits for a
             // logical stop token from this cyclic stream.
             let token = ChannelID::new();
