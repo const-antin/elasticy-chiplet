@@ -71,9 +71,11 @@ ln -sfn "$repo/$hw_out" "$flow/hwsim"
 
 # Reader hex sidecars are required for this graph's control inputs.
 python3.11 scripts/run_flow.py mamba-published-integrated -x --out-dir "$flow"
-CXX=/opt/homebrew/opt/llvm/bin/clang++ \
-  python3.11 investigations/new-models/prewarm_dam_nodes.py
-CXX=/opt/homebrew/opt/llvm/bin/clang++ DAM_MOCK_TENSOR_READS=1 DAM_MOCK_TENSOR_WRITES=1 \
+# Prefer Homebrew LLVM when it is installed; otherwise the DAM backend uses
+# clang++ from PATH. An explicit CXX always wins.
+if [ -z "${CXX:-}" ] && [ -x /opt/homebrew/opt/llvm/bin/clang++ ]; then export CXX=/opt/homebrew/opt/llvm/bin/clang++; fi
+python3.11 investigations/new-models/prewarm_dam_nodes.py
+DAM_MOCK_TENSOR_READS=1 DAM_MOCK_TENSOR_WRITES=1 \
 DAM_OFFCHIP_READ_REFILL=2 DAM_OFFCHIP_WRITE_REFILL=1 DAM_OFFCHIP_REFILL_PERIOD=1 \
   python3.11 scripts/run_flow.py mamba-published-integrated -e --out-dir "$flow" \
   --chiplets --chiplet-grid-x 4 --chiplet-grid-y 4 --chiplet-grid-n 1 \
