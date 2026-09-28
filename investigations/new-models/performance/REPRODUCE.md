@@ -2,7 +2,7 @@
 
 `selection.json` pins the current passing selections, separate from the
 published correctness baselines in `../selected-models`: Mamba's
-Meta-separated 12,975-cycle program and DFlash's Q4/shared-K4/V4/two-output-
+two-early-shard 12,773-cycle program and DFlash's Q4/shared-K4/V4/two-output-
 weight-reader 254,620-cycle program. The DFlash [hardware outcome](dflash/ow2-hardware-outcome.json)
 records exit status, completion markers, post-run binary hashes, and both
 compute and source-memory roof fractions. Q4 and Q4/KV4 passing alternatives
@@ -35,11 +35,22 @@ runner. The encoder's output must match the selected instruction hash.
 `--use-placed-config` explicitly selects a fresh search result instead; its
 instructions are not required to match the historical selection.
 
-Mamba placement uses the pinned exact trace volumes plus
-`HWSIM_SEPARATE_META_CONTEXT=5`, the unchanged graph, seed2/200k packing and10k
-placement proposals. Ambient carry/trace/Meta experimental flags are cleared so
-that they cannot silently change this selection. The selected config remains
-fixed even if a future search chooses another valid placement.
+Mamba generation adds `--early-replay-shards 2`; the original default graph is
+unchanged. Placement loads the pinned, validated final packing snapshot with
+six PMU-only MMU anchors and the full incoming/outgoing boundary budget in
+`selection.json`. This skips annealing; it reruns snapshot identity, group
+legality, full phase capacity, and seed42/10k placement checks. The pinned
+trace-volume and packing inputs are plain JSON with verified hashes. Replay
+rejects changed graph/lowering, cores, or budgets instead of silently searching
+for a different arrangement. Original failed/repaired snapshots and the two
+legal repairs are preserved in `mamba/early2-packing`.
+
+Ambient experimental flags are cleared before explicit selection settings are
+applied. The old Meta-separated 12,975-cycle artifacts remain archived in
+`packing/snapshots/mamba-meta`. The early2 hardware result, all12 original-Mamba
+launcher/library hashes, and separate native/strict checks are recorded in
+`mamba/early2-outcome.json`. Hardware uses mock tensor payloads with real control
+and the original two-read/one-write caps.
 
 DFlash generation adds `--q-head-groups 4 --kv-head-groups 4
 --attention-weight-groups 2` to the documented base model flags. Placement
@@ -51,12 +62,14 @@ node/source identity with two shared read credits and one write credit per
 cycle, mocked tensor payloads, and real metadata/control. Native and strict simulations
 separately verify numerical and stream semantics.
 
-Verification so far: performance and both baseline pin checks pass, including
-all decompressed instruction bytes. The new wrapper also regenerated the exact
-pinned Mamba graph (all native numerical checks passed), and its strict
-real-reader simulation completed in 5,050 cycles. Evidence is in
-`/tmp/performance-wrapper-check/mamba/{generate.log,strict.log}`.
-The underlying selected native, strict, encoder and hardware stages have
-recorded successful runs for both models. The complete wrapper pipeline has
-not been rerun from a cold hardware checkout; no claim of such a run is made.
-No tensors or hardware build caches are included.
+Verification: performance and both baseline pin checks pass, including all
+decompressed instruction bytes. The selected early2 Mamba has native numerical
+PASS and strict real-reader PASS at 4,235 cycles. The performance wrapper's
+snapshot replay emitted the exact pinned config SHA (`3c7f0a0d…`) in
+`/tmp/model-performance/mamba-early2-pincheck/mamba/placement.log`.
+A prior wrapper smoke test at 5,050 strict cycles concerned the historical
+Meta/default graph, not this selection.
+The selected native, strict, encoder and hardware stages have recorded
+successful runs for both models. The complete wrapper pipeline has not been
+rerun from a cold hardware checkout; no such run is claimed. No tensors or
+hardware build caches are included.

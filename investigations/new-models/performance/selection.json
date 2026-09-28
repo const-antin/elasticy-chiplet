@@ -2,23 +2,32 @@
   "models": {
     "mamba": {
       "graph": "mamba_layer.pb",
-      "sha_graph": "fe439179710cba34956ae74205e300d800c0e992e7ee910da9cb9a5ac2805e15",
-      "sha_config": "7d41cca929a4be41ba24b80792347b6086978e9919769aeb9103da319d939d49",
-      "sha_instructions": "bd3ea5c86466c16957d9ab2d3c027d7e6338744d5301976c6f7a1b4d2661728c",
+      "sha_graph": "5c6a627639e69675bf3bf479a88387a9638bcd7a4720ca7e6ffb40b5656b9cf8",
+      "sha_config": "3c7f0a0dbeee4816039829e2adda8f785d8feed31de6863a3dd8a38ae7bbb004",
+      "sha_instructions": "8d8c2b109c8bc28a0995ab6147a4ab31590a8443975798b8a70cb8a62e38f7b9",
       "max_cycles": 200000,
       "pack_iters": 200000,
-      "generator_args": [],
-      "graph_path": "../selected-models/mamba/mamba_layer.pb",
-      "config_path": "packing/snapshots/mamba-meta/PackedConfigs.bsv.gz",
-      "instructions_path": "packing/snapshots/mamba-meta/instructions.hex.gz",
+      "generator_args": [
+        "--early-replay-shards",
+        "2"
+      ],
+      "graph_path": "mamba/early2-selected/mamba_layer.pb",
+      "config_path": "mamba/early2-selected/PackedConfigs.bsv.gz",
+      "instructions_path": "mamba/early2-selected/instructions.hex.gz",
       "placement_env": {
-        "HWSIM_SEPARATE_META_CONTEXT": "5",
+        "HWSIM_REPLAY_MMU_CONTEXT": "5",
+        "HWSIM_REPLAY_MMU_COUNT": "6",
+        "HWSIM_PACK_CONTEXT_RESERVATIONS": "{\"1\":{\"PMU\":3},\"2\":{\"PMU\":6},\"3\":{\"PMU\":6},\"4\":{\"PMU\":9,\"MMU\":1},\"5\":{\"PMU\":7,\"MMU\":1},\"6\":{\"PMU\":4}}",
         "HWSIM_PLACER_TRACE_VOLUMES": {
-          "path": "packing/snapshots/mamba-meta/trace-volumes.json",
-          "sha256": "74a865d14713e7fa514113d292bef46cda752b97bda333fc731b9fd509d29ebc"
+          "path": "mamba/early2-selected/trace-volumes.json",
+          "sha256": "5f8c3f16b51e694e9a412cdcfe32c3abc59c8f670f0fff8db8ab430cb8e896b3"
+        },
+        "HWSIM_PACK_REPLAY_SNAPSHOT": {
+          "path": "mamba/early2-selected/packing-snapshot.json",
+          "sha256": "deb08c60f07d78ace42e82cd18e68d154c3e35d5460b5be5121172acbdfdde13"
         }
       },
-      "evidence": "packing/mamba-meta-result.json"
+      "evidence": "mamba/early2-outcome.json"
     },
     "dflash": {
       "graph": "layer.pb",

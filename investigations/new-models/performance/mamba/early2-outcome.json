@@ -1,0 +1,406 @@
+{
+  "status": "hardware_pass",
+  "execution_cycles": 12773,
+  "global_done_cycle": 13171,
+  "start_cycle": 398,
+  "previous_meta_cycles": 12975,
+  "published_baseline_cycles": 14061,
+  "fewer_cycles_vs_meta": 0.015568400770712865,
+  "fewer_cycles_vs_baseline": 0.09160088187184412,
+  "read_grants": 15541,
+  "write_grants": 460,
+  "source_read_tiles": 15477,
+  "production_gemm_tiles": 16624,
+  "diagnostic_gemm_tiles": 16816,
+  "production_write_tiles": 48,
+  "diagnostic_write_tiles": 432,
+  "source_memory_roof_fraction": 0.6058482737023408,
+  "production_gemm_peak_fraction": 0.08134345885852971,
+  "diagnostic_gemm_peak_fraction": 0.08228294057778125,
+  "graph_config_instruction_sha256": {
+    "mamba_layer.pb": "5c6a627639e69675bf3bf479a88387a9638bcd7a4720ca7e6ffb40b5656b9cf8",
+    "PackedConfigs.bsv.gz": "3c7f0a0dbeee4816039829e2adda8f785d8feed31de6863a3dd8a38ae7bbb004",
+    "instructions.hex.gz": "8d8c2b109c8bc28a0995ab6147a4ab31590a8443975798b8a70cb8a62e38f7b9",
+    "trace-volumes.json": "5f8c3f16b51e694e9a412cdcfe32c3abc59c8f670f0fff8db8ab430cb8e896b3",
+    "packing-snapshot.json": "deb08c60f07d78ace42e82cd18e68d154c3e35d5460b5be5121172acbdfdde13"
+  },
+  "native": "all output/checkpoints PASS; default graph unchanged",
+  "strict_cycles": 4235,
+  "hardware_caveat": "Mock tensor payloads; real metadata/control; numerical correctness separately checked native and strict. No new substrate build.",
+  "baseline_identity_reference": "investigations/new-models/reports/phase-boundary-volume-audit.json#mamba_original_runtime",
+  "cache_provenance": {
+    "models_before": {
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/00d4895af2e8fca53588070aa4f240b30ef0c216ed6d80403cd3fb4696b78fea/node": "5925a81158aa5308feb9ced28cccefdfdd69755b20185772f161c4d7e7450d1d",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/00d4895af2e8fca53588070aa4f240b30ef0c216ed6d80403cd3fb4696b78fea/node.so": "1d470a8b4689f5480c127c9d930620e1d0cfbf7d124f2cb5cfb0b39fe748c91e",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/2cb42e47262ced5f5c1fe84f0923ffedd012f5c1846f51b41233c076ccf16483/node": "9f943713cc9752d141a6032758f9121588df9894afb0066b6781e966b54d7acb",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/2cb42e47262ced5f5c1fe84f0923ffedd012f5c1846f51b41233c076ccf16483/node.so": "69ec4f52af48b2d6723b17e83cdb02b062f7fe592198b3ccbb05d70c511d693c",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/33f2af52792079b4d8fc61115847ebd8be3ebf44f526d6bd3580e44b89c29625/node": "926bc3c6c9642260f44cf31f792582c7ad679005a863bc621e6e2271b8d4b2b6",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/33f2af52792079b4d8fc61115847ebd8be3ebf44f526d6bd3580e44b89c29625/node.so": "7dcdb9860d7a7154d2c7514dc3d4ff2c6e79ab41cc3829005dad857f07f78b3d",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/5e4e5387c296ed502cbe71ac05d0dfcbf7abf2ce7555c2a106351d07c2b57037/node": "3a17c6f51b07ead5ad51cb09316fbac6985b6b7a585bc5f26f58809a6a9ede72",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/5e4e5387c296ed502cbe71ac05d0dfcbf7abf2ce7555c2a106351d07c2b57037/node.so": "1736a1a26a081191c9acbb1267685747da59692902b1291eaf0f49bd5ca69ab9",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/6c7318d10b2f4125fc71e3c435369aa3275379fba274b3e72ce2ec08eb10c877/node": "f7d4cee1240ac18cffd333845b8f2a3fbca8cc05aa3bc85587a2064d68cceb8f",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/6c7318d10b2f4125fc71e3c435369aa3275379fba274b3e72ce2ec08eb10c877/node.so": "ed70b737014c4ab0f4d2f0eb04ed49017893371770fcb64a7745fb6477e8c518",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/c81a77568336354fc1ee3e14e37fa80b9991efd6a613866a3e101c71c9eec824/node": "585961fe8d55c92edc3ce7b54d6b9a864b27728e31fefc6952f4d6f4e4997d80",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/c81a77568336354fc1ee3e14e37fa80b9991efd6a613866a3e101c71c9eec824/node.so": "26b412926aa1875e09d0d4adc6c0ab0e191c3ce456412bac70f9a3ec0ed29a27"
+    },
+    "driver": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/runtime/target/release/elasticy-dam",
+    "driver_before": "7b6b3b50e8c8d2b3acd6bca398d5efdec2e9af8ad4040b3e4d2671eb1b270d6f",
+    "models_after": {
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/00d4895af2e8fca53588070aa4f240b30ef0c216ed6d80403cd3fb4696b78fea/node": "5925a81158aa5308feb9ced28cccefdfdd69755b20185772f161c4d7e7450d1d",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/00d4895af2e8fca53588070aa4f240b30ef0c216ed6d80403cd3fb4696b78fea/node.so": "1d470a8b4689f5480c127c9d930620e1d0cfbf7d124f2cb5cfb0b39fe748c91e",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/2cb42e47262ced5f5c1fe84f0923ffedd012f5c1846f51b41233c076ccf16483/node": "9f943713cc9752d141a6032758f9121588df9894afb0066b6781e966b54d7acb",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/2cb42e47262ced5f5c1fe84f0923ffedd012f5c1846f51b41233c076ccf16483/node.so": "69ec4f52af48b2d6723b17e83cdb02b062f7fe592198b3ccbb05d70c511d693c",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/33f2af52792079b4d8fc61115847ebd8be3ebf44f526d6bd3580e44b89c29625/node": "926bc3c6c9642260f44cf31f792582c7ad679005a863bc621e6e2271b8d4b2b6",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/33f2af52792079b4d8fc61115847ebd8be3ebf44f526d6bd3580e44b89c29625/node.so": "7dcdb9860d7a7154d2c7514dc3d4ff2c6e79ab41cc3829005dad857f07f78b3d",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/5e4e5387c296ed502cbe71ac05d0dfcbf7abf2ce7555c2a106351d07c2b57037/node": "3a17c6f51b07ead5ad51cb09316fbac6985b6b7a585bc5f26f58809a6a9ede72",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/5e4e5387c296ed502cbe71ac05d0dfcbf7abf2ce7555c2a106351d07c2b57037/node.so": "1736a1a26a081191c9acbb1267685747da59692902b1291eaf0f49bd5ca69ab9",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/6c7318d10b2f4125fc71e3c435369aa3275379fba274b3e72ce2ec08eb10c877/node": "f7d4cee1240ac18cffd333845b8f2a3fbca8cc05aa3bc85587a2064d68cceb8f",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/6c7318d10b2f4125fc71e3c435369aa3275379fba274b3e72ce2ec08eb10c877/node.so": "ed70b737014c4ab0f4d2f0eb04ed49017893371770fcb64a7745fb6477e8c518",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/c81a77568336354fc1ee3e14e37fa80b9991efd6a613866a3e101c71c9eec824/node": "585961fe8d55c92edc3ce7b54d6b9a864b27728e31fefc6952f4d6f4e4997d80",
+      "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/artifacts/node-cache/c81a77568336354fc1ee3e14e37fa80b9991efd6a613866a3e101c71c9eec824/node.so": "26b412926aa1875e09d0d4adc6c0ab0e191c3ce456412bac70f9a3ec0ed29a27"
+    },
+    "driver_after": "7b6b3b50e8c8d2b3acd6bca398d5efdec2e9af8ad4040b3e4d2671eb1b270d6f",
+    "return_code": 0,
+    "unchanged": true
+  },
+  "report": {
+    "grid": [
+      4,
+      4
+    ],
+    "grid_n": 1,
+    "offchip_read_grants": 15541,
+    "offchip_write_grants": 460,
+    "offchip_pool_cycles": 13312,
+    "offchip_read_refill": 2,
+    "offchip_write_refill": 1,
+    "design": "monolithic-n4-4x4",
+    "design_mode": "non-chiplet",
+    "channel_depth": 1,
+    "host_ticks_per_cycle": 2,
+    "transport_mode": 1,
+    "directed_channels": 570,
+    "instructions": 389,
+    "simulated_cycles": 13312,
+    "global_done_cycle": 13171,
+    "execution_cycles": 12773,
+    "start_cycle": 398,
+    "observed_quiet_cycles": 141,
+    "wall_seconds": 126.863092375,
+    "boundary_transfers": 181202,
+    "credits": 1,
+    "period": 1,
+    "bypass": true,
+    "nodes": [
+      {
+        "index": 0,
+        "pid": 36551,
+        "x_offset": 0,
+        "y_offset": 0,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 9248,
+        "received": 9247,
+        "full_port_cycles": 0,
+        "pending_polls": 52414
+      },
+      {
+        "index": 1,
+        "pid": 36561,
+        "x_offset": 3,
+        "y_offset": 0,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 15133,
+        "received": 15057,
+        "full_port_cycles": 0,
+        "pending_polls": 45009
+      },
+      {
+        "index": 2,
+        "pid": 36556,
+        "x_offset": 5,
+        "y_offset": 0,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 15274,
+        "received": 15399,
+        "full_port_cycles": 0,
+        "pending_polls": 38663
+      },
+      {
+        "index": 3,
+        "pid": 36555,
+        "x_offset": 7,
+        "y_offset": 0,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 7104,
+        "received": 6952,
+        "full_port_cycles": 0,
+        "pending_polls": 35657
+      },
+      {
+        "index": 4,
+        "pid": 36560,
+        "x_offset": 0,
+        "y_offset": 3,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 13504,
+        "received": 13530,
+        "full_port_cycles": 0,
+        "pending_polls": 56721
+      },
+      {
+        "index": 5,
+        "pid": 36552,
+        "x_offset": 3,
+        "y_offset": 3,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 18527,
+        "received": 18615,
+        "full_port_cycles": 0,
+        "pending_polls": 45978
+      },
+      {
+        "index": 6,
+        "pid": 36554,
+        "x_offset": 5,
+        "y_offset": 3,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 15320,
+        "received": 15326,
+        "full_port_cycles": 0,
+        "pending_polls": 48260
+      },
+      {
+        "index": 7,
+        "pid": 36550,
+        "x_offset": 7,
+        "y_offset": 3,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 6594,
+        "received": 6352,
+        "full_port_cycles": 0,
+        "pending_polls": 35090
+      },
+      {
+        "index": 8,
+        "pid": 36557,
+        "x_offset": 0,
+        "y_offset": 5,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 10740,
+        "received": 10719,
+        "full_port_cycles": 0,
+        "pending_polls": 47294
+      },
+      {
+        "index": 9,
+        "pid": 36562,
+        "x_offset": 3,
+        "y_offset": 5,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 13029,
+        "received": 13085,
+        "full_port_cycles": 0,
+        "pending_polls": 57398
+      },
+      {
+        "index": 10,
+        "pid": 36558,
+        "x_offset": 5,
+        "y_offset": 5,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 12406,
+        "received": 12533,
+        "full_port_cycles": 0,
+        "pending_polls": 65766
+      },
+      {
+        "index": 11,
+        "pid": 36553,
+        "x_offset": 7,
+        "y_offset": 5,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 7908,
+        "received": 8027,
+        "full_port_cycles": 0,
+        "pending_polls": 41480
+      },
+      {
+        "index": 12,
+        "pid": 36559,
+        "x_offset": 0,
+        "y_offset": 7,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 7455,
+        "received": 7450,
+        "full_port_cycles": 0,
+        "pending_polls": 49968
+      },
+      {
+        "index": 13,
+        "pid": 36564,
+        "x_offset": 3,
+        "y_offset": 7,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 10405,
+        "received": 10357,
+        "full_port_cycles": 0,
+        "pending_polls": 42346
+      },
+      {
+        "index": 14,
+        "pid": 36563,
+        "x_offset": 5,
+        "y_offset": 7,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 11169,
+        "received": 11153,
+        "full_port_cycles": 0,
+        "pending_polls": 48074
+      },
+      {
+        "index": 15,
+        "pid": 36565,
+        "x_offset": 7,
+        "y_offset": 7,
+        "configs_written": 389,
+        "start_cycle": 398,
+        "simulated_cycles": 13312,
+        "location_acknowledged": true,
+        "status": [
+          32,
+          1
+        ],
+        "last_status": 3,
+        "sent": 7386,
+        "received": 7400,
+        "full_port_cycles": 0,
+        "pending_polls": 41322
+      }
+    ],
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix"
+  },
+  "run_dir": "/tmp/model-performance/mamba-early2-replay/repro/mamba/hardware/run",
+  "speedup_fraction_vs_baseline": 0.10083770453299934,
+  "speedup_factor_vs_baseline": 1.1008377045329993,
+  "instruction_count_note": "390 hex lines encode389 configuration instructions plus header"
+}

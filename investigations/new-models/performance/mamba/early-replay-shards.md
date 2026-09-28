@@ -184,3 +184,37 @@ The final snapshot can replay with repair disabled; use the derived-budget
 snapshot with repair enabled to repeat the second repair. Retain the existing
 six-core, boundary-MMU, graph, trace-volume, and placement-seed settings from
 the fit command. Hardware timing is still pending.
+
+### Hardware outcome and remaining limits
+
+Hardware **PASS at 12,773 execution cycles** (start398, global done 13,171),
+202 cycles fewer than the Meta winner 12,975 (1.56% fewer), and 9.16% fewer
+than baseline 14,061 (1.10084× speedup). The same original Mamba six launchers
+and six libraries match the committed original-runtime audit exactly, before
+and after replay; driver SHA also matches. DFlash uses separate diagnostic
+library copies, so its library identity is not the comparison here.
+
+Production source traffic and GEMM work are unchanged: 15,477 read tiles and
+16,624 tile GEMMs. Thus source-memory roof utilization is 60.58%, and useful
+GEMM utilization is 8.13% of 16 MMUs at one tile GEMM/cycle. This compute metric
+excludes scalar/non-GEMM FLOPs. Runtime grants 15,541 reads/460 writes include
+control and diagnostic traffic. Numerical tests use real values; hardware
+uses mock tensor payloads with real stream/control behavior.
+
+The two early shards lower recurrence's largest measured channel/destination
+port demand from 1,536 to 768 tiles. Recounting the candidate graph and physical
+mapping gives a conditional serial-phase service floor of 8,546.5 cycles,
+versus the old graph's 9,314.5. This lower bound omits pipeline, dependency,
+non-GEMM service and control overhead. It corresponds to a conditional
+90.55% source-roof upper bound, not a runtime prediction or proof that 80%
+is achievable/impossible. `early_replay_bounds.py` reproduces it using the
+candidate placement, strict trace, route audit and local-compute audit.
+
+Halving that endpoint does not halve the layer: other phases retain the same
+read workload, and the scan still has dependencies and scheduling costs.
+Measured absolute timeline bins show no reads at 8,192–9,216 despite 5,279 RMU
+output events; output reads rise to 249 then 1,128 in the next bins (Meta 108 then
+829). The recurrence still has a memory-idle interval. These observations
+support progress inside recurrence, but cannot attribute all 202 saved cycles
+to a single operator: the legal packing and physical placement also changed.
+The exact comparison is preserved in `early2-timeline-comparison.json`.

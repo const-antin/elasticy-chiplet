@@ -1,0 +1,98 @@
+{
+  "note": "Absolute1024-cycle bins, including different starts328vs398; phase attribution approximate. RMU outputs are events, not scalar FLOPs.",
+  "meta_cycles": 12975,
+  "early2_cycles": 12773,
+  "bins": [
+    {
+      "start_cycle": 0,
+      "meta_reads": 603,
+      "early2_reads": 709,
+      "meta_rmu_outputs": 244,
+      "early2_rmu_outputs": 125
+    },
+    {
+      "start_cycle": 1024,
+      "meta_reads": 1880,
+      "early2_reads": 1800,
+      "meta_rmu_outputs": 2322,
+      "early2_rmu_outputs": 2302
+    },
+    {
+      "start_cycle": 2048,
+      "meta_reads": 2048,
+      "early2_reads": 2048,
+      "meta_rmu_outputs": 2048,
+      "early2_rmu_outputs": 2048
+    },
+    {
+      "start_cycle": 3072,
+      "meta_reads": 2048,
+      "early2_reads": 2048,
+      "meta_rmu_outputs": 2048,
+      "early2_rmu_outputs": 2048
+    },
+    {
+      "start_cycle": 4096,
+      "meta_reads": 2048,
+      "early2_reads": 2048,
+      "meta_rmu_outputs": 2048,
+      "early2_rmu_outputs": 2048
+    },
+    {
+      "start_cycle": 5120,
+      "meta_reads": 1398,
+      "early2_reads": 1234,
+      "meta_rmu_outputs": 1684,
+      "early2_rmu_outputs": 1586
+    },
+    {
+      "start_cycle": 6144,
+      "meta_reads": 543,
+      "early2_reads": 727,
+      "meta_rmu_outputs": 1360,
+      "early2_rmu_outputs": 1321
+    },
+    {
+      "start_cycle": 7168,
+      "meta_reads": 423,
+      "early2_reads": 330,
+      "meta_rmu_outputs": 1186,
+      "early2_rmu_outputs": 1534
+    },
+    {
+      "start_cycle": 8192,
+      "meta_reads": 24,
+      "early2_reads": 0,
+      "meta_rmu_outputs": 4096,
+      "early2_rmu_outputs": 5279
+    },
+    {
+      "start_cycle": 9216,
+      "meta_reads": 108,
+      "early2_reads": 249,
+      "meta_rmu_outputs": 3498,
+      "early2_rmu_outputs": 2444
+    },
+    {
+      "start_cycle": 10240,
+      "meta_reads": 829,
+      "early2_reads": 1128,
+      "meta_rmu_outputs": 1576,
+      "early2_rmu_outputs": 1690
+    },
+    {
+      "start_cycle": 11264,
+      "meta_reads": 2048,
+      "early2_reads": 2048,
+      "meta_rmu_outputs": 2048,
+      "early2_rmu_outputs": 2048
+    },
+    {
+      "start_cycle": 12288,
+      "meta_reads": 1541,
+      "early2_reads": 1172,
+      "meta_rmu_outputs": 1590,
+      "early2_rmu_outputs": 1216
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "assumptions": "Conditional serial-phase service floor; excludes latency and non-GEMM issue details. Unit tile/cycle endpoints and MMUs; two source-read tiles/cycle; serial phases. Writes omitted (optimistic). This is not predicted runtime or proof of an80% ceiling.",
+  "phases": [
+    {
+      "phase": "graph_phase_input_conv_delta_placement.json",
+      "read_tiles": 9312,
+      "gemm_tiles": 9216,
+      "memory_floor": 4656.0,
+      "aggregate_gemm_floor": 576.0,
+      "local_gemm_floor": 1152,
+      "single_channel_floor": 1152,
+      "destination_port_floor": 1152,
+      "conditional_floor": 4656.0
+    },
+    {
+      "phase": "graph_phase_causal_convolution_placement.json",
+      "read_tiles": 483,
+      "gemm_tiles": 288,
+      "memory_floor": 241.5,
+      "aggregate_gemm_floor": 18.0,
+      "local_gemm_floor": 48,
+      "single_channel_floor": 96,
+      "destination_port_floor": 96,
+      "conditional_floor": 241.5
+    },
+    {
+      "phase": "graph_phase_conv_activation_placement.json",
+      "read_tiles": 0,
+      "gemm_tiles": 0,
+      "memory_floor": 0.0,
+      "aggregate_gemm_floor": 0.0,
+      "local_gemm_floor": 0,
+      "single_channel_floor": 96,
+      "destination_port_floor": 96,
+      "conditional_floor": 96
+    },
+    {
+      "phase": "graph_phase_delta_projection_placement.json",
+      "read_tiles": 961,
+      "gemm_tiles": 1056,
+      "memory_floor": 480.5,
+      "aggregate_gemm_floor": 66.0,
+      "local_gemm_floor": 288,
+      "single_channel_floor": 288,
+      "destination_port_floor": 288,
+      "conditional_floor": 480.5
+    },
+    {
+      "phase": "graph_phase_selective_recurrence_placement.json",
+      "read_tiles": 112,
+      "gemm_tiles": 1552,
+      "memory_floor": 56.0,
+      "aggregate_gemm_floor": 97.0,
+      "local_gemm_floor": 384,
+      "single_channel_floor": 768,
+      "destination_port_floor": 768,
+      "conditional_floor": 768
+    },
+    {
+      "phase": "graph_phase_output_residual_placement.json",
+      "read_tiles": 4609,
+      "gemm_tiles": 4704,
+      "memory_floor": 2304.5,
+      "aggregate_gemm_floor": 294.0,
+      "local_gemm_floor": 576,
+      "single_channel_floor": 576,
+      "destination_port_floor": 576,
+      "conditional_floor": 2304.5
+    }
+  ],
+  "sum_conditional_floor": 8546.5
+}
