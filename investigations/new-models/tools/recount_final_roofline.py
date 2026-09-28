@@ -14,5 +14,11 @@ m=build(p,x,schedule='scan',tensor_parallel=4,state_parallel=4,state_diagnostics
 c=Config(schedule='rolled-staged',dtype='float32',tensor_parallel=4,mlp_partition='intermediate',attention_parallel=2)
 d=db(c,*di(c))
 result={name:{'production':r.roofline(g),'with_diagnostics':r.roofline(g,True)} for name,g in [('mamba',m),('dflash',d)]}
+for name,cycles in [('mamba',14061),('dflash',390310)]:
+    result[name]['hardware_execution_cycles']=cycles
+    for mode in ['production','with_diagnostics']:
+        counts=result[name][mode]
+        counts['read_bandwidth_fraction']=counts['read_tiles']/(2*cycles)
+        counts['gemm_peak_fraction']=counts['gemm_tiles']/(16*cycles)
 open('/tmp/final-roofline-counts.json','w').write(json.dumps(result,indent=2))
 print(json.dumps(result,indent=2))

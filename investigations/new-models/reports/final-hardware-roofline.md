@@ -80,3 +80,16 @@ FIFO is among the four rank1,size_hint24 shard FIFOs; total96tile branch slack.
 This configuration passes the full hardware replay; see
 `mamba-reconvergence-hardware.md` and the exact audit JSON files under
 `artifacts/parallelize-flattening/reconvergence-fifo/strict-volume-audit/`.
+
+## Recount command
+
+From the experimental checkout, using the already built native extension:
+
+```sh
+PYTHONPATH=artifacts/step-perf-softplus/python:../new-models-main-integration/step_tl/src:../new-models-main-integration/step_tl/src/proto:../new-models-main-integration/step_tl:investigations/mamba-dit-semantics:investigations/dflash-layer MODEL_COMPUTE_TIMING=tile python3.11 investigations/new-models/tools/recount_final_roofline.py
+```
+
+This builds the frontend graphs without running simulations, prints the per-phase
+counts and utilization formulas, and writes `/tmp/final-roofline-counts.json`.
+The compact final emitted-config audit is committed alongside this report as
+`mamba-final-config-audit.json`.
