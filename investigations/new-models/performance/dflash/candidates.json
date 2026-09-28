@@ -3,7 +3,7 @@
   "candidates": [
     {
       "candidate": "q4",
-      "status": "native, strict and placement passed; hardware completion pending",
+      "status": "native, strict, placement and hardware passed; execution 327089 cycles; exit 0",
       "generator_args": [
         "--q-head-groups",
         "4"
@@ -25,7 +25,8 @@
           "sha256": "a97024aa19a7126658086a4aea86a1a8180c30d6437355ab70a441abbfce23c5",
           "decompressed_bytes": 234048
         }
-      }
+      },
+      "hardware_outcome": "q4-hardware-outcome.json"
     },
     {
       "candidate": "q4kv4",

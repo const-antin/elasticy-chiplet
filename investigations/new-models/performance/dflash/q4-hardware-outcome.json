@@ -1,0 +1,86 @@
+{
+  "candidate": "q4",
+  "status": "hardware_completed_pass",
+  "run_dir": "/tmp/dflash-q4-replay/run2",
+  "source_graph_sha256": "ef7271a31e85719ef5cca96d5fdc93fbe7f51adbdccad84e0d17130e40e8edfe",
+  "report": {
+    "execution_cycles": 327089,
+    "global_done_cycle": 327319,
+    "start_cycle": 230,
+    "simulated_cycles": 327424,
+    "offchip_read_grants": 395766,
+    "offchip_write_grants": 1760,
+    "offchip_pool_cycles": 327424,
+    "offchip_read_refill": 2,
+    "offchip_write_refill": 1,
+    "node_count": 16,
+    "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix"
+  },
+  "completion": {
+    "driver_kernel_exit_code": 0,
+    "raw_wait_status": 0,
+    "wrapper_resumed": true,
+    "launcher_exit_code": 0,
+    "errors": [],
+    "source_binary_unchanged": true,
+    "completion_log": "CHIPLET_GLOBAL_DONE cycle=327319\nCHIPLET_EXECUTION_CYCLES=327089\nChiplet test complete",
+    "all_nodes_finished_idle": true
+  },
+  "postrun_hardware_sha256": {
+    "/tmp/model-stall-diagnostics/7fcd6893fd9d/node": "f7d4cee1240ac18cffd333845b8f2a3fbca8cc05aa3bc85587a2064d68cceb8f",
+    "/tmp/model-stall-diagnostics/7fcd6893fd9d/node.so": "b176b5dfe0598d56de666a7b3a64e6d621a0357f71c81c3d4e8150ccb1af9129",
+    "/tmp/model-stall-diagnostics/9ea74373ac1d/node": "585961fe8d55c92edc3ce7b54d6b9a864b27728e31fefc6952f4d6f4e4997d80",
+    "/tmp/model-stall-diagnostics/9ea74373ac1d/node.so": "5e311d53b8bcabe73b249541ff6c19e2113d7ca6ebcb3541d6ee94792ac31e3d",
+    "/tmp/model-stall-diagnostics/9f18c063a521/node": "926bc3c6c9642260f44cf31f792582c7ad679005a863bc621e6e2271b8d4b2b6",
+    "/tmp/model-stall-diagnostics/9f18c063a521/node.so": "a99060e26a1cb08a28cf29a91dcd0369981a7ab3db83ea8ed09297d7fe1cd708",
+    "/tmp/model-stall-diagnostics/b7be448516fc/node": "9f943713cc9752d141a6032758f9121588df9894afb0066b6781e966b54d7acb",
+    "/tmp/model-stall-diagnostics/b7be448516fc/node.so": "a1da90fdf61ef7e8c9c435261aa65822e80da125f5990802b51f5826465ac6cc",
+    "/tmp/model-stall-diagnostics/ec570e0daf5a/node": "3a17c6f51b07ead5ad51cb09316fbac6985b6b7a585bc5f26f58809a6a9ede72",
+    "/tmp/model-stall-diagnostics/ec570e0daf5a/node.so": "b28bf2e60795b6392dd22dc321c4d57698f70bc43ffd8caacc41ab2c04fb4bb1",
+    "/tmp/model-stall-diagnostics/fd1680d1a667/node": "5925a81158aa5308feb9ced28cccefdfdd69755b20185772f161c4d7e7450d1d",
+    "/tmp/model-stall-diagnostics/fd1680d1a667/node.so": "7887c1c3107bab03241b1b13a8f653bc9692c72e3d98aade8080423a83a88067"
+  },
+  "artifact_sha256": {
+    "/tmp/dflash-q4-replay/run2/report.json": "618b06418a4c3f241b25b321db5c4e49532ff7e145bb49f1e4a29d75e9819651",
+    "/tmp/dflash-q4-replay/run2/completion.log": "f8bd94b93ee27f4f9b75dee1b1d405cd27a250ac6b1d025608a5979064d9fed5",
+    "/tmp/dflash-q4-replay/hardware-result.json": "4c9e72b056308c77053a1f81051cd3e43dcd2c745029a544ea963b5a4e3059a3",
+    "/tmp/dflash-q4-replay/data/instructions.hex": "a97024aa19a7126658086a4aea86a1a8180c30d6437355ab70a441abbfce23c5"
+  },
+  "production_work": {
+    "production_source_read_tiles": 395650,
+    "production_source_write_tiles": 160,
+    "production_gemm_tile_products": 488128
+  },
+  "roof": {
+    "aggregate_ideal_cycles": 197825.0,
+    "attained_fraction_of_production_roof": 0.6048048084772034,
+    "production_read_fraction_of_shared_peak": 0.6048048084772034,
+    "production_write_fraction_of_sink_peak": 0.0004891634998425505,
+    "production_gemm_fraction_of_16_mmu_peak": 0.09327125033247832,
+    "observed_grant_read_fraction_of_shared_peak": 0.6049821302458964,
+    "observed_grant_write_fraction_of_sink_peak": 0.005380798498268055
+  },
+  "baseline_comparison": {
+    "baseline_execution_cycles": 390310,
+    "cycles_saved": 63221,
+    "cycle_reduction_fraction": 0.16197637775101842,
+    "speedup": 1.1932837851471618
+  },
+  "phase_milestones": {
+    "q4_first_sustained_full_rate_mlp_gate_up_window_start": 181248,
+    "q4_pre_mlp_elapsed_from_start": 181018,
+    "q4_tail_to_global_done": 146071,
+    "mlp_12_reader_source_tiles": 291840,
+    "mlp_shared_read_floor_cycles": 145920.0,
+    "baseline_pre_mlp_elapsed_from_start": 242457,
+    "baseline_tail_to_global_done": 147853,
+    "pre_mlp_cycles_saved_at_milestone": 61439,
+    "tail_cycles_saved_at_milestone": 1782,
+    "qualification": "phase entry is first sustained exact chip-credit pattern of 8 known MLP gate/up weight readers, inferred from immutable graph phase membership and packed placements; not directly logged per-reader activation; baseline MLP entry is the approximate 1024-cycle-sampled window in timeline/README.md, so the early/tail split is approximate.",
+    "baseline_previous_timeline_mlp_read_window_start": 242688
+  },
+  "references": [
+    "investigations/new-models/performance/dflash/live-mlp-milestones.json",
+    "investigations/new-models/performance/timeline/dflash-q4.json"
+  ]
+}
