@@ -44,7 +44,7 @@ in size.
 | A seam is | an arbitrary cut through on-chip wiring | a package boundary |
 | Off-chip credits | one chip-wide pool | one pool per chiplet |
 | Boundary bandwidth | unthrottled (on-chip wires) | throttled per side/direction |
-| PMU neighbor mesh | per node today; seam links not yet built | stops at the chiplet edge |
+| PMU neighbor mesh | one chip-wide grid; spill lanes join node slices | stops at the chiplet edge |
 | Placement | flat fabric | chiplet-aware annealing |
 
 In non-chiplet mode the composite is exactly the monolithic fabric: a 4x4 mesh
@@ -67,6 +67,19 @@ IO and no blanks; only nodes on a chip edge carry IO units.
 Nodes with identical local tile maps compile to the same model, so a 4x4
 non-chiplet mesh builds 6 models rather than 1. Absolute position is applied at
 runtime by `set_location` and deliberately does not fork the build.
+
+### Spill lanes
+
+A non-chiplet node owns a `Wn x Hn` slice of the chip-wide PMU neighbor grid
+(`neighbor_topology.py`; 3x2, or 3x3 in the bottom row). After its data and
+credit lanes come six spill planes -- the PMU NoC mesh edge, then the
+`req_space`, `rsp_space`, `dealloc`, `upd` and `req_data` BFS channels -- each
+`2*(Wn+Hn)` lanes in the same left/right/top/bottom order, paired with the
+facing node's ports exactly like the data plane. `set_location` also hands the
+node its slice origin and which neighbours exist, so PMU coordinates are
+chip-wide. The generated `NodeLayout.bsv` marks the few values that depend on
+the whole design (chip grid size, the seam-facing `cross_flags`) between
+`BEGIN`/`END chip-wide` comments; the rest is shared by every node of a class.
 
 ## Using it
 

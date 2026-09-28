@@ -184,6 +184,55 @@ class NeighborTopologyTests(unittest.TestCase):
                         links += 1
             self.assertGreater(links, 0)
 
+    def test_cross_flags_mark_seam_neighbours_only(self):
+        from neighbor_topology import cross_flags
+        design=build('non-chiplet',1,4,4)
+        N,S,W,E=1,2,4,8
+        for key,nodes in design.node_classes().items():
+            node=nodes[0]
+            grid=topology(design,node)
+            flags=dict(zip(grid.endpoints,cross_flags(design,node)))
+            # Holes are never endpoints, so they can never be flagged.
+            self.assertEqual(len(flags),len(grid.endpoints))
+            right=any(n.cx+1 < design.grid_x for n in nodes)
+            bottom=any(n.cy+1 < design.grid_y for n in nodes)
+            left=node.cx > 0; top=node.cy > 0
+            # P0 meets the east node's A; C and P1 meet A and B below.
+            self.assertEqual(flags[(2,0)] & E, E if right else 0)
+            self.assertEqual(flags[(0,0)] & W, W if left else 0)
+            if grid.height == 2:
+                self.assertEqual(flags[(0,1)], N if bottom else 0)
+                self.assertEqual(flags[(1,1)], N if bottom else 0)
+            else:
+                # The bottom row's P2 sits below P1 inside the node.
+                self.assertEqual(flags[(1,1)] | flags[(1,2)] | flags[(0,1)], 0)
+            # A and B face C and P1 above; P0 faces the hole above.
+            self.assertEqual(flags[(0,0)] & S, S if top else 0)
+            self.assertEqual(flags[(1,0)], S if top else 0)
+            self.assertEqual(flags[(2,0)] & (S|N|W), 0)
+            # Inside the node the ordinary flags already hold these links.
+            for e,(x,y) in enumerate(grid.endpoints):
+                self.assertEqual(grid.flags[e] & cross_flags(design,node)[e], 0)
+        chiplet=build('chiplet',1,2,2)
+        for node in chiplet.nodes():
+            self.assertFalse(any(cross_flags(chiplet,node)))
+
+    def test_chip_grid_is_the_closed_form_route_shape(self):
+        from neighbor_topology import closed_form_rows
+        self.assertEqual(closed_form_rows(topology(build('non-chiplet',1,4,4))),8)
+        self.assertEqual(closed_form_rows(topology(build('non-chiplet',1,2,2))),4)
+        text=emit(build('non-chiplet',1,4,4),build('non-chiplet',1,4,4).nodes()[0])
+        for line in ('typedef 12 LAYOUT_CHIP_NEIGHBOR_WIDTH;','typedef 9 LAYOUT_CHIP_NEIGHBOR_HEIGHT;',
+                     'typedef 8 LAYOUT_CHIP_NEIGHBOR_ROWS;','typedef 3 LAYOUT_SPILL_WIDTH;',
+                     'typedef 2 LAYOUT_SPILL_HEIGHT;','layout_neighbor_cross_flags'):
+            self.assertIn(line,text)
+        d=build('chiplet',2,1,1)
+        text=emit(d,d.nodes()[0])
+        self.assertIn('typedef 0 LAYOUT_SPILL_WIDTH;',text)
+        self.assertIn('typedef 4 LAYOUT_CHIP_NEIGHBOR_ROWS;',text)
+        from neighbor_topology import NeighborTopology
+        self.assertIsNone(closed_form_rows(NeighborTopology(3,2,((1,0),),((0,0),(1,1),(0,1)))))
+
     def test_disconnected_custom_routes_are_invalid(self):
         from neighbor_topology import NeighborTopology
         grid=NeighborTopology(3,1,((0,0),(2,0)),())

@@ -11,7 +11,9 @@ from neighbor_topology import topology
 ROOT=Path(__file__).resolve().parents[1]
 
 def check(design,node,local,n=4):
-    grid=topology(design,node); endpoints=grid.endpoints
+    # One chip routes BFS control over chip-wide coordinates, across seams.
+    chip=local and design.mode == 'non-chiplet'
+    grid=topology(design) if chip else topology(design,node); endpoints=grid.endpoints
     with tempfile.TemporaryDirectory(prefix='neighbor-routes-') as raw:
         out=Path(raw)
         if local: (out/'NodeLayout.bsv').write_text(emit(design,node))

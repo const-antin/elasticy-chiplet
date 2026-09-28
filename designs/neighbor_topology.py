@@ -1,9 +1,14 @@
 """Coordinates for PMU spill networks; main-fabric coordinates never change.
 
-The generated hardware currently has one independent network per DAM node.
-The global map describes the intended geometry, not cross-node connectivity.
+Each DAM node builds its slice of the chip-wide neighbor grid. In a one-chip
+(non-chiplet) design the slices meet at node seams: spill lanes join the edge
+routers of adjacent slices, so PMU coordinates are chip-wide. Chiplets are
+separate packages and keep independent grids.
 """
 from dataclasses import dataclass
+
+# PMUDir order in PMUTypes.bsv: DIR_N (+y), DIR_S (-y), DIR_W (-x), DIR_E (+x).
+DIRECTIONS = ((0,1),(0,-1),(-1,0),(1,0))
 
 
 @dataclass(frozen=True)
@@ -50,8 +55,8 @@ class NeighborTopology:
     @property
     def flags(self):
         occupied = set(self.endpoints)
-        return tuple(sum(1 << bit for bit, (dx,dy) in enumerate(
-            ((0,1),(0,-1),(-1,0),(1,0))) if (x+dx,y+dy) in occupied)
+        return tuple(sum(1 << bit for bit, (dx,dy) in enumerate(DIRECTIONS)
+                         if (x+dx,y+dy) in occupied)
             for x,y in self.endpoints)
 
     @property
@@ -112,3 +117,60 @@ def topology(design, node=None):
     if 3*width > 64 or height > 64:
         raise DesignError(f'{design.name}: expanded neighbor mesh exceeds 64x64 coordinates')
     return NeighborTopology(3*width,height,standalone,tuple(embedded))
+
+
+def origin(design, node):
+    """Chip-wide neighbor-grid coordinate of the node's local (0,0)."""
+    coords = [design.pmu_grid_coord(u.abs_x, u.abs_y) for u in node.units('PMU')]
+    if not coords:
+        return (0, 0)
+    return 3*min(x for x,y in coords), min(y for x,y in coords)
+
+
+def closed_form_rows(grid):
+    """PMUTypes' closed-form route over this grid: its ``rows`` constant.
+
+    Cells ``A B P0 / C P1 .`` repeat below each other; a final ``. P2 .`` row
+    may follow. Returns None when the grid is not that shape, because the
+    hardware's route through occupied endpoints is only valid for it.
+    """
+    rows = 2*len({y for x,y in grid.embedded[::3]})
+    def occupied(x, y):
+        return (y%2 == 0 and y < rows) or (y%2 == 1 and x%3 != 2) or (y == rows and x%3 == 1)
+    expected = {(x,y) for y in range(grid.height) for x in range(grid.width) if occupied(x,y)}
+    return rows if expected == set(grid.endpoints) else None
+
+
+def adjacent(design, node, direction):
+    """The node across the seam in a PMUDir direction, or None."""
+    dx, dy = DIRECTIONS[direction]
+    return next((n for n in design.nodes() if (n.cx, n.cy) == (node.cx+dx, node.cy+dy)), None)
+
+
+def cross_flags(design, node):
+    """Per local endpoint, PMUDir bits whose neighbor lies in an adjacent node.
+
+    The node's own flags stop at its edge. A bit here means the facing slot of
+    the adjacent node is a memory endpoint; hardware enables it only when the
+    driver reports that node present, so the value is shared by every node of
+    the class. Classes whose instances disagree cannot share one model.
+    """
+    grid = topology(design, node)
+    if design.mode != 'non-chiplet':
+        return (0,)*len(grid.endpoints)
+    chip = set(topology(design).endpoints)
+    votes = {}
+    for other in design.node_classes()[node.class_key()]:
+        ox, oy = origin(design, other)
+        for e, (x,y) in enumerate(grid.endpoints):
+            for bit, (dx,dy) in enumerate(DIRECTIONS):
+                if 0 <= x+dx < grid.width and 0 <= y+dy < grid.height:
+                    continue
+                if adjacent(design, other, bit) is not None:
+                    votes.setdefault((e,bit), set()).add((ox+x+dx, oy+y+dy) in chip)
+    if any(len(v) > 1 for v in votes.values()):
+        from design import DesignError
+        raise DesignError(f'{design.name}: node class {node.class_key()} faces different '
+                          'neighbor endpoints at different positions')
+    return tuple(sum(1 << bit for bit in range(4) if True in votes.get((e,bit), ()))
+                 for e in range(len(grid.endpoints)))

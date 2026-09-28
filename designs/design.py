@@ -26,6 +26,10 @@ UNIT_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU')
 MODES = ('non-chiplet', 'chiplet')
 # Absolute router coordinates are carried in fixed-width hardware fields.
 MAX_COORD = 64
+# PMU spill lanes: the NoC mesh edge, then the five BFS control channels
+# (req_space, rsp_space, dealloc, upd, req_data), each over every node edge port.
+SPILL_PLANES = 6
+MAX_LANES = 1024
 
 
 class DesignError(ValueError):
@@ -254,6 +258,39 @@ class Design:
         rows = self.pmu_rows()
         return (len(next(iter(rows.values()))) if rows else 0, len(rows))
 
+    # ------------------------------------------------------------ spill mesh
+    def spill_size(self, node: Node) -> tuple[int, int]:
+        """The node's slice of the PMU neighbor grid, whose edges get spill lanes.
+
+        Only one chip spills across its node seams: chiplets are separate
+        packages, so they have no spill lanes and report (0, 0).
+        """
+        if self.mode != 'non-chiplet':
+            return (0, 0)
+        from neighbor_topology import topology
+        grid = topology(self, node)
+        return grid.width, grid.height
+
+    def spill_origin(self, node: Node) -> tuple[int, int]:
+        """Chip-wide neighbor-grid coordinate of the node's local (0,0)."""
+        if self.mode != 'non-chiplet':
+            return (0, 0)
+        from neighbor_topology import origin
+        return origin(self, node)
+
+    def spill_peers(self, node: Node) -> int:
+        """Adjacent nodes across spill seams: bit 0 left, 1 right, 2 top, 3 bottom."""
+        if self.mode != 'non-chiplet':
+            return 0
+        present = {(n.cx, n.cy) for n in self.nodes()}
+        return sum(1 << bit for bit, (dx, dy) in enumerate(((-1, 0), (1, 0), (0, -1), (0, 1)))
+                   if (node.cx + dx, node.cy + dy) in present)
+
+    def node_lanes(self, node: Node) -> int:
+        """Every DAM lane of a legacy-transport node: data, credit, then spill."""
+        w, h = self.spill_size(node)
+        return node.lanes + SPILL_PLANES * 2 * (w + h)
+
     # ----------------------------------------------------------------- links
     def links(self) -> list[tuple[int, int, int, int]]:
         """Directed (src node, src lane, dst node, dst lane) for every mesh lane.
@@ -261,7 +298,8 @@ class Design:
         Lane order matches NodeWorker.bsv: left, right, top, bottom for data,
         then the same four for credit. Horizontal neighbours share a height and
         vertical neighbours share a width, so paired sides always have equal
-        lane counts even though nodes differ in size.
+        lane counts even though nodes differ in size. Spill planes follow, each
+        in the same side order over the node's neighbor-grid slice.
         """
         nodes = {(n.cx, n.cy): n for n in self.nodes()}
         out = []
@@ -283,6 +321,34 @@ class Design:
                     for p in range(w):
                         out.append((index, base + 2 * h + w + p, other, obase + 2 * below.height + p))
                         out.append((other, obase + 2 * below.height + p, index, base + 2 * h + w + p))
+            out.extend(self._spill_links(nodes, node))
+        return out
+
+    def _spill_links(self, nodes: dict, node: Node) -> list[tuple[int, int, int, int]]:
+        w, h = self.spill_size(node)
+        if not w:
+            return []
+        index = node.cy * self.grid_x + node.cx
+        out = []
+        for other, facing in ((nodes.get((node.cx + 1, node.cy)), 'right'),
+                              (nodes.get((node.cx, node.cy + 1)), 'bottom')):
+            if other is None:
+                continue
+            ow, oh = self.spill_size(other)
+            if (facing == 'right' and oh != h) or (facing == 'bottom' and ow != w):
+                raise DesignError(f'{self.name}: nodes ({node.cx},{node.cy}) and ({other.cx},{other.cy}) '
+                                  'present different neighbor-grid edges across their seam')
+            target = other.cy * self.grid_x + other.cx
+            for plane in range(SPILL_PLANES):
+                base = node.lanes + plane * 2 * (w + h)
+                obase = other.lanes + plane * 2 * (ow + oh)
+                if facing == 'right':
+                    pairs = [(base + h + p, obase + p) for p in range(h)]
+                else:
+                    pairs = [(base + 2 * h + w + p, obase + 2 * oh + p) for p in range(w)]
+                for mine, theirs in pairs:
+                    out.append((index, mine, target, theirs))
+                    out.append((target, theirs, index, mine))
         return out
 
     # ------------------------------------------------------------ provenance

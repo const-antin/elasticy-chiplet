@@ -82,8 +82,66 @@ def test_links_are_paired_and_complete(design):
     nodes = design.nodes()
     seams = sum(node.height for node in nodes if node.cx + 1 < design.grid_x) + \
         sum(node.width for node in nodes if node.cy + 1 < design.grid_y)
-    # Each seam port carries data and credit, in both directions.
-    assert len(links) == 4 * seams
+    spill = sum(design.spill_size(node)[1] for node in nodes if node.cx + 1 < design.grid_x) + \
+        sum(design.spill_size(node)[0] for node in nodes if node.cy + 1 < design.grid_y)
+    # Each seam port carries data and credit, and each spill port six planes,
+    # in both directions.
+    assert len(links) == 4 * seams + 12 * spill
+    assert all(lane < design.node_lanes(nodes[a]) and other < design.node_lanes(nodes[b])
+               for a, lane, b, other in links)
+
+
+def test_spill_lanes_follow_the_mesh_lanes_and_pair_facing_ports():
+    """Six planes per node after data and credit: NoC, then the BFS channels."""
+    design = mono()
+    nodes = design.nodes()
+    assert [design.spill_size(n) for n in nodes] == [(3, 2)] * 12 + [(3, 3)] * 4
+    assert design.node_lanes(nodes[0]) == nodes[0].lanes + 6 * 2 * (3 + 2) == 84
+    links = set(design.links())
+    for node in nodes:
+        w, h = design.spill_size(node)
+        index = node.cy * design.grid_x + node.cx
+        for plane in range(6):
+            base = node.lanes + plane * 2 * (w + h)
+            if node.cx + 1 < design.grid_x:
+                right = nodes[index + 1]
+                obase = right.lanes + plane * 2 * sum(design.spill_size(right))
+                for p in range(h):
+                    assert (index, base + h + p, index + 1, obase + p) in links
+            if node.cy + 1 < design.grid_y:
+                below = nodes[index + design.grid_x]
+                bw, bh = design.spill_size(below)
+                obase = below.lanes + plane * 2 * (bw + bh)
+                for p in range(w):
+                    assert (index, base + 2 * h + w + p, index + design.grid_x, obase + 2 * bh + p) in links
+            # Chip edges have lanes but no links.
+            if node.cx == 0:
+                assert not any(a == index and base <= lane < base + h for a, lane, _, _ in links)
+
+
+def test_spill_origins_tile_the_chip_neighbor_grid():
+    from neighbor_topology import topology
+    design = mono()
+    chip = topology(design)
+    covered = {}
+    for node in design.nodes():
+        (ox, oy), (w, h) = design.spill_origin(node), design.spill_size(node)
+        local = topology(design, node)
+        assert {(ox + x, oy + y) for x, y in local.endpoints} <= set(chip.endpoints)
+        for y in range(h):
+            for x in range(w):
+                assert (ox + x, oy + y) not in covered
+                covered[(ox + x, oy + y)] = node
+    assert set(covered) == {(x, y) for y in range(chip.height) for x in range(chip.width)}
+    assert [design.spill_peers(n) for n in design.nodes()[:4]] == [0b1010, 0b1011, 0b1011, 0b1001]
+    assert design.spill_peers(design.nodes()[-1]) == 0b0101
+
+
+def test_chiplets_have_no_spill_lanes():
+    design = chiplet()
+    node = design.nodes()[5]
+    assert design.spill_size(node) == (0, 0) and design.node_lanes(node) == node.lanes
+    assert (design.spill_origin(node), design.spill_peers(node)) == ((0, 0), 0)
 
 
 def test_links_join_the_facing_sides():
@@ -280,15 +338,20 @@ def test_node_plan_offsets_tile_the_chip_without_gaps():
     assert len(covered) == design.width * design.height
 
 
-def test_same_class_in_different_designs_emits_identical_bytes():
-    """The model cache keys on the node class, so this must hold byte for byte."""
+def test_same_class_in_different_designs_emits_identical_local_bytes():
+    """Only the delimited chip-wide section may depend on the rest of the design."""
     import emit_bsv
+    def local(text):
+        head, rest = text.split(emit_bsv.CHIP_BEGIN)
+        return head + rest.split(emit_bsv.CHIP_END)[1]
     small, large = generate.build('non-chiplet', 1, 2, 2), generate.build('non-chiplet', 1, 4, 4)
     shared = set(small.node_classes()) & set(large.node_classes())
     assert shared, 'expected the corner and edge classes to be shared'
     for key in shared:
-        assert emit_bsv.emit(small, small.node_classes()[key][0]) == \
-            emit_bsv.emit(large, large.node_classes()[key][0])
+        a = emit_bsv.emit(small, small.node_classes()[key][0])
+        b = emit_bsv.emit(large, large.node_classes()[key][0])
+        assert local(a) == local(b)
+        assert a != b, 'the chip-wide grid differs, so the compiled PMU coordinates do too'
 
 
 # ------------------------------------------------- program validator agreement
