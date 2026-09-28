@@ -65,10 +65,31 @@ fewer than baseline, 59.64% of the source-read roof and 8.01% of scheduled
 GEMM peak. See `REPRODUCE.md` for its pinned reproduction procedure. DFlash
 candidates remain unselected until hardware completion.
 
-## Live DFlash completion bounds
+## First completed DFlash improvement
 
-The frozen head-partition candidates have not yet completed hardware simulation.
-Nevertheless, their observed progress already excludes 80% of the original
+The Q4 head-partition candidate completed on the identical cached hardware in
+**327,089 execution cycles**, versus 390,310 baseline: **16.20% fewer cycles**
+and **1.1933× speedup**. Production traffic and GEMM work are unchanged.
+It reaches **60.48% of the source-read roof**, **9.33% of scheduled GEMM peak**,
+and **0.0489% of the independent write peak**. Numerical native checks and
+strict token checks passed separately; the hardware replay returned exit 0,
+global completion and no reported errors. All six cached launchers and their
+six companion libraries retained the baseline hashes.
+
+The inferred MLP tail lasts about 146,071 cycles versus its 145,920-cycle
+source-read floor. Approximately 61,439 of the 63,221 saved cycles precede
+that tail; baseline phase attribution is limited by sampled credit counters.
+This supports head parallelism improving the early phases while the late MLP
+already saturates the shared read budget. It does not establish that all early
+phase delay is interconnect congestion. See `dflash/q4-hardware-outcome.json`
+and `timeline/dflash-q4.json` for exact completion and timeline evidence.
+
+The two further candidates remain in hardware simulation; final selection
+waits for their results.
+
+## DFlash completion bounds
+
+Progress observed before completion already excludes 80% of the original
 work's memory roof on these runs. An optimistic completion floor is
 `observed_cycle - upper_bound_on_start + remaining_source_tiles / 2`.
 Every cumulative read grant is counted as useful when estimating remaining
@@ -83,8 +104,8 @@ read grants per cycle, including its maximum credit balance.
 | Q4 + shared K4/V4, separate postprocess | 274,742 cycles | 72.00% |
 | Above + two attention weight readers | 253,768.5 cycles | 77.95% |
 
-These are bounds from incomplete runs, **not measured final runtimes or
-speedups**. The 80% target is 247,281.25 cycles, using the original 395,650
+These are bounds recorded while runs were incomplete, **not measured final
+runtimes or speedups**. Q4 subsequently completed as reported above. The 80% target is 247,281.25 cycles, using the original 395,650
 source tiles. The latter two candidates read 396,315 tiles; the calculation
 includes that extra 665-tile cost instead of inflating the original-work
 performance score. Their scheduled production GEMM work remains 488,128 tiles.
