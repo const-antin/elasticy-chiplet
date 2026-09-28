@@ -67,6 +67,7 @@ fn run_pipeline(
     dfsim_only: bool
 ) {
 
+    placer::validate_trace_volume_graph(pb_file);
     let hardware_tile_size = 16;
     let declared_phases = read_phases_from_pb(pb_file);
 

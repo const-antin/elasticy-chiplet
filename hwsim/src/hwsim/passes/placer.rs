@@ -15,6 +15,78 @@ mod chiplet_placer;
 // Re-export fabric types and functions for backward compatibility
 pub use crate::hwsim::passes::fabric::{CgraFabric, TileType, node_type_to_tile_type, default_fabric, default_fabric_hardcoded, mini_fabric, build_fabric_for_demand};
 
+/// Opt-in exact trace data. The CLI validates the graph pin before lowering;
+/// producer IDs additionally reject stale channel numbering after pass changes.
+#[derive(Debug, Deserialize)]
+struct TraceVolumeFile {
+    graph_sha256: String,
+    channels: HashMap<String, TraceChannelVolume>,
+}
+#[derive(Debug, Deserialize)]
+struct TraceChannelVolume { tiles: u64, producer_id: usize }
+
+fn read_trace_volumes() -> Option<TraceVolumeFile> {
+    let path = std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES")?;
+    Some(serde_json::from_slice(&std::fs::read(path).expect("read placer trace volumes"))
+        .expect("parse placer trace volumes"))
+}
+
+pub fn validate_trace_volume_graph(pb_file: &str) {
+    use sha2::{Digest, Sha256};
+    if let Some(volumes) = read_trace_volumes() {
+        let actual = format!("{:x}", Sha256::digest(std::fs::read(pb_file).expect("read graph pin")));
+        assert_eq!(actual, volumes.graph_sha256, "placer trace volumes belong to a different graph");
+        eprintln!("Monolithic placement objective: exact trace tile volumes; graph SHA256={actual}");
+    }
+}
+
+fn traced_channel_volume(
+    ch: ChannelID, producers: &HashMap<ChannelID, usize>, nodes: &[Box<dyn Node>],
+    trace: &TraceVolumeFile, visiting: &mut HashSet<ChannelID>,
+) -> Result<u64, String> {
+    let idx = *producers.get(&ch).ok_or_else(|| format!("trace edge {ch:?} has no producer"))?;
+    if let Some(entry) = trace.channels.get(&format!("{ch:?}")) {
+        if entry.producer_id != nodes[idx].get_id() {
+            return Err(format!("trace producer mismatch on {ch:?}: {} != {}", entry.producer_id, nodes[idx].get_id()));
+        }
+        return Ok(entry.tiles);
+    }
+    // Only compiler-inserted closed whole-stream barriers preserve unknown
+    // output volume exactly. Inherit from their input; never infer from shape.
+    if let Some(b) = nodes[idx].as_any().downcast_ref::<crate::hwsim::graph::nodes::Bufferize>() {
+        if b.rank == 15 && b.data_inputs.len() == 1 && b.data_outputs == vec![ch]
+            && b.token_outputs.len() == 1 && b.token_requests == b.token_outputs
+            && b.self_loop_repeat <= 1 && !b.passthrough && b.accum_rank.is_none()
+            && b.retile.is_none() && b.parallel_reorder.is_none()
+            && !b.transpose && b.permute.is_empty() && visiting.insert(ch) {
+            let result = traced_channel_volume(b.data_inputs[0], producers, nodes, trace, visiting);
+            visiting.remove(&ch);
+            return result;
+        }
+    }
+    Err(format!("no exact trace volume for {ch:?} (producer {})", nodes[idx].get_id()))
+}
+
+fn volume_weighted_problem(problem: &PlacementProblem) -> Result<PlacementProblem, String> {
+    if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
+        return Err("trace-volume objective currently supports monolithic placement only".into());
+    }
+    let mut weighted = problem.clone();
+    let mut sum = 0u64;
+    for edge in &mut weighted.connections {
+        // A zero-data control connection still consumes routing resources.
+        edge.weight = u32::try_from(edge.traffic_volume.max(1))
+            .map_err(|_| "trace weight exceeds u32")?;
+        sum = sum.checked_add(edge.weight as u64).ok_or("trace weight sum overflow")?;
+    }
+    let max_hops = (problem.fabric.rows() + problem.fabric.cols()).max(1) as u64;
+    let clusters = problem.num_clusters().max(1) as u64;
+    if sum.saturating_mul(max_hops).saturating_mul(clusters) > u32::MAX as u64 {
+        return Err("trace routing objective exceeds u32 accumulator capacity".into());
+    }
+    Ok(weighted)
+}
+
 // ============================================================================
 // PLACEMENT PROBLEM
 // ============================================================================
@@ -514,6 +586,7 @@ pub fn extract_problem(
         }
     }
 
+    let trace_volumes = read_trace_volumes();
     // Count inter-group edges
     let mut edge_weights: HashMap<(usize, usize), u32> = HashMap::new();
     let mut traffic_volumes: HashMap<(usize, usize), u64> = HashMap::new();
@@ -524,12 +597,15 @@ pub fn extract_problem(
             if let (Some(&pg), Some(&cg)) = (prod_group, cons_group) {
                 if pg != cg {
                     *edge_weights.entry((pg, cg)).or_insert(0) += 1;
-                    let volume = nodes[prod_node].get_meta().out_shape.as_ref().and_then(|shape| {
+                    let volume = if let Some(trace) = &trace_volumes {
+                        traced_channel_volume(*ch, &channel_producer, nodes, trace, &mut HashSet::new())
+                            .unwrap_or_else(|e| panic!("{e}"))
+                    } else { nodes[prod_node].get_meta().out_shape.as_ref().and_then(|shape| {
                         shape.iter().try_fold(1u64, |v, dim| match dim {
                             crate::hwsim::graph::tile::SymTileDim::Static(n) => v.checked_mul(*n as u64),
                             _ => None,
                         })
-                    }).unwrap_or(1);
+                    }).unwrap_or(1) };
                     let sum = traffic_volumes.entry((pg, cg)).or_default();
                     *sum = sum.saturating_add(volume);
                 }
@@ -1355,6 +1431,12 @@ pub(super) fn iteration_budget(config: &AnnealConfig) -> usize {
 /// Uses incremental cost evaluation and biased move selection.
 /// Includes cross-type "full swap" moves that co-optimize fabric layout.
 pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
+    let weighted;
+    let problem = if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
+        eprintln!("Trace-volume placement: congestion/cost use whole-trace tile loads (zero-data control edges have weight 1), not simultaneous rates or VC utilization; renderings retain logical channel counts.");
+        weighted = volume_weighted_problem(problem).expect("invalid trace-volume objective");
+        &weighted
+    } else { problem };
     if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
         return chiplet_placer::anneal(problem, config);
     }
@@ -1919,6 +2001,12 @@ pub fn anneal_co_optimize(
     problem: &PlacementProblem,
     config: &AnnealConfig,
 ) -> CoOptResult {
+    let weighted;
+    let problem = if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
+        eprintln!("Trace-volume placement: congestion/cost use whole-trace tile loads (zero-data control edges have weight 1), not simultaneous rates or VC utilization; renderings retain logical channel counts.");
+        weighted = volume_weighted_problem(problem).expect("invalid trace-volume objective");
+        &weighted
+    } else { problem };
     if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
         return CoOptResult { initial_fabric: problem.fabric.clone(), final_fabric: problem.fabric.clone(),
             placement: chiplet_placer::anneal(problem, config) };
@@ -2404,6 +2492,9 @@ impl PlacementResult {
 
     /// Print the congestion heatmap for each cluster.
     pub fn print_congestion_heatmap(&self, problem: &PlacementProblem) {
+        if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
+            println!("Heatmap units: logical channel counts; optimization cost uses whole-trace tile volume.");
+        }
         let conns_per_cluster = problem.connections_per_cluster();
         let nc = conns_per_cluster.len().max(1);
 
@@ -2521,7 +2612,7 @@ impl PlacementResult {
             groups.sort_by_key(|g| g["id"].as_u64());
             groups
         };
-        let data = serde_json::json!({
+        let mut data = serde_json::json!({
             "rows": problem.fabric.rows(), "cols": problem.fabric.cols(), "tiles": tiles,
             "chiplets": problem.fabric.chiplets.as_ref().map(|t| serde_json::json!({
                 "grid_x": t.grid_x, "grid_y": t.grid_y,
@@ -2532,6 +2623,10 @@ impl PlacementResult {
                 serde_json::json!({"src": e.src, "dst": e.dst, "weight": e.weight,
                     "traffic_volume": e.traffic_volume})).collect::<Vec<_>>()
         });
+        if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
+            data["objective_units"] = serde_json::json!("whole-trace tile load, control floor 1; not rates or measured VC use");
+            data["rendered_link_units"] = serde_json::json!("logical channel count");
+        }
         let json_path = format!("{prefix}.json");
         if let Err(e) = std::fs::write(&json_path, serde_json::to_string_pretty(&data).unwrap()) {
             eprintln!("Failed to write {json_path}: {e}");
@@ -2605,7 +2700,11 @@ impl PlacementResult {
         dot.push_str("  graph [pad=\"0.5\", nodesep=\"0.6\", ranksep=\"0.6\"];\n");
         dot.push_str("  node [shape=box, style=filled, fontname=\"Courier\", fontsize=10, width=0.8, height=0.5];\n");
         dot.push_str("  edge [fontname=\"Courier\", fontsize=8];\n");
-        dot.push_str(&format!("  label=\"Cost: {:.0}\";\n", cost));
+        if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
+            dot.push_str(&format!("  label=\"Whole-trace tile objective: {:.0}; links show logical channels (not rates)\";\n", cost));
+        } else {
+            dot.push_str(&format!("  label=\"Cost: {:.0}\";\n", cost));
+        }
         dot.push_str("  labelloc=t; fontsize=14;\n\n");
 
         // Tile nodes with fixed positions (neato layout)
@@ -2896,6 +2995,49 @@ pub fn write_group_phase_dot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_volume_objective_prefers_verified_mamba_swap() {
+        let f: serde_json::Value = serde_json::from_str(include_str!("fixtures/mamba_recurrence_volumes.json")).unwrap();
+        let positions: Vec<Vec<usize>> = serde_json::from_value(f["positions"].clone()).unwrap();
+        let edges: Vec<Vec<u64>> = serde_json::from_value(f["edges"].clone()).unwrap();
+        let groups: Vec<_> = positions.iter().map(|p| GroupInfo { id:p[0], tile_type:TileType::PMU, chiplet_placement:None }).collect();
+        let problem = PlacementProblem {
+            fabric:CgraFabric::new(vec![vec![TileType::PMU;9];10]),
+            connections:edges.iter().map(|e| Connection { src:e[0] as usize,dst:e[1] as usize,weight:e[2] as u32,traffic_volume:e[3] }).collect(),
+            cluster_membership:single_cluster(&groups),groups,
+            co_location_sets:vec![],group_context:HashMap::new(),blocked_contexts:HashMap::new(),
+        };
+        let mut before = PlacementState::new();
+        for p in positions { before.place(p[0],p[1],p[2]); }
+        let mut after=before.clone();
+        after.pos.insert(44,before.pos[&231]);after.pos.insert(231,before.pos[&44]);
+        assert!(compute_cost(&problem,&after).0 > compute_cost(&problem,&before).0,
+            "default logical-channel objective rejects the measured faster swap");
+        let weighted=volume_weighted_problem(&problem).unwrap();
+        assert!(compute_cost(&weighted,&after).0 < compute_cost(&weighted,&before).0);
+        assert_eq!(compute_cost(&weighted,&before).1.max_congestion+1,3088);
+        assert_eq!(compute_cost(&weighted,&after).1.max_congestion+1,1936);
+        assert!(problem.connections.iter().any(|e| e.weight as u64 != e.traffic_volume),
+            "opt-in weighting must not mutate the original problem");
+    }
+
+    #[test]
+    fn trace_volume_inherits_only_closed_rank15_barrier_and_rejects_stale_ids() {
+        use crate::hwsim::graph::{nodes, tile::SymTileDim};
+        let input=ChannelID::new();let source=ChannelID::new();let output=ChannelID::new();let token=ChannelID::new();
+        let producer=nodes::Flatten::new(input,source,vec![1]);let producer_id=producer.get_id();
+        let buffer=nodes::Bufferize::new_inlined_streamify_with_tile_size(vec![source],vec![token],vec![token],vec![output],15,vec![],false,None,nodes::next_id(),[SymTileDim::Static(16),SymTileDim::Static(16)]);
+        let graph:Vec<Box<dyn Node>>=vec![Box::new(producer),Box::new(buffer)];
+        let producers=HashMap::from([(source,0),(output,1),(token,1)]);
+        let mut trace=TraceVolumeFile { graph_sha256:String::new(), channels:HashMap::from([(format!("{source:?}"),TraceChannelVolume { tiles:96,producer_id })]) };
+        assert_eq!(traced_channel_volume(output,&producers,&graph,&trace,&mut HashSet::new()).unwrap(),96);
+        assert!(traced_channel_volume(token,&producers,&graph,&trace,&mut HashSet::new()).is_err());
+        trace.channels.get_mut(&format!("{source:?}")).unwrap().producer_id+=1;
+        assert!(traced_channel_volume(output,&producers,&graph,&trace,&mut HashSet::new()).unwrap_err().contains("producer mismatch"));
+        trace.channels.clear();
+        assert!(traced_channel_volume(output,&producers,&graph,&trace,&mut HashSet::new()).is_err());
+    }
 
     fn make_default_fabric() -> CgraFabric {
         default_fabric()
