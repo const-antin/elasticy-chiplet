@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Audit live DFlash MLP reader activation and a conservative completion bound.
 
-Usage: python audit_live_mlp.py NAME REPLAY_ROOT READER_PLAN GRAPH_PB --output report.json
+Usage: python audit_live_mlp.py NAME REPLAY_ROOT READER_PLAN GRAPH_PB --cycle CC
 REPLAY_ROOT contains PackedConfigs.bsv, runtime-config2.json, and run2/chip_*.log.
-The command reads logs without changing the running simulation.
+Pin --cycle to the aligned_cycle in an existing snapshot to reproduce that
+window after a run completes. The command reads logs without changing the run.
 """
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ def digest(path: Path) -> str:
 
 
 def audit(name: str, root: Path, plan_path: Path, graph_path: Path,
-          original_reads: int, candidate_manifest: Path | None = None) -> dict:
+          original_reads: int, candidate_manifest: Path | None = None,
+          sample_cycle: int | None = None) -> dict:
     plan = json.loads(plan_path.read_text())
     source_reads = sum(int(row['total_tiles']) for row in plan)
     mlp_ids = {int(row['file_path_id']) for row in plan if row['total_tiles'] == 24_320}
@@ -109,9 +111,10 @@ def audit(name: str, root: Path, plan_path: Path, graph_path: Path,
                 break
     assert len(samples) == len(nodes) == 16 and first_output is not None
 
-    # Use the latest common sampled cycle so every chip's cumulative count is
-    # aligned. A later sample on one chip is intentionally excluded.
-    cycle = min(max(rows) for rows in samples.values())
+    # Use the requested common cycle, or latest one available on every chip.
+    # Pinning a cycle reproduces live evidence after the run has completed.
+    cycle = sample_cycle if sample_cycle is not None else min(
+        max(rows) for rows in samples.values())
     assert all(cycle in rows and cycle - 1024 in rows for rows in samples.values())
     per_chip = {str(chip): dict(previous=rows[cycle - 1024],
                                 current=rows[cycle],
@@ -217,13 +220,14 @@ def main() -> None:
     parser.add_argument('reader_plan', type=Path)
     parser.add_argument('graph_pb', type=Path)
     parser.add_argument('--original-reads', type=int, default=395_650)
+    parser.add_argument('--cycle', type=int, help='aligned snapshot cycle to replay')
     parser.add_argument('--candidate-manifest', type=Path,
                         default=Path(__file__).with_name('candidates.json'))
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     result = audit(args.name, args.replay_root, args.reader_plan,
                    args.graph_pb,
-                   args.original_reads, args.candidate_manifest)
+                   args.original_reads, args.candidate_manifest, args.cycle)
     rendered = json.dumps(result, indent=2) + '\n'
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
