@@ -21,8 +21,11 @@ if (a.trace/'emitted-barrier-audit.json').exists():
  barrier_rows.extend((r['group'],r['graph_channel'],r['counts']['Tile'])
   for r in json.loads((a.trace/'emitted-barrier-audit.json').read_text()))
 if a.barrier_audit:
- barrier_rows.extend((r['barrier'],r['input_graph_channel'],r['counts']['Tile'])
-  for r in json.loads(a.barrier_audit.read_text())['barriers'])
+ for r in json.loads(a.barrier_audit.read_text())['barriers']:
+  if 'graph_input_edge' in r:
+   barrier_rows.append((r['group'],r['graph_input_edge'],r['tiles']))
+  else:
+   barrier_rows.append((r['barrier'],r['input_graph_channel'],r['counts']['Tile']))
 barrier_identities=[]
 labels={}
 if barrier_rows:

@@ -1,0 +1,2076 @@
+{
+  "assumptions": "Read-only directed XY link-load audit. Volumes are whole-run trace Tile counts,\nnot simultaneous rates or dynamic VC assignments. Source/destination links share\none physical directional lane even when their logical ports/VCs differ.\n",
+  "unmapped_channels": [],
+  "same_group_mesh_channels": [],
+  "barrier_identities": [
+    {
+      "audited_group": 303,
+      "current_group": 303,
+      "input_channel": "ChannelID { id: 864 }",
+      "output_channel": "ChannelID { id: 1741 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 304,
+      "current_group": 304,
+      "input_channel": "ChannelID { id: 710 }",
+      "output_channel": "ChannelID { id: 1743 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 305,
+      "current_group": 305,
+      "input_channel": "ChannelID { id: 998 }",
+      "output_channel": "ChannelID { id: 1745 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 306,
+      "current_group": 306,
+      "input_channel": "ChannelID { id: 1250 }",
+      "output_channel": "ChannelID { id: 1747 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 307,
+      "current_group": 307,
+      "input_channel": "ChannelID { id: 723 }",
+      "output_channel": "ChannelID { id: 1749 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 308,
+      "current_group": 308,
+      "input_channel": "ChannelID { id: 1006 }",
+      "output_channel": "ChannelID { id: 1751 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 309,
+      "current_group": 309,
+      "input_channel": "ChannelID { id: 1275 }",
+      "output_channel": "ChannelID { id: 1753 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 310,
+      "current_group": 310,
+      "input_channel": "ChannelID { id: 1264 }",
+      "output_channel": "ChannelID { id: 1755 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 311,
+      "current_group": 311,
+      "input_channel": "ChannelID { id: 740 }",
+      "output_channel": "ChannelID { id: 1757 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 312,
+      "current_group": 312,
+      "input_channel": "ChannelID { id: 1010 }",
+      "output_channel": "ChannelID { id: 1759 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 313,
+      "current_group": 313,
+      "input_channel": "ChannelID { id: 1307 }",
+      "output_channel": "ChannelID { id: 1761 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 314,
+      "current_group": 314,
+      "input_channel": "ChannelID { id: 1381 }",
+      "output_channel": "ChannelID { id: 1763 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 315,
+      "current_group": 315,
+      "input_channel": "ChannelID { id: 757 }",
+      "output_channel": "ChannelID { id: 1765 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 316,
+      "current_group": 316,
+      "input_channel": "ChannelID { id: 1317 }",
+      "output_channel": "ChannelID { id: 1767 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 317,
+      "current_group": 317,
+      "input_channel": "ChannelID { id: 1351 }",
+      "output_channel": "ChannelID { id: 1769 }",
+      "tiles": 256
+    },
+    {
+      "audited_group": 318,
+      "current_group": 318,
+      "input_channel": "ChannelID { id: 1385 }",
+      "output_channel": "ChannelID { id: 1771 }",
+      "tiles": 320
+    },
+    {
+      "audited_group": 319,
+      "current_group": 319,
+      "input_channel": "ChannelID { id: 1507 }",
+      "output_channel": "ChannelID { id: 1773 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 320,
+      "current_group": 320,
+      "input_channel": "ChannelID { id: 1514 }",
+      "output_channel": "ChannelID { id: 1775 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 321,
+      "current_group": 321,
+      "input_channel": "ChannelID { id: 1538 }",
+      "output_channel": "ChannelID { id: 1777 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 322,
+      "current_group": 322,
+      "input_channel": "ChannelID { id: 1521 }",
+      "output_channel": "ChannelID { id: 1779 }",
+      "tiles": 160
+    },
+    {
+      "audited_group": 323,
+      "current_group": 323,
+      "input_channel": "ChannelID { id: 1632 }",
+      "output_channel": "ChannelID { id: 1781 }",
+      "tiles": 152
+    },
+    {
+      "audited_group": 324,
+      "current_group": 324,
+      "input_channel": "ChannelID { id: 1634 }",
+      "output_channel": "ChannelID { id: 1783 }",
+      "tiles": 152
+    },
+    {
+      "audited_group": 325,
+      "current_group": 325,
+      "input_channel": "ChannelID { id: 1636 }",
+      "output_channel": "ChannelID { id: 1785 }",
+      "tiles": 152
+    },
+    {
+      "audited_group": 326,
+      "current_group": 326,
+      "input_channel": "ChannelID { id: 1638 }",
+      "output_channel": "ChannelID { id: 1787 }",
+      "tiles": 152
+    }
+  ],
+  "phases": [
+    {
+      "name": "graph_phase_input_norm_placement.json",
+      "max_channel_tiles": 160,
+      "max_input_port_tiles": 160,
+      "max_input_port": [
+        55,
+        1
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            5,
+            0,
+            6,
+            0
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 636 }",
+              "target_port": 1,
+              "tiles": 160
+            },
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 633 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            0,
+            6,
+            1
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 636 }",
+              "target_port": 1,
+              "tiles": 160
+            },
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 633 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            1,
+            6,
+            2
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 636 }",
+              "target_port": 1,
+              "tiles": 160
+            },
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 633 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            7,
+            7,
+            7
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 84,
+              "target_group": 102,
+              "channel": "ChannelID { id: 838 }",
+              "target_port": 1,
+              "tiles": 160
+            },
+            {
+              "source_group": 84,
+              "target_group": 102,
+              "channel": "ChannelID { id: 790 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            0,
+            5,
+            1
+          ],
+          "tiles": 160,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 0,
+              "target_group": 56,
+              "channel": "ChannelID { id: 634 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            5,
+            0,
+            6,
+            2
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 636 }",
+              "target_port": 1,
+              "tiles": 160
+            },
+            {
+              "source_group": 0,
+              "target_group": 55,
+              "channel": "ChannelID { id: 633 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            7,
+            7,
+            7
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 84,
+              "target_group": 102,
+              "channel": "ChannelID { id: 838 }",
+              "target_port": 1,
+              "tiles": 160
+            },
+            {
+              "source_group": 84,
+              "target_group": 102,
+              "channel": "ChannelID { id: 790 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_kv_projection_placement.json",
+      "max_channel_tiles": 10240,
+      "max_input_port_tiles": 10240,
+      "max_input_port": [
+        64,
+        0
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "tiles": 10240,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 2,
+              "target_group": 64,
+              "channel": "ChannelID { id: 711 }",
+              "target_port": 0,
+              "tiles": 10240
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "tiles": 10240,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 2,
+              "target_group": 64,
+              "channel": "ChannelID { id: 711 }",
+              "target_port": 0,
+              "tiles": 10240
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            1,
+            3,
+            1
+          ],
+          "tiles": 7680,
+          "logical_channels": 3,
+          "channels": [
+            {
+              "source_group": 64,
+              "target_group": 77,
+              "channel": "ChannelID { id: 741 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 78,
+              "target_group": 108,
+              "channel": "ChannelID { id: 797 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 78,
+              "target_group": 144,
+              "channel": "ChannelID { id: 1090 }",
+              "target_port": 2,
+              "tiles": 2560
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            3,
+            1,
+            4,
+            1
+          ],
+          "tiles": 7680,
+          "logical_channels": 3,
+          "channels": [
+            {
+              "source_group": 64,
+              "target_group": 77,
+              "channel": "ChannelID { id: 741 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 78,
+              "target_group": 108,
+              "channel": "ChannelID { id: 797 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 78,
+              "target_group": 144,
+              "channel": "ChannelID { id: 1090 }",
+              "target_port": 2,
+              "tiles": 2560
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            1,
+            5,
+            1
+          ],
+          "tiles": 7680,
+          "logical_channels": 3,
+          "channels": [
+            {
+              "source_group": 64,
+              "target_group": 77,
+              "channel": "ChannelID { id: 741 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 78,
+              "target_group": 108,
+              "channel": "ChannelID { id: 797 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 78,
+              "target_group": 144,
+              "channel": "ChannelID { id: 1090 }",
+              "target_port": 2,
+              "tiles": 2560
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            0,
+            1,
+            0,
+            3
+          ],
+          "tiles": 5120,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 64,
+              "target_group": 68,
+              "channel": "ChannelID { id: 726 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 64,
+              "target_group": 68,
+              "channel": "ChannelID { id: 727 }",
+              "target_port": 1,
+              "tiles": 2560
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            3,
+            7,
+            4,
+            8
+          ],
+          "tiles": 160,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 118,
+              "target_group": 151,
+              "channel": "ChannelID { id: 1134 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 118,
+              "target_group": 151,
+              "channel": "ChannelID { id: 939 }",
+              "target_port": 1,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            9,
+            6,
+            9
+          ],
+          "tiles": 160,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 160,
+              "target_group": 168,
+              "channel": "ChannelID { id: 1197 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 160,
+              "target_group": 168,
+              "channel": "ChannelID { id: 1235 }",
+              "target_port": 2,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            6,
+            4,
+            7
+          ],
+          "tiles": 20,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 70,
+              "target_group": 91,
+              "channel": "ChannelID { id: 772 }",
+              "target_port": 0,
+              "tiles": 10
+            },
+            {
+              "source_group": 70,
+              "target_group": 91,
+              "channel": "ChannelID { id: 810 }",
+              "target_port": 1,
+              "tiles": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_v_projection_placement.json",
+      "max_channel_tiles": 10240,
+      "max_input_port_tiles": 10240,
+      "max_input_port": [
+        58,
+        0
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            5,
+            5,
+            6,
+            5
+          ],
+          "tiles": 10640,
+          "logical_channels": 4,
+          "channels": [
+            {
+              "source_group": 58,
+              "target_group": 65,
+              "channel": "ChannelID { id: 715 }",
+              "target_port": 0,
+              "tiles": 10240
+            },
+            {
+              "source_group": 122,
+              "target_group": 169,
+              "channel": "ChannelID { id: 963 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 304,
+              "target_group": 63,
+              "channel": "ChannelID { id: 1743 }",
+              "target_port": 0,
+              "tiles": 160
+            },
+            {
+              "source_group": 305,
+              "target_group": 99,
+              "channel": "ChannelID { id: 1745 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            5,
+            5,
+            5
+          ],
+          "tiles": 10560,
+          "logical_channels": 3,
+          "channels": [
+            {
+              "source_group": 58,
+              "target_group": 65,
+              "channel": "ChannelID { id: 715 }",
+              "target_port": 0,
+              "tiles": 10240
+            },
+            {
+              "source_group": 304,
+              "target_group": 63,
+              "channel": "ChannelID { id: 1743 }",
+              "target_port": 0,
+              "tiles": 160
+            },
+            {
+              "source_group": 305,
+              "target_group": 99,
+              "channel": "ChannelID { id: 1745 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            5,
+            6,
+            4
+          ],
+          "tiles": 10560,
+          "logical_channels": 4,
+          "channels": [
+            {
+              "source_group": 58,
+              "target_group": 65,
+              "channel": "ChannelID { id: 715 }",
+              "target_port": 0,
+              "tiles": 10240
+            },
+            {
+              "source_group": 122,
+              "target_group": 169,
+              "channel": "ChannelID { id: 963 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 124,
+              "target_group": 169,
+              "channel": "ChannelID { id: 979 }",
+              "target_port": 2,
+              "tiles": 80
+            },
+            {
+              "source_group": 305,
+              "target_group": 99,
+              "channel": "ChannelID { id: 1745 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            4,
+            6,
+            3
+          ],
+          "tiles": 10560,
+          "logical_channels": 4,
+          "channels": [
+            {
+              "source_group": 58,
+              "target_group": 65,
+              "channel": "ChannelID { id: 715 }",
+              "target_port": 0,
+              "tiles": 10240
+            },
+            {
+              "source_group": 122,
+              "target_group": 169,
+              "channel": "ChannelID { id: 963 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 124,
+              "target_group": 169,
+              "channel": "ChannelID { id: 979 }",
+              "target_port": 2,
+              "tiles": 80
+            },
+            {
+              "source_group": 305,
+              "target_group": 99,
+              "channel": "ChannelID { id: 1745 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            5,
+            3,
+            5
+          ],
+          "tiles": 10400,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 58,
+              "target_group": 65,
+              "channel": "ChannelID { id: 715 }",
+              "target_port": 0,
+              "tiles": 10240
+            },
+            {
+              "source_group": 304,
+              "target_group": 63,
+              "channel": "ChannelID { id: 1743 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            3,
+            9,
+            5,
+            9
+          ],
+          "tiles": 2560,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 73,
+              "target_group": 95,
+              "channel": "ChannelID { id: 780 }",
+              "target_port": 0,
+              "tiles": 1280
+            },
+            {
+              "source_group": 73,
+              "target_group": 95,
+              "channel": "ChannelID { id: 825 }",
+              "target_port": 1,
+              "tiles": 1280
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            3,
+            3,
+            4,
+            2
+          ],
+          "tiles": 160,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 126,
+              "target_group": 165,
+              "channel": "ChannelID { id: 1231 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 126,
+              "target_group": 165,
+              "channel": "ChannelID { id: 987 }",
+              "target_port": 1,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            8,
+            3,
+            8,
+            5
+          ],
+          "tiles": 80,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 74,
+              "target_group": 97,
+              "channel": "ChannelID { id: 783 }",
+              "target_port": 0,
+              "tiles": 40
+            },
+            {
+              "source_group": 74,
+              "target_group": 97,
+              "channel": "ChannelID { id: 785 }",
+              "target_port": 1,
+              "tiles": 40
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            0,
+            1,
+            2
+          ],
+          "tiles": 20,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 75,
+              "target_group": 100,
+              "channel": "ChannelID { id: 789 }",
+              "target_port": 0,
+              "tiles": 10
+            },
+            {
+              "source_group": 75,
+              "target_group": 100,
+              "channel": "ChannelID { id: 831 }",
+              "target_port": 1,
+              "tiles": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_kv_postprocess_placement.json",
+      "max_channel_tiles": 1600,
+      "max_input_port_tiles": 1600,
+      "max_input_port": [
+        185,
+        0
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            5,
+            3,
+            6,
+            3
+          ],
+          "tiles": 1600,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 184,
+              "target_group": 185,
+              "channel": "ChannelID { id: 1285 }",
+              "target_port": 0,
+              "tiles": 1600
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            3,
+            6,
+            4
+          ],
+          "tiles": 1600,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 184,
+              "target_group": 185,
+              "channel": "ChannelID { id: 1285 }",
+              "target_port": 0,
+              "tiles": 1600
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            9,
+            5,
+            8
+          ],
+          "tiles": 640,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 13,
+              "target_group": 188,
+              "channel": "ChannelID { id: 1292 }",
+              "target_port": 1,
+              "tiles": 320
+            },
+            {
+              "source_group": 13,
+              "target_group": 188,
+              "channel": "ChannelID { id: 1293 }",
+              "target_port": 2,
+              "tiles": 320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            8,
+            5,
+            7
+          ],
+          "tiles": 640,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 13,
+              "target_group": 188,
+              "channel": "ChannelID { id: 1292 }",
+              "target_port": 1,
+              "tiles": 320
+            },
+            {
+              "source_group": 13,
+              "target_group": 188,
+              "channel": "ChannelID { id: 1293 }",
+              "target_port": 2,
+              "tiles": 320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            4,
+            7,
+            4
+          ],
+          "tiles": 640,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 185,
+              "target_group": 187,
+              "channel": "ChannelID { id: 1289 }",
+              "target_port": 0,
+              "tiles": 320
+            },
+            {
+              "source_group": 185,
+              "target_group": 187,
+              "channel": "ChannelID { id: 1291 }",
+              "target_port": 1,
+              "tiles": 320
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            5,
+            9,
+            5,
+            7
+          ],
+          "tiles": 640,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 13,
+              "target_group": 188,
+              "channel": "ChannelID { id: 1292 }",
+              "target_port": 1,
+              "tiles": 320
+            },
+            {
+              "source_group": 13,
+              "target_group": 188,
+              "channel": "ChannelID { id: 1293 }",
+              "target_port": 2,
+              "tiles": 320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            4,
+            8,
+            4
+          ],
+          "tiles": 640,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 185,
+              "target_group": 187,
+              "channel": "ChannelID { id: 1289 }",
+              "target_port": 0,
+              "tiles": 320
+            },
+            {
+              "source_group": 185,
+              "target_group": 187,
+              "channel": "ChannelID { id: 1291 }",
+              "target_port": 1,
+              "tiles": 320
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_q_projection_placement.json",
+      "max_channel_tiles": 10240,
+      "max_input_port_tiles": 10240,
+      "max_input_port": [
+        140,
+        2
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            0,
+            3,
+            1,
+            3
+          ],
+          "tiles": 10304,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 17,
+              "target_group": 50,
+              "channel": "ChannelID { id: 1116 }",
+              "target_port": 2,
+              "tiles": 64
+            },
+            {
+              "source_group": 17,
+              "target_group": 142,
+              "channel": "ChannelID { id: 1069 }",
+              "target_port": 1,
+              "tiles": 10240
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            0,
+            5,
+            1,
+            5
+          ],
+          "tiles": 10240,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 15,
+              "target_group": 140,
+              "channel": "ChannelID { id: 1053 }",
+              "target_port": 2,
+              "tiles": 10240
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            0,
+            1,
+            1
+          ],
+          "tiles": 10240,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 16,
+              "target_group": 141,
+              "channel": "ChannelID { id: 1061 }",
+              "target_port": 1,
+              "tiles": 10240
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            0,
+            5,
+            1
+          ],
+          "tiles": 10240,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 18,
+              "target_group": 143,
+              "channel": "ChannelID { id: 1077 }",
+              "target_port": 1,
+              "tiles": 10240
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            5,
+            1,
+            4
+          ],
+          "tiles": 10240,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 140,
+              "target_group": 142,
+              "channel": "ChannelID { id: 1066 }",
+              "target_port": 0,
+              "tiles": 10240
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            3,
+            2,
+            4,
+            3
+          ],
+          "tiles": 512,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 49,
+              "target_group": 189,
+              "channel": "ChannelID { id: 702 }",
+              "target_port": 0,
+              "tiles": 256
+            },
+            {
+              "source_group": 49,
+              "target_group": 189,
+              "channel": "ChannelID { id: 1294 }",
+              "target_port": 1,
+              "tiles": 256
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            7,
+            3,
+            6
+          ],
+          "tiles": 256,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 166,
+              "target_group": 167,
+              "channel": "ChannelID { id: 1233 }",
+              "target_port": 0,
+              "tiles": 128
+            },
+            {
+              "source_group": 166,
+              "target_group": 167,
+              "channel": "ChannelID { id: 1234 }",
+              "target_port": 1,
+              "tiles": 128
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            4,
+            2,
+            5
+          ],
+          "tiles": 128,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 50,
+              "target_group": 149,
+              "channel": "ChannelID { id: 1156 }",
+              "target_port": 1,
+              "tiles": 64
+            },
+            {
+              "source_group": 50,
+              "target_group": 149,
+              "channel": "ChannelID { id: 1157 }",
+              "target_port": 2,
+              "tiles": 64
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_attention_placement.json",
+      "max_channel_tiles": 20480,
+      "max_input_port_tiles": 20480,
+      "max_input_port": [
+        237,
+        1
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            3,
+            8,
+            3,
+            7
+          ],
+          "tiles": 20560,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 23,
+              "target_group": 237,
+              "channel": "ChannelID { id: 1478 }",
+              "target_port": 1,
+              "tiles": 20480
+            },
+            {
+              "source_group": 225,
+              "target_group": 228,
+              "channel": "ChannelID { id: 1432 }",
+              "target_port": 0,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            3,
+            9,
+            3,
+            8
+          ],
+          "tiles": 20480,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 23,
+              "target_group": 237,
+              "channel": "ChannelID { id: 1478 }",
+              "target_port": 1,
+              "tiles": 20480
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            9,
+            5,
+            8
+          ],
+          "tiles": 20480,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 24,
+              "target_group": 239,
+              "channel": "ChannelID { id: 1487 }",
+              "target_port": 1,
+              "tiles": 20480
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            8,
+            5,
+            7
+          ],
+          "tiles": 20480,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 24,
+              "target_group": 239,
+              "channel": "ChannelID { id: 1487 }",
+              "target_port": 1,
+              "tiles": 20480
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            7,
+            4,
+            7
+          ],
+          "tiles": 2880,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 239,
+              "target_group": 241,
+              "channel": "ChannelID { id: 1481 }",
+              "target_port": 0,
+              "tiles": 2560
+            },
+            {
+              "source_group": 316,
+              "target_group": 193,
+              "channel": "ChannelID { id: 1767 }",
+              "target_port": 0,
+              "tiles": 320
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            4,
+            8,
+            6,
+            8
+          ],
+          "tiles": 240,
+          "logical_channels": 3,
+          "channels": [
+            {
+              "source_group": 223,
+              "target_group": 224,
+              "channel": "ChannelID { id: 1701 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 223,
+              "target_group": 224,
+              "channel": "ChannelID { id: 1702 }",
+              "target_port": 1,
+              "tiles": 80
+            },
+            {
+              "source_group": 223,
+              "target_group": 224,
+              "channel": "ChannelID { id: 1703 }",
+              "target_port": 2,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            4,
+            6,
+            6
+          ],
+          "tiles": 160,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 222,
+              "target_group": 227,
+              "channel": "ChannelID { id: 1708 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 222,
+              "target_group": 227,
+              "channel": "ChannelID { id: 1709 }",
+              "target_port": 1,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            6,
+            8,
+            8,
+            8
+          ],
+          "tiles": 160,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 224,
+              "target_group": 225,
+              "channel": "ChannelID { id: 1704 }",
+              "target_port": 1,
+              "tiles": 80
+            },
+            {
+              "source_group": 224,
+              "target_group": 225,
+              "channel": "ChannelID { id: 1705 }",
+              "target_port": 0,
+              "tiles": 80
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            4,
+            0,
+            3
+          ],
+          "tiles": 160,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 238,
+              "target_group": 242,
+              "channel": "ChannelID { id: 1498 }",
+              "target_port": 0,
+              "tiles": 80
+            },
+            {
+              "source_group": 238,
+              "target_group": 242,
+              "channel": "ChannelID { id: 1499 }",
+              "target_port": 1,
+              "tiles": 80
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_mlp_placement.json",
+      "max_channel_tiles": 160,
+      "max_input_port_tiles": 160,
+      "max_input_port": [
+        53,
+        1
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            2,
+            5,
+            1,
+            5
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 53,
+              "target_group": 253,
+              "channel": "ChannelID { id: 671 }",
+              "target_port": 0,
+              "tiles": 160
+            },
+            {
+              "source_group": 53,
+              "target_group": 253,
+              "channel": "ChannelID { id: 1527 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            5,
+            1,
+            4
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 53,
+              "target_group": 253,
+              "channel": "ChannelID { id: 671 }",
+              "target_port": 0,
+              "tiles": 160
+            },
+            {
+              "source_group": 53,
+              "target_group": 253,
+              "channel": "ChannelID { id: 1527 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            0,
+            5,
+            1,
+            5
+          ],
+          "tiles": 160,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 25,
+              "target_group": 53,
+              "channel": "ChannelID { id: 620 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            5,
+            2,
+            5
+          ],
+          "tiles": 160,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 25,
+              "target_group": 53,
+              "channel": "ChannelID { id: 620 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            5,
+            3,
+            5
+          ],
+          "tiles": 160,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 246,
+              "target_group": 53,
+              "channel": "ChannelID { id: 1509 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            2,
+            5,
+            1,
+            4
+          ],
+          "tiles": 320,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 53,
+              "target_group": 253,
+              "channel": "ChannelID { id: 671 }",
+              "target_port": 0,
+              "tiles": 160
+            },
+            {
+              "source_group": 53,
+              "target_group": 253,
+              "channel": "ChannelID { id: 1527 }",
+              "target_port": 1,
+              "tiles": 160
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_mlp_gate_up_placement.json",
+      "max_channel_tiles": 24320,
+      "max_input_port_tiles": 24320,
+      "max_input_port": [
+        54,
+        1
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            2,
+            1,
+            3,
+            1
+          ],
+          "tiles": 24480,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 31,
+              "target_group": 266,
+              "channel": "ChannelID { id: 1605 }",
+              "target_port": 1,
+              "tiles": 24320
+            },
+            {
+              "source_group": 321,
+              "target_group": 257,
+              "channel": "ChannelID { id: 1777 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            3,
+            8,
+            3,
+            7
+          ],
+          "tiles": 24480,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 54,
+              "target_group": 262,
+              "channel": "ChannelID { id: 1581 }",
+              "target_port": 1,
+              "tiles": 24320
+            },
+            {
+              "source_group": 54,
+              "target_group": 268,
+              "channel": "ChannelID { id: 1558 }",
+              "target_port": 0,
+              "tiles": 160
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            1,
+            3,
+            2,
+            3
+          ],
+          "tiles": 24472,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 33,
+              "target_group": 268,
+              "channel": "ChannelID { id: 1621 }",
+              "target_port": 1,
+              "tiles": 24320
+            },
+            {
+              "source_group": 265,
+              "target_group": 280,
+              "channel": "ChannelID { id: 1591 }",
+              "target_port": 0,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            7,
+            7,
+            8,
+            7
+          ],
+          "tiles": 24472,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 263,
+              "target_group": 264,
+              "channel": "ChannelID { id: 1590 }",
+              "target_port": 0,
+              "tiles": 24320
+            },
+            {
+              "source_group": 263,
+              "target_group": 264,
+              "channel": "ChannelID { id: 1624 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            8,
+            7,
+            8,
+            6
+          ],
+          "tiles": 24472,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 263,
+              "target_group": 264,
+              "channel": "ChannelID { id: 1590 }",
+              "target_port": 0,
+              "tiles": 24320
+            },
+            {
+              "source_group": 263,
+              "target_group": 264,
+              "channel": "ChannelID { id: 1624 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": [
+        {
+          "physical_endpoints": [
+            7,
+            7,
+            8,
+            6
+          ],
+          "tiles": 24472,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 263,
+              "target_group": 264,
+              "channel": "ChannelID { id: 1590 }",
+              "target_port": 0,
+              "tiles": 24320
+            },
+            {
+              "source_group": 263,
+              "target_group": 264,
+              "channel": "ChannelID { id: 1624 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            5,
+            8,
+            4,
+            8
+          ],
+          "tiles": 304,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 270,
+              "target_group": 271,
+              "channel": "ChannelID { id: 1714 }",
+              "target_port": 0,
+              "tiles": 152
+            },
+            {
+              "source_group": 270,
+              "target_group": 271,
+              "channel": "ChannelID { id: 1715 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            7,
+            2,
+            8
+          ],
+          "tiles": 304,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 276,
+              "target_group": 277,
+              "channel": "ChannelID { id: 1719 }",
+              "target_port": 0,
+              "tiles": 152
+            },
+            {
+              "source_group": 276,
+              "target_group": 277,
+              "channel": "ChannelID { id: 1723 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            8,
+            2,
+            6
+          ],
+          "tiles": 304,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 277,
+              "target_group": 278,
+              "channel": "ChannelID { id: 1722 }",
+              "target_port": 0,
+              "tiles": 152
+            },
+            {
+              "source_group": 277,
+              "target_group": 278,
+              "channel": "ChannelID { id: 1724 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            5,
+            2,
+            4
+          ],
+          "tiles": 304,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 281,
+              "target_group": 282,
+              "channel": "ChannelID { id: 1725 }",
+              "target_port": 0,
+              "tiles": 152
+            },
+            {
+              "source_group": 281,
+              "target_group": 282,
+              "channel": "ChannelID { id: 1729 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            2,
+            4,
+            4,
+            4
+          ],
+          "tiles": 304,
+          "logical_channels": 2,
+          "channels": [
+            {
+              "source_group": 282,
+              "target_group": 283,
+              "channel": "ChannelID { id: 1728 }",
+              "target_port": 0,
+              "tiles": 152
+            },
+            {
+              "source_group": 282,
+              "target_group": 283,
+              "channel": "ChannelID { id: 1730 }",
+              "target_port": 1,
+              "tiles": 152
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "graph_phase_mlp_down_placement.json",
+      "max_channel_tiles": 24320,
+      "max_input_port_tiles": 24320,
+      "max_input_port": [
+        297,
+        2
+      ],
+      "worst_directed_links": [
+        {
+          "physical_endpoints": [
+            3,
+            0,
+            4,
+            0
+          ],
+          "tiles": 24320,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 34,
+              "target_group": 297,
+              "channel": "ChannelID { id: 680 }",
+              "target_port": 2,
+              "tiles": 24320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            0,
+            4,
+            1
+          ],
+          "tiles": 24320,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 34,
+              "target_group": 297,
+              "channel": "ChannelID { id: 680 }",
+              "target_port": 2,
+              "tiles": 24320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            1,
+            4,
+            2
+          ],
+          "tiles": 24320,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 34,
+              "target_group": 297,
+              "channel": "ChannelID { id: 680 }",
+              "target_port": 2,
+              "tiles": 24320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            2,
+            4,
+            3
+          ],
+          "tiles": 24320,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 34,
+              "target_group": 297,
+              "channel": "ChannelID { id: 680 }",
+              "target_port": 2,
+              "tiles": 24320
+            }
+          ]
+        },
+        {
+          "physical_endpoints": [
+            4,
+            3,
+            4,
+            4
+          ],
+          "tiles": 24320,
+          "logical_channels": 1,
+          "channels": [
+            {
+              "source_group": 34,
+              "target_group": 297,
+              "channel": "ChannelID { id: 680 }",
+              "target_port": 2,
+              "tiles": 24320
+            }
+          ]
+        }
+      ],
+      "multiple_channels_same_coordinates": []
+    }
+  ]
+}
