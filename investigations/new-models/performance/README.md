@@ -65,6 +65,37 @@ fewer than baseline, 59.64% of the source-read roof and 8.01% of scheduled
 GEMM peak. See `REPRODUCE.md` for its pinned reproduction procedure. DFlash
 candidates remain unselected until hardware completion.
 
+## Live DFlash completion bounds
+
+The frozen head-partition candidates have not yet completed hardware simulation.
+Nevertheless, their observed progress already excludes 80% of the original
+work's memory roof on these runs. An optimistic completion floor is
+`observed_cycle - upper_bound_on_start + remaining_source_tiles / 2`.
+Every cumulative read grant is counted as useful when estimating remaining
+tiles, and all future compute, writes, routing and configuration are free.
+The observed first RMU output at cycle 663 is a conservative upper bound on
+these programs' start. The pinned runtime limits the shared pool to two
+read grants per cycle, including its maximum credit balance.
+
+| Candidate | Optimistic completion floor | Maximum fraction of original-work memory roof |
+| --- | ---: | ---: |
+| Q4 | 326,455 cycles | 60.60% |
+| Q4 + shared K4/V4, separate postprocess | 274,742 cycles | 72.00% |
+| Above + two attention weight readers | 253,768.5 cycles | 77.95% |
+
+These are bounds from incomplete runs, **not measured final runtimes or
+speedups**. The 80% target is 247,281.25 cycles, using the original 395,650
+source tiles. The latter two candidates read 396,315 tiles; the calculation
+includes that extra 665-tile cost instead of inflating the original-work
+performance score. Their scheduled production GEMM work remains 488,128 tiles.
+
+Aligned windows show 2048 grants over 1024 cycles, fully using the simulated
+read budget. Their per-chip patterns match the mapped MLP weight readers;
+this phase attribution is inference, not per-reader activity instrumentation.
+The completion bound does not depend on that attribution. See
+`dflash/audit_live_mlp.py` and `dflash/live-mlp-milestones.json` for pinned inputs,
+per-node counters, source log lines and the reproducible calculation.
+
 ## Local compute versus aggregate compute
 
 `local_compute_audit.py` joins exact strict-DFSIM MatmulT output-tile counts
