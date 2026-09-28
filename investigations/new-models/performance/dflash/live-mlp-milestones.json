@@ -1,0 +1,778 @@
+{
+  "candidates": {
+    "q4": {
+      "candidate": "q4",
+      "captured_utc": "2026-09-28T06:29:18.521714+00:00",
+      "run_dir": "/tmp/dflash-q4-replay/run2",
+      "reader_plan": "/tmp/dflash-qgroups-closure/dfsim_reader_hex_plan.json",
+      "packed_configs": "/tmp/dflash-q4-replay/PackedConfigs.bsv",
+      "aligned_cycle": 292864,
+      "credit_window": [
+        291840,
+        292864
+      ],
+      "per_chip_credit_snapshots": {
+        "0": {
+          "previous": 35210,
+          "current": 35210,
+          "delta": 0
+        },
+        "1": {
+          "previous": 24352,
+          "current": 24352,
+          "delta": 0
+        },
+        "2": {
+          "previous": 71989,
+          "current": 72501,
+          "delta": 512
+        },
+        "3": {
+          "previous": 34736,
+          "current": 34736,
+          "delta": 0
+        },
+        "4": {
+          "previous": 49,
+          "current": 49,
+          "delta": 0
+        },
+        "5": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "6": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "7": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "8": {
+          "previous": 41272,
+          "current": 41784,
+          "delta": 512
+        },
+        "9": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "10": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "11": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "12": {
+          "previous": 10344,
+          "current": 10344,
+          "delta": 0
+        },
+        "13": {
+          "previous": 41451,
+          "current": 41963,
+          "delta": 512
+        },
+        "14": {
+          "previous": 24488,
+          "current": 24488,
+          "delta": 0
+        },
+        "15": {
+          "previous": 41203,
+          "current": 41715,
+          "delta": 512
+        }
+      },
+      "total_window_read_grants": 2048,
+      "first_rmu_output": {
+        "cycle": 663,
+        "path": "/tmp/dflash-q4-replay/run2/chip_5.log",
+        "line": 61,
+        "text": "[6630] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]"
+      },
+      "mlp_gate_up_readers": [
+        {
+          "file_path_id": 212,
+          "config_id": 22,
+          "location": [
+            0,
+            1
+          ],
+          "chip": 0
+        },
+        {
+          "file_path_id": 215,
+          "config_id": 23,
+          "location": [
+            7,
+            0
+          ],
+          "chip": 3
+        },
+        {
+          "file_path_id": 222,
+          "config_id": 24,
+          "location": [
+            3,
+            0
+          ],
+          "chip": 1
+        },
+        {
+          "file_path_id": 225,
+          "config_id": 25,
+          "location": [
+            3,
+            9
+          ],
+          "chip": 13
+        },
+        {
+          "file_path_id": 232,
+          "config_id": 26,
+          "location": [
+            5,
+            0
+          ],
+          "chip": 2
+        },
+        {
+          "file_path_id": 235,
+          "config_id": 27,
+          "location": [
+            5,
+            9
+          ],
+          "chip": 14
+        },
+        {
+          "file_path_id": 242,
+          "config_id": 28,
+          "location": [
+            0,
+            5
+          ],
+          "chip": 8
+        },
+        {
+          "file_path_id": 245,
+          "config_id": 29,
+          "location": [
+            7,
+            9
+          ],
+          "chip": 15
+        }
+      ],
+      "mlp_down_readers": [
+        {
+          "file_path_id": 260,
+          "config_id": 30,
+          "location": [
+            5,
+            0
+          ],
+          "chip": 2
+        },
+        {
+          "file_path_id": 263,
+          "config_id": 31,
+          "location": [
+            7,
+            9
+          ],
+          "chip": 15
+        },
+        {
+          "file_path_id": 266,
+          "config_id": 32,
+          "location": [
+            0,
+            5
+          ],
+          "chip": 8
+        },
+        {
+          "file_path_id": 269,
+          "config_id": 33,
+          "location": [
+            3,
+            9
+          ],
+          "chip": 13
+        }
+      ],
+      "classified_active_phase": "mlp_down",
+      "matched_full_rate_windows": {
+        "mlp_gate_up": {
+          "expected_grants_by_chip": {
+            "0": 256,
+            "3": 256,
+            "1": 256,
+            "13": 256,
+            "2": 256,
+            "14": 256,
+            "8": 256,
+            "15": 256
+          },
+          "first_sustained_window": [
+            181248,
+            182272
+          ],
+          "longest_sustained_run": [
+            181248,
+            277504,
+            94
+          ]
+        },
+        "mlp_down": {
+          "expected_grants_by_chip": {
+            "2": 512,
+            "15": 512,
+            "8": 512,
+            "13": 512
+          },
+          "first_sustained_window": [
+            279552,
+            280576
+          ],
+          "longest_sustained_run": [
+            279552,
+            292864,
+            13
+          ]
+        }
+      },
+      "graph_source_read_tiles": 395650,
+      "cumulative_read_grants": 327142,
+      "source_tiles_still_needed_at_least": 68508,
+      "original_work_source_read_tiles": 395650,
+      "original_work_80_percent_cycle_target": 247281.25,
+      "optimistic_completion_lower_bound_cycles": 326455.0,
+      "excess_over_original_work_80_percent_target_cycles": 79173.75,
+      "formula": "(aligned_cycle - first_RMU_output_cycle) + max(0, graph_source_read_tiles - cumulative_read_grants) / 2",
+      "assumptions": "First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
+    },
+    "q4kv4": {
+      "candidate": "q4kv4",
+      "captured_utc": "2026-09-28T06:29:19.105030+00:00",
+      "run_dir": "/tmp/dflash-q4kv4-post-replay/run2",
+      "reader_plan": "/tmp/dflash-q4kv4-post/dfsim_reader_hex_plan.json",
+      "packed_configs": "/tmp/dflash-q4kv4-post-replay/PackedConfigs.bsv",
+      "aligned_cycle": 211968,
+      "credit_window": [
+        210944,
+        211968
+      ],
+      "per_chip_credit_snapshots": {
+        "0": {
+          "previous": 81903,
+          "current": 82159,
+          "delta": 256
+        },
+        "1": {
+          "previous": 21045,
+          "current": 21301,
+          "delta": 256
+        },
+        "2": {
+          "previous": 10404,
+          "current": 10404,
+          "delta": 0
+        },
+        "3": {
+          "previous": 20379,
+          "current": 20635,
+          "delta": 256
+        },
+        "4": {
+          "previous": 30663,
+          "current": 30919,
+          "delta": 256
+        },
+        "5": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "6": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "7": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "8": {
+          "previous": 20547,
+          "current": 20803,
+          "delta": 256
+        },
+        "9": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "10": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "11": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "12": {
+          "previous": 20366,
+          "current": 20622,
+          "delta": 256
+        },
+        "13": {
+          "previous": 10247,
+          "current": 10247,
+          "delta": 0
+        },
+        "14": {
+          "previous": 20428,
+          "current": 20684,
+          "delta": 256
+        },
+        "15": {
+          "previous": 31411,
+          "current": 31667,
+          "delta": 256
+        }
+      },
+      "total_window_read_grants": 2048,
+      "first_rmu_output": {
+        "cycle": 663,
+        "path": "/tmp/dflash-q4kv4-post-replay/run2/chip_3.log",
+        "line": 91,
+        "text": "[6630] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]"
+      },
+      "mlp_gate_up_readers": [
+        {
+          "file_path_id": 381,
+          "config_id": 25,
+          "location": [
+            7,
+            9
+          ],
+          "chip": 15
+        },
+        {
+          "file_path_id": 384,
+          "config_id": 26,
+          "location": [
+            7,
+            0
+          ],
+          "chip": 3
+        },
+        {
+          "file_path_id": 391,
+          "config_id": 27,
+          "location": [
+            0,
+            7
+          ],
+          "chip": 12
+        },
+        {
+          "file_path_id": 394,
+          "config_id": 28,
+          "location": [
+            5,
+            9
+          ],
+          "chip": 14
+        },
+        {
+          "file_path_id": 401,
+          "config_id": 29,
+          "location": [
+            3,
+            0
+          ],
+          "chip": 1
+        },
+        {
+          "file_path_id": 404,
+          "config_id": 30,
+          "location": [
+            0,
+            3
+          ],
+          "chip": 4
+        },
+        {
+          "file_path_id": 411,
+          "config_id": 31,
+          "location": [
+            0,
+            5
+          ],
+          "chip": 8
+        },
+        {
+          "file_path_id": 414,
+          "config_id": 32,
+          "location": [
+            0,
+            1
+          ],
+          "chip": 0
+        }
+      ],
+      "mlp_down_readers": [
+        {
+          "file_path_id": 429,
+          "config_id": 33,
+          "location": [
+            3,
+            0
+          ],
+          "chip": 1
+        },
+        {
+          "file_path_id": 432,
+          "config_id": 34,
+          "location": [
+            0,
+            7
+          ],
+          "chip": 12
+        },
+        {
+          "file_path_id": 435,
+          "config_id": 35,
+          "location": [
+            0,
+            3
+          ],
+          "chip": 4
+        },
+        {
+          "file_path_id": 438,
+          "config_id": 36,
+          "location": [
+            0,
+            5
+          ],
+          "chip": 8
+        }
+      ],
+      "classified_active_phase": "mlp_gate_up",
+      "matched_full_rate_windows": {
+        "mlp_gate_up": {
+          "expected_grants_by_chip": {
+            "15": 256,
+            "3": 256,
+            "12": 256,
+            "14": 256,
+            "1": 256,
+            "4": 256,
+            "8": 256,
+            "0": 256
+          },
+          "first_sustained_window": [
+            130048,
+            131072
+          ],
+          "longest_sustained_run": [
+            130048,
+            211968,
+            80
+          ]
+        },
+        "mlp_down": {
+          "expected_grants_by_chip": {
+            "1": 512,
+            "12": 512,
+            "4": 512,
+            "8": 512
+          },
+          "first_sustained_window": null,
+          "longest_sustained_run": null
+        }
+      },
+      "graph_source_read_tiles": 396315,
+      "cumulative_read_grants": 269441,
+      "source_tiles_still_needed_at_least": 126874,
+      "original_work_source_read_tiles": 395650,
+      "original_work_80_percent_cycle_target": 247281.25,
+      "optimistic_completion_lower_bound_cycles": 274742.0,
+      "excess_over_original_work_80_percent_target_cycles": 27460.75,
+      "formula": "(aligned_cycle - first_RMU_output_cycle) + max(0, graph_source_read_tiles - cumulative_read_grants) / 2",
+      "assumptions": "First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
+    },
+    "ow2": {
+      "candidate": "ow2",
+      "captured_utc": "2026-09-28T06:29:19.545102+00:00",
+      "run_dir": "/tmp/dflash-q4kv4-post-ow2-replay/run2",
+      "reader_plan": "/tmp/dflash-q4kv4-post-ow2-closure/dfsim_reader_hex_plan.json",
+      "packed_configs": "/tmp/dflash-q4kv4-post-ow2-replay/PackedConfigs.bsv",
+      "aligned_cycle": 175104,
+      "credit_window": [
+        174080,
+        175104
+      ],
+      "per_chip_credit_snapshots": {
+        "0": {
+          "previous": 53321,
+          "current": 53833,
+          "delta": 512
+        },
+        "1": {
+          "previous": 16399,
+          "current": 16655,
+          "delta": 256
+        },
+        "2": {
+          "previous": 10429,
+          "current": 10429,
+          "delta": 0
+        },
+        "3": {
+          "previous": 16415,
+          "current": 16671,
+          "delta": 256
+        },
+        "4": {
+          "previous": 26660,
+          "current": 26916,
+          "delta": 256
+        },
+        "5": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "6": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "7": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "8": {
+          "previous": 26777,
+          "current": 27033,
+          "delta": 256
+        },
+        "9": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "10": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "11": {
+          "previous": 0,
+          "current": 0,
+          "delta": 0
+        },
+        "12": {
+          "previous": 10993,
+          "current": 10993,
+          "delta": 0
+        },
+        "13": {
+          "previous": 37536,
+          "current": 37792,
+          "delta": 256
+        },
+        "14": {
+          "previous": 20700,
+          "current": 20700,
+          "delta": 0
+        },
+        "15": {
+          "previous": 16382,
+          "current": 16638,
+          "delta": 256
+        }
+      },
+      "total_window_read_grants": 2048,
+      "first_rmu_output": {
+        "cycle": 663,
+        "path": "/tmp/dflash-q4kv4-post-ow2-replay/run2/chip_12.log",
+        "line": 144,
+        "text": "[6630] RMU[1,1] DATA_OUT: enqueued tile to output_fifos[0]"
+      },
+      "mlp_gate_up_readers": [
+        {
+          "file_path_id": 378,
+          "config_id": 26,
+          "location": [
+            3,
+            9
+          ],
+          "chip": 13
+        },
+        {
+          "file_path_id": 381,
+          "config_id": 27,
+          "location": [
+            7,
+            9
+          ],
+          "chip": 15
+        },
+        {
+          "file_path_id": 388,
+          "config_id": 28,
+          "location": [
+            3,
+            0
+          ],
+          "chip": 1
+        },
+        {
+          "file_path_id": 391,
+          "config_id": 29,
+          "location": [
+            7,
+            0
+          ],
+          "chip": 3
+        },
+        {
+          "file_path_id": 398,
+          "config_id": 30,
+          "location": [
+            1,
+            0
+          ],
+          "chip": 0
+        },
+        {
+          "file_path_id": 401,
+          "config_id": 31,
+          "location": [
+            0,
+            1
+          ],
+          "chip": 0
+        },
+        {
+          "file_path_id": 408,
+          "config_id": 32,
+          "location": [
+            0,
+            5
+          ],
+          "chip": 8
+        },
+        {
+          "file_path_id": 411,
+          "config_id": 33,
+          "location": [
+            0,
+            3
+          ],
+          "chip": 4
+        }
+      ],
+      "mlp_down_readers": [
+        {
+          "file_path_id": 426,
+          "config_id": 34,
+          "location": [
+            3,
+            0
+          ],
+          "chip": 1
+        },
+        {
+          "file_path_id": 429,
+          "config_id": 35,
+          "location": [
+            0,
+            5
+          ],
+          "chip": 8
+        },
+        {
+          "file_path_id": 432,
+          "config_id": 36,
+          "location": [
+            5,
+            9
+          ],
+          "chip": 14
+        },
+        {
+          "file_path_id": 435,
+          "config_id": 37,
+          "location": [
+            3,
+            9
+          ],
+          "chip": 13
+        }
+      ],
+      "classified_active_phase": "mlp_gate_up",
+      "matched_full_rate_windows": {
+        "mlp_gate_up": {
+          "expected_grants_by_chip": {
+            "13": 256,
+            "15": 256,
+            "1": 256,
+            "3": 256,
+            "0": 512,
+            "8": 256,
+            "4": 256
+          },
+          "first_sustained_window": [
+            109568,
+            110592
+          ],
+          "longest_sustained_run": [
+            109568,
+            175104,
+            64
+          ]
+        },
+        "mlp_down": {
+          "expected_grants_by_chip": {
+            "1": 512,
+            "8": 512,
+            "14": 512,
+            "13": 512
+          },
+          "first_sustained_window": null,
+          "longest_sustained_run": null
+        }
+      },
+      "graph_source_read_tiles": 396315,
+      "cumulative_read_grants": 237660,
+      "source_tiles_still_needed_at_least": 158655,
+      "original_work_source_read_tiles": 395650,
+      "original_work_80_percent_cycle_target": 247281.25,
+      "optimistic_completion_lower_bound_cycles": 253768.5,
+      "excess_over_original_work_80_percent_target_cycles": 6487.25,
+      "formula": "(aligned_cycle - first_RMU_output_cycle) + max(0, graph_source_read_tiles - cumulative_read_grants) / 2",
+      "assumptions": "First RMU output is an upper bound on program start; every cumulative grant is treated as useful; remaining reads use the full two-tile/cycle shared credit pool; future compute, write, routing, and reconfiguration are free."
+    }
+  }
+}

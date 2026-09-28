@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Audit live DFlash MLP reader activation and a conservative completion bound.
+
+Usage: python audit_live_mlp.py NAME REPLAY_ROOT READER_PLAN --output report.json
+REPLAY_ROOT contains PackedConfigs.bsv, runtime-config2.json, and run2/chip_*.log.
+The command reads logs without changing the running simulation.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import datetime
+import json
+import re
+from pathlib import Path
+
+
+CONFIG = re.compile(r'ReconfigurableIO_3META_Config config_(\d+) = (.*?)(?=\n };)', re.S)
+FILE_ID = re.compile(r'file_path_id: (\d+)')
+LOCATION = re.compile(r'placement: tagged Valid Location\{ x: fromInteger\((\d+)\), y: fromInteger\((\d+)\)')
+CREDIT = re.compile(r'^\[OC_CREDIT\] cc=(\d+) rd_grants=(\d+)', re.M)
+DATA_OUT = re.compile(r'^\[(\d+)\] RMU\[.*?DATA_OUT:', re.M)
+
+
+def audit(name: str, root: Path, plan_path: Path, original_reads: int) -> dict:
+    plan = json.loads(plan_path.read_text())
+    source_reads = sum(int(row['total_tiles']) for row in plan)
+    mlp_ids = {int(row['file_path_id']) for row in plan if row['total_tiles'] == 24_320}
+    assert len(mlp_ids) == 12, (name, len(mlp_ids))
+
+    runtime = json.loads((root / 'runtime-config2.json').read_text())
+    nodes = runtime['nodes']
+    placements = []
+    for match in CONFIG.finditer((root / 'PackedConfigs.bsv').read_text()):
+        body = match.group(2)
+        file_id = FILE_ID.search(body)
+        location = LOCATION.search(body)
+        if not file_id or not location or int(file_id.group(1)) not in mlp_ids:
+            continue
+        x, y = map(int, location.groups())
+        chips = [i for i, node in enumerate(nodes)
+                 if node['x'] <= x < node['x'] + node['width']
+                 and node['y'] <= y < node['y'] + node['height']]
+        assert len(chips) == 1, (name, x, y, chips)
+        placements.append(dict(file_path_id=int(file_id.group(1)),
+                               config_id=int(match.group(1)), location=[x, y],
+                               chip=chips[0]))
+    assert len(placements) == 12, (name, len(placements))
+    assert {row['file_path_id'] for row in placements} == mlp_ids
+
+    samples: dict[int, dict[int, int]] = {}
+    first_output = None
+    run = root / 'run2'
+    for path in sorted(run.glob('chip_*.log')):
+        chip = int(path.stem.split('_')[1])
+        text = path.read_text(errors='replace')
+        samples[chip] = {int(cc): int(reads) for cc, reads in CREDIT.findall(text)}
+        for number, line in enumerate(text.splitlines(), 1):
+            match = DATA_OUT.match(line)
+            if match:
+                candidate = dict(cycle=int(match.group(1)) // 10,
+                                 path=str(path), line=number, text=line)
+                if first_output is None or candidate['cycle'] < first_output['cycle']:
+                    first_output = candidate
+                break
+    assert len(samples) == len(nodes) == 16 and first_output is not None
+
+    # Use the latest common sampled cycle so every chip's cumulative count is
+    # aligned. A later sample on one chip is intentionally excluded.
+    cycle = min(max(rows) for rows in samples.values())
+    assert all(cycle in rows and cycle - 1024 in rows for rows in samples.values())
+    per_chip = {str(chip): dict(previous=rows[cycle - 1024],
+                                current=rows[cycle],
+                                delta=rows[cycle] - rows[cycle - 1024])
+                for chip, rows in sorted(samples.items())}
+    active = {int(chip): row['delta'] for chip, row in per_chip.items() if row['delta']}
+    gate, down = placements[:8], placements[8:]
+    gate_chips = {row['chip'] for row in gate}
+    down_chips = {row['chip'] for row in down}
+    if set(active) == down_chips and set(active.values()) == {512}:
+        phase = 'mlp_down'
+    elif set(active) == gate_chips and set(active.values()).issubset({256, 512}):
+        phase = 'mlp_gate_up'
+    else:
+        phase = 'unclassified'
+    assert phase != 'unclassified', (name, cycle, active, gate_chips, down_chips)
+
+    # A sustained exact per-chip credit pattern identifies the MLP reader
+    # phase without inferring it from cumulative reads or elapsed time.
+    expected = {'mlp_gate_up': {chip: count * 256 for chip, count in
+                                Counter(row['chip'] for row in gate).items()},
+                'mlp_down': {chip: count * 512 for chip, count in
+                             Counter(row['chip'] for row in down).items()}}
+    common_cycles = sorted(set.intersection(*(set(row) for row in samples.values())))
+    matches = {name: [] for name in expected}
+    for cc in common_cycles:
+        if not all(cc - 1024 in row for row in samples.values()):
+            continue
+        change = {chip: row[cc] - row[cc - 1024] for chip, row in samples.items()
+                  if row[cc] != row[cc - 1024]}
+        for label, wanted in expected.items():
+            if change == wanted:
+                matches[label].append(cc)
+    matched_windows = {}
+    for label, ends in matches.items():
+        runs: list[list[int]] = []
+        for end in ends:
+            if not runs or end != runs[-1][-1] + 1024:
+                runs.append([end])
+            else:
+                runs[-1].append(end)
+        sustained = [row for row in runs if len(row) >= 3]
+        longest = max(sustained, key=len) if sustained else None
+        matched_windows[label] = dict(expected_grants_by_chip=expected[label],
+                                      first_sustained_window=(
+                                          [sustained[0][0] - 1024, sustained[0][0]]
+                                          if sustained else None),
+                                      longest_sustained_run=(
+                                          [longest[0] - 1024, longest[-1], len(longest)]
+                                          if longest else None))
+
+    grants = sum(row['current'] for row in per_chip.values())
+    remaining = max(0, source_reads - grants)
+    # Program start precedes the first observed RMU output. Every read grant
+    # is provisionally counted as useful, making the remaining-work term as
+    # small as possible. Shared read capacity is 2 tiles per cycle.
+    completion_floor = cycle - first_output['cycle'] + remaining / 2
+    original_work_target = (original_reads / 2) / 0.8
+    return dict(candidate=name, captured_utc=datetime.datetime.now(
+                    datetime.timezone.utc).isoformat(),
+                run_dir=str(run), reader_plan=str(plan_path),
+                packed_configs=str(root / 'PackedConfigs.bsv'),
+                aligned_cycle=cycle, credit_window=[cycle - 1024, cycle],
+                per_chip_credit_snapshots=per_chip,
+                total_window_read_grants=sum(row['delta'] for row in per_chip.values()),
+                first_rmu_output=first_output,
+                mlp_gate_up_readers=gate, mlp_down_readers=down,
+                classified_active_phase=phase,
+                matched_full_rate_windows=matched_windows,
+                graph_source_read_tiles=source_reads,
+                cumulative_read_grants=grants,
+                source_tiles_still_needed_at_least=remaining,
+                original_work_source_read_tiles=original_reads,
+                original_work_80_percent_cycle_target=original_work_target,
+                optimistic_completion_lower_bound_cycles=completion_floor,
+                excess_over_original_work_80_percent_target_cycles=(
+                    completion_floor - original_work_target),
+                formula='(aligned_cycle - first_RMU_output_cycle) + '
+                        'max(0, graph_source_read_tiles - cumulative_read_grants) / 2',
+                assumptions='First RMU output is an upper bound on program start; '
+                            'every cumulative grant is treated as useful; '
+                            'remaining reads use the full two-tile/cycle shared credit pool; '
+                            'future compute, write, routing, and reconfiguration are free.')
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('name')
+    parser.add_argument('replay_root', type=Path)
+    parser.add_argument('reader_plan', type=Path)
+    parser.add_argument('--original-reads', type=int, default=395_650)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    result = audit(args.name, args.replay_root, args.reader_plan,
+                   args.original_reads)
+    rendered = json.dumps(result, indent=2) + '\n'
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered)
+    else:
+        print(rendered, end='')
+
+
+if __name__ == '__main__':
+    main()
