@@ -1,0 +1,15 @@
+{
+  "probe": "external-read-cap-sensitivity",
+  "read_refill": 128,
+  "write_refill": 1,
+  "baseline_execution_cycles": 14061,
+  "command": [
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/new-models-main-integration/elasticy/sim/dam/runtime/target/release/elasticy-dam",
+    "fabric",
+    "/tmp/model-performance/mamba-read128/runtime-config.json"
+  ],
+  "runtime_sha256": "7b6b3b50e8c8d2b3acd6bca398d5efdec2e9af8ad4040b3e4d2671eb1b270d6f",
+  "status": "finished",
+  "exit_code": 0,
+  "wall_seconds": 112.00506833399413
+}
