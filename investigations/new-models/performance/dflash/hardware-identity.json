@@ -1,0 +1,113 @@
+{
+  "comparison": "All three DFlash candidate runtime topologies/settings and both executable wrapper/shared-library hashes match baseline phase-boundary-volume-audit.json. This is a live-run check, not post-completion verification.",
+  "baseline_source": "reports/phase-boundary-volume-audit.json",
+  "classes": [
+    {
+      "cache": "/tmp/model-stall-diagnostics/7fcd6893fd9d",
+      "node_sha256": "f7d4cee1240ac18cffd333845b8f2a3fbca8cc05aa3bc85587a2064d68cceb8f",
+      "node.so_sha256": "b176b5dfe0598d56de666a7b3a64e6d621a0357f71c81c3d4e8150ccb1af9129"
+    },
+    {
+      "cache": "/tmp/model-stall-diagnostics/9ea74373ac1d",
+      "node_sha256": "585961fe8d55c92edc3ce7b54d6b9a864b27728e31fefc6952f4d6f4e4997d80",
+      "node.so_sha256": "5e311d53b8bcabe73b249541ff6c19e2113d7ca6ebcb3541d6ee94792ac31e3d"
+    },
+    {
+      "cache": "/tmp/model-stall-diagnostics/9f18c063a521",
+      "node_sha256": "926bc3c6c9642260f44cf31f792582c7ad679005a863bc621e6e2271b8d4b2b6",
+      "node.so_sha256": "a99060e26a1cb08a28cf29a91dcd0369981a7ab3db83ea8ed09297d7fe1cd708"
+    },
+    {
+      "cache": "/tmp/model-stall-diagnostics/b7be448516fc",
+      "node_sha256": "9f943713cc9752d141a6032758f9121588df9894afb0066b6781e966b54d7acb",
+      "node.so_sha256": "a1da90fdf61ef7e8c9c435261aa65822e80da125f5990802b51f5826465ac6cc"
+    },
+    {
+      "cache": "/tmp/model-stall-diagnostics/ec570e0daf5a",
+      "node_sha256": "3a17c6f51b07ead5ad51cb09316fbac6985b6b7a585bc5f26f58809a6a9ede72",
+      "node.so_sha256": "b28bf2e60795b6392dd22dc321c4d57698f70bc43ffd8caacc41ab2c04fb4bb1"
+    },
+    {
+      "cache": "/tmp/model-stall-diagnostics/fd1680d1a667",
+      "node_sha256": "5925a81158aa5308feb9ced28cccefdfdd69755b20185772f161c4d7e7450d1d",
+      "node.so_sha256": "7887c1c3107bab03241b1b13a8f653bc9692c72e3d98aade8080423a83a88067"
+    }
+  ],
+  "candidates": {
+    "dflash-q4-replay": {
+      "matches_baseline_fields": [
+        "transport_mode",
+        "scalar_bits",
+        "opt_level",
+        "link_mode",
+        "grid_x",
+        "grid_y",
+        "grid_n",
+        "chiplet",
+        "credits",
+        "period",
+        "bypass",
+        "epoch_cycles",
+        "quiet_cycles",
+        "design",
+        "nodes",
+        "links",
+        "design_mode",
+        "offchip_read_refill",
+        "offchip_write_refill",
+        "offchip_refill_period"
+      ],
+      "node_count": 16
+    },
+    "dflash-q4kv4-post-replay": {
+      "matches_baseline_fields": [
+        "transport_mode",
+        "scalar_bits",
+        "opt_level",
+        "link_mode",
+        "grid_x",
+        "grid_y",
+        "grid_n",
+        "chiplet",
+        "credits",
+        "period",
+        "bypass",
+        "epoch_cycles",
+        "quiet_cycles",
+        "design",
+        "nodes",
+        "links",
+        "design_mode",
+        "offchip_read_refill",
+        "offchip_write_refill",
+        "offchip_refill_period"
+      ],
+      "node_count": 16
+    },
+    "dflash-q4kv4-post-ow2-replay": {
+      "matches_baseline_fields": [
+        "transport_mode",
+        "scalar_bits",
+        "opt_level",
+        "link_mode",
+        "grid_x",
+        "grid_y",
+        "grid_n",
+        "chiplet",
+        "credits",
+        "period",
+        "bypass",
+        "epoch_cycles",
+        "quiet_cycles",
+        "design",
+        "nodes",
+        "links",
+        "design_mode",
+        "offchip_read_refill",
+        "offchip_write_refill",
+        "offchip_refill_period"
+      ],
+      "node_count": 16
+    }
+  }
+}
