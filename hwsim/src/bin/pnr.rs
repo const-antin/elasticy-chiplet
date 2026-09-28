@@ -34,7 +34,7 @@ use hwsim::hwsim::passes::{
 };
 use hwsim::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
-    buffer_scan_fold_streams, compute_group_ctxs,
+    buffer_scan_fold_streams, compute_group_ctxs, retarget_one_buffer_to_mmu,
     derive_phases_from_color_dag, phase_concat, phase_declared, read_phases_from_pb, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
@@ -207,12 +207,18 @@ fn run_pipeline(
 
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
-    let (all_nodes, safe_packed) = run_packing_for_phases(graph, &phase_contexts);
+    let (all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
+    let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
+    if let Some(value) = std::env::var_os("HWSIM_PMU_ONLY_MMU_CONTEXT") {
+        let context = value.to_str().and_then(|s| s.parse::<usize>().ok())
+            .expect("HWSIM_PMU_ONLY_MMU_CONTEXT must be a nonnegative context index");
+        retarget_one_buffer_to_mmu(&all_nodes, &mut safe_packed, &group_ctxs, context)
+            .unwrap_or_else(|e| panic!("PMU-only MMU hand placement failed: {e}"));
+    }
     let output_name = format!("{out_dir}/graph");
     write_packing_dot(&output_name, &all_nodes, &safe_packed);
     write_packing_summary(&output_name, &safe_packed);
 
-    let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
     if std::env::var_os("HWSIM_DUMP_PACKING_DETAILS").is_some() {
         let details: Vec<_> = safe_packed.iter().enumerate().map(|(gid, (name, ids, types))| {
             serde_json::json!({"group": gid, "context": group_ctxs[gid],

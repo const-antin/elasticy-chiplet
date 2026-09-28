@@ -115,6 +115,41 @@ pub struct PackedPhaseGraph {
     pub group_ctxs: Vec<usize>,
 }
 
+/// Opt-in hand placement: move one ordinary, closed buffer to an MMU's PMU.
+/// Run before phase classification so native demand AND carried reservations
+/// use the same physical tile type as codegen. Node metadata stays untouched.
+pub fn retarget_one_buffer_to_mmu(
+    nodes: &NodeVec, groups: &mut PackedGroups, contexts: &[usize], context: usize,
+) -> Result<(usize, usize), String> {
+    use crate::hwsim::graph::nodes::Bufferize;
+    use crate::hwsim::passes::port_assignment;
+    let template = hardware_groups().into_iter()
+        .find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
+    let mut eligible = Vec::new();
+    for (gid, (name, ids, _)) in groups.iter().enumerate() {
+        if contexts[gid] != context || name != "PMU_3META_COMPUTE" || ids.len() != 1 { continue; }
+        let nid = ids[0];
+        let Some(b) = nodes[nid].as_any().downcast_ref::<Bufferize>() else { continue; };
+        if b.data_inputs.len() != 1 || b.data_outputs.len() != 1
+            || b.token_outputs.len() != 1 || b.token_requests != b.token_outputs
+            || b.passthrough || b.transpose || !b.permute.is_empty()
+            || b.accum_rank.is_some() || b.accum_fn.is_some()
+            || b.retile.is_some() || b.retile_tile_dims.is_some() || b.parallel_reorder.is_some()
+            || nodes.iter().enumerate().any(|(i, n)| i != nid && n.get_inputs().contains(&b.token_outputs[0]))
+        { continue; }
+        if port_assignment::group_fits_ports(nodes, ids, &template.types, 4) {
+            eligible.push((b.id, nid, gid));
+        }
+    }
+    eligible.sort_unstable();
+    let &(id, nid, gid) = eligible.first().ok_or_else(|| format!(
+        "context {context} has no port-compatible singleton ordinary Bufferize with closed reference loop"))?;
+    groups[gid].0 = template.name;
+    groups[gid].2 = template.types;
+    eprintln!("PMU-only MMU hand placement: context={context} group={gid} node_index={nid} Bufferize#{id}");
+    Ok((gid, nid))
+}
+
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).
@@ -2600,6 +2635,64 @@ fn run_bluespec_codegen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handpack_single_buffer_mmu_preserves_ports_and_physical_cost() {
+        use crate::hwsim::graph::{nodes, tile::SymTileDim};
+        use crate::hwsim::passes::port_assignment;
+        let input = ChannelID::new();
+        let output = ChannelID::new();
+        let token = ChannelID::new();
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+        let buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![input], vec![token], vec![token], vec![output],
+            3, vec![], false, None, nodes::next_id(), tile.clone());
+        let mut graph: NodeVec = vec![Box::new(buffer),
+            Box::new(nodes::AddressReader::new_with_tile_size(input, 0, tile,
+                vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(1)], false, crate::hwsim::scalar::Scalar::FP32(0.0))),
+            Box::new(nodes::Printer::new(output))];
+        let templates = hardware_groups();
+        let pmu = templates.iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let io = templates.iter().find(|t| t.name == "IO_3META").unwrap();
+        let mut groups = vec![(pmu.name.clone(), vec![0], pmu.types.clone()),
+            (io.name.clone(), vec![1], io.types.clone()),
+            (io.name.clone(), vec![2], io.types.clone())];
+        assert!(retarget_one_buffer_to_mmu(&graph, &mut groups, &[5,4,6], 4).is_err());
+        let before = format!("{:?}", graph[0]);
+        assert_eq!(retarget_one_buffer_to_mmu(&graph, &mut groups, &[5,4,6], 5).unwrap(), (0,0));
+        assert_eq!(format!("{:?}", graph[0]), before);
+        assert_eq!(groups[0].1, vec![0]);
+        let (physical, _) = placer::extract_problem(&graph, &groups);
+        assert_eq!(physical[0].tile_type, TileType::MMU);
+        let crossing = ContextCrossing {
+            prod_idx: 0, cons_idx: 2, ch: output, prod_group: 0, cons_group: 2,
+            prod_ctx: 5, cons_ctx: 6, kind: CrossingKind::ForwardBuffered,
+        };
+        let (_, reservations, _) = plan_phases(
+            &[bundle("producer", &[5]), bundle("consumer", &[6])], &[crossing], &[None],
+            &[demand(&[(TileType::CU,1),(TileType::MMU,1)]), demand(&[(TileType::CU,1)])],
+            &physical.iter().map(|g| g.tile_type).collect::<Vec<_>>(),
+            &cap(&[(TileType::CU,1),(TileType::MMU,1),(TileType::PMU,0)]),
+        ).unwrap();
+        assert_eq!(reservations[0].tile_type, TileType::MMU);
+        assert_eq!(reservations[0].hold_through_phase, 1);
+        let ports = port_assignment::assign_ports(&graph, &groups, 4);
+        assert!(ports.ch_to_dst.contains_key(&input));
+        assert!(ports.ch_to_port.contains_key(&output));
+        assert!(!ports.ch_to_port.contains_key(&token));
+        let dir = std::env::temp_dir().join(format!("handpack-buffer-mmu-{}", std::process::id()));
+        let mut codegen = ConvertPackedToDynamicBluespecPass::new(16, dir.to_string_lossy().into_owned());
+        codegen.convert_to_bluespec(&graph, &groups, &(0..3).map(|g| (g,(0,g))).collect());
+        let bsv = std::fs::read_to_string(dir.join("PackedConfigs.bsv")).unwrap();
+        assert!(bsv.contains("internal PMU token loop; no physical port"));
+        assert!(bsv.contains("MATMUL_2BUF_1BUF"));
+        std::fs::remove_dir_all(dir).unwrap();
+        groups[0] = (pmu.name.clone(), vec![0], pmu.types.clone());
+        // An exposed reference is ineligible even if data ports would fit.
+        graph.push(Box::new(nodes::Printer::new(token)));
+        assert!(retarget_one_buffer_to_mmu(&graph, &mut groups, &[5,4,6], 5).is_err());
+    }
 
     fn cap(pairs: &[(TileType, usize)]) -> HashMap<TileType, usize> {
         pairs.iter().copied().collect()
