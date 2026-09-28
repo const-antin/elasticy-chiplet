@@ -118,3 +118,15 @@ It also omits internal operator streams, startup and dependencies. It must not
 be interpreted as an achievable target or a complete no-congestion floor.
 The root agent is separately adding exact per-physical-MMU work; in particular,
 DFlash K/V projection assigns substantial work to only two MMUs.
+
+## Eight-swap follow-up
+
+The root agent's offline greedy sequence lowers predicted max link volume to
+1,920 and total tile-hops to119,032. All eight same-type/single-phase relocations
+passed the independent operator/identity/target audit and complete hardware run.
+Measured execution is13,365cycles:17cycles slower than the first swap's13,348,
+with identical15,540read and459write grants. Keep the single-swap candidate.
+The result demonstrates that aggregate whole-phase load is a heuristic: it omits
+dependency timing and scheduling interactions. `mamba-greedy-result.json` records
+the non-selected run; `swap_configs.py --config` chains isolated swaps while
+checking original phase lifetimes and current full identities at each step.

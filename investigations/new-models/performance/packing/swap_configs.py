@@ -3,8 +3,8 @@ Swap complete physical identities (location, SID, local configuration order) and
 rewrite all target identities globally, preserving every destination port.
 """
 import argparse,collections,hashlib,json,pathlib,re
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('placement',type=pathlib.Path);p.add_argument('first',type=int);p.add_argument('second',type=int);p.add_argument('--output',required=True,type=pathlib.Path);a=p.parse_args()
-s=(a.placement/'graph/PackedConfigs.bsv').read_text()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('placement',type=pathlib.Path);p.add_argument('first',type=int);p.add_argument('second',type=int);p.add_argument('--output',required=True,type=pathlib.Path);p.add_argument('--config',type=pathlib.Path,help='previous isolated configuration when applying a swap sequence');a=p.parse_args()
+s=(a.config or a.placement/'graph/PackedConfigs.bsv').read_text()
 pat=re.compile(r'(Reconfigurable\w+_Config config_(\d+) = Reconfigurable\w+_Config \{.*?\n \};)',re.S)
 blocks={int(m[1]):m[0] for m in pat.findall(s)}
 # top-level id has leading newline; nested TargetLoc IDs must not match it.
