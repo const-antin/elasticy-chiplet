@@ -5451,16 +5451,27 @@ module mkBSV_PMU#(
         $display("[%0t] PMU[%0d,%0d] BUG RETIRE_Q_PUSH_DROPPED", $time, px, py);
     endrule
 
+    // Parallel store refs announce row-group readiness. Exposing one during
+    // an active sub-block lets lookahead spend it as a read-continuation ref;
+    // the displaced continuation can then be overwritten by the next do_ack.
+    // Admit store refs only at first-pass row-group boundaries. Replays and
+    // intra-group steps are driven by the read-side continuation slot.
+    function Bool storeTokenVisible();
+        return isValid(rg_pending_token_out[0])
+            && (!rg_parallel_active || (!rg_pr_reading
+                && !isValid(rg_next_to_dequeue) && rg_pr_chunk_col == 0
+                && rg_internal_repeat_ctr == 0));
+    endfunction
     Wire#(Bool) w_store_token_visible <- mkDWire(False);
     rule snapshot_store_token_visible;
-        w_store_token_visible <= isValid(rg_pending_token_out[0]);
+        w_store_token_visible <= storeTokenVisible();
     endrule
 
     PulseWire ack_token_out <- mkPulseWire;
     (* fire_when_enabled *)
     rule do_ack_token_out if (ack_token_out);
         // dataout() emits only ONE token, prioritizing the store-side
-        // rg_pending_token_out over the read-side rg_par_pending_token. Clear
+        // eligible rg_pending_token_out over the read-side rg_par_pending_token. Clear
         // only the one that was actually emitted; clearing both would silently
         // drop the lower-priority read self-loop ref when the two contend in the
         // same cycle (store m-group head vs read chunk-col/section ref), stalling
@@ -5630,7 +5641,8 @@ module mkBSV_PMU#(
             // A store ref becomes visible only after its terminal metadata update
             // has been scheduled. Read-side continuation refs are already registered.
             // do_ack_token_out must use this same store-priority snapshot.
-            Maybe#(TokenOut) tok_val = rg_pending_token_out[0];
+            Maybe#(TokenOut) tok_val = storeTokenVisible()
+                ? rg_pending_token_out[0] : tagged Invalid;
             if (!isValid(tok_val))
                 tok_val = rg_par_pending_token;
             if (rg_shuffle && isValid(rg_shuffle_index_out))
