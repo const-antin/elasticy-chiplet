@@ -52,13 +52,22 @@ endmodule
 // A lane that must stay silent: nothing leaves, and an arrival means the
 // driver's lane map disagrees with this node's layout.
 module mkUnusedSpillLane#(String name)(SpillLane#(t)) provisos (Bits#(t, tw));
+    // Bluesim fires rules during reset with BDPI calls suppressed, so a node's
+    // lane rules offer garbage from an unset frame; only arrivals after reset
+    // are traffic.
+    Reg#(Bool) live <- mkReg(False);
+    rule arm (!live);
+        live <= True;
+    endrule
     interface SendCommit out;
         method t dataout() if (False) = ?;
         method Action ack() = noAction;
     endinterface
     method ActionValue#(Bool) try_put(t value);
-        $display("FAIL: traffic on unused spill lane %s", name);
-        $finish(1);
+        if (live) begin
+            $display("FAIL: traffic on unused spill lane %s", name);
+            $finish(1);
+        end
         return True;
     endmethod
 endmodule
