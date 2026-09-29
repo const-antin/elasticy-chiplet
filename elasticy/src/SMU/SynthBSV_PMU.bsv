@@ -76,6 +76,7 @@ interface SynthBSV_PMU_IFC;
     method Bool streams_empty();
     method Action print_stats();
     method Bool has_remote_output();
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
     method Bool offchip_read_credit_wanted();
     method Bool offchip_write_credit_wanted();
     (* always_ready, always_enabled *)
@@ -314,6 +315,7 @@ module mkSynthBSV_PMU#(
     method Bool streams_empty() = !transaction_busy;
     method Action print_stats() = pmu.print_stats();
     method Bool has_remote_output() = pmu.has_remote_output();
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = pmu.set_spill_origin(x, y, cross_dirs);
     method Bool offchip_read_credit_wanted() = pmu.offchip_read_credit_wanted();
     method Bool offchip_write_credit_wanted() = pmu.offchip_write_credit_wanted();
     method Action offchip_read_credit_grant(Bool g) = pmu.offchip_read_credit_grant(g);

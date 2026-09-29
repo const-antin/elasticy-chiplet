@@ -10,7 +10,7 @@ import NodeLayout::*;
 // PMU-specific field-width types, derived from compile-time parameters
 // ============================================================================
 
-typedef TMax#(1, TLog#(TMax#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT))) PMU_COORD_SZ;
+typedef TMax#(1, TLog#(TMax#(CHIP_NEIGHBOR_WIDTH, CHIP_NEIGHBOR_HEIGHT))) PMU_COORD_SZ;
 typedef TMax#(1, TLog#(TMax#(SETS, OFFCHIP_SETS)))     PMU_SET_SZ;
 typedef TMax#(1, TLog#(TMax#(FRAMES_PER_SET, OFFCHIP_FRPS))) PMU_IDX_SZ;
 
@@ -127,25 +127,12 @@ typedef 4 NUM_DIRS;
 (* noinline *)
 function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
                                           PMUCoord tx, PMUCoord ty);
-`ifdef NODE_LAYOUT
-    // Keep the validity tag and direction packed across the priority mux.
-    Bit#(3) result = 0;
-    for (Integer source = 0; source < valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS); source = source + 1) begin
-        for (Integer target = 0; target < valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS); target = target + 1) begin
-            Integer direction = layout_neighbor_route(source * valueOf(LAYOUT_NUM_NEIGHBOR_ENDPOINTS) + target);
-            if (direction >= 0 && fx == fromInteger(layout_neighbor_endpoint_x(source))
-                && fy == fromInteger(layout_neighbor_endpoint_y(source))
-                && tx == fromInteger(layout_neighbor_endpoint_x(target))
-                && ty == fromInteger(layout_neighbor_endpoint_y(target)))
-                result = fromInteger(direction + 4);
-        end
-    end
-    return unpack(result);
-`else
     // Control packets travel through memory endpoints, not the data routers
     // occupying holes. Each MMU cell is  A B P0 / C P1 .  and the bottom row
     // is  . P2 . , so only MMU rows cross cells, column 3c+1 runs through
     // every row, and column 3c through every row but the bottom one.
+    // Coordinates are chip-wide: a DAM node's layout checks at generation
+    // that the chip matches this map (designs/emit_bsv.py).
     Maybe#(PMUDir) result = tagged Invalid;
     if (ty > fy)      result = tagged Valid DIR_N;
     else if (ty < fy) result = tagged Valid DIR_S;
@@ -155,7 +142,11 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
     UInt#(32) source_y = zeroExtend(fy);
     UInt#(32) target_x = zeroExtend(tx);
     UInt#(32) target_y = zeroExtend(ty);
+`ifdef NODE_LAYOUT
+    UInt#(32) rows = fromInteger(valueOf(LAYOUT_CHIP_NEIGHBOR_ROWS));
+`else
     UInt#(32) rows = fromInteger(2 * valueOf(GRID_N));
+`endif
     function Bool occupied(UInt#(32) x, UInt#(32) y) =
         (y % 2 == 0 && y < rows) || (y % 2 == 1 && x % 3 != 2) || (y == rows && x % 3 == 1);
     if (occupied(source_x, source_y) && occupied(target_x, target_y)) begin
@@ -175,7 +166,6 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
     end
     // Also preserves legacy isolated-PMU test coordinates outside this mesh.
     return result;
-`endif
 endfunction
 
 // ============================================================================

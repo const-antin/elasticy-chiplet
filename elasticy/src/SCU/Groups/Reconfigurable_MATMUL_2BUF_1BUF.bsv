@@ -497,6 +497,7 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
             method Action offchip_read_credit_grant(Bool g); read_grants[b] <= g; endmethod
             method Action offchip_write_credit_grant(Bool g); write_grants[b] <= g; endmethod
             method Bool has_remote_output() = buffers[b].has_remote_output();
+            method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = buffers[b].set_spill_origin(x, y, cross_dirs);
             method Bool all_outputs_end_token_dequeued() = spill_completion[b];
         endinterface;
     endfunction

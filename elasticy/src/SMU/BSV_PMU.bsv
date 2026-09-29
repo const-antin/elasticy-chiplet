@@ -65,6 +65,9 @@ interface BSV_PMU_IFC;
     method Action print_stats();
     // Non-consuming status for local-only integrations.
     method Bool has_remote_output();
+    // Chip-wide spill coordinates: one model per DAM node class, so the node's
+    // neighbor-grid origin and cross-node neighbours arrive at relocation.
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
     method Bool offchip_read_credit_wanted();
     method Bool offchip_write_credit_wanted();
     (* always_ready, always_enabled *)
@@ -211,10 +214,18 @@ module mkCRegSizedFIFOF(PMULoadBuffer#(t))
 endmodule
 
 module mkBSV_PMU#(
-        PMUCoord px,
-        PMUCoord py,
-        Vector#(NUM_DIRS, Bool) neighbors,
+        PMUCoord px_local,
+        PMUCoord py_local,
+        Vector#(NUM_DIRS, Bool) neighbors_local,
         Bit#(4) stage_position)(BSV_PMU_IFC);
+
+    // Config registers: set once before any traffic, so no schedule edges.
+    Reg#(PMUCoord) rg_spill_origin_x <- mkConfigReg(0);
+    Reg#(PMUCoord) rg_spill_origin_y <- mkConfigReg(0);
+    Reg#(Bit#(NUM_DIRS)) rg_cross_neighbors <- mkConfigReg(0);
+    PMUCoord px = px_local + rg_spill_origin_x;
+    PMUCoord py = py_local + rg_spill_origin_y;
+    Vector#(NUM_DIRS, Bool) neighbors = unpack(pack(neighbors_local) | rg_cross_neighbors);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(16)) rg_small_repeats <- mkReg(1);
@@ -5655,6 +5666,12 @@ module mkBSV_PMU#(
 
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
+
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
+        rg_spill_origin_x <= x;
+        rg_spill_origin_y <= y;
+        rg_cross_neighbors <= cross_dirs;
+    endmethod
 
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;

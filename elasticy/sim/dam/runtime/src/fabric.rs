@@ -341,6 +341,8 @@ struct NodeReport {
     last_status: u32,
     sent: u64,
     received: u64,
+    /// Of `sent`, flits on PMU spill lanes (after every transport lane).
+    spill_sent: u64,
     full_port_cycles: u64,
     pending_polls: u64,
 }
@@ -369,6 +371,7 @@ struct Report {
     observed_quiet_cycles: u64,
     wall_seconds: f64,
     boundary_transfers: u64,
+    spill_transfers: u64,
     credits: u32,
     period: u32,
     bypass: bool,
@@ -911,6 +914,7 @@ pub fn run(path: &Path) -> Result<()> {
                     last_status: 0,
                     sent: 0,
                     received: 0,
+                    spill_sent: 0,
                     full_port_cycles: 0,
                     pending_polls: 0,
                 };
@@ -1069,6 +1073,9 @@ pub fn run(path: &Path) -> Result<()> {
                                     ChannelElement::new(Time::new((cycle+1)*clock_scale), Flit(words.clone())),
                                 )?;
                                 report.sent += 1;
+                                if lane >= geometry.transport_lanes() {
+                                    report.spill_sent += 1;
+                                }
                             }
                             reply
                         };
@@ -1200,7 +1207,8 @@ pub fn run(path: &Path) -> Result<()> {
         directed_channels: mesh.len(), instructions: config_count,
         simulated_cycles, global_done_cycle, execution_cycles: global_done_cycle - start_cycle, start_cycle,
         observed_quiet_cycles: simulated_cycles - global_done_cycle, wall_seconds: start.elapsed().as_secs_f64(),
-        boundary_transfers: nodes.iter().map(|n| n.sent).sum(), credits: config.credits, period: config.period,
+        boundary_transfers: nodes.iter().map(|n| n.sent).sum(),
+        spill_transfers: nodes.iter().map(|n| n.spill_sent).sum(), credits: config.credits, period: config.period,
         bypass: config.bypass, nodes,
         completion_contract: "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix" };
     fs::write(

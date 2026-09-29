@@ -62,6 +62,13 @@ endfunction
 // Simulation-only fixed-width hex words, LF terminated. Byte addresses refer
 // to payload bytes, not ASCII positions. File navigation is sequential because
 // Bluesim does not implement $fseek. RDA users connect the engine directly.
+// A mocked read's payload: zero, or its byte address in every 64-bit lane so
+// tests can check that each tile arrives exactly once and in order.
+function Tile mockReadTile(Bool addressed, UInt#(64) address);
+    Vector#(TAdd#(TDiv#(SizeOf#(Tile), 64), 1), UInt#(64)) lanes = replicate(address);
+    return addressed ? unpack(truncate(pack(lanes))) : unpack(0);
+endfunction
+
 interface AddressStreamFile;
     method Action configure(Maybe#(AddressStreamCfg) cfg);
     method Bool idle();
@@ -73,6 +80,7 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
     Reg#(Bool) busy <- mkReg(False);
     Reg#(Bool) mockWrites <- mkReg(False);
     Reg#(Bool) mockReads <- mkReg(False);
+    Reg#(Bool) mockAddressReads <- mkReg(False);
     Reg#(Bool) scalarMetadata <- mkReg(False);
     Reg#(AddressRequest) request <- mkRegU;
     Reg#(UInt#(64)) cursor <- mkReg(0);
@@ -118,7 +126,7 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
             handle <= f;
             target <= (req.address / bytes) * (zeroExtend((req.bits + 3) / 4) + 1);
             cursor <= 0; busy <= True; digitIndex <= 0; accumulator <= 0;
-        end else if (!req.write) pending.enq(0);
+        end else if (!req.write) pending.enq(mockReadTile(mockAddressReads, req.address));
         `else
         $fatal(1, "Connect mkReconfigurableIOUnitRDA to memory for synthesis");
         `endif
@@ -165,6 +173,8 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
         mockWrites <= mock;
         Bool mockRd <- $test$plusargs("mock-tensor-reads");
         mockReads <= mockRd;
+        Bool mockAddressed <- $test$plusargs("mock-tensor-reads-address");
+        mockAddressReads <= mockAddressed;
         `endif
     endmethod
     method Bool idle = !busy && !pending.notEmpty;

@@ -3,6 +3,8 @@ import Parameters::*;
 import InterconnectTypes::*;
 import HybridVCTypes::*;
 import ModernHeteroSystemImports::*;
+import PMUTypes::*;
+import NodeLayout::*;
 
 // BSC 2025.07 needs literal BDPI widths. Select the minimal word envelope
 // from the same scalar-width macro used by Parameters.bsv. Undefined selectors
@@ -12,19 +14,47 @@ import ModernHeteroSystemImports::*;
 `endif
 `define DAM_LEGACY_WIRE_1 352
 `define DAM_LEGACY_WIRE_4 1088
+// Spill lanes carry PMUNocBits, which chip-wide coordinates widen past a
+// VC flit at scalar width 4.
+`define DAM_SPILL_WIRE_1 352
+`define DAM_SPILL_WIRE_4 1120
 `define DAM_HYBRID_WIRE_1 608
 `define DAM_HYBRID_WIRE_4 1376
 `define DAM_SELECT_LEGACY(bits) `DAM_LEGACY_WIRE_``bits
 `define DAM_SELECT_HYBRID(bits) `DAM_HYBRID_WIRE_``bits
+`define DAM_SELECT_SPILL(bits) `DAM_SPILL_WIRE_``bits
+// A design build may cut one chip into DAM nodes that share one PMU spill
+// network, so each node exports its neighbor-grid edges as lanes. Hybrid
+// transport does not carry them yet.
+`ifdef NODE_LAYOUT
+`ifndef HYBRID_VC
+`define DAM_SPILL_LANES
+`endif
+`endif
 `ifdef HYBRID_VC
 typedef `DAM_SELECT_HYBRID(`SIM_SCALAR_BITS) WireBits;
 typedef 5 DamPlanes;
+`elsif DAM_SPILL_LANES
+typedef `DAM_SELECT_SPILL(`SIM_SCALAR_BITS) WireBits;
+typedef 2 DamPlanes;
 `else
 typedef `DAM_SELECT_LEGACY(`SIM_SCALAR_BITS) WireBits;
 typedef 2 DamPlanes;
 `endif
 typedef TMul#(2,TAdd#(HETERO_IC_WIDTH,HETERO_IC_HEIGHT)) DamEdgeCount;
 typedef TMul#(DamPlanes,DamEdgeCount) DamLaneCount;
+// Six spill planes after the fabric lanes: NoC, then the five BFS control
+// channels, each ordered left, right, top, bottom over the neighbor grid.
+`ifdef DAM_SPILL_LANES
+// 0x0 for chiplet designs, whose chips keep node-local spill networks.
+typedef LAYOUT_SPILL_WIDTH DamSpillWidth;
+typedef LAYOUT_SPILL_HEIGHT DamSpillHeight;
+`else
+typedef 0 DamSpillWidth;
+typedef 0 DamSpillHeight;
+`endif
+typedef TMul#(2,TAdd#(DamSpillWidth,DamSpillHeight)) DamSpillPlaneLanes;
+typedef TMul#(6,DamSpillPlaneLanes) DamSpillLaneCount;
 `ifndef DAM_CONFIG_BITS
 `define DAM_CONFIG_BITS 8192
 `endif
@@ -35,11 +65,16 @@ import "BDPI" function ActionValue#(Bit#(64)) node_corner();
 // v6 = the v5 transport descriptor plus the chip-wide off-chip grants word in
 // the request header (GH #49). The two landed on "5" independently, so the
 // merged frame layout takes its own number rather than overloading theirs.
-import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v6(
+// v7 adds the spill grid (0x0 without spill lanes) and node_spill_origin.
+import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v7(
     Bit#(32) dataWords, Bit#(32) configWords, Bit#(32) width, Bit#(32) height,
     Bit#(32) mode, Bit#(32) dataBits, Bit#(32) controlBits,
     Bit#(32) dataVCs, Bit#(32) dataDepth, Bit#(32) controlDepth,
-    Bit#(32) skidSlots, Bit#(32) gridX, Bit#(32) gridY);
+    Bit#(32) skidSlots, Bit#(32) gridX, Bit#(32) gridY,
+    Bit#(32) spillWidth, Bit#(32) spillHeight);
+// Read with node_location: [15:0] spill x origin, [31:16] y origin,
+// [35:32] adjacent nodes left/right/top/bottom.
+import "BDPI" function ActionValue#(Bit#(64)) node_spill_origin();
 import "BDPI" function ActionValue#(Bit#(WireBits)) node_input(Bit#(32) lane);
 import "BDPI" function Action node_output(Bit#(32) lane, Bit#(WireBits) data);
 import "BDPI" function ActionValue#(Bit#(ConfigBits)) node_config();
@@ -56,19 +91,21 @@ function ActionValue#(Bit#(2112)) damBegin()
 `endif
     return actionvalue
 `ifdef HYBRID_VC
-        let command <- node_begin_v6(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v7(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
             fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
             fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridDataVCs)),
-            fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)));
+            fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
+            fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)));
 `else
-        let command <- node_begin_v6(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v7(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             0,fromInteger(valueOf(SizeOf#(VCDataFlit))),fromInteger(valueOf(SizeOf#(VCCreditFlit))),
-            0,0,0,0,fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)));
+            0,0,0,0,fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
+            fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)));
 `endif
         return command;
     endactionvalue;

@@ -82,6 +82,14 @@ interface ModernHeteroSystem;
     method Action offchip_grants(Bit#(OFFCHIP_HUB_MAX_CLIENTS) reads,
                                  Bit#(OFFCHIP_HUB_MAX_CLIENTS) writes);
 `endif
+    // One chip cut into DAM nodes shares one PMU spill network. The node's
+    // neighbor-grid origin and which sides have adjacent nodes (bit0 left,
+    // bit1 right, bit2 top, bit3 bottom) arrive with the location.
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(4) peers);
+    interface Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_edge_left;
+    interface Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_edge_right;
+    interface Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_edge_top;
+    interface Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_edge_bottom;
     // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
     // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
 `ifdef HYBRID_VC
@@ -243,6 +251,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Integer spill_y(Integer e) = layout_neighbor_endpoint_y(e);
     function Integer spill_slot(Integer x, Integer y) = layout_neighbor_slot_endpoint(y * valueOf(NEIGHBOR_WIDTH) + x);
     function Bit#(4) spill_flags(Integer e) = fromInteger(layout_neighbor_flags(e));
+    function Bit#(4) spill_cross_flags(Integer e) = fromInteger(layout_neighbor_cross_flags(e));
 `else
     // Each MMU and its PMUs form a 3x2 cell, A B P0 / C P1 . , mirroring the
     // tiles: P0 east of the MMU, P1 south of it, the MMU's buffers together.
@@ -278,6 +287,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 pack(y > 0 && spill_slot(x,y-1) >= 0),
                 pack(y + 1 < valueOf(NEIGHBOR_HEIGHT) && spill_slot(x,y+1) >= 0)};
     endfunction
+    // Chiplets and GRID_N builds keep a node-local spill network.
+    function Bit#(4) spill_cross_flags(Integer e) = 0;
 `endif
 
     // IO units (off-chip credit client ids 0 .. n_io-1)
@@ -662,6 +673,51 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             end
         end
     end
+    // An endpoint in an edge slot talks to the adjacent node through that
+    // side's direction; its in-node links never use it.
+    module mkSpillEdge#(SpillLane#(PMUNocBits) noc_lane, Integer x, Integer y, Integer dir)(SpillEdge);
+        Integer e = spill_slot(x, y);
+        String name = "(" + integerToString(x) + "," + integerToString(y) + ") dir " + integerToString(dir);
+        SpillLane#(PMUReqSpaceBits) req_space_lane;
+        SpillLane#(PMURspSpaceBits) rsp_space_lane;
+        SpillLane#(PMUDeallocBits) dealloc_lane;
+        SpillLane#(PMUUpdBits) upd_lane;
+        SpillLane#(PMUReqDataBits) req_data_lane;
+        if (e >= 0) begin
+            req_space_lane <- mkSpillLane(spill_units[e].bfs_in_req_space[dir], spill_units[e].bfs_out_req_space[dir]);
+            rsp_space_lane <- mkSpillLane(spill_units[e].bfs_in_rsp_space[dir], spill_units[e].bfs_out_rsp_space[dir]);
+            dealloc_lane <- mkSpillLane(spill_units[e].bfs_in_dealloc[dir], spill_units[e].bfs_out_dealloc[dir]);
+            upd_lane <- mkSpillLane(spill_units[e].bfs_in_upd[dir], spill_units[e].bfs_out_upd[dir]);
+            req_data_lane <- mkSpillLane(spill_units[e].bfs_in_req_data[dir], spill_units[e].bfs_out_req_data[dir]);
+        end else begin
+            req_space_lane <- mkUnusedSpillLane(name);
+            rsp_space_lane <- mkUnusedSpillLane(name);
+            dealloc_lane <- mkUnusedSpillLane(name);
+            upd_lane <- mkUnusedSpillLane(name);
+            req_data_lane <- mkUnusedSpillLane(name);
+        end
+        interface noc = noc_lane;
+        interface req_space = req_space_lane;
+        interface rsp_space = rsp_space_lane;
+        interface dealloc = dealloc_lane;
+        interface upd = upd_lane;
+        interface req_data = req_data_lane;
+    endmodule
+    Integer nw = valueOf(NEIGHBOR_WIDTH);
+    Integer nh = valueOf(NEIGHBOR_HEIGHT);
+    Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_lefts = newVector;
+    Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_rights = newVector;
+    Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_tops = newVector;
+    Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_bottoms = newVector;
+    // PMUDir: N is +y (towards the bottom node), S is -y.
+    for (Integer y = 0; y < nh; y = y + 1) begin
+        spill_lefts[y] <- mkSpillEdge(noc_mesh.edge_left[y], 0, y, 2);
+        spill_rights[y] <- mkSpillEdge(noc_mesh.edge_right[y], nw - 1, y, 3);
+    end
+    for (Integer x = 0; x < nw; x = x + 1) begin
+        spill_tops[x] <- mkSpillEdge(noc_mesh.edge_top[x], x, 0, 1);
+        spill_bottoms[x] <- mkSpillEdge(noc_mesh.edge_bottom[x], x, nh - 1, 0);
+    end
 
     function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
     function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
@@ -771,6 +827,18 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
 
     method Bool is_initialized = location_set;
+
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(4) peers);
+        noc_mesh.set_origin(x, y);
+        // Lane side order to PMUDir bits {E, W, S, N}.
+        Bit#(4) dirs = {peers[1], peers[0], peers[2], peers[3]};
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+            spill_units[e].set_spill_origin(x, y, spill_cross_flags(e) & dirs);
+    endmethod
+    interface spill_edge_left = spill_lefts;
+    interface spill_edge_right = spill_rights;
+    interface spill_edge_top = spill_tops;
+    interface spill_edge_bottom = spill_bottoms;
 
     method Bool is_any_active = rg_act_inject || rg_act_egress_io || rg_act_egress_pmu
                              || rg_act_egress_mmu || rg_act_egress_cu;

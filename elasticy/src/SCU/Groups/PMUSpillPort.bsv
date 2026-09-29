@@ -27,6 +27,7 @@ interface PMUSpillEndpoint;
     (* always_ready *)
     method Action offchip_write_credit_grant(Bool g);
     method Bool has_remote_output();
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
     method Bool all_outputs_end_token_dequeued();
 endinterface
 endpackage

@@ -1194,6 +1194,8 @@ module mkCachePMU#(
 
         interface noc_out = toGet(tie_noc);
         interface noc_in  = discardPut();
+        // The cache backend never spills, so it has no neighbor coordinates.
+        method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = noAction;
 
         method Action reconfigure(Maybe#(StopToken) new_rank,
                                   Maybe#(UInt#(8)) new_evict_priority,

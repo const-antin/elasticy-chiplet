@@ -148,8 +148,13 @@ impl NodeWorker {
         if std::env::var("DAM_MOCK_TENSOR_WRITES").as_deref() == Ok("1") {
             command.arg("+mock-tensor-writes");
         }
-        if std::env::var("DAM_MOCK_TENSOR_READS").as_deref() == Ok("1") {
+        let mock_reads = std::env::var("DAM_MOCK_TENSOR_READS");
+        if matches!(mock_reads.as_deref(), Ok("1") | Ok("address")) {
             command.arg("+mock-tensor-reads");
+        }
+        // Each mocked tile carries its address, so tests can check order.
+        if mock_reads.as_deref() == Ok("address") {
+            command.arg("+mock-tensor-reads-address");
         }
         let (preload_key, helper_name) = if cfg!(target_os = "macos") {
             ("DYLD_INSERT_LIBRARIES", "stackfix.dylib")

@@ -85,5 +85,6 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
     interface in_req_data = unit.pmu_in_req_data;
     interface noc_out = unit.pmu_noc_out;
     interface noc_in = unit.pmu_noc_in;
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = unit.set_spill_origin(x, y, cross_dirs);
 endmodule
 endpackage

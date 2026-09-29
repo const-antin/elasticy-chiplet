@@ -38,13 +38,19 @@ typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 `endif
 
 // Spill mesh coordinates are separate from standalone PMU resource counts.
+// NEIGHBOR_* is this build's grid; CHIP_NEIGHBOR_* the chip-wide grid that
+// PMU coordinates address. They differ when DAM nodes split one chip.
 `ifdef NODE_LAYOUT
 typedef LAYOUT_NEIGHBOR_WIDTH NEIGHBOR_WIDTH;
 typedef LAYOUT_NEIGHBOR_HEIGHT NEIGHBOR_HEIGHT;
+typedef LAYOUT_CHIP_NEIGHBOR_WIDTH CHIP_NEIGHBOR_WIDTH;
+typedef LAYOUT_CHIP_NEIGHBOR_HEIGHT CHIP_NEIGHBOR_HEIGHT;
 `else
 // One 3x2 cell per PMU column: A B P0 / C P1 . (see designs/neighbor_topology.py).
 typedef TMul#(3, NUM_PMUS_X) NEIGHBOR_WIDTH;
 typedef NUM_PMUS_Y NEIGHBOR_HEIGHT;
+typedef NEIGHBOR_WIDTH CHIP_NEIGHBOR_WIDTH;
+typedef NEIGHBOR_HEIGHT CHIP_NEIGHBOR_HEIGHT;
 `endif
 
 // Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.

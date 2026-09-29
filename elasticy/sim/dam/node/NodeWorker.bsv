@@ -10,6 +10,8 @@ import ModernHeteroSystem::*;
 import ModernHeteroSystemImports::*;
 import Reconfigurable_Any::*;
 import DamNodeProtocol::*;
+import PMUTypes::*;
+import NeighborInterconnect::*;
 `ifdef HYBRID_VC
 import HybridVCTypes::*;
 import DamHybridEdge::*;
@@ -20,9 +22,9 @@ interface LaneReport;
     method Bool sent;
 endinterface
 
-module mkNodeExternalLane#(Integer index, SendCommit#(VCFlit#(t)) source,
-    function ActionValue#(Bool) put(VCFlit#(t) flit), RWire#(Bit#(2112)) frame)(LaneReport)
-    provisos (Bits#(t, tw), Bits#(VCFlit#(t), fw), Add#(fw, pad, WireBits));
+module mkNodeExternalLane#(Integer index, SendCommit#(t) source,
+    function ActionValue#(Bool) put(t flit), RWire#(Bit#(2112)) frame)(LaneReport)
+    provisos (Bits#(t, fw), Add#(fw, pad, WireBits));
     PulseWire didReceive <- mkPulseWire;
     PulseWire didSend <- mkPulseWire;
     Bit#(2112) command = fromMaybe(0, frame.wget);
@@ -60,13 +62,20 @@ module mkDamNode(Empty);
 `else
     Vector#(DamLaneCount,LaneReport) lanes = newVector;
 `endif
+    Vector#(DamSpillLaneCount,LaneReport) spill_lanes = newVector;
 
     Integer w = valueOf(HETERO_IC_WIDTH);
     Integer h = valueOf(HETERO_IC_HEIGHT);
     Integer count = valueOf(DamLaneCount);
     Integer credits = 2 * (w + h);
-    if (w > 64 || h > 64 || count > 1024)
+    Integer spill_count = valueOf(DamSpillLaneCount);
+    if (w > 64 || h > 64 || count + spill_count > 1024)
         error("DAM node geometry exceeds the 64x64 coordinate/1024-lane capacity");
+    if (spill_count > 0 && valueOf(SizeOf#(PMUNocMsg)) > valueOf(WireBits))
+        error("PMU NoC payload exceeds the DAM lane envelope: raise DAM_SPILL_WIRE");
+    if (spill_count > 0 && (valueOf(DamSpillWidth) != valueOf(NEIGHBOR_WIDTH)
+                            || valueOf(DamSpillHeight) != valueOf(NEIGHBOR_HEIGHT)))
+        error("DAM spill lanes must cover this node's neighbor grid");
 `ifdef OFFCHIP_EXTERNAL_POOL
     // Wants and grants ride 8 spare bits each way; a node with more off-chip
     // clients than that would silently lose them.
@@ -103,6 +112,10 @@ module mkDamNode(Empty);
         let corner <- node_corner;
         sys.set_topology(unpack(xy[31:0]), unpack(xy[63:32]),
             unpack(corner[31:0]), unpack(corner[63:32]));
+        if (spill_count > 0) begin
+            let spill <- node_spill_origin;
+            sys.set_spill_origin(unpack(truncate(spill[15:0])), unpack(truncate(spill[31:16])), spill[35:32]);
+        end
         located.send;
     endrule
     rule write_config (isValid(frame.wget) && opcode == 1);
@@ -139,6 +152,38 @@ module mkDamNode(Empty);
 `endif
     end
 
+    // Spill planes follow every fabric lane, in SpillEdge field order; each
+    // plane lists left, right, top, bottom ports like the fabric planes.
+    Integer sw = valueOf(DamSpillWidth);
+    Integer sh = valueOf(DamSpillHeight);
+    Integer plane = valueOf(DamSpillPlaneLanes);
+    module mkSpillEdgeLanes#(Integer port, SpillEdge edge_ports)(Vector#(6, LaneReport));
+        Vector#(6, LaneReport) planes = newVector;
+        planes[0] <- mkNodeExternalLane(count + port, edge_ports.noc.out, edge_ports.noc.try_put, frame);
+        planes[1] <- mkNodeExternalLane(count + plane + port, edge_ports.req_space.out, edge_ports.req_space.try_put, frame);
+        planes[2] <- mkNodeExternalLane(count + 2*plane + port, edge_ports.rsp_space.out, edge_ports.rsp_space.try_put, frame);
+        planes[3] <- mkNodeExternalLane(count + 3*plane + port, edge_ports.dealloc.out, edge_ports.dealloc.try_put, frame);
+        planes[4] <- mkNodeExternalLane(count + 4*plane + port, edge_ports.upd.out, edge_ports.upd.try_put, frame);
+        planes[5] <- mkNodeExternalLane(count + 5*plane + port, edge_ports.req_data.out, edge_ports.req_data.try_put, frame);
+        return planes;
+    endmodule
+    function Vector#(DamSpillLaneCount, LaneReport) placeLanes(Vector#(DamSpillLaneCount, LaneReport) all,
+                                                               Integer port, Vector#(6, LaneReport) planes);
+        for (Integer i = 0; i < 6; i = i + 1)
+            all[i*plane + port] = planes[i];
+        return all;
+    endfunction
+    for (Integer y=0; y<sh; y=y+1) begin
+        let left <- mkSpillEdgeLanes(y, sys.spill_edge_left[y]);
+        let right <- mkSpillEdgeLanes(sh+y, sys.spill_edge_right[y]);
+        spill_lanes = placeLanes(placeLanes(spill_lanes, y, left), sh+y, right);
+    end
+    for (Integer x=0; x<sw; x=x+1) begin
+        let top <- mkSpillEdgeLanes(2*sh+x, sys.spill_edge_top[x]);
+        let bottom <- mkSpillEdgeLanes(2*sh+sw+x, sys.spill_edge_bottom[x]);
+        spill_lanes = placeLanes(placeLanes(spill_lanes, 2*sh+x, top), 2*sh+sw+x, bottom);
+    end
+
     // Read pre-cycle status independently of command acceptance PulseWires.
     // Otherwise start/set_location -> pulse -> end -> old-state read creates
     // a scheduling cycle through the ordinary registers changed by the command.
@@ -168,6 +213,10 @@ module mkDamNode(Empty);
             tx[i] = pack(lanes[i].sent);
         end
 `endif
+        for (Integer i=0; i<spill_count; i=i+1) begin
+            rx[count+i] = pack(spill_lanes[i].received);
+            tx[count+i] = pack(spill_lanes[i].sent);
+        end
         Bit#(32) status = fromMaybe(0, status_snapshot.wget);
         if (rx != 0 || tx != 0) status[2] = 1;
 `ifdef OFFCHIP_EXTERNAL_POOL
