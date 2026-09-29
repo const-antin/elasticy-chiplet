@@ -1,0 +1,36 @@
+[11439610] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439610] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+SCHED_NOTFIN loc=(1,0) busy=1 readyNE=1 ow=0 promote=0
+SCHED_NOTFIN loc=(0,1) busy=1 readyNE=0 ow=0 promote=0
+SCHED_NOTFIN loc=(1,1) busy=1 readyNE=0 ow=0 promote=0
+SCHED_NOTFIN loc=(2,1) busy=1 readyNE=0 ow=0 promote=0
+[11439630] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439630] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439650] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439650] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439660] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439670] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439770] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439780] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439790] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439790] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439800] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439810] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439810] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439820] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439830] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439830] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439840] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439850] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439870] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439890] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439910] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439910] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439920] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439930] RMU[1,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439930] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439940] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439950] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+[11439960] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[0]
+PMU[0,1] apply_link_update: unmapped VP 39
+Error: chiplet 0: worker pid 25830 after cycle Some(1143996), status before cleanup: exit status: 0: reading node frame: failed to fill whole buffer
