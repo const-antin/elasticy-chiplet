@@ -17,10 +17,8 @@ import "BDPI" function Action test_failure();
 module mkSectionReady#(Integer repeatRank)(Empty);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkBypassFIFOF);
-    FIFOF#(ChannelMessageBits) nbIn <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) nbOut <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) myId <- mkReg(tagged Invalid);
-    let mem <- mkMemoryUnit(ins, outs, myId, 0, 0, 0, nbIn, nbOut, replicate(False));
+    let mem <- mkMemoryUnit(ins, outs, myId, 0, 0, 0, replicate(False));
     GlobalPortID gid = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_PMU}, pid: 0};
     Reg#(UInt#(32)) cycles <- mkReg(0);
     Reg#(UInt#(32)) received <- mkReg(0);
@@ -74,7 +72,6 @@ module mkSectionReady#(Integer repeatRank)(Empty);
         rule upd; let x <- mem.pmu_out_upd[d].get(); endrule
         rule reqData; let x <- mem.pmu_out_req_data[d].get(); endrule
     end
-    rule discard_noc; nbOut.deq; endrule
 
     mkAutoFSM(seq
         action
