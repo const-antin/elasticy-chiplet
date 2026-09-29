@@ -1,10 +1,13 @@
 //! Versioned process-local Bluesim runtime, controlled through a Unix socket.
 //! Frames use little-endian u32 words. Hello: magic/version/lanes/data_words/
-//! config_words/width/height, plus nine transport descriptor words in v5.
+//! config_words/width/height, plus nine transport descriptor words in v5 and
+//! eleven in v7 (spill slice width/height follow).
 //! Request: opcode/config_count/input_count/mask_words,
 //! packed ready mask, config, then (lane,payload) records. Reply: magic/cycle_lo/
 //! cycle_hi/status/mask_words/output_count, received mask, then output records.
-//! Protocol v4/v5 location payload: node x/y, then scheduler-corner x/y.
+//! Protocol v4/v5 location payload: node x/y, then scheduler-corner x/y; v7
+//! appends the spill slice origin x/y and the neighbour mask (left, right,
+//! top, bottom in bits 0..3).
 //! Masks use ceil(lanes/32) words and zero padding; lane i is word i/32 bit i%32.
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::{self, File};
@@ -36,11 +39,24 @@ pub struct NodeHello {
     pub skid_slots: u32,
     pub grid_x: u32,
     pub grid_y: u32,
+    /// v7: the node's slice of the PMU neighbor grid; spill lanes follow the
+    /// transport lanes when it is nonzero.
+    pub spill_width: u32,
+    pub spill_height: u32,
 }
 impl NodeHello {
+    fn transport_lanes(&self) -> u32 {
+        self.lanes - 12 * (self.spill_width + self.spill_height)
+    }
+
     fn lane_bits(&self, lane: u32) -> u32 {
         if self.protocol_version < 5 {
             return 1086;
+        }
+        // Spill payloads (PMU NoC and BFS messages) are only bounded by the
+        // envelope: the hello does not describe their widths.
+        if lane >= self.transport_lanes() {
+            return self.data_words * 32;
         }
         let plane = lane / (2 * (self.width + self.height));
         if plane == 0 {
@@ -186,7 +202,7 @@ impl NodeWorker {
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             let version = read_word(&mut stream)?;
             ensure!(
-                version == 3 || version == 4 || version == 5 || version == 6,
+                (3..=7).contains(&version),
                 "unsupported node protocol version"
             );
             let mut hello = NodeHello {
@@ -205,6 +221,8 @@ impl NodeWorker {
                 skid_slots: 0,
                 grid_x: 0,
                 grid_y: 0,
+                spill_width: 0,
+                spill_height: 0,
             };
             if version >= 5 {
                 hello.transport_mode = read_word(&mut stream)?;
@@ -217,6 +235,10 @@ impl NodeWorker {
                 hello.grid_x = read_word(&mut stream)?;
                 hello.grid_y = read_word(&mut stream)?;
             }
+            if version >= 7 {
+                hello.spill_width = read_word(&mut stream)?;
+                hello.spill_height = read_word(&mut stream)?;
+            }
             ensure!(
                 (1..=64).contains(&hello.width) && (1..=64).contains(&hello.height),
                 "invalid node geometry {}x{}",
@@ -224,9 +246,19 @@ impl NodeWorker {
                 hello.height
             );
             ensure!(
+                (hello.spill_width == 0) == (hello.spill_height == 0)
+                    && hello.spill_width <= 64
+                    && hello.spill_height <= 64
+                    && (hello.spill_width == 0 || hello.transport_mode == 0),
+                "invalid spill slice {}x{}",
+                hello.spill_width,
+                hello.spill_height
+            );
+            ensure!(
                 hello.lanes
                     == (if hello.transport_mode == 1 { 10 } else { 4 })
                         * (hello.width + hello.height)
+                        + 12 * (hello.spill_width + hello.spill_height)
                     && hello.lanes <= MAX_LANES,
                 "invalid node lane count {}",
                 hello.lanes
@@ -285,8 +317,11 @@ impl NodeWorker {
                         } else {
                             0
                         });
+                // v7 legacy envelopes also carry spill payloads the hello does
+                // not describe, so only they may exceed the minimal envelope.
                 ensure!(
-                    hello.data_words == maximum.div_ceil(32),
+                    hello.data_words == maximum.div_ceil(32)
+                        || (version >= 7 && hello.transport_mode == 0),
                     "nonminimal v5 data envelope"
                 );
             }
@@ -317,21 +352,30 @@ impl NodeWorker {
 
     /// The first hardware cycle is a one-time acknowledged coordinate update.
     pub fn set_location(&mut self, x: u32, y: u32) -> Result<NodeReply> {
-        self.set_topology(x, y, x, y)
+        self.set_placement(x, y, x, y, [0, 0, 0])
     }
 
     /// Relocate a node slice without treating its origin as a scheduler port.
-    pub fn set_topology(
+    /// `spill` is the slice origin x/y in the chip's neighbor grid and the
+    /// present-neighbour mask; only v7 models have spill lanes to place.
+    pub fn set_placement(
         &mut self,
         x: u32,
         y: u32,
         corner_x: u32,
         corner_y: u32,
+        spill: [u32; 3],
     ) -> Result<NodeReply> {
         let ready = vec![false; self.hello.lanes as usize];
+        ensure!(
+            self.hello.protocol_version >= 7 || spill == [0, 0, 0],
+            "a pre-v7 model has no spill lanes to place"
+        );
         if self.hello.protocol_version == 3 {
             ensure!(corner_x == x && corner_y == y, "v3 cannot relocate a chip slice");
             self.step(4, &[x, y], &[], &ready, 0)
+        } else if self.hello.protocol_version >= 7 {
+            self.step(4, &[x, y, corner_x, corner_y, spill[0], spill[1], spill[2]], &[], &ready, 0)
         } else {
             self.step(4, &[x, y, corner_x, corner_y], &[], &ready, 0)
         }
@@ -367,7 +411,11 @@ impl NodeWorker {
                 == if opcode == 1 {
                     self.hello.config_words as usize
                 } else if opcode == 4 {
-                    if self.hello.protocol_version == 3 { 2 } else { 4 }
+                    match self.hello.protocol_version {
+                        3 => 2,
+                        7.. => 7,
+                        _ => 4,
+                    }
                 } else {
                     0
                 },
@@ -390,6 +438,16 @@ impl NodeWorker {
                 config[0] <= 64 - self.hello.width && config[1] <= 64 - self.hello.height,
                 "location exceeds coordinate capacity"
             );
+            if self.hello.protocol_version >= 7 {
+                ensure!(
+                    config[4] <= 0xFFFF && config[5] <= 0xFFFF && config[6] <= 0xF,
+                    "invalid spill placement"
+                );
+                ensure!(
+                    self.hello.spill_width > 0 || config[4..] == [0, 0, 0],
+                    "spill placement for a node without spill lanes"
+                );
+            }
         }
         let mask_words = (self.hello.lanes as usize + 31) / 32;
         let mut input_mask = vec![false; ready.len()];

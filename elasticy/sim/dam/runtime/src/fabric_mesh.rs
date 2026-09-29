@@ -1,10 +1,17 @@
 use anyhow::{ensure, Result};
 
+/// PMU spill planes after the transport planes: the NoC mesh edge, then the
+/// five BFS control channels. Each spans the node's neighbor-grid edge ports.
+pub const SPILL_PLANES: usize = 6;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {
     pub width: usize,
     pub height: usize,
     pub lanes: usize,
+    /// The node's slice of the PMU neighbor grid; zero when it has no spill lanes.
+    pub spill_width: usize,
+    pub spill_height: usize,
 }
 impl Geometry {
     pub fn new(grid_n: usize, nx: usize, ny: usize) -> Result<Self> {
@@ -25,6 +32,8 @@ impl Geometry {
             width,
             height,
             lanes,
+            spill_width: 0,
+            spill_height: 0,
         })
     }
     /// Geometry of one node of a design, whose size comes from its tile map
@@ -41,7 +50,41 @@ impl Geometry {
         );
         let lanes = 2 * (width + height) * if mode == 1 { 5 } else { 2 };
         ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
-        Ok(Self { width, height, lanes })
+        Ok(Self { width, height, lanes, spill_width: 0, spill_height: 0 })
+    }
+    /// Append spill planes over a neighbor-grid slice (protocol v7, legacy
+    /// transport only). A zero-sized slice leaves the geometry unchanged.
+    pub fn with_spill(self, spill_width: usize, spill_height: usize) -> Result<Self> {
+        ensure!(
+            (spill_width == 0) == (spill_height == 0)
+                && spill_width <= 64
+                && spill_height <= 64,
+            "invalid spill slice {spill_width}x{spill_height}"
+        );
+        ensure!(
+            spill_width == 0 || self.lanes == 2 * self.data_lanes(),
+            "spill lanes require legacy transport"
+        );
+        let lanes = self.transport_lanes() + SPILL_PLANES * 2 * (spill_width + spill_height);
+        ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
+        Ok(Self { lanes, spill_width, spill_height, ..self })
+    }
+    /// Data and credit (or hybrid) planes, without spill lanes.
+    pub fn transport_lanes(self) -> usize {
+        self.lanes - SPILL_PLANES * self.spill_lanes()
+    }
+    /// Lanes in one spill plane.
+    pub fn spill_lanes(self) -> usize {
+        2 * (self.spill_width + self.spill_height)
+    }
+    /// Plane index: transport planes first, then the spill planes.
+    pub fn plane(self, lane: usize) -> usize {
+        let transport = self.transport_lanes();
+        if lane < transport {
+            lane / self.data_lanes()
+        } else {
+            transport / self.data_lanes() + (lane - transport) / self.spill_lanes()
+        }
     }
     pub fn data_lanes(self) -> usize {
         2 * (self.width + self.height)
@@ -70,7 +113,7 @@ pub fn links(g: Geometry, nx: usize, ny: usize) -> Vec<(usize, usize, usize, usi
     for y in 0..ny {
         for x in 0..nx {
             let a = y * nx + x;
-            for base in (0..g.lanes).step_by(g.data_lanes()) {
+            for base in (0..g.transport_lanes()).step_by(g.data_lanes()) {
                 if x + 1 < nx {
                     for p in 0..g.height {
                         result.push((a, base + g.height + p, a + 1, base + p));
@@ -120,6 +163,18 @@ mod tests {
         assert!(Geometry::of(4, 65).is_err());
         assert!(Geometry::of_mode(64, 64, 1).is_err());
         assert_eq!(Geometry::of_mode(2, 3, 1).unwrap().lanes, 50);
+    }
+
+    #[test]
+    fn spill_planes_follow_transport_planes() {
+        let g = Geometry::of(3, 2).unwrap().with_spill(3, 2).unwrap();
+        assert_eq!((g.transport_lanes(), g.spill_lanes(), g.lanes), (20, 10, 80));
+        assert_eq!((g.plane(9), g.plane(10), g.plane(19)), (0, 1, 1));
+        assert_eq!((g.plane(20), g.plane(29), g.plane(30), g.plane(79)), (2, 2, 3, 7));
+        assert_eq!(Geometry::of(3, 2).unwrap().with_spill(0, 0).unwrap().lanes, 20);
+        assert!(Geometry::of(3, 2).unwrap().with_spill(3, 0).is_err());
+        assert!(Geometry::of_mode(3, 2, 1).unwrap().with_spill(3, 2).is_err());
+        assert!(Geometry::of(40, 40).unwrap().with_spill(40, 40).is_err());
     }
 
     #[test]

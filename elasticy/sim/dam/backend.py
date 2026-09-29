@@ -141,7 +141,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
     design, _ = load_build_design(design_path, node_class)
     if design is not None:
         grid_x, grid_y = design.grid_x, design.grid_y
-    identity = {'schema': 6, 'protocol': 6, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+    identity = {'schema': 7, 'protocol': 7, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
@@ -166,8 +166,24 @@ def load_build_design(design_path, node_class):
     return design, classes[node_class][0]
 
 
+def spill_size(design, node, transport_mode):
+    """A node's PMU spill slice; only one chip's legacy-transport nodes have one."""
+    if design is None or transport_mode != 'legacy':
+        return (0, 0)
+    return design.spill_size(node)
+
+
+def spill_placement(design, node, transport_mode):
+    """The run-config fields the driver hands a node at set_location."""
+    if spill_size(design, node, transport_mode) == (0, 0):
+        return {'spill_origin': [0, 0], 'spill_peers': 0}
+    return {'spill_origin': list(design.spill_origin(node)), 'spill_peers': design.spill_peers(node)}
+
+
 def design_links(design, transport_mode):
-    """Expand physical data links using each endpoint's own plane stride."""
+    """Expand physical data links using each endpoint's own plane stride.
+
+    Spill lanes exist only under legacy transport, so hybrid drops them."""
     if transport_mode == 'legacy':
         return [list(link) for link in design.links()]
     strides = [2*(node.width+node.height) for node in design.nodes()]
@@ -179,16 +195,18 @@ def design_links(design, transport_mode):
 def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,
                             link_mode: str, transport_mode: str, grid_x: int, grid_y: int,
                             *, design=None, node=None):
-    """Reject a compiled descriptor that cannot describe the requested v6 worker."""
+    """Reject a compiled descriptor that cannot describe the requested v7 worker."""
     if not isinstance(metadata, dict):
         raise ValueError('built model descriptor must be an object')
     hybrid = transport_mode == 'hybrid'
     width, height = (node.width, node.height) if node else (2*grid_n+1, 2*grid_n+2)
-    expected = {'protocol_version': 6, 'scalar_bits': scalar_bits,
+    spill_width, spill_height = spill_size(design, node, transport_mode)
+    expected = {'protocol_version': 7, 'scalar_bits': scalar_bits,
                 'opt_level': opt_level, 'link_mode': link_mode,
                 'transport_mode': int(hybrid), 'grid_x': grid_x, 'grid_y': grid_y,
                 'width': width, 'height': height,
-                'lanes': (10 if hybrid else 4)*(width+height)}
+                'spill_width': spill_width, 'spill_height': spill_height,
+                'lanes': (10 if hybrid else 4)*(width+height) + 12*(spill_width+spill_height)}
     if design is not None:
         expected.update(node_class=node.class_key(), design_fingerprint=design.fingerprint(),
                         design_mode=design.mode)
@@ -218,7 +236,10 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
     elif any((data_vcs, data_depth, control_depth, skid_slots)):
         raise ValueError('built model descriptor has invalid legacy capacities')
     maximum = max(data_bits, control_bits, data_vcs+3 if hybrid else 0)
-    if data_words != (maximum+31)//32:
+    # A legacy envelope also carries spill payloads, which the descriptor does
+    # not size, so only hybrid can insist on minimality; the width checks above
+    # already stop an envelope from truncating the transport payloads.
+    if hybrid and data_words != (maximum+31)//32:
         raise ValueError('built model descriptor has a nonminimal data envelope')
 
 
@@ -233,7 +254,8 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
         raise ValueError('invalid DAM transport mode')
     if design is not None:
         grid_x, grid_y = design.grid_x, design.grid_y
-        if (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) > 1024:
+        spill = spill_size(design, node, transport_mode)
+        if (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) + 12*sum(spill) > 1024:
             raise ValueError('DAM node exceeds 1024 boundary lanes')
     elif (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
             grid_x*(2*grid_n+1) > 64 or grid_y*(2*grid_n+2) > 64):
@@ -407,9 +429,11 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
                                     node_class=key, transport_mode=config.get('transport_mode', 'legacy'),
                                     grid_x=design.grid_x, grid_y=design.grid_y)
                   for key in design.node_classes()}
+        transport = config.get('transport_mode', 'legacy')
         config['nodes'] = [{'model': str(models[node.class_key()] / 'node'),
                             'class': node.class_key(), 'x': node.x0, 'y': node.y0,
-                            'width': node.width, 'height': node.height}
+                            'width': node.width, 'height': node.height,
+                            **spill_placement(design, node, transport)}
                            for node in design.nodes()]
         config['links'] = design_links(design, config.get('transport_mode', 'legacy'))
         config['design'], config['design_mode'] = design.name, design.mode

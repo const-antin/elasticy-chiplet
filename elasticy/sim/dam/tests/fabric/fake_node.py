@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol-v6 peer for testing DAM epoch completion and failure propagation."""
+"""Protocol-v6/v7 peer for testing DAM epoch completion and failure propagation."""
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,8 @@ MAGIC = 0x43484C54
 model = json.loads(Path(__file__).with_name('model.json').read_text())
 lanes = model['lanes']
 words = (lanes + 31) // 32
+version = model['protocol_version']
+data_words = model['data_words']
 stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 stream.connect(os.environ['DAM_NODE_SOCKET'])
 
@@ -26,11 +28,17 @@ def write(values):
     stream.sendall(struct.pack('<' + 'I' * len(values), *values))
 
 print(f'FAKE_NODE_PID={os.getpid()}', flush=True)
-# v6 hello: the legacy transport descriptor follows the fixed seven words.
+# v6 hello: the legacy transport descriptor follows the fixed seven words;
+# v7 appends the spill slice.
 descriptor = ['transport_mode', 'data_bits', 'control_bits', 'data_vcs', 'data_depth',
               'control_depth', 'skid_slots', 'grid_x', 'grid_y']
-write([MAGIC, 6, lanes, model['data_words'], model['config_words'],
+if version >= 7:
+    descriptor += ['spill_width', 'spill_height']
+write([MAGIC, version, lanes, data_words, model['config_words'],
        model['width'], model['height'], *[model[key] for key in descriptor]])
+# First spill lane on the right edge (NoC plane) when the model has spill lanes.
+transport_lanes = 4 * (model['width'] + model['height'])
+spill_lane = transport_lanes + model.get('spill_height', 0)
 cycle = 0
 started = False
 location = None
@@ -57,7 +65,7 @@ while True:
     config = read(count)
     accepted = [0] * words
     for _ in range(inputs):
-        lane, *payload = read(35)
+        lane, *payload = read(1 + data_words)
         assert payload[0] == received_count, (payload[0], received_count)
         received_count += 1
         accepted[lane // 32] |= 1 << (lane % 32)
@@ -70,9 +78,11 @@ while True:
     status = 1 | (2 if started and mode != 'never_done' else 0)
     if opcode == 4:
         assert cycle == 0
-        assert len(config) == 4
+        assert len(config) == (7 if version >= 7 else 4)
         location = config[:2]
-        print(f"TOPOLOGY node={location} corner={config[2:]}", flush=True)
+        print(f"TOPOLOGY node={location} corner={config[2:4]}", flush=True)
+        if version >= 7:
+            print(f"SPILL origin={config[4:6]} peers={config[6]}", flush=True)
         status = 32
     elif opcode == 1:
         status |= 8
@@ -83,10 +93,13 @@ while True:
         print('FAKE_NODE_FAILURE', flush=True)
         raise SystemExit(2)
     outgoing = []
-    lane = model['height']
-    if mode == 'traffic' and location == (0, 0) and opcode == 0 and started and sent_count < 40:
+    lane = spill_lane if mode == 'spill_traffic' else model['height']
+    sender = (0, 0) if mode == 'traffic' else (3, 4)
+    if mode in ('traffic', 'spill_traffic') and location == sender and opcode == 0 and started and sent_count < 40:
         if ready[lane // 32] & (1 << (lane % 32)):
-            outgoing = [lane, sent_count] + [0] * 33
+            # A spill payload may use the whole envelope: set its top word.
+            top = [1 << 31] if mode == 'spill_traffic' else [0]
+            outgoing = [lane, sent_count] + [0] * (data_words - 2) + top
             sent_count += 1
     if mode == 'offchip_saturate':
         # Wants ride spare status bits: 8..15 reads, 16..23 writes. Raised on

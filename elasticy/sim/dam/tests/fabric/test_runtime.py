@@ -21,18 +21,20 @@ class RuntimeTest(unittest.TestCase):
                        check=True, capture_output=True, timeout=120)
 
     def run_case(self, mode, grid_n=1, nx=2, ny=2, credits=1, period=1, max_cycles=80,
-                 design_mode=None, offchip=None):
+                 design_mode=None, offchip=None, spill=None):
         with tempfile.TemporaryDirectory(prefix='fabric-runtime-') as temporary:
             directory = Path(temporary)
             model = directory / 'node'
             shutil.copy2(HERE / 'fake_node.py', model)
             model.chmod(0o755)
             width, height = 2 * grid_n + 1, 2 * grid_n + 2
+            # v7 spill slices widen the envelope past the transport payloads.
+            sw, sh = spill or (0, 0)
             (directory / 'model.json').write_text(json.dumps(dict(grid_n=grid_n, width=width,
-                height=height, lanes=4*(width+height), data_words=34, config_words=64,
-                protocol_version=6, transport_mode=0, data_bits=1086, control_bits=1086,
-                data_vcs=0, data_depth=0, control_depth=0, skid_slots=0,
-                grid_x=nx, grid_y=ny)))
+                height=height, lanes=4*(width+height)+12*(sw+sh), data_words=35 if spill else 34,
+                config_words=64, protocol_version=7 if spill else 6, transport_mode=0,
+                data_bits=1086, control_bits=1086, data_vcs=0, data_depth=0, control_depth=0,
+                skid_slots=0, grid_x=nx, grid_y=ny, spill_width=sw, spill_height=sh)))
             instructions = directory / 'instructions.hex'
             instructions.write_text('00000000\n')
             run_dir = directory / 'run'
@@ -46,6 +48,18 @@ class RuntimeTest(unittest.TestCase):
                 config.update(design_mode=design_mode, links=[], nodes=[
                     dict(model=str(model), x=3 + i * width, y=4, width=width, height=height)
                     for i in range(nx * ny)])
+            if spill:
+                # A row of nodes: each spill plane pairs right[p] with left[p].
+                transport, plane = 4 * (width + height), 2 * (sw + sh)
+                for i, node in enumerate(config['nodes']):
+                    node.update(spill_origin=[i * sw, 0],
+                                spill_peers=(1 if i else 0) | (2 if i + 1 < nx else 0))
+                for i in range(nx - 1):
+                    for k in range(6):
+                        base = transport + k * plane
+                        for p in range(sh):
+                            config['links'] += [[i, base + sh + p, i + 1, base + p],
+                                                [i + 1, base + p, i, base + sh + p]]
             if offchip:
                 config.update(offchip)
             config_path = directory / 'config.json'
@@ -62,13 +76,19 @@ class RuntimeTest(unittest.TestCase):
             for pid in pids:
                 with self.assertRaises(ProcessLookupError, msg=f'leaked worker {pid}'):
                     os.kill(pid, 0)
-            if mode in ('success', 'offchip_saturate') or (mode == 'traffic' and credits > 0):
+            if mode in ('success', 'offchip_saturate', 'spill_traffic') or (mode == 'traffic' and credits > 0):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads((run_dir / 'report.json').read_text())
                 self.assertEqual(report['grid_n'], grid_n)
                 self.assertEqual(report['start_cycle'], max(9, 8*nx*ny+1))
                 if mode in ('success', 'offchip_saturate'):
                     self.assertEqual(report['global_done_cycle'], report['start_cycle']+1)
+                elif mode == 'spill_traffic':
+                    # Spill lanes count as boundary traffic but are never throttled.
+                    self.assertEqual(report['boundary_transfers'], 40)
+                    self.assertEqual(report['nodes'][1]['received'], 40)
+                    self.assertEqual(report['nodes'][0]['full_port_cycles'], 0)
+                    self.assertIn('FAKE_NODE_RECEIVED=40', ''.join(logs))
                 else:
                     self.assertEqual(report['boundary_transfers'], 40)
                     self.assertEqual(report['nodes'][1]['received'], 40)
@@ -118,6 +138,12 @@ class RuntimeTest(unittest.TestCase):
                 self.assertLessEqual(delivered, budget)
                 self.assertTrue(all(reads > 0 for reads, _, _ in counters),
                                 f'a node was starved: {counters}')
+
+    def test_v7_spill_lanes_link_one_chip_nodes(self):
+        report, logs = self.run_case('spill_traffic', nx=2, ny=1, max_cycles=200,
+                                     design_mode='non-chiplet', credits=0, spill=(3, 2))
+        self.assertIn('SPILL origin=(0, 0) peers=2', logs)
+        self.assertIn('SPILL origin=(3, 0) peers=1', logs)
 
     def test_planned_chip_corner_is_independent_of_node_origin(self):
         self.run_case('success', nx=1, ny=1, design_mode='non-chiplet')

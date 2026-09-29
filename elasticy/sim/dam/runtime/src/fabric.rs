@@ -41,6 +41,13 @@ struct NodePlan {
     height: usize,
     #[serde(default)]
     class: Option<String>,
+    /// The node's slice origin in the chip's PMU neighbor grid, and which
+    /// neighbours exist across its spill seams (bit 0 left, 1 right, 2 top,
+    /// 3 bottom). Zero for chiplets and for models without spill lanes.
+    #[serde(default)]
+    spill_origin: [u32; 2],
+    #[serde(default)]
+    spill_peers: u32,
 }
 #[derive(Clone, Deserialize)]
 struct Config {
@@ -127,6 +134,10 @@ struct Model {
     grid_x: usize,
     #[serde(default)]
     grid_y: usize,
+    #[serde(default)]
+    spill_width: usize,
+    #[serde(default)]
+    spill_height: usize,
 }
 /// Chip-wide off-chip credit pool, shared by every DAM node.
 ///
@@ -669,10 +680,20 @@ pub fn run(path: &Path) -> Result<()> {
             "pre-merge typed-v4 model is ambiguous; rebuild it with protocol6"
         );
         let expected = geometries[if planned { index } else { 0 }];
-        let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?;
+        // Spill lanes only join the slices of one chip; a model that has them
+        // at a chiplet or uniform position would advertise dangling seams.
+        ensure!(
+            candidate.spill_width == 0
+                || (planned && candidate.protocol_version >= 7
+                    && config.design_mode.as_deref() == Some("non-chiplet")),
+            "spill lanes need a protocol7 model in a one-chip design: {}",
+            path.display()
+        );
+        let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?
+            .with_spill(candidate.spill_width, candidate.spill_height)?;
         if planned { geometries[index] = geometry; } else { geometries.fill(geometry); }
         ensure!(
-            matches!(candidate.protocol_version, 3 | 4 | 5 | 6)
+            matches!(candidate.protocol_version, 3..=7)
                 && (candidate.protocol_version >= 5 || candidate.transport_mode == 0)
                 && (planned || candidate.grid_n == Some(config.grid_n))
                 && (candidate.width, candidate.height, candidate.lanes)
@@ -772,7 +793,7 @@ pub fn run(path: &Path) -> Result<()> {
                 a < count && b < count && ap < geometries[a].lanes && bp < geometries[b].lanes,
                 "link ({a},{ap}) -> ({b},{bp}) is outside the planned mesh"
             );
-            ensure!(ap / geometries[a].data_lanes() == bp / geometries[b].data_lanes(),
+            ensure!(geometries[a].plane(ap) == geometries[b].plane(bp),
                 "planned link crosses transport planes");
             ensure!(sources.insert((a, ap)) && destinations.insert((b, bp)),
                 "duplicate planned link endpoint");
@@ -865,7 +886,9 @@ pub fn run(path: &Path) -> Result<()> {
                 );
                 let hello = &worker.hello;
                 ensure!(hello.protocol_version == expected_model.protocol_version &&
-                        hello.transport_mode == expected_model.transport_mode,
+                        hello.transport_mode == expected_model.transport_mode &&
+                        (hello.spill_width as usize, hello.spill_height as usize)
+                            == (expected_model.spill_width, expected_model.spill_height),
                         "worker transport/protocol differs from model ABI");
                 if expected_model.protocol_version == 5 {
                     ensure!((hello.data_bits, hello.control_bits, hello.data_vcs, hello.data_depth,
@@ -920,7 +943,14 @@ pub fn run(path: &Path) -> Result<()> {
                                 } else {
                                     (x as u32, y as u32)
                                 };
-                            let reply = worker.set_topology(x as u32, y as u32, corner_x, corner_y)?;
+                            let spill = if planned {
+                                let node = &cfg.nodes[index];
+                                [node.spill_origin[0], node.spill_origin[1], node.spill_peers]
+                            } else {
+                                [0, 0, 0]
+                            };
+                            let reply =
+                                worker.set_placement(x as u32, y as u32, corner_x, corner_y, spill)?;
                             ensure!(reply.status & 32 != 0, "hardware location not accepted");
                             ack.enqueue(time, ChannelElement::new(Time::new(clock_scale), true))?;
                             report.location_acknowledged = true;

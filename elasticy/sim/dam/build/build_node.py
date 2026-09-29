@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a runtime-positioned Bluesim node with a checked v5 descriptor."""
+"""Build a runtime-positioned Bluesim node with a checked v7 descriptor."""
 import argparse
 import hashlib
 import json
@@ -18,8 +18,10 @@ ELASTICY = ROOT.parents[2]
 DESIGNS = ELASTICY.parent / 'designs'
 # 5 was claimed independently by the hybrid-transport hello descriptor and by
 # the off-chip grants word (GH #49); 6 is the first number that names exactly
-# one frame layout, so a pre-merge model is rejected at the handshake.
-PROTOCOL = 6
+# one frame layout, so a pre-merge model is rejected at the handshake. 7 adds
+# the PMU spill slice to the hello and the location frame.
+PROTOCOL = 7
+HELLO_WORDS = 18
 sys.path.insert(0, str(DESIGNS))
 
 
@@ -50,12 +52,12 @@ def descriptor(build, helper):
                     with conn:
                         conn.settimeout(60)
                         data = bytearray()
-                        while len(data) < 64:
-                            chunk = conn.recv(64-len(data))
+                        while len(data) < 4*HELLO_WORDS:
+                            chunk = conn.recv(4*HELLO_WORDS-len(data))
                             if not chunk:
                                 raise RuntimeError('worker closed before the hello')
                             data.extend(chunk)
-                        hello = struct.unpack('<16I', data)
+                        hello = struct.unpack(f'<{HELLO_WORDS}I', data)
                         if hello[:2] != (0x43484c54, PROTOCOL):
                             raise RuntimeError('compiled worker protocol mismatch')
                         nm = (hello[2]+31)//32
@@ -72,7 +74,8 @@ def descriptor(build, helper):
     if any(marker in probe_log for marker in ('Error:', 'ERROR:', 'FATAL', 'FAIL:')):
         raise RuntimeError('compiled ABI probe reported a hardware error: ' + probe_log)
     keys = ('lanes','data_words','config_words','width','height','transport_mode',
-            'data_bits','control_bits','data_vcs','data_depth','control_depth','skid_slots','grid_x','grid_y')
+            'data_bits','control_bits','data_vcs','data_depth','control_depth','skid_slots','grid_x','grid_y',
+            'spill_width','spill_height')
     return dict(zip(keys, hello[2:]))
 
 
@@ -128,7 +131,9 @@ def main():
     elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
         parser.error('compiled global topology must fit 64x64')
     width, height = (node.width, node.height) if node else (2*args.grid_n+1, 2*args.grid_n+2)
-    if (10 if args.transport_mode == 'hybrid' else 4)*(width+height) > 1024:
+    # Spill lanes join one chip's node slices; hybrid transport does not carry them.
+    spill = design.spill_size(node) if design and args.transport_mode == 'legacy' else (0, 0)
+    if (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 12*sum(spill) > 1024:
         parser.error('node exceeds 1024 boundary lanes')
     bsc = os.environ.get('BSC') or shutil.which('bsc')
     if not bsc:
@@ -217,8 +222,9 @@ def main():
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', str(obj)],
                    cwd=build, env=env, check=True)
     compiled = descriptor(build, helper)
-    if (compiled['width'], compiled['height'], compiled['transport_mode'], compiled['grid_x'], compiled['grid_y']) != (
-            width, height, inputs['transport_mode'], args.grid_x, args.grid_y):
+    if (compiled['width'], compiled['height'], compiled['transport_mode'], compiled['grid_x'], compiled['grid_y'],
+            compiled['spill_width'], compiled['spill_height']) != (
+            width, height, inputs['transport_mode'], args.grid_x, args.grid_y, *spill):
         raise RuntimeError('compiled descriptor differs from requested hardware')
     artifacts = [build / 'node', build / 'node.so', helper]
     for artifact in artifacts:

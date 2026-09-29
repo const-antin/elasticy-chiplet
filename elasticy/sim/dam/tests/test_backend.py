@@ -34,12 +34,14 @@ def cache(tmp_path, monkeypatch):
         if node:
             width, height = node.width, node.height
         hybrid = transport_mode == 'hybrid'
+        spill_width, spill_height = dam.spill_size(design, node, transport_mode)
         metadata = {
-            'grid_n': grid_n, 'protocol_version': 6, 'scalar_bits': scalar_bits,
+            'grid_n': grid_n, 'protocol_version': 7, 'scalar_bits': scalar_bits,
             'opt_level': opt, 'link_mode': link_mode, 'transport_mode': int(hybrid),
             'grid_x': grid_x, 'grid_y': grid_y, 'width': width, 'height': height,
-            'lanes': (10 if hybrid else 4)*(width+height),
-            'data_words': 43 if hybrid else 34, 'config_words': 256,
+            'spill_width': spill_width, 'spill_height': spill_height,
+            'lanes': (10 if hybrid else 4)*(width+height) + 12*(spill_width+spill_height),
+            'data_words': 43 if hybrid else 35, 'config_words': 256,
             'config_bits': 8192,
             'data_bits': 1364 if hybrid else 1086,
             'control_bits': 472 if hybrid else 1086,
@@ -376,7 +378,7 @@ def test_force_rebuild_refreshes_valid_cache_and_preserves_it_on_failure(cache, 
 def uneven_design(tmp_path):
     path = tmp_path / 'uneven.json'
     path.write_text(json.dumps({'name': 'uneven', 'mode': 'non-chiplet',
-                               'grid': [['IO', 'CU', 'Rsv'], ['MU', 'MMU', 'Rsv']],
+                               'grid': [['IO', 'CU', 'Rsv'], ['MU', 'PMU', 'Rsv']],
                                'partition': {'col_widths': [1, 2], 'row_heights': [2]}}))
     return dam.design_modules().Design.load(path), path
 
@@ -416,6 +418,31 @@ def test_hybrid_design_links_use_each_endpoint_geometry(tmp_path):
             assert [1, row+plane*8, 0, 2+row+plane*6] in hybrid
 
 
+def test_one_chip_nodes_get_spill_lanes_and_placement(cache):
+    repo, _, _ = cache
+    path = dam.DESIGNS_DIR / 'monolithic-n4-4x4.json'
+    design = dam.design_modules().Design.load(path)
+    corner, bottom = design.nodes()[0], design.nodes()[-1]
+    def model(node, mode):
+        directory = dam.ensure_model(repo, 1, design_path=path, node_class=node.class_key(),
+                                     transport_mode=mode)
+        metadata = json.loads((directory / 'model.json').read_text())
+        return metadata['spill_width'], metadata['spill_height'], metadata['lanes']
+    # Data and credit, then six spill planes over the 3x2 / 3x3 slice.
+    assert model(corner, 'legacy') == (3, 2, 4*6 + 12*5)
+    assert model(bottom, 'legacy') == (3, 3, 4*5 + 12*6)
+    assert model(corner, 'hybrid') == (0, 0, 10*6)
+    assert dam.spill_placement(design, bottom, 'legacy') == {'spill_origin': [9, 6], 'spill_peers': 0b0101}
+    assert dam.spill_placement(design, bottom, 'hybrid') == {'spill_origin': [0, 0], 'spill_peers': 0}
+    legacy = dam.design_links(design, 'legacy')
+    assert any(lane >= corner.lanes for node, lane, _, _ in legacy if node == 0)
+    strides = [2*(node.width+node.height) for node in design.nodes()]
+    assert all(lane < 5*strides[node] for node, lane, _, _ in dam.design_links(design, 'hybrid'))
+    chiplet = dam.design_modules().Design.load(dam.DESIGNS_DIR / 'chiplet-4x4-n1.json')
+    assert dam.spill_size(chiplet, chiplet.nodes()[5], 'legacy') == (0, 0)
+    assert dam.spill_placement(chiplet, chiplet.nodes()[5], 'legacy')['spill_peers'] == 0
+
+
 def test_design_source_change_during_build_is_not_published(cache, monkeypatch):
     repo, _, _ = cache
     design, path = uneven_design(repo)
@@ -446,7 +473,8 @@ def test_design_lane_budget_is_checked_before_compilation(cache):
 
 
 @pytest.mark.parametrize(('field', 'value'), [('node_class', 'wrong'),
-    ('design_fingerprint', 'wrong'), ('design_mode', 'chiplet'), ('width', True)])
+    ('design_fingerprint', 'wrong'), ('design_mode', 'chiplet'), ('width', True),
+    ('spill_width', 0), ('spill_height', 5)])
 def test_design_manifest_must_match_actual_design(cache, monkeypatch, field, value):
     repo, _, _ = cache
     design, path = uneven_design(repo)
@@ -492,7 +520,8 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     monkeypatch.setenv('BSC', '/fake/bsc')
     monkeypatch.setattr(build_node.subprocess, 'run', compile_fake)
     monkeypatch.setattr(build_node, 'descriptor', lambda *args: {
-        'width': 2, 'height': 2, 'transport_mode': 1, 'grid_x': 2, 'grid_y': 1})
+        'width': 2, 'height': 2, 'transport_mode': 1, 'grid_x': 2, 'grid_y': 1,
+        'spill_width': 0, 'spill_height': 0})
     monkeypatch.setattr(sys, 'argv', ['build_node', '--design', str(path),
         '--node-class', node.class_key(), '--transport-mode', 'hybrid',
         '--grid-x', '99', '--grid-y', '99', '--build-dir', str(output)])
@@ -503,7 +532,7 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     assert 'NODE_LAYOUT' in elaboration
     assert 'typedef 2 LAYOUT_IC_WIDTH;' in (output / 'layout/NodeLayout.bsv').read_text()
     manifest = json.loads((output / 'model.json').read_text())
-    assert manifest['protocol_version'] == 6
+    assert manifest['protocol_version'] == 7
     assert manifest['node_class'] == node.class_key()
 
 

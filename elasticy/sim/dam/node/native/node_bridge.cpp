@@ -21,7 +21,9 @@ constexpr uint32_t magic = 0x43484c54, max_lanes = 1024, mask_capacity = 32;
 int socket_fd = -1;
 uint32_t dw = 0, cw = 0, grid_w = 0, grid_h = 0, lanes = 0, mask_words = 0;
 uint32_t protocol_version = 0, plane_lanes = 0;
-uint32_t descriptor[9]{};
+// v5/v6 describe the transport in nine words; v7 appends the spill slice
+// width/height. Spill lanes follow the transport planes from spill_base.
+uint32_t descriptor[11]{}, descriptor_words = 0, spill_base = max_lanes;
 // Off-chip credit is arbitrated chip-wide by the driver (GH #49): one word of
 // grants per step, low 8 bits reads and next 8 writes, handed to the model in
 // the begin frame's reserved slot. Wants come back in spare status bits.
@@ -29,7 +31,7 @@ uint32_t offchip_grants = 0;
 uint32_t input_mask[mask_capacity]{}, ready_mask[mask_capacity]{}, staged_mask[mask_capacity]{};
 bool frame_open = false, location_seen = false, start_seen = false;
 uint32_t frame_opcode = 0;
-uint64_t location = 0, scheduler_corner = 0;
+uint64_t location = 0, scheduler_corner = 0, spill_origin = 0;
 uint64_t cpu_start_ns = 0, wall_start_ns = 0;
 std::vector<uint32_t> config, inputs, outputs;
 bool bit(const uint32_t* mask, uint32_t lane) { return (mask[lane / 32] >> (lane % 32)) & 1u; }
@@ -79,6 +81,8 @@ void write_word(uint32_t word) {
 }
 uint32_t lane_bits(uint32_t lane) {
     if (protocol_version < 5) return 1086;
+    // Spill payloads are bounded only by the envelope; the hello has no widths.
+    if (lane >= spill_base) return dw * 32;
     const uint32_t plane = lane / plane_lanes;
     if (plane == 0) return descriptor[1];
     if (descriptor[0] == 1 && plane == 4) return descriptor[3] + 3;
@@ -100,10 +104,13 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
     if (version == 3 || version == 4) {
         if (data_words != 34) fail("invalid geometry/vector size");
         lanes = 2 * plane_lanes;
-    } else if ((version == 5 || version == 6) && fields) {
+    } else if (version >= 5 && version <= 7 && fields) {
         const uint32_t mode = fields[0], data_bits = fields[1], control_bits = fields[2];
         const uint32_t vcs = fields[3], depth = fields[4], control_depth = fields[5];
         const uint32_t skid = fields[6], grid_x = fields[7], grid_y = fields[8];
+        const uint32_t spill_w = version >= 7 ? fields[9] : 0, spill_h = version >= 7 ? fields[10] : 0;
+        if ((spill_w == 0) != (spill_h == 0) || spill_w > 64 || spill_h > 64 || (mode == 1 && spill_w))
+            fail("invalid spill slice");
         if (mode > 1 || data_words == 0 || data_words > 4096 || data_bits == 0 ||
             control_bits == 0 || data_bits > data_words * 32 || control_bits > data_words * 32 ||
             grid_x == 0 || grid_y == 0 || grid_x > 64 || grid_y > 64)
@@ -115,9 +122,12 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
         const uint32_t maximum = data_bits > control_bits ?
             (data_bits > feedback_bits ? data_bits : feedback_bits) :
             (control_bits > feedback_bits ? control_bits : feedback_bits);
-        if (data_words != (maximum + 31) / 32) fail("nonminimal data envelope");
+        // v7 legacy envelopes also carry spill payloads the descriptor does not size.
+        if (data_words != (maximum + 31) / 32 && (version < 7 || mode == 1)) fail("nonminimal data envelope");
         lanes = (mode == 1 ? 5 : 2) * plane_lanes;
-        std::memcpy(descriptor, fields, sizeof(descriptor));
+        if (spill_w) { spill_base = lanes; lanes += 12 * (spill_w + spill_h); }
+        descriptor_words = version >= 7 ? 11 : 9;
+        std::memcpy(descriptor, fields, descriptor_words * sizeof(uint32_t));
     } else fail("unsupported node protocol version");
     if (lanes > max_lanes) fail("lane capacity exceeded");
     mask_words = (lanes + 31) / 32;
@@ -137,7 +147,7 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address))) fail("socket connect failed");
     config.resize(cw); inputs.resize(lanes * dw); outputs.resize(lanes * dw);
     for (uint32_t word : {magic, version, lanes, dw, cw, width, height}) write_word(word);
-    if (version >= 5) for (uint32_t i = 0; i < 9; ++i) write_word(descriptor[i]);
+    for (uint32_t i = 0; i < descriptor_words; ++i) write_word(descriptor[i]);
 }
 }
 void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t config_words,
@@ -152,14 +162,15 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
     }
     if (frame_open || protocol_version != version || dw != data_words || cw != config_words ||
         grid_w != width || grid_h != height ||
-        (version >= 5 && std::memcmp(descriptor, fields, sizeof(descriptor)) != 0))
+        (version >= 5 && std::memcmp(descriptor, fields, descriptor_words * sizeof(uint32_t)) != 0))
         fail("invalid begin sequence/geometry/descriptor");
     uint32_t opcode = read_word(), count = read_word(), input_count = read_word(), masks = read_word();
     // v6 added the chip-wide off-chip grants word to every request header,
     // shutdown included; omitting it would desynchronise the frame.
     if (version >= 6) offchip_grants = read_word();
     if (opcode > 4 || masks != mask_words || input_count > lanes ||
-        count != (opcode == 1 ? cw : opcode == 4 ? (version == 3 ? 2u : 4u) : 0u)) fail("invalid request header");
+        count != (opcode == 1 ? cw : opcode == 4 ? (version == 3 ? 2u : version >= 7 ? 7u : 4u) : 0u))
+        fail("invalid request header");
     std::memset(ready_mask, 0, sizeof(ready_mask));
     for (uint32_t i = 0; i < mask_words; ++i) ready_mask[i] = read_word();
     for (uint32_t i = lanes; i < max_lanes; ++i) if (bit(ready_mask, i)) fail("ready mask padding is nonzero");
@@ -178,6 +189,15 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
         if (corner_x > x || corner_y > y) fail("scheduler corner exceeds node origin");
         scheduler_corner = corner_x | (corner_y << 32);
         location = x | (y << 32);
+        if (version >= 7) {
+            // Spill slice origin in the chip's neighbor grid, then the present
+            // neighbours: bit 0 left, 1 right, 2 top, 3 bottom.
+            uint64_t spill_x = read_word(), spill_y = read_word(), peers = read_word();
+            if (spill_x > 0xFFFF || spill_y > 0xFFFF || peers > 0xF ||
+                (spill_base == max_lanes && (spill_x || spill_y || peers)))
+                fail("invalid spill placement");
+            spill_origin = spill_x | (spill_y << 16) | (peers << 32);
+        }
         location_seen = true;
     } else {
         if (start_seen && (opcode == 1 || opcode == 2)) fail("configuration/start after start");
@@ -224,6 +244,18 @@ extern "C" void node_begin_v6(uint32_t* result, uint32_t data_words, uint32_t co
                                  control_depth, skid_slots, grid_x, grid_y};
     begin(result, 6, data_words, config_words, width, height, fields);
 }
+// v7 is v6 plus the spill slice, which appends spill lanes after the
+// transport planes and the spill origin to the location frame.
+extern "C" void node_begin_v7(uint32_t* result, uint32_t data_words, uint32_t config_words,
+                               uint32_t width, uint32_t height, uint32_t transport_mode,
+                               uint32_t data_bits, uint32_t control_bits, uint32_t data_vcs,
+                               uint32_t data_depth, uint32_t control_depth, uint32_t skid_slots,
+                               uint32_t grid_x, uint32_t grid_y, uint32_t spill_width,
+                               uint32_t spill_height) {
+    const uint32_t fields[11] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
+                                  control_depth, skid_slots, grid_x, grid_y, spill_width, spill_height};
+    begin(result, 7, data_words, config_words, width, height, fields);
+}
 extern "C" void node_input(uint32_t* result, uint32_t lane) {
     if (!frame_open || lane >= lanes || !bit(input_mask, lane)) fail("invalid input read");
     std::memcpy(result, inputs.data() + lane * dw, dw * sizeof(uint32_t));
@@ -239,6 +271,10 @@ extern "C" uint64_t node_corner() {
 extern "C" uint64_t node_location() {
     if (!frame_open || frame_opcode != 4) fail("location outside location frame");
     return location;
+}
+extern "C" uint64_t node_spill_origin() {
+    if (!frame_open || frame_opcode != 4) fail("spill origin outside location frame");
+    return spill_origin;
 }
 extern "C" void node_output(uint32_t lane, const uint32_t* data) {
     if (!frame_open || lane >= lanes || !bit(ready_mask, lane) || bit(staged_mask, lane)) fail("invalid/duplicate output write");

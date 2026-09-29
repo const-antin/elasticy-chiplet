@@ -88,8 +88,16 @@ For direct uncached builds, use `build/build_node.py --grid-n N --build-dir DIR`
 The model launcher and companion `.so` need a compatible Bluespec runtime and host
 architecture. Compile once on each target platform; Mac binaries do not run on Linux.
 
-New models use protocol 5: a typed 16-word descriptor and four-word location
-command (node origin plus scheduler corner). The runtime also accepts original
+New models use protocol 7: an 18-word hello (the typed transport descriptor,
+then the node's PMU spill slice width/height) and a seven-word location command
+(node origin, scheduler corner, spill slice origin, neighbour mask). In a
+one-chip design, six spill planes (the PMU NoC edge and the five BFS control
+channels, `2*(Wn+Hn)` lanes each) follow the transport lanes; they are paired by
+the design's link table, never throttled, and their payloads are bounded only by
+the data envelope, which may therefore exceed the transport payload widths. The
+node reads its spill placement through `node_spill_origin()` in the location
+frame. Protocols 5 and 6 (typed 16-word descriptor, four-word location) remain
+accepted for models without spill lanes. The runtime also accepts original
 protocol 3 and upstream's short-descriptor protocol 4 legacy models. The archived
 hybrid baseline independently used version 4 for an incompatible typed format;
 those models require their archived runtime or a rebuild, and are rejected by
@@ -99,7 +107,7 @@ the merged runtime before launch.
 
 | Path | Responsibility |
 | --- | --- |
-| `node/` | Bluespec node wrapper and native protocol-v5 bridge |
+| `node/` | Bluespec node wrapper and native protocol-v7 bridge |
 | `runtime/` | Rust worker lifecycle, mesh, bandwidth and collective completion |
 | `build/`, `backend.py`, `cli.py` | Build/cache management and standalone execution |
 | `tests/` | Cache, transport, hardware location, bandwidth and runtime checks |
