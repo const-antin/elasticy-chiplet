@@ -5,6 +5,7 @@ import SpecialFIFOs::*;
 import GetPut::*;
 import ConfigReg::*;
 import RWire::*;
+import FShow::*;
 import CommitIfc::*;
 import Types::*;
 import Parameters::*;
@@ -13,6 +14,9 @@ import HandshakeTypes::*;
 import HybridVCProtocol::*;
 import HybridVCSourceEndpoint::*;
 import HybridVCDestinationEndpoint::*;
+
+`include "DebugFlagsShared.bsv"
+`include "DebugCommon.bsv"
 
 interface HybridHandshakeBridge;
     // Call once before traffic, matching both endpoints' active coordinates.
@@ -119,7 +123,18 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
     // RecvCommit presentation and acknowledgement remain separate, preserving
     // the group's existing combinational acceptance contract.
     rule present_payload; unit_recv.datain(destination.data_out.dataout); endrule
-    rule acknowledge_payload(unit_recv.accept); destination.data_out.ack; endrule
+    // The legacy VC interconnect's delivery trace (log_ic_to_cu), which
+    // benchmarks read to capture what each unit port was given. The source is
+    // not tracked here, so it prints as (-1, -1).
+    rule acknowledge_payload(unit_recv.accept);
+        destination.data_out.ack;
+        if (`DEBUG_INTERCONNECT != 0) begin
+            let cc <- get_time;
+            ChannelMessage cm = unpack(destination.data_out.dataout);
+            $display("[CC: %d] VC Interconnect -> CU [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ",
+                     cc, pid, -1, -1, here.x, here.y, fshow(cm));
+        end
+    endrule
 
     method Action set_location(Location location) if(!location_set);
         relocated<=tagged Valid location; location_set<=True;
