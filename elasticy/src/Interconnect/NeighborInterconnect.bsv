@@ -111,7 +111,8 @@ module mkEdgeQueues(EdgeQueues);
     // try_put's space check against the mesh's pop the other way round, and
     // every lane arrival would then stall the whole mesh for that cycle.
     FIFOF#(PMUNocBits) in_q <- mkPipelineFIFOF;
-    FIFOF#(PMUNocBits) out_q <- mkSizedFIFOF(2);
+    // Bypass: a flit the mesh routes out this cycle can leave on the lane.
+    FIFOF#(PMUNocBits) out_q <- mkSizedBypassFIFOF(2);
     // CommitIfc's ack is always ready, so it only signals the dequeue.
     PulseWire acked <- mkPulseWire;
     rule depart (acked);
@@ -143,10 +144,12 @@ module mkNeighborMesh(NeighborMeshIfc#(width, height));
     Integer ports = valueOf(NeighborPorts);
     Reg#(PMUCoord) origin_x <- mkConfigReg(0);
     Reg#(PMUCoord) origin_y <- mkConfigReg(0);
-    // Local injection and arrival queues (as deep as the bus's destination
-    // queues), then the receiving queue on each side of every link.
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) injected <- replicateM(replicateM(mkSizedFIFOF(2)));
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) arrivals <- replicateM(replicateM(mkSizedFIFOF(8)));
+    // Local injection and arrival queues bypass, so a router takes a PMU's
+    // flit and hands one over in the cycle it routes it; each hop is one
+    // registered link queue. Arrivals are as deep as the bus's destination
+    // queues.
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) injected <- replicateM(replicateM(mkSizedBypassFIFOF(2)));
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) arrivals <- replicateM(replicateM(mkSizedBypassFIFOF(8)));
     Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_top <- replicateM(replicateM(mkSizedFIFOF(2)));
     Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_bottom <- replicateM(replicateM(mkSizedFIFOF(2)));
     Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_left <- replicateM(replicateM(mkSizedFIFOF(2)));

@@ -1,4 +1,6 @@
 package NeighborMeshTest;
+// Build with -D CHIPLET_GRID_N=2 (or wider): the seam test's chip-wide
+// coordinates reach x = 5, beyond a GRID_N=1 PMU coordinate.
 import Vector::*;
 import BuildVector::*;
 import GetPut::*;
