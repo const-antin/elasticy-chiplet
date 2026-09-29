@@ -28,10 +28,12 @@ interface SpillLane#(type t);
 endinterface
 
 // Two-entry queues decouple the lane handshakes from the guarded ports
-// behind them, so a stalled port never blocks the node's lane exchange.
+// behind them, so a stalled port never blocks the node's lane exchange. They
+// bypass, so a crossing costs only the lane's own cycle, as an in-node link
+// between the same two PMUs would: a seam is an ordinary on-chip wire.
 module mkSpillLane#(Put#(t) inward, Get#(t) outward)(SpillLane#(t)) provisos (Bits#(t, tw));
-    FIFOF#(t) arrivals <- mkSizedFIFOF(2);
-    FIFOF#(t) departures <- mkSizedFIFOF(2);
+    FIFOF#(t) arrivals <- mkSizedBypassFIFOF(2);
+    FIFOF#(t) departures <- mkSizedBypassFIFOF(2);
     // CommitIfc's ack is always ready, so it only signals the dequeue.
     PulseWire acked <- mkPulseWire;
     mkConnection(toGet(arrivals), inward);
@@ -106,11 +108,11 @@ interface EdgeQueues;
 endinterface
 
 module mkEdgeQueues(EdgeQueues);
-    // A pipeline FIFO pops before it pushes, so the mesh drains this queue
-    // before the lane refills it in the same cycle. An ordinary FIFO orders
-    // try_put's space check against the mesh's pop the other way round, and
-    // every lane arrival would then stall the whole mesh for that cycle.
-    FIFOF#(PMUNocBits) in_q <- mkPipelineFIFOF;
+    // A bypass FIFO pushes before it pops, so a lane arrival is routed in the
+    // cycle it lands and a crossing costs only the lane's own cycle, like any
+    // mesh link. An ordinary FIFO orders try_put's space check against the
+    // mesh's pop the other way round, stalling the whole mesh on arrivals.
+    FIFOF#(PMUNocBits) in_q <- mkSizedBypassFIFOF(2);
     // Bypass: a flit the mesh routes out this cycle can leave on the lane.
     FIFOF#(PMUNocBits) out_q <- mkSizedBypassFIFOF(2);
     // CommitIfc's ack is always ready, so it only signals the dequeue.
