@@ -80,8 +80,25 @@ def location(x, y):
     return f'x: fromInteger({x}), y: fromInteger({y})'
 
 
+# The PMU's token output addressed back to its own token input: the external
+# loop the program was written for.
+TOKEN_SELF_TARGET = ('Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, '
+                     'compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(4), '
+                     'y: fromInteger(9) } }, ')
+
+
 def place(source, fabric):
-    """Move PMUMaxPerformance's PMU (4,9) and IO reader (5,9) onto the fabric."""
+    """Move PMUMaxPerformance's PMU (4,9) and IO reader (5,9) onto the fabric.
+
+    Every sweep mode loops the PMU's tokens internally or has none, so its
+    token output never carries a stream, and its leftover target is dropped as
+    the compiler omits unused outputs. The hybrid fabric opens a connection for
+    every configured target and closes it only on an end token, so a silent
+    output with a target keeps the group busy forever.
+    """
+    if source.count(TOKEN_SELF_TARGET) != 1:
+        raise ValueError('Expected the PMU token output to target its own token input once')
+    source = source.replace(TOKEN_SELF_TARGET, 'Cons(tagged Invalid, ')
     marked = source.replace(location(4, 9), '@PMU@').replace(location(5, 9), location(*fabric.io))
     return marked.replace('@PMU@', location(*fabric.pmu))
 
