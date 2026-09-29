@@ -71,11 +71,13 @@ runtime by `set_location` and deliberately does not fork the build.
 ### Spill lanes
 
 A non-chiplet node owns a `Wn x Hn` slice of the chip-wide PMU neighbor grid
-(`neighbor_topology.py`; 3x2, or 3x3 in the bottom row). After its data and
-credit lanes come six spill planes -- the PMU NoC mesh edge, then the
-`req_space`, `rsp_space`, `dealloc`, `upd` and `req_data` BFS channels -- each
-`2*(Wn+Hn)` lanes in the same left/right/top/bottom order, paired with the
-facing node's ports exactly like the data plane. `set_location` also hands the
+(`neighbor_topology.py`; 3x2, or 3x3 in the bottom row). After its transport
+lanes (data and credit, or the hybrid fabric's five planes) come six spill
+planes -- the PMU NoC mesh edge, then the `req_space`, `rsp_space`, `dealloc`,
+`upd` and `req_data` BFS channels -- each `2*(Wn+Hn)` lanes in the same
+left/right/top/bottom order, paired with the facing node's ports exactly like
+the data plane. `links()` numbers them after the two legacy planes; the DAM
+backend shifts them past the hybrid planes. `set_location` also hands the
 node its slice origin and which neighbours exist, so PMU coordinates are
 chip-wide. The generated `NodeLayout.bsv` marks the few values that depend on
 the whole design (chip grid size, the seam-facing `cross_flags`) between

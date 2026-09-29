@@ -131,8 +131,8 @@ def main():
     elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
         parser.error('compiled global topology must fit 64x64')
     width, height = (node.width, node.height) if node else (2*args.grid_n+1, 2*args.grid_n+2)
-    # Spill lanes join one chip's node slices; hybrid transport does not carry them.
-    spill = design.spill_size(node) if design and args.transport_mode == 'legacy' else (0, 0)
+    # Spill lanes join one chip's node slices, after either transport's planes.
+    spill = design.spill_size(node) if design else (0, 0)
     if (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 12*sum(spill) > 1024:
         parser.error('node exceeds 1024 boundary lanes')
     bsc = os.environ.get('BSC') or shutil.which('bsc')

@@ -391,7 +391,8 @@ def test_design_cache_checks_geometry_mode_topology_and_design_identity(cache):
                               transport_mode='hybrid', grid_x=99, grid_y=99)
     metadata = json.loads((hybrid / 'model.json').read_text())
     assert (metadata['width'], metadata['height'], metadata['grid_x'], metadata['grid_y']) == (2, 2, 2, 1)
-    assert metadata['lanes'] == 40
+    # Five hybrid planes, then six spill planes over the node's 3x1 slice.
+    assert metadata['lanes'] == 40 + 12*(3+1)
     assert dam.ensure_model(repo, 1, design_path=path, node_class=key,
                              transport_mode='hybrid') == hybrid
     legacy = dam.ensure_model(repo, 1, design_path=path, node_class=key)
@@ -411,11 +412,17 @@ def test_hybrid_design_links_use_each_endpoint_geometry(tmp_path):
     legacy = dam.design_links(design, 'legacy')
     assert legacy == [list(link) for link in design.links()]
     hybrid = dam.design_links(design, 'hybrid')
-    assert len(hybrid) == 20 and len({tuple(link) for link in hybrid}) == 20
+    # 20 transport links, then 12 spill links (six planes, one facing port).
+    assert len(hybrid) == 32 and len({tuple(link) for link in hybrid}) == 32
     for plane in range(5):
         for row in range(2):
             assert [0, 2+row+plane*6, 1, row+plane*8] in hybrid
             assert [1, row+plane*8, 0, 2+row+plane*6] in hybrid
+    # Spill planes follow the five hybrid planes: node 0's 1x1 slice meets
+    # node 1's 3x1 slice at one row.
+    for plane in range(6):
+        assert [0, 5*6 + plane*4 + 1, 1, 5*8 + plane*8] in hybrid
+        assert [1, 5*8 + plane*8, 0, 5*6 + plane*4 + 1] in hybrid
 
 
 def test_one_chip_nodes_get_spill_lanes_and_placement(cache):
@@ -431,13 +438,16 @@ def test_one_chip_nodes_get_spill_lanes_and_placement(cache):
     # Data and credit, then six spill planes over the 3x2 / 3x3 slice.
     assert model(corner, 'legacy') == (3, 2, 4*6 + 12*5)
     assert model(bottom, 'legacy') == (3, 3, 4*5 + 12*6)
-    assert model(corner, 'hybrid') == (0, 0, 10*6)
-    assert dam.spill_placement(design, bottom, 'legacy') == {'spill_origin': [9, 6], 'spill_peers': 0b0101}
-    assert dam.spill_placement(design, bottom, 'hybrid') == {'spill_origin': [0, 0], 'spill_peers': 0}
+    # Hybrid keeps its five planes and gets the same spill planes after them.
+    assert model(corner, 'hybrid') == (3, 2, 10*6 + 12*5)
+    for mode in ('legacy', 'hybrid'):
+        assert dam.spill_placement(design, bottom, mode) == {'spill_origin': [9, 6], 'spill_peers': 0b0101}
     legacy = dam.design_links(design, 'legacy')
     assert any(lane >= corner.lanes for node, lane, _, _ in legacy if node == 0)
     strides = [2*(node.width+node.height) for node in design.nodes()]
-    assert all(lane < 5*strides[node] for node, lane, _, _ in dam.design_links(design, 'hybrid'))
+    spill = lambda links, planes: sorted((a, lane - planes*strides[a], b, other - planes*strides[b])
+                                         for a, lane, b, other in links if lane >= planes*strides[a])
+    assert spill(legacy, 2) == spill(dam.design_links(design, 'hybrid'), 5)
     chiplet = dam.design_modules().Design.load(dam.DESIGNS_DIR / 'chiplet-4x4-n1.json')
     assert dam.spill_size(chiplet, chiplet.nodes()[5], 'legacy') == (0, 0)
     assert dam.spill_placement(chiplet, chiplet.nodes()[5], 'legacy')['spill_peers'] == 0
@@ -521,7 +531,7 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     monkeypatch.setattr(build_node.subprocess, 'run', compile_fake)
     monkeypatch.setattr(build_node, 'descriptor', lambda *args: {
         'width': 2, 'height': 2, 'transport_mode': 1, 'grid_x': 2, 'grid_y': 1,
-        'spill_width': 0, 'spill_height': 0})
+        'spill_width': 3, 'spill_height': 1})
     monkeypatch.setattr(sys, 'argv', ['build_node', '--design', str(path),
         '--node-class', node.class_key(), '--transport-mode', 'hybrid',
         '--grid-x', '99', '--grid-y', '99', '--build-dir', str(output)])

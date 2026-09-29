@@ -744,6 +744,9 @@ pub fn run(path: &Path) -> Result<()> {
     let hybrid = model.transport_mode == 1;
     let clock_scale = if hybrid { 2 } else { 1 };
     let channel_depth = if hybrid { 1 } else { 20 };
+    // Spill lanes are backpressured like legacy lanes under either transport,
+    // so they keep the legacy buffering rather than hybrid's credit-backed one.
+    let spill_depth = 20;
     ensure!(
         (1..=4096).contains(&model.data_words) && (1..=4096).contains(&model.config_words),
         "invalid model ABI widths"
@@ -820,7 +823,8 @@ pub fn run(path: &Path) -> Result<()> {
         .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
     for &(a, ap, b, bp) in &mesh {
-        let (tx, rx) = program.bounded::<Flit>(channel_depth);
+        let depth = if geometries[a].is_spill(ap) { spill_depth } else { channel_depth };
+        let (tx, rx) = program.bounded::<Flit>(depth);
         outputs[a][ap] = Some(tx);
         inputs[b][bp] = Some(rx);
     }
@@ -1000,9 +1004,13 @@ pub fn run(path: &Path) -> Result<()> {
                             // Guaranteed credit-backed inputs are removed before output
                             // capacity queries. No hardware clock occurs between pop and
                             // step; missing ACK is fatal, never a silently lost flit.
+                            // Spill lanes are not credit-backed: they stay queued until
+                            // the node acknowledges them, as legacy lanes do.
                             if hybrid {
                                 for (lane, _) in &incoming {
-                                    input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                    if !geometry.is_spill(*lane as usize) {
+                                        input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                    }
                                 }
                                 time.advance(Time::new(cycle * clock_scale + 1));
                             }
@@ -1043,10 +1051,11 @@ pub fn run(path: &Path) -> Result<()> {
                             }
                             let mut used = vec![vec![false; geometry.side_ports()]; 4];
                             for (lane, _) in &incoming {
-                                ensure!(!hybrid || reply.received[*lane as usize],
+                                let prepopped = hybrid && !geometry.is_spill(*lane as usize);
+                                ensure!(!prepopped || reply.received[*lane as usize],
                                         "credit-backed hybrid input was not acknowledged");
                                 if reply.received[*lane as usize] {
-                                    if !hybrid {
+                                    if !prepopped {
                                         input[*lane as usize].as_ref().unwrap().dequeue(time)?;
                                     }
                                     report.received += 1;

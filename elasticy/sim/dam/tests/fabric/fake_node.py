@@ -37,7 +37,7 @@ if version >= 7:
 write([MAGIC, version, lanes, data_words, model['config_words'],
        model['width'], model['height'], *[model[key] for key in descriptor]])
 # First spill lane on the right edge (NoC plane) when the model has spill lanes.
-transport_lanes = 4 * (model['width'] + model['height'])
+transport_lanes = (10 if model['transport_mode'] == 1 else 4) * (model['width'] + model['height'])
 spill_lane = transport_lanes + model.get('spill_height', 0)
 cycle = 0
 started = False
@@ -45,6 +45,8 @@ location = None
 mode = os.environ.get('FABRIC_FAKE_MODE', 'success')
 sent_count = 0
 received_count = 0
+refused = None
+refusals = 0
 read_grants = 0
 write_grants = 0
 step_frames = 0
@@ -67,10 +69,17 @@ while True:
     for _ in range(inputs):
         lane, *payload = read(1 + data_words)
         assert payload[0] == received_count, (payload[0], received_count)
+        # Refuse each spill flit on its first offer: it must be offered again,
+        # neither lost nor duplicated.
+        if mode == 'spill_refuse' and lane >= transport_lanes and refused != payload[0]:
+            refused = payload[0]
+            refusals += 1
+            continue
         received_count += 1
         accepted[lane // 32] |= 1 << (lane % 32)
     if opcode == 3:
         print(f'FAKE_NODE_RECEIVED={received_count}', flush=True)
+        print(f'FAKE_NODE_REFUSED={refusals}', flush=True)
         print(f'FAKE_NODE_OFFCHIP={read_grants} {write_grants} {step_frames}', flush=True)
         if mode == 'error_log':
             print('ERROR: intentional hardware error with successful exit', flush=True)
@@ -93,12 +102,13 @@ while True:
         print('FAKE_NODE_FAILURE', flush=True)
         raise SystemExit(2)
     outgoing = []
-    lane = spill_lane if mode == 'spill_traffic' else model['height']
+    spilling = mode in ('spill_traffic', 'spill_refuse')
+    lane = spill_lane if spilling else model['height']
     sender = (0, 0) if mode == 'traffic' else (3, 4)
-    if mode in ('traffic', 'spill_traffic') and location == sender and opcode == 0 and started and sent_count < 40:
+    if (mode == 'traffic' or spilling) and location == sender and opcode == 0 and started and sent_count < 40:
         if ready[lane // 32] & (1 << (lane % 32)):
             # A spill payload may use the whole envelope: set its top word.
-            top = [1 << 31] if mode == 'spill_traffic' else [0]
+            top = [1 << 31] if spilling else [0]
             outgoing = [lane, sent_count] + [0] * (data_words - 2) + top
             sent_count += 1
     if mode == 'offchip_saturate':

@@ -253,8 +253,7 @@ impl NodeWorker {
             ensure!(
                 (hello.spill_width == 0) == (hello.spill_height == 0)
                     && hello.spill_width <= 64
-                    && hello.spill_height <= 64
-                    && (hello.spill_width == 0 || hello.transport_mode == 0),
+                    && hello.spill_height <= 64,
                 "invalid spill slice {}x{}",
                 hello.spill_width,
                 hello.spill_height
@@ -573,10 +572,12 @@ impl NodeWorker {
                 }
             }
         }
+        // Credit-backed hybrid lanes must be accepted; spill lanes may refuse.
+        let transport = self.hello.transport_lanes() as usize;
         ensure!(
             self.hello.protocol_version < 5
                 || self.hello.transport_mode != 1
-                || received == inputs,
+                || received[..transport] == inputs[..transport],
             "hybrid input was not acknowledged"
         );
         ensure!(

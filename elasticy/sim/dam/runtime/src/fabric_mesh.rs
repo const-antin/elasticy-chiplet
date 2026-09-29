@@ -52,18 +52,15 @@ impl Geometry {
         ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
         Ok(Self { width, height, lanes, spill_width: 0, spill_height: 0 })
     }
-    /// Append spill planes over a neighbor-grid slice (protocol v7, legacy
-    /// transport only). A zero-sized slice leaves the geometry unchanged.
+    /// Append spill planes over a neighbor-grid slice (protocol v7), after
+    /// the transport planes of either transport. A zero-sized slice leaves
+    /// the geometry unchanged.
     pub fn with_spill(self, spill_width: usize, spill_height: usize) -> Result<Self> {
         ensure!(
             (spill_width == 0) == (spill_height == 0)
                 && spill_width <= 64
                 && spill_height <= 64,
             "invalid spill slice {spill_width}x{spill_height}"
-        );
-        ensure!(
-            spill_width == 0 || self.lanes == 2 * self.data_lanes(),
-            "spill lanes require legacy transport"
         );
         let lanes = self.transport_lanes() + SPILL_PLANES * 2 * (spill_width + spill_height);
         ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
@@ -72,6 +69,11 @@ impl Geometry {
     /// Data and credit (or hybrid) planes, without spill lanes.
     pub fn transport_lanes(self) -> usize {
         self.lanes - SPILL_PLANES * self.spill_lanes()
+    }
+    /// Spill lanes keep legacy semantics under either transport: an offered
+    /// flit may be refused and stays queued until acknowledged.
+    pub fn is_spill(self, lane: usize) -> bool {
+        lane >= self.transport_lanes()
     }
     /// Lanes in one spill plane.
     pub fn spill_lanes(self) -> usize {
@@ -173,7 +175,10 @@ mod tests {
         assert_eq!((g.plane(20), g.plane(29), g.plane(30), g.plane(79)), (2, 2, 3, 7));
         assert_eq!(Geometry::of(3, 2).unwrap().with_spill(0, 0).unwrap().lanes, 20);
         assert!(Geometry::of(3, 2).unwrap().with_spill(3, 0).is_err());
-        assert!(Geometry::of_mode(3, 2, 1).unwrap().with_spill(3, 2).is_err());
+        let hybrid = Geometry::of_mode(3, 2, 1).unwrap().with_spill(3, 2).unwrap();
+        assert_eq!((hybrid.transport_lanes(), hybrid.lanes), (50, 110));
+        assert_eq!((hybrid.plane(49), hybrid.plane(50), hybrid.plane(109)), (4, 5, 10));
+        assert!(!hybrid.is_spill(49) && hybrid.is_spill(50));
         assert!(Geometry::of(40, 40).unwrap().with_spill(40, 40).is_err());
     }
 

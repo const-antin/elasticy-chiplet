@@ -92,11 +92,14 @@ New models use protocol 7: an 18-word hello (the typed transport descriptor,
 then the node's PMU spill slice width/height) and a seven-word location command
 (node origin, scheduler corner, spill slice origin, neighbour mask). In a
 one-chip design, six spill planes (the PMU NoC edge and the five BFS control
-channels, `2*(Wn+Hn)` lanes each) follow the transport lanes; they are paired by
-the design's link table, never throttled, and their payloads are bounded only by
-the data envelope, which may therefore exceed the transport payload widths. The
-node reads its spill placement through `node_spill_origin()` in the location
-frame. Protocols 5 and 6 (typed 16-word descriptor, four-word location) remain
+channels, `2*(Wn+Hn)` lanes each) follow the transport lanes of either
+transport; they are paired by the design's link table, never throttled, and
+their payloads are bounded only by the data envelope. A legacy envelope may
+therefore exceed the transport payload widths; a hybrid one stays minimal.
+Spill lanes keep legacy semantics under hybrid transport too: an offered flit
+may be refused and stays queued until acknowledged, instead of being popped
+ahead of the step like a credit-backed hybrid flit. The node reads its spill
+placement through `node_spill_origin()` in the location frame. Protocols 5 and 6 (typed 16-word descriptor, four-word location) remain
 accepted for models without spill lanes. The runtime also accepts original
 protocol 3 and upstream's short-descriptor protocol 4 legacy models. The archived
 hybrid baseline independently used version 4 for an incompatible typed format;

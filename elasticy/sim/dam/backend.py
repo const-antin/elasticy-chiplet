@@ -167,8 +167,9 @@ def load_build_design(design_path, node_class):
 
 
 def spill_size(design, node, transport_mode):
-    """A node's PMU spill slice; only one chip's legacy-transport nodes have one."""
-    if design is None or transport_mode != 'legacy':
+    """A node's PMU spill slice; only one chip's nodes have one, under either
+    transport. The spill planes follow whichever transport planes the node has."""
+    if design is None:
         return (0, 0)
     return design.spill_size(node)
 
@@ -183,13 +184,17 @@ def spill_placement(design, node, transport_mode):
 def design_links(design, transport_mode):
     """Expand physical data links using each endpoint's own plane stride.
 
-    Spill lanes exist only under legacy transport, so hybrid drops them."""
+    The design numbers spill lanes after two legacy planes; hybrid has five,
+    so its spill lanes shift by three planes."""
     if transport_mode == 'legacy':
         return [list(link) for link in design.links()]
     strides = [2*(node.width+node.height) for node in design.nodes()]
-    physical = [link for link in design.links() if link[1] < strides[link[0]]]
+    links = design.links()
+    physical = [link for link in links if link[1] < strides[link[0]]]
+    spill = [[src, sl+3*strides[src], dst, dl+3*strides[dst]]
+             for src, sl, dst, dl in links if sl >= 2*strides[src]]
     return [[src, sl+plane*strides[src], dst, dl+plane*strides[dst]]
-            for src, sl, dst, dl in physical for plane in range(5)]
+            for src, sl, dst, dl in physical for plane in range(5)] + spill
 
 
 def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,

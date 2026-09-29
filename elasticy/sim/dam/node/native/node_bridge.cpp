@@ -109,7 +109,7 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
         const uint32_t vcs = fields[3], depth = fields[4], control_depth = fields[5];
         const uint32_t skid = fields[6], grid_x = fields[7], grid_y = fields[8];
         const uint32_t spill_w = version >= 7 ? fields[9] : 0, spill_h = version >= 7 ? fields[10] : 0;
-        if ((spill_w == 0) != (spill_h == 0) || spill_w > 64 || spill_h > 64 || (mode == 1 && spill_w))
+        if ((spill_w == 0) != (spill_h == 0) || spill_w > 64 || spill_h > 64)
             fail("invalid spill slice");
         if (mode > 1 || data_words == 0 || data_words > 4096 || data_bits == 0 ||
             control_bits == 0 || data_bits > data_words * 32 || control_bits > data_words * 32 ||
@@ -287,9 +287,10 @@ extern "C" void node_end(uint64_t cycle, uint32_t flags, const uint32_t* rxmask,
     // stay reserved. Earlier peers must leave everything above bit 5 clear.
     if (!frame_open || (flags & (protocol_version >= 6 ? ~0x00FFFF3Fu : ~63u)))
         fail("invalid response state/status");
+    // Credit-backed hybrid lanes must be accepted; spill lanes may refuse.
     if (protocol_version >= 5 && descriptor[0] == 1)
-        for (uint32_t i = 0; i < mask_capacity; ++i)
-            if (rxmask[i] != input_mask[i]) fail("hybrid input was not acknowledged");
+        for (uint32_t lane = 0; lane < lanes && lane < spill_base; ++lane)
+            if (bit(rxmask, lane) != bit(input_mask, lane)) fail("hybrid input was not acknowledged");
     for (uint32_t i = 0; i < mask_capacity; ++i)
         if ((rxmask[i] & ~input_mask[i]) || txmask[i] != staged_mask[i]) fail("invalid response masks");
     uint32_t count = 0;
