@@ -2,15 +2,15 @@ import FIFOF::*;
 import Vector::*;
 import Connectable::*;
 import GetPut::*;
+import SpecialFIFOs::*;
 import ConfigReg::*;
 import CommitIfc::*;
 import InterconnectTypes::*;
-import Interconnect::*;
 import Parameters::*;
 import PMUTypes::*;
 
 // PMU-to-PMU payloads (stores, load responses, accumulation traffic) cross the
-// neighbor grid on an XY mesh of mkRouters. Every slot has a router, holes
+// neighbor grid on an XY mesh of crossbar routers. Every slot has a router, holes
 // included, so every endpoint pair has a route; a hole's router only forwards.
 // A pair always takes the same route through FIFOs, so its messages stay in
 // order, which is the only ordering the shared bus this replaced provided.
@@ -85,73 +85,133 @@ interface NeighborMeshIfc#(numeric type width, numeric type height);
     method Action set_origin(PMUCoord x, PMUCoord y);
 endinterface
 
-function Flit#(PMUNocBits) nocFlit(PMUNocBits bits);
-    PMUNocMsg msg = unpack(bits);
-    // Routers read only the target; the source fields are informational.
-    return Flit { src_x: extend(msg.hdr.origin_x), src_y: extend(msg.hdr.origin_y),
-                  x: extend(msg.hdr.target_x), y: extend(msg.hdr.target_y), data: bits };
-endfunction
+// Router ports: top (-y), bottom (+y), left (-x), right (+x), local.
+typedef 5 NeighborPorts;
 
+// Two-entry queues whose SendCommit/try_put ends face a DAM lane; the mesh
+// fills `departures` and drains `arrivals` directly, like any router input.
+interface EdgeQueues;
+    interface FIFOF#(PMUNocBits) arrivals;
+    interface FIFOF#(PMUNocBits) departures;
+    interface SpillLane#(PMUNocBits) lane;
+endinterface
+
+module mkEdgeQueues(EdgeQueues);
+    // A pipeline FIFO pops before it pushes, so the mesh drains this queue
+    // before the lane refills it in the same cycle. An ordinary FIFO orders
+    // try_put's space check against the mesh's pop the other way round, and
+    // every lane arrival would then stall the whole mesh for that cycle.
+    FIFOF#(PMUNocBits) in_q <- mkPipelineFIFOF;
+    FIFOF#(PMUNocBits) out_q <- mkSizedFIFOF(2);
+    // CommitIfc's ack is always ready, so it only signals the dequeue.
+    PulseWire acked <- mkPulseWire;
+    rule depart (acked);
+        out_q.deq;
+    endrule
+    interface arrivals = in_q;
+    interface departures = out_q;
+    interface SpillLane lane;
+        interface SendCommit out;
+            method PMUNocBits dataout() if (out_q.notEmpty) = out_q.first;
+            method Action ack() = acked.send;
+        endinterface
+        method ActionValue#(Bool) try_put(PMUNocBits value);
+            if (in_q.notFull) in_q.enq(value);
+            return in_q.notFull;
+        endmethod
+    endinterface
+endmodule
+
+// Every slot is a 5-port XY crossbar router. Each input's head flit wants
+// exactly one output, and each output takes one of its requesters
+// round-robin. One rule moves every router's flits for the cycle: all queue
+// states are read before any move, as in synchronous hardware, so a router
+// forwards on all five outputs at once. Per-link rules instead form
+// scheduling cycles between neighbours that force some links to take turns.
 module mkNeighborMesh(NeighborMeshIfc#(width, height));
-    Reg#(PMUCoord) origin_x <- mkConfigReg(0);
-    Reg#(PMUCoord) origin_y <- mkConfigReg(0);
-    Vector#(height, Vector#(width, Router#(PMUNocBits))) routers = newVector;
-    // As deep as the bus's destination queues: an endpoint that pauses briefly
-    // does not back traffic into routers other pairs share.
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) arrivals <- replicateM(replicateM(mkSizedFIFOF(8)));
-    Vector#(height, Vector#(width, Put#(PMUNocBits))) injectors = newVector;
-
-    for (Integer y = 0; y < valueOf(height); y = y + 1) begin
-        for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-            routers[y][x] <- mkRouter(extend(origin_x) + fromInteger(x), extend(origin_y) + fromInteger(y));
-            rule eject_arrival;
-                let flit <- routers[y][x].into_ext();
-                arrivals[y][x].enq(flit.data);
-            endrule
-            injectors[y][x] = (interface Put;
-                method Action put(PMUNocBits bits) = routers[y][x].put_ext(nocFlit(bits));
-            endinterface);
-        end
-    end
-
-    for (Integer y = 0; y < valueOf(height); y = y + 1) begin
-        for (Integer x = 0; x < valueOf(width)-1; x = x + 1) begin
-            mkConnection(routers[y][x].into_right(), routers[y][x+1].put_left());
-            mkConnection(routers[y][x+1].into_left(), routers[y][x].put_right());
-        end
-    end
-    for (Integer y = 0; y < valueOf(height)-1; y = y + 1) begin
-        for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-            mkConnection(routers[y][x].into_bottom(), routers[y+1][x].put_top());
-            mkConnection(routers[y+1][x].into_top(), routers[y][x].put_bottom());
-        end
-    end
-
-    function Put#(PMUNocBits) routerIn(function Action enter(Flit#(PMUNocBits) f)) =
-        (interface Put; method Action put(PMUNocBits bits) = enter(nocFlit(bits)); endinterface);
-    function Get#(PMUNocBits) routerOut(ActionValue#(Flit#(PMUNocBits)) leave) =
-        (interface Get; method ActionValue#(PMUNocBits) get(); let f <- leave; return f.data; endmethod endinterface);
     Integer w = valueOf(width);
     Integer h = valueOf(height);
-    Vector#(height, SpillLane#(PMUNocBits)) lefts = newVector;
-    Vector#(height, SpillLane#(PMUNocBits)) rights = newVector;
-    Vector#(width, SpillLane#(PMUNocBits)) tops = newVector;
-    Vector#(width, SpillLane#(PMUNocBits)) bottoms = newVector;
-    for (Integer y = 0; y < h; y = y + 1) begin
-        lefts[y] <- mkSpillLane(routerIn(routers[y][0].put_left), routerOut(routers[y][0].into_left));
-        rights[y] <- mkSpillLane(routerIn(routers[y][w-1].put_right), routerOut(routers[y][w-1].into_right));
-    end
-    for (Integer x = 0; x < w; x = x + 1) begin
-        tops[x] <- mkSpillLane(routerIn(routers[0][x].put_top), routerOut(routers[0][x].into_top));
-        bottoms[x] <- mkSpillLane(routerIn(routers[h-1][x].put_bottom), routerOut(routers[h-1][x].into_bottom));
-    end
+    Integer ports = valueOf(NeighborPorts);
+    Reg#(PMUCoord) origin_x <- mkConfigReg(0);
+    Reg#(PMUCoord) origin_y <- mkConfigReg(0);
+    // Local injection and arrival queues (as deep as the bus's destination
+    // queues), then the receiving queue on each side of every link.
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) injected <- replicateM(replicateM(mkSizedFIFOF(2)));
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) arrivals <- replicateM(replicateM(mkSizedFIFOF(8)));
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_top <- replicateM(replicateM(mkSizedFIFOF(2)));
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_bottom <- replicateM(replicateM(mkSizedFIFOF(2)));
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_left <- replicateM(replicateM(mkSizedFIFOF(2)));
+    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_right <- replicateM(replicateM(mkSizedFIFOF(2)));
+    Vector#(height, EdgeQueues) lefts <- replicateM(mkEdgeQueues);
+    Vector#(height, EdgeQueues) rights <- replicateM(mkEdgeQueues);
+    Vector#(width, EdgeQueues) tops <- replicateM(mkEdgeQueues);
+    Vector#(width, EdgeQueues) bottoms <- replicateM(mkEdgeQueues);
+    Vector#(height, Vector#(width, Vector#(NeighborPorts, Reg#(UInt#(3))))) next <-
+        replicateM(replicateM(replicateM(mkConfigReg(0))));
 
-    interface inject = injectors;
+    // A router's inputs by port; a boundary router's outer side is its lane.
+    function FIFOF#(PMUNocBits) inbound(Integer x, Integer y, Integer port) =
+        port == 0 ? (y == 0 ? tops[x].arrivals : from_top[y][x]) :
+        port == 1 ? (y == h-1 ? bottoms[x].arrivals : from_bottom[y][x]) :
+        port == 2 ? (x == 0 ? lefts[y].arrivals : from_left[y][x]) :
+        port == 3 ? (x == w-1 ? rights[y].arrivals : from_right[y][x]) :
+        injected[y][x];
+    // Where an output leads: the facing input of the next router, a lane, or
+    // this slot's arrival queue.
+    function FIFOF#(PMUNocBits) outbound(Integer x, Integer y, Integer port) =
+        port == 0 ? (y == 0 ? tops[x].departures : from_bottom[y-1][x]) :
+        port == 1 ? (y == h-1 ? bottoms[x].departures : from_top[y+1][x]) :
+        port == 2 ? (x == 0 ? lefts[y].departures : from_right[y][x-1]) :
+        port == 3 ? (x == w-1 ? rights[y].departures : from_left[y][x+1]) :
+        arrivals[y][x];
+    // X first, then Y, over chip-wide coordinates.
+    function UInt#(3) direction(Integer x, Integer y, PMUNocBits bits);
+        PMUNocMsg msg = unpack(bits);
+        PMUCoord rx = origin_x + fromInteger(x);
+        PMUCoord ry = origin_y + fromInteger(y);
+        return msg.hdr.target_x > rx ? 3 : msg.hdr.target_x < rx ? 2 :
+               msg.hdr.target_y > ry ? 1 : msg.hdr.target_y < ry ? 0 : 4;
+    endfunction
+
+    rule route;
+        for (Integer y = 0; y < h; y = y + 1)
+            for (Integer x = 0; x < w; x = x + 1) begin
+                Vector#(NeighborPorts, Bool) taken = replicate(False);
+                for (Integer o = 0; o < ports; o = o + 1) begin
+                    // The requester nearest after the one this output last took.
+                    UInt#(4) best = fromInteger(ports);
+                    UInt#(3) chosen = 0;
+                    for (Integer i = 0; i < ports; i = i + 1) begin
+                        UInt#(4) rank = (fromInteger(i) + fromInteger(ports) - extend(next[y][x][o])) % fromInteger(ports);
+                        if (inbound(x, y, i).notEmpty && direction(x, y, inbound(x, y, i).first) == fromInteger(o)
+                                && rank < best) begin
+                            best = rank;
+                            chosen = fromInteger(i);
+                        end
+                    end
+                    if (best < fromInteger(ports) && outbound(x, y, o).notFull) begin
+                        PMUNocBits flit = ?;
+                        for (Integer i = 0; i < ports; i = i + 1)
+                            if (chosen == fromInteger(i)) begin
+                                flit = inbound(x, y, i).first;
+                                taken[i] = True;
+                            end
+                        outbound(x, y, o).enq(flit);
+                        next[y][x][o] <= chosen == fromInteger(ports - 1) ? 0 : chosen + 1;
+                    end
+                end
+                for (Integer i = 0; i < ports; i = i + 1)
+                    if (taken[i]) inbound(x, y, i).deq;
+            end
+    endrule
+
+    function SpillLane#(PMUNocBits) laneOf(EdgeQueues q) = q.lane;
+    interface inject = map(map(toPut), injected);
     interface eject = map(map(toGet), arrivals);
-    interface edge_left = lefts;
-    interface edge_right = rights;
-    interface edge_top = tops;
-    interface edge_bottom = bottoms;
+    interface edge_left = map(laneOf, lefts);
+    interface edge_right = map(laneOf, rights);
+    interface edge_top = map(laneOf, tops);
+    interface edge_bottom = map(laneOf, bottoms);
     method Action set_origin(PMUCoord x, PMUCoord y);
         origin_x <= x;
         origin_y <= y;
