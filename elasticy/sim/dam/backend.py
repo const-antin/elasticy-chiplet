@@ -1,6 +1,7 @@
 """Standalone cached Bluesim models and DAM execution for Elasticy."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
 import hashlib
@@ -120,6 +121,16 @@ def valid_cache(directory: Path, key: str):
             digest(directory / name) == record['artifacts'][name] for name in artifact_names())
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def class_build_workers() -> int:
+    """Node classes built at once. Since the phase7_store split one class
+    peaks near 3 GB, so a whole one-chip design (6 classes) fits in one wave;
+    DAM_BUILD_CLASS_WORKERS lowers it on smaller machines."""
+    workers = int(os.environ.get('DAM_BUILD_CLASS_WORKERS', '6'))
+    if workers < 1:
+        raise ValueError('DAM_BUILD_CLASS_WORKERS must be at least 1')
+    return workers
 
 
 def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
@@ -428,12 +439,15 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         if (design.grid_x, design.grid_y) != (nx, ny):
             raise ValueError(f'design {design.name} is cut into {design.grid_x}x{design.grid_y} '
                              f'nodes but the configuration asks for {nx}x{ny}')
-        models = {key: ensure_model(root, n, config.get('opt_level', 2),
-                                    config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'),
-                                    force_rebuild=force_rebuild, design_path=design_path,
-                                    node_class=key, transport_mode=config.get('transport_mode', 'legacy'),
-                                    grid_x=design.grid_x, grid_y=design.grid_y)
-                  for key in design.node_classes()}
+        def build(key):
+            return key, ensure_model(root, n, config.get('opt_level', 2),
+                                     config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'),
+                                     force_rebuild=force_rebuild, design_path=design_path,
+                                     node_class=key, transport_mode=config.get('transport_mode', 'legacy'),
+                                     grid_x=design.grid_x, grid_y=design.grid_y)
+        # Build the node classes concurrently; each model has its own lock.
+        with ThreadPoolExecutor(max_workers=class_build_workers()) as pool:
+            models = dict(pool.map(build, design.node_classes()))
         transport = config.get('transport_mode', 'legacy')
         config['nodes'] = [{'model': str(models[node.class_key()] / 'node'),
                             'class': node.class_key(), 'x': node.x0, 'y': node.y0,

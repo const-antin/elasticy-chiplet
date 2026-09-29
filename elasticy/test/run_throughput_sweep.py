@@ -122,7 +122,7 @@ def prepare_models(root, fabric):
         return key, backend.ensure_model(root, 1, 2, fabric.scalar_bits, 'ordinary', design_path=path,
                                          node_class=key, transport_mode=fabric.transport_mode,
                                          grid_x=4, grid_y=4)
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=backend.class_build_workers()) as pool:
         return dict(pool.map(build, design.node_classes()))
 
 # Every point in this sweep uses an INTERNAL (self) token loop. External token
