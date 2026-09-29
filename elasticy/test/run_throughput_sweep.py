@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Issue #33: full throughput sweep on 4x4 DAM, GRID_N=1.
+"""Issue #33: full throughput sweep on the 4x4-node DAM fabric.
 
+The standard fabric is the one-chip design (monolithic-n4-4x4) on the hybrid
+VC mesh; --chiplet reproduces the historical sweep of 16 separate chips.
 The encoder runs serially in a private source snapshot; DAM runs concurrently.
 Results never fall back to an older passing measurement. See status.json for
 failures, and provenance.json for the exact source, model and driver hashes.
@@ -8,6 +10,7 @@ failures, and provenance.json for the exact source, model and driver hashes.
 import argparse
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
 import fcntl
 import gzip
 import hashlib
@@ -27,8 +30,83 @@ sys.path.insert(0, str(ROOT / 'sim/dam'))
 import membench as bench
 import backend
 
-FLAGS = '-D CHIPLET_SYSTEM -D CHIPLET_GRID_X=4 -D CHIPLET_GRID_Y=4 -D CHIPLET_GRID_N=1 -D SIM_SCALAR_BITS=4'
-TOPOLOGY = dict(backend='DAM', grid_x=4, grid_y=4, grid_n=1, scalar_bits=4)
+DESIGN = 'monolithic-n4-4x4'
+
+
+@dataclass(frozen=True)
+class Fabric:
+    """Where a benchmark runs and where its programs place their units.
+
+    On the one-chip design all 16 DAM nodes share one PMU spill network. The
+    PMU sits on P0 of node (0,0), beside the seam to node (1,0), so a buffer
+    larger than its own node can hold spills across that seam. The chiplet
+    layout is 16 separate one-cell chips, each with its own IO ring and
+    spill network, as the sweep historically ran.
+    """
+    chiplet: bool = False
+    transport_mode: str = 'hybrid'
+    scalar_bits: int = 1
+    pmu: tuple = (2, 1)
+    io: tuple = (1, 0)
+    mask_io: tuple = (0, 1)
+    node: int = 0  # the DAM node whose log holds the benchmark's units
+
+    @property
+    def topology(self):
+        return dict(backend='DAM', grid_x=4, grid_y=4, grid_n=1, scalar_bits=self.scalar_bits,
+                    transport_mode=self.transport_mode, design='chiplet' if self.chiplet else DESIGN)
+
+    @property
+    def flags(self):
+        return ('-D CHIPLET_SYSTEM -D CHIPLET_GRID_X=4 -D CHIPLET_GRID_Y=4 -D CHIPLET_GRID_N=1 '
+                f'-D SIM_SCALAR_BITS={self.scalar_bits}')
+
+    @property
+    def log(self):
+        return f'sim/chip_{self.node}.log'
+
+    def save_pattern(self):
+        """Fabric deliveries into the PMU: the benchmark's captured inputs."""
+        x, y = self.pmu
+        return re.compile(rf'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \({x},\s*{y}\):')
+
+
+FABRIC = Fabric()
+CHIPLETS = Fabric(chiplet=True, transport_mode='legacy', scalar_bits=4,
+                  pmu=(5, 11), io=(4, 11), mask_io=(4, 8), node=9)
+
+
+def location(x, y):
+    return f'x: fromInteger({x}), y: fromInteger({y})'
+
+
+def place(source, fabric):
+    """Move PMUMaxPerformance's PMU (4,9) and IO reader (5,9) onto the fabric."""
+    marked = source.replace(location(4, 9), '@PMU@').replace(location(5, 9), location(*fabric.io))
+    return marked.replace('@PMU@', location(*fabric.pmu))
+
+
+def mock_reads(root):
+    """Mocked reads carry their addresses where the hardware supports it."""
+    source = (root / 'src/SCU/elements/AddressStreamFile.bsv').read_text()
+    return 'address' if 'mock-tensor-reads-address' in source else '1'
+
+
+def prepare_models(root, fabric):
+    """Build or reuse every node model the fabric needs, concurrently."""
+    if fabric.chiplet:
+        # The model records the topology it was compiled for, and the runtime
+        # rejects a mismatch: build for this 4x4, not the 2x2 default.
+        return {'chiplet': backend.ensure_model(root, 1, 2, fabric.scalar_bits, grid_x=4, grid_y=4,
+                                                transport_mode=fabric.transport_mode)}
+    design, path = backend.resolve_design(dict(grid_n=1, grid_x=4, grid_y=4, design=DESIGN))
+
+    def build(key):
+        return key, backend.ensure_model(root, 1, 2, fabric.scalar_bits, 'ordinary', design_path=path,
+                                         node_class=key, transport_mode=fabric.transport_mode,
+                                         grid_x=4, grid_y=4)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return dict(pool.map(build, design.node_classes()))
 
 # Every point in this sweep uses an INTERNAL (self) token loop. External token
 # loops are bounded by interconnect latency, which is a separate restriction and
@@ -101,27 +179,38 @@ def snapshot(destination):
     shutil.copy2(ROOT / 'Makefile', destination / 'Makefile')
 
 
-def encode(hardware, program, point):
+def encode(hardware, program, point, fabric):
     generated = hardware / 'build/membench/PMUMaxPerformance.bsv'
     generated.parent.mkdir(parents=True, exist_ok=True)
     generated.write_text(program)
     (point / 'program.bsv').write_text(program)
     bench.run_logged(['make', 'lightning', f'TOPFILE={generated.relative_to(hardware)}',
-                      'TOPMODULE=mkPackedConfigsSmoke', 'NPROC=2', f'BSC_DEFS={FLAGS}'],
+                      'TOPMODULE=mkPackedConfigsSmoke', 'NPROC=2', f'BSC_DEFS={fabric.flags}'],
                      hardware, point / 'encode.log', 1800)
     shutil.copy2(hardware / 'instructions.hex', point / 'instructions.hex')
 
 
-def simulate(driver, model, point, timeout, cancel):
-    config = dict(**{k: v for k, v in TOPOLOGY.items() if k != 'backend'},
+def simulate(driver, models, point, timeout, cancel, fabric, root=ROOT):
+    config = dict(grid_x=4, grid_y=4, grid_n=1, scalar_bits=fabric.scalar_bits,
+                  transport_mode=fabric.transport_mode,
                   instructions=str(point / 'instructions.hex'), data_dir=str(point),
-                  run_dir=str(point / 'sim'), model=str(model / 'node'),
-                  credits=1, period=1, bypass=False, max_cycles=2000000,
+                  run_dir=str(point / 'sim'), credits=1, period=1, max_cycles=2000000,
                   epoch_cycles=256, quiet_cycles=1100)
+    if fabric.chiplet:
+        config.update(model=str(models['chiplet'] / 'node'), bypass=False)
+    else:
+        # Node seams are on-chip wires: the backend never throttles them.
+        config.update(design=DESIGN, opt_level=2)
     write_json(point / 'runtime.json', config)
     with simulation_slot(cancel):
-        bench.run_logged([str(driver), 'fabric', str(point / 'runtime.json')],
-                         ROOT, point / 'simulation.log', timeout, cancel=cancel)
+        if fabric.chiplet:
+            bench.run_logged([str(driver), 'fabric', str(point / 'runtime.json')],
+                             ROOT, point / 'simulation.log', timeout, cancel=cancel)
+        else:
+            ok, log = backend.run_config(point / 'runtime.json', timeout_secs=timeout,
+                                         log_path=point / 'simulation.log', elasticy_root=root)
+            if not ok:
+                raise RuntimeError(f'DAM run failed; see {log}')
     report = json.loads((point / 'sim/report.json').read_text())
     if report['grid'] != [4, 4] or report['grid_n'] != 1 or len(report['nodes']) != 16:
         raise ValueError('Unexpected simulation topology')
@@ -145,7 +234,14 @@ def main():
     parser.add_argument('--timeout', type=float, default=1800)
     parser.add_argument('--mode', action='append', choices=sorted(bench.MODES),
                         help='Sweep only these modes (repeatable; default: all of them)')
+    parser.add_argument('--chiplet', action='store_true',
+                        help='Historical layout: 16 separate one-cell chips, legacy VC, 4-bit scalars')
+    parser.add_argument('--transport-mode', choices=('legacy', 'hybrid'),
+                        help="Override the fabric's VC transport")
     args = parser.parse_args()
+    fabric = CHIPLETS if args.chiplet else FABRIC
+    if args.transport_mode:
+        fabric = replace(fabric, transport_mode=args.transport_mode)
     if not 1 <= args.jobs <= 3 or args.timeout <= 0:
         parser.error('jobs must be 1..3 and timeout must be positive')
     modes = {name: spec for name, spec in bench.MODES.items()
@@ -153,18 +249,16 @@ def main():
     out, hardware = args.output.resolve(), args.work.resolve()
     out.mkdir(parents=True, exist_ok=False)
     snapshot(hardware)
-    os.environ.update(DAM_BUILD_JOBS='8', DAM_MOCK_TENSOR_READS='1', DAM_MOCK_TENSOR_WRITES='1')
-    # The model records the topology it was compiled for, and the runtime
-    # rejects a mismatch. Build for the 4x4 this sweep declares in TOPOLOGY
-    # and FLAGS, not the 2x2 default.
-    model = backend.ensure_model(ROOT, 1, 2, 4,
-                                 grid_x=TOPOLOGY['grid_x'], grid_y=TOPOLOGY['grid_y'])
+    os.environ.update(DAM_BUILD_JOBS='8', DAM_MOCK_TENSOR_READS=mock_reads(ROOT), DAM_MOCK_TENSOR_WRITES='1')
+    models = prepare_models(ROOT, fabric)
     driver = backend.ensure_driver(ROOT)
-    provenance = dict(**TOPOLOGY, revision=subprocess.check_output(
+    provenance = dict(**fabric.topology, revision=subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         source_sha256={str(p.relative_to(ROOT)): backend.digest(p) for p in backend.source_files(ROOT)},
-        model_sha256=backend.digest(model / 'node.so'), driver_sha256=backend.digest(driver),
-        model=str(model), driver=str(driver), command=sys.argv, modes=sorted(modes),
+        model_sha256={key: backend.digest(model / 'node.so') for key, model in models.items()},
+        driver_sha256=backend.digest(driver),
+        model={key: str(model) for key, model in models.items()}, driver=str(driver),
+        command=sys.argv, modes=sorted(modes), pmu=list(fabric.pmu), io=list(fabric.io),
         token_path='self-loop', token_loop='internal',
         self_loop_ranks=SELF_LOOP_RANK,
         scope_note='External token loops are out of scope (interconnect latency) and '
@@ -172,17 +266,17 @@ def main():
                    'passthrough -- a self-draining read path with no token stream at all.',
         harness_sha256={name: backend.digest(hardware / 'test' / name) for name in
                         ('run_throughput_sweep.py',)},
-        payload_note='Existing-mode tensor reads are mocked to zero, as in the preceding DAM sweep. '
-                     'Payload/count checks cannot detect reordering of identical zero tiles.')
+        payload_note=('Mocked tensor reads carry their byte addresses, so payload checks detect '
+                      'lost, duplicated and reordered tiles.' if os.environ['DAM_MOCK_TENSOR_READS'] == 'address'
+                      else 'Tensor reads are mocked to zero; payload/count checks cannot detect '
+                           'reordering of identical zero tiles.'))
     write_json(out / 'provenance.json', provenance)
-    bench.SAVE = re.compile(r'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(5,\s*11\):')
-    source = (hardware / bench.PROGRAM).read_text().replace(
-        'x: fromInteger(4), y: fromInteger(9)', 'x: fromInteger(5), y: fromInteger(11)').replace(
-        'x: fromInteger(5), y: fromInteger(9)', 'x: fromInteger(4), y: fromInteger(11)')
+    bench.SAVE = fabric.save_pattern()
+    source = place((hardware / bench.PROGRAM).read_text(), fabric)
     lock, cancel = threading.Lock(), threading.Event()
     total = sum(len(spec['limits']) * len(spec['sizes']) for spec in modes.values())
     status = dict(state='running', total=total, completed=0, active=[], failures=[],
-                  modes=sorted(modes), **TOPOLOGY)
+                  modes=sorted(modes), **fabric.topology)
     write_json(out / 'status.json', status)
 
     def run(mode, limit, size, point, group, results):
@@ -192,16 +286,18 @@ def main():
             write_json(out / 'status.json', status)
         try:
             start = time.monotonic()
-            report = simulate(driver, model, point, args.timeout, cancel)
-            with (point / 'sim/chip_9.log').open() as log:
+            report = simulate(driver, models, point, args.timeout, cancel, fabric)
+            with (point / fabric.log).open() as log:
                 metrics = bench.measure(log, {port: bench.MODES[mode][port](size) for port in ('save', 'read')})
                 log.seek(0)
-                correctness = bench.validate_payloads(log, size, mode, scalar_width=TOPOLOGY['scalar_bits'])
+                correctness = bench.validate_payloads(log, size, mode, scalar_width=fabric.scalar_bits)
                 log.seek(0)
                 boundaries = bench.validate_boundaries(log, size, mode)
             value = dict(tiles=size, token_loop='internal', **metrics,
                          payload_correctness=correctness, boundary_correctness=boundaries,
-                         execution_cycles=report['execution_cycles'], simulation_seconds=time.monotonic()-start)
+                         execution_cycles=report['execution_cycles'],
+                         spill_transfers=report.get('spill_transfers'),
+                         simulation_seconds=time.monotonic()-start)
             compress_logs(point)
             with lock:
                 results['points'].append(value)
@@ -225,13 +321,13 @@ def main():
                     group = out / ('' if mode == 'baseline' else mode) / f'storage_limit_{limit}'
                     group.mkdir(parents=True)
                     results = dict(mode=mode, storage_limit=limit, system='dam', points=[],
-                                   topology=TOPOLOGY, model_sha256=provenance['model_sha256'])
+                                   topology=fabric.topology, model_sha256=provenance['model_sha256'])
                     for size in spec['sizes']:
                         point = group / f'tiles_{size:04}'
                         point.mkdir()
                         program = apply_self_loop(
                             bench.parameterize(source, size, limit, mode), mode)
-                        encode(hardware, program, point)
+                        encode(hardware, program, point, fabric)
                         pending.append(pool.submit(run, mode, limit, size, point, group, results))
             for future in as_completed(pending):
                 future.result()
