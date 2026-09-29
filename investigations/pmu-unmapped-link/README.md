@@ -43,3 +43,41 @@ claimed. The smaller-tile candidate running separately is not this reproduction.
 
 Expected correct behavior: all 16 partitions complete and drain, with no PMU
 mapping fatal. Do not suppress the fatal or count process exit zero alone as pass.
+
+## Focused hosted-page lifetime reproduction
+
+The public release/regrant test exhausts all 128 physical pages with two-frame
+terminated chains, returns one lease, and fills its replacement with a longer
+chain. Its final payload is delayed while a reader is active. On the unchanged
+integration PMU, both ordinary and bounded three-frame reads fail with:
+
+```
+HOSTED_POOL allocated=128 denials=0 returning_vp=0
+REGRANTED vp=0
+FAIL stale terminal on an open remote frame, count=1 final_stored=0
+```
+
+A bounded singleton request issued before its non-EOS payload arrives times out
+with zero replies. These are observed failures, not just assertions inferred
+from source. Run all three scenarios from the repository root:
+
+```sh
+python3 elasticy/test/run_pmu_remote_regrant.py --build-root /tmp/pmu-regrant
+```
+
+The runner requires `bsc` on PATH and checks explicit pass/failure messages,
+because Bluesim can exit zero after `$fatal`. It writes a build log and one log
+per scenario. `--binary` can exercise an existing build without recompilation.
+The tests validate payloads, stop/end-rank metadata, successor locations, and
+that the final response follows its payload store.
+
+Remote nonterminal stores currently leave their own interior `NextKind`
+untouched, allowing a prior lease's `NEXT_NONE` to survive. Resetting that state
+also requires bounded reads to distinguish a committed payload from an
+unwritten frame; otherwise partial release-on-End pages can stall.
+
+This focused failure establishes a metadata lifetime defect. It does not by
+itself establish the cause of VP 39 in the full-layer replay. A diagnostic that
+released the lease after the premature terminal timed out rather than producing
+the mapping fatal; automatic VP reuse is a possible explanation, not a proven
+trace of the original failure. Full-layer completion remains required.
