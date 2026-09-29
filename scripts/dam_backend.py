@@ -32,8 +32,10 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
     runs.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=runs))
     # The fabric must be the one the placer used, or the program's absolute
-    # coordinates name units that do not exist in the compiled nodes.
-    config = {'transport_mode': os.environ.get('DAM_TRANSPORT_MODE', 'legacy'), 'scalar_bits': scalar_bits, 'opt_level': opt_level, 'link_mode': link_mode, 'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
+    # coordinates name units that do not exist in the compiled nodes. The
+    # hybrid VC mesh is the standard fabric; DAM_TRANSPORT_MODE=legacy selects
+    # the original end-to-end-credit VC interconnect.
+    config = {'transport_mode': os.environ.get('DAM_TRANSPORT_MODE', 'hybrid'), 'scalar_bits': scalar_bits, 'opt_level': opt_level, 'link_mode': link_mode, 'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
               'chiplet': chiplets.separate,
               'instructions': str(data_dir / 'instructions.hex'), 'data_dir': str(data_dir),
               'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,

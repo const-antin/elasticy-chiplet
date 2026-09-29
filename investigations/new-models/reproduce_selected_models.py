@@ -216,7 +216,7 @@ def encode(model: str, work: Path, bsc: str, python: str, timeout: int,
 
 
 def hardware(model: str, work: Path, timeout: int, cached_runtime: Path | None,
-             force_rebuild_nodes: bool, hardware_root: Path) -> None:
+             force_rebuild_nodes: bool, hardware_root: Path, transport_mode: str) -> None:
     data = work / "hardware/data"
     if not (data / "instructions.hex").is_file():
         raise RuntimeError("missing instructions; run encode first")
@@ -231,7 +231,7 @@ def hardware(model: str, work: Path, timeout: int, cached_runtime: Path | None,
         if not config.get("nodes") or not config.get("links"):
             raise ValueError("cached runtime must include complete nodes and links")
     else:
-        config = dict(transport_mode="hybrid", scalar_bits=1, opt_level=0,
+        config = dict(transport_mode=transport_mode, scalar_bits=1, opt_level=2,
                       link_mode="ordinary", grid_x=4, grid_y=4, grid_n=1,
                       chiplet=False, credits=1, period=1, bypass=True,
                       epoch_cycles=256, quiet_cycles=20, design="monolithic-n4-4x4",
@@ -313,6 +313,9 @@ def main() -> None:
     parser.add_argument("--hardware-root", type=Path, default=ROOT / "elasticy",
                         help="elasticy source checkout for node/driver builds; defaults to this checkout")
     parser.add_argument("--force-rebuild-nodes", action="store_true")
+    # The hybrid VC mesh is the standard fabric; "legacy" selects the
+    # original end-to-end-credit VC interconnect.
+    parser.add_argument("--transport-mode", choices=["legacy", "hybrid"], default="hybrid")
     args = parser.parse_args()
     spec = MODELS[args.model]
     checked(PINS / args.model / spec["graph"], spec["sha_graph"], "pinned graph")
@@ -331,7 +334,8 @@ def main() -> None:
         elif stage == "hardware":
             if not args.use_placed_config and spec.get("sha_instructions"):
                 checked(work / "hardware/data/instructions.hex", spec["sha_instructions"], "hardware instructions")
-            hardware(args.model, work, args.hardware_timeout, args.cached_runtime, args.force_rebuild_nodes, args.hardware_root)
+            hardware(args.model, work, args.hardware_timeout, args.cached_runtime, args.force_rebuild_nodes, args.hardware_root,
+                     args.transport_mode)
 
 
 if __name__ == "__main__":

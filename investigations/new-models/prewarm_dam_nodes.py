@@ -14,7 +14,7 @@ import backend  # noqa: E402
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--transport-mode", choices=("legacy", "hybrid"), default="legacy")
+    parser.add_argument("--transport-mode", choices=("legacy", "hybrid"), default="hybrid")
     parser.add_argument("--opt-level", type=int, choices=range(4), default=2)
     args = parser.parse_args()
     repo = ROOT / "elasticy"

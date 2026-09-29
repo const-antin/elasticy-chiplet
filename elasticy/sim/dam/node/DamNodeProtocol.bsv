@@ -14,8 +14,8 @@ import NodeLayout::*;
 `endif
 `define DAM_LEGACY_WIRE_1 352
 `define DAM_LEGACY_WIRE_4 1088
-// Spill lanes carry PMUNocBits, which chip-wide coordinates widen past a
-// VC flit at scalar width 4.
+// Legacy spill lanes carry PMUNocBits, which chip-wide coordinates widen past
+// a VC flit at scalar width 4.
 `define DAM_SPILL_WIRE_1 352
 `define DAM_SPILL_WIRE_4 1120
 `define DAM_HYBRID_WIRE_1 608
@@ -24,12 +24,10 @@ import NodeLayout::*;
 `define DAM_SELECT_HYBRID(bits) `DAM_HYBRID_WIRE_``bits
 `define DAM_SELECT_SPILL(bits) `DAM_SPILL_WIRE_``bits
 // A design build may cut one chip into DAM nodes that share one PMU spill
-// network, so each node exports its neighbor-grid edges as lanes. Hybrid
-// transport does not carry them yet.
+// network, so each node exports its neighbor-grid edges as lanes after the
+// transport's own. The hybrid envelope already holds PMUNocBits.
 `ifdef NODE_LAYOUT
-`ifndef HYBRID_VC
 `define DAM_SPILL_LANES
-`endif
 `endif
 `ifdef HYBRID_VC
 typedef `DAM_SELECT_HYBRID(`SIM_SCALAR_BITS) WireBits;

@@ -54,8 +54,13 @@ runtime driver before and after execution. It saves `cache-provenance.json`
 and checks global completion. Use a new
 `--out` directory for a second hardware run to avoid stale reports.
 
+The hardware stage uses the standard hybrid VC mesh (`--transport-mode hybrid`,
+the default); `--transport-mode legacy` selects the original end-to-end-credit
+VC interconnect. Both carry cross-node PMU spill lanes.
+
 The reported **14,061 Mamba** and **390,310 DFlash** execution cycles came
-from original cached node classes whose source snapshot was `fc2d79c6`.
+from original cached node classes on the hybrid VC mesh whose source snapshot
+was `fc2d79c6`.
 They are control/timing runs with mocked tensor payloads. Native runs separately
 verified numerical outputs. Current optimized hardware sources are included in
 this branch, but a fresh current-source full-model timing run has **not** been
