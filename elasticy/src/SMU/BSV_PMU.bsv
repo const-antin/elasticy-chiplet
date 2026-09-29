@@ -2184,10 +2184,21 @@ module mkBSV_PMU#(
             // -- phase6_alloc allocates new pages straight from oc_freelist once
             // the on-chip list is empty, so the unbounded-spill contract holds
             // without ever evicting a resident page.
+            //
+            // The split is scoped to exactly that insert/no-insert choice. The
+            // rank test belongs in the split condition, so an out-of-range rank
+            // stays with the non-inserting rule, and the inner guard (always
+            // true here) carries nosplit only to stop split recursing into the
+            // body: the $fatal check, the old-head patch and the
+            // evict_head[evict_rank] write (a 9-way case) otherwise multiplied
+            // this rule into 152 copies -- 87% of the PMU's generated C++ --
+            // without changing any conflict the schedule resolves.
             (* split *)
             if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill
-                && !rg_passthrough) begin
+                && !rg_passthrough
+                && effectiveEvictRank() < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                 StopToken evict_rank = effectiveEvictRank();
+                (* nosplit *)
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                     if (isValid(ec_member.sub(ec_idx(loc_map.set)))
                         || evict_head[evict_rank] == tagged Valid loc_map.set)
