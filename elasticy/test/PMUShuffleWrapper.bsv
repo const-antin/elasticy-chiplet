@@ -52,7 +52,7 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
         method Action ack = outputs[1].deq;
     endinterface
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) eviction_priority,
-        Maybe#(StopToken) accum_rank, UInt#(8) repeat_count, StopToken repeat_rank,
+        Maybe#(StopToken) accum_rank, UInt#(16) repeat_count, StopToken repeat_rank,
         Bool repeat_promotes, Maybe#(ParallelConfig) parallel_cfg,
         Bool accum_t_st, Bool promote_t_st, Bool passthrough);
         rank <= fromMaybe(0, new_rank);
@@ -63,10 +63,19 @@ module mkShuffleWrapper#(Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
             rank: rank, logical_rank: logical_rank, index_offset: index_offset, evict_priority: tagged Valid 1 });
     endmethod
     // Shuffle's production wrapper configures its backend with pooling disabled.
-    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(8) repeats, UInt#(16) length);
+    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
         if (enabled) $fatal(1, "shuffle test adapter does not support small-chunk pooling");
     endmethod
     method Action set_default = noAction;
+    // No storage_limit applies here, so the capacity observations the
+    // synthesized PMU boundary would read stay idle.
+    method UInt#(32) capacity_chunks_retired = 0;
+    method Bool capacity_final_read = False;
+    method UInt#(2) capacity_parallel_tiles_read = 0;
+    method Bool capacity_pool_active = False;
+    method Bool capacity_matrix_retired = False;
+    method Bool capacity_parallel = False;
+    method Bool has_remote_output = unit.has_remote_output;
     method Bool is_active = data_accepted || index_accepted;
     method Action print_stats = unit.print_stats;
     method Bool offchip_read_credit_wanted = unit.offchip_read_credit_wanted;
