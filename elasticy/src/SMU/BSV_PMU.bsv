@@ -5246,7 +5246,11 @@ module mkBSV_PMU#(
                             // parallel-accum read also self-advances m-groups
                             // (fill suppressed the per-m-group store tokens), so
                             // it needs the same self-issue regardless of repeat.
-                            if (rg_internal_repeat_ctr > 0 || rg_par_accum_read) begin
+                            // A completed section resets the counter below, but
+                            // this rule still observes its old value. Do not let
+                            // a rank-3 replay synthesize readiness for the next
+                            // m-group; wait for its store-emitted token instead.
+                            if ((!is_section_end && rg_internal_repeat_ctr > 0) || rg_par_accum_read) begin
                                 UInt#(7) nmg_base = truncate(next_mg * heads_per_mg);
                                 VPStorageLoc nmg_head = vr_all_row_heads[nmg_base];
                                 // When each m-group is a single chunk (n_chunks==1),
