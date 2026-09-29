@@ -71,7 +71,7 @@ per scenario. `--binary` can exercise an existing build without recompilation.
 The tests validate payloads, stop/end-rank metadata, successor locations, and
 that the final response follows its payload store.
 
-Remote nonterminal stores currently leave their own interior `NextKind`
+At reproduction commit `a987ace2`, remote nonterminal stores leave their own interior `NextKind`
 untouched, allowing a prior lease's `NEXT_NONE` to survive. Resetting that state
 also requires bounded reads to distinguish a committed payload from an
 unwritten frame; otherwise partial release-on-End pages can stall.
@@ -81,3 +81,39 @@ itself establish the cause of VP 39 in the full-layer replay. A diagnostic that
 released the lease after the premature terminal timed out rather than producing
 the mapping fatal; automatic VP reuse is a possible explanation, not a proven
 trace of the original failure. Full-layer completion remains required.
+
+## Candidate fix validation
+
+The candidate writes fresh `NEXT_NONE`/`NEXT_PENDING` with every remote payload,
+tracks the current lease's committed frame frontier, and retains the complete-page
+gate for `NEXT_SET`. Final bounded reads may complete after their payload commits
+without requiring a successor. It does not suppress invalid-mapping assertions.
+
+Eight scalar-1 Bluesim scenarios passed on the candidate:
+
+- All three release/regrant scenarios above (each observed failing on the base).
+- `mkPMURemoteLinkCommitTest`: early and delayed `NEXT_SET`, full non-EOS page,
+  reader backpressure, exact payload/metadata/successor checks.
+- Existing `mkPMUAccumRemoteTest +links +epochs +metadata`: 3,456 tiles, three
+  End tokens, 3,072 remote updates/acks/reads; 61,233 cycles.
+- Existing `mkPMUAccumRemoteTest +peer_evict +metadata +credits`: 1,152 tiles,
+  one End, 1,024 remote updates/acks/reads; 69,469 cycles. The test requires
+  actual owner off-chip traffic and throttles credits.
+- Existing `mkPMUAccumRemoteTest +ragged +fillonly +metadata`: 13 tiles, one
+  End, 13 remote reads; 2,510 cycles.
+
+For either additional top module, build from `elasticy/` with the matching
+`TOPFILE` (`test/SMU/PMURemoteLinkCommitTest.bsv` or
+`test/PMUAccumRemoteTest.bsv`):
+
+```sh
+make TOPFILE=test/SMU/PMURemoteLinkCommitTest.bsv TOPMODULE=mkPMURemoteLinkCommitTest \
+  BUILD_ROOT=/tmp/pmu-links BSC_DEFS='-D SIM_SCALAR_BITS=1' NPROC=1 \
+  BSC_LINK_FLAGS='-parallel-sim-link 1 -Xc++ -O0' b_compile b_link
+/tmp/pmu-links/bin/mkPMURemoteLinkCommitTest_b_sim
+/tmp/pmu-links/bin/mkPMURemoteLinkCommitTest_b_sim +late_link
+```
+
+Require explicit PASS output and reject FAIL/TIMEOUT output even on exit zero.
+These local tests establish the metadata fix and adjacent behavior, not complete
+Llama3 hardware latency or roofline utilization. Full-layer replay remains pending.

@@ -74,6 +74,14 @@ interface BSV_PMU_IFC;
 
 endinterface
 
+// A hosted page receives frame stores in order. Track committed payloads
+// separately from chain completion: bounded release-on-End reads may finish
+// at an interior frame before a successor or EOS store arrives.
+typedef struct {
+    Maybe#(PMUFrameId) last_committed;
+    Bool complete;
+} HostedPageProgress deriving (Bits, Eq, FShow);
+
 typedef 2 FIFO_CAP;
 
 typedef TMul#(OFFCHIP_SETS, OFFCHIP_FRPS) OC_TOTAL_ENTRIES;
@@ -548,7 +556,7 @@ module mkBSV_PMU#(
     // may arrive before its predecessor's terminal store, which publishes
     // NEXT_NONE. Hold the update until that store has committed (issue #72).
     // Reset on each local page grant, including reuse of a physical set.
-    RegFile#(Bit#(SETS_LOG), Bool) hosted_page_complete <- mkRegFileFull;
+    RegFile#(Bit#(SETS_LOG), HostedPageProgress) hosted_page_progress <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
     // Off-chip storage: all BRAM
@@ -3988,20 +3996,20 @@ module mkBSV_PMU#(
             datain: pack(sl.data)
         });
         cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
-        // Independent remote chains can interleave while predecessor updates
-        // drain. A shared deferred-NONE slot can lose one chain's terminal to
-        // another store, leaving a stale successor beside the correct payload.
-        // Publish the terminal atomically with its data, using the split banks.
-        if (sl.eos)
-            writeNextKind(onAddr(loc_map.set, loc.idx), NEXT_NONE);
+        // Publish fresh link state atomically with every payload. A recycled
+        // interior frame may still hold NEXT_NONE from its previous lease;
+        // exposing it could terminate a reader and release this page early.
+        // Its successor store will publish NEXT_FRAME through link_upd_fifo.
+        writeNextKind(onAddr(loc_map.set, loc.idx), sl.eos ? NEXT_NONE : NEXT_PENDING);
         if (loc.idx > 0)
             link_upd_fifo.enq(pack(LinkUpdLocal {
                 prev_vp: loc.vp, prev_idx: loc.idx - 1,
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        if (nbr_set_done)
-            hosted_page_complete.upd(truncate(pack(loc_map.set)), True);
+        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+            last_committed: tagged Valid loc.idx, complete: nbr_set_done
+        });
         if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
             fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
     endrule
@@ -4143,7 +4151,7 @@ module mkBSV_PMU#(
     // an empty/waiting update must not compete with stores for link_upd_fifo.
     rule phase4_receive_upd (isValid(local_upd_dir)
             && (local_upd_map.kind == LOC_OFFCHIP
-                || hosted_page_complete.sub(truncate(pack(local_upd_map.set)))));
+                || hosted_page_progress.sub(truncate(pack(local_upd_map.set))).complete));
         fifo_in_upd[fromMaybe(0, local_upd_dir)].deq;
         link_upd_fifo.enq(pack(LinkUpdLocal {
             prev_vp: local_upd_msg.body.prev.vp, prev_idx: local_upd_msg.body.prev.idx,
@@ -4248,12 +4256,14 @@ module mkBSV_PMU#(
     NextKind neighbor_req_nk = readNextKind(onAddr(neighbor_req_map.set, neighbor_req_loc.idx));
     UInt#(8) neighbor_frames_left = isValid(rg_next_neighbor_load)
         ? rg_nbr_frames_left : neighbor_req_msg.body.frame_limit;
-    // A leased page tail stays pending until linked. A terminal reader needs
-    // no link, but must still wait for the owner's final store to commit.
+    // The final bounded release-on-End read needs payload, not a successor.
+    // This includes partial pages and singletons. A pending link alone cannot
+    // prove that the payload has arrived, so consult the current lease's frontier.
+    HostedPageProgress neighbor_progress = hosted_page_progress.sub(truncate(pack(neighbor_req_map.set)));
     Bool neighbor_terminal_committed = neighbor_req_msg.body.discard_successor
         && neighbor_frames_left == 1
-        && neighbor_req_loc.idx == frpsMaxIdx(LOC_ONCHIP)
-        && hosted_page_complete.sub(truncate(pack(neighbor_req_map.set)));
+        && isValid(neighbor_progress.last_committed)
+        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
     NextKind neighbor_effective_nk = neighbor_req_nk == NEXT_PENDING
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
@@ -4418,7 +4428,9 @@ module mkBSV_PMU#(
                              nf.vp, d));
                     fifo_out_rsp_space[d].enq(pack(msgRspYes(px, py, vpLocToRef(nf))));
                     if (vpLocIsLocal(nf, px, py)) begin
-                        hosted_page_complete.upd(truncate(pack(w_nf_vp_map.set)), False);
+                        hosted_page_progress.upd(truncate(pack(w_nf_vp_map.set)), HostedPageProgress {
+                            last_committed: tagged Invalid, complete: False
+                        });
                         // A filled page may wait for its cross-page link. Its
                         // old or uninitialized tail must never look traversable.
                         w_invalidate_hosted_tail <= 1 << pack(w_nf_vp_map.set);
