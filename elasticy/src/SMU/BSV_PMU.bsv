@@ -4184,17 +4184,22 @@ module mkBSV_PMU#(
             && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
-        VPMapping dref_map = resolveA(vp);
-        if (dref_map.kind == LOC_OFFCHIP) begin
-            oc_freelist.free_safe(dref_map.set);
-        end else begin
-            if (ec_member.sub(ec_idx(dref_map.set)) == tagged Valid vp)
-                fifo_evict_remove.enq(dref_map.set);
-            else
-                freelist.free_safe(dref_map.set);
-            writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+        // A delayed/duplicate release can arrive after its VP was retired.
+        // resolveA defaults an absent mapping to on-chip set zero; using that
+        // default here would free an unrelated live lease and corrupt its data.
+        // Match the local retirement path: only mapped VPs own storage to free.
+        if (v2p_read_A(vp) matches tagged Valid .dref_map) begin
+            if (dref_map.kind == LOC_OFFCHIP) begin
+                oc_freelist.free_safe(dref_map.set);
+            end else begin
+                if (ec_member.sub(ec_idx(dref_map.set)) == tagged Valid vp)
+                    fifo_evict_remove.enq(dref_map.set);
+                else
+                    freelist.free_safe(dref_map.set);
+                writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+            end
+            fifo_pending_vp_free.enq(vp);
         end
-        fifo_pending_vp_free.enq(vp);
     endrule
 
     // ================================================================
