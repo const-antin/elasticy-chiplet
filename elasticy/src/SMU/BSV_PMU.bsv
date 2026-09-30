@@ -1876,7 +1876,7 @@ module mkBSV_PMU#(
                 end
             end
         end else if (!token_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
-            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, rg_shuffle ? st_val >= rg_rank - 1 : se.emit, effectiveEvictRank())));
+            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, rg_shuffle ? st_val >= rg_rank - 1 : emit_now, effectiveEvictRank())));
             if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
                 if (vpLocIsLocal(lw, px, py)) begin
                     VPMapping lw_map = w_lw_vp_map;
@@ -2386,7 +2386,8 @@ module mkBSV_PMU#(
         PMUNocMsg m = unpack(noc_in_fifo.first);
         return m.hdr.target_x == px && m.hdr.target_y == py
             && (ack ? m.operation == NocAccumAck
-                    : m.operation != NocData && m.operation != NocAccumAck);
+                    : m.operation != NocData && m.operation != NocAccumAck
+                      && m.operation != NocClose);
     endfunction
 
     rule accum_receive_request (nocHeadIsAccum(False));
@@ -3600,8 +3601,19 @@ module mkBSV_PMU#(
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
-        if (rg_passthrough)
+        if (rg_passthrough) begin
             rg_pt_end_stored <= True;
+            // Stores and close share the ordered data channel. A logical stop
+            // does not close a passthrough chain; its trailing End does. This
+            // also wakes a remote read already parked on the pending tail.
+            if (rg_last_stored_loc matches tagged Valid .tail
+                &&& !vpLocIsLocal(tail, px, py)) begin
+                PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
+                                           tail.x, tail.y, True, effectiveEvictRank());
+                close.operation = NocClose;
+                noc_out_fifo.enq(pack(close));
+            end
+        end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
                  $time, px, py, et_needs_release_close, et_needs_force_drain));
@@ -3620,19 +3632,27 @@ module mkBSV_PMU#(
             rg_head          <= tagged Invalid;
             rg_last_written  <= tagged Invalid;
             rg_emit_cooldown <= True;
-            if (rg_prefetch_free matches tagged Valid .pf) begin
-                rg_next_free      <= tagged Valid pf;
-                rg_current_vp_ref <= rg_prefetch_vp_ref;
-                rg_prefetch_free  <= tagged Invalid;
-                rg_prefetch_vp_ref <= tagged Invalid;
-            end else
-                rg_next_free <= tagged Invalid;
+            // End has no payload. At a page boundary next_free may already
+            // hold an untouched spare, or an allocation may fill an empty
+            // slot this cycle. Neither belongs to the chunk being closed.
+            // Only retire a cursor into the partially filled final page.
+            if (rg_next_free matches tagged Valid .cursor &&& cursor.idx != 0) begin
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free      <= tagged Valid pf;
+                    rg_current_vp_ref <= rg_prefetch_vp_ref;
+                    rg_prefetch_free  <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else begin
+                    rg_next_free <= tagged Invalid;
+                    rg_current_vp_ref <= tagged Invalid;
+                end
+            end
             cnt_lines_written <= cnt_lines_written + 1;
             `PMU_L1(("[%0t] PMU[%0d,%0d] RELEASE_ON_ET: closing chunk from end token, st=%0d",
                      $time, px, py, rg_last_store_st));
         end
 
-        if (et_needs_force_drain &&& rg_accum_rank matches tagged Valid .ar) begin
+        if (!rg_passthrough && et_needs_force_drain &&& rg_accum_rank matches tagged Valid .ar) begin
             // Same request as phase7_accum_drain_req, but with no incoming tile:
             // the tile that used to carry the end token is now an ordinary beat and
             // has already been RMW'd in, so the drain adds zero and just flushes.
@@ -3992,6 +4012,11 @@ module mkBSV_PMU#(
     // implicit-condition coupling on load_buf.notFull)
     // ================================================================
 
+    function Bool nocHeadIsClose();
+        PMUNocMsg m = unpack(noc_in_fifo.first);
+        return m.hdr.target_x == px && m.hdr.target_y == py && m.operation == NocClose;
+    endfunction
+
     function Bool nocHeadIsLocalStore();
         PMUNocMsg m = unpack(noc_in_fifo.first);
         return m.hdr.target_x == px && m.hdr.target_y == py && m.operation == NocData && !m.is_load;
@@ -4034,6 +4059,34 @@ module mkBSV_PMU#(
         });
         if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
             fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+    endrule
+
+    // An ordered close carries no payload and cannot turn a logical boundary
+    // into an eviction candidate. Full pages were inserted at their last store;
+    // only a partial page transitions to complete here. A full page may already
+    // have migrated, so use the usual VP-resolved link patch for either tier.
+
+    rule phase5_noc_receive_close (!rg_evicting && nocHeadIsClose());
+        PMUNocMsg m = unpack(noc_in_fifo.first);
+        VPStorageLoc loc = m.body.loc;
+        VPMapping loc_map = resolveB(loc.vp);
+        link_upd_fifo.enq(pack(LinkUpdLocal {
+            prev_vp: loc.vp, prev_idx: loc.idx, next_ref: unpack(0), kind: NEXT_NONE
+        }));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            if (!isValid(progress.last_committed)
+                || fromMaybe(0, progress.last_committed) != loc.idx)
+                $fatal(1, "remote close before final payload");
+            if (!progress.complete) begin
+                hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                    last_committed: progress.last_committed, complete: True
+                });
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set,
+                    unpack(truncate(pack(m.body.store_rank))), loc.vp));
+            end
+        end
+        noc_in_fifo.deq;
     endrule
 
     // ================================================================

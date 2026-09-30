@@ -324,7 +324,7 @@ typedef struct {
 } PMUReqDataMsg deriving (Bits, Eq, FShow);
 typedef Bit#(SizeOf#(PMUReqDataMsg)) PMUReqDataBits;
 
-typedef enum { NocData, NocAccumUpdate, NocAccumDrain, NocAccumForce, NocAccumRetileDrain, NocAccumRetileForce, NocAccumAck }
+typedef enum { NocData, NocAccumUpdate, NocAccumDrain, NocAccumForce, NocAccumRetileDrain, NocAccumRetileForce, NocAccumAck, NocClose }
     PMUNocOperation deriving (Bits, Eq, FShow);
 
 // The issuer bounds outstanding updates and forbids duplicate live addresses.
