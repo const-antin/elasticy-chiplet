@@ -89,3 +89,9 @@ The machine-readable results and compressed logs are in
 Recorded source hashes identify the production code and new regressions
 used for these checks. Performance validation is recorded separately; these
 focused checks alone do not establish unchanged system throughput.
+
+The [landing validation record](results/pmu-end-close/validation-at-landing.json)
+records the completed performance comparisons at integration. All 57 shuffle
+cases match the saved baseline exactly. The full throughput, cross-node and
+flash-decode validation was still in progress at that point; the record does
+not claim a completed performance sign-off.

@@ -9,7 +9,9 @@
       "log": "focused/race84-0.log.gz",
       "result": [
         "PASS: promote/lease race local=128 peer=14 returns=1 cycles=2857"
-      ]
+      ],
+      "test_file": "test/PMUPromoteLeaseRaceTest.bsv",
+      "module": "mkPMUPromoteLeaseRaceTest"
     },
     {
       "name": "pr89",
@@ -18,7 +20,9 @@
       "log": "focused/pr89-0.log.gz",
       "result": [
         "PASS parallel token order rank=4 tiles=64 cycles=2219"
-      ]
+      ],
+      "test_file": "test/PMUParallelTokenOrderTest.bsv",
+      "module": "mkPMUParallelTokenOrderTest"
     },
     {
       "name": "accum",
@@ -31,7 +35,9 @@
       "log": "focused/accum-0.log.gz",
       "result": [
         "PASS tiles=3456 ends=3 cycles=61233 force=0 credits=0"
-      ]
+      ],
+      "test_file": "test/PMUAccumRemoteTest.bsv",
+      "module": "mkPMUAccumRemoteTest"
     },
     {
       "name": "accum",
@@ -44,7 +50,9 @@
       "log": "focused/accum-1.log.gz",
       "result": [
         "PASS tiles=1152 ends=1 cycles=69469 force=0 credits=1"
-      ]
+      ],
+      "test_file": "test/PMUAccumRemoteTest.bsv",
+      "module": "mkPMUAccumRemoteTest"
     },
     {
       "name": "accum",
@@ -57,7 +65,9 @@
       "log": "focused/accum-2.log.gz",
       "result": [
         "PASS tiles=13 ends=1 cycles=2510 force=1 credits=0"
-      ]
+      ],
+      "test_file": "test/PMUAccumRemoteTest.bsv",
+      "module": "mkPMUAccumRemoteTest"
     },
     {
       "name": "link",
@@ -66,7 +76,9 @@
       "log": "focused/link-0.log.gz",
       "result": [
         "PASS: remote link commit, tiles=9 late_link=0"
-      ]
+      ],
+      "test_file": "test/SMU/PMURemoteLinkCommitTest.bsv",
+      "module": "mkPMURemoteLinkCommitTest"
     },
     {
       "name": "link",
@@ -77,7 +89,9 @@
       "log": "focused/link-1.log.gz",
       "result": [
         "PASS: remote link commit, tiles=9 late_link=1"
-      ]
+      ],
+      "test_file": "test/SMU/PMURemoteLinkCommitTest.bsv",
+      "module": "mkPMURemoteLinkCommitTest"
     },
     {
       "name": "regrant",
@@ -86,7 +100,9 @@
       "log": "focused/regrant-0.log.gz",
       "result": [
         "PASS: regranted remote page, tiles=3 bounded=0 singleton=0"
-      ]
+      ],
+      "test_file": "test/SMU/PMURemoteRegrantTest.bsv",
+      "module": "mkPMURemoteRegrantTest"
     },
     {
       "name": "regrant",
@@ -97,7 +113,9 @@
       "log": "focused/regrant-1.log.gz",
       "result": [
         "PASS: regranted remote page, tiles=3 bounded=1 singleton=0"
-      ]
+      ],
+      "test_file": "test/SMU/PMURemoteRegrantTest.bsv",
+      "module": "mkPMURemoteRegrantTest"
     },
     {
       "name": "regrant",
@@ -108,7 +126,9 @@
       "log": "focused/regrant-2.log.gz",
       "result": [
         "PASS: regranted remote page, tiles=1 bounded=1 singleton=1"
-      ]
+      ],
+      "test_file": "test/SMU/PMURemoteRegrantTest.bsv",
+      "module": "mkPMURemoteRegrantTest"
     },
     {
       "name": "section2",
@@ -117,7 +137,9 @@
       "log": "focused/section2-0.log.gz",
       "result": [
         "PASS section readiness rank=2 tiles=32 cycles=1346"
-      ]
+      ],
+      "test_file": "test/PMUSectionReadyTest.bsv",
+      "module": "mkPMUSectionReadyRank2"
     },
     {
       "name": "section3",
@@ -126,7 +148,9 @@
       "log": "focused/section3-0.log.gz",
       "result": [
         "PASS section readiness rank=3 tiles=32 cycles=1346"
-      ]
+      ],
+      "test_file": "test/PMUSectionReadyTest.bsv",
+      "module": "mkPMUSectionReadyRank3"
     },
     {
       "name": "section4",
@@ -135,7 +159,9 @@
       "log": "focused/section4-0.log.gz",
       "result": [
         "PASS section readiness rank=4 tiles=32 cycles=1266"
-      ]
+      ],
+      "test_file": "test/PMUSectionReadyTest.bsv",
+      "module": "mkPMUSectionReadyRank4"
     },
     {
       "name": "spill",
@@ -143,7 +169,10 @@
       "log": "focused/spill.log.gz",
       "result": [
         "PASS passthrough neighbor boundary: 4096 payloads and stop tokens, one end, remote=1016 closes=0 cycles=27223"
-      ]
+      ],
+      "test_file": "test/PMUPassthroughNeighborBoundaryTest.bsv",
+      "module": "mkPMUPassthroughNeighborBoundaryTest",
+      "flags": []
     },
     {
       "name": "remote-partial",
@@ -151,6 +180,11 @@
       "log": "focused/remote-partial.log.gz",
       "result": [
         "PASS passthrough neighbor boundary: 1100 payloads and stop tokens, one end, remote=75 closes=1 cycles=13359"
+      ],
+      "test_file": "test/PMUPassthroughNeighborBoundaryTest.bsv",
+      "module": "mkPMUPassthroughNeighborBoundaryTest",
+      "flags": [
+        "+partial"
       ]
     },
     {
@@ -159,6 +193,11 @@
       "log": "focused/remote-full.log.gz",
       "result": [
         "PASS passthrough neighbor boundary: 1105 payloads and stop tokens, one end, remote=80 closes=1 cycles=13369"
+      ],
+      "test_file": "test/PMUPassthroughNeighborBoundaryTest.bsv",
+      "module": "mkPMUPassthroughNeighborBoundaryTest",
+      "flags": [
+        "+full"
       ]
     },
     {
@@ -167,6 +206,12 @@
       "log": "focused/pending-partial-read.log.gz",
       "result": [
         "PASS passthrough neighbor boundary: 1100 payloads and stop tokens, one end, remote=75 closes=1 cycles=9222"
+      ],
+      "test_file": "test/PMUPassthroughNeighborBoundaryTest.bsv",
+      "module": "mkPMUPassthroughNeighborBoundaryTest",
+      "flags": [
+        "+partial",
+        "+outstanding"
       ]
     },
     {
@@ -175,6 +220,12 @@
       "log": "focused/pending-full-read.log.gz",
       "result": [
         "PASS passthrough neighbor boundary: 1105 payloads and stop tokens, one end, remote=80 closes=1 cycles=9227"
+      ],
+      "test_file": "test/PMUPassthroughNeighborBoundaryTest.bsv",
+      "module": "mkPMUPassthroughNeighborBoundaryTest",
+      "flags": [
+        "+full",
+        "+outstanding"
       ]
     },
     {
@@ -183,6 +234,11 @@
       "log": "focused/evicted-remote-tail.log.gz",
       "result": [
         "PASS passthrough neighbor boundary: 1105 payloads and stop tokens, one end, remote=80 closes=1 cycles=7753"
+      ],
+      "test_file": "test/PMUPassthroughNeighborBoundaryTest.bsv",
+      "module": "mkPMUPassthroughNeighborBoundaryTest",
+      "flags": [
+        "+evict_tail"
       ]
     },
     {
@@ -191,7 +247,10 @@
       "log": "focused/capacity.log.gz",
       "result": [
         "PASS release-on-End capacity: 32 streams, lengths 7/8/9/24, all 128 SRAM pages reclaimed; cycles=10913"
-      ]
+      ],
+      "test_file": "test/PMUReleaseOnEndCapacityTest.bsv",
+      "module": "mkPMUReleaseOnEndCapacityTest",
+      "flags": []
     },
     {
       "name": "release-triggers",
@@ -199,7 +258,10 @@
       "log": "focused/release-triggers.log.gz",
       "result": [
         "PASS: release_on_end_token released 24-tile streams exactly once via end token, max-rank stop token, and both (tiles=72 refs=3 data_et=2 ref_et=2)"
-      ]
+      ],
+      "test_file": "test/PMUReleaseOnEndTokenTest.bsv",
+      "module": "mkPMUReleaseOnEndTokenTest",
+      "flags": []
     }
   ],
   "baseline_revision": "766cd177",
@@ -208,5 +270,14 @@
     "leases": 112,
     "expected": 128,
     "log": "baseline-capacity.log.gz"
+  },
+  "build_settings": {
+    "BSC_DEFS": "-D SIM_SCALAR_BITS=1",
+    "NPROC": 1,
+    "BSC_LINK_FLAGS": "-parallel-sim-link 1 -Xc++ -O0",
+    "targets": [
+      "b_compile",
+      "b_link"
+    ]
   }
 }
