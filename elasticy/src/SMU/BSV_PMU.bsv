@@ -4417,6 +4417,10 @@ module mkBSV_PMU#(
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
         have_space_request = have_space_request
             || (fifo_in_req_space[d].notEmpty && fifo_out_rsp_space[d].notFull);
+    // A spare page may leave rg_next_free only once per cycle. The register is
+    // a ConfigReg, so promotion could otherwise return a borrowed spare to its
+    // host while this rule passes the same page to a neighbor (GH #84).
+    (* preempts = "accum_promote_prefetch, phase6c_space_req" *)
     rule phase6c_space_req (!rg_small_setup && !w_reconfiguring && have_space_request);
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
         for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
