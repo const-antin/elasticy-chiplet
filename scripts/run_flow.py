@@ -595,6 +595,18 @@ def stage_hex(out_dir: Path) -> bool:
     return rc == 0
 
 
+def prepare_bluesim_data(out_dir: Path) -> Path:
+    # Keep current instructions and program sidecars beside the simulation,
+    # with Bluesim outputs separate from dfsim's files.
+    run_dir = hwsim_dir(out_dir) / 'bluesim_data'
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for path in step_dir(out_dir).glob('*.hex'):
+        if path.name != 'instructions.hex':
+            shutil.copy2(path, run_dir / path.name)
+    shutil.copy2(REPO_ROOT / 'elasticy/instructions.hex', run_dir / 'instructions.hex')
+    return run_dir
+
+
 def stage_analysis(out_dir: Path, hw_tile: str,
                    elasticy_log: Path | None = None,
                    ignore_performance: bool = False) -> bool:
@@ -803,9 +815,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
                  *defs, f'B_SIM_BUILD_DIR=build/bluesim/{tag}', f'BIN_DIR={binary_dir}']
         if run(build, cwd=elasticy_dir, env={'LC_ALL': 'C', 'LANG': 'C'}) != 0:
             return False, None
-        run_dir = step_dir(out_dir)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(elasticy_dir / 'instructions.hex', run_dir / 'instructions.hex')
+        run_dir = prepare_bluesim_data(out_dir)
         (run_dir / 'chiplet_bandwidth.hex').write_text(chiplets.bandwidth_hex())
         rc = run([str(binary_dir / 'mkChipletSystemTest_b_sim')], cwd=run_dir,
                  capture_file=bluesim_log)
@@ -845,6 +855,9 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         phase_b = [*native_make(), "b_sim",
                    "TOPFILE=src/System/ModernHeteroSystem.bsv",
                    "TOPMODULE=mkModernHeteroSystemTest"]
+    run_dir = prepare_bluesim_data(out_dir)
+    phase_b.append(f"SIM_WORK_DIR={run_dir}")
+
     rc = run(
         phase_b,
         cwd=elasticy_dir,

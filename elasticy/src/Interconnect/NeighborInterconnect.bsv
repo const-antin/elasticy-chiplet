@@ -99,6 +99,30 @@ endinterface
 // Router ports: top (-y), bottom (+y), left (-x), right (+x), local.
 typedef 5 NeighborPorts;
 
+// Keep the priority expression behind a synthesis boundary. Inlining its
+// nested comparisons into every queue guard in a full mesh makes elaboration
+// grow far faster than the number of routers.
+interface NeighborArbiter;
+    method Tuple2#(Bool, UInt#(3)) choose(Vector#(NeighborPorts, Bool) requests, UInt#(3) start);
+endinterface
+
+(* synthesize *)
+module mkNeighborArbiter(NeighborArbiter);
+    method Tuple2#(Bool, UInt#(3)) choose(Vector#(NeighborPorts, Bool) requests, UInt#(3) start);
+        UInt#(4) best = fromInteger(valueOf(NeighborPorts));
+        UInt#(3) chosen = 0;
+        for (Integer i = 0; i < valueOf(NeighborPorts); i = i + 1) begin
+            UInt#(4) rank = (fromInteger(i) + fromInteger(valueOf(NeighborPorts)) - extend(start))
+                % fromInteger(valueOf(NeighborPorts));
+            if (requests[i] && rank < best) begin
+                best = rank;
+                chosen = fromInteger(i);
+            end
+        end
+        return tuple2(best < fromInteger(valueOf(NeighborPorts)), chosen);
+    endmethod
+endmodule
+
 // Two-entry queues whose SendCommit/try_put ends face a DAM lane; the mesh
 // fills `departures` and drains `arrivals` directly, like any router input.
 interface EdgeQueues;
@@ -162,6 +186,8 @@ module mkNeighborMesh(NeighborMeshIfc#(width, height));
     Vector#(width, EdgeQueues) bottoms <- replicateM(mkEdgeQueues);
     Vector#(height, Vector#(width, Vector#(NeighborPorts, Reg#(UInt#(3))))) next <-
         replicateM(replicateM(replicateM(mkConfigReg(0))));
+    Vector#(height, Vector#(width, Vector#(NeighborPorts, NeighborArbiter))) arbiters <-
+        replicateM(replicateM(replicateM(mkNeighborArbiter)));
 
     // A router's inputs by port; a boundary router's outer side is its lane.
     function FIFOF#(PMUNocBits) inbound(Integer x, Integer y, Integer port) =
@@ -193,17 +219,13 @@ module mkNeighborMesh(NeighborMeshIfc#(width, height));
                 Vector#(NeighborPorts, Bool) taken = replicate(False);
                 for (Integer o = 0; o < ports; o = o + 1) begin
                     // The requester nearest after the one this output last took.
-                    UInt#(4) best = fromInteger(ports);
-                    UInt#(3) chosen = 0;
+                    Vector#(NeighborPorts, Bool) requests = replicate(False);
                     for (Integer i = 0; i < ports; i = i + 1) begin
-                        UInt#(4) rank = (fromInteger(i) + fromInteger(ports) - extend(next[y][x][o])) % fromInteger(ports);
-                        if (inbound(x, y, i).notEmpty && direction(x, y, inbound(x, y, i).first) == fromInteger(o)
-                                && rank < best) begin
-                            best = rank;
-                            chosen = fromInteger(i);
-                        end
+                        requests[i] = inbound(x, y, i).notEmpty &&
+                            direction(x, y, inbound(x, y, i).first) == fromInteger(o);
                     end
-                    if (best < fromInteger(ports) && outbound(x, y, o).notFull) begin
+                    match {.valid, .chosen} = arbiters[y][x][o].choose(requests, next[y][x][o]);
+                    if (valid && outbound(x, y, o).notFull) begin
                         PMUNocBits flit = ?;
                         for (Integer i = 0; i < ports; i = i + 1)
                             if (chosen == fromInteger(i)) begin

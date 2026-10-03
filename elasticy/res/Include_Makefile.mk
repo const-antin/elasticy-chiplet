@@ -238,9 +238,10 @@ $(STACKFIX): $(STACKFIX_SRC)
 	$(CC) $(STACKFIX_CFLAGS) -o $@ $< $(STACKFIX_LIBS)
 
 .PHONY: b_sim
+SIM_WORK_DIR ?= .
 b_sim: $(STACKFIX)
 	@echo Bluesim simulation ...
-	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) $(SIM_ARGS)
+	cd "$(SIM_WORK_DIR)" && $(STACKFIX_LD_VAR)="$(abspath $(STACKFIX))" LD_LIBRARY_PATH="$(abspath $(BIN_DIR))" "$(abspath $(B_SIM_EXE))" $(SIM_ARGS)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
