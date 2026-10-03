@@ -13,9 +13,11 @@ NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 # nesting limit of 256, so b_link failed with "bracket nesting level exceeded".
 # clang names the remedy in the diagnostic; gcc has no such limit and does not
 # accept the flag, so only pass it when the compiler admits to being clang.
+# The full 12x9 neighbor mesh also generates a routing-rule enable expression
+# with more than 1024 nested parentheses, so allow room for that schedule.
 BRACKET_FLAG=""
 if c++ --version 2>/dev/null | grep -qi clang; then
-  BRACKET_FLAG="-fbracket-depth=1024"
+  BRACKET_FLAG="-fbracket-depth=4096"
 fi
 
 # Parse args to find input .cxx and output .o
