@@ -1,0 +1,10 @@
+[
+  {
+    "path": "native.log",
+    "sha256": "af635acb6c5e0037081cf7c79ec69e078fec91ec696ff42fe3db4a0c305e4508"
+  },
+  {
+    "path": "build.log",
+    "sha256": "9d8855d36038cd7c5ac0f446c14f42a0bc01af3a03cd2ac41b0f512a7ae9f282"
+  }
+]

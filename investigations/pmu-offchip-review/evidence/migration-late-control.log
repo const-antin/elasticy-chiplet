@@ -1,0 +1,181 @@
+MIG_APPLY_LINK time=23920 branch=T prev_vp=0 idx=0 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=23940 branch=F prev_vp=0 idx=1 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=23960 branch=F prev_vp=0 idx=2 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=23980 branch=F prev_vp=0 idx=3 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24000 branch=F prev_vp=0 idx=4 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24020 branch=F prev_vp=0 idx=5 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24040 branch=F prev_vp=0 idx=6 NK=2 next_ref=0 mapping=2048 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24080 branch=T prev_vp=1 idx=0 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24100 branch=F prev_vp=1 idx=1 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24120 branch=F prev_vp=1 idx=2 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24140 branch=F prev_vp=1 idx=3 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24160 branch=F prev_vp=1 idx=4 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24180 branch=F prev_vp=1 idx=5 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_APPLY_LINK time=24200 branch=F prev_vp=1 idx=6 NK=2 next_ref=1 mapping=2049 tier=2 evicting=0 evict_vp=0 evict_phase=0
+MIG_COPY_REQUEST time=25490 vp=1 dst_set=0 idx=7 NK=1
+MIG_CLOCK time=25490 cycle=2548 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=0
+MIG_PHYSICAL_NK_COMMIT time=25490 request_time=25490 vp=1 dst_set=0 idx=7 requested_NK=1 observed_NK=1
+MIG_MAP_FLIP_REQUEST time=25500 vp=1 src_set=1 dst_set=0
+MIG_CLOCK time=25500 cycle=2549 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25510 cycle=2550 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25520 cycle=2551 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25530 cycle=2552 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25540 cycle=2553 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25550 cycle=2554 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25560 cycle=2555 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25570 cycle=2556 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25580 cycle=2557 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25590 cycle=2558 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25600 cycle=2559 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25610 cycle=2560 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25620 cycle=2561 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25630 cycle=2562 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25640 cycle=2563 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25650 cycle=2564 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25660 cycle=2565 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25670 cycle=2566 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25680 cycle=2567 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25690 cycle=2568 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25700 cycle=2569 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25710 cycle=2570 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25720 cycle=2571 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25730 cycle=2572 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25740 cycle=2573 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25750 cycle=2574 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25760 cycle=2575 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25770 cycle=2576 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25780 cycle=2577 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25790 cycle=2578 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25800 cycle=2579 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25810 cycle=2580 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25820 cycle=2581 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25830 cycle=2582 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25840 cycle=2583 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25850 cycle=2584 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25860 cycle=2585 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25870 cycle=2586 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25880 cycle=2587 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_CLOCK time=25890 cycle=2588 target_vp=0 mapping=2048 tier=2 last_copy_time=25490 last_flip_time=25500
+MIG_COPY_REQUEST time=25900 vp=0 dst_set=1 idx=7 NK=0
+MIG_CLOCK time=25900 cycle=2589 target_vp=0 mapping=2048 tier=2 last_copy_time=25900 last_flip_time=25500
+MIG_PHYSICAL_NK_COMMIT time=25900 request_time=25900 vp=0 dst_set=1 idx=7 requested_NK=0 observed_NK=0
+MIG_MAP_FLIP_REQUEST time=25910 vp=0 src_set=0 dst_set=1
+MIG_CLOCK time=25910 cycle=2590 target_vp=0 mapping=2048 tier=2 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=25920 cycle=2591 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=25930 cycle=2592 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[25940] RMU[0,0] TOKEN_OUT: enqueued ref to output_fifos[0]
+MIG_CLOCK time=25940 cycle=2593 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=25950 cycle=2594 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=25960 cycle=2595 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=25970 cycle=2596 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=25980 cycle=2597 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[25990] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_CLOCK time=25990 cycle=2598 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26000] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_CLOCK time=26000 cycle=2599 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26010] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIGRATION_STIMULUS cycle=2600 tail_vp=0 tail_idx=7 next_vp=2
+MIG_CLOCK time=26010 cycle=2600 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26020] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_PENDING_PATCH time=26020 mapping=3073 valid=1 kind=1 evicting=0 evict_vp=0 phase=8
+MIG_CLOCK time=26020 cycle=2601 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26030] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_APPLY_LINK time=26030 branch=F prev_vp=0 idx=7 NK=3 next_ref=2 mapping=3073 tier=3 evicting=0 evict_vp=0 evict_phase=8
+MIG_CLOCK time=26030 cycle=2602 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26040] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_CLOCK time=26040 cycle=2603 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26050] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_CLOCK time=26050 cycle=2604 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26060] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_CLOCK time=26060 cycle=2605 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+[26070] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MIG_CLOCK time=26070 cycle=2606 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26080 cycle=2607 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26090 cycle=2608 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26100 cycle=2609 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26110 cycle=2610 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26120 cycle=2611 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26130 cycle=2612 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26140 cycle=2613 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26150 cycle=2614 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26160 cycle=2615 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26170 cycle=2616 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26180 cycle=2617 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26190 cycle=2618 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26200 cycle=2619 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26210 cycle=2620 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26220 cycle=2621 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26230 cycle=2622 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26240 cycle=2623 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26250 cycle=2624 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26260 cycle=2625 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26270 cycle=2626 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26280 cycle=2627 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26290 cycle=2628 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26300 cycle=2629 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26310 cycle=2630 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26320 cycle=2631 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26330 cycle=2632 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26340 cycle=2633 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26350 cycle=2634 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26360 cycle=2635 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26370 cycle=2636 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26380 cycle=2637 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26390 cycle=2638 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26400 cycle=2639 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26410 cycle=2640 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26420 cycle=2641 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26430 cycle=2642 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26440 cycle=2643 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26450 cycle=2644 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26460 cycle=2645 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26470 cycle=2646 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26480 cycle=2647 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26490 cycle=2648 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26500 cycle=2649 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26510 cycle=2650 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26520 cycle=2651 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26530 cycle=2652 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26540 cycle=2653 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26550 cycle=2654 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26560 cycle=2655 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26570 cycle=2656 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26580 cycle=2657 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26590 cycle=2658 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26600 cycle=2659 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26610 cycle=2660 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26620 cycle=2661 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26630 cycle=2662 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26640 cycle=2663 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26650 cycle=2664 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26660 cycle=2665 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26670 cycle=2666 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26680 cycle=2667 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26690 cycle=2668 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26700 cycle=2669 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26710 cycle=2670 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26720 cycle=2671 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26730 cycle=2672 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26740 cycle=2673 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26750 cycle=2674 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26760 cycle=2675 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26770 cycle=2676 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26780 cycle=2677 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26790 cycle=2678 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26800 cycle=2679 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26810 cycle=2680 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26820 cycle=2681 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26830 cycle=2682 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26840 cycle=2683 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26850 cycle=2684 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26860 cycle=2685 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26870 cycle=2686 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26880 cycle=2687 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26890 cycle=2688 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MEMORY_TRAFFIC {"x":0,"y":0,"counter_bits":64,"storage_spill_write_tiles":16,"storage_reload_read_tiles":1,"neighbor_store_tiles":0,"neighbor_hosted_tiles":17,"local_store_tiles":9,"evictions":2,"peak_onchip_sets":128,"onchip_sets":128,"local_only":0,"no_priority":0,"offchip_reads":1,"offchip_writes":16,"offchip_read_grants":2,"offchip_write_grants":34,"simulator_tile_bits":1024}
+OWNER_PIPELINE issued=0 forwarded=0
+ISSUER_WINDOW overlap=0
+OFFCHIP_TRANSACTIONS stores=0 reads=1 eviction_writes=16
+PASS migration successor local=9 remote=2 reads=2 writes=34 cycles=2689
+MIG_CLOCK time=26900 cycle=2689 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910
+MIG_CLOCK time=26910 cycle=2690 target_vp=0 mapping=3073 tier=3 last_copy_time=25900 last_flip_time=25910

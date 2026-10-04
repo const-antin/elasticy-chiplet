@@ -1,0 +1,24 @@
+{
+  "status": "PASS_PURE_PARSER_AND_SOURCE_DERIVATION",
+  "semantic_tests": 10,
+  "historical_source_derivation": {
+    "original": {
+      "pmu_sha256": "c32a7dca7522cb3dcb0865c17e4897922928d19eb64fd5a6dea0f05aa5e5688b",
+      "source_count": 408,
+      "normal_source_derivation": "PASS"
+    },
+    "pending": {
+      "pmu_sha256": "3dda98ef3437fd52a8ed17a7a9d4b01c930169e29fd5cc308136e65eae7b72f0",
+      "source_count": 408,
+      "normal_source_derivation": "PASS"
+    },
+    "combined": {
+      "pmu_sha256": "812ec72911e345452bb6d9df6fc085fdd1c1dc511bd6c9fd28fa8d3f499f4a94",
+      "source_count": 408,
+      "normal_source_derivation": "PASS"
+    }
+  },
+  "native_cli_rebuild": "PENDING",
+  "main_native_rerun": "PENDING",
+  "full1152_gate": "PENDING"
+}

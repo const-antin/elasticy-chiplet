@@ -1,0 +1,175 @@
+{
+  "status": "PASS_PACKAGE_HASH_LEDGER",
+  "native_source_count": 408,
+  "historical_native_evidence": "VERIFIED",
+  "main_native_rerun": "PENDING",
+  "portable_cli_native_rebuild": "PENDING",
+  "full1152_gate": "PENDING",
+  "files": {
+    "PLAN.md": {
+      "sha256": "ff665ea997ef389a9d1dab6271512a19abced32720521d461c2ee34eb64681d9",
+      "bytes": 1529,
+      "mode": "0o644"
+    },
+    "README.md": {
+      "sha256": "cafc7219faa2b58fb3501a049aa281e42c7820c4425443ae56afae7377049e64",
+      "bytes": 7480,
+      "mode": "0o644"
+    },
+    "evidence/log-excerpts.md": {
+      "sha256": "8e49938a675d427e1e87324f49c9e0798b437dcbf430dfb9580e938af389c4c2",
+      "bytes": 4482,
+      "mode": "0o644"
+    },
+    "evidence/migration-calibration.log": {
+      "sha256": "7c51a489bfbdfe3d369fa7bf5b81b80ee08a6f2c16e2ffa990e7faa31e2d498a",
+      "bytes": 16777,
+      "mode": "0o644"
+    },
+    "evidence/migration-green-result.json": {
+      "sha256": "61ffaa51e765feccfd2131e51e28aa563abba3f332d0edc6b56c0a95d8392e9f",
+      "bytes": 838,
+      "mode": "0o644"
+    },
+    "evidence/migration-green.log": {
+      "sha256": "42464b5f9474d25db7dd6b5d80edcf394485dd7183e9538e8f4b5b278723ffc2",
+      "bytes": 18834,
+      "mode": "0o644"
+    },
+    "evidence/migration-late-control-result.json": {
+      "sha256": "126fd6ce920308385540ed09a7e5d0732223b3ad9eae6959cfc6cfe9d8acc923",
+      "bytes": 559,
+      "mode": "0o644"
+    },
+    "evidence/migration-late-control.log": {
+      "sha256": "87125eca4833296e78ae7d747b909f8781560a9c9939e773a3f1184e750b888a",
+      "bytes": 18747,
+      "mode": "0o644"
+    },
+    "evidence/migration-red-late-control.log": {
+      "sha256": "63d9cf261bf38b0da98a986a518d065bfa14060a122b8b23ae7fce718a5c5a94",
+      "bytes": 18656,
+      "mode": "0o644"
+    },
+    "evidence/migration-red-result.json": {
+      "sha256": "72bc13fea1978084c1c577d5a3d2f2151e48e61dd2b1f993ec2f55cb16825cc7",
+      "bytes": 2011,
+      "mode": "0o644"
+    },
+    "evidence/migration-red.log": {
+      "sha256": "12ad2f030270a9439eaa811d88df645f3c0b461d566a9b542bc4e429500066fe",
+      "bytes": 10498,
+      "mode": "0o644"
+    },
+    "evidence/pending-green-result.json": {
+      "sha256": "9804da4670de20fbb9ff608c2547a5b8be38e2c0371526c8fb244326a52c4ff7",
+      "bytes": 517,
+      "mode": "0o644"
+    },
+    "evidence/pending-green.log": {
+      "sha256": "6711ff30295aa52f8b3cee41af8820d4ec8458d486eecd0bbedf9b8a4a1e5918",
+      "bytes": 1701,
+      "mode": "0o644"
+    },
+    "evidence/pending-red-result.json": {
+      "sha256": "5fec37d71013695b9012c09ef069243269f519e35421930f7b2002d2da13614e",
+      "bytes": 4772,
+      "mode": "0o644"
+    },
+    "evidence/pending-red.log": {
+      "sha256": "6de2f156efaae1bd6677d85db5f517c70edadde44092274f9b168a8647050f3c",
+      "bytes": 1195,
+      "mode": "0o644"
+    },
+    "evidence/root-combined-import-verification.json": {
+      "sha256": "b7329bccde462dde2a6b90e037196674ec14297e3413500254e86fec437878c6",
+      "bytes": 1096,
+      "mode": "0o644"
+    },
+    "historical-source-closure-manifest.json": {
+      "sha256": "48c6a51747899c207aee20b34473affc1b664c95426b5d09ab1bda1629efabe9",
+      "bytes": 48513,
+      "mode": "0o644"
+    },
+    "historical-source-closure.tar.gz": {
+      "sha256": "4e797c2c5ca6bfde10f0feee82476cb494914ecfd8e55f4438048062bcc78b7e",
+      "bytes": 1937259,
+      "mode": "0o644"
+    },
+    "native/PMULinkMigrationTest.bsv": {
+      "sha256": "63a92cb6ce50536d3617a37040ae14df91670a95a319633fabe04e57e6c2dc30",
+      "bytes": 9006,
+      "mode": "0o644"
+    },
+    "native/PMUOffchipPendingNeighborTest.bsv": {
+      "sha256": "a0b57734b231e1247de53d89442e65be5cae7a15b0460ce789fcb408f33873e1",
+      "bytes": 8150,
+      "mode": "0o644"
+    },
+    "native/migration_stimulus.cpp": {
+      "sha256": "4581b6819d38be06feccf6099602eb7926e6c70c619a95dc8eec3b52c25ed000",
+      "bytes": 339,
+      "mode": "0o644"
+    },
+    "native/node_bridge.cpp": {
+      "sha256": "8facccc65fb6591d0eeb951ba0e24388e46518d3d9881f74ffbed8a87d9b15bd",
+      "bytes": 23013,
+      "mode": "0o644"
+    },
+    "native/observer_cxx.py": {
+      "sha256": "9c3410a90758d3794b22431523cac0cc35558c3166f78cd0a2a8e23a21873fd8",
+      "bytes": 4809,
+      "mode": "0o755"
+    },
+    "patch-apply-proof.json": {
+      "sha256": "da59e9954311d4cce5eda4129f23d981ec5dca931d1429cde0611918671d8412",
+      "bytes": 1356,
+      "mode": "0o644"
+    },
+    "patches/0001-pending-offchip-reader-main.patch": {
+      "sha256": "c639cba35b3f7d2f64f02fd6795ca59d50923d12712bcfd4be7e8485c334aa54",
+      "bytes": 10171,
+      "mode": "0o644"
+    },
+    "patches/0002-serialize-migration-link-main.patch": {
+      "sha256": "1c6c000fc1923a9a4a38162a90f331ad7b75970dda330f28d98812a31bae7d84",
+      "bytes": 1256,
+      "mode": "0o644"
+    },
+    "patches/historical-0001-pending-reader.patch": {
+      "sha256": "d1d4f97aa181ad5d14c975197f1fc73392f8e253b90c85846ae76d6fb5683b28",
+      "bytes": 10171,
+      "mode": "0o644"
+    },
+    "patches/historical-0002-migration-link.patch": {
+      "sha256": "162ebc18cf3a5f0f81e46baba0e3d4af3df815e5d3524078180d4a79976457e2",
+      "bytes": 1256,
+      "mode": "0o644"
+    },
+    "patches/historical-combined.patch": {
+      "sha256": "5cea1656b2bef80ea1d304bffc865f30d3213a577011bab922eaa42086e5dd07",
+      "bytes": 11303,
+      "mode": "0o644"
+    },
+    "portable-verification.json": {
+      "sha256": "644b66cb8614b16bb5b62a9e17264fc5124d035dcebd2a22a51a5fa6f03e759e",
+      "bytes": 762,
+      "mode": "0o644"
+    },
+    "root-historical-closure-verification.json": {
+      "sha256": "0ba6079f33de14bc9e0f9519df57fcdb88a255d963d3111bd62ae365d3edcd40",
+      "bytes": 345,
+      "mode": "0o644"
+    },
+    "run_native.py": {
+      "sha256": "9dbe9849124c69a9733111b8d7e4bbbd4aed5f063837ee90586318b462a7466b",
+      "bytes": 16313,
+      "mode": "0o755"
+    },
+    "test_runner.py": {
+      "sha256": "f399a09528031fac291e0d14e475bba6cd0ee7e28fee3e3ff621c9692ee44d2c",
+      "bytes": 3775,
+      "mode": "0o644"
+    }
+  }
+}

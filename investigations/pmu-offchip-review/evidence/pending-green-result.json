@@ -1,0 +1,20 @@
+{
+  "status": "PASS",
+  "exit_code": 0,
+  "log_sha256": "6711ff30295aa52f8b3cee41af8820d4ec8458d486eecd0bbedf9b8a4a1e5918",
+  "physical_transactions": [
+    {
+      "stores": 0,
+      "reads": 73,
+      "eviction_writes": 16
+    },
+    {
+      "stores": 0,
+      "reads": 74,
+      "eviction_writes": 16
+    }
+  ],
+  "binary_sha256": "895ed476755b13892d1ef1ef110b556689913291dd3774ab17f0a74249dd5569",
+  "library_sha256": "53f6ea991eac9a548bd063bf6ede1a3efa0611111f56bbbb8e6419a5ad39509c",
+  "source_guard": "PASS"
+}

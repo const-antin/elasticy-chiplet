@@ -1,0 +1,15 @@
+[25930] RMU[0,0] TOKEN_OUT: enqueued ref to output_fifos[0]
+[25980] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[25990] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26000] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26010] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26020] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26030] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26040] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26050] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+[26060] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]
+MEMORY_TRAFFIC {"x":0,"y":0,"counter_bits":64,"storage_spill_write_tiles":16,"storage_reload_read_tiles":1,"neighbor_store_tiles":0,"neighbor_hosted_tiles":16,"local_store_tiles":9,"evictions":2,"peak_onchip_sets":128,"onchip_sets":128,"local_only":0,"no_priority":0,"offchip_reads":1,"offchip_writes":16,"offchip_read_grants":2,"offchip_write_grants":34,"simulator_tile_bits":1024}
+OWNER_PIPELINE issued=0 forwarded=0
+ISSUER_WINDOW overlap=0
+OFFCHIP_TRANSACTIONS stores=0 reads=1 eviction_writes=16
+FAIL unresolved offchip successor emitted payload before close cycle=2617 reads=2 next_valid=0

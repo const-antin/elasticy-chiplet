@@ -1,0 +1,72 @@
+{
+  "status": "RED_BEHAVIOR_REPRODUCED",
+  "stage": "terminal",
+  "pid": 22417,
+  "classification": "AUXILIARY_STANDALONE_SINGLE_CPU",
+  "fabric_cap_unchanged": true,
+  "max_auxiliary_units": 1,
+  "production_semantics_modified": false,
+  "old_queue_identity": {
+    "pid": 16648,
+    "process_start": "1967723061",
+    "command": "python3 /home/hossfeld/codex-runs/isca-all-results-20261002/run-pmu-pending-runtime-contract-lagos.py ",
+    "live_descendants": [],
+    "common_reservation_absent": true,
+    "status_sha256": "9af5ff3155fcb7325dceef41765d3aa84885be5ddfe8f59770fb43ae40fb137d"
+  },
+  "frozen_hashes": {
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source-manifest.json": "b2a8761a238b589c67ceafc05b2555e418d0165055a731c5481f901086290c1c",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/status.json": "9af5ff3155fcb7325dceef41765d3aa84885be5ddfe8f59770fb43ae40fb137d",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/build.log": "4621311a8ba636091c217aadd585419aba36b3d055715b72dcccb9f548473886",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/native/node_bridge.cpp": "8facccc65fb6591d0eeb951ba0e24388e46518d3d9881f74ffbed8a87d9b15bd",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/native/node_bridge.o": "aedbfd05dfdbea429325812540ce76fdfd371a505d9c485fb4c674f7cc017dff",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/test/PMUOffchipPendingNeighborTest.bsv": "a0b57734b231e1247de53d89442e65be5cae7a15b0460ce789fcb408f33873e1",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/build/bin/mkPMUOffchipPendingNeighborTest_b_sim": "456a62937341b0c013f2620f5bfee33bbba0cada434302ebc30a2a86bf3cd86b",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/build/bin/mkPMUOffchipPendingNeighborTest_b_sim.so": "d9509f39c9302b0b2475aff7487808a567be59f570d167b5310dcd4048101aed"
+  },
+  "hardware_pid": 22428,
+  "cpu_affinity": [
+    0
+  ],
+  "command": [
+    "taskset",
+    "-c",
+    "0",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/build/bin/mkPMUOffchipPendingNeighborTest_b_sim"
+  ],
+  "admission_observation": {
+    "active_groups": 12,
+    "reserved_groups": 12,
+    "unreserved_fabric_groups": 0,
+    "compiler_processes": 2,
+    "target_groups": 12,
+    "load1": 124.3662109375
+  },
+  "auxiliary_registry": "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-auxiliary-native-reservations.json",
+  "exit_code": 0,
+  "failure": {
+    "cycle": 2617,
+    "read_grants": 2,
+    "next_valid": 0
+  },
+  "physical_transactions": [
+    {
+      "stores": 0,
+      "reads": 1,
+      "eviction_writes": 16
+    }
+  ],
+  "log_sha256": "6de2f156efaae1bd6677d85db5f517c70edadde44092274f9b168a8647050f3c",
+  "source_guard": "PASS",
+  "frozen_after": {
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source-manifest.json": "b2a8761a238b589c67ceafc05b2555e418d0165055a731c5481f901086290c1c",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/status.json": "9af5ff3155fcb7325dceef41765d3aa84885be5ddfe8f59770fb43ae40fb137d",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/build.log": "4621311a8ba636091c217aadd585419aba36b3d055715b72dcccb9f548473886",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/native/node_bridge.cpp": "8facccc65fb6591d0eeb951ba0e24388e46518d3d9881f74ffbed8a87d9b15bd",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/native/node_bridge.o": "aedbfd05dfdbea429325812540ce76fdfd371a505d9c485fb4c674f7cc017dff",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/test/PMUOffchipPendingNeighborTest.bsv": "a0b57734b231e1247de53d89442e65be5cae7a15b0460ce789fcb408f33873e1",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/build/bin/mkPMUOffchipPendingNeighborTest_b_sim": "456a62937341b0c013f2620f5bfee33bbba0cada434302ebc30a2a86bf3cd86b",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/pmu-pending-runtime-contract-20261003/source/elasticy/build/bin/mkPMUOffchipPendingNeighborTest_b_sim.so": "d9509f39c9302b0b2475aff7487808a567be59f570d167b5310dcd4048101aed"
+  },
+  "thread_sample_count": 0
+}

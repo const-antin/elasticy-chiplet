@@ -21,13 +21,17 @@ class ParallelBoundsTest(unittest.TestCase):
         self.assertEqual(self.errors(32, 4), [])
         self.assertEqual(self.errors(2, 4, rows=32, mode="Linear_To_Blocked", accum=None), [])
 
+    def test_one_group_128_heads(self):
+        self.assertEqual(self.errors(128, 1), [])
+        self.assertEqual(self.errors(2, 1, rows=128, mode="Linear_To_Blocked", accum=None), [])
+
     def test_matrix_head_overflow(self):
         self.assertTrue(any("128-entry" in e for e in self.errors(32, 5)))
         self.assertTrue(any("128-entry" in e for e in self.errors(2, 5, rows=32, mode="Linear_To_Blocked", accum=None)))
 
     def test_group_head_overflow(self):
-        self.assertTrue(self.errors(33, 1))
-        self.assertTrue(self.errors(2, 1, rows=33, mode="Linear_To_Blocked", accum=None))
+        self.assertTrue(self.errors(129, 1))
+        self.assertTrue(self.errors(2, 1, rows=129, mode="Linear_To_Blocked", accum=None))
 
 
 if __name__ == "__main__":

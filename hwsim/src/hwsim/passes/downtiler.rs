@@ -4662,10 +4662,24 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let physical_rows = *other_output_dimension / self.hardware_tile_size;
         let physical_cols = *input_dimension_to_tile / self.hardware_tile_size;
         let chunk_cols = output_dimension_to_tile / self.hardware_tile_size;
+        // A whole-tile column partition must preserve each physical row's
+        // boundaries. The scalar fallback does not support multi-row shapes
+        // outside the PMU permutation limits: fail before emitting that graph.
+        if !node.split_row && physical_rows >= 2
+            && *other_output_dimension % self.hardware_tile_size == 0
+            && output_dimension_to_tile % self.hardware_tile_size == 0
+            && input_dimension_to_tile % self.hardware_tile_size == 0 {
+            assert!(physical_rows <= 128,
+                "column RetileStreamify requires {} PMU row heads, exceeding the supported 128; split the matrix into smaller row groups (node {})",
+                physical_rows, node.get_id());
+            assert!(physical_cols <= 255,
+                "column RetileStreamify requires {} physical columns, exceeding the 8-bit PMU layout limit 255 (node {})",
+                physical_cols, node.get_id());
+        }
         if !node.split_row && *other_output_dimension % self.hardware_tile_size == 0
             && output_dimension_to_tile % self.hardware_tile_size == 0
             && input_dimension_to_tile % self.hardware_tile_size == 0
-            && (2..=32).contains(&physical_rows) && physical_cols <= 255
+            && (2..=128).contains(&physical_rows) && physical_cols <= 255
             && chunk_cols > 0 && physical_cols % chunk_cols == 0 {
             let (ctx, mut result) = self.begin_visit(node, cropped.clone());
             for par_idx in 0..ctx.pf {
@@ -5799,6 +5813,46 @@ mod par_tests {
         println!("Downtiled graph has {} nodes (par_factor={})", graph.len(), par_factor);
         for (i, node) in graph.iter().enumerate() {
             println!("  [{}] {:?}", i, node);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "column RetileStreamify requires 129 PMU row heads")]
+    fn test_column_retile_over_128_heads_is_flow_error() {
+        let input = ChannelID::new();
+        let output = ChannelID::new();
+        let reader = AddressReader::new_with_tile_size(
+            input, 0, [SymTileDim::Static(2064), SymTileDim::Static(512)],
+            vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0));
+        let retile = RetileStreamify::new_with_tile_size(
+            input, output, false, None,
+            [SymTileDim::Static(2064), SymTileDim::Static(128)]);
+        Downtiler::downtile_uniform(vec![Box::new(reader), Box::new(retile)], 16, 1);
+    }
+
+    #[test]
+    fn test_column_retile_supports_128_row_heads() {
+        for heads in [33usize, 96, 128] {
+            let input = ChannelID::new();
+            let output = ChannelID::new();
+            let reader = AddressReader::new_with_tile_size(
+                input, 0, [SymTileDim::Static(heads * 16), SymTileDim::Static(512)],
+                vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0));
+            let retile = RetileStreamify::new_with_tile_size(
+                input, output, false, None,
+                [SymTileDim::Static(heads * 16), SymTileDim::Static(128)]);
+            let graph = Downtiler::downtile_uniform(
+                vec![Box::new(reader), Box::new(retile)], 16, 1);
+            let buffer = graph.iter().filter_map(|n|
+                n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Bufferize>())
+                .find(|b| b.parallel_reorder.is_some())
+                .expect("large column partition must use the supported PMU permutation");
+            let layout = buffer.parallel_reorder.as_ref().unwrap();
+            assert_eq!(usize::from(layout.rows_per_mgroup), heads);
+            assert_eq!(layout.cols_per_chunk, 8);
+            assert_eq!(buffer.storage_limit, Some(heads as u32));
         }
     }
 

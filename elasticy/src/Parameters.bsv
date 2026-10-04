@@ -98,7 +98,8 @@ typedef 128 NUM_PMU_INSTRUCTIONS;
 // rejects configs above it. Raised 8 -> 32 so the full Qwen1_5b decode layer
 // fits: its QKV Bufferizes need n=16 and one MoE Bufferize needs n=32
 // (num_kv_heads=16, hidden_dim=2048). Costs 3 registers x (32-8) entries.
-typedef 32 MAX_PARALLEL_HEADS;
+// Per-group cursor capacity matches the existing 128-entry matrix head table.
+typedef 128 MAX_PARALLEL_HEADS;
 
 typedef 1 NUM_SCALAR_PCUS_X;
 typedef 1 NUM_SCALAR_PCUS_Y; 

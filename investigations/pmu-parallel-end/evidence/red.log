@@ -1,0 +1,23 @@
+CONFIG case=0 cycle=1153
+DATA_ACK case=0 cycle=1167
+DATA_ACK case=0 cycle=1168
+DATA_ACK case=0 cycle=1169
+DATA_ACK case=0 cycle=1170
+DATA_ACK case=0 cycle=1176
+DATA_ACK case=0 cycle=1177
+DATA_ACK case=0 cycle=1178
+DATA_ACK case=0 cycle=1179
+DATA_ACK case=0 cycle=1185
+DATA_ACK case=0 cycle=1186
+DATA_ACK case=0 cycle=1187
+DATA_ACK case=0 cycle=1188
+DATA_ACK case=0 cycle=1194
+DATA_ACK case=0 cycle=1195
+DATA_ACK case=0 cycle=1196
+DATA_ACK case=0 cycle=1197
+END_ACCEPT case=0 cycle=1689
+MEMORY_TRAFFIC {"x":0,"y":0,"counter_bits":64,"storage_spill_write_tiles":0,"storage_reload_read_tiles":0,"neighbor_store_tiles":0,"neighbor_hosted_tiles":0,"local_store_tiles":16,"evictions":0,"peak_onchip_sets":6,"onchip_sets":128,"local_only":0,"no_priority":0,"offchip_reads":0,"offchip_writes":0,"offchip_read_grants":3001,"offchip_write_grants":3001,"simulator_tile_bits":1024}
+OWNER_PIPELINE issued=0 forwarded=0
+ISSUER_WINDOW overlap=0
+OFFCHIP_TRANSACTIONS stores=0 reads=0 eviction_writes=0
+FAIL: End retirement timeout case=0 configured=1 sent=1 data=1 data_end=0 ref_end=1 in_count=16 out_count=16

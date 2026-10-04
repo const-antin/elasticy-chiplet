@@ -1,0 +1,24 @@
+{
+  "status": "PASS_ROOT_INDEPENDENT_COMBINED_NATIVE_GREEN_IMPORT",
+  "observed_at_utc": "2026-10-03T14:11:21.400466+00:00",
+  "archive_sha256": "8749dd5e21eba446d13ff0ea066edcf1eade6e9b67396d6682da06ec05101b6a",
+  "ledger_sha256": "d37e43bb79b9839b6e73a87843e6083d68a02742b4462d47b7ba65517a859c6b",
+  "portable_files_verified": 32,
+  "candidate_pmu_sha256": "812ec72911e345452bb6d9df6fc085fdd1c1dc511bd6c9fd28fa8d3f499f4a94",
+  "same_pending_test_sha256": "a0b57734b231e1247de53d89442e65be5cae7a15b0460ce789fcb408f33873e1",
+  "same_migration_test_sha256": "63a92cb6ce50536d3617a37040ae14df91670a95a319633fabe04e57e6c2dc30",
+  "changed_source_from_pending_only_candidate": [
+    "src/SMU/BSV_PMU.bsv"
+  ],
+  "donor_files_verified": 7,
+  "source_closure_entries": 408,
+  "target_stimulus_cycle": 2588,
+  "physical_copy_time": 25900,
+  "mapping_flip_time": 25910,
+  "fixed_link_apply_time": 25920,
+  "fixed_link_mapping_kind": "OFFCHIP",
+  "three_actual_native_cases": "PASS",
+  "full_1152_workload_validated": false,
+  "production_source_promoted": false,
+  "canonical_paper_performance": false
+}

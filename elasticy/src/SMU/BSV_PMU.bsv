@@ -144,6 +144,11 @@ function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
     return truncate(pack(wide));
 endfunction
 
+function VirtualPointer linkUpdatePrevVP(LinkUpdBits raw);
+    LinkUpdLocal u = unpack(raw);
+    return u.prev_vp;
+endfunction
+
 function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
     PMUReqDataMsg m = unpack(raw);
     return m.hdr.target_x != mx || m.hdr.target_y != my;
@@ -275,6 +280,10 @@ module mkBSV_PMU#(
     Reg#(Maybe#(VPStorageLoc)) rg_oc_nbr_loc           <- mkConfigReg(tagged Invalid);
     Reg#(PMUCoord)              rg_oc_nbr_ox            <- mkConfigReg(0);
     Reg#(PMUCoord)              rg_oc_nbr_oy            <- mkConfigReg(0);
+    Reg#(Bool) rg_oc_nbr_discard_successor <- mkReg(False);
+    // Backpressure parks retain paid admission. An unresolved metadata read
+    // consumes a physical attempt and must acquire fresh credit before retry.
+    Reg#(Bool) rg_oc_nbr_retry_credit <- mkReg(False);
     Reg#(Maybe#(TokenOut))      rg_pending_token_out[2] <- mkCReg(2, tagged Invalid);
     Reg#(Maybe#(TokenOut))      rg_par_pending_token    <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_free            <- mkConfigReg(tagged Invalid);
@@ -348,8 +357,9 @@ module mkBSV_PMU#(
     // already been invalidated, so snapshotting it there would lose the location
     // and the outgoing end token would never be emitted.
     Reg#(Maybe#(VPStorageLoc)) rg_last_stored_loc <- mkConfigReg(tagged Invalid);
-    // A source may close after its final read has already retired. Remember
-    // that retirement until the next store; a reused address must not inherit it.
+    // A source may close after its final read has already retired. Parallel
+    // streams retire only at the full matrix's last repeat, regardless of
+    // physical storage order. Clear on every store to avoid stale retirement.
     Reg#(Bool) rg_last_store_retired[2] <- mkCReg(2, False);
     // One-shot pending outgoing end tokens, presented as an extra beat by
     // data_out / token_out once that port's final real message has been acked.
@@ -425,7 +435,7 @@ module mkBSV_PMU#(
     Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
     // One matrix (m m-groups) fully stored, awaiting read drain. While set,
     // phase7_store is gated off so input backpressures: this keeps the read's
-    // head-table footprint (vr_all_row_heads, 64 entries) and the monotonic read
+    // head-table footprint (vr_all_row_heads, 128 entries) and the monotonic read
     // index bounded to a single matrix regardless of total stream length.
     Reg#(Bool) rg_par_matrix_buffered <- mkConfigReg(False);
     // Read state captured at the start of the current repeat SECTION (the unit
@@ -568,6 +578,11 @@ module mkBSV_PMU#(
     // NEXT_NONE. Hold the update until that store has committed (issue #72).
     // Reset on each local page grant, including reuse of a physical set.
     RegFile#(Bit#(SETS_LOG), HostedPageProgress) hosted_page_progress <- mkRegFileFull;
+    // OC physical pages have their own commit frontier. The SRAM page may be
+    // recycled after migration, so its progress cannot validate an OC read.
+    // Clear every OC allocation; publish a hosted frontier with the OC mapping.
+    RegFile#(Bit#(TLog#(OFFCHIP_SETS)), Maybe#(PMUFrameId))
+        offchip_hosted_last_committed <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
     // Off-chip storage: all BRAM
@@ -1237,7 +1252,11 @@ module mkBSV_PMU#(
     // ================================================================
     // Apply link updates
     // ================================================================
-    rule apply_link_update (link_upd_fifo.notEmpty);
+    // A matching patch must resolve after the eviction publishes its new
+    // mapping. Reg reads still see the old mapping in do_eviction_complete's
+    // cycle, so retain this FIFO entry while the matching eviction is active.
+    rule apply_link_update (link_upd_fifo.notEmpty
+            && (!rg_evicting || linkUpdatePrevVP(link_upd_fifo.first) != rg_evict_vp));
         LinkUpdLocal u = unpack(link_upd_fifo.first);
         link_upd_fifo.deq;
         let prev_entry = v2p_read_C(u.prev_vp);
@@ -3591,7 +3610,7 @@ module mkBSV_PMU#(
         // Observe do_ack retirement through the later CReg port: close and
         // retirement may coincide, and neither may miss the other event.
         if (!isValid(rg_last_stored_loc)
-            || (!rg_parallel_active && rg_last_store_retired[1]))
+            || rg_last_store_retired[1])
             rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
         rg_par_matrix_et    <= 1;
@@ -3829,10 +3848,12 @@ module mkBSV_PMU#(
     (* preempts = "accum_owner_start, resume_offchip_neighbor" *)
     (* preempts = "resume_offchip_neighbor, (phase8_issue_load_req, phase8_issue_load_req_small)" *)
     rule resume_offchip_neighbor (!oc_read_active && isValid(rg_oc_nbr_loc)
+            && (!rg_oc_nbr_retry_credit || oc_rd_grant_w)
             && neighbor_replies.notFull
             && rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
             && !rg_evicting && !rg_evict_bram_pending);
         oc_read_active <= True;
+        rg_oc_nbr_retry_credit <= False;
         pw_ofc_chain_next_frame.send();
     endrule
 
@@ -3975,32 +3996,51 @@ module mkBSV_PMU#(
         PMUTaggedTile tt <- oc_bram.portB.response.get();
         NextKind nk_val  <- oc_nk_bram.portB.response.get();
         VPReference np_ref <- oc_np_bram.portB.response.get();
-        Maybe#(VPStorageLoc) nxt = tagged Invalid;
-        Bool done_with_set = True;
-
-        if (nk_val == NEXT_FRAME) begin
-            nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
-            done_with_set = False;
-        end else if (nk_val == NEXT_SET) begin
-            nxt = tagged Valid vpRefToLoc(np_ref, 0);
+        // Every response consumed here is a physical read, even when its
+        // unresolved metadata prevents publishing a logical payload.
+        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
+        Bool terminal_committed = False;
+        if (nk_val == NEXT_PENDING && rg_oc_nbr_discard_successor
+            && rg_oc_nbr_frames_left == 1) begin
+            let committed = offchip_hosted_last_committed.sub(truncate(pack(loc_map.set)));
+            terminal_committed = isValid(committed) && loc.idx <= fromMaybe(0, committed);
         end
+        NextKind effective_nk = nk_val == NEXT_PENDING && terminal_committed
+            ? NEXT_NONE : nk_val;
 
         `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP READ NEIGHBOR: for (%0d,%0d) vp=%0d set=%0d idx=%0d tile=%h nk=%0d",
                  $time, px, py, rg_oc_nbr_ox, rg_oc_nbr_oy, loc.vp, loc_map.set, loc.idx, tt.t, nk_val));
-        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
-        neighbor_replies.enq(pack(
-            msgLoad(px, py, loc, tt, nxt,
-                    rg_oc_nbr_ox, rg_oc_nbr_oy)));
-        if (done_with_set || rg_oc_nbr_frames_left == 1) begin
+        if (effective_nk == NEXT_PENDING) begin
+            // Keep the cursor, origin, remaining bound, and terminal policy.
+            // Release the memory port so an independent link update can land.
+            // Retrying is a new physical burst, not a paid backpressure resume.
             oc_read_active <= False;
-            rg_oc_nbr_loc <= tagged Invalid;
-            cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
-            cnt_lines_read <= cnt_lines_read + 1;
+            rg_oc_nbr_retry_credit <= True;
         end else begin
-            rg_oc_nbr_loc <= nxt;
-            if (rg_oc_nbr_frames_left != 0)
-                rg_oc_nbr_frames_left <= rg_oc_nbr_frames_left - 1;
-            pw_ofc_chain_next_frame.send();
+            Maybe#(VPStorageLoc) nxt = tagged Invalid;
+            Bool done_with_set = True;
+            if (effective_nk == NEXT_FRAME) begin
+                nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+                done_with_set = False;
+            end else if (effective_nk == NEXT_SET) begin
+                nxt = tagged Valid vpRefToLoc(np_ref, 0);
+            end
+            rg_oc_nbr_retry_credit <= False;
+            neighbor_replies.enq(pack(
+                msgLoad(px, py, loc, tt, nxt,
+                        rg_oc_nbr_ox, rg_oc_nbr_oy)));
+            if (done_with_set || rg_oc_nbr_frames_left == 1) begin
+                oc_read_active <= False;
+                rg_oc_nbr_loc <= tagged Invalid;
+                rg_oc_nbr_discard_successor <= False;
+                cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
+                cnt_lines_read <= cnt_lines_read + 1;
+            end else begin
+                rg_oc_nbr_loc <= nxt;
+                if (rg_oc_nbr_frames_left != 0)
+                    rg_oc_nbr_frames_left <= rg_oc_nbr_frames_left - 1;
+                pw_ofc_chain_next_frame.send();
+            end
         end
     endrule
 
@@ -4352,11 +4392,12 @@ module mkBSV_PMU#(
     // Charge the storage owner for each admitted off-chip read burst, just
     // like a local read. A parked burst retains its paid admission when it
     // resumes; incoming requests must not start reads on the issuer's credit.
-    Bool neighbor_read_credit_wanted = isValid(neighbor_req_dir)
-        && neighbor_req_map.kind == LOC_OFFCHIP && !oc_read_active
-        && !isValid(rg_oc_nbr_loc) && !rg_evicting
+    Bool neighbor_read_credit_wanted = !oc_read_active && !rg_evicting
         && rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
-        && !rg_nbr_bram_pending && !rg_load_bram_pending[1] && neighbor_replies.notFull;
+        && !rg_nbr_bram_pending && !rg_load_bram_pending[1] && neighbor_replies.notFull
+        && ((isValid(neighbor_req_dir) && neighbor_req_map.kind == LOC_OFFCHIP
+                && !isValid(rg_oc_nbr_loc))
+            || (isValid(rg_oc_nbr_loc) && rg_oc_nbr_retry_credit));
 
     (* preempts = "accum_owner_start, phase4_handle_req_data" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_rmw_req" *)
@@ -4411,7 +4452,11 @@ module mkBSV_PMU#(
                 oc_read_active      <= True;
                 start_offchip_latency <= True;
                 rg_oc_nbr_loc       <= tagged Valid loc;
-                rg_oc_nbr_frames_left <= found_msg.body.frame_limit;
+                rg_oc_nbr_frames_left <= neighbor_frames_left;
+                rg_oc_nbr_discard_successor <= found_msg.body.discard_successor;
+                rg_oc_nbr_retry_credit <= False;
+                // Transfer any SRAM continuation to the retained OC cursor.
+                rg_next_neighbor_load <= tagged Invalid;
                 rg_oc_nbr_ox        <= found_msg.hdr.origin_x;
                 rg_oc_nbr_oy        <= found_msg.hdr.origin_y;
                 fifo_in_req_data[d].deq;
@@ -4624,6 +4669,7 @@ module mkBSV_PMU#(
             if (!accepted_any && !vp_freelist.is_empty()) begin
                 Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
                 if (oc_set matches tagged Valid .os) begin
+                    offchip_hosted_last_committed.upd(truncate(pack(os)), tagged Invalid);
                     Maybe#(VirtualPointer) oc_vp <- vp_freelist.alloc();
                     if (oc_vp matches tagged Valid .v) begin
                         v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: os });
@@ -4694,6 +4740,7 @@ module mkBSV_PMU#(
             end else if (have_vp) begin
                 Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
                 if (oc_set matches tagged Valid .os) begin
+                    offchip_hosted_last_committed.upd(truncate(pack(os)), tagged Invalid);
                     Maybe#(VirtualPointer) oc_vp <- vp_freelist.alloc();
                     if (oc_vp matches tagged Valid .v) begin
                         v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: os });
@@ -4707,6 +4754,7 @@ module mkBSV_PMU#(
         end else if (have_vp) begin
             Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
             if (oc_set matches tagged Valid .os) begin
+                offchip_hosted_last_committed.upd(truncate(pack(os)), tagged Invalid);
                 Maybe#(VirtualPointer) oc_vp <- vp_freelist.alloc();
                 if (oc_vp matches tagged Valid .v) begin
                     v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: os });
@@ -4968,6 +5016,11 @@ module mkBSV_PMU#(
     (* preempts = "do_eviction_complete, drain_pending_vp_free" *)
     rule do_eviction_complete (rg_evicting &&& !rg_evict_bram_pending
                                &&& rg_evict_phase > extend(evict_max_phase));
+        // All copied payload writes precede this completion. Publish the
+        // valid hosted frontier on the same commit as the new mapping, before
+        // freeing the source SRAM page; partial-page frontiers stay partial.
+        offchip_hosted_last_committed.upd(truncate(pack(rg_evict_dst_set)),
+            hosted_page_progress.sub(truncate(pack(rg_evict_src_set))).last_committed);
         v2p_write(pack(rg_evict_vp), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set });
         freelist.free_safe(rg_evict_src_set);
         fifo_pending_vp_free.enq(rg_evict_nf_vp);
@@ -5164,6 +5217,7 @@ module mkBSV_PMU#(
 
     rule do_ack (retire_q.notEmpty);
         LoadBufEntry e = unpack(retire_q.first);
+        Bool final_store_retired = False;
         // Ordinary streams returned capacity at their final storage read.
 `ifdef STORAGE_CAPACITY_TRACE
         if (!rg_shuffle && !rg_passthrough && !e.par_read
@@ -5177,11 +5231,7 @@ module mkBSV_PMU#(
         end
         if (!e.par_read && e.dealloc &&& rg_last_stored_loc matches tagged Valid .last_loc
                 &&& vpLocSamePage(e.loc, last_loc) &&& e.loc.idx == last_loc.idx)
-            rg_last_store_retired[0] <= True;
-        // The stream's last real data beat has gone out: arm the standalone
-        // Tag_EndToken that now follows it.
-        if (isFinalDataBeat(e))
-            rg_data_et_pending[0] <= True;
+            final_store_retired = True;
         // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
         //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d preview=%0d resolve=%0d",
@@ -5263,6 +5313,12 @@ module mkBSV_PMU#(
                         rg_pr_chunk_col <= 0;
                         UInt#(8) next_mg = rg_pr_read_mgroup_idx + 1;
                         if (next_mg >= rg_parallel_m) begin
+                            // Reordering means the final physical store need not
+                            // be the final output. Record retirement only after
+                            // the entire matrix's last repeat. Close can arrive
+                            // before, with, or after this retirement; the later
+                            // CReg port in phase7 observes the simultaneous case.
+                            final_store_retired = True;
                             // Matrix fully read on its last repeat: reset the
                             // parallel counters/head-table cursor and release the
                             // input backpressure for the next matrix.
@@ -5470,6 +5526,13 @@ module mkBSV_PMU#(
             end
         end
 
+        if (final_store_retired)
+            rg_last_store_retired[0] <= True;
+        // End may arrive after the final parallel load was issued, so its
+        // read-time et bit alone cannot cover every close/retirement ordering.
+        if (isFinalDataBeat(e)
+            || (e.par_read && final_store_retired && rg_data_stream_closed))
+            rg_data_et_pending[0] <= True;
         retire_q.deq;
     endrule
 

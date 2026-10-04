@@ -1,0 +1,73 @@
+diff --git a/elasticy/src/SMU/BSV_PMU.bsv b/elasticy/src/SMU/BSV_PMU.bsv
+index 24f1e705..0a22a0a5 100644
+--- a/elasticy/src/SMU/BSV_PMU.bsv
++++ b/elasticy/src/SMU/BSV_PMU.bsv
+@@ -368,8 +368,9 @@ module mkBSV_PMU#(
+     // already been invalidated, so snapshotting it there would lose the location
+     // and the outgoing end token would never be emitted.
+     Reg#(Maybe#(VPStorageLoc)) rg_last_stored_loc <- mkConfigReg(tagged Invalid);
+-    // A source may close after its final read has already retired. Remember
+-    // that retirement until the next store; a reused address must not inherit it.
++    // A source may close after its final read has already retired. Parallel
++    // streams retire only at the full matrix's last repeat, regardless of
++    // physical storage order. Clear on every store to avoid stale retirement.
+     Reg#(Bool) rg_last_store_retired[2] <- mkCReg(2, False);
+     // One-shot pending outgoing end tokens, presented as an extra beat by
+     // data_out / token_out once that port's final real message has been acked.
+@@ -3658,7 +3659,7 @@ module mkBSV_PMU#(
+         // Observe do_ack retirement through the later CReg port: close and
+         // retirement may coincide, and neither may miss the other event.
+         if (!isValid(rg_last_stored_loc)
+-            || (!rg_parallel_active && rg_last_store_retired[1]))
++            || rg_last_store_retired[1])
+             rg_data_et_pending[0] <= True;
+         // Unit-level latch already (never per-tile data), just re-sourced.
+         rg_par_matrix_et    <= 1;
+@@ -5233,6 +5234,7 @@ module mkBSV_PMU#(
+ 
+     rule do_ack (retire_q.notEmpty);
+         LoadBufEntry e = unpack(retire_q.first);
++        Bool final_store_retired = False;
+         // Ordinary streams returned capacity at their final storage read.
+ `ifdef STORAGE_CAPACITY_TRACE
+         if (!rg_shuffle && !rg_passthrough && !e.par_read
+@@ -5246,11 +5248,7 @@ module mkBSV_PMU#(
+         end
+         if (!e.par_read && e.dealloc &&& rg_last_stored_loc matches tagged Valid .last_loc
+                 &&& vpLocSamePage(e.loc, last_loc) &&& e.loc.idx == last_loc.idx)
+-            rg_last_store_retired[0] <= True;
+-        // The stream's last real data beat has gone out: arm the standalone
+-        // Tag_EndToken that now follows it.
+-        if (isFinalDataBeat(e))
+-            rg_data_et_pending[0] <= True;
++            final_store_retired = True;
+         // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
+         //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
+         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d preview=%0d resolve=%0d",
+@@ -5332,6 +5330,12 @@ module mkBSV_PMU#(
+                         rg_pr_chunk_col <= 0;
+                         UInt#(8) next_mg = rg_pr_read_mgroup_idx + 1;
+                         if (next_mg >= rg_parallel_m) begin
++                            // Reordering means the final physical store need not
++                            // be the final output. Record retirement only after
++                            // the entire matrix's last repeat. Close can arrive
++                            // before, with, or after this retirement; the later
++                            // CReg port in phase7 observes the simultaneous case.
++                            final_store_retired = True;
+                             // Matrix fully read on its last repeat: reset the
+                             // parallel counters/head-table cursor and release the
+                             // input backpressure for the next matrix.
+@@ -5539,6 +5543,13 @@ module mkBSV_PMU#(
+             end
+         end
+ 
++        if (final_store_retired)
++            rg_last_store_retired[0] <= True;
++        // End may arrive after the final parallel load was issued, so its
++        // read-time et bit alone cannot cover every close/retirement ordering.
++        if (isFinalDataBeat(e)
++            || (e.par_read && final_store_retired && rg_data_stream_closed))
++            rg_data_et_pending[0] <= True;
+         retire_q.deq;
+     endrule
+ 

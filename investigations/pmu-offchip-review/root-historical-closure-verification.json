@@ -1,0 +1,7 @@
+{
+  "status": "PASS",
+  "verified_source_files": 408,
+  "archive_sha256": "4e797c2c5ca6bfde10f0feee82476cb494914ecfd8e55f4438048062bcc78b7e",
+  "scope": "Root independently streamed historical exact native source closure; no extraction/native execution",
+  "makefile_sha256": "816a3e15ed4f9e43b4472ead2d591b6d798bd71620a49d8df971a18bdd291583"
+}
