@@ -1,0 +1,194 @@
+{
+  "platform": "macOS ARM64",
+  "bsc": "2025.07",
+  "base": "9b9372170df5ac9b87dbeb8d0ae52d30955d8e11",
+  "original_pr": 116,
+  "issue": 115,
+  "excluded_pr": 112,
+  "evidence": {
+    "cache-main-qualified-mode0.log.gz": {
+      "sha256": "ab648f9caeda88b5192172f4453c8e938692b0ece8b03ec2f4d04381c0e7ee0a",
+      "bytes": 3451
+    },
+    "cache-main-qualified-mode1.log.gz": {
+      "sha256": "9e4d3ab130fc1ae317aa79db2f15e72b60ed7df67b7064e845e1e028aa1f339d",
+      "bytes": 3656
+    },
+    "cache-main-no-hints-mode0.log.gz": {
+      "sha256": "403ffad963df30c9e1fce719d727fcfbd3683cc48f18f0d96be3b46035ffab20",
+      "bytes": 3485
+    },
+    "cache-main-no-hints-mode1.log.gz": {
+      "sha256": "2e53c3268b19d46b9511efa4961fc4c04d67ddbb0ac8588d55e3fb7258281cbe",
+      "bytes": 3653
+    },
+    "baseline-l1-bulk.log.gz": {
+      "sha256": "ed9d0bd46edaf0772d1e69c9a62dd7db9f387580908901971d8bedf03b779d8e",
+      "bytes": 82
+    },
+    "baseline-l1-stream.log.gz": {
+      "sha256": "4c79624a54acc3ed89025b4fda59c25b1d5f1ec18a8d42fa9273b3839cf7ed7e",
+      "bytes": 301
+    },
+    "candidate-l1-bulk.log.gz": {
+      "sha256": "ed9d0bd46edaf0772d1e69c9a62dd7db9f387580908901971d8bedf03b779d8e",
+      "bytes": 82
+    },
+    "candidate-l1-stream.log.gz": {
+      "sha256": "d3b988637f35bbf0ec00a2973f9a37077fafe84839cab2ddd7694832772bb9b1",
+      "bytes": 82
+    },
+    "l1-dealloc-skip.log.gz": {
+      "sha256": "5c99cf21206a562b11505429301fa743cfe93147319177a7b440a31294dbc08e",
+      "bytes": 173
+    },
+    "l1-retain.log.gz": {
+      "sha256": "7e8e7bea66a32cfd0aa2615bae8fa4e7c73193e7b18d27e52ee53349a3f06543",
+      "bytes": 226
+    },
+    "cache-main-build.log.gz": {
+      "sha256": "be21817e5431c48da0777f0160253f94a0848e56f69da7116223146109fbd907",
+      "bytes": 28130
+    },
+    "cache-main-no-hints-build.log.gz": {
+      "sha256": "8885035fe0c00d4520613f1ea0fb1cc07654042d28798da5f23f5d9b93504f56",
+      "bytes": 61259
+    },
+    "candidate-l1-ordering-build.log.gz": {
+      "sha256": "d54351ecf8aa4646416ee6a52de4f422c36e82c76e23d8600f02980800e11a9d",
+      "bytes": 19634
+    },
+    "baseline-l1-ordering-build.log.gz": {
+      "sha256": "810f810fd999cc61027eb2a3fc8474bd36f465b5d5f2a0358bddfd0dea531d5e",
+      "bytes": 18981
+    },
+    "l1-dealloc-build.log.gz": {
+      "sha256": "dc49441914710b23fbdf5b34150f4f9742a8ef4a5ae5849fc955985f86b8fa4c",
+      "bytes": 24832
+    },
+    "l1-retain-link.log.gz": {
+      "sha256": "fb0fb145b1c3c27ef628742705dae88e67400823827c5746cbb7e671b16625cf",
+      "bytes": 7101
+    }
+  },
+  "cases": [
+    {
+      "deallocation_enabled": true,
+      "mode": 0,
+      "status": "PASS",
+      "leases": [
+        [
+          "0",
+          "65793",
+          "65793",
+          "4",
+          "8225",
+          "8225"
+        ],
+        [
+          "1",
+          "65793",
+          "65793",
+          "4",
+          "16417",
+          "16417"
+        ]
+      ],
+      "log": "cache-main-qualified-mode0.log.gz"
+    },
+    {
+      "deallocation_enabled": true,
+      "mode": 1,
+      "status": "PASS",
+      "leases": [
+        [
+          "0",
+          "65793",
+          "65793",
+          "515",
+          "194799",
+          "194799"
+        ],
+        [
+          "1",
+          "65793",
+          "65793",
+          "515",
+          "390206",
+          "390206"
+        ]
+      ],
+      "log": "cache-main-qualified-mode1.log.gz"
+    },
+    {
+      "deallocation_enabled": false,
+      "mode": 0,
+      "status": "PASS",
+      "leases": [
+        [
+          "0",
+          "65793",
+          "65793",
+          "4",
+          "16386",
+          "16386"
+        ],
+        [
+          "1",
+          "65793",
+          "65793",
+          "4",
+          "32770",
+          "32770"
+        ]
+      ],
+      "log": "cache-main-no-hints-mode0.log.gz"
+    },
+    {
+      "deallocation_enabled": false,
+      "mode": 1,
+      "status": "PASS",
+      "leases": [
+        [
+          "0",
+          "65793",
+          "65793",
+          "515",
+          "194852",
+          "194852"
+        ],
+        [
+          "1",
+          "65793",
+          "65793",
+          "515",
+          "390284",
+          "390284"
+        ]
+      ],
+      "log": "cache-main-no-hints-mode1.log.gz"
+    }
+  ],
+  "l1_bulk_baseline_and_candidate": {
+    "payloads": 64,
+    "first_cycle": 643,
+    "last_cycle": 769,
+    "throughput_ratio": 1.0
+  },
+  "l1_streaming": "Baseline fails at index 1; repaired L1 passes 64 payloads.",
+  "l1_deallocation_and_retention": "Both existing native tests PASS.",
+  "sources": {
+    "elasticy/src/SMU/CachePMU.bsv": "b63af1e51d8178e5c44dfb48a8fb1327485400c025729857c6b43f00675d71f5",
+    "elasticy/src/Cache/L1Cache.bsv": "7b4228f3b3fa58ae15b3a46bfd7de81c99ce0aacdb49dd1686cdeee5c9c758fd",
+    "elasticy/src/Cache/CacheImports.bsv": "eedfdb84cc0d9ccabb0835964b8a2017e83cc904b22e7497338b3581e0c43bef",
+    "elasticy/test/CachePassthroughRingMainTest.bsv": "09d3f4be120cd9c29280ab06cac5edd09586ef54e9aa40383d369cd7a1a155db",
+    "elasticy/test/Cache/L1OrderingThroughputTest.bsv": "4321a7be855c2c8bdc3fa9d978444513e0900a154e78c3eccbbd53cf264d5b40"
+  },
+  "scope": "Current-source blocking L1/L2 hierarchy with real off-chip memory: four native cases. Sink stalls plateau before filling 32768 slots; historical full-window plateau and ordinary-overrun negative controls are NOT claimed as current-source validation. No full Qwen/fabric sweep or synthesized area/timing qualification.",
+  "binary_hashes": {
+    "/tmp/elasticy-pr-review/validation/cache-main/bin/mkCachePassthroughRingMainTest_b_sim": "7981b214142006659fdba08a51ad7a2b7e2490467adcb7a0e9433ff5ce051e40",
+    "/tmp/elasticy-pr-review/validation/cache-main/bin/mkCachePassthroughRingMainTest_b_sim.so": "f8546eb6ea9884e48650083efbea3d0da28d4a07c02027891e1dad1b766d6d0e",
+    "/tmp/elasticy-pr-review/validation/cache-main-no-hints/bin/mkCachePassthroughRingMainTest_b_sim": "326f5674803b7d0db4403022f004f8cbf6462a2a583f965a08f5cba0f1a9502a",
+    "/tmp/elasticy-pr-review/validation/cache-main-no-hints/bin/mkCachePassthroughRingMainTest_b_sim.so": "01de0790534568592b7d91efa2df740793d33880e5d840b210b727fb3bcdbcc5"
+  }
+}

@@ -208,6 +208,10 @@ module mkCachePMU#(
     // arriving end token, cleared once the tail has drained) so they can both
     // act in the same cycle without one shadowing the other's write.
     Reg#(TileIdx) rg_pt_read_next <- mkReg(0);
+    // Retire storage only after data_out_q owns the returned payload. Issued
+    // reads still name their slots. Port 1 lets a store observe retirement
+    // from port 0 in the same cycle without reversing the response schedule.
+    Reg#(TileIdx) rg_pt_retired[2] <- mkCReg(2, 0);
     Reg#(Bool) rg_pt_end_stored[2] <- mkCReg(2, False);
 
     // ------------------------------------------------------------------
@@ -294,13 +298,13 @@ module mkCachePMU#(
                 // Inverse of ModernHeteroSystem's spill_x/spill_y: 3x2 cells
                 // A B P0 / C P1 . , and the bottom row's P2 under P1.
                 Integer e = -1;
-                Integer cell = x / 3;
+                Integer mesh_cell = x / 3;
                 Integer column = x % 3;
                 Bool mmu_row = y % 2 == 0 && y < 2 * valueOf(GRID_N);
                 Integer mmus_before = valueOf(NUM_PMUS_X) * valueOf(NUM_PMUS_Y)
-                    + 3 * ((y / 2) * valueOf(GRID_N) + cell);
+                    + 3 * ((y / 2) * valueOf(GRID_N) + mesh_cell);
                 if ((mmu_row && column == 2) || (!mmu_row && column == 1))
-                    e = y * valueOf(NUM_PMUS_X) + cell;
+                    e = y * valueOf(NUM_PMUS_X) + mesh_cell;
                 else if (mmu_row) e = mmus_before + column;
                 else if (y % 2 == 1 && column == 0) e = mmus_before + 2;
 `endif
@@ -311,8 +315,14 @@ module mkCachePMU#(
         return StreamID { id: dense, compute_type: ComputeType_PMU };
     endfunction
 
-    function VirtualAddr addrOf(TileIdx idx) =
-        VirtualAddr { stream: myStream(), tile_idx: idx };
+    function VirtualAddr addrOf(TileIdx idx);
+        // Canonicalize passthrough addresses before L1/L2 see them. Otherwise
+        // the caches distinguish indices which alias in off-chip translation.
+        TileIdx address = rg_passthrough
+            ? unpack(pack(idx) & fromInteger(valueOf(CACHE_ADDRESSABLE_TILES) - 1))
+            : idx;
+        return VirtualAddr { stream: myStream(), tile_idx: address };
+    endfunction
 
     function GlobalPortID outId() =
         GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
@@ -428,13 +438,15 @@ module mkCachePMU#(
     // rank) instead buffers the whole stream and closes on the end token.
     // ==================================================================
 
-    // Passthrough stores through the same path so the buffer stays unbounded:
-    // the reader trails the writer and deallocates behind itself, so a stalled
-    // consumer spills to L2 / off-chip instead of backpressuring the producer.
+    // Passthrough stores through the cache-backed address window. The reader
+    // retires a slot once its payload has reached data_out_q; a full unread
+    // window backpressures the producer until response retirement.
     // It never closes a chunk (no rank, no refs) and keeps each tile's natural
     // stop levels, which the read side replays verbatim.
     rule store_tile (configured == CONFIGURED
                      && !w_reconfiguring
+                     && (!rg_passthrough ||
+                         rg_store_next - rg_pt_retired[1] < fromInteger(valueOf(CACHE_ADDRESSABLE_TILES)))
                      && !isValid(rg_pending_token)
                      && !(isValid(rg_accum_rank) && rg_accum_filled)
                      && !(rg_parallel_active && rg_par_matrix_buffered)
@@ -473,6 +485,10 @@ module mkCachePMU#(
         // The fill lays the group out contiguously, so the RMW/drain cursor is
         // just an offset from where position 0 landed.
         TileIdx waddr = rg_store_next;
+        // Keep monotone cursors until reconfiguration; only their physical
+        // addresses wrap. Never silently wrap the ownership counters.
+        if (rg_passthrough && waddr == maxBound)
+            $fatal(1, "CachePMU: passthrough monotone cursor exhausted before reconfiguration");
         if ((is_accum_fill || par_accum_fill) && rg_accum_pos == 0)
             rg_accum_base <= waddr;
 
@@ -544,7 +560,8 @@ module mkCachePMU#(
 
             rg_chunk_start <= rg_store_next + 1;
             rg_chunk_len <= 0;
-        end else begin
+        end else if (!rg_passthrough) begin
+            // Passthrough publishes no CacheRefBody and has no chunk length.
             rg_chunk_len <= rg_chunk_len + 1;
         end
     endrule
@@ -828,6 +845,8 @@ module mkCachePMU#(
         end
 
         data_out_q.enq(mkTileMsg(ct.t, out_st, out_t_st));
+        if (rg_passthrough)
+            rg_pt_retired[0] <= rg_pt_retired[0] + 1;
     endrule
 
     // ==================================================================
@@ -999,6 +1018,19 @@ module mkCachePMU#(
                                     && !w_reconfiguring);
         rg_pending_end_token_data_out <= True;
         rg_pt_end_stored[1] <= False;
+    endrule
+
+    // A full ring is legal and backpressures stores. Response retirement,
+    // rather than read issuance, establishes that a slot can be reused.
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule passthrough_cursor_overrun;
+        TileIdx span = rg_store_next - rg_pt_retired[0];
+        TileIdx limit = fromInteger(valueOf(CACHE_ADDRESSABLE_TILES));
+        if (configured == CONFIGURED && rg_passthrough &&
+            (rg_pt_retired[0] > rg_pt_read_next || rg_pt_read_next > rg_store_next ||
+             span > limit))
+            $fatal(1, "CachePMU[%0d,%0d]: passthrough reader is %0d tiles behind the writer, exceeding the %0d addressable per stream",
+                   px, py, span, limit);
     endrule
 
     // Generic case: forward end-of-stream onto token_out.
@@ -1274,6 +1306,7 @@ module mkCachePMU#(
             rg_last_stored_t_st <= 0;
             rg_chunk_open <= False;
             rg_pt_read_next <= 0;
+            rg_pt_retired[0] <= 0;
             rg_pt_end_stored[0] <= False;
             rg_accum_filled <= False;
             rg_accum_pos <= 0;

@@ -1,0 +1,48 @@
+{
+  "command": [
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-passthrough-ring-regression-v11-20261003/original-build/test"
+  ],
+  "cwd": "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-passthrough-ring-regression-v11-20261003/original-build",
+  "hints": 1,
+  "mode": 0,
+  "binary_files": {
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-passthrough-ring-regression-v11-20261003/original-build/test": "377fb06d824d38b1d7dffb58976dd20a9f5a90890a9ec228fd3ca7d760f06786",
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-passthrough-ring-regression-v11-20261003/original-build/test.so": "4e86bcadb344e63b1b65cbf397ae64615cff13feb1e4db26e986c27827f648eb"
+  },
+  "compiled_identity_sha256": "45efbfb048326eaf8fb7a0de6b3fc4aa425d8764b82e3b9316dd52d0d740ab49",
+  "runtime_environment": {
+    "CACHE_RING_HINTS": "1",
+    "CACHE_RING_TEST_MODE": "0",
+    "BLUESPECDIR": "/home/hossfeld/codex-runs/isca-all-results-20261002/toolchains/bsc-2025.07-ubuntu-22.04/lib",
+    "PATH": "/home/hossfeld/codex-runs/isca-all-results-20261002/toolchains/bsc-2025.07-ubuntu-22.04/bin:/home/hossfeld/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin",
+    "CXX": "/usr/bin/clang++",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1"
+  },
+  "source_map_sha256": "7b6bef0115f663345a6a9721db102020ee9f051ec7cb67ba51b4b11393d503ab",
+  "pid": 103897,
+  "process_identity": {
+    "ppid": 103869,
+    "sid": 103897,
+    "start": "1971973143",
+    "state": "S",
+    "cpu": 21,
+    "args": [
+      "/home/hossfeld/codex-runs/isca-all-results-20261002/toolchains/bsc-2025.07-ubuntu-22.04/bin/core/bluetcl",
+      "/home/hossfeld/codex-runs/isca-all-results-20261002/toolchains/bsc-2025.07-ubuntu-22.04/lib/tcllib/bluespec/bluesim.tcl",
+      "-quiet",
+      "--",
+      "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-passthrough-ring-regression-v11-20261003/original-build/test.so",
+      "mkCachePassthroughRingHarness",
+      "--script_name",
+      "test",
+      "--creation_time",
+      "1791072243"
+    ]
+  },
+  "observed_return_code": 0,
+  "return_code_known": true,
+  "log_sha256": "1020483720104db92c7445c0f8872c7873d04ca56380a995787d06a699779d11",
+  "admission_error": null,
+  "source_after": "PASS"
+}

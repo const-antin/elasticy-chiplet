@@ -84,6 +84,13 @@ interface L1Cache#(numeric type lineSize,
     method Action displayStats(UInt#(8) id);
 endinterface
 
+// A read must observe every write accepted before it. The two input queues
+// otherwise permit pipelined reads to pass an older, still queued store.
+typedef struct {
+    L1ReadReq request;
+    UInt#(64) preceding_writes;
+} OrderedL1Read deriving (Bits, Eq, FShow);
+
 // ----------------------------------------------------------------
 // Module
 // ----------------------------------------------------------------
@@ -141,7 +148,9 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
     // FIFOs
     // ============================================================
 
-    FIFOF#(L1ReadReq)                readReqQ   <- mkFIFOF;
+    FIFOF#(OrderedL1Read)            readReqQ   <- mkFIFOF;
+    Reg#(UInt#(64)) writesAccepted[2] <- mkCReg(2, 0);
+    Reg#(UInt#(64)) writesCommitted <- mkReg(0);
     FIFOF#(CacheTile)                readRespQ  <- mkFIFOF;
     FIFOF#(L1WriteReq)               writeReqQ  <- mkFIFOF;
     FIFOF#(CacheLineReq#(lineSize))  l2ReqQ     <- mkFIFOF;
@@ -302,9 +311,12 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
     // Rules — normal request handling
     // ============================================================
 
-    rule doReadReq (state == S_READY && l1_initialized && readReqQ.notEmpty
+    Bool readReady = readReqQ.notEmpty
+        && readReqQ.first.preceding_writes <= writesCommitted;
+
+    rule doReadReq (state == S_READY && l1_initialized && readReady
                     && (rg_prefer_read || !writeReqQ.notEmpty));
-        let req = readReqQ.first; readReqQ.deq;
+        let req = readReqQ.first.request; readReqQ.deq;
         let si  = addrSet(req.addr);
         let t   = addrTag(req.addr);
         let hw  = findWay(si, t);
@@ -339,7 +351,7 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
     endrule
 
     rule doWriteReq (state == S_READY && l1_initialized && writeReqQ.notEmpty
-                     && (!rg_prefer_read || !readReqQ.notEmpty));
+                     && (!rg_prefer_read || !readReady));
         let req = writeReqQ.first; writeReqQ.deq;
         let si  = addrSet(req.addr);
         let t   = addrTag(req.addr);
@@ -395,8 +407,8 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
         end
 `endif
 
-        if (readReqQ.notEmpty) begin
-            let req = readReqQ.first; readReqQ.deq;
+        if (readReady) begin
+            let req = readReqQ.first.request; readReqQ.deq;
             let si  = addrSet(req.addr);
             let t   = addrTag(req.addr);
             let hw  = findWay(si, t);
@@ -425,7 +437,7 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
                 end else
                     state <= S_FILL_REQ;
             end
-        end else if (writeReqQ.notEmpty && !readReqQ.notEmpty) begin
+        end else if (writeReqQ.notEmpty && !readReady) begin
             let req = writeReqQ.first; writeReqQ.deq;
             let si  = addrSet(req.addr);
             let t   = addrTag(req.addr);
@@ -472,6 +484,7 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
 
         let si = addrSet(pendingAddr);
         dataBrams[activeWay].b.put(True, si, lineData);
+        writesCommitted <= writesCommitted + 1;
 
         Bit#(lineSize) curDead = deadTiles[pack(activeWay)].sub(si);
         curDead[off] = 1'b0;
@@ -482,7 +495,7 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
             valid: True, dirty: True, tag: addrTag(pendingAddr)
         });
 
-        if (writeReqQ.notEmpty && !readReqQ.notEmpty) begin
+        if (writeReqQ.notEmpty && !readReady) begin
             let req = writeReqQ.first; writeReqQ.deq;
             let si2 = addrSet(req.addr);
             let t2  = addrTag(req.addr);
@@ -634,6 +647,7 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
             ctr_peak_valid_lines <= projectedValid;
 
         if (pendingIsWrite) begin
+            writesCommitted <= writesCommitted + 1;
             state <= S_READY;
         end else begin
             readRespQ.enq(lineData[addrOff(pendingAddr)]);
@@ -728,7 +742,8 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
     interface Server read;
         interface Put request;
             method Action put(L1ReadReq req);
-                readReqQ.enq(req);
+                readReqQ.enq(OrderedL1Read {
+                    request: req, preceding_writes: writesAccepted[1] });
             endmethod
         endinterface
         interface Get response;
@@ -742,6 +757,7 @@ module mkL1Cache (L1Cache#(lineSize, numSets, numWays))
     interface Put write;
         method Action put(L1WriteReq req);
             writeReqQ.enq(req);
+            writesAccepted[0] <= writesAccepted[0] + 1;
         endmethod
     endinterface
 

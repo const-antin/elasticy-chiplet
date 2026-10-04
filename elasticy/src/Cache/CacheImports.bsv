@@ -78,6 +78,10 @@ typedef 8       OC_TLB_SIZE;       // TLB entries
 // Must be at least 2^(OC_VPN_ID_BITS + OC_VPN_CT_BITS + OC_VPN_PAGE_BITS).
 typedef 4194304 OC_MAX_VIRT_PAGES;
 
+// Off-chip translation retains this many tile-address bits per stream.
+// Passthrough reuses this address window after response retirement.
+typedef TExp#(TAdd#(OC_VPN_PAGE_BITS, TLog#(OC_PAGE_SIZE))) CACHE_ADDRESSABLE_TILES;
+
 // ================================================================
 // Synthesized L1 Cache
 // ================================================================
