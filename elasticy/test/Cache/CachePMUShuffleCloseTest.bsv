@@ -11,6 +11,7 @@ import MemoryBackendIfc::*;
 import CacheTypes::*;
 import CacheImports::*;
 import CachePMU::*;
+import SynthBSV_PMU::*;
 import L2Cache::*;
 import L2Banked::*;
 import OffChipMemory::*;
@@ -41,7 +42,13 @@ import "BDPI" function ActionValue#(Bit#(32)) ringMode();
 // diagnostic, not a matched-capacity workload measurement.
 (* synthesize *)
 module mkCachePMUShuffleCloseTest(Empty);
+`ifdef SHUFFLE_SYNTH_WRAPPER
+    SynthBSV_PMU_IFC dut<-mkSynthBSV_PMU(2,0,0,0);
+    let streams=dut;
+`else
     CachePMU_IFC dut<-mkCachePMU(2,0,replicate(False),0);
+    let streams=dut.pmu;
+`endif
     Bit#(4) bankConfig=0; Bit#(8) missConfig=0;
     L2Cache#(8,8,16,4,1) l2<-mkBankedL2Cache(bankConfig,missConfig,4);
     OffChipMemory#(65536,8,8,4194304) memory<-mkOffChipMemory;
@@ -70,6 +77,10 @@ module mkCachePMUShuffleCloseTest(Empty);
     endfunction
     rule tick;
         cycle<=cycle+1;
+`ifdef SHUFFLE_SYNTH_WRAPPER
+        dut.offchip_read_credit_grant(False);
+        dut.offchip_write_credit_grant(False);
+`endif
         l2.offchip_read_credit_grant(cycle%11<7);
         l2.offchip_write_credit_grant(cycle%13<8);
     endrule
@@ -78,36 +89,54 @@ module mkCachePMUShuffleCloseTest(Empty);
     endrule
     rule read_mode(!mode_read);let m<-ringMode;mode<=m;mode_read<=True;endrule
     rule configure(!configured && mode_read && cycle>100);
+`ifdef SHUFFLE_SYNTH_WRAPPER
+        dut.configure(SynthPMUConfig {
+            new_rank: tagged Valid 2, new_evict_priority: tagged Valid 4,
+            new_accum_rank: tagged Invalid, internal_repeat: 0,
+            repeat_rank_in: 0, repeat_promotes_in: False, parallel_cfg: tagged Invalid,
+            accum_reduces_t_st_level: False, token_promotes_t_st_level: False,
+            passthrough_in: False, small_enabled: False, small_slots: 0,
+            small_repeats: 0, small_length: 0,
+            shuffle_setup: tagged Valid tuple3(1,2,0),
+            capacity: SynthPMUCapacityConfig {limit: maxBound, unit: 1, tiles: False,
+                rank: 2, accum: False, exempt: True, refunds: False, pool: False}});
+`else
         dut.pmu.reconfigure(tagged Valid 2,tagged Valid 4,tagged Invalid,0,0,False,tagged Invalid,False,False,False);
+`endif
         configured<=True;
     endrule
     rule select_shuffle(configured && !selected);
-        dut.pmu.configure_shuffle(1,2,0);selected<=True;
+`ifdef SHUFFLE_SYNTH_WRAPPER
+        dut.configuration_applied;
+`else
+        dut.pmu.configure_shuffle(1,2,0);
+`endif
+        selected<=True;
     endrule
     rule offer_selector(selected && selector_items<4096);
-        dut.pmu.token_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_Data tuple3(tagged Tag_Tile 3,selector_items==4095 ? 1 : 0,0)}));
+        streams.token_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_Data tuple3(tagged Tag_Tile 3,selector_items==4095 ? 1 : 0,0)}));
     endrule
-    rule accept_selector(selected && selector_items<4096 && dut.pmu.token_in.accept);selector_items<=selector_items+1;endrule
+    rule accept_selector(selected && selector_items<4096 && streams.token_in.accept);selector_items<=selector_items+1;endrule
     // Mode0/2 selector End follows all item selectors while data is still open.
     // Mode1 data End is offered first and held while selector End is delayed.
     Bool offer_close=mode!=1 || (data_end_offered!=0 && cycle>data_end_offered+256);
     rule offer_selector_end(selected && selector_items==4096 && !selector_end && offer_close);
-        dut.pmu.token_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_EndToken}));
+        streams.token_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_EndToken}));
     endrule
-    rule accept_selector_end(selected && selector_items==4096 && !selector_end && offer_close && dut.pmu.token_in.accept);selector_end<=True;endrule
+    rule accept_selector_end(selected && selector_items==4096 && !selector_end && offer_close && streams.token_in.accept);selector_end<=True;endrule
     rule offer_data(selected && sent<4096 && cycle%9!=0);
-        dut.pmu.data_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_Data tuple3(
+        streams.data_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_Data tuple3(
             tagged Tag_Tile payload(sent,lease),sent==4095 ? 2 : 1,sent==4095 ? 1 : 0)}));
     endrule
-    rule accept_data(selected && sent<4096 && cycle%9!=0 && dut.pmu.data_in.accept);sent<=sent+1;endrule
+    rule accept_data(selected && sent<4096 && cycle%9!=0 && streams.data_in.accept);sent<=sent+1;endrule
     rule mark_end_offer(selected && sent==4096 && data_end_offered==0);data_end_offered<=cycle;endrule
     rule offer_data_end(selected && sent==4096 && !sent_end);
-        dut.pmu.data_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_EndToken}));
+        streams.data_in.datain(pack(ChannelMessage {id:gid,body:tagged Tag_EndToken}));
     endrule
-    rule accept_data_end(selected && sent==4096 && !sent_end && dut.pmu.data_in.accept);sent_end<=True;endrule
+    rule accept_data_end(selected && sent==4096 && !sent_end && streams.data_in.accept);sent_end<=True;endrule
     Bool allow_output=cycle%5!=0 && (mode!=2 || (selector_end && data_end_offered!=0 && cycle>data_end_offered+512));
-    rule count_holds(!allow_output && isValid(dut.pmu.data_out.dataout));holds<=holds+1;endrule
-    rule receive_index(selected && allow_output &&& dut.pmu.token_out.dataout matches tagged Valid .bits);
+    rule count_holds(!allow_output && isValid(streams.data_out.dataout));holds<=holds+1;endrule
+    rule receive_index(selected && allow_output &&& streams.token_out.dataout matches tagged Valid .bits);
         if(index_end) $fatal(1,"SHUFFLE_CLOSE_INDEX_AFTER_END");
         ChannelMessage cm=unpack(bits);
         if(cm.body matches tagged Tag_Data {.d,.st,.tst} &&& d matches tagged Tag_Tile .tile) begin
@@ -118,9 +147,9 @@ module mkCachePMUShuffleCloseTest(Empty);
             if(masks!=2 || !selector_end || !sent_end) $fatal(1,"SHUFFLE_CLOSE_EARLY_INDEX_END");
             index_end<=True;
         end else $fatal(1,"SHUFFLE_CLOSE_BAD_INDEX_TYPE");
-        dut.pmu.token_out.ack;
+        streams.token_out.ack;
     endrule
-    rule receive_data(selected && allow_output &&& dut.pmu.data_out.dataout matches tagged Valid .bits);
+    rule receive_data(selected && allow_output &&& streams.data_out.dataout matches tagged Valid .bits);
         if(data_end) $fatal(1,"SHUFFLE_CLOSE_DATA_AFTER_END");
         ChannelMessage cm=unpack(bits);
         if(cm.body matches tagged Tag_Data {.d,.st,.tst} &&& d matches tagged Tag_Tile .tile) begin
@@ -135,12 +164,12 @@ module mkCachePMUShuffleCloseTest(Empty);
             if(received!=8192 || !selector_end || !sent_end) $fatal(1,"SHUFFLE_CLOSE_EARLY_DATA_END received=%0d",received);
             data_end<=True;
         end else $fatal(1,"SHUFFLE_CLOSE_BAD_OUTPUT_TYPE");
-        dut.pmu.data_out.ack;
+        streams.data_out.ack;
     endrule
     Bool backing_quiet=requests==responses && !l2_activity && data_axi.idle && meta_axi.idle;
     rule drain_wait(data_end && index_end && !backing_quiet);quiet<=0;endrule
     rule drain(data_end && index_end && backing_quiet && !finished);
-        if(isValid(dut.pmu.data_out.dataout) || isValid(dut.pmu.token_out.dataout)) $fatal(1,"SHUFFLE_CLOSE_AFTER_END");
+        if(isValid(streams.data_out.dataout) || isValid(streams.token_out.dataout)) $fatal(1,"SHUFFLE_CLOSE_AFTER_END");
         quiet<=quiet==256 ? 0 : quiet+1;
         if(quiet==256) begin
             if(selector_items!=4096) $fatal(1,"SHUFFLE_CLOSE_SELECTOR_COUNT count=%0d",selector_items);
@@ -155,7 +184,7 @@ module mkCachePMUShuffleCloseTest(Empty);
     rule report(finished);
         let d=data_axi.counters;let m=meta_axi.counters;
         $display("SHUFFLE_CLOSE_TRAFFIC requests=%0d responses=%0d data_ar=%0d data_r=%0d data_aw=%0d data_b=%0d meta_ar=%0d meta_r=%0d meta_aw=%0d meta_b=%0d output_holds=%0d",requests,responses,tpl_1(d),tpl_2(d),tpl_3(d),tpl_4(d),tpl_1(m),tpl_2(m),tpl_3(m),tpl_4(m),holds);
-        dut.pmu.print_stats;l2.displayStats;memory.displayStats;
+        streams.print_stats;l2.displayStats;memory.displayStats;
         $display("SHUFFLE_CLOSE_PASS mode=%0d leases=2",mode);$finish(0);
     endrule
 endmodule

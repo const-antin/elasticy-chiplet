@@ -237,7 +237,23 @@ module mkSynthBSV_PMU#(
     endaction;
 
     // The RMU offers only this unit's tiles and End tokens on data_in.
+`ifdef USE_CACHE_MEMORY
+    // Exempt modes must not read the final-storage-read pulse. That pulse
+    // orders issue_read before capacity admission; Shuffle retirement orders
+    // it after shuffle_store. Combining both with the input wire closes a
+    // scheduling cycle and BSC makes present_data exclude shuffle_store.
+    // Keep the exempt path independent so an offered Shuffle tile can store
+    // in the same cycle. The PMU admission path retains its existing schedule.
+    rule present_exempt_data (!blocked && capacity_cfg.exempt
+                             &&& w_data_offer.wget matches tagged Valid .bits);
+        pmu.data_in.datain(bits);
+        w_data_presented <= bits;
+    endrule
+    rule present_data (!blocked && !capacity_cfg.exempt
+                       &&& w_data_offer.wget matches tagged Valid .bits);
+`else
     rule present_data (!blocked &&& w_data_offer.wget matches tagged Valid .bits);
+`endif
         if (!isTile(bits) || capacityAvailable()) begin
             pmu.data_in.datain(bits);
             w_data_presented <= bits;
