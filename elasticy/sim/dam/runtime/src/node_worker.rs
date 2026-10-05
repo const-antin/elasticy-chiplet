@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x4348_4c54;
 const MAX_LANES: u32 = 1024;
+/// Lanes a cache-backed node adds past its mesh edges: one request to the
+/// shared L2 and one response back. Mirrors DamExtraLanes in
+/// DamNodeProtocol.bsv and Design.cache_lanes_per_node in designs/design.py.
+pub const CACHE_SEAM_LANES: u32 = 2;
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
@@ -45,16 +49,18 @@ pub struct NodeHello {
     pub spill_height: u32,
 }
 impl NodeHello {
+    /// Data and credit (or hybrid) planes: everything before the spill and
+    /// cache seam lanes.
     fn transport_lanes(&self) -> u32 {
-        self.lanes - 12 * (self.spill_width + self.spill_height)
+        (if self.transport_mode == 1 { 10 } else { 4 }) * (self.width + self.height)
     }
 
     fn lane_bits(&self, lane: u32) -> u32 {
         if self.protocol_version < 5 {
             return 1086;
         }
-        // Spill payloads (PMU NoC and BFS messages) are only bounded by the
-        // envelope: the hello does not describe their widths.
+        // Spill payloads (PMU NoC and BFS messages) and cache seam beats are
+        // only bounded by the envelope: the hello does not describe their widths.
         if lane >= self.transport_lanes() {
             return self.data_words * 32;
         }
@@ -207,7 +213,7 @@ impl NodeWorker {
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             let version = read_word(&mut stream)?;
             ensure!(
-                (3..=7).contains(&version),
+                (3..=8).contains(&version),
                 "unsupported node protocol version"
             );
             let mut hello = NodeHello {
@@ -250,6 +256,19 @@ impl NodeWorker {
                 hello.width,
                 hello.height
             );
+            // The mesh lane count is derived from geometry, as before. A
+            // cache-backed node has two lanes beyond that -- a request and a
+            // response to the shared L2 -- which it reports in the hello; the
+            // wire format is unchanged, so nothing here needs a new version.
+            //
+            // A fabric node adds one seam pair; the L2 node adds a pair per
+            // fabric node, so the total is not a fixed offset from the mesh
+            // figure. Checked as "at least the mesh lanes, and the excess is
+            // whole pairs" rather than an exact match: that still catches a
+            // node built for the wrong geometry, which is what this check
+            // exists for, without hard-coding how many seams a node may have.
+            let mesh_lanes =
+                (if hello.transport_mode == 1 { 10 } else { 4 }) * (hello.width + hello.height);
             ensure!(
                 (hello.spill_width == 0) == (hello.spill_height == 0)
                     && hello.spill_width <= 64
@@ -258,14 +277,14 @@ impl NodeWorker {
                 hello.spill_width,
                 hello.spill_height
             );
+            let fixed_lanes = mesh_lanes + 12 * (hello.spill_width + hello.spill_height);
             ensure!(
-                hello.lanes
-                    == (if hello.transport_mode == 1 { 10 } else { 4 })
-                        * (hello.width + hello.height)
-                        + 12 * (hello.spill_width + hello.spill_height)
+                hello.lanes >= fixed_lanes
+                    && (hello.lanes - fixed_lanes) % CACHE_SEAM_LANES == 0
                     && hello.lanes <= MAX_LANES,
-                "invalid node lane count {}",
-                hello.lanes
+                "invalid node lane count {} (mesh and spill {} plus whole seam pairs)",
+                hello.lanes,
+                fixed_lanes
             );
             ensure!(
                 (1..=4096).contains(&hello.config_words),
@@ -395,8 +414,8 @@ impl NodeWorker {
     ) -> Result<NodeReply> {
         ensure!(!self.finished, "node already finished");
         ensure!(
-            opcode <= 2 || opcode == 4,
-            "step opcode must be 0, 1, 2, or 4"
+            opcode <= 2 || opcode == 4 || (opcode == 5 && self.hello.protocol_version >= 8),
+            "step opcode must be 0, 1, 2, 4, or (v8) 5"
         );
         ensure!(
             (self.previous_cycle.is_none()) == (opcode == 4),
@@ -539,8 +558,17 @@ impl NodeWorker {
         // (GH #49); 6..7 and 24..31 remain reserved.
         // Bits 8..23 carry off-chip credit wants from v6 (GH #49); 6..7 and
         // 24..31 remain reserved, and pre-v6 models must leave 6..31 clear.
-        let reserved = if self.hello.protocol_version >= 6 { !0x00FF_FF3F } else { !63 };
+        // v8 acknowledges the final statistics command (opcode 5) in bit 6.
+        let reserved = match self.hello.protocol_version {
+            8.. => !0x00FF_FF7F,
+            6 | 7 => !0x00FF_FF3F,
+            _ => !63,
+        };
         ensure!(status & reserved == 0, "unknown node status bits");
+        ensure!(
+            (status & 64 != 0) == (opcode == 5),
+            "final statistics command was not acknowledged"
+        );
         let expected_ack = match opcode {
             1 => 8,
             2 => 16,
@@ -610,6 +638,18 @@ impl NodeWorker {
             received,
             outputs,
         })
+    }
+
+    /// Ask a v8 node to print its final counters, once, after collective
+    /// completion. Older models have no statistics command; this is a no-op.
+    pub fn request_statistics(&mut self) -> Result<()> {
+        if self.hello.protocol_version < 8 {
+            return Ok(());
+        }
+        ensure!(self.started, "final statistics require a started node");
+        let ready = vec![false; self.hello.lanes as usize];
+        self.step(5, &[], &[], &ready, 0)?;
+        Ok(())
     }
 
     pub fn finish(&mut self) -> Result<()> {

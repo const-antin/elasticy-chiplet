@@ -1018,10 +1018,10 @@ typedef enum {
 } ParallelMode deriving (Bits, Eq, FShow);
 
 typedef struct {
-    UInt#(8)     n;
-    UInt#(8)     m;
-    UInt#(8)     rows_per_mgroup;   // = rows/m, pre-computed by compiler
-    UInt#(8)     cols_per_chunk;    // = cols/n, pre-computed by compiler
+    UInt#(16)     n;
+    UInt#(16)     m;
+    UInt#(16)     rows_per_mgroup;   // = rows/m, pre-computed by compiler
+    UInt#(16)     cols_per_chunk;    // = cols/n, pre-computed by compiler
     ParallelMode mode;
 } ParallelConfig deriving (Bits, Eq, FShow);
 

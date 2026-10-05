@@ -1,7 +1,7 @@
 //! Runtime mesh composition using reusable Bluesim nodes and abortable DAM epochs.
 use crate::fabric_bandwidth::Budget;
 use crate::fabric_mesh::{links, Geometry};
-use crate::node_worker::NodeWorker;
+use crate::node_worker::{NodeWorker, CACHE_SEAM_LANES};
 use anyhow::{bail, ensure, Context, Result};
 use dam::channel::{ChannelElement, EnqueueStatus, PeekResult, Receiver, Sender};
 use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
@@ -343,6 +343,8 @@ struct NodeReport {
     received: u64,
     /// Of `sent`, flits on PMU spill lanes (after every transport lane).
     spill_sent: u64,
+    /// Beats this node sent on cache seam lanes (cache backend only).
+    cache_sent: u64,
     full_port_cycles: u64,
     pending_polls: u64,
 }
@@ -372,6 +374,7 @@ struct Report {
     wall_seconds: f64,
     boundary_transfers: u64,
     spill_transfers: u64,
+    cache_transfers: u64,
     credits: u32,
     period: u32,
     bypass: bool,
@@ -593,6 +596,27 @@ fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
         })
         .collect()
 }
+/// How long a lane must be refused, or an output backed up, before it is
+/// called out. A deadlocked fabric only ever reports "did not complete within
+/// N cycles", and a stalled run never writes report.json, so the one fact that
+/// localises the deadlock -- which lane stopped moving -- was not recorded
+/// anywhere. Comfortably longer than any legitimate miss or credit refill, so
+/// a healthy run stays silent.
+const STALL_REPORT_CYCLES: u64 = 2000;
+
+/// Append one stall line to run_dir/stalls.log. Diagnostics must never be the
+/// reason a run fails, so an I/O error here is dropped rather than propagated.
+fn note_stall(run_dir: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run_dir.join("stalls.log"))
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 fn check_log(path: &Path) -> Result<()> {
     let file = fs::File::open(path)?;
     use std::io::{BufRead, BufReader};
@@ -622,9 +646,18 @@ pub fn run(path: &Path) -> Result<()> {
         planned || config.model.is_some(),
         "configuration needs either a design-derived node plan or a model"
     );
+    // The mesh accounts for every node but one possible exception: the cache
+    // backend's shared L2 lives in a node of its own, appended after the fabric
+    // nodes so their indices -- which the program's absolute coordinates depend
+    // on -- are unchanged. It is required to be last and to declare itself, so
+    // a genuinely miscounted plan is still rejected.
+    let mesh_nodes = config.grid_x * config.grid_y;
+    let has_l2 = planned
+        && config.nodes.len() == mesh_nodes + 1
+        && config.nodes[mesh_nodes].class.as_deref() == Some("l2");
     ensure!(
-        !planned || config.nodes.len() == config.grid_x * config.grid_y,
-        "node plan has {} entries but the mesh is {}x{}",
+        !planned || config.nodes.len() == mesh_nodes || has_l2,
+        "node plan has {} entries but the mesh is {}x{} (plus at most one trailing L2 node)",
         config.nodes.len(),
         config.grid_x,
         config.grid_y
@@ -694,13 +727,27 @@ pub fn run(path: &Path) -> Result<()> {
         );
         let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?
             .with_spill(candidate.spill_width, candidate.spill_height)?;
+        // Lanes past the spill planes carry cache traffic: a fabric node has
+        // one request/response pair to the shared L2, and the L2 node has one
+        // per fabric node. The count is not a function of geometry, so whole
+        // pairs are accepted and the reported total is adopted -- the driver
+        // must allocate a channel for every lane the node really has.
+        let reported_lanes = candidate.lanes as usize;
+        ensure!(
+            reported_lanes >= geometry.lanes
+                && (reported_lanes - geometry.lanes) % (CACHE_SEAM_LANES as usize) == 0,
+            "model reports {} lanes, not {} plus whole seam pairs: {}",
+            candidate.lanes,
+            geometry.lanes,
+            path.display()
+        );
+        let geometry = geometry.with_cache(reported_lanes - geometry.lanes)?;
         if planned { geometries[index] = geometry; } else { geometries.fill(geometry); }
         ensure!(
-            matches!(candidate.protocol_version, 3..=7)
+            matches!(candidate.protocol_version, 3..=8)
                 && (candidate.protocol_version >= 5 || candidate.transport_mode == 0)
                 && (planned || candidate.grid_n == Some(config.grid_n))
-                && (candidate.width, candidate.height, candidate.lanes)
-                    == (geometry.width, geometry.height, geometry.lanes),
+                && (candidate.width, candidate.height) == (geometry.width, geometry.height),
             "model geometry/protocol does not match requested fabric: {}",
             path.display()
         );
@@ -758,12 +805,16 @@ pub fn run(path: &Path) -> Result<()> {
         "data_dir/instructions.hex differs from configured instruction file"
     );
     let count = config.grid_x * config.grid_y;
+    // `count` is the MESH, which is what link generation and geometry are
+    // about. Per-node structures have to span every spawned worker, and on the
+    // cache backend that includes the shared L2 sitting just past the mesh.
+    let node_total = if has_l2 { count + 1 } else { count };
     // One chip means one off-chip interface. Separate chiplets legitimately
     // have one pool each, so they keep the in-node arbiter (GH #49).
     let offchip_pool: Option<Arc<OffChipPool>> =
         if config.design_mode.as_deref() == Some("non-chiplet") {
             Some(Arc::new(OffChipPool::new(
-                count,
+                node_total,
                 config.offchip_read_refill,
                 config.offchip_write_refill,
                 config.offchip_read_refill.max(1),
@@ -783,7 +834,7 @@ pub fn run(path: &Path) -> Result<()> {
     );
     fs::create_dir_all(&config.run_dir)?;
     // A failed repeat must not leave old success evidence in a reused directory.
-    for name in ["completion.log", "report.json"] {
+    for name in ["completion.log", "report.json", "stalls.log"] {
         let old = config.run_dir.join(name);
         if old.exists() {
             fs::remove_file(old)?;
@@ -794,11 +845,19 @@ pub fn run(path: &Path) -> Result<()> {
     let mesh: Vec<(usize, usize, usize, usize)> = if planned {
         let mut sources = std::collections::HashSet::new();
         let mut destinations = std::collections::HashSet::new();
+        // The L2 node sits just past the mesh, so links reaching it are in
+        // range even though its index is not a mesh position.
+        let node_limit = if has_l2 { count + 1 } else { count };
         for &(a, ap, b, bp) in &config.links {
             ensure!(
-                a < count && b < count && ap < geometries[a].lanes && bp < geometries[b].lanes,
+                a < node_limit
+                    && b < node_limit
+                    && ap < geometries[a].lanes
+                    && bp < geometries[b].lanes,
                 "link ({a},{ap}) -> ({b},{bp}) is outside the planned mesh"
             );
+            // Cache seams share their own plane on both ends, so a fabric node's
+            // seam pairs with the L2 node's even though the geometries differ.
             ensure!(geometries[a].plane(ap) == geometries[b].plane(bp),
                 "planned link crosses transport planes");
             ensure!(sources.insert((a, ap)) && destinations.insert((b, bp)),
@@ -809,17 +868,17 @@ pub fn run(path: &Path) -> Result<()> {
         links(geometries[0], config.grid_x, config.grid_y)
     };
     let epochs = Arc::new(Epochs::new(
-        count,
+        node_total,
         start_cycle,
         config.max_cycles,
         config.quiet_cycles,
     ));
     let summaries = Arc::new(Mutex::new(Vec::new()));
     let mut program = ProgramBuilder::default();
-    let mut inputs: Vec<Vec<Option<Receiver<Flit>>>> = (0..count)
+    let mut inputs: Vec<Vec<Option<Receiver<Flit>>>> = (0..node_total)
         .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
-    let mut outputs: Vec<Vec<Option<Sender<Flit>>>> = (0..count)
+    let mut outputs: Vec<Vec<Option<Sender<Flit>>>> = (0..node_total)
         .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
     for &(a, ap, b, bp) in &mesh {
@@ -919,6 +978,7 @@ pub fn run(path: &Path) -> Result<()> {
                     sent: 0,
                     received: 0,
                     spill_sent: 0,
+                    cache_sent: 0,
                     full_port_cycles: 0,
                     pending_polls: 0,
                 };
@@ -938,6 +998,14 @@ pub fn run(path: &Path) -> Result<()> {
                 // hub already had (it sampled wants and published grants
                 // through ConfigRegs).
                 let mut offchip_grants = 0u32;
+                // Per-lane stall counters. `refused` counts cycles where the
+                // transport presented a flit and the hardware would not take
+                // it; `backed_up` counts cycles where the hardware had an
+                // output channel with no room. Between them they say which
+                // half of a seam or mesh link stopped moving, which is the
+                // one thing the timeout message cannot say.
+                let mut refused = vec![0u64; geometry.lanes];
+                let mut backed_up = vec![0u64; geometry.lanes];
                 let mut begin = 0;
                 loop {
                     let end = (begin + cfg.epoch_cycles).min(cfg.max_cycles);
@@ -1021,6 +1089,13 @@ pub fn run(path: &Path) -> Result<()> {
                                         available(tx, time, &group, &mut report.pending_polls)?;
                                     if !ready[lane] {
                                         report.full_port_cycles += 1;
+                                        backed_up[lane] += 1;
+                                        if backed_up[lane] == STALL_REPORT_CYCLES {
+                                            note_stall(&cfg.run_dir, &format!(
+                                                "node {index} lane {lane} output full for {STALL_REPORT_CYCLES} cycles, through cycle {cycle}"));
+                                        }
+                                    } else {
+                                        backed_up[lane] = 0;
                                     }
                                 }
                             }
@@ -1054,14 +1129,22 @@ pub fn run(path: &Path) -> Result<()> {
                                 let prepopped = hybrid && !geometry.is_spill(*lane as usize);
                                 ensure!(!prepopped || reply.received[*lane as usize],
                                         "credit-backed hybrid input was not acknowledged");
-                                if reply.received[*lane as usize] {
+                                let lane_ix = *lane as usize;
+                                if reply.received[lane_ix] {
+                                    refused[lane_ix] = 0;
                                     if !prepopped {
-                                        input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                        input[lane_ix].as_ref().unwrap().dequeue(time)?;
                                     }
                                     report.received += 1;
-                                    if (*lane as usize) < geometry.data_lanes() {
-                                        let (side, port) = geometry.side_port(*lane as usize);
+                                    if lane_ix < geometry.data_lanes() {
+                                        let (side, port) = geometry.side_port(lane_ix);
                                         used[side][port] = true;
+                                    }
+                                } else {
+                                    refused[lane_ix] += 1;
+                                    if refused[lane_ix] == STALL_REPORT_CYCLES {
+                                        note_stall(&cfg.run_dir, &format!(
+                                            "node {index} refused a delivered flit on lane {lane_ix} for {STALL_REPORT_CYCLES} cycles, through cycle {cycle}"));
                                     }
                                 }
                             }
@@ -1082,7 +1165,9 @@ pub fn run(path: &Path) -> Result<()> {
                                     ChannelElement::new(Time::new((cycle+1)*clock_scale), Flit(words.clone())),
                                 )?;
                                 report.sent += 1;
-                                if lane >= geometry.transport_lanes() {
+                                if geometry.is_cache(lane) {
+                                    report.cache_sent += 1;
+                                } else if lane >= geometry.transport_lanes() {
                                     report.spill_sent += 1;
                                 }
                             }
@@ -1136,6 +1221,7 @@ pub fn run(path: &Path) -> Result<()> {
                         && report.start_cycle == start_cycle,
                     "incomplete instruction/start broadcast"
                 );
+                worker.request_statistics()?;
                 worker.finish()?;
                 check_log(&log)?;
                 reports
@@ -1203,7 +1289,7 @@ pub fn run(path: &Path) -> Result<()> {
     let (simulated_cycles, global_done_cycle) = epochs.completion()?;
     let mut nodes = summaries.lock().unwrap_or_else(|p| p.into_inner());
     nodes.sort_by_key(|n| n.index);
-    ensure!(nodes.len() == count, "missing node completion reports");
+    ensure!(nodes.len() == node_total, "missing node completion reports");
     let nodes = std::mem::take(&mut *nodes);
     let (oc_reads, oc_writes, oc_cycles) = offchip_pool.as_ref().map_or((0, 0, 0), |p| p.totals());
     let report = Report { grid: (config.grid_x, config.grid_y), grid_n: config.grid_n,
@@ -1217,7 +1303,7 @@ pub fn run(path: &Path) -> Result<()> {
         simulated_cycles, global_done_cycle, execution_cycles: global_done_cycle - start_cycle, start_cycle,
         observed_quiet_cycles: simulated_cycles - global_done_cycle, wall_seconds: start.elapsed().as_secs_f64(),
         boundary_transfers: nodes.iter().map(|n| n.sent).sum(),
-        spill_transfers: nodes.iter().map(|n| n.spill_sent).sum(), credits: config.credits, period: config.period,
+        spill_transfers: nodes.iter().map(|n| n.spill_sent).sum(), cache_transfers: nodes.iter().map(|n| n.cache_sent).sum(), credits: config.credits, period: config.period,
         bypass: config.bypass, nodes,
         completion_contract: "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix" };
     fs::write(

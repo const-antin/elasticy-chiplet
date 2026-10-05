@@ -1,5 +1,8 @@
 #define TILE_SIZE_C   16
-#define SETS_C        128
+`ifndef PMU_SETS
+`define PMU_SETS 128
+`endif
+#define SETS_C        `PMU_SETS
 #define FRPS_C        8
 `ifndef SIM_SCALAR_BITS
 `define SIM_SCALAR_BITS 4
@@ -91,15 +94,10 @@ typedef Bit#(128) Selector;
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
 
-// Maximum parallel-head fan-out a single PMU can hold open (ParallelConfig's
-// `n`, or `rows_per_mgroup` for Linear_To_Blocked). The PMU keeps this many
-// VPStorageLoc cursors live per parallel Bufferize, so it is a real
-// structural limit, not a validator constant -- `res/validate_program.py`
-// rejects configs above it. Raised 8 -> 32 so the full Qwen1_5b decode layer
-// fits: its QKV Bufferizes need n=16 and one MoE Bufferize needs n=32
-// (num_kv_heads=16, hidden_dim=2048). Costs 3 registers x (32-8) entries.
-// Per-group cursor capacity matches the existing 128-entry matrix head table.
-typedef 128 MAX_PARALLEL_HEADS;
+// Parallel fields/counts are 16 bits; physical cursor tables hold 256 heads.
+// Relative to the 128-head main layout this adds 512 VPStorageLoc metadata
+// registers per ordinary PMU (four tables), with unchanged payload storage.
+typedef 256 MAX_PARALLEL_HEADS;
 
 typedef 1 NUM_SCALAR_PCUS_X;
 typedef 1 NUM_SCALAR_PCUS_Y; 

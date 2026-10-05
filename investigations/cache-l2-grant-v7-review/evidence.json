@@ -1,0 +1,37 @@
+{
+  "status": "HISTORICAL_NATIVE_PASS_REVIEW_ASSET_NOT_MAIN_RUNTIME_FIX",
+  "executed_revision": "8278fb93e73bf7902053237918019e7d7cb780c8",
+  "main_base": "c663acdb39d86dfcb24ba2d4dbbfe1211a49cb26",
+  "source_overlay": {
+    "DamNodeProtocol.bsv": {
+      "before": "78e3521ebdd516af9f37f28a5cb166fc3cb3de0e136987bfc9ba0ed8bd228a75",
+      "after": "4ca4981649c8058d71a232ebed6a87d4f9e45d8272b137315ebbc3a51fbec8ea"
+    },
+    "L2Node.bsv": {
+      "before": "859372733d1300714c426ad5e47d6add5b3e6458289b0522851a8c1cf1231249",
+      "after": "4d0100242183754742a0ee1d4572ad0f3ab7ae74cf0025c7598d4c092f7ee8e0"
+    },
+    "NodeWorker.bsv": {
+      "before": "185751cf5e4e57756816fa76ea765ba8e1c40ef2166105225871b65481949466",
+      "after": "cd311d928ef2b205abb892a3abe3a27ba455f99af32f6d5f19b166cdbcf6c445"
+    }
+  },
+  "required_native_sources": {
+    "sim/dam/node/DamNodeProtocol.bsv": "4ca4981649c8058d71a232ebed6a87d4f9e45d8272b137315ebbc3a51fbec8ea",
+    "sim/dam/node/L2Node.bsv": "4d0100242183754742a0ee1d4572ad0f3ab7ae74cf0025c7598d4c092f7ee8e0",
+    "sim/dam/node/NodeWorker.bsv": "cd311d928ef2b205abb892a3abe3a27ba455f99af32f6d5f19b166cdbcf6c445",
+    "sim/dam/node/native/node_bridge.cpp": "8facccc65fb6591d0eeb951ba0e24388e46518d3d9881f74ffbed8a87d9b15bd"
+  },
+  "files": {
+    "bridge-green-result.json": "6cfac5fb3a07cb8eeefff2c1345bfc83f4296e05d19455873f4ee36a52d9103b",
+    "CacheGrantProtocolHarness.bsv": "3dca0b329d4ad5b6b195a247bd5fdde12f759da040ec5b42e3096caf14697a79",
+    "v7-grant-decode.patch": "2d10bc0d54275535604cfe512c9f665609b56b3408a9600b51fc1ed514dfd837",
+    "test_l2_credit_protocol.py": "eda8a48f1e8bf96073f7ba182cbf98047be379f6e6314d9d7ab25dfa4565bf5d",
+    "bridge-red.log": "5f9579cef22fe7fdaa6437da8d04a41c92e53061b5732f40d360a290cb5034af",
+    "README.md": "f6f0838cab176d29b544cf18f60a928b239cae26c53199008e3b3c7c2fef8b4a",
+    "production512-result.json": "dfdafeaff7b0526cbc25bc0094be980727003d6ff6370ecad2edca4fa3b30258",
+    "original-v7/NodeWorker.bsv": "185751cf5e4e57756816fa76ea765ba8e1c40ef2166105225871b65481949466",
+    "original-v7/DamNodeProtocol.bsv": "78e3521ebdd516af9f37f28a5cb166fc3cb3de0e136987bfc9ba0ed8bd228a75",
+    "original-v7/L2Node.bsv": "859372733d1300714c426ad5e47d6add5b3e6458289b0522851a8c1cf1231249"
+  }
+}

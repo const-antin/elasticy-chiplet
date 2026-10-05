@@ -9,9 +9,24 @@ import Types::*;
 import Parameters::*;
 import Configs::*;
 import PMUTypes::*;
-import BSV_PMU::*;
+import MemoryBackendIfc::*;
 import SynthBSV_PMU::*;
 import ConfigReg::*;
+
+// The cache backend is selected here, at the single mkBSV_PMU instantiation
+// site, so everything above this boundary -- storage-limit accounting,
+// self-loop repeat, parallel credit refunds, end-token acking -- is shared
+// verbatim between the two backends. Build with -D USE_CACHE_MEMORY.
+`ifdef USE_CACHE_MEMORY
+import ClientServer::*;
+import CacheTypes::*;
+import CacheImports::*;
+import CachePMU::*;
+`ifdef CACHE_TEST_LOCAL_L2
+import L2Stub::*;
+import Connectable::*;
+`endif
+`endif
 
 `include "DebugFlags.bsv"
 
@@ -83,6 +98,14 @@ interface MemoryUnit;
 
     interface Get#(PMUNocBits) pmu_noc_out;
     interface Put#(PMUNocBits) pmu_noc_in;
+
+`ifdef USE_CACHE_MEMORY
+    // Line-granular port to the chip-wide L2. ModernHeteroSystem gathers one
+    // of these per PMU tile into mkL2Subsystem's pmu_ports. Absent on the
+    // linked-storage backend, which reaches off-chip through its own spill
+    // path rather than through a shared hierarchy.
+    interface Client#(CacheLineReq#(L1_LINE_SIZE), CacheLineResp#(L1_LINE_SIZE)) toL2;
+`endif
 
     method Action print_stats();
     method Bool has_remote_output();
@@ -747,6 +770,10 @@ module mkMemoryUnit#(
     interface pmu_noc_in  = pmu.noc_in;
 
     method Bool configuration_pending() = rg_pmu_config_pending;
+
+`ifdef USE_CACHE_MEMORY
+    interface toL2 = pmu.toL2;
+`endif
 
     method Bool all_outputs_end_token_dequeued();
         return !rg_pmu_config_pending && pmu.streams_empty()

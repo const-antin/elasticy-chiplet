@@ -401,3 +401,60 @@ def test_validator_sees_the_one_chip_fabric_not_a_replicated_tile():
     # and (3,0) is an IO on the chip but a blank router in the tiling.
     assert (5, 5) in from_design['MMU'] and (5, 5) not in from_design['PMU']
     assert (3, 0) in from_design['IO']
+
+
+# --------------------------------------------------------------- cache L2 node
+# The cache backend needs one chip-wide L2 in a node of its own. These assert
+# the properties the driver relies on: fabric node indices unchanged, cache
+# lanes clear of every mesh lane, and one request/response pair per node.
+
+def test_l2_node_sits_after_every_fabric_node():
+    d = Design.load(HERE / 'monolithic-n4-4x4.json')
+    assert d.l2_node_index() == len(d.nodes())
+    # Seams sit above the eight nominal mesh lanes the bridge reserves for the
+    # L2's 1x1 geometry, so the total includes that base.
+    assert d.l2_node_lanes() == d.l2_cache_lane_base() + 2 * len(d.nodes())
+
+
+def test_cache_lanes_never_collide_with_mesh_lanes():
+    # Design.links() only ever indexes below `lanes`, so appending there is what
+    # keeps the two kinds of traffic apart whatever shape the partition is.
+    for name in ('monolithic-n4-4x4.json', 'chiplet-4x4-n1.json'):
+        d = Design.load(HERE / name)
+        mesh = {(src, lane) for src, lane, _, _ in d.links()}
+        mesh |= {(dst, lane) for _, _, dst, lane in d.links()}
+        cache = {(src, lane) for src, lane, _, _ in d.cache_links()}
+        cache |= {(dst, lane) for _, _, dst, lane in d.cache_links()}
+        fabric = set(range(len(d.nodes())))
+        collisions = {(n, l) for (n, l) in cache & mesh if n in fabric}
+        assert not collisions, f'{name}: cache lanes overlap mesh lanes {collisions}'
+
+
+def test_l2_seam_lanes_clear_the_nominal_mesh_lanes():
+    # The L2 node reports a 1x1 geometry, so lanes 0..7 belong to a mesh it has
+    # no links on. A seam landing there would be a lane the node ignores.
+    d = Design.load(HERE / 'monolithic-n4-4x4.json')
+    l2 = d.l2_node_index()
+    for src, lane, dst, dlane in d.cache_links():
+        if src == l2:
+            assert lane >= d.l2_cache_lane_base(), (src, lane)
+        if dst == l2:
+            assert dlane >= d.l2_cache_lane_base(), (dst, dlane)
+
+
+def test_every_fabric_node_gets_one_request_and_one_response():
+    d = Design.load(HERE / 'monolithic-n4-4x4.json')
+    l2 = d.l2_node_index()
+    for index, node in enumerate(d.nodes()):
+        out = [l for s, l, dst, _ in d.cache_links() if s == index and dst == l2]
+        back = [l for s, _, dst, l in d.cache_links() if s == l2 and dst == index]
+        assert out == [d.cache_lane_base(node)], index
+        assert back == [d.cache_lane_base(node) + 1], index
+
+
+def test_cache_links_are_absent_until_asked_for():
+    # The PMU path must be untouched: adding the cache backend may not change
+    # what a design reports by default, or every cached PMU model is invalidated.
+    d = Design.load(HERE / 'monolithic-n4-4x4.json')
+    assert all(src < d.l2_node_index() and dst < d.l2_node_index()
+               for src, _, dst, _ in d.links())

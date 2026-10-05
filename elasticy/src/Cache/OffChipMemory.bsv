@@ -15,6 +15,12 @@ import Types::*;
 import Semi_FIFOF::*;
 import AXI4_Types::*;
 
+// Keep dynamic zero-counter statistics safe before display guards are evaluated.
+(* noinline *)
+function UInt#(32) offChipStatsDenominator(UInt#(32) count);
+    return count == 0 ? 1 : count;
+endfunction
+
 // ================================================================
 // Off-Chip Memory — dual AXI4 slave with paging and TLB
 //
@@ -77,7 +83,7 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
         Add#(vpnBits, _c, 64),
         Add#(physAddrBits, _d, 64),
         Add#(_e, 8, physAddrBits),
-        Add#(_f, pfnBits, 32),
+        Add#(_f, TAdd#(pfnBits, 1), 32),
         Add#(0, vpnBits, 22)
     );
 
@@ -86,7 +92,10 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
 
     RegFile#(Bit#(vpnBits), PageTableEntry#(pfnBits)) pageTable <- mkRegFileFull;
 
-    Reg#(Bit#(pfnBits)) nextFreeFrame <- mkReg(0);
+    // A page-table entry is trusted only if its allocated frame points back
+    // to this VPN. This avoids assuming uninitialised RegFile entries are 0.
+    RegFile#(Bit#(pfnBits), Bit#(vpnBits)) frameOwner <- mkRegFileFull;
+    Reg#(UInt#(TAdd#(pfnBits, 1))) nextFreeFrame <- mkReg(0);
 
     Vector#(tlbSize, Reg#(TLBEntry#(vpnBits, pfnBits))) tlb;
     for (Integer i = 0; i < valueOf(tlbSize); i = i + 1)
@@ -117,6 +126,8 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
     Reg#(UInt#(32)) ctr_write_bursts   <- mkReg(0);
     Reg#(UInt#(32)) ctr_tiles_read     <- mkReg(0);
     Reg#(UInt#(32)) ctr_tiles_written  <- mkReg(0);
+    // Write beats whose data strobes are all clear (absent sectors): no access.
+    Reg#(UInt#(32)) ctr_masked_write_beats <- mkReg(0);
     Reg#(UInt#(32)) ctr_tlb_hits       <- mkReg(0);
     Reg#(UInt#(32)) ctr_tlb_misses     <- mkReg(0);
     Reg#(UInt#(32)) ctr_page_faults    <- mkReg(0);
@@ -174,10 +185,14 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
 
             ctr_tlb_misses <= ctr_tlb_misses + 1;
 
-            if (pte.valid && pte.pfn < nextFreeFrame) begin
+            if (pte.valid && zeroExtend(unpack(pte.pfn)) < nextFreeFrame
+                    && frameOwner.sub(pte.pfn) == vpn) begin
                 pfn = pte.pfn;
             end else begin
-                pfn = nextFreeFrame;
+                if (nextFreeFrame >= fromInteger(valueOf(physPages)))
+                    $fatal(1, "OffChipMemory: physical frames exhausted; refusing address aliasing");
+                pfn = truncate(pack(nextFreeFrame));
+                frameOwner.upd(pfn, vpn);
                 nextFreeFrame <= nextFreeFrame + 1;
                 pageTable.upd(vpn, PageTableEntry { valid: True, pfn: pfn });
                 ctr_page_faults <= ctr_page_faults + 1;
@@ -299,10 +314,23 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
         let wMeta = f_meta_w.first; f_meta_w.deq;
 
         let pAddr = physBaseAddr + zeroExtend(burstCount);
-        tileStore.upd(pAddr, unpack(wData.wdata));
-        metaStore.upd(pAddr, wMeta.wdata);
+        // Cache bypass emits all-zero strobes for absent sectors. Honour
+        // byte strobes on both buses so a partial write preserves memory.
+        Vector#(TDiv#(AXI_Data_Width, 8), Bit#(8)) dataValue = unpack(pack(tileStore.sub(pAddr)));
+        Vector#(TDiv#(AXI_Data_Width, 8), Bit#(8)) incomingData = unpack(wData.wdata);
+        for (Integer b = 0; b < valueOf(TDiv#(AXI_Data_Width, 8)); b = b + 1)
+            if (wData.wstrb[b] == 1) dataValue[b] = incomingData[b];
+        Vector#(4, Bit#(8)) metaValue = unpack(metaStore.sub(pAddr));
+        Vector#(4, Bit#(8)) incomingMeta = unpack(wMeta.wdata);
+        for (Integer b = 0; b < 4; b = b + 1)
+            if (wMeta.wstrb[b] == 1) metaValue[b] = incomingMeta[b];
+        if (wData.wstrb != 0) tileStore.upd(pAddr, unpack(pack(dataValue)));
+        if (wMeta.wstrb != 0) metaStore.upd(pAddr, pack(metaValue));
 
-        ctr_tiles_written <= ctr_tiles_written + 1;
+        // Count accesses to the modeled data store, not beats: an all-clear
+        // strobe leaves memory untouched.
+        if (wData.wstrb != 0) ctr_tiles_written <= ctr_tiles_written + 1;
+        else ctr_masked_write_beats <= ctr_masked_write_beats + 1;
 
         if (wData.wlast)
             state <= OC_WRITE_RESP;
@@ -342,9 +370,13 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
 
     method Action displayStats();
         UInt#(32) total_phys_capacity = fromInteger(valueOf(physPages) * valueOf(pageSize));
-        UInt#(32) pages_allocated = unpack(zeroExtend(nextFreeFrame));
+        UInt#(32) pages_allocated = zeroExtend(nextFreeFrame);
         UInt#(32) tiles_allocated = pages_allocated * fromInteger(valueOf(pageSize));
         UInt#(32) total_tlb = ctr_tlb_hits + ctr_tlb_misses;
+        // Machine-readable totals of the cache hierarchy's off-chip traffic.
+        // Actual accesses to the modeled off-chip data store (tiles), plus bursts.
+        $display("CACHE_OFFCHIP {\"tiles_read\":%0d,\"tiles_written\":%0d,\"masked_write_beats\":%0d,\"cold_read_bursts\":%0d,\"reread_bursts\":%0d,\"read_bursts\":%0d,\"write_bursts\":%0d}",
+                 ctr_tiles_read, ctr_tiles_written, ctr_masked_write_beats, ctr_cold_reads, ctr_rereads, ctr_read_bursts, ctr_write_bursts);
         $display("+----------------------------------------------------------");
         $display("| Off-Chip Memory  (%0d tile capacity, %0d pages x %0d tiles/page)",
                  total_phys_capacity, valueOf(physPages), valueOf(pageSize));
@@ -357,11 +389,11 @@ module mkOffChipMemory (OffChipMemory#(physPages, pageSize, tlbSize, maxVirtPage
                  pages_allocated, valueOf(physPages), tiles_allocated, total_phys_capacity);
         $display("| TLB: %0d hits, %0d misses", ctr_tlb_hits, ctr_tlb_misses);
         if (total_tlb > 0)
-            $display("|   TLB hit rate: %0d%%", ctr_tlb_hits * 100 / total_tlb);
+            $display("|   TLB hit rate: %0d%%", ctr_tlb_hits * 100 / offChipStatsDenominator(total_tlb));
         $display("| Page faults:  %6d  (new page allocations)", ctr_page_faults);
         $display("| Cycles:       %6d total, %0d busy (%0d%% utilization)",
                  ctr_total_cycles, ctr_busy_cycles,
-                 (ctr_total_cycles > 0) ? (ctr_busy_cycles * 100 / ctr_total_cycles) : 0);
+                 (ctr_total_cycles > 0) ? (ctr_busy_cycles * 100 / offChipStatsDenominator(ctr_total_cycles)) : 0);
         $display("+----------------------------------------------------------");
     endmethod
 

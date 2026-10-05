@@ -16,6 +16,7 @@ import Parameters::*;
 import Types::*;
 import L1Cache::*;
 import L2Cache::*;
+import L2Banked::*;
 import OffChipMemory::*;
 
 import Semi_FIFOF::*;
@@ -34,34 +35,110 @@ import AXI4_Types::*;
 // TOPFILE/TOPMODULE, not on BSC_DEFS, so a stale build silently keeps the old
 // geometry.
 typedef 8  L1_LINE_SIZE;   // tiles per L1 cache line
-typedef 1  L1_NUM_WAYS;    // direct-mapped
+// 4-way. Was direct-mapped, which is an unusually weak L1 for a baseline and
+// left the LRU machinery in L1Cache.bsv (findVictim, touchLRU, lruCounters)
+// degenerate at one way. It also interacted badly with shuffle, whose buckets
+// are power-of-two-strided regions of the tile space: at one way, two buckets
+// at the same offset collide on every switch, so the miss rate would have
+// measured my address layout rather than the cache.
+typedef 4  L1_NUM_WAYS;
 typedef 8  L2_LINE_SIZE;   // tiles per L2 cache line (matches L1)
-typedef 2  L2_NUM_WAYS;    // 2-way set-associative
+`ifndef CACHE_L2_WAYS
+`define CACHE_L2_WAYS 4
+`endif
+`ifndef CACHE_L2_BANKS
+`define CACHE_L2_BANKS 4
+`endif
+`ifndef CACHE_L2_MSHRS
+`define CACHE_L2_MSHRS 8
+`endif
+`ifndef CACHE_L2_WRITEBACKS
+`define CACHE_L2_WRITEBACKS 4
+`endif
+typedef `CACHE_L2_WAYS L2_NUM_WAYS;
 
-// Physical L2 ports; PMUs are multiplexed onto these. Must divide
+// Upstream L2 request interfaces, independent of the bank count. Must divide
 // L2MUX_NUM_PMU exactly (see PMUS_PER_PORT below).
 typedef 4  L2_NUM_PORTS;
 
-`ifdef CACHE_CFG_128L1
-typedef 128  L1_NUM_SETS;
-typedef 5760 L2_NUM_SETS_CFG;
+// Presets name L1 capacity in TILES per PMU, not in sets, so that changing
+// associativity cannot silently change how much storage the baseline has. The
+// preset names are historical: CACHE_CFG_256L1 is the geometry that was 256
+// sets when the L1 was direct-mapped, i.e. 2048 tiles. Sets are derived below.
+// Iso-capacity points: every CACHE_CFG_ISO* below holds total on-chip
+// capacity at exactly 221,184 tiles for THIS design's 36 PMUs and varies
+// only the L1/L2 split, from 12.5% of the capacity in the L1s to all of it.
+//
+// The CACHE_CFG_*L1 presets further down do not do that here. They are
+// iso-capacity for a SIX-PMU chip -- 98,304 tiles at every one of them --
+// and on a 36-PMU design they span 129K to 467K tiles, so sweeping them
+// varies total capacity by 3.6x while it varies the split. That is a fine
+// thing to measure and a different thing to measure, and the two were being
+// confused. These exist so the split can be varied on its own.
+//
+//   total = 36 * L1_TILES + L2_NUM_SETS * L2_NUM_WAYS * L2_LINE_SIZE
+//
+// so they must be recomputed if the PMU count changes. The assertion in
+// mkL2Subsystem does not cover this; nothing does. Recompute, do not assume.
+// Match 36 PMUs * 128 sets * 8 frames = 36,864 data tiles.
+// Half private L1, half shared L2. Metadata/area equivalence is not implied.
+`ifdef CACHE_CFG_PMU_MATCH
+typedef 512   L1_PRESET_TILES;
+typedef 1152  L2_LEGACY_SETS;
+`elsif CACHE_CFG_PMU_MATCH_L1
+typedef 1024  L1_PRESET_TILES;
+typedef 0     L2_LEGACY_SETS;  // build with L2_BYPASS
+`elsif CACHE_CFG_ISO12
+typedef 768   L1_PRESET_TILES;
+typedef 12096 L2_LEGACY_SETS;
+`elsif CACHE_CFG_ISO25
+typedef 1536  L1_PRESET_TILES;
+typedef 10368 L2_LEGACY_SETS;
+`elsif CACHE_CFG_ISO50
+typedef 3072  L1_PRESET_TILES;
+typedef 6912  L2_LEGACY_SETS;
+`elsif CACHE_CFG_ISO75
+typedef 4608  L1_PRESET_TILES;
+typedef 3456  L2_LEGACY_SETS;
+`elsif CACHE_CFG_ISO100
+// All capacity in the L1s. Pair with -D L2_BYPASS; the set count is unused.
+typedef 6144  L1_PRESET_TILES;
+typedef 1     L2_LEGACY_SETS;
+`elsif CACHE_CFG_128L1
+typedef 1024  L1_PRESET_TILES;
+typedef 5760 L2_LEGACY_SETS;
 `elsif CACHE_CFG_256L1
-typedef 256  L1_NUM_SETS;
-typedef 5376 L2_NUM_SETS_CFG;
+typedef 2048  L1_PRESET_TILES;
+typedef 5376 L2_LEGACY_SETS;
 `elsif CACHE_CFG_512L1
-typedef 512  L1_NUM_SETS;
-typedef 4608 L2_NUM_SETS_CFG;
+typedef 4096  L1_PRESET_TILES;
+typedef 4608 L2_LEGACY_SETS;
 `elsif CACHE_CFG_1024L1
-typedef 1024 L1_NUM_SETS;
-typedef 3072 L2_NUM_SETS_CFG;
+typedef 8192  L1_PRESET_TILES;
+typedef 3072 L2_LEGACY_SETS;
 `elsif CACHE_CFG_1536L1
-typedef 1536 L1_NUM_SETS;
-typedef 1536 L2_NUM_SETS_CFG;
+typedef 12288 L1_PRESET_TILES;
+typedef 1536 L2_LEGACY_SETS;
 `else
 // Default: the 64-set L1 geometry the frozen ASPLOS snapshot was built with.
-typedef 64   L1_NUM_SETS;
-typedef 2304 L2_NUM_SETS_CFG;
+typedef 512   L1_PRESET_TILES;
+typedef 2304 L2_LEGACY_SETS;
 `endif
+
+// Capacity overrides are in tiles, independent of ways and banks. Legacy
+// preset set counts described a two-way cache; preserve their byte budgets.
+`ifdef CACHE_L1_TILES
+ typedef `CACHE_L1_TILES L1_TILES;
+`else
+ typedef L1_PRESET_TILES L1_TILES;
+`endif
+`ifdef CACHE_L2_TILES
+ typedef `CACHE_L2_TILES L2_TILES;
+`else
+ typedef TMul#(L2_LEGACY_SETS,16) L2_TILES;
+`endif
+typedef TDiv#(L2_TILES,TMul#(L2_NUM_WAYS,L2_LINE_SIZE)) L2_NUM_SETS_CFG;
+typedef TDiv#(L1_TILES, TMul#(L1_NUM_WAYS, L1_LINE_SIZE)) L1_NUM_SETS;
 
 // Define L2_BYPASS to disable L2 caching (L2_NUM_SETS = 0, direct to off-chip).
 // Can also be passed on the bsc command line: -D L2_BYPASS
@@ -78,8 +155,22 @@ typedef 8       OC_TLB_SIZE;       // TLB entries
 // Must be at least 2^(OC_VPN_ID_BITS + OC_VPN_CT_BITS + OC_VPN_PAGE_BITS).
 typedef 4194304 OC_MAX_VIRT_PAGES;
 
-// Off-chip translation retains this many tile-address bits per stream.
-// Passthrough reuses this address window after response retirement.
+// How many distinct tiles one (stream id, compute type) can actually name.
+//
+// OffChipMemory's getVPN masks the page field to OC_VPN_PAGE_BITS, so a tile
+// index at or above this bound wraps to the start of the stream's off-chip
+// space -- silently, which the comment at OffChipMemory.bsv:136 warns is
+// "near-invisible: two live streams quietly share a physical frame and corrupt
+// each other's tiles". The bound cannot be raised: mkOffChipMemory's page table
+// is a mkRegFileFull over the whole VPN and its provisos pin vpnBits to exactly
+// 22, so widening the page field would demand a register file that cannot be
+// built.
+//
+// The L1 and L2 do NOT mask -- they tag the full CACHE_TILE_IDX_W index -- so
+// leaving the wrap to off-chip alone makes the levels disagree: two indices
+// this far apart are separate lines on chip and one page off chip. Every
+// address the cache backend forms is therefore reduced to this range at the
+// point of formation, so all three levels name the same tile.
 typedef TExp#(TAdd#(OC_VPN_PAGE_BITS, TLog#(OC_PAGE_SIZE))) CACHE_ADDRESSABLE_TILES;
 
 // ================================================================
@@ -88,168 +179,11 @@ typedef TExp#(TAdd#(OC_VPN_PAGE_BITS, TLog#(OC_PAGE_SIZE))) CACHE_ADDRESSABLE_TI
 
 (* synthesize *)
 module mkL1Cache_Synth(L1Cache#(L1_LINE_SIZE, L1_NUM_SETS, L1_NUM_WAYS));
+    if(valueOf(L1_TILES) < valueOf(L1_NUM_WAYS)*valueOf(L1_LINE_SIZE)
+       || valueOf(L1_TILES) != valueOf(L1_NUM_SETS)*valueOf(L1_NUM_WAYS)*valueOf(L1_LINE_SIZE))
+        errorM("L1 tiles must be a positive multiple of ways * line size");
     let c <- mkL1Cache;
     return c;
-endmodule
-
-// ================================================================
-// Synthesized L2 Cache
-// ================================================================
-
-(* synthesize *)
-module mkL2Cache_Synth(L2Cache#(L2_LINE_SIZE, L1_LINE_SIZE, L2_NUM_SETS, L2_NUM_WAYS, L2_NUM_PORTS));
-`ifdef L2_BYPASS
-    let c <- mkL2CacheBypass;
-`else
-    let c <- mkL2Cache;
-`endif
-    return c;
-endmodule
-
-// ================================================================
-// Synthesized Off-Chip Memory
-// ================================================================
-
-(* synthesize *)
-module mkOffChipMemory_Synth(OffChipMemory#(OC_PHYS_PAGES, OC_PAGE_SIZE, OC_TLB_SIZE, OC_MAX_VIRT_PAGES));
-    let m <- mkOffChipMemory;
-    return m;
-endmodule
-
-// ================================================================
-// L2 Port Mux + L2 + OffChipMemory — synthesis boundary
-//
-// Wraps L2 cache, off-chip memory, and the PMU-to-L2 port
-// multiplexer behind a single synthesis boundary so the top-level
-// system module doesn't inherit ~80 extra rules.
-// ================================================================
-
-typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) L2MUX_NUM_PMU;
-typedef TDiv#(L2MUX_NUM_PMU, L2_NUM_PORTS) PMUS_PER_PORT;
-
-interface L2Subsystem;
-    interface Vector#(L2MUX_NUM_PMU, Server#(CacheLineReq#(L1_LINE_SIZE),
-                                              CacheLineResp#(L1_LINE_SIZE))) pmu_ports;
-    (* always_ready *)
-    method Bool offchip_read_credit_wanted();
-    (* always_ready *)
-    method Bool offchip_write_credit_wanted();
-    (* always_ready, always_enabled *)
-    method Action offchip_read_credit_grant(Bool g);
-    (* always_ready, always_enabled *)
-    method Action offchip_write_credit_grant(Bool g);
-    method Action displayStats();
-endinterface
-
-(* synthesize *)
-module mkL2Subsystem(L2Subsystem);
-    Integer n_pmu = valueOf(L2MUX_NUM_PMU);
-    Integer n_l2p = valueOf(L2_NUM_PORTS);
-
-    let l2_cache <- mkL2Cache_Synth;
-    let offchip_mem <- mkOffChipMemory_Synth;
-    mkConnection(l2_cache.toOffChip_Data, offchip_mem.axi_data);
-    mkConnection(l2_cache.toOffChip_Meta, offchip_mem.axi_meta);
-
-    Vector#(L2MUX_NUM_PMU, FIFOF#(CacheLineReq#(L1_LINE_SIZE)))  req_bufs  <- replicateM(mkFIFOF);
-    Vector#(L2MUX_NUM_PMU, FIFOF#(CacheLineResp#(L1_LINE_SIZE))) resp_bufs <- replicateM(mkFIFOF);
-
-    Vector#(L2_NUM_PORTS, Reg#(Maybe#(UInt#(TLog#(L2MUX_NUM_PMU))))) resp_route <- replicateM(mkReg(tagged Invalid));
-
-    Integer pmus_per_port = valueOf(PMUS_PER_PORT);
-
-    // Round-robin pointer per port (slot index 0..PMUS_PER_PORT-1)
-    Vector#(L2_NUM_PORTS, Reg#(UInt#(TLog#(PMUS_PER_PORT)))) rr_lp_vec <- replicateM(mkReg(0));
-
-    // Per-port grant: which slot won arbitration. ConfigReg avoids
-    // read/write scheduling conflict between arbiter and forwarders.
-    Vector#(L2_NUM_PORTS, Reg#(Maybe#(UInt#(TLog#(PMUS_PER_PORT))))) l2_grant
-        <- replicateM(mkConfigReg(tagged Invalid));
-
-    // Central arbiter — fires every cycle, no FIFO side-effects.
-    // Reads req_bufs[].notEmpty (explicit, no implicit condition),
-    // writes grant registers and round-robin pointers.
-    (* no_implicit_conditions, fire_when_enabled *)
-    rule l2_arb;
-        for (Integer lp = 0; lp < n_l2p; lp = lp + 1) begin
-            Maybe#(UInt#(TLog#(PMUS_PER_PORT))) winner = tagged Invalid;
-            if (!isValid(resp_route[lp])) begin
-                for (Integer k = 0; k < pmus_per_port; k = k + 1)
-                    if (!isValid(winner)
-                            && fromInteger(k) >= rr_lp_vec[lp]
-                            && req_bufs[k * n_l2p + lp].notEmpty)
-                        winner = tagged Valid fromInteger(k);
-                if (!isValid(winner))
-                    for (Integer k = 0; k < pmus_per_port; k = k + 1)
-                        if (!isValid(winner)
-                                && fromInteger(k) < rr_lp_vec[lp]
-                                && req_bufs[k * n_l2p + lp].notEmpty)
-                            winner = tagged Valid fromInteger(k);
-            end
-            l2_grant[lp] <= winner;
-            if (winner matches tagged Valid .w)
-                rr_lp_vec[lp] <= (w + 1) % fromInteger(pmus_per_port);
-        end
-    endrule
-
-    // Per-port: mutually-exclusive forwarder rules + response routing
-    for (Integer lp = 0; lp < n_l2p; lp = lp + 1) begin
-        Rules fwd_rules = emptyRules;
-        for (Integer k = 0; k < pmus_per_port; k = k + 1) begin
-            Integer pmu_idx = k * n_l2p + lp;
-            fwd_rules = rJoinMutuallyExclusive(fwd_rules,
-                rules
-                    rule l2_fwd if (l2_grant[lp] matches tagged Valid .w
-                                    &&& w == fromInteger(k)
-                                    &&& !isValid(resp_route[lp]));
-                        let r = req_bufs[pmu_idx].first;
-                        req_bufs[pmu_idx].deq;
-                        l2_cache.fromL1[lp].request.put(r);
-                        resp_route[lp] <= tagged Valid fromInteger(pmu_idx);
-                    endrule
-                endrules);
-        end
-        addRules(fwd_rules);
-
-        rule l2_route_resp if (resp_route[lp] matches tagged Valid .dst);
-            let resp <- l2_cache.fromL1[lp].response.get();
-            resp_bufs[dst].enq(resp);
-            resp_route[lp] <= tagged Invalid;
-        endrule
-    end
-
-    Vector#(L2MUX_NUM_PMU, Server#(CacheLineReq#(L1_LINE_SIZE),
-                                    CacheLineResp#(L1_LINE_SIZE))) port_vec = newVector;
-    for (Integer i = 0; i < n_pmu; i = i + 1) begin
-        port_vec[i] = interface Server;
-            interface Put request;
-                method Action put(CacheLineReq#(L1_LINE_SIZE) r);
-                    req_bufs[i].enq(r);
-                endmethod
-            endinterface
-            interface Get response;
-                method ActionValue#(CacheLineResp#(L1_LINE_SIZE)) get();
-                    let v = resp_bufs[i].first;
-                    resp_bufs[i].deq;
-                    return v;
-                endmethod
-            endinterface
-        endinterface;
-    end
-
-    interface pmu_ports = port_vec;
-    method Bool offchip_read_credit_wanted()  = l2_cache.offchip_read_credit_wanted();
-    method Bool offchip_write_credit_wanted() = l2_cache.offchip_write_credit_wanted();
-    method Action offchip_read_credit_grant(Bool g);
-        l2_cache.offchip_read_credit_grant(g);
-    endmethod
-    method Action offchip_write_credit_grant(Bool g);
-        l2_cache.offchip_write_credit_grant(g);
-    endmethod
-    method Action displayStats();
-        l2_cache.displayStats();
-        offchip_mem.displayStats();
-    endmethod
 endmodule
 
 endpackage

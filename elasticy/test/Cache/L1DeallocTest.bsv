@@ -130,7 +130,11 @@ module mkL1DeallocBody#(Bool markDead, Bool expectWriteback, String label)(Test)
             fill_seen <= fill_seen + 1;
             $display("[%s] toL2 fill(read) tile_idx=%0d", label, req.addr.tile_idx);
         end
-        l2respQ.enq(CacheLineResp { data: replicate(defaultCacheTile()) });
+        // Echo the tag, exactly as the real L2 does. A stub that dropped it
+        // would let the L1 match responses by order and hide the very bug the
+        // tag exists to prevent.
+        l2respQ.enq(CacheLineResp { data: replicate(defaultCacheTile()),
+                                    txn: req.txn });
     endrule
 
     rule fake_l2_response;

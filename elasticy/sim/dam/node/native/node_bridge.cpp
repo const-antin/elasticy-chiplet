@@ -8,6 +8,7 @@
 #include <csignal>
 #include <ctime>
 #include <inttypes.h>
+#include <string>
 #ifdef __APPLE__
 #include <pthread.h>
 #endif
@@ -20,6 +21,10 @@ namespace {
 constexpr uint32_t magic = 0x43484c54, max_lanes = 1024, mask_capacity = 32;
 int socket_fd = -1;
 uint32_t dw = 0, cw = 0, grid_w = 0, grid_h = 0, lanes = 0, mask_words = 0;
+// First lane index that carries cache traffic rather than mesh traffic. Seam
+// lanes sit above every plane, so the plane-derived payload width does not
+// describe them.
+uint32_t seam_base = 0;
 uint32_t protocol_version = 0, plane_lanes = 0;
 // v5/v6 describe the transport in nine words; v7 appends the spill slice
 // width/height. Spill lanes follow the transport planes from spill_base.
@@ -29,7 +34,7 @@ uint32_t descriptor[11]{}, descriptor_words = 0, spill_base = max_lanes;
 // the begin frame's reserved slot. Wants come back in spare status bits.
 uint32_t offchip_grants = 0;
 uint32_t input_mask[mask_capacity]{}, ready_mask[mask_capacity]{}, staged_mask[mask_capacity]{};
-bool frame_open = false, location_seen = false, start_seen = false;
+bool frame_open = false, location_seen = false, start_seen = false, statistics_seen = false;
 uint32_t frame_opcode = 0;
 uint64_t location = 0, scheduler_corner = 0, spill_origin = 0;
 uint64_t cpu_start_ns = 0, wall_start_ns = 0;
@@ -81,8 +86,9 @@ void write_word(uint32_t word) {
 }
 uint32_t lane_bits(uint32_t lane) {
     if (protocol_version < 5) return 1086;
-    // Spill payloads are bounded only by the envelope; the hello has no widths.
-    if (lane >= spill_base) return dw * 32;
+    // Spill payloads and cache seam beats are bounded only by the envelope;
+    // the hello has no widths for them.
+    if (lane >= spill_base || (seam_base && lane >= seam_base)) return dw * 32;
     const uint32_t plane = lane / plane_lanes;
     if (plane == 0) return descriptor[1];
     if (descriptor[0] == 1 && plane == 4) return descriptor[3] + 3;
@@ -96,15 +102,21 @@ void validate_payload(const uint32_t* payload, uint32_t lane) {
     for (uint32_t word = used_words; word < dw; ++word)
         if (payload[word]) fail("lane padding is nonzero");
 }
+// extra_lanes are lanes the node has beyond its mesh edges -- the cache
+// backend's request/response pair to the shared L2. The node reports them
+// rather than the bridge inferring them, because only the node knows whether
+// it was built with the cache backend. The hello already carries the total, so
+// the wire format is unchanged and no protocol version moves.
 void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words,
-                    uint32_t width, uint32_t height, const uint32_t* fields) {
+                    uint32_t width, uint32_t height, const uint32_t* fields,
+                    uint32_t extra_lanes) {
     if (config_words == 0 || config_words > 4096 || width < 1 || width > 64 ||
         height < 1 || height > 64) fail("invalid geometry/vector size");
     plane_lanes = 2 * (width + height);
     if (version == 3 || version == 4) {
         if (data_words != 34) fail("invalid geometry/vector size");
         lanes = 2 * plane_lanes;
-    } else if (version >= 5 && version <= 7 && fields) {
+    } else if (version >= 5 && version <= 8 && fields) {
         const uint32_t mode = fields[0], data_bits = fields[1], control_bits = fields[2];
         const uint32_t vcs = fields[3], depth = fields[4], control_depth = fields[5];
         const uint32_t skid = fields[6], grid_x = fields[7], grid_y = fields[8];
@@ -126,6 +138,8 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
         if (data_words != (maximum + 31) / 32 && (version < 7 || mode == 1)) fail("nonminimal data envelope");
         lanes = (mode == 1 ? 5 : 2) * plane_lanes;
         if (spill_w) { spill_base = lanes; lanes += 12 * (spill_w + spill_h); }
+        // Cache seam lanes follow every plane, spill included.
+        if (extra_lanes) { seam_base = lanes; lanes += extra_lanes; }
         descriptor_words = version >= 7 ? 11 : 9;
         std::memcpy(descriptor, fields, descriptor_words * sizeof(uint32_t));
     } else fail("unsupported node protocol version");
@@ -151,14 +165,14 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
 }
 }
 void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t config_words,
-           uint32_t width, uint32_t height, const uint32_t* fields) {
+           uint32_t width, uint32_t height, const uint32_t* fields, uint32_t extra_lanes = 0) {
     if (socket_fd < 0) {
 #ifdef __APPLE__
         std::fprintf(stderr, "DAM_NODE_STACK bytes=%zu\n", pthread_get_stacksize_np(pthread_self()));
 #endif
         wall_start_ns = clock_ns(CLOCK_MONOTONIC);
         cpu_start_ns = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
-        connect_socket(version, data_words, config_words, width, height, fields);
+        connect_socket(version, data_words, config_words, width, height, fields, extra_lanes);
     }
     if (frame_open || protocol_version != version || dw != data_words || cw != config_words ||
         grid_w != width || grid_h != height ||
@@ -167,8 +181,12 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
     uint32_t opcode = read_word(), count = read_word(), input_count = read_word(), masks = read_word();
     // v6 added the chip-wide off-chip grants word to every request header,
     // shutdown included; omitting it would desynchronise the frame.
-    if (version >= 6) offchip_grants = read_word();
-    if (opcode > 4 || masks != mask_words || input_count > lanes ||
+    if (version >= 6) {
+        offchip_grants = read_word();
+        if (offchip_grants & 0xFFFF0000u) fail("off-chip grants exceed the published eight-client ABI");
+    }
+    // v8 adds opcode 5: print the final statistics once, after the run.
+    if (opcode > (version >= 8 ? 5u : 4u) || masks != mask_words || input_count > lanes ||
         count != (opcode == 1 ? cw : opcode == 4 ? (version == 3 ? 2u : version >= 7 ? 7u : 4u) : 0u))
         fail("invalid request header");
     std::memset(ready_mask, 0, sizeof(ready_mask));
@@ -179,6 +197,7 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
         for (auto word : ready_mask) if (word) fail("shutdown ready mask must be zero");
         report_timing(); ::close(socket_fd); socket_fd = -1; std::exit(0);
     }
+    if (statistics_seen) fail("command after final statistics");
     if ((!location_seen && opcode != 4) || (location_seen && opcode == 4)) fail("location must be exactly the first frame");
     if (opcode == 4) {
         for (auto word : ready_mask) if (word) fail("location request must have zero ready mask");
@@ -201,6 +220,11 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
         location_seen = true;
     } else {
         if (start_seen && (opcode == 1 || opcode == 2)) fail("configuration/start after start");
+        if (opcode == 5) {
+            if (!start_seen || offchip_grants) fail("final statistics require a started node and zero grants");
+            for (auto word : ready_mask) if (word) fail("final statistics ready mask must be zero");
+            statistics_seen = true;
+        }
         if (opcode == 2) start_seen = true;
         for (uint32_t i = 0; i < count; ++i) config[i] = read_word();
     }
@@ -239,10 +263,10 @@ extern "C" void node_begin_v6(uint32_t* result, uint32_t data_words, uint32_t co
                                uint32_t width, uint32_t height, uint32_t transport_mode,
                                uint32_t data_bits, uint32_t control_bits, uint32_t data_vcs,
                                uint32_t data_depth, uint32_t control_depth, uint32_t skid_slots,
-                               uint32_t grid_x, uint32_t grid_y) {
+                               uint32_t grid_x, uint32_t grid_y, uint32_t extra_lanes) {
     const uint32_t fields[9] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
                                  control_depth, skid_slots, grid_x, grid_y};
-    begin(result, 6, data_words, config_words, width, height, fields);
+    begin(result, 6, data_words, config_words, width, height, fields, extra_lanes);
 }
 // v7 is v6 plus the spill slice, which appends spill lanes after the
 // transport planes and the spill origin to the location frame.
@@ -255,6 +279,19 @@ extern "C" void node_begin_v7(uint32_t* result, uint32_t data_words, uint32_t co
     const uint32_t fields[11] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
                                   control_depth, skid_slots, grid_x, grid_y, spill_width, spill_height};
     begin(result, 7, data_words, config_words, width, height, fields);
+}
+// v8 is v7 plus opcode 5, which prints the final statistics after the run.
+// extra_lanes are cache seam lanes past the spill planes (cache backend only);
+// the hello's lane count already carries them, so the frame does not change.
+extern "C" void node_begin_v8(uint32_t* result, uint32_t data_words, uint32_t config_words,
+                               uint32_t width, uint32_t height, uint32_t transport_mode,
+                               uint32_t data_bits, uint32_t control_bits, uint32_t data_vcs,
+                               uint32_t data_depth, uint32_t control_depth, uint32_t skid_slots,
+                               uint32_t grid_x, uint32_t grid_y, uint32_t spill_width,
+                               uint32_t spill_height, uint32_t extra_lanes) {
+    const uint32_t fields[11] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
+                                  control_depth, skid_slots, grid_x, grid_y, spill_width, spill_height};
+    begin(result, 8, data_words, config_words, width, height, fields, extra_lanes);
 }
 extern "C" void node_input(uint32_t* result, uint32_t lane) {
     if (!frame_open || lane >= lanes || !bit(input_mask, lane)) fail("invalid input read");
@@ -285,11 +322,16 @@ extern "C" void node_output(uint32_t lane, const uint32_t* data) {
 extern "C" void node_end(uint64_t cycle, uint32_t flags, const uint32_t* rxmask, const uint32_t* txmask) {
     // From v6, bits 8..23 carry this node's off-chip wants; 6..7 and 24..31
     // stay reserved. Earlier peers must leave everything above bit 5 clear.
-    if (!frame_open || (flags & (protocol_version >= 6 ? ~0x00FFFF3Fu : ~63u)))
+    // v8 acknowledges the final statistics command in bit 6; v6 put
+    // off-chip wants in 8..23; earlier peers leave everything above bit 5 clear.
+    if (!frame_open || (flags & (protocol_version >= 8 ? ~0x00FFFF7Fu : protocol_version >= 6 ? ~0x00FFFF3Fu : ~63u)) ||
+        (protocol_version >= 8 && ((flags & 64u) != 0) != (frame_opcode == 5)))
         fail("invalid response state/status");
-    // Credit-backed hybrid lanes must be accepted; spill lanes may refuse.
+    // Credit-backed hybrid lanes must be accepted; spill and cache seam lanes
+    // may refuse. A node without a spill slice (the L2 node) has only seams.
+    const uint32_t refusable = seam_base && seam_base < spill_base ? seam_base : spill_base;
     if (protocol_version >= 5 && descriptor[0] == 1)
-        for (uint32_t lane = 0; lane < lanes && lane < spill_base; ++lane)
+        for (uint32_t lane = 0; lane < lanes && lane < refusable; ++lane)
             if (bit(rxmask, lane) != bit(input_mask, lane)) fail("hybrid input was not acknowledged");
     for (uint32_t i = 0; i < mask_capacity; ++i)
         if ((rxmask[i] & ~input_mask[i]) || txmask[i] != staged_mask[i]) fail("invalid response masks");
@@ -302,4 +344,43 @@ extern "C" void node_end(uint64_t cycle, uint32_t flags, const uint32_t* rxmask,
         for (uint32_t j = 0; j < dw; ++j) write_word(outputs[lane * dw + j]);
     }
     frame_open = false;
+}
+
+// Memory-system experiment knobs, read by each PMU once at reset. They are
+// run-time settings so one model per node class covers every variant and
+// capacity; the driver's environment reaches every node process.
+extern "C" uint32_t dam_memory_variant() {
+    const char* v = std::getenv("DAM_MEMORY_VARIANT");
+    if (!v || !*v || !std::strcmp(v, "full")) return 0;
+    if (!std::strcmp(v, "local")) return 1;
+    if (!std::strcmp(v, "distributed")) return 2;
+    fail("DAM_MEMORY_VARIANT must be full, local or distributed");
+    return 0;
+}
+extern "C" uint32_t dam_pmu_sets_limit() {
+    const char* v = std::getenv("DAM_PMU_SETS");
+    if (!v || !*v) return 0;
+    char* end = nullptr;
+    unsigned long sets = std::strtoul(v, &end, 10);
+    if (*end || sets == 0 || sets > 0xFFFF) fail("DAM_PMU_SETS must be a positive set count");
+    return static_cast<uint32_t>(sets);
+}
+// Cache-backend limits, read by every L1 and the shared L2 once at reset:
+// DAM_CACHE_L1_PERCENT of each endpoint's DAM_PMU_SETS capacity stays in its
+// private L1 and the rest is pooled in the L2; DAM_CACHE_HINTS=off ignores the
+// hardware's deallocation hints (a plain writeback cache).
+extern "C" uint32_t dam_cache_l1_percent() {
+    const char* v = std::getenv("DAM_CACHE_L1_PERCENT");
+    if (!v || !*v) return 50;
+    for (uint32_t p : {25u, 50u, 75u, 100u})
+        if (std::to_string(p) == v) return p;
+    fail("DAM_CACHE_L1_PERCENT must be 25, 50, 75 or 100");
+    return 0;
+}
+extern "C" uint32_t dam_cache_hints() {
+    const char* v = std::getenv("DAM_CACHE_HINTS");
+    if (!v || !*v || !std::strcmp(v, "on")) return 1;
+    if (!std::strcmp(v, "off")) return 0;
+    fail("DAM_CACHE_HINTS must be on or off");
+    return 1;
 }

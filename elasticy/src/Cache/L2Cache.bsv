@@ -68,6 +68,12 @@ typedef enum {
     BP_WRITE_RESP
 } L2BypassState deriving (Bits, Eq, FShow);
 
+// Keep dynamic zero-counter statistics safe before display guards are evaluated.
+(* noinline *)
+function UInt#(32) l2StatsDenominator(UInt#(32) count);
+    return count == 0 ? 1 : count;
+endfunction
+
 // ----------------------------------------------------------------
 // Interface
 // ----------------------------------------------------------------
@@ -267,9 +273,12 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
 
     function Action l2TouchLRU(Bit#(TLog#(numSets)) si, UInt#(TLog#(numWays)) way);
         action
-            for (Integer w = 0; w < iNumWays; w = w + 1)
+            let oldRank = lruCounters[pack(way)].sub(si);
+            for (Integer w = 0; w < iNumWays; w = w + 1) begin
+                let rank = lruCounters[w].sub(si);
                 lruCounters[w].upd(si, (fromInteger(w) == way) ? 0
-                                      : lruCounters[w].sub(si) + 1);
+                                      : (rank < oldRank ? rank + 1 : rank));
+            end
         endaction
     endfunction
 
@@ -293,7 +302,7 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
     rule l2Init if (!l2_initialized);
         for (Integer w = 0; w < iNumWays; w = w + 1) begin
             tagArray[w].upd(l2_initIdx, L2TagEntry { valid: False, dirty: False, tag: 0 });
-            lruCounters[w].upd(l2_initIdx, 0);
+            lruCounters[w].upd(l2_initIdx, fromInteger(w));
             wasReadSinceInstall[w].upd(l2_initIdx, False);
             deadTiles[w].upd(l2_initIdx, dtL2AllDead);
         end
@@ -441,7 +450,7 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
         end
 `endif
 
-        portRespQs[grantedPort].enq(CacheLineResp { data: sub });
+        portRespQs[grantedPort].enq(CacheLineResp { data: sub, txn: activeReq.txn });
         state <= L2_IDLE;
     endrule
 
@@ -453,18 +462,21 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
 
         Vector#(l2LineSize, CacheTile) merged = l2Line;
         for (Integer i = 0; i < iL1Line; i = i + 1)
-            merged[start + fromInteger(i)] = activeReq.data[i];
+            if (activeReq.writeMask[i] == 1)
+                merged[start + fromInteger(i)] = activeReq.data[i];
 
         dataBrams[activeWay].b.put(True, si, merged);
 
-        deadTiles[pack(activeWay)].upd(si, activeReq.deadMask);
+        let oldDead = deadTiles[pack(activeWay)].sub(si);
+        deadTiles[pack(activeWay)].upd(si, (oldDead & ~activeReq.writeMask)
+                                         | (activeReq.deadMask & activeReq.writeMask));
 
         if (!savedHitDirty) ctr_cur_dirty_lines <= ctr_cur_dirty_lines + 1;
         tagArray[pack(activeWay)].upd(si, L2TagEntry {
             valid: True, dirty: True, tag: l2Tag(activeReq.addr)
         });
 
-        portRespQs[grantedPort].enq(CacheLineResp { data: replicate(defaultCacheTile()) });
+        portRespQs[grantedPort].enq(CacheLineResp { data: replicate(defaultCacheTile()), txn: activeReq.txn });
         state <= L2_IDLE;
     endrule
 
@@ -483,7 +495,7 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
     endrule
 
     // ---- Eviction: send AXI write address (credit-gated) ----
-    rule doEvictAxiAddr (state == L2_EVICT_AXI_ADDR && oc_wr_grant_w);
+    rule doEvictAxiAddr (state == L2_EVICT_AXI_ADDR);
         let evAddr = toAxiAddr(l2RebuildAddr(savedVictimTagBits));
 
         axiDataBuf.ifc_S.i_AW.enq(AXI4_AW {
@@ -510,7 +522,7 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
     endrule
 
     // ---- Eviction: burst-write data beats ----
-    rule doEvictAxiData (state == L2_EVICT_AXI_DATA);
+    rule doEvictAxiData (state == L2_EVICT_AXI_DATA && oc_wr_grant_w);
         let ct = lineBuf[burstIdx];
         Bool last = (burstIdx == fromInteger(iL2Line - 1));
 
@@ -518,7 +530,7 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
             wdata: pack(ct.t), wstrb: ~0, wlast: last, wuser: 0
         });
         axiMetaBuf.ifc_S.i_W.enq(AXI4_W {
-            wdata: packTileMeta(ct.st, ct.t_st), wstrb: ~0, wlast: last, wuser: 0
+            wdata: packTileMeta(ct.st, ct.t_st, ct.et), wstrb: ~0, wlast: last, wuser: 0
         });
 
         if (last) begin
@@ -545,7 +557,15 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
     endrule
 
     // ---- Fill: send AXI read address (credit-gated) ----
-    rule doFillAxiAddr (state == L2_FILL_AXI_ADDR && oc_rd_grant_w);
+    // A full-line write supplies every byte: do not fetch data it replaces.
+    rule installFullWrite (state == L2_FILL_AXI_ADDR
+                           && activeReq.reqType == CacheReq_Write && activeReq.writeMask == ~0);
+        lineBuf <= replicate(defaultCacheTile());
+        state <= L2_FILL_WRITE;
+    endrule
+
+    rule doFillAxiAddr (state == L2_FILL_AXI_ADDR && oc_rd_grant_w
+                        && !(activeReq.reqType == CacheReq_Write && activeReq.writeMask == ~0));
         let si = l2SetIdx(activeReq.addr);
         let t  = l2Tag(activeReq.addr);
         let fillAddr = toAxiAddr(l2RebuildAddr(t));
@@ -581,8 +601,8 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
         let rD = axiDataBuf.ifc_S.o_R.first; axiDataBuf.ifc_S.o_R.deq;
         let rM = axiMetaBuf.ifc_S.o_R.first; axiMetaBuf.ifc_S.o_R.deq;
 
-        let {st, t_st} = unpackTileMeta(rM.rdata);
-        let ct = CacheTile { t: unpack(rD.rdata), st: st, t_st: t_st };
+        let {st, t_st, et} = unpackTileMeta(rM.rdata);
+        let ct = CacheTile { t: unpack(rD.rdata), st: st, t_st: t_st, et: et };
 
         let tmpLine = lineBuf;
         tmpLine[burstIdx] = ct;
@@ -606,7 +626,8 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
         if (activeReq.reqType == CacheReq_Write) begin
             let start = l1SubStart(activeReq.addr);
             for (Integer i = 0; i < iL1Line; i = i + 1)
-                lineData[start + fromInteger(i)] = activeReq.data[i];
+                if (activeReq.writeMask[i] == 1)
+                    lineData[start + fromInteger(i)] = activeReq.data[i];
             makeDirty = True;
         end
 
@@ -642,9 +663,9 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
             Vector#(l1LineSize, CacheTile) sub = ?;
             for (Integer i = 0; i < iL1Line; i = i + 1)
                 sub[i] = lineData[start + fromInteger(i)];
-            portRespQs[grantedPort].enq(CacheLineResp { data: sub });
+            portRespQs[grantedPort].enq(CacheLineResp { data: sub, txn: activeReq.txn });
         end else begin
-            portRespQs[grantedPort].enq(CacheLineResp { data: replicate(defaultCacheTile()) });
+            portRespQs[grantedPort].enq(CacheLineResp { data: replicate(defaultCacheTile()), txn: activeReq.txn });
         end
 
         state <= L2_IDLE;
@@ -675,8 +696,10 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
     interface toOffChip_Data = axiDataBuf.ifc_M;
     interface toOffChip_Meta = axiMetaBuf.ifc_M;
 
-    method Bool offchip_read_credit_wanted() = (state == L2_FILL_AXI_ADDR);
-    method Bool offchip_write_credit_wanted() = (state == L2_EVICT_AXI_ADDR);
+    // PMU reads reserve a frame-chain burst; writes reserve individual tiles.
+    method Bool offchip_read_credit_wanted() = (state == L2_FILL_AXI_ADDR
+        && !(activeReq.reqType == CacheReq_Write && activeReq.writeMask == ~0));
+    method Bool offchip_write_credit_wanted() = (state == L2_EVICT_AXI_DATA);
     method Action offchip_read_credit_grant(Bool g);
         oc_rd_grant_w <= g;
     endmethod
@@ -712,21 +735,21 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
         $display("+----------------------------------------------------------");
         $display("| Reads:       %6d  (hits: %0d, misses: %0d)", total_reads, ctr_read_hits, ctr_read_misses);
         if (total_reads > 0)
-            $display("|   Read hit rate:  %0d%%", ctr_read_hits * 100 / total_reads);
+            $display("|   Read hit rate:  %0d%%", ctr_read_hits * 100 / l2StatsDenominator(total_reads));
         $display("| Writes:      %6d  (hits: %0d, misses: %0d)", total_writes, ctr_write_hits, ctr_write_misses);
         if (total_writes > 0)
-            $display("|   Write hit rate: %0d%%", ctr_write_hits * 100 / total_writes);
+            $display("|   Write hit rate: %0d%%", ctr_write_hits * 100 / l2StatsDenominator(total_writes));
         if (total_accesses > 0)
-            $display("| Overall hit rate: %0d%%", total_hits * 100 / total_accesses);
+            $display("| Overall hit rate: %0d%%", total_hits * 100 / l2StatsDenominator(total_accesses));
         UInt#(32) total_misses = ctr_read_misses + ctr_write_misses;
         UInt#(32) cold_misses = ctr_cold_read_misses + ctr_cold_write_misses;
         UInt#(32) cap_misses  = total_misses - cold_misses;
         if (total_misses > 0) begin
             $display("| Cold-start misses: %0d  (%0d read + %0d write, %0d%% of misses)",
                      cold_misses, ctr_cold_read_misses, ctr_cold_write_misses,
-                     cold_misses * 100 / total_misses);
+                     cold_misses * 100 / l2StatsDenominator(total_misses));
             $display("| Capacity misses:   %0d  (%0d%% of misses)",
-                     cap_misses, cap_misses * 100 / total_misses);
+                     cap_misses, cap_misses * 100 / l2StatsDenominator(total_misses));
         end
         $display("| Evictions:   %6d dirty + %0d clean = %0d replacements",
                  ctr_evictions, ctr_clean_evictions, total_replacements);
@@ -735,19 +758,19 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
                      ctr_conflict_evictions, total_replacements);
             $display("|   Read before eviction: %0d / %0d  (%0d%% useful)",
                      ctr_useful_evictions, total_replacements,
-                     ctr_useful_evictions * 100 / total_replacements);
+                     ctr_useful_evictions * 100 / l2StatsDenominator(total_replacements));
         end
         $display("| L2 lines cleaned by per-tile dead tracking: %0d", ctr_lines_cleaned_by_hint);
         $display("|   (dirty L2 lines downgraded to clean once all tiles marked dead,");
         $display("|    preventing unnecessary L2-to-off-chip writebacks on future eviction)");
         $display("| Cycles:      %6d total, %0d busy (%0d%% utilization)",
                  ctr_total_cycles, ctr_busy_cycles,
-                 (ctr_total_cycles > 0) ? (ctr_busy_cycles * 100 / ctr_total_cycles) : 0);
+                 (ctr_total_cycles > 0) ? (ctr_busy_cycles * 100 / l2StatsDenominator(ctr_total_cycles)) : 0);
         $display("| Per-port requests:");
         for (Integer p = 0; p < iNumPorts; p = p + 1)
             $display("|   Port %0d: %0d requests", p, ctr_port_reqs[p]);
         if (total_accesses > 0)
-            $display("| Avg cycles/access: %0d", ctr_busy_cycles / total_accesses);
+            $display("| Avg cycles/access: %0d", ctr_busy_cycles / l2StatsDenominator(total_accesses));
         $display("+--");
         $display("| Storage utilization:");
         $display("|   Valid lines (end):  %0d / %0d  (%0d / %0d tiles)",
@@ -755,10 +778,10 @@ module mkL2Cache (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPorts))
         $display("|   Dirty lines (end):  %0d", cur_dirty);
         $display("|   Peak valid lines:   %0d / %0d  (%0d%% peak utilization)",
                  ctr_peak_valid_lines, total_lines,
-                 (total_lines > 0) ? (ctr_peak_valid_lines * 100 / total_lines) : 0);
+                 (total_lines > 0) ? (ctr_peak_valid_lines * 100 / l2StatsDenominator(total_lines)) : 0);
         $display("|   Wasted capacity:    %0d / %0d tiles never used (%0d%%)",
                  wasted, capacity,
-                 (capacity > 0) ? (wasted * 100 / capacity) : 0);
+                 (capacity > 0) ? (wasted * 100 / l2StatsDenominator(capacity)) : 0);
         $display("+----------------------------------------------------------");
     endmethod
 
@@ -915,7 +938,7 @@ module mkL2CacheBypass (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPo
     endrule
 
     // ---- Send AXI write address (credit-gated) ----
-    rule doSendAxiWrite (state == BP_SEND_AXI_WRITE && oc_wr_grant_w);
+    rule doSendAxiWrite (state == BP_SEND_AXI_WRITE);
         let axiAddr = toAxiAddr(activeReq.addr);
         axiDataBuf.ifc_S.i_AW.enq(AXI4_AW {
             awid: 0, awaddr: axiAddr,
@@ -947,8 +970,8 @@ module mkL2CacheBypass (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPo
         let rD = axiDataBuf.ifc_S.o_R.first; axiDataBuf.ifc_S.o_R.deq;
         let rM = axiMetaBuf.ifc_S.o_R.first; axiMetaBuf.ifc_S.o_R.deq;
 
-        let {st, t_st} = unpackTileMeta(rM.rdata);
-        let ct = CacheTile { t: unpack(rD.rdata), st: st, t_st: t_st };
+        let {st, t_st, et} = unpackTileMeta(rM.rdata);
+        let ct = CacheTile { t: unpack(rD.rdata), st: st, t_st: t_st, et: et };
 
         let tmpLine = lineBuf;
         tmpLine[burstIdx] = ct;
@@ -956,22 +979,22 @@ module mkL2CacheBypass (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPo
 
         Bool lastBeat = (burstIdx == fromInteger(iL1Line - 1));
         if (lastBeat) begin
-            portRespQs[grantedPort].enq(CacheLineResp { data: tmpLine });
+            portRespQs[grantedPort].enq(CacheLineResp { data: tmpLine, txn: activeReq.txn });
             state <= BP_IDLE;
         end else
             burstIdx <= burstIdx + 1;
     endrule
 
     // ---- Write: send burst data ----
-    rule doWriteData (state == BP_WRITE_DATA);
+    rule doWriteData (state == BP_WRITE_DATA && oc_wr_grant_w);
         let ct = activeReq.data[burstIdx];
         Bool last = (burstIdx == fromInteger(iL1Line - 1));
 
         axiDataBuf.ifc_S.i_W.enq(AXI4_W {
-            wdata: pack(ct.t), wstrb: ~0, wlast: last, wuser: 0
+            wdata: pack(ct.t), wstrb: activeReq.writeMask[burstIdx] == 1 ? ~0 : 0, wlast: last, wuser: 0
         });
         axiMetaBuf.ifc_S.i_W.enq(AXI4_W {
-            wdata: packTileMeta(ct.st, ct.t_st), wstrb: ~0, wlast: last, wuser: 0
+            wdata: packTileMeta(ct.st, ct.t_st, ct.et), wstrb: activeReq.writeMask[burstIdx] == 1 ? ~0 : 0, wlast: last, wuser: 0
         });
 
         if (last)
@@ -986,7 +1009,7 @@ module mkL2CacheBypass (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPo
                       && axiMetaBuf.ifc_S.o_B.notEmpty);
         axiDataBuf.ifc_S.o_B.deq;
         axiMetaBuf.ifc_S.o_B.deq;
-        portRespQs[grantedPort].enq(CacheLineResp { data: replicate(defaultCacheTile()) });
+        portRespQs[grantedPort].enq(CacheLineResp { data: replicate(defaultCacheTile()), txn: activeReq.txn });
         state <= BP_IDLE;
     endrule
 
@@ -1016,7 +1039,7 @@ module mkL2CacheBypass (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPo
     interface toOffChip_Meta = axiMetaBuf.ifc_M;
 
     method Bool offchip_read_credit_wanted() = (state == BP_SEND_AXI_READ);
-    method Bool offchip_write_credit_wanted() = (state == BP_SEND_AXI_WRITE);
+    method Bool offchip_write_credit_wanted() = (state == BP_WRITE_DATA);
     method Action offchip_read_credit_grant(Bool g);
         oc_rd_grant_w <= g;
     endmethod
@@ -1044,9 +1067,9 @@ module mkL2CacheBypass (L2Cache#(l2LineSize, l1LineSize, numSets, numWays, numPo
         $display("| Total:   %6d", total);
         $display("| Cycles:  %6d total, %0d busy (%0d%% utilization)",
                  ctr_total_cycles, ctr_busy_cycles,
-                 (ctr_total_cycles > 0) ? (ctr_busy_cycles * 100 / ctr_total_cycles) : 0);
+                 (ctr_total_cycles > 0) ? (ctr_busy_cycles * 100 / l2StatsDenominator(ctr_total_cycles)) : 0);
         if (total > 0)
-            $display("| Avg cycles/access: %0d", ctr_busy_cycles / total);
+            $display("| Avg cycles/access: %0d", ctr_busy_cycles / l2StatsDenominator(total));
         $display("| Per-port requests:");
         for (Integer p = 0; p < iNumPorts; p = p + 1)
             $display("|   Port %0d: %0d requests", p, ctr_port_reqs[p]);

@@ -729,7 +729,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
                    dam_max_cycles: int = 1_000_000,
                    dam_timeout_secs: float = 600, dam_scalar_bits: int = 1,
                    dam_opt_level: int = 2, dam_link_mode: str = 'ordinary',
-                   dam_force_rebuild: bool = False) -> tuple[bool, Path | None]:
+                   dam_force_rebuild: bool = False,
+                   cache_memory: bool = False) -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
     Returns (success, bluesim_log_path).  The log is written to
@@ -749,6 +750,9 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     lives in its own tree and has to be compiled rather than reused.
     """
     print("\n[stage: elasticy]" + ("  (FPGA mode)" if fpga else ""))
+    if fpga and cache_memory:
+        print('  error: cache backend is supported in simulation, not the FPGA shell', file=sys.stderr)
+        return False, None
     if backend not in ('bluesim', 'dam') or (backend == 'dam' and (fpga or chiplets is None)):
         print('  error: DAM backend requires chiplet mode and cannot run FPGA', file=sys.stderr)
         return False, None
@@ -782,14 +786,23 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         # the same design the placer used, so the three fabric models (BSV, hwsim,
         # validator) cannot drift apart.
         encoder_env["ELASTICY_DESIGN"] = str(chiplets.resolved_design()[1])
-    rc = run(
-        [*native_make(), "lightning",
-         f"TOPFILE={packed_bsv}",
-         "TOPMODULE=mkPackedConfigsSmoke",
-         *defs],
-        cwd=elasticy_dir,
-        env=encoder_env,
-    )
+    # The encoder writes elasticy/instructions.hex, shared by every run in this
+    # tree. Hold a lock from encoding until this run has its own copy, or a
+    # parallel run's program (same length, different tiles) silently replaces it.
+    import fcntl
+    with open(elasticy_dir / 'instructions.hex.lock', 'w') as encode_lock:
+        fcntl.flock(encode_lock, fcntl.LOCK_EX)
+        rc = run(
+            [*native_make(), "lightning",
+             f"TOPFILE={packed_bsv}",
+             "TOPMODULE=mkPackedConfigsSmoke",
+             *defs],
+            cwd=elasticy_dir,
+            env=encoder_env,
+        )
+        if rc == 0 and backend == 'dam':
+            (out_dir / 'step').mkdir(parents=True, exist_ok=True)
+            shutil.copy2(elasticy_dir / 'instructions.hex', out_dir / 'step' / 'instructions.hex.encoded')
     if rc != 0:
         return False, None
 
@@ -799,20 +812,31 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
             return dam_backend.run(out_dir, chiplets, repo_root=REPO_ROOT,
                                    max_cycles=dam_max_cycles, timeout_secs=dam_timeout_secs,
                                    scalar_bits=dam_scalar_bits, opt_level=dam_opt_level, link_mode=dam_link_mode,
-                                   force_rebuild=dam_force_rebuild)
+                                   force_rebuild=dam_force_rebuild,
+                                   cache_memory=cache_memory)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f'  [dam] failed: {exc}', file=sys.stderr)
             bluesim_log.write_text(f'ERROR: DAM backend: {exc}\n')
             return False, bluesim_log
 
+    cache_defs = [f'MEMORY_BACKEND={"cache" if cache_memory else "pmu"}']
+    if cache_memory:
+        cache_cfg = os.environ.get('CACHE_CFG', 'CACHE_CFG_PMU_MATCH CACHE_NO_FETCH_WA')
+        cache_defs += ['BSC_DEFS=' + ' '.join('-D ' + name for name in cache_cfg.replace(',', ' ').split()),
+                       'BSC_COMP_FLAGS=-aggressive-conditions -no-warn-action-shadowing -steps 400000000 -steps-max-intervals 80 +RTS -K3G -RTS -cpp']
+
+
     if chiplets:
         # Run from the program directory: both instructions and metadata are local.
         # Compile the production model; experimental generated patches are never used.
-        tag = f'chiplets_{chiplets.grid_x}x{chiplets.grid_y}_n{chiplets.grid_n}'
+        tag = f'chiplets_{chiplets.grid_x}x{chiplets.grid_y}_n{chiplets.grid_n}_{"cache" if cache_memory else "pmu"}'
         binary_dir = elasticy_dir / 'build' / 'bin' / tag
         build = [*native_make(), 'b_compile', 'b_link',
                  'TOPFILE=src/System/ChipletSystem.bsv', 'TOPMODULE=mkChipletSystemTest',
-                 *defs, f'B_SIM_BUILD_DIR=build/bluesim/{tag}', f'BIN_DIR={binary_dir}']
+                 *[arg for arg in defs if not arg.startswith('BSC_DEFS=')],
+                 *[arg for arg in cache_defs if not arg.startswith('BSC_DEFS=')],
+                 'BSC_DEFS=' + ' '.join(arg.split('=', 1)[1] for arg in defs + cache_defs if arg.startswith('BSC_DEFS=')),
+                 f'B_SIM_BUILD_DIR=build/bluesim/{tag}', f'BIN_DIR={binary_dir}']
         if run(build, cwd=elasticy_dir, env={'LC_ALL': 'C', 'LANG': 'C'}) != 0:
             return False, None
         run_dir = prepare_bluesim_data(out_dir)
@@ -832,12 +856,25 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     # `make b_sim` only RUNS the binary, so the default arm builds first
     # (incremental no-op when up to date, required after a clean build tree).
     # The --fpga arm uses `lightning`, which compiles as part of the same target.
+    # Make keys artifacts by backend and all preprocessor definitions.
+
     if not fpga:
-        print("  Phase B: building full system simulator")
+        print("  Phase B: building full system simulator"
+              + (" (cache memory backend)" if cache_memory else ""))
+        # b_compile_mono for the cache backend, b_compile otherwise. b_compile
+        # builds each .bsv separately with BSC_SINGLE, which has no -u, so it
+        # cannot chase an import it has no .bo for; L2Cache and OffChipMemory
+        # pull in bsc-contrib's AMBA/Semi_FIFOF, which gen_bsv_deps.py does not
+        # scan, and the build dies with S0003 "Cannot find the binary file".
+        # b_compile_mono uses one invocation with -u and compiles them on
+        # demand. See the note above the cache_elab_* targets in
+        # elasticy/Makefile.
+        compile_target = "b_compile_mono" if cache_memory else "b_compile"
         rc = run(
-            [*native_make(), "b_compile", "b_link",
+            [*native_make(), compile_target, "b_link",
              "TOPFILE=src/System/ModernHeteroSystem.bsv",
-             "TOPMODULE=mkModernHeteroSystemTest"],
+             "TOPMODULE=mkModernHeteroSystemTest",
+             *cache_defs],
             cwd=elasticy_dir,
             env={"LC_ALL": "C", "LANG": "C"},
         )
@@ -854,10 +891,10 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         print("  Phase B: full system simulation")
         phase_b = [*native_make(), "b_sim",
                    "TOPFILE=src/System/ModernHeteroSystem.bsv",
-                   "TOPMODULE=mkModernHeteroSystemTest"]
+                   "TOPMODULE=mkModernHeteroSystemTest",
+                   *cache_defs]
     run_dir = prepare_bluesim_data(out_dir)
     phase_b.append(f"SIM_WORK_DIR={run_dir}")
-
     rc = run(
         phase_b,
         cwd=elasticy_dir,
@@ -1162,6 +1199,12 @@ def main() -> None:
         help="Analysis: do not fail on cross-simulator cycle-span drift",
     )
     add_chiplet_arguments(parser)
+    parser.add_argument('--memory-backend', choices=('pmu', 'cache'), default=None,
+                        help='Memory implementation to compile and run (default: pmu). Cache uses nonblocking L1 and banked L2.')
+    parser.add_argument('--cache-memory', action='store_true',
+                        help='Build every PMU tile with the cache memory backend (CachePMU + '
+                             'the chip-wide L2) instead of the linked-storage PMU. Uses a '
+                             'separate build tree and binary so it cannot collide with a PMU build.')
     parser.add_argument('--elasticy-backend', choices=('bluesim', 'dam'), default='bluesim',
                         help='Hardware simulation backend (default: bluesim; dam requires chiplets)')
     parser.add_argument('--dam-force-rebuild', action='store_true',
@@ -1175,6 +1218,9 @@ def main() -> None:
     parser.add_argument('--dam-timeout-secs', type=float, default=600,
                         help='DAM wall timeout, including worker startup (default: 600)')
     args = parser.parse_args()
+    if args.cache_memory and args.memory_backend == 'pmu':
+        parser.error('--cache-memory conflicts with --memory-backend pmu')
+    args.cache_memory = args.cache_memory or args.memory_backend == 'cache'
     chiplets = resolve_chiplets(args, parser)
     if args.elasticy_backend == 'dam' and (chiplets is None or args.fpga):
         parser.error('--elasticy-backend dam requires --chiplets and cannot be combined with --fpga')
@@ -1305,6 +1351,7 @@ def main() -> None:
 
     if run_all or args.e:
         e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga, chiplets=chiplets,
+                                            cache_memory=args.cache_memory,
             backend=args.elasticy_backend, dam_max_cycles=args.dam_max_cycles,
             dam_timeout_secs=args.dam_timeout_secs, dam_scalar_bits=args.dam_scalar_bits,
             dam_opt_level=args.dam_opt_level, dam_link_mode=args.dam_link_mode,

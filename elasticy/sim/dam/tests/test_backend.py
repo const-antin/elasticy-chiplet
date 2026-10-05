@@ -25,7 +25,7 @@ def cache(tmp_path, monkeypatch):
     builds = []
 
     def build(repo, directory, grid_n, opt, scalar_bits=1, link_mode="ordinary", *, transport_mode='legacy', grid_x=2, grid_y=2,
-              design_path=None, node_class=None):
+              design_path=None, node_class=None, cache_memory=False, l2_node=False, l2_bypass=False):
         builds.append((node_class or grid_n, opt, transport_mode, grid_x, grid_y))
         for name in dam.artifact_names():
             (directory / name).write_text('compiled artifact')
@@ -36,7 +36,7 @@ def cache(tmp_path, monkeypatch):
         hybrid = transport_mode == 'hybrid'
         spill_width, spill_height = dam.spill_size(design, node, transport_mode)
         metadata = {
-            'grid_n': grid_n, 'protocol_version': 7, 'scalar_bits': scalar_bits,
+            'grid_n': grid_n, 'protocol_version': 8, 'scalar_bits': scalar_bits,
             'opt_level': opt, 'link_mode': link_mode, 'transport_mode': int(hybrid),
             'grid_x': grid_x, 'grid_y': grid_y, 'width': width, 'height': height,
             'spill_width': spill_width, 'spill_height': spill_height,
@@ -522,6 +522,8 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     commands = []
     def compile_fake(command, **kwargs):
         commands.append(command)
+        if '-u' in command:
+            (output / 'bsv/BSV_PMU.bo').write_text('compiled PMU package')
         if '-o' in command:
             artifact = Path(command[command.index('-o')+1])
             artifact.write_text('fake artifact')
@@ -542,7 +544,7 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     assert 'NODE_LAYOUT' in elaboration
     assert 'typedef 2 LAYOUT_IC_WIDTH;' in (output / 'layout/NodeLayout.bsv').read_text()
     manifest = json.loads((output / 'model.json').read_text())
-    assert manifest['protocol_version'] == 7
+    assert manifest['protocol_version'] == 8
     assert manifest['node_class'] == node.class_key()
 
 

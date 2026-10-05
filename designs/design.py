@@ -218,6 +218,66 @@ class Design:
                 out.append(Node(cx, cy, x0, y0, w, h, tiles))
         return out
 
+    # ------------------------------------------------------------ cache nodes
+    # The cache backend needs one chip-wide L2, and a fabric node cannot hold
+    # it: each sees only its own tiles, so an in-node mkL2Subsystem would be a
+    # bank rather than the chip's L2, and the machine would then depend on how
+    # many processes the simulation used. The L2 gets a node of its own.
+    #
+    # Everything here is opt-in. With cache=False these return nothing and the
+    # PMU path is untouched, which is what lets the two backends share one
+    # design file.
+
+    def cache_lanes_per_node(self) -> int:
+        """One lane out for a request, one back for a response."""
+        return 2
+
+    def l2_node_index(self) -> int:
+        """The L2 sits after every fabric node, so fabric indices are unchanged."""
+        return len(self.nodes())
+
+    def cache_lane_base(self, node: Node, transport_mode: str = 'legacy') -> int:
+        """First physical lane of a fabric node's cache seam pair.
+
+        Cache lanes follow every other plane -- the transport's data/credit
+        (legacy) or five hybrid planes, then the six spill planes -- so they
+        cannot collide with mesh or spill lanes however the partition is
+        shaped. DamCacheLaneBase in DamNodeProtocol.bsv must agree.
+        """
+        planes = 5 if transport_mode == 'hybrid' else 2
+        w, h = self.spill_size(node)
+        return planes * 2 * (node.width + node.height) + SPILL_PLANES * 2 * (w + h)
+
+    def l2_cache_lane_base(self) -> int:
+        """First seam lane on the L2 node.
+
+        The L2 node declares a nominal 1x1 geometry with no spill slice, so the
+        bridge reserves 8 (legacy) or 20 (hybrid) mesh lanes it never uses and
+        the seams sit above both. CACHE_L2_LANE_BASE in L2Node.bsv must agree,
+        or the generated links address lanes the node is not listening on.
+        """
+        return 24
+
+    def l2_node_lanes(self) -> int:
+        return self.l2_cache_lane_base() + self.cache_lanes_per_node() * len(self.nodes())
+
+    def cache_links(self, transport_mode: str = 'legacy') -> list[tuple[int, int, int, int]]:
+        """Directed physical links joining each fabric node's cache lanes to the L2 node.
+
+        Appended to the physical mesh links after the transport expansion
+        (backend.design_links), so the lane numbers here are already physical;
+        the driver's routing is a flat list of (src node, src lane, dst node,
+        dst lane) and is not mesh-specific.
+        """
+        l2 = self.l2_node_index()
+        base = self.l2_cache_lane_base()
+        out = []
+        for index, node in enumerate(self.nodes()):
+            req = self.cache_lane_base(node, transport_mode)
+            out.append((index, req, l2, base + 2 * index))
+            out.append((l2, base + 2 * index + 1, index, req + 1))
+        return out
+
     def node_classes(self) -> dict[str, list[Node]]:
         """Distinct compiled models, keyed by local tile map, in first-seen order."""
         classes: dict[str, list[Node]] = {}

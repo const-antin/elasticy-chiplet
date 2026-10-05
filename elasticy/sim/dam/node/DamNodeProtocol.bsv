@@ -1,10 +1,13 @@
 package DamNodeProtocol;
 import Parameters::*;
+import CacheGrantDecode::*;
 import InterconnectTypes::*;
 import HybridVCTypes::*;
 import ModernHeteroSystemImports::*;
 import PMUTypes::*;
+`ifdef NODE_LAYOUT
 import NodeLayout::*;
+`endif
 
 // BSC 2025.07 needs literal BDPI widths. Select the minimal word envelope
 // from the same scalar-width macro used by Parameters.bsv. Undefined selectors
@@ -28,11 +31,17 @@ import NodeLayout::*;
 // transport's own. The hybrid envelope already holds PMUNocBits.
 `ifdef NODE_LAYOUT
 `define DAM_SPILL_LANES
+`define DAM_SPILL_ENVELOPE
+`endif
+// The shared L2 node has no tile map, but every node of a run must carry the
+// same envelope, so a one-chip design's L2 node selects the spill wire too.
+`ifdef DAM_L2_SPILL_ENVELOPE
+`define DAM_SPILL_ENVELOPE
 `endif
 `ifdef HYBRID_VC
 typedef `DAM_SELECT_HYBRID(`SIM_SCALAR_BITS) WireBits;
 typedef 5 DamPlanes;
-`elsif DAM_SPILL_LANES
+`elsif DAM_SPILL_ENVELOPE
 typedef `DAM_SELECT_SPILL(`SIM_SCALAR_BITS) WireBits;
 typedef 2 DamPlanes;
 `else
@@ -53,6 +62,20 @@ typedef 0 DamSpillHeight;
 `endif
 typedef TMul#(2,TAdd#(DamSpillWidth,DamSpillHeight)) DamSpillPlaneLanes;
 typedef TMul#(6,DamSpillPlaneLanes) DamSpillLaneCount;
+// Cache seam lanes after every plane, spill included. The cache backend adds a
+// request/response pair to the shared L2; everything else has none. The node
+// reports the total in its hello, which already carries a lane count, so the
+// frame does not change. Must match Design.cache_lane_base in designs/design.py.
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+typedef 2 DamExtraLanes;
+`else
+typedef 0 DamExtraLanes;
+`endif
+`else
+typedef 0 DamExtraLanes;
+`endif
+typedef TAdd#(DamLaneCount, DamSpillLaneCount) DamCacheLaneBase;
 `ifndef DAM_CONFIG_BITS
 `define DAM_CONFIG_BITS 8192
 `endif
@@ -63,13 +86,14 @@ import "BDPI" function ActionValue#(Bit#(64)) node_corner();
 // v6 = the v5 transport descriptor plus the chip-wide off-chip grants word in
 // the request header (GH #49). The two landed on "5" independently, so the
 // merged frame layout takes its own number rather than overloading theirs.
-// v7 adds the spill grid (0x0 without spill lanes) and node_spill_origin.
-import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v7(
+// v7 adds the spill grid (0x0 without spill lanes) and node_spill_origin;
+// v8 adds opcode 5, which prints the final statistics once after the run.
+import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v8(
     Bit#(32) dataWords, Bit#(32) configWords, Bit#(32) width, Bit#(32) height,
     Bit#(32) mode, Bit#(32) dataBits, Bit#(32) controlBits,
     Bit#(32) dataVCs, Bit#(32) dataDepth, Bit#(32) controlDepth,
     Bit#(32) skidSlots, Bit#(32) gridX, Bit#(32) gridY,
-    Bit#(32) spillWidth, Bit#(32) spillHeight);
+    Bit#(32) spillWidth, Bit#(32) spillHeight, Bit#(32) extraLanes);
 // Read with node_location: [15:0] spill x origin, [31:16] y origin,
 // [35:32] adjacent nodes left/right/top/bottom.
 import "BDPI" function ActionValue#(Bit#(64)) node_spill_origin();
@@ -78,6 +102,16 @@ import "BDPI" function Action node_output(Bit#(32) lane, Bit#(WireBits) data);
 import "BDPI" function ActionValue#(Bit#(ConfigBits)) node_config();
 import "BDPI" function Action node_end(Bit#(64) cycle, Bit#(32) status,
     Bit#(1024) received, Bit#(1024) sent);
+
+// Published v8 retains the v6 command ABI: opcode in word 0 and two
+// eight-client masks in word 1. Decode fabric and L2 grants together; the
+// historical experimental wide-mask v7 layout is incompatible with this ABI.
+function Bit#(8) damOffchipReadGrants(Bit#(2112) command);
+    return cacheReadGrants(command);
+endfunction
+function Bit#(8) damOffchipWriteGrants(Bit#(2112) command);
+    return cacheWriteGrants(command);
+endfunction
 
 function ActionValue#(Bit#(2112)) damBegin()
 `ifdef HYBRID_VC
@@ -89,23 +123,57 @@ function ActionValue#(Bit#(2112)) damBegin()
 `endif
     return actionvalue
 `ifdef HYBRID_VC
-        let command <- node_begin_v7(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
             fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
             fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridDataVCs)),
             fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
-            fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)));
+            fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)),
+            fromInteger(valueOf(DamExtraLanes)));
 `else
-        let command <- node_begin_v7(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             0,fromInteger(valueOf(SizeOf#(VCDataFlit))),fromInteger(valueOf(SizeOf#(VCCreditFlit))),
             0,0,0,0,fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
-            fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)));
+            fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)),
+            fromInteger(valueOf(DamExtraLanes)));
 `endif
         return command;
     endactionvalue;
 endfunction
+
+// Begin-cycle for the L2 node.
+//
+// Nominal 1x1 geometry with no spill slice: the bridge reserves DamPlanes *
+// 2*(1+1) mesh lanes the L2 never uses, and the seams sit above them at
+// `base`. The transport descriptor is IDENTICAL to a fabric node's, because
+// the driver requires every node model of a run to agree on the ABI widths;
+// node_input and node_output are typed on the shared WireBits anyway, so the
+// envelope describes the wire and the L2 simply uses less of it.
+function Integer damL2MeshLanes() = valueOf(DamPlanes) * 4;
+
+function ActionValue#(Bit#(2112)) damL2Begin(Integer base, Integer channels);
+    return actionvalue
+`ifdef HYBRID_VC
+        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
+            fromInteger((valueOf(ConfigBits)+31)/32), 1, 1,
+            1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
+            fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
+            fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridDataVCs)),
+            fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
+            0, 0, fromInteger(base + 2 * channels - damL2MeshLanes()));
+`else
+        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
+            fromInteger((valueOf(ConfigBits)+31)/32), 1, 1,
+            0,fromInteger(valueOf(SizeOf#(VCDataFlit))),fromInteger(valueOf(SizeOf#(VCCreditFlit))),
+            0,0,0,0,fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
+            0, 0, fromInteger(base + 2 * channels - damL2MeshLanes()));
+`endif
+        return command;
+    endactionvalue;
+endfunction
+
 endpackage

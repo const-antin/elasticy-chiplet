@@ -1,0 +1,32 @@
+{
+  "files": {
+    "elasticy/src/SCU/Configs.bsv": {
+      "original_sha256": "1db054a0b73007dcdc96633c176b76fd6070ea81f47ab562eb86f2cd5c1961ec",
+      "candidate_sha256": "4c0f5c3efaa5af86f0b20910ba1134063b04887f48fe4ab4d8e65023b5b7ad99",
+      "native_accepted_donor_sha256": "e23eedb8cdaebdf2a4feac146cf544b1a98bce04a8c7d984354c0d44315ed156",
+      "scope": "parallel256 widening; current Order16 preserved"
+    },
+    "elasticy/src/Parameters.bsv": {
+      "original_sha256": "36e6f9e3c230d05e2c609be4c94bca5faad2daaae2619e8eb7da8ce52f010731",
+      "candidate_sha256": "cec337b7bd94db0f2e1bc2fc6d95f582f00f23bb7f5de676a35c0a19204f4a7e",
+      "native_accepted_donor_sha256": "cec337b7bd94db0f2e1bc2fc6d95f582f00f23bb7f5de676a35c0a19204f4a7e",
+      "scope": "exact native-accepted source bytes"
+    },
+    "elasticy/src/SMU/BSV_PMU.bsv": {
+      "original_sha256": "812ec72911e345452bb6d9df6fc085fdd1c1dc511bd6c9fd28fa8d3f499f4a94",
+      "candidate_sha256": "38ae24aec2822b256f02492ec93db54e05abab75d463f0f94d3da2bbdec72ec4",
+      "native_accepted_donor_sha256": "38ae24aec2822b256f02492ec93db54e05abab75d463f0f94d3da2bbdec72ec4",
+      "scope": "exact native-accepted source bytes"
+    },
+    "elasticy/src/SMU/CachePMU.bsv": {
+      "original_sha256": "8b5c7cb4e4769b85db602c579e0612027776e37af609c9672a11525ade4d25b2",
+      "candidate_sha256": "a6bfc9d2a5a1081b6ae30c57b3569ed074bef1039a9487df869b5d99196a705a",
+      "native_accepted_donor_sha256": "a6bfc9d2a5a1081b6ae30c57b3569ed074bef1039a9487df869b5d99196a705a",
+      "scope": "exact native-accepted source bytes"
+    }
+  },
+  "scope": "Narrow local review patch only; no source mutation or promotion. Configs preserves current Order16 and adds exact accepted Parallel16 fields. Combined current tree requires its own gate, not relabeled historical native proof.",
+  "ordinary_evidence_manifest_sha256": "741669405381ef7f6f2b991dd91d587e5def8998a068e88422b826d290be9157",
+  "cache_evidence_manifest_sha256": "9e237ae3e8f065adb7d0e170331b86665872d1a0aaa945c2a0e6c05adefa6273",
+  "patch_sha256": "3da054512b8307814a5a6fb62b1e1eaf6cfa0f6ddf5406f8ba012dc2a00491b3"
+}

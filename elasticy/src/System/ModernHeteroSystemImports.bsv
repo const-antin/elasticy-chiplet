@@ -25,7 +25,26 @@ typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
 typedef TAdd#(NUM_PMU, TMul#(3, NUM_MMU)) NUM_SPILL_ENDPOINTS;
 // Embedded buffers share one fair credit client per MMU group.
-typedef TAdd#(NUM_IO, TAdd#(NUM_PMU, NUM_MMU)) OFFCHIP_CREDIT_CLIENTS;
+typedef TAdd#(NUM_IO, TAdd#(NUM_PMU, NUM_MMU)) OFFCHIP_ENDPOINT_CLIENTS;
+`ifdef USE_CACHE_MEMORY
+`ifdef NODE_LAYOUT
+`ifndef CACHE_LOCAL_L2
+// Under NODE_LAYOUT the shared L2 lives in its own node and registers as a
+// client there, so this node adds no slot for it. The per-endpoint slots stay
+// allocated even though cache-backed endpoints never want credit, so that the
+// DAM external pool's (node, client) flattening is identical for both backends.
+typedef OFFCHIP_ENDPOINT_CLIENTS OFFCHIP_CREDIT_CLIENTS;
+`else
+// Single-node design: the node is the chip, so it owns the L2 and needs its slot.
+typedef TAdd#(OFFCHIP_ENDPOINT_CLIENTS, 1) OFFCHIP_CREDIT_CLIENTS;
+`endif
+`else
+// Whole-chip build: mkL2Subsystem is local and takes the slot after the MMUs.
+typedef TAdd#(OFFCHIP_ENDPOINT_CLIENTS, 1) OFFCHIP_CREDIT_CLIENTS;
+`endif
+`else
+typedef OFFCHIP_ENDPOINT_CLIENTS OFFCHIP_CREDIT_CLIENTS;
+`endif
 typedef 2 OFFCHIP_READ_REFILL_PER_CYCLE;
 typedef 1 OFFCHIP_WRITE_REFILL_PER_CYCLE;
 typedef 2 OFFCHIP_READ_BUCKET_MAX;

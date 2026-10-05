@@ -1,0 +1,46 @@
+--- a/elasticy/sim/dam/node/DamNodeProtocol.bsv
++++ b/elasticy/sim/dam/node/DamNodeProtocol.bsv
+@@ -102,6 +102,16 @@
+ import "BDPI" function Action node_end_v7(Bit#(64) cycle, Bit#(32) status,
+     Bit#(1024) received, Bit#(1024) sent, Bit#(32) readWants, Bit#(32) writeWants);
+ 
++// v7+ packs the pool's 28 read and 28 write grants above the 8-bit opcode.
++// Fabric workers and the shared L2 must decode the same production bridge
++// frame. In particular L2 client 0 is at bits 8 and 36, not bits 32 and 40.
++function Bit#(28) damOffchipReadGrants(Bit#(2112) command);
++    return command[35:8];
++endfunction
++function Bit#(28) damOffchipWriteGrants(Bit#(2112) command);
++    return command[63:36];
++endfunction
++
+ function ActionValue#(Bit#(2112)) damBegin()
+ `ifdef HYBRID_VC
+     provisos (Add#(TMax#(SizeOf#(HybridDataFlit), SizeOf#(HybridControl)),
+--- a/elasticy/sim/dam/node/L2Node.bsv
++++ b/elasticy/sim/dam/node/L2Node.bsv
+@@ -347,8 +347,10 @@
+     (* no_implicit_conditions, fire_when_enabled *)
+     rule offchip_grants;
+         Bit#(2112) cmd = fromMaybe(0, frame.wget);
+-        l2.offchip_read_credit_grant(cmd[32] == 1);
+-        l2.offchip_write_credit_grant(cmd[40] == 1);
++        let read_grants = damOffchipReadGrants(cmd);
++        let write_grants = damOffchipWriteGrants(cmd);
++        l2.offchip_read_credit_grant(read_grants[0] == 1);
++        l2.offchip_write_credit_grant(write_grants[0] == 1);
+     endrule
+ `else
+     rule offchip_local_grants;
+--- a/elasticy/sim/dam/node/NodeWorker.bsv
++++ b/elasticy/sim/dam/node/NodeWorker.bsv
+@@ -113,7 +113,8 @@
+     // The pool still arbitrates once per shared hardware cycle.
+     rule offchip_apply_grants (isValid(frame.wget));
+         Bit#(2112) cmd = fromMaybe(0, frame.wget);
+-        sys.offchip_grants(zeroExtend(cmd[35:8]), zeroExtend(cmd[63:36]));
++        sys.offchip_grants(zeroExtend(damOffchipReadGrants(cmd)),
++                           zeroExtend(damOffchipWriteGrants(cmd)));
+     endrule
+ `endif
+     rule set_location (isValid(frame.wget) && opcode == 4);

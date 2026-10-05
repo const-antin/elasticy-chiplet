@@ -8,6 +8,11 @@ import ReconfigurableMatmulUnit::*;
 import ReconfigurableMemoryUnit::*;
 import PMUTypes::*;
 import PMUSpillPort::*;
+`ifdef USE_CACHE_MEMORY
+import ClientServer::*;
+import CacheTypes::*;
+import CacheImports::*;
+`endif
 import Configs::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -498,6 +503,9 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
             method Action offchip_write_credit_grant(Bool g); write_grants[b] <= g; endmethod
             method Bool has_remote_output() = buffers[b].has_remote_output();
             method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = buffers[b].set_spill_origin(x, y, cross_dirs);
+`ifdef USE_CACHE_MEMORY
+            interface toL2 = buffers[b].toL2;
+`endif
             method Bool all_outputs_end_token_dequeued() = spill_completion[b];
         endinterface;
     endfunction
