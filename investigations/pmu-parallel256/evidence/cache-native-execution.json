@@ -1,0 +1,22 @@
+{
+  "command": [
+    "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-parallel256-native-20261004/build/unit"
+  ],
+  "cwd": "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-parallel256-native-20261004/build",
+  "pid": 486414,
+  "initial_native_identity": {
+    "pid": 486414,
+    "start_ticks": 1979324070,
+    "session_id": 486414,
+    "state": "D",
+    "observed_command": [
+      "/bin/sh",
+      "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-parallel256-native-20261004/build/unit"
+    ]
+  },
+  "observed_exit_code": 0,
+  "observation_error": null,
+  "native_signals": 0,
+  "log": "/home/hossfeld/codex-runs/isca-all-results-20261002/cache-parallel256-native-20261004/native.log",
+  "log_sha256": "945a6dc52337cc07aaa007c2922b6bddb60475a4da5c8466a2dc0a66c4c2cdd2"
+}

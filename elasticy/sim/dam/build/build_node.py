@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import platform
 import shutil
@@ -20,7 +21,7 @@ DESIGNS = ELASTICY.parent / 'designs'
 # the off-chip grants word (GH #49); 6 is the first number that names exactly
 # one frame layout, so a pre-merge model is rejected at the handshake. 7 adds
 # the PMU spill slice to the hello and the location frame.
-PROTOCOL = 7
+PROTOCOL = 8
 HELLO_WORDS = 18
 sys.path.insert(0, str(DESIGNS))
 
@@ -28,6 +29,39 @@ sys.path.insert(0, str(DESIGNS))
 def system_source_slots(design):
     """Four physical source ports per instantiated resource; Rsv has none."""
     return 4 * sum(sum(node.counts().values()) for node in design.nodes())
+
+
+def memory_endpoints(node) -> int:
+    """Memory endpoints a node holds: standalone PMUs plus three buffers per MMU."""
+    return sum(1 if t == 'PMU' else 3 if t == 'MMU' else 0 for row in node.tiles for t in row)
+
+
+# On-chip sets per endpoint that a build provisions (SETS_C in Parameters.bsv).
+# DAM_PMU_SETS limits it at run time; the cache is built for the largest split.
+BUILT_PMU_SETS = 128
+
+
+def cache_flags(design, *, l2_bypass: bool = False):
+    """Cache geometry of a build, sized for every run-time configuration.
+
+    At run time each endpoint's capacity is 8 tiles per DAM_PMU_SETS set;
+    DAM_CACHE_L1_PERCENT keeps 25/50/75/100% of it in the private L1 and pools
+    the rest of the chip's total in the shared L2, and DAM_CACHE_HINTS turns
+    deallocation hints on or off. The L1 is therefore built at 100% of the
+    provisioned sets and the banked L2 at the largest pooled remainder (the
+    25% split); both index only the sets the run uses. The 100% split has no
+    L2 at all, which is a separate bypass model of the L2 node only.
+    Write-validate allocation is feat/cache-banked's validated policy.
+    """
+    endpoints = sum(memory_endpoints(n) for n in design.nodes())
+    per_endpoint = 8 * BUILT_PMU_SETS
+    flags = ['-D', 'CACHE_NO_FETCH_WA', '-D', f'CACHE_CHIP_ENDPOINTS={endpoints}',
+             '-D', f'CACHE_L1_TILES={per_endpoint}']
+    if l2_bypass:
+        flags += ['-D', 'L2_BYPASS']
+    else:
+        flags += ['-D', f'CACHE_L2_TILES={endpoints * per_endpoint * 3 // 4}']
+    return flags
 
 
 def descriptor(build, helper):
@@ -90,6 +124,16 @@ def main():
                         help='legacy GRID_N-derived layout: every node is one (2n+1)x(2n+2) tile')
     source.add_argument('--design', type=Path,
                         help='design file whose tile map defines the layout (designs/README.md)')
+    parser.add_argument('--cache-memory', action='store_true',
+                        help='Build PMU tiles with the cache memory backend (CachePMU plus the '
+                             'chip-wide L2) instead of the linked-storage PMU.')
+    parser.add_argument('--l2-node', action='store_true',
+                        help="Build the shared L2 node for --design instead of a fabric node. "
+                             "It holds one mkL2Subsystem and no tiles, and answers one seam per "
+                             "fabric node. Requires --cache-memory.")
+    parser.add_argument('--l2-bypass', action='store_true',
+                        help='Build the shared L2 node without an L2 (all capacity in the '
+                             'L1s: DAM_CACHE_L1_PERCENT=100). Requires --l2-node.')
     parser.add_argument('--node-class', help='which node class of --design to compile; '
                                              'required when the design has more than one')
     parser.add_argument('--grid-x', type=int, default=2)
@@ -105,6 +149,12 @@ def main():
         parser.error('--grid-n must be 1..31 (local geometry must fit 64x64)')
     if args.node_class and not args.design:
         parser.error('--node-class only applies to --design')
+    if args.l2_node and not (args.design and args.cache_memory):
+        parser.error('--l2-node requires --design and --cache-memory')
+    if args.l2_bypass and not args.l2_node:
+        parser.error('--l2-bypass only applies to --l2-node')
+    if args.l2_node and args.node_class:
+        parser.error('--l2-node builds the shared L2, not a fabric node class')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
     design = node = None
@@ -115,7 +165,12 @@ def main():
         except design_lib.DesignError as error:
             parser.error(str(error))
         classes = design.node_classes()
-        if args.node_class:
+        if args.l2_node:
+            # The L2 has no tile map, so it has no node class and `node` stays
+            # None -- which also keeps it off the NODE_LAYOUT path, since it
+            # derives nothing from a local layout.
+            pass
+        elif args.node_class:
             if args.node_class not in classes:
                 parser.error(f'{args.design}: no node class {args.node_class!r}; '
                              f'it has {", ".join(classes)}')
@@ -130,10 +185,20 @@ def main():
             parser.error('hybrid designs require at least one resource unit (source ports)')
     elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
         parser.error('compiled global topology must fit 64x64')
-    width, height = (node.width, node.height) if node else (2*args.grid_n+1, 2*args.grid_n+2)
+    if args.l2_node:
+        # Nominal 1x1, matching damL2Begin. The L2 has no tiles, no mesh links
+        # and no spill slice; the seams sit above the reserved mesh lanes.
+        width, height = 1, 1
+    elif node:
+        width, height = node.width, node.height
+    else:
+        width, height = 2*args.grid_n+1, 2*args.grid_n+2
     # Spill lanes join one chip's node slices, after either transport's planes.
-    spill = design.spill_size(node) if design else (0, 0)
-    if (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 12*sum(spill) > 1024:
+    spill = design.spill_size(node) if design and node else (0, 0)
+    lane_total = (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 12*sum(spill)
+    if args.l2_node:
+        lane_total = design.l2_node_lanes()
+    if lane_total > 1024:
         parser.error('node exceeds 1024 boundary lanes')
     bsc = os.environ.get('BSC') or shutil.which('bsc')
     if not bsc:
@@ -153,10 +218,18 @@ def main():
               'architecture': platform.machine(),
               'transport_mode': int(args.transport_mode == 'hybrid'),
               'grid_x': args.grid_x, 'grid_y': args.grid_y,
+              'cache_memory': bool(args.cache_memory),
+              'cache_pmu_trace': bool(os.environ.get('CACHE_PMU_TRACE')),
+              'cache_cfg': os.environ.get('CACHE_CFG'),
+              'l2_node': bool(args.l2_node),
+              'l2_bypass': bool(args.l2_bypass),
               'design': design.name if design else None,
               'design_fingerprint': design.fingerprint() if design else None,
               'design_mode': design.mode if design else None,
-              'node_class': node.class_key() if node else None}
+              # 'l2' rather than None: fabric.rs checks each node's reported
+              # class against the one the config names, and the config has to
+              # name something for the L2 node.
+              'node_class': 'l2' if args.l2_node else (node.class_key() if node else None)}
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:
         parser.error('build directory belongs to a different hardware/compiler configuration')
@@ -177,13 +250,42 @@ def main():
                     *([] if darwin else ['-ldl'])], check=True)
     source_roots = [ELASTICY / tree for tree in ['src', 'res', 'bsc-contrib/Libraries']]
     layout_flags = []
-    if design is not None:
+    # The L2 node is deliberately excluded: it has no tile map to emit, and
+    # NODE_LAYOUT would make Parameters.bsv import a NodeLayout it has no use
+    # for. Its sizing comes from CACHE_* defines added further down instead.
+    if design is not None and not args.l2_node:
         import emit_bsv
         layout_dir = build / 'layout'
         layout_dir.mkdir(exist_ok=True)
         (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
         source_roots.append(layout_dir)
         layout_flags = ['-D', 'NODE_LAYOUT']
+        if args.cache_memory:
+            # The seam carries a GLOBAL PMU id so PMUs in different nodes cannot
+            # alias each other in the shared L2. It is derived from the PMU's
+            # absolute tile coordinates as ax*height + ay, which needs the chip
+            # height -- known here from the design, unknown inside a node. A
+            # build define, not a protocol field.
+            # The L2's port count and the seam's id folding are chip
+            # properties. A node's own LAYOUT_* constants describe only its
+            # slice, so both come from the design instead.
+            # The L2 is addressed as channel * pmus_per_node + local index, so
+            # its port vector is sized by that product rather than by the PMU
+            # count. Some ports go unused when nodes hold different numbers of
+            # PMUs; a dense map would need chip geometry inside the seam, which
+            # is what this arrangement exists to avoid.
+            per_node = max(memory_endpoints(n) for n in design.nodes())
+            chip_pmus = len(design.nodes()) * per_node
+            layout_flags += ['-D', f'CACHE_CHIP_HEIGHT={len(design.grid)}',
+                             '-D', f'CACHE_CHIP_WIDTH={len(design.grid[0])}',
+                             '-D', f'CACHE_CHIP_NUM_PMU={chip_pmus}',
+                             '-D', f'CACHE_PMUS_PER_NODE={per_node}']
+        if args.cache_memory and len(design.nodes()) == 1:
+            # This node IS the chip, so it owns the chip's L2: NUM_PMUS_X/Y
+            # already describe the whole fabric and L2MUX_NUM_PMU is the real
+            # PMU count. With several nodes each sees only its own tiles, so
+            # none may own it and the L2 needs a node of its own.
+            layout_flags += ['-D', 'CACHE_LOCAL_L2']
         if design.mode == 'non-chiplet':
             # One chip has one off-chip interface: the driver arbitrates a
             # single credit pool instead of every node owning a bucket (GH #49).
@@ -199,16 +301,83 @@ def main():
     common = ['+RTS', '-K3G', '-RTS', '-sim', '-bdir', str(bsv), '-simdir', str(cxx),
               '-steps', '20000000', '-steps-warn-interval', '5000000',
               '-info-dir', str(bsv), '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
+              # A rule BSC has scheduled so that it can never fire is almost
+              # always a bug, and it is the one bug that leaves no trace at
+              # runtime: the hardware just silently omits that behaviour. One
+              # of the L2 node's sixteen identical seam channels was dead this
+              # way for the length of a debugging session -- the beat reached
+              # the driver's channel, the rule could not take it, and the
+              # fabric deadlocked a few thousand cycles later with nothing in
+              # any log to say why. BSC had reported it as G0021 and nothing
+              # was reading warnings.
+              #
+              # Only on the cache backend, because the legacy PMU path has
+              # eight pre-existing ones that are artifacts rather than bugs:
+              # BSC splits BSV_PMU's phase7_store into 80 per-flag variants and
+              # the 8 suffixed _OOB are out-of-bounds arms unreachable by
+              # construction. Every live variant fires, and the PMU drains
+              # correctly -- it is the reference the cache reproduces exactly
+              # -- so promoting there would only break the baseline. Making it
+              # global means bounding that rule's dynamic index so the arms are
+              # never generated, which is shared PMU code and a separate job.
+              #
+              # (G0015, always_enabled methods that cannot be proven always
+              # called, is the same kind of warning and belongs here too once
+              # the existing ones are cleared.)
+              *(['-promote-warnings', 'G0021']
+                if args.cache_memory or args.l2_node else []),
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
               '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n or 1}',
               '-D', f'CHIPLET_GRID_X={args.grid_x}', '-D', f'CHIPLET_GRID_Y={args.grid_y}', *layout_flags,
+              *(['-D', 'USE_CACHE_MEMORY'] if args.cache_memory else []),
+              # Opt-in CachePMU tracing. Part of the cache key below: the source
+              # digest does not change when only the define is flipped, so
+              # without it a cached untraced model answers for a traced build.
+              *(['-D', 'CACHE_PMU_TRACE'] if os.environ.get('CACHE_PMU_TRACE') else []),
+              # Cache build options: a whitespace- or comma-separated LIST, so
+              # one run can select a geometry preset and a policy switch
+              # together -- "CACHE_CFG_1536L1 CACHE_NO_DEALLOC" is the sweep
+              # this exists for. A single name still works. Keyed into the
+              # identity below, because these change the hardware without
+              # changing any source file's digest.
+              *[flag for name in re.split(r'[\s,]+', os.environ.get('CACHE_CFG', '').strip())
+                     if name for flag in ('-D', name)],
               '-p', ':'.join(['+', str(ROOT), *paths])]
+    # PMUs read DAM_MEMORY_VARIANT and DAM_PMU_SETS at reset, and caches the
+    # DAM_CACHE_* limits (node_bridge.cpp), so one model covers every setting.
+    common += ['-D', 'DAM_RUNTIME_KNOBS']
+    if (args.cache_memory or args.l2_node) and design is not None and not os.environ.get('CACHE_CFG'):
+        common += cache_flags(design, l2_bypass=args.l2_bypass)
+    if args.cache_memory or args.l2_node:
+        # The banked L2's per-bank rules (MSHR x way dynamic selects over line
+        # vectors) outgrow the PMU fabric's unfolding budget. Every cache build
+        # elaborates mkL2Subsystem, a synthesis boundary, whether or not the
+        # node instantiates it. The last occurrence of each flag wins.
+        common += ['-steps', '400000000', '-steps-max-intervals', '80']
     if args.transport_mode == 'hybrid':
         common += ['-D', 'HYBRID_VC']
         if design is not None:
             common += ['-D', f'HYBRID_SYSTEM_SOURCE_SLOTS={system_source_slots(design)}']
-    source = ROOT / 'NodeWorker.bsv'
-    top = 'mkDamNode'
+    if args.l2_node:
+        # No NODE_LAYOUT: the L2 derives nothing from a local tile map, and
+        # asking for one would require a generated NodeLayout it has no use
+        # for. L2MUX_NUM_PMU comes from CACHE_CHIP_NUM_PMU instead.
+        per_node = max(memory_endpoints(n) for n in design.nodes())
+        common += ['-D', 'USE_CACHE_MEMORY',
+                   '-D', f'CACHE_CHIP_NUM_PMU={len(design.nodes()) * per_node}',
+                   '-D', f'CACHE_PMUS_PER_NODE={per_node}',
+                   '-D', f'CACHE_L2_CHANNELS={len(design.nodes())}',
+                   '-D', f'CACHE_CHIP_HEIGHT={len(design.grid)}',
+                   '-D', f'CACHE_CHIP_WIDTH={len(design.grid[0])}']
+        if design.mode == 'non-chiplet':
+            # The fabric nodes of one chip carry spill payloads, which size the
+            # legacy envelope; every node of a run must share it.
+            common += ['-D', 'OFFCHIP_EXTERNAL_POOL', '-D', 'DAM_L2_SPILL_ENVELOPE']
+        source = ROOT / 'L2Node.bsv'
+        top = 'mkDamL2Node'
+    else:
+        source = ROOT / 'NodeWorker.bsv'
+        top = 'mkDamNode'
     # Let BSC follow preprocessed imports. The regex dependency generator also
     # follows inactive HYBRID_VC branches and compiles unnecessary modules.
     subprocess.run([bsc, *common, '-u', '-aggressive-conditions', '-g', top, str(source)],
@@ -221,6 +390,16 @@ def main():
     subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', str(obj)],
                    cwd=build, env=env, check=True)
+    # Verify selection against compiled packages, before accepting the model.
+    # A misspelled/ignored flag must never qualify a PMU as a cache model.
+    if args.l2_node:
+        required, forbidden = 'L2Banked.bo', 'BSV_PMU.bo'
+    elif args.cache_memory:
+        required, forbidden = 'CachePMU.bo', 'BSV_PMU.bo'
+    else:
+        required, forbidden = 'BSV_PMU.bo', 'CachePMU.bo'
+    if not (bsv / required).exists() or (bsv / forbidden).exists():
+        raise RuntimeError(f'compiled memory backend mismatch: require {required}, exclude {forbidden}')
     compiled = descriptor(build, helper)
     if (compiled['width'], compiled['height'], compiled['transport_mode'], compiled['grid_x'], compiled['grid_y'],
             compiled['spill_width'], compiled['spill_height']) != (

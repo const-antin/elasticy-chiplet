@@ -4,13 +4,26 @@ import Parameters::*;
 import PMUTypes::*;
 import Types::*;
 import Configs::*;
+import MemoryBackendIfc::*;
+`ifndef USE_CACHE_MEMORY
 import BSV_PMU::*;
+`endif
 import CommitIfc::*;
 import Vector::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import GetPut::*;
 import ConfigReg::*;
+`ifdef USE_CACHE_MEMORY
+import ClientServer::*;
+import Connectable::*;
+import CacheTypes::*;
+import CacheImports::*;
+import CachePMU::*;
+`ifdef CACHE_TEST_LOCAL_L2
+import L2Stub::*;
+`endif
+`endif
 
 // Bufferize storage_limit accounting (GH #75) for one configuration, derived
 // by the RMU. Admission is decided inside this boundary, next to the PMU: at
@@ -83,6 +96,10 @@ interface SynthBSV_PMU_IFC;
     method Action offchip_read_credit_grant(Bool g);
     (* always_ready, always_enabled *)
     method Action offchip_write_credit_grant(Bool g);
+`ifdef USE_CACHE_MEMORY
+    // Line port to the chip-wide L2: the cache backend's only way off chip.
+    interface Client#(CacheLineReq#(L1_LINE_SIZE), CacheLineResp#(L1_LINE_SIZE)) toL2;
+`endif
 endinterface
 
 // Fixed-width runtime ports permit one generated PMU implementation to serve
@@ -93,7 +110,23 @@ module mkSynthBSV_PMU#(
         PMUCoord py,
         Bit#(NUM_DIRS) neighbor_bits,
         Bit#(4) stage_position)(SynthBSV_PMU_IFC);
+`ifdef USE_CACHE_MEMORY
+    // The cache backend swaps the linked storage for a private L1 behind the
+    // same PMU interface. Everything around it -- storage_limit admission,
+    // configuration handoff, the commit ports -- is shared, so both memory
+    // systems see identical admission and timing at this boundary.
+    CachePMU_IFC cache_pmu <- mkCachePMU(px, py, unpack(neighbor_bits), stage_position);
+    MemoryBackendIfc pmu = cache_pmu.pmu;
+`ifdef CACHE_TEST_LOCAL_L2
+    // Directed tests attach nothing to toL2, so a write-allocate miss would
+    // never be answered; a local behavioral L2 keeps them runnable unmodified.
+    // Test-only: fabric builds never set this define.
+    let l2_stub <- mkL2Stub;
+    mkConnection(cache_pmu.toL2, l2_stub);
+`endif
+`else
     let pmu <- mkBSV_PMU(px, py, unpack(neighbor_bits), stage_position);
+`endif
     FIFOF#(SynthPMUConfig) pending <- mkSizedFIFOF(1);
     FIFOF#(Bool) applied <- mkSizedFIFOF(1);
     Reg#(Bool) ordinary_applied <- mkReg(False);
@@ -204,7 +237,23 @@ module mkSynthBSV_PMU#(
     endaction;
 
     // The RMU offers only this unit's tiles and End tokens on data_in.
+`ifdef USE_CACHE_MEMORY
+    // Exempt modes must not read the final-storage-read pulse. That pulse
+    // orders issue_read before capacity admission; Shuffle retirement orders
+    // it after shuffle_store. Combining both with the input wire closes a
+    // scheduling cycle and BSC makes present_data exclude shuffle_store.
+    // Keep the exempt path independent so an offered Shuffle tile can store
+    // in the same cycle. The PMU admission path retains its existing schedule.
+    rule present_exempt_data (!blocked && capacity_cfg.exempt
+                             &&& w_data_offer.wget matches tagged Valid .bits);
+        pmu.data_in.datain(bits);
+        w_data_presented <= bits;
+    endrule
+    rule present_data (!blocked && !capacity_cfg.exempt
+                       &&& w_data_offer.wget matches tagged Valid .bits);
+`else
     rule present_data (!blocked &&& w_data_offer.wget matches tagged Valid .bits);
+`endif
         if (!isTile(bits) || capacityAvailable()) begin
             pmu.data_in.datain(bits);
             w_data_presented <= bits;
@@ -320,6 +369,13 @@ module mkSynthBSV_PMU#(
     method Bool offchip_write_credit_wanted() = pmu.offchip_write_credit_wanted();
     method Action offchip_read_credit_grant(Bool g) = pmu.offchip_read_credit_grant(g);
     method Action offchip_write_credit_grant(Bool g) = pmu.offchip_write_credit_grant(g);
+`ifdef USE_CACHE_MEMORY
+`ifdef CACHE_TEST_LOCAL_L2
+    interface toL2 = ?;
+`else
+    interface toL2 = cache_pmu.toL2;
+`endif
+`endif
 endmodule
 
 endpackage

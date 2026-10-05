@@ -1,0 +1,132 @@
+[
+  {
+    "log": "python-tests.log",
+    "sha256": "96cd502c1ae46a1c4c186d8b620d1bcabab7a5953ec3808c48ce088d6c4489f5",
+    "tail": [
+      "........................................................................ [ 46%]",
+      "........................................................................ [ 92%]",
+      "...........                                                              [100%]",
+      "155 passed in 1.54s"
+    ]
+  },
+  {
+    "log": "compiler-256-tests.log",
+    "sha256": "8b8ad6b03fd4c1c1df2309969eed30506176ea81f0bfb18f5dcb1e75a6bf818a",
+    "tail": [
+      "test hwsim::hwsim_df::operators::step_deparallelize::tests::step_deparallelize_locks_onto_a_lane_until_stop_rank ... ok",
+      "test hwsim::hwsim_df::operators::step_deparallelize::tests::step_deparallelize_three_lanes_locks_per_group ... ok",
+      "test hwsim::hwsim_df::operators::step_parallelize::tests::step_parallelize_never_switches_below_rank ... ok",
+      "test hwsim::hwsim_df::operators::step_parallelize::tests::step_parallelize_uniform_switch_cycles_is_plain_round_robin ... ok",
+      "test hwsim::hwsim_df::operators::step_parallelize::tests::step_parallelize_holds_lane_for_switch_cycles_groups ... ok",
+      "test hwsim::passes::packed_codegen::tests::emit_step_parallelize_meta_pads_output_vector ... ok",
+      "test hwsim::passes::packed_codegen::tests::emit_step_deparallelize_meta_pads_input_vector ... ok",
+      "test hwsim::hwsim_df::buffer::tests::parallel_accumulation_input_contract ... ok",
+      "test hwsim::passes::bsv_address_stream::tests::unified_address_stream_parallel_transpose_uses_unsliced_stride ... ok",
+      "test simple_step_perf_parser::test::parallelize_flattens_without_implicit_promote_outer ... ok",
+      "test simple_step_perf_parser::test::compile_parallel_gemm_par2 ... ok",
+      "",
+      "test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 511 filtered out; finished in 1.09s",
+      ""
+    ]
+  },
+  {
+    "log": "runtime-tests-combined.log",
+    "sha256": "138093acb601ffc3a5287d111e2f9561f812a23554bfd2aefbf765ca1d3de643",
+    "tail": [
+      "test bad_v4_replies_poison_worker ... ok",
+      "test malformed_v4_hello_is_rejected ... ok",
+      "",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s",
+      "",
+      "     Running tests/registered_clock.rs (elasticy/sim/dam/runtime/target/debug/deps/registered_clock-24f950d44ed57d4f)",
+      "",
+      "running 3 tests",
+      "test one_host_tick_exposes_depth_one_feedback_bubbles ... ok",
+      "test paused_receiver_preserves_capacity_order_and_full_rate_restart ... ok",
+      "test two_host_subphases_preserve_one_hardware_token_per_cycle ... ok",
+      "",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      ""
+    ]
+  },
+  {
+    "log": "pmu-mkPMUPassthroughThroughputTest-0.log",
+    "sha256": "ecf00684f3cf2e4bd49dcfb0230723157a3a55b827724c6ad73cb22c2ce8d775",
+    "tail": [
+      "Tiles out:         256 / 256",
+      "Beats offered in:  257 (of 257)",
+      "Configured at:     cycle 4",
+      "First tile at:     cycle 1155",
+      "Last tile at:      cycle 1410",
+      "Elapsed cycles:    256",
+      "Gap events:        0",
+      "Total gap cycles:  0",
+      "Max gap:           0",
+      "Drain rate:        1000 / 1000 tiles per cycle",
+      "Order errors:      0",
+      "Boundary errors:   0",
+      "",
+      "PASSED"
+    ]
+  },
+  {
+    "log": "cache-mkPMUPassthroughThroughputTest-0.log",
+    "sha256": "0daef8671369aaabd3c0d8e7b86223d4a11322ef5e3be0e0b6c1346931e70c00",
+    "tail": [
+      "Tiles out:         256 / 256",
+      "Beats offered in:  257 (of 257)",
+      "Configured at:     cycle 4",
+      "First tile at:     cycle 7",
+      "Last tile at:      cycle 262",
+      "Elapsed cycles:    256",
+      "Gap events:        0",
+      "Total gap cycles:  0",
+      "Max gap:           0",
+      "Drain rate:        1000 / 1000 tiles per cycle",
+      "Order errors:      0",
+      "Boundary errors:   0",
+      "",
+      "PASSED"
+    ]
+  },
+  {
+    "log": "pmu-mkPMUParallel256HeadsTest-0.log",
+    "sha256": "81d0bd42121ee5f2d07c63840ce3b1849f675df3cf5cc529e3c687c166b919b6",
+    "tail": [
+      "[cc 27772] OUT[4095]: idx=4095 st=7  (expect idx=4095 st=7)",
+      "[277750] RMU[0,0] ET: rg_ref_end_token_acked set True (direct)",
+      "[277750] RMU[0,0] TOKEN_OUT: enqueued ref to output_fifos[0]",
+      "[277750] RMU[0,0] ET: rg_data_end_token_acked set True",
+      "[277750] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]",
+      "[cc 27774] OUT: STANDALONE END TOKEN (after 4096 tiles so far)",
+      "",
+      "===== RESULTS =====",
+      "Backing reads=1408 writes=4099",
+      "Replayed refs=4 reference Ends=1",
+      "Tiles received: 4096 / 4096",
+      "Failures:       0",
+      "End token seen: 1, after tile count 4096 (expect 4096)",
+      "PASS PMUParallel256Heads tiles=4096 origin/st/End/quiet256/backpressure"
+    ]
+  },
+  {
+    "log": "cache-mkCacheParallel256HeadsTest-0.log",
+    "sha256": "647cfb1943f7ffe6faf2465b2465b3af198977ad55ee3538260695ebd7da4cda",
+    "tail": [
+      "[cc 51188] OUT[4094]: idx=4094 st=0  (expect idx=4094 st=0)",
+      "[511900] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]",
+      "[cc 51189] OUT[4095]: idx=4095 st=7  (expect idx=4095 st=7)",
+      "[511920] RMU[0,0] ET: rg_data_end_token_acked set True",
+      "[511920] RMU[0,0] DATA_OUT: enqueued tile to output_fifos[1]",
+      "[cc 51191] OUT: STANDALONE END TOKEN (after 4096 tiles so far)",
+      "",
+      "===== RESULTS =====",
+      "Backing reads=1024 writes=512 requests=1536 responses=1536",
+      "Replayed refs=1 reference Ends=1",
+      "Tiles received: 4096 / 4096",
+      "Failures:       0",
+      "End token seen: 1, after tile count 4096 (expect 4096)",
+      "PASS PMUParallel256Heads tiles=4096 origin/st/End/quiet256/backpressure"
+    ]
+  }
+]

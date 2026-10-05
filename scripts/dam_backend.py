@@ -20,12 +20,15 @@ def load_backend(elasticy_root: Path):
 def run(out_dir: Path, chiplets, *, repo_root: Path,
         max_cycles: int = 1_000_000, timeout_secs: float = 600,
         scalar_bits: int = 1, opt_level: int = 2, link_mode: str = 'ordinary',
-        force_rebuild: bool = False):
+        force_rebuild: bool = False, cache_memory: bool = False):
     elasticy = (repo_root / 'elasticy').resolve()
     backend = load_backend(elasticy)
     data_dir = (out_dir / 'step').resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(elasticy / 'instructions.hex', data_dir / 'instructions.hex')
+    # run_flow copies the encoder's output here under a lock; the tree-wide file
+    # may already hold a parallel run's program.
+    encoded = data_dir / 'instructions.hex.encoded'
+    shutil.copy2(encoded if encoded.exists() else elasticy / 'instructions.hex', data_dir / 'instructions.hex')
     (data_dir / 'chiplet_bandwidth.hex').write_text(chiplets.bandwidth_hex())
     output = (out_dir / 'hwsim/elasticy_bluesim.log').resolve()
     runs = output.parent / 'dam'
@@ -41,7 +44,15 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
               'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,
               'bypass': chiplets.bypass or not chiplets.separate,
               'max_cycles': max_cycles, 'epoch_cycles': 256,
-              'quiet_cycles': 20}
+              'quiet_cycles': int(os.environ.get('DAM_QUIET_CYCLES', '20'))}
+    config['memory_backend'] = 'cache' if cache_memory else 'pmu'
+    config['cache_implementation'] = 'nonblocking-l1-banked-l2' if cache_memory else None
+    config['cache_memory'] = cache_memory
+    if cache_memory:
+        # Keys the cached node model as well as selecting the backend: swapping
+        # every PMU's storage changes the model, and node-cache reuse is keyed
+        # on the identity dict.
+        config['cache_memory'] = True
     if chiplets.design:
         config['design'] = chiplets.design
     path = run_dir / 'config.json'

@@ -48,6 +48,14 @@ BDPI_SRCS := $(wildcard dpi/*.c)
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
 
+# Backend selection excludes the unused implementation before dependency discovery.
+MEMORY_BACKEND ?= $(if $(findstring USE_CACHE_MEMORY,$(BSC_DEFS)),cache,pmu)
+ifeq ($(MEMORY_BACKEND),cache)
+  override BSC_DEFS += -D USE_CACHE_MEMORY
+else ifneq ($(MEMORY_BACKEND),pmu)
+  $(error MEMORY_BACKEND must be pmu or cache)
+endif
+
 # ifeq ($(BDPI),1)
 #   ifeq ($(BDPI_C_SRC),)
 #     $(error When BDPI=1 you must set BDPI_C_SRC=path/to/c_mem.c and BDPI_OBJ=object.o)
@@ -140,12 +148,14 @@ TOPFILE_BASE = $(subst /,_,$(basename $(TOPFILE)))
 
 # All build artifacts live under this directory.
 BUILD_ROOT ?= build
+# Include all preprocessor options: BSC does not track macro changes in .bo freshness.
+MEMORY_BUILD_KEY := $(shell python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$(BSC_DEFS)")
 
 # Build directory names based on source file and module
-B_SIM_BUILD_DIR ?= $(BUILD_ROOT)/bluesim/$(TOPFILE_BASE)_$(TOPMODULE)
-V_BUILD_DIR ?= $(BUILD_ROOT)/verilog/$(TOPFILE_BASE)_$(TOPMODULE)
+B_SIM_BUILD_DIR ?= $(BUILD_ROOT)/bluesim/$(MEMORY_BACKEND)_$(MEMORY_BUILD_KEY)/$(TOPFILE_BASE)_$(TOPMODULE)
+V_BUILD_DIR ?= $(BUILD_ROOT)/verilog/$(MEMORY_BACKEND)_$(MEMORY_BUILD_KEY)/$(TOPFILE_BASE)_$(TOPMODULE)
 V_RTL_DIR ?= $(V_BUILD_DIR)/rtl
-BIN_DIR ?= $(BUILD_ROOT)/bin
+BIN_DIR ?= $(BUILD_ROOT)/bin/$(MEMORY_BACKEND)_$(MEMORY_BUILD_KEY)
 BUILD_DIR ?= $(B_SIM_BUILD_DIR)
 
 B_SIM_DIRS = -simdir $(B_SIM_BUILD_DIR) -bdir $(B_SIM_BUILD_DIR) -info-dir $(B_SIM_BUILD_DIR)
@@ -181,7 +191,7 @@ b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
 	@BSC_DEFS='$(BSC_DEFS)' python3 $(RESOURCES_DIR)/validate_program.py $(TOPFILE)
 	@echo "=== Generating dependency graph ==="
-	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src test --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
+	@BSC_DEFS='$(BSC_DEFS)' BSC_PATHS='$(BSC_PATHS)' python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src test --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
 	@echo "=== Compiling with dependency-aware parallelism ==="
 	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_SINGLE)' all

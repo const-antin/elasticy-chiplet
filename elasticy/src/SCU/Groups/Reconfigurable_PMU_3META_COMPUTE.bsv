@@ -12,6 +12,11 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
 import InterconnectTypes::*;
+`ifdef USE_CACHE_MEMORY
+import ClientServer::*;
+import CacheTypes::*;
+import CacheImports::*;
+`endif
 import HandshakeTypes::*;
 import HandshakeInput::*;
 import HandshakeOutput::*;
@@ -72,6 +77,11 @@ interface ReconfigurablePMU_3META_COMPUTE;
     interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  bfs_in_dealloc;
     interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      bfs_in_upd;
     interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  bfs_in_req_data;
+`ifdef USE_CACHE_MEMORY
+    // Forwarded straight from this tile's memory unit; ModernHeteroSystem
+    // gathers one per PMU tile into the chip-wide mkL2Subsystem.
+    interface Client#(CacheLineReq#(L1_LINE_SIZE), CacheLineResp#(L1_LINE_SIZE)) toL2;
+`endif
     interface Get#(PMUNocBits) bfs_noc_out;
     interface Put#(PMUNocBits) bfs_noc_in;
 
@@ -91,6 +101,25 @@ interface ReconfigurablePMU_3META_COMPUTE;
     method Bool reconfig_applied();
 
 endinterface
+
+`ifdef USE_CACHE_MEMORY
+// Cache builds expose the PMU's spill endpoint only through spill_port. The
+// top-level copies below duplicate every method across this synthesized
+// boundary, which the cache PMU's single ports cannot serve (G0002); nothing
+// connects them, and caches never borrow, so they are inert.
+function Get#(t) inertGet();
+    return (interface Get;
+        method ActionValue#(t) get() if (False);
+            return ?;
+        endmethod
+    endinterface);
+endfunction
+function Put#(t) inertPut();
+    return (interface Put;
+        method Action put(t value) = noAction;
+    endinterface);
+endfunction
+`endif
 
 (* synthesize *)
 module mkReconfigurablePMU_3META_COMPUTE#(
@@ -552,9 +581,32 @@ module mkReconfigurablePMU_3META_COMPUTE#(
             method Action offchip_write_credit_grant(Bool g); oc_wr_grant_w <= g; endmethod
             method Bool has_remote_output() = pmu1.has_remote_output();
             method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = pmu1.set_spill_origin(x, y, cross_dirs);
+`ifdef USE_CACHE_MEMORY
+            interface toL2 = pmu1.toL2;
+`endif
             method Bool all_outputs_end_token_dequeued() = spill_completion;
     endinterface
 
+`ifdef USE_CACHE_MEMORY
+    // Inert duplicates of spill_port (see inertGet above).
+    interface bfs_out_req_space = replicate(inertGet);
+    interface bfs_out_rsp_space = replicate(inertGet);
+    interface bfs_out_dealloc   = replicate(inertGet);
+    interface bfs_out_upd       = replicate(inertGet);
+    interface bfs_out_req_data  = replicate(inertGet);
+    interface bfs_in_req_space = replicate(inertPut);
+    interface bfs_in_rsp_space = replicate(inertPut);
+    interface bfs_in_dealloc   = replicate(inertPut);
+    interface bfs_in_upd       = replicate(inertPut);
+    interface bfs_in_req_data  = replicate(inertPut);
+    interface Client toL2;
+        interface request = inertGet;
+        interface response = inertPut;
+    endinterface
+    interface bfs_noc_out = inertGet;
+    interface bfs_noc_in  = inertPut;
+    method Action print_pmu_stats() = noAction;
+`else
     interface bfs_out_req_space = pmu1.pmu_out_req_space;
     interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
     interface bfs_out_dealloc   = pmu1.pmu_out_dealloc;
@@ -571,6 +623,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     method Action print_pmu_stats();
         pmu1.print_stats();
     endmethod
+`endif
 
     method Bool offchip_read_credit_wanted() = pmu1.offchip_read_credit_wanted();
     method Bool offchip_write_credit_wanted() = pmu1.offchip_write_credit_wanted();

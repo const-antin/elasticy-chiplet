@@ -1094,10 +1094,10 @@ frag_fieldless_enum!(ParallelMode {
 /// into (`rows = m * rows_per_mgroup`, `cols = n * cols_per_chunk`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ParallelConfig {
-    pub n: u8,
-    pub m: u8,
-    pub rows_per_mgroup: u8,
-    pub cols_per_chunk: u8,
+    pub n: u16,
+    pub m: u16,
+    pub rows_per_mgroup: u16,
+    pub cols_per_chunk: u16,
     pub mode: ParallelMode,
 }
 frag_struct!(ParallelConfig {
@@ -1500,5 +1500,19 @@ mod frag_codec_tests {
         assert_eq!(buf.len(), 8);
         let mut r = FragReader::new(&buf);
         assert_eq!(u128::decode(&mut r), v);
+    }
+}
+
+#[cfg(test)]
+mod parallel256_wire_contract {
+    use super::*;
+    #[test]
+    fn parallel256_config_wire_roundtrip() {
+        let cfg = ParallelConfig { n: 256, m: 1, rows_per_mgroup: 256, cols_per_chunk: 4, mode: ParallelMode::LinearToBlocked };
+        let mut writer = FragWriter::new();
+        cfg.encode(&mut writer);
+        let fragments = writer.into_vec();
+        let decoded = ParallelConfig::decode(&mut FragReader::new(&fragments));
+        assert_eq!(decoded, cfg, "PARALLEL_CONFIG_256_WIRE_TRUNCATION");
     }
 }

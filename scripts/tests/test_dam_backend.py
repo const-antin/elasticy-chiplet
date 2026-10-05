@@ -12,6 +12,7 @@ import run_flow as flow
 def test_dam_stage_keeps_encoder_but_skips_monolithic_build(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
     (repo / 'elasticy').mkdir(parents=True)
+    (repo / 'elasticy/instructions.hex').write_text('00000000\n')
     out = repo / 'out'
     graph = out / 'hwsim/graph'
     graph.mkdir(parents=True)
@@ -67,6 +68,7 @@ def test_backend_loads_from_elasticy_checkout():
 def test_nondefault_scalar_width_reaches_encoder_and_runtime(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
     (repo / 'elasticy').mkdir(parents=True)
+    (repo / 'elasticy/instructions.hex').write_text('00000000\n')
     out = repo / 'out'
     (out / 'hwsim/graph').mkdir(parents=True)
     (out / 'hwsim/graph/PackedConfigs.bsv').touch()
@@ -86,6 +88,7 @@ def test_nondefault_scalar_width_reaches_encoder_and_runtime(tmp_path, monkeypat
 def test_scalar_variants_use_separate_encoder_build_directories(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
     (repo / 'elasticy').mkdir(parents=True)
+    (repo / 'elasticy/instructions.hex').write_text('00000000\n')
     out = repo / 'out'
     (out / 'hwsim/graph').mkdir(parents=True)
     (out / 'hwsim/graph/PackedConfigs.bsv').touch()

@@ -1098,10 +1098,10 @@ pub fn collect_compute_cfg_for_group(
 /// Maps to `ParallelConfig` in `elasticy/src/SCU/Configs.bsv`.
 #[derive(Clone, Debug)]
 pub struct ParallelCfg {
-    pub n:               u8,   // number of column chunks  (= cols / cols_per_chunk)
-    pub m:               u8,   // number of mgroups        (= rows / rows_per_mgroup)
-    pub rows_per_mgroup: u8,   // = RetileConfig::n_heads  (rows per mgroup = rows/m)
-    pub cols_per_chunk:  u8,   // = RetileConfig::burst    (cols per chunk  = cols/n)
+    pub n:               u16,   // number of column chunks  (= cols / cols_per_chunk)
+    pub m:               u16,   // number of mgroups        (= rows / rows_per_mgroup)
+    pub rows_per_mgroup: u16,   // = RetileConfig::n_heads  (rows per mgroup = rows/m)
+    pub cols_per_chunk:  u16,   // = RetileConfig::burst    (cols per chunk  = cols/n)
     pub is_l2b:          bool, // true → Linear_To_Blocked (gather), false → Blocked_To_Linear (scatter)
 }
 
@@ -1297,8 +1297,8 @@ pub fn collect_pmu_cfg_for_group(
                             None
                         } else {
                             Some(ParallelCfg {
-                                n:               (cols / cpc) as u8,
-                                m:               (rows / rpm) as u8,
+                                n:               u16::try_from(cols / cpc).expect("parallel column-chunk count exceeds u16"),
+                                m:               u16::try_from(rows / rpm).expect("parallel row-group count exceeds u16"),
                                 rows_per_mgroup: pr.rows_per_mgroup,
                                 cols_per_chunk:  pr.cols_per_chunk,
                                 is_l2b:          pr.linear_to_blocked,

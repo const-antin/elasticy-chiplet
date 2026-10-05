@@ -1,0 +1,32 @@
+{
+  "status": "PASS_ROOT_DIAGNOSTIC_REVIEW",
+  "files_rehashed": 23,
+  "native_parser": {
+    "status": "PASS",
+    "tiles": 4096,
+    "physical": {
+      "requests": 1536,
+      "responses": 1536,
+      "data_ar": 1024,
+      "data_r": 1024,
+      "data_aw": 512,
+      "data_b": 512,
+      "meta_ar": 1024,
+      "meta_r": 1024,
+      "meta_aw": 512,
+      "meta_b": 512,
+      "output_holds": 773,
+      "read_credit_holds": 1524,
+      "write_credit_holds": 2181
+    },
+    "logical_tag_scope": "native stored t_st=0 only; no Mamba logical-tag equivalence claim"
+  },
+  "observed_native_exit": 0,
+  "compile_and_builder_exits": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "scope": "Independent root rehash and full4096origin/physicalst/t_st/End/drain raw parse. Isolated widened-v2 overlay diagnostic only; current-source final qualifier remains required."
+}

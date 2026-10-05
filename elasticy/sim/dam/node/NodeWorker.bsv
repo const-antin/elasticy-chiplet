@@ -1,6 +1,7 @@
 package NodeWorker;
 import Vector::*;
 import RWire::*;
+import ConfigReg::*;
 import Parameters::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -12,6 +13,14 @@ import Reconfigurable_Any::*;
 import DamNodeProtocol::*;
 import PMUTypes::*;
 import NeighborInterconnect::*;
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+import ClientServer::*;
+import CacheTypes::*;
+import CacheImports::*;
+import CacheSeam::*;
+`endif
+`endif
 `ifdef HYBRID_VC
 import HybridVCTypes::*;
 import DamHybridEdge::*;
@@ -57,6 +66,7 @@ module mkDamNode(Empty);
     PulseWire configured <- mkPulseWire;
     PulseWire started <- mkPulseWire;
     PulseWire located <- mkPulseWire;
+    PulseWire statistics_printed <- mkPulseWire;
 `ifdef HYBRID_VC
     Vector#(DamEdgeCount,DamEdgeReport) edges = newVector;
 `else
@@ -69,7 +79,7 @@ module mkDamNode(Empty);
     Integer count = valueOf(DamLaneCount);
     Integer credits = 2 * (w + h);
     Integer spill_count = valueOf(DamSpillLaneCount);
-    if (w > 64 || h > 64 || count + spill_count > 1024)
+    if (w > 64 || h > 64 || count + spill_count + valueOf(DamExtraLanes) > 1024)
         error("DAM node geometry exceeds the 64x64 coordinate/1024-lane capacity");
     if (spill_count > 0 && valueOf(SizeOf#(PMUNocMsg)) > valueOf(WireBits))
         error("PMU NoC payload exceeds the DAM lane envelope: raise DAM_SPILL_WIRE");
@@ -104,7 +114,7 @@ module mkDamNode(Empty);
     // extra round trip and no new BDPI entry points.
     rule offchip_apply_grants (isValid(frame.wget));
         Bit#(2112) cmd = fromMaybe(0, frame.wget);
-        sys.offchip_grants(extend(cmd[39:32]), extend(cmd[47:40]));
+        sys.offchip_grants(extend(damOffchipReadGrants(cmd)), extend(damOffchipWriteGrants(cmd)));
     endrule
 `endif
     rule set_location (isValid(frame.wget) && opcode == 4);
@@ -126,6 +136,11 @@ module mkDamNode(Empty);
     rule start (isValid(frame.wget) && opcode == 2);
         sys.start;
         started.send;
+    endrule
+    // The driver asks once, after collective completion, so the counters are final.
+    rule print_final_stats (isValid(frame.wget) && opcode == 5);
+        sys.print_all_pmu_stats;
+        statistics_printed.send;
     endrule
 
     for (Integer y=0; y<h; y=y+1) begin
@@ -184,6 +199,28 @@ module mkDamNode(Empty);
         spill_lanes = placeLanes(placeLanes(spill_lanes, 2*sh+x, top), 2*sh+sw+x, bottom);
     end
 
+    // Cache seam lanes follow every plane, spill included (DamCacheLaneBase,
+    // which Design.cache_lane_base in designs/design.py must match): this
+    // node's memory endpoints reach the chip-wide L2 across the seam.
+    Vector#(DamExtraLanes, LaneReport) cache_lanes = newVector;
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+    CacheSeamNode seam <- mkCacheSeamNode(
+        sys.pmu_toL2, valueOf(DamCacheLaneBase),
+        valueOf(DamCacheLaneBase) + 1, frame);
+    cache_lanes[0] =
+        (interface LaneReport;
+             method Bool received = False;
+             method Bool sent     = seam.req_sent;
+         endinterface);
+    cache_lanes[1] =
+        (interface LaneReport;
+             method Bool received = seam.rsp_received;
+             method Bool sent     = False;
+         endinterface);
+`endif
+`endif
+
     // Read pre-cycle status independently of command acceptance PulseWires.
     // Otherwise start/set_location -> pulse -> end -> old-state read creates
     // a scheduling cycle through the ordinary registers changed by the command.
@@ -198,6 +235,7 @@ module mkDamNode(Empty);
 `endif
         status_snapshot.wset(status);
     endrule
+
 
     rule end_cycle (isValid(frame.wget) && isValid(status_snapshot.wget));
         Bit#(1024) rx=0; Bit#(1024) tx=0;
@@ -217,6 +255,10 @@ module mkDamNode(Empty);
             rx[count+i] = pack(spill_lanes[i].received);
             tx[count+i] = pack(spill_lanes[i].sent);
         end
+        for (Integer i=0; i<valueOf(DamExtraLanes); i=i+1) begin
+            rx[valueOf(DamCacheLaneBase)+i] = pack(cache_lanes[i].received);
+            tx[valueOf(DamCacheLaneBase)+i] = pack(cache_lanes[i].sent);
+        end
         Bit#(32) status = fromMaybe(0, status_snapshot.wget);
         if (rx != 0 || tx != 0) status[2] = 1;
 `ifdef OFFCHIP_EXTERNAL_POOL
@@ -228,6 +270,7 @@ module mkDamNode(Empty);
         status[3] = pack(configured);
         status[4] = pack(started);
         status[5] = pack(located);
+        status[6] = pack(statistics_printed);
         node_end(cycle, status, rx, tx);
         cycle <= cycle + 1;
     endrule

@@ -1,0 +1,100 @@
+[
+  {
+    "original": "8ad6cbcf657745471b249e80e5e292694b89d3ace8520c2c627fb2ac46fa02bb",
+    "qualified": "d787140bd909475b97271f6121f8665f5780b5559e9f53fc06ac8ff1bf9f0520",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "PMU preprocessed SynthBSV_PMU executable text identical; change only inside USE_CACHE_MEMORY branch",
+    "artifact_sha256": {
+      "node": "eaff7884fdb8525d41161e5f8c4b7348c298e97eb9b1285720a9e43affe26073",
+      "node.so": "889eb05bed7932d169347355964976a69c047b9e08ee60234c41eb62b8b13a4e",
+      "model.json": "6ca738c504e84df7f3e296a777a6f925d43c178091a56009bd3c629b26fcb3d9",
+      "stackfix.dylib": "40ca8215f69f6d323b906748983bfde6f69c17d4b5b3330c0be325326d1d986a"
+    }
+  },
+  {
+    "original": "90b2f663912b87f583263e8f8c5f4776843e5818df9da03ce47d282dbeefa19c",
+    "qualified": "2b27615ab290267da77a937866a76ff256ccc02175c7383bef9eff772c4951ab",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "PMU preprocessed SynthBSV_PMU executable text identical; change only inside USE_CACHE_MEMORY branch",
+    "artifact_sha256": {
+      "node": "e1b9a92b69e55afecf1d5dad58a5e28cfc435864e57e9171b26ddbfbaaedaa6f",
+      "node.so": "7f53484cb1313d317f3efff7a8c100d810f4c506cc8e8a5dc75b4025f2cce629",
+      "model.json": "757e372651961de708582d0196161dc8859a082119b1dfa5b8d218653db15eb1",
+      "stackfix.dylib": "7ed2716bfa6772fca129ff3109cfe8179f0bce917f0597367609a4afd161e8ee"
+    }
+  },
+  {
+    "original": "4d098c97752d364d27fb098f957d0c237eb477245efea258b48fd4e84f4e402e",
+    "qualified": "9b54ac37ef2252107ef7b5a44ac3616e4c585dc566761d69f41d58212c5cc2f7",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "PMU preprocessed SynthBSV_PMU executable text identical; change only inside USE_CACHE_MEMORY branch",
+    "artifact_sha256": {
+      "node": "aef2c09a61a8bbaed934183df92c62e310157437832e3e7f78e335bd44ff7ebd",
+      "node.so": "4bf4cc6011cd4a80a75543ad0e9f5c9a8e6e10fd0c85273091a73ed5c07b45c7",
+      "model.json": "f82ddceca3a5c98c6c1f81857fbe18dd31c45a5a4d1473a5500f0a867b6e8618",
+      "stackfix.dylib": "33ae52e1888db7dc282a66fa74d2c2333965a2fa581c9313494177d10fb782f9"
+    }
+  },
+  {
+    "original": "7986596eb9ce8d5d04bdd65369c6ef1d957ddff3ed2571d257b6da905009e999",
+    "qualified": "42de68306d44f0dfb58c6e0636c99999e27a52faf74973a61526e6532f4ed6c9",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "PMU preprocessed SynthBSV_PMU executable text identical; change only inside USE_CACHE_MEMORY branch",
+    "artifact_sha256": {
+      "node": "5fa15051d701df851ff13eeaae77b8338aa0c4d14f396584bf4b1741fd5b929b",
+      "node.so": "9eb8deead8f994f42495bc2cf57a71b1c35a5a824f138e0280993780f955aeab",
+      "model.json": "a15871ccb7782fd3585470747ed506c7c011e1b2cb29eea2b07337b42e888aad",
+      "stackfix.dylib": "6a5ded78cf563fd828a89adaab49cf43cbaed061b49858eeae7e83ec5cfd21b4"
+    }
+  },
+  {
+    "original": "98e40856658354e4a350e9a2d875aa28148110ff45adc061faa1d597c1c9d085",
+    "qualified": "bcfe5e54ec886ac898b317bfea53ec884f0064c7ded442ef70b60c08e6e1b594",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "PMU preprocessed SynthBSV_PMU executable text identical; change only inside USE_CACHE_MEMORY branch",
+    "artifact_sha256": {
+      "node": "55e3b22e2cf97050ec8ca5f088927c3f9cd5650b15699710459cb1a6ea87c73c",
+      "node.so": "db4071f569797a11033b08a9c48fb4e718ec4da05adc22d1fa1b9127bbe479ef",
+      "model.json": "9a6df531b170546e31f778f33d217bfc09b9999e8da572c10226bb1dbb88cb43",
+      "stackfix.dylib": "25252de02c856fa3c47ec66f3ef5dec40c5abbd25ccc6d51d38a8a2cc5c4e103"
+    }
+  },
+  {
+    "original": "05ee03770816dc668eb1c08e0ebe05332f7fd1dea2e7b0ceadff98bb97c2ec06",
+    "qualified": "bcd64467317b6b6c873624ddd18fadcb1e7f9111b334b8d0ea00c71a8a4fdd05",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "PMU preprocessed SynthBSV_PMU executable text identical; change only inside USE_CACHE_MEMORY branch",
+    "artifact_sha256": {
+      "node": "a4fc4d83ac99734c7cfd8ada38b2ffa9b161ea018805f6ecdcd0fba346041dcf",
+      "node.so": "7366ba982a6fcd62905721c23a90779743c09791cd37d756a2b6614ed16a205a",
+      "model.json": "f79e0d6e7b5aa233dbd844d9725dede7106b162fe0d2a92567281c8d88239838",
+      "stackfix.dylib": "57c52f194d407a32e5388939db2f4dbecabee2c589b3d9fdc5eb4b5e75539889"
+    }
+  },
+  {
+    "original": "207a5dbefd2060b2e0bb106f0754aec9ed65f278f00c5d82d965e26e9adbf28e",
+    "qualified": "8c9e067a8580d8561da63f4568728b9bf3ccc28b6a03cf86492936006ef68bb5",
+    "changed_sources": [
+      "src/SMU/SynthBSV_PMU.bsv"
+    ],
+    "proof": "SynthBSV_PMU absent from shared L2 compiled package closure",
+    "artifact_sha256": {
+      "node": "50e488e697ba4490ab02c71ef18345a396b059636d62a8287e19e97f70e48a8b",
+      "node.so": "08f0a5367437fae20634ac54fd51034199e977ba343130d85ebf01b636e3adae",
+      "model.json": "262ccd4ef648cfb3edead330a271fee5e4a7a61d88d34d665de44fafa50370df",
+      "stackfix.dylib": "1fdea1cad62939dddb8eb30f586e927168f598075ffed90d60b5435fd62868ab"
+    }
+  }
+]

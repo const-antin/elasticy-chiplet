@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "main_base_commit": "c663acdb39d86dfcb24ba2d4dbbfe1211a49cb26",
+  "scope": "Main port source only: native main PENDING; included historical integrated diagnostic native PASS has exact versioned source relationship.",
+  "pure_tests": {
+    "status": "PASS",
+    "count": 19,
+    "command": "python -m pytest -q tests/test_pmu_parallel256_evidence.py tests/test_validate_parallel_heads.py"
+  },
+  "files": {
+    "elasticy/res/validate_program.py": {
+      "sha256": "52b2fba4158c423e3560cc0ef0bc8276d466dc2ac454df7f1d83de39a2896286",
+      "bytes": 37890,
+      "mode": "0o644"
+    },
+    "elasticy/src/Parameters.bsv": {
+      "sha256": "1d8222be33d286fd84fee1e3ccd3553ce59dc5913314b02322b438341c9d1797",
+      "bytes": 7147,
+      "mode": "0o644"
+    },
+    "elasticy/src/SCU/Configs.bsv": {
+      "sha256": "897016c533deaf0a49315787cbc75491bc50082f7e79c638b7fefb871b610582",
+      "bytes": 48697,
+      "mode": "0o644"
+    },
+    "elasticy/src/SMU/BSV_PMU.bsv": {
+      "sha256": "7b61878785f10add98616f63611e86aee794681211f8b7d1d8e007407b52ba15",
+      "bytes": 332397,
+      "mode": "0o644"
+    },
+    "elasticy/src/SMU/CachePMU.bsv": {
+      "sha256": "30ade62d45398605b4fd5f5665711fd1532f21a881590ed6c01de84a83912eb6",
+      "bytes": 66357,
+      "mode": "0o644"
+    },
+    "elasticy/test/PMUParallel256HeadsTest.bsv": {
+      "sha256": "77e25cf45951995cc68c79b3e9d2359d4436ee71ea6f18b6eb753c1f236c6f67",
+      "bytes": 10331,
+      "mode": "0o644"
+    },
+    "hwsim/src/hwsim/elasticy/configs.rs": {
+      "sha256": "6955df460a84007fc0617184650352ca6da4555201317fbd0ef263fd15db1e48",
+      "bytes": 48747,
+      "mode": "0o644"
+    },
+    "hwsim/src/hwsim/elasticy/smu.rs": {
+      "sha256": "ef0a28ff37a85708d62b40155d21e3299e94cdd25165bf9940a1e7a39132ccac",
+      "bytes": 123227,
+      "mode": "0o644"
+    },
+    "hwsim/src/hwsim/graph/nodes.rs": {
+      "sha256": "840f78b496e0ff7c7b7bc7b39449ea31490ab58b16141c22c7c4a4660bce287a",
+      "bytes": 173639,
+      "mode": "0o644"
+    },
+    "hwsim/src/hwsim/hwsim-df/buffer.rs": {
+      "sha256": "7c81797e7ea0b16754226155ef120e358812f4c5e189ba1697b146a17c69cdd1",
+      "bytes": 128840,
+      "mode": "0o644"
+    },
+    "hwsim/src/hwsim/passes/codegen_config.rs": {
+      "sha256": "b864ffe3619692ea7afea0dd69ec79238eccde0c5449416bd91e909f69eb8aa3",
+      "bytes": 93275,
+      "mode": "0o644"
+    },
+    "hwsim/src/hwsim/passes/downtiler.rs": {
+      "sha256": "efe386b7e8ff505e38300afbd50c997e5da7497cfebd8a2d15128067fb711dd5",
+      "bytes": 292744,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/README.md": {
+      "sha256": "70cc40986651c9afb15c91527beb2159209e1735f543eea2e120a3401a5b33e2",
+      "bytes": 3486,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/cache-diagnostic-review.json": {
+      "sha256": "0c0428e1209abc5d1a360fa303390cfc096ce85f1ed924a98213ee80e4df48a5",
+      "bytes": 855,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/cache-native-execution.json": {
+      "sha256": "e1dd8f21ceacf53bd474a563da796f7c39b5513af857c4ca27a278b3e172074f",
+      "bytes": 803,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/cache-native.log": {
+      "sha256": "945a6dc52337cc07aaa007c2922b6bddb60475a4da5c8466a2dc0a66c4c2cdd2",
+      "bytes": 238674,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/hardware-source-relationship.json": {
+      "sha256": "4062bc72a2d034ed3984aa8b55fe23626f222da9575f4e0433e7bb2197ec59f6",
+      "bytes": 2130,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/ordinary-diagnostic-review.json": {
+      "sha256": "64fb5b72e8ac19045eeba1c47a23d939cc6aa19d7649af155177b94fcd7a96f2",
+      "bytes": 298,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/ordinary-native-execution.json": {
+      "sha256": "6b18e0587d7c6df5cca124e021e8e3ead21c6470a1722639bcafbaf982250fd6",
+      "bytes": 416,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/ordinary-native.log": {
+      "sha256": "81d0bd42121ee5f2d07c63840ce3b1849f675df3cf5cc529e3c687c166b919b6",
+      "bytes": 492640,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/evidence/tested-integrated-hardware.patch": {
+      "sha256": "3da054512b8307814a5a6fb62b1e1eaf6cfa0f6ddf5406f8ba012dc2a00491b3",
+      "bytes": 25058,
+      "mode": "0o644"
+    },
+    "investigations/pmu-parallel256/verify_native.py": {
+      "sha256": "87de3f88e0cbf0d576bc0e01785ecaa9efa09415f55e1d2b7f8fffd67717c7d3",
+      "bytes": 2492,
+      "mode": "0o644"
+    },
+    "tests/test_pmu_parallel256_evidence.py": {
+      "sha256": "caa62e7f589e1671f678ed511d55a5aefb361e6e8c054b08a13702222102ea3c",
+      "bytes": 1341,
+      "mode": "0o644"
+    },
+    "tests/test_validate_parallel_heads.py": {
+      "sha256": "a9995a3e6efcf6c800fd2179d4d33d6624c0c39496c7c1a9e9e2d6957561b7c0",
+      "bytes": 2019,
+      "mode": "0o644"
+    }
+  }
+}

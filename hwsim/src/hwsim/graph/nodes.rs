@@ -1117,14 +1117,14 @@ impl Node for Broadcast {
 /// each reading `burst` elements before switching to the next head.
 #[derive(Debug, Clone, Copy)]
 pub struct RetileConfig {
-    /// Number of active read heads (1, 2, or 4).
-    pub n_heads: u8,
+    /// Number of active read heads: u16 field; current hardware table supports 1..=256.
+    pub n_heads: u16,
     /// Elements to read from each head before switching to the next.
-    pub burst: u8,
+    pub burst: u16,
     /// Source tile dimension (e.g. 1 for 1x1 untiled rows).
-    pub source_tile: u8,
+    pub source_tile: u16,
     /// Target tile dimension (e.g. 2 for 2x2 tiles).
-    pub target_tile: u8,
+    pub target_tile: u16,
     /// When `false` (default), the retile is a *gather*: 2 inner stop-token
     /// levels are added to the stream (turning `[R, C]` into
     /// `[R/n_heads, C/burst, n_heads, burst]`).
@@ -1159,9 +1159,9 @@ pub struct RetileConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct ParallelReorder {
     /// BSV `ParallelConfig.rows_per_mgroup` (= rows / m).
-    pub rows_per_mgroup: u8,
+    pub rows_per_mgroup: u16,
     /// BSV `ParallelConfig.cols_per_chunk` (= cols / n).
-    pub cols_per_chunk: u8,
+    pub cols_per_chunk: u16,
     /// `true` → `Linear_To_Blocked` (forward gather); `false` →
     /// `Blocked_To_Linear` (inverse scatter).
     pub linear_to_blocked: bool,
@@ -1242,7 +1242,7 @@ pub struct Bufferize {
     /// elsewhere. packed_codegen derives BSV `ParallelConfig` as
     /// `n = tile_cols / burst`, `m = tile_rows / n_heads`,
     /// `rows_per_mgroup = n_heads`, `cols_per_chunk = burst`.
-    pub retile_tile_dims: Option<[u8; 2]>,
+    pub retile_tile_dims: Option<[u16; 2]>,
     /// Fully-resolved BSV parallel-reorder geometry for this retile node (gather
     /// `Linear_To_Blocked` or scatter `Blocked_To_Linear`). Set by the downtiler
     /// alongside `retile_tile_dims`; `None` elsewhere (and for trivial

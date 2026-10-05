@@ -3,6 +3,11 @@ import Parameters::*;
 import PMUTypes::*;
 import Vector::*;
 import GetPut::*;
+`ifdef USE_CACHE_MEMORY
+import ClientServer::*;
+import CacheTypes::*;
+import CacheImports::*;
+`endif
 interface PMUSpillEndpoint;
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) bfs_out_req_space;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) bfs_out_rsp_space;
@@ -29,5 +34,10 @@ interface PMUSpillEndpoint;
     method Bool has_remote_output();
     method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
     method Bool all_outputs_end_token_dequeued();
+`ifdef USE_CACHE_MEMORY
+    // Every memory endpoint, standalone or embedded in an MMU, reaches the
+    // chip-wide L2 through this port on the cache backend.
+    interface Client#(CacheLineReq#(L1_LINE_SIZE), CacheLineResp#(L1_LINE_SIZE)) toL2;
+`endif
 endinterface
 endpackage

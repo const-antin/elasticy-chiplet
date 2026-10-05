@@ -196,7 +196,7 @@ _PARALLEL_FIELD_RE = {
 _STORAGE_LIMIT_RE = re.compile(r"storage_limit:\s*(\d+)")
 
 # Mirrors Parameters.bsv's MAX_PARALLEL_HEADS typedef.
-MAX_PARALLEL_HEADS = 128
+MAX_PARALLEL_HEADS = 256
 _ACCUM_RANK_RE = re.compile(r"accum_rank:\s*tagged\s+Valid\s+(\d+)")
 _BUFFERIZE_RANK_RE = re.compile(r"BufferizeConfig\s*\{[^}]*rank:\s*(\d+)")
 _REPEAT_CFG_RE = re.compile(
@@ -458,10 +458,10 @@ def check_parallel_configs(configs):
                         f"ERROR [parallel] {label}: heads per m-group={heads_per_mg} "
                         f"must be 1..{MAX_PARALLEL_HEADS}"
                     )
-                if heads_per_mg * m > 128:
+                if heads_per_mg * m > MAX_PARALLEL_HEADS:
                     errors.append(
                         f"ERROR [parallel] {label}: matrix needs {heads_per_mg * m} "
-                        "heads, exceeding the 128-entry layout table"
+                        f"heads, exceeding the {MAX_PARALLEL_HEADS}-entry layout table"
                     )
 
             # storage_limit must hold an entire m-group's rows open at once

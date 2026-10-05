@@ -6,7 +6,7 @@ Outputs a Makefile to stdout with .bo targets and their dependencies,
 including only packages transitively reachable from ROOT_FILE.
 When --top MODULE is given, the root file's compilation includes -g MODULE.
 """
-import os, sys, re
+import os, sys, re, shlex, subprocess
 
 def main():
     args = sys.argv[1:]
@@ -44,12 +44,26 @@ def main():
         if not filepath:
             import_cache[pkg] = []
             return []
-        try:
-            with open(filepath) as fh:
-                deps = [m for m in re.findall(r'\bimport\s+(\w+)\s*::', fh.read())
-                        if m in pkg_to_file]
-        except Exception:
-            deps = []
+        # Use BSC's actual preprocessor: inactive backend imports must not
+        # enter the graph, and includes may introduce additional definitions.
+        options = shlex.split(os.environ.get('BSC_PATHS', ''))
+        definitions = shlex.split(os.environ.get('BSC_DEFS', ''))
+        macros = []
+        i = 0
+        while i < len(definitions):
+            flag = definitions[i]
+            if flag == '-D':
+                macros.extend(definitions[i:i+2]); i += 2
+            elif flag.startswith('-D'):
+                macros.append(flag); i += 1
+            else:
+                i += 1
+        processed = subprocess.run(
+            ['bsc', '-E', '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
+             *options, *macros, filepath], check=True, capture_output=True, text=True,
+            env=dict(os.environ, LC_ALL='C', LANG='C'))
+        deps = [m for m in re.findall(r'\bimport\s+(\w+)\s*::', processed.stdout)
+                if m in pkg_to_file]
         import_cache[pkg] = deps
         return deps
 

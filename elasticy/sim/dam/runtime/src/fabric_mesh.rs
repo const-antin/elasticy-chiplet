@@ -12,6 +12,9 @@ pub struct Geometry {
     /// The node's slice of the PMU neighbor grid; zero when it has no spill lanes.
     pub spill_width: usize,
     pub spill_height: usize,
+    /// Cache seam lanes after the spill planes (cache backend only): a fabric
+    /// node's request/response pair to the shared L2, or the L2 node's pairs.
+    pub cache_lanes: usize,
 }
 impl Geometry {
     pub fn new(grid_n: usize, nx: usize, ny: usize) -> Result<Self> {
@@ -34,6 +37,7 @@ impl Geometry {
             lanes,
             spill_width: 0,
             spill_height: 0,
+            cache_lanes: 0,
         })
     }
     /// Geometry of one node of a design, whose size comes from its tile map
@@ -50,7 +54,7 @@ impl Geometry {
         );
         let lanes = 2 * (width + height) * if mode == 1 { 5 } else { 2 };
         ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
-        Ok(Self { width, height, lanes, spill_width: 0, spill_height: 0 })
+        Ok(Self { width, height, lanes, spill_width: 0, spill_height: 0, cache_lanes: 0 })
     }
     /// Append spill planes over a neighbor-grid slice (protocol v7), after
     /// the transport planes of either transport. A zero-sized slice leaves
@@ -62,27 +66,43 @@ impl Geometry {
                 && spill_height <= 64,
             "invalid spill slice {spill_width}x{spill_height}"
         );
-        let lanes = self.transport_lanes() + SPILL_PLANES * 2 * (spill_width + spill_height);
+        let lanes = self.transport_lanes() + SPILL_PLANES * 2 * (spill_width + spill_height) + self.cache_lanes;
         ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
         Ok(Self { lanes, spill_width, spill_height, ..self })
     }
-    /// Data and credit (or hybrid) planes, without spill lanes.
-    pub fn transport_lanes(self) -> usize {
-        self.lanes - SPILL_PLANES * self.spill_lanes()
+    /// Append cache seam lanes after every other plane. They carry cache
+    /// beats between a fabric node and the shared L2 node, and route by the
+    /// design's link list like any other lane.
+    pub fn with_cache(self, cache_lanes: usize) -> Result<Self> {
+        let lanes = self.lanes - self.cache_lanes + cache_lanes;
+        ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
+        Ok(Self { lanes, cache_lanes, ..self })
     }
-    /// Spill lanes keep legacy semantics under either transport: an offered
-    /// flit may be refused and stays queued until acknowledged.
+    /// Data and credit (or hybrid) planes, without spill or cache lanes.
+    pub fn transport_lanes(self) -> usize {
+        self.lanes - SPILL_PLANES * self.spill_lanes() - self.cache_lanes
+    }
+    /// Spill and cache lanes keep legacy semantics under either transport: an
+    /// offered flit may be refused and stays queued until acknowledged.
     pub fn is_spill(self, lane: usize) -> bool {
         lane >= self.transport_lanes()
+    }
+    /// Cache seam lanes, past the spill planes.
+    pub fn is_cache(self, lane: usize) -> bool {
+        lane >= self.lanes - self.cache_lanes
     }
     /// Lanes in one spill plane.
     pub fn spill_lanes(self) -> usize {
         2 * (self.spill_width + self.spill_height)
     }
-    /// Plane index: transport planes first, then the spill planes.
+    /// Plane index: transport planes first, then the spill planes. Cache seam
+    /// lanes share one plane of their own; the L2 node has no spill planes, so
+    /// its seams must not be numbered relative to them.
     pub fn plane(self, lane: usize) -> usize {
         let transport = self.transport_lanes();
-        if lane < transport {
+        if self.is_cache(lane) {
+            usize::MAX
+        } else if lane < transport {
             lane / self.data_lanes()
         } else {
             transport / self.data_lanes() + (lane - transport) / self.spill_lanes()

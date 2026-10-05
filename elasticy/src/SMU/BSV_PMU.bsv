@@ -16,66 +16,24 @@ import PMUTypes::*;
 import PMUFreeList::*;
 import VPFreeList::*;
 import Configs::*;
+import MemoryBackendIfc::*;
 
 `include "DebugFlags.bsv"
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
 
-interface BSV_PMU_IFC;
-    interface RecvCommit#(ChannelMessageBits) data_in;
-    interface RecvCommit#(ChannelMessageBits) token_in;
-    interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
-    interface SendCommit#(Maybe#(ChannelMessageBits)) token_out;
+// Compatibility name for direct PMU test benches.
+// Re-export the shared interface so existing BSV_PMU callers can access
+// methods through the compatibility alias without an additional import.
+export MemoryBackendIfc::*;
+export BSV_PMU_IFC, mkBSV_PMU, mkCRegSizedFIFOF;
+export HostedPageProgress(..), AccumPending(..), AccumOwnerState(..), PMUStoreControl(..), PMULoadBuffer(..);
+export FIFO_CAP, OC_TOTAL_ENTRIES, OC_ADDR_W, ON_TOTAL_ENTRIES, ON_ADDR_W;
+export AccumReclaimCycles, AccumReclaimWait, AccumRequesters, AccumWindow, AccumOwnerCapacity, LB_CNT_W;
+export firstShuffleBucket, frpsMaxIdx, ocAddr, onAddr, linkUpdatePrevVP, reqDataNotLocal, satSubTileSt, drainTileSt;
 
-    interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) out_req_space;
-    interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) out_rsp_space;
-    interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  out_dealloc;
-    interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      out_upd;
-    interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  out_req_data;
-
-    interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) in_req_space;
-    interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) in_rsp_space;
-    interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  in_dealloc;
-    interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      in_upd;
-    interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  in_req_data;
-
-    interface Get#(PMUNocBits) noc_out;
-    interface Put#(PMUNocBits) noc_in;
-
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
-    method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
-    method Action set_default();
-    // Select shuffle after ordinary reconfigure has installed the physical rank.
-    // token_in carries global multihot masks; token_out emits local one-hot
-    // bucket masks. Local bucket b represents global index index_offset + b.
-    method Action configure_shuffle(StopToken logical_rank, UInt#(8) num_buckets, ShuffleOffset index_offset);
-    // Ordinary ownership ends at the final deallocating storage read, and
-    // parallel accumulation at matrix retirement. Passthrough holds none. Page
-    // frees may still be queued or in transit to a neighbour afterwards.
-    method UInt#(32) capacity_chunks_retired();
-    // Same-cycle view of an ordinary stream's final local storage read.
-    method Bool capacity_final_read();
-    // Parallel (retile) tiles leaving storage on their final read this cycle.
-    method UInt#(2) capacity_parallel_tiles_read();
-    method Bool capacity_pool_active();
-    method Bool capacity_matrix_retired();
-    method Bool capacity_parallel();
-    method Bool is_active();
-    method Action print_stats();
-    // Non-consuming status for local-only integrations.
-    method Bool has_remote_output();
-    // Chip-wide spill coordinates: one model per DAM node class, so the node's
-    // neighbor-grid origin and cross-node neighbours arrive at relocation.
-    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
-    method Bool offchip_read_credit_wanted();
-    method Bool offchip_write_credit_wanted();
-    (* always_ready, always_enabled *)
-    method Action offchip_read_credit_grant(Bool g);
-    (* always_ready, always_enabled *)
-    method Action offchip_write_credit_grant(Bool g);
-
-endinterface
+typedef MemoryBackendIfc BSV_PMU_IFC;
 
 // A hosted page receives frame stores in order. Track committed payloads
 // separately from chain completion: bounded release-on-End reads may finish
@@ -379,12 +337,12 @@ module mkBSV_PMU#(
 
     // Parallel read/write state
     Reg#(Bool) rg_parallel_active <- mkConfigReg(False);
-    Reg#(UInt#(8)) rg_parallel_n <- mkConfigReg(1);
-    Reg#(UInt#(8)) rg_parallel_m <- mkConfigReg(1);
-    Reg#(UInt#(8)) rg_par_rows_per_mgroup <- mkConfigReg(1);
-    Reg#(UInt#(8)) rg_par_cols_per_chunk <- mkConfigReg(1);
+    Reg#(UInt#(16)) rg_parallel_n <- mkConfigReg(1);
+    Reg#(UInt#(16)) rg_parallel_m <- mkConfigReg(1);
+    Reg#(UInt#(16)) rg_par_rows_per_mgroup <- mkConfigReg(1);
+    Reg#(UInt#(16)) rg_par_cols_per_chunk <- mkConfigReg(1);
     Reg#(Bool) rg_parallel_linear_to_blocked <- mkConfigReg(True);
-    Vector#(128, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
+    Vector#(MAX_PARALLEL_HEADS, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
     Reg#(Bool) rg_shuffle <- mkConfigReg(False);
     Reg#(StopToken) rg_shuffle_logical_rank <- mkConfigReg(0);
     Reg#(ShuffleOffset) rg_shuffle_index_offset <- mkConfigReg(0);
@@ -421,18 +379,18 @@ module mkBSV_PMU#(
     Vector#(128, Reg#(VPStorageLoc)) vr_shuffle_final_tile <- replicateM(mkRegU);
 
     // A self-loop token may arrive in the cycle that its final head is stored.
-    Wire#(Maybe#(Tuple2#(UInt#(7), VPStorageLoc))) w_new_row_head <- mkDWire(tagged Invalid);
-    function VPStorageLoc snapshotRowHead(UInt#(7) index);
+    Wire#(Maybe#(Tuple2#(UInt#(TLog#(MAX_PARALLEL_HEADS)), VPStorageLoc))) w_new_row_head <- mkDWire(tagged Invalid);
+    function VPStorageLoc snapshotRowHead(UInt#(TLog#(MAX_PARALLEL_HEADS)) index);
         VPStorageLoc head = vr_all_row_heads[index];
         if (w_new_row_head matches tagged Valid {.written_index, .written_head}
             &&& written_index == index)
             head = written_head;
         return head;
     endfunction
-    Reg#(UInt#(8)) rg_all_row_head_count <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_all_row_head_count <- mkConfigReg(0);
     Reg#(UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1)))) rg_par_head_in_mgroup <- mkConfigReg(0);
     Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
-    Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_parallel_mgroup_idx <- mkConfigReg(0);
     // One matrix (m m-groups) fully stored, awaiting read drain. While set,
     // phase7_store is gated off so input backpressures: this keeps the read's
     // head-table footprint (vr_all_row_heads, 128 entries) and the monotonic read
@@ -443,8 +401,8 @@ module mkBSV_PMU#(
     // remaining, the read replays from this snapshot. Snapshotted whenever a new
     // section begins.
     Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
-    Reg#(UInt#(8)) rg_sect_start_chunk_col <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_sect_start_mgroup <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_sect_start_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_sect_start_mgroup <- mkConfigReg(0);
     // True when the next sub-block read begins a fresh repeat section; consumed
     // (and the section-start snapshot taken) when that sub-block is launched.
     Reg#(Bool) rg_par_new_section <- mkConfigReg(True);
@@ -464,18 +422,18 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_par_matrix_head_st <- mkConfigReg(0);
 
     // Parallel read FSM state
-    Reg#(UInt#(8)) rg_pr_chunk_col <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_pr_row_in_mgroup <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_pr_tile_in_chunk <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_row_in_mgroup <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_tile_in_chunk <- mkConfigReg(0);
     Reg#(Bool) rg_pr_reading <- mkConfigReg(False);
-    Reg#(UInt#(8)) rg_pr_read_mgroup_idx <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_read_mgroup_idx <- mkConfigReg(0);
     Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(Bool) rg_pr_need_row_switch <- mkConfigReg(False);
     Reg#(VPStorageLoc) rg_pr_saved_cursor <- mkConfigReg(unpack(0));
-    Reg#(UInt#(8)) rg_pr_saved_tile_in_chunk <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_pr_saved_row_in_mgroup <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_pr_saved_chunk_col <- mkConfigReg(0);
-    Reg#(UInt#(8)) rg_pr_saved_mgroup_idx <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_saved_tile_in_chunk <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_saved_row_in_mgroup <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_saved_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pr_saved_mgroup_idx <- mkConfigReg(0);
     Reg#(Bool) rg_pr_saved_reading <- mkConfigReg(False);
     // (The matrix outer-dimension stop level and stream end token are now latched
     // once at store time into rg_par_matrix_head_st / rg_par_matrix_et, so the old
@@ -505,8 +463,8 @@ module mkBSV_PMU#(
     // Layout heads are already required by the parallel read engine. Traverse
     // virtual links within a head, then select the next layout head; no table
     // proportional to the number of physical SRAM pages is needed.
-    Reg#(UInt#(7)) rg_accum_head_index <- mkConfigReg(0);
-    Reg#(UInt#(7)) rg_accum_first_head_index <- mkConfigReg(0);
+    Reg#(UInt#(TLog#(MAX_PARALLEL_HEADS))) rg_accum_head_index <- mkConfigReg(0);
+    Reg#(UInt#(TLog#(MAX_PARALLEL_HEADS))) rg_accum_first_head_index <- mkConfigReg(0);
     Reg#(Bool)              rg_accum_reducing <- mkConfigReg(False);
     // True while RMW'd partial results sit below the drain threshold with no drain
     // yet. The trailing end token flushes them (force_drain_accum_on_close); the
@@ -2065,7 +2023,7 @@ module mkBSV_PMU#(
                 VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
 
                 if (rg_parallel_active) begin
-                    if (rg_all_row_head_count >= 128)
+                    if (rg_all_row_head_count >= fromInteger(valueOf(MAX_PARALLEL_HEADS)))
                         $fatal(1, "parallel layout exceeds head table");
                     vr_all_row_heads[rg_all_row_head_count] <= vpRefToLoc(tok_head, 0);
                     w_new_row_head <= tagged Valid tuple2(truncate(rg_all_row_head_count), vpRefToLoc(tok_head, 0));
@@ -2085,7 +2043,7 @@ module mkBSV_PMU#(
                         end
                     end
                     UInt#(TLog#(TAdd#(MAX_PARALLEL_HEADS, 1))) next_in_mg = rg_par_head_in_mgroup + 1;
-                    UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                    UInt#(16) heads_per_mg = rg_parallel_linear_to_blocked
                                                ? rg_par_rows_per_mgroup
                                                : rg_parallel_n;
                     if (extend(next_in_mg) == heads_per_mg) begin
@@ -2303,7 +2261,7 @@ module mkBSV_PMU#(
                 // with et below (chunk-advance / m-group-advance). Only when the
                 // whole matrix is a single sub-block (m==1 and one chunk) is this
                 // trigger itself the final ref.
-                UInt#(8) trig_n_chunks = rg_parallel_linear_to_blocked
+                UInt#(16) trig_n_chunks = rg_parallel_linear_to_blocked
                                              ? rg_parallel_n : rg_par_rows_per_mgroup;
                 Bool trig_is_only_subblk = (rg_parallel_m <= 1) && (trig_n_chunks <= 1);
                 rg_pending_token_out[0] <= tagged Valid TokenOut {
@@ -2366,7 +2324,7 @@ module mkBSV_PMU#(
                     rg_accum_cursor <= vpRefToLoc(rg_accum_head, 0);
                     if (rg_parallel_active) rg_accum_head_index <= rg_accum_first_head_index;
                 end else if (next_head) begin
-                    UInt#(8) next_index = zeroExtend(rg_accum_head_index) + 1;
+                    UInt#(16) next_index = zeroExtend(rg_accum_head_index) + 1;
                     if (next_index >= rg_all_row_head_count)
                         $fatal(1, "parallel accumulator exceeds captured layout heads");
                     rg_accum_cursor <= vr_all_row_heads[next_index];
@@ -2740,7 +2698,7 @@ module mkBSV_PMU#(
             if (rg_parallel_active)
                 rg_accum_head_index <= rg_accum_first_head_index;
         end else if (rg_parallel_active && se.emit) begin
-            UInt#(8) next_head = zeroExtend(rg_accum_head_index) + 1;
+            UInt#(16) next_head = zeroExtend(rg_accum_head_index) + 1;
             if (next_head >= rg_all_row_head_count)
                 $fatal(1, "parallel accumulator exceeds captured layout heads");
             rg_accum_cursor <= vr_all_row_heads[next_head];
@@ -2904,9 +2862,9 @@ module mkBSV_PMU#(
     Wire#(Bool) start_offchip_latency <- mkDWire(False);
     // Reconstruct retile metadata independently of the storage tier.
     function PMUTaggedTile stampParallelTile(PMUTaggedTile tt,
-            UInt#(8) tile_in_chunk, UInt#(8) row_in_mgroup,
-            UInt#(8) chunk_col, UInt#(8) mgroup_idx);
-            UInt#(8) max_heads = rg_parallel_linear_to_blocked
+            UInt#(16) tile_in_chunk, UInt#(16) row_in_mgroup,
+            UInt#(16) chunk_col, UInt#(16) mgroup_idx);
+            UInt#(16) max_heads = rg_parallel_linear_to_blocked
                                      ? rg_par_rows_per_mgroup
                                      : rg_parallel_n;
             Bool is_last_tile_in_chunk =
@@ -2922,7 +2880,7 @@ module mkBSV_PMU#(
             // first block and every subsequent matrix loses its terminator
             // (observed: block 0 ends st=4, later blocks max out at st=3, the
             // stream-end token never appears, and the consumer deadlocks).
-            UInt#(8) mg_in_block = (rg_parallel_m == 0)
+            UInt#(16) mg_in_block = (rg_parallel_m == 0)
                                        ? mgroup_idx
                                        : (mgroup_idx % rg_parallel_m);
             Bool is_last_mg = (mg_in_block + 1 == rg_parallel_m);
@@ -3011,17 +2969,17 @@ module mkBSV_PMU#(
         actionvalue
             Maybe#(VPStorageLoc) logical_next = nxt;
             Bool line_done = False;
-            UInt#(8) next_tile = rg_pr_tile_in_chunk + 1;
+            UInt#(16) next_tile = rg_pr_tile_in_chunk + 1;
             Bool row_done = (next_tile == rg_par_cols_per_chunk);
             rg_pr_tile_in_chunk <= row_done ? 0 : next_tile;
-            UInt#(8) max_heads = rg_parallel_linear_to_blocked
+            UInt#(16) max_heads = rg_parallel_linear_to_blocked
                                      ? rg_par_rows_per_mgroup : rg_parallel_n;
             if (row_done) begin
                 Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) upd_heads = rg_parallel_heads;
                 if (nxt matches tagged Valid .nloc)
                     upd_heads[rg_pr_row_in_mgroup] = nloc;
                 rg_parallel_heads <= upd_heads;
-                UInt#(8) next_row = rg_pr_row_in_mgroup + 1;
+                UInt#(16) next_row = rg_pr_row_in_mgroup + 1;
                 if (next_row == max_heads) begin
                     rg_pr_row_in_mgroup <= 0;
                     rg_next_pending_load <= tagged Invalid;
@@ -3328,7 +3286,14 @@ module mkBSV_PMU#(
                 if (fifo_out_req_data[pack(dd)].notFull) begin
                     PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
                     if (rg_pr_reading)
-                        req.body.frame_limit = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
+                        begin
+                        // Remote transport serves at most the remainder of one
+                        // physical page. Geometry counters stay16-bit; the
+                        // independent eight-frame page-burst limit stays8-bit.
+                        UInt#(16) chunk_left = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
+                        UInt#(16) page_left = fromInteger(valueOf(FRAMES_PER_SET)) - zeroExtend(loc.idx);
+                        req.body.frame_limit = truncate(min(chunk_left, page_left));
+                    end
                     // A release-on-End stream can finish inside a remote page.
                     // Its final store did not carry an in-band stop, so the
                     // owner's next-kind metadata need not terminate that page.
@@ -3468,11 +3433,11 @@ module mkBSV_PMU#(
         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
 
         if (rg_parallel_active) begin
-            UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+            UInt#(16) heads_per_mg = rg_parallel_linear_to_blocked
                                         ? rg_par_rows_per_mgroup
                                         : rg_parallel_n;
-            UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
-            UInt#(7) base = truncate(base_wide);
+            UInt#(16) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
+            UInt#(TLog#(MAX_PARALLEL_HEADS)) base = truncate(base_wide);
 
             Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
             if (rg_pr_chunk_col == 0) begin
@@ -3774,11 +3739,11 @@ module mkBSV_PMU#(
         rg_chained_issue_context <= tagged Invalid;
         if (rg_small_ready) rg_small_read_iteration <= 1;
         if (rg_parallel_active) begin
-            UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+            UInt#(16) heads_per_mg = rg_parallel_linear_to_blocked
                                         ? rg_par_rows_per_mgroup
                                         : rg_parallel_n;
-            UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
-            UInt#(7) base = truncate(base_wide);
+            UInt#(16) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
+            UInt#(TLog#(MAX_PARALLEL_HEADS)) base = truncate(base_wide);
 
             // chunk_col 0 starts a fresh m-group: (re)load the head table. For
             // chunk_col > 0 the running cursor in rg_parallel_heads already points
@@ -5250,10 +5215,10 @@ module mkBSV_PMU#(
                 rg_pr_reading <= False;
                 rg_next_to_dequeue <= tagged Invalid;
 
-                UInt#(8) n_chunks = rg_parallel_linear_to_blocked
+                UInt#(16) n_chunks = rg_parallel_linear_to_blocked
                                         ? rg_parallel_n
                                         : rg_par_rows_per_mgroup;
-                UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                UInt#(16) heads_per_mg = rg_parallel_linear_to_blocked
                                             ? rg_par_rows_per_mgroup
                                             : rg_parallel_n;
                 Bool last_cc = (rg_pr_chunk_col + 1 >= n_chunks);
@@ -5289,7 +5254,7 @@ module mkBSV_PMU#(
                         rg_internal_repeat_ctr <= 0;
                         rg_par_new_section <= True;
                     end
-                    UInt#(8) next_cc = rg_pr_chunk_col + 1;
+                    UInt#(16) next_cc = rg_pr_chunk_col + 1;
                     if (next_cc < n_chunks) begin
                         rg_pr_chunk_col <= next_cc;
                         VPStorageLoc first_head = rg_parallel_heads[0];
@@ -5311,7 +5276,7 @@ module mkBSV_PMU#(
                                  $time, px, py, next_cc));
                     end else begin
                         rg_pr_chunk_col <= 0;
-                        UInt#(8) next_mg = rg_pr_read_mgroup_idx + 1;
+                        UInt#(16) next_mg = rg_pr_read_mgroup_idx + 1;
                         if (next_mg >= rg_parallel_m) begin
                             // Reordering means the final physical store need not
                             // be the final output. Record retirement only after
@@ -5369,7 +5334,7 @@ module mkBSV_PMU#(
                             // a rank-3 replay synthesize readiness for the next
                             // m-group; wait for its store-emitted token instead.
                             if ((!is_section_end && rg_internal_repeat_ctr > 0) || rg_par_accum_read) begin
-                                UInt#(7) nmg_base = truncate(next_mg * heads_per_mg);
+                                UInt#(TLog#(MAX_PARALLEL_HEADS)) nmg_base = truncate(next_mg * heads_per_mg);
                                 VPStorageLoc nmg_head = vr_all_row_heads[nmg_base];
                                 // When each m-group is a single chunk (n_chunks==1),
                                 // the final sub-block is driven by this m-group-
@@ -5859,10 +5824,10 @@ module mkBSV_PMU#(
         if (parallel_cfg matches tagged Valid .pcfg) begin
             UInt#(16) heads_per_group = pcfg.mode == Linear_To_Blocked
                 ? zeroExtend(pcfg.rows_per_mgroup) : zeroExtend(pcfg.n);
-            UInt#(16) total_heads = heads_per_group * zeroExtend(pcfg.m);
+            UInt#(32) total_heads = zeroExtend(heads_per_group) * zeroExtend(pcfg.m);
             if (pcfg.n == 0 || pcfg.m == 0 || pcfg.rows_per_mgroup == 0
                 || pcfg.cols_per_chunk == 0 || heads_per_group > fromInteger(valueOf(MAX_PARALLEL_HEADS))
-                || total_heads > 128)
+                || total_heads > fromInteger(valueOf(MAX_PARALLEL_HEADS)))
                 $fatal(1, "invalid parallel layout dimensions or head-table capacity");
             rg_parallel_active <= True;
             rg_parallel_n <= pcfg.n;

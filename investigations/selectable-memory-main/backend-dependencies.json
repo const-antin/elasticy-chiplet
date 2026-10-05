@@ -1,0 +1,39 @@
+{
+  "pmu": {
+    "packages": [
+      "BSV_PMU",
+      "Configs",
+      "DirectBRAM2Port",
+      "MemoryBackendIfc",
+      "MetaInstructions",
+      "PMUFreeList",
+      "PMUTypes",
+      "Parameters",
+      "Reconfigurable_Any",
+      "SynthBSV_PMU",
+      "Types",
+      "VPFreeList"
+    ],
+    "sha256": "92c24991b2c2bd4fa788b347cef2783f968d638156d5a8ef0fbe897c169ab114"
+  },
+  "cache": {
+    "packages": [
+      "CacheImports",
+      "CachePMU",
+      "CacheTypes",
+      "Configs",
+      "L1Cache",
+      "L2Banked",
+      "L2Cache",
+      "MemoryBackendIfc",
+      "MetaInstructions",
+      "OffChipMemory",
+      "PMUTypes",
+      "Parameters",
+      "Reconfigurable_Any",
+      "SynthBSV_PMU",
+      "Types"
+    ],
+    "sha256": "2cbdac1e7632024a66b8d81c0cdeac2c0b20d1dfe6c29bb29b3dc189ddcf62b0"
+  }
+}

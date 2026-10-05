@@ -1633,20 +1633,20 @@ impl<'a> Downtiler<'a> {
         ]
     }
 
-    /// Resolve a static [`SymTileDim`] to a `u8`, returning `None` (with a skip
-    /// log) for dynamic dims or values that overflow `u8`. Used to capture the
+    /// Resolve a static [`SymTileDim`] to a `u16`, returning `None` (with a skip
+    /// log) for dynamic dims or values that overflow `u16`. Used to capture the
     /// retile tile-grid extents (`Bufferize::retile_tile_dims`) for parallel
     /// ParallelConfig codegen.
-    fn outer_dim_u8(dim: &SymTileDim, what: &str) -> Option<u8> {
-        Self::outer_dim_div_u8(dim, 1, what)
+    fn outer_dim_u16(dim: &SymTileDim, what: &str) -> Option<u16> {
+        Self::outer_dim_div_u16(dim, 1, what)
     }
 
-    /// Like [`Self::outer_dim_u8`] but first divides the extent by `div` (the
+    /// Like [`Self::outer_dim_u16`] but first divides the extent by `div` (the
     /// parallel factor `p` for axes the upstream `Parallelize` splits across
     /// lanes — each lane only sees `extent/p` tiles along that axis). Returns
-    /// `None` (with a skip log) for dynamic dims, non-divisible extents, or u8
+    /// `None` (with a skip log) for dynamic dims, non-divisible extents, or u16
     /// overflow.
-    fn outer_dim_div_u8(dim: &SymTileDim, div: usize, what: &str) -> Option<u8> {
+    fn outer_dim_div_u16(dim: &SymTileDim, div: usize, what: &str) -> Option<u16> {
         let v = match dim {
             SymTileDim::Static(v) => *v,
             SymTileDim::Dynamic(_) => {
@@ -1659,11 +1659,11 @@ impl<'a> Downtiler<'a> {
             return None;
         }
         let q = v / div;
-        if q > u8::MAX as usize {
-            eprintln!("downtiler: retile {what} extent {q} overflows u8, skipping parallel cfg");
+        if q > u16::MAX as usize {
+            eprintln!("downtiler: retile {what} extent {q} overflows u16, skipping parallel cfg");
             return None;
         }
-        Some(q as u8)
+        Some(q as u16)
     }
 
     /// Per-axis ceil division of logical tile `L` (pre-downtile, from [`Self::original_tile_sizes`])
@@ -2895,10 +2895,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         a_buf.self_loop_repeat = a_self_loop_repeat;
                         if needs_a_retile {
                             a_buf.retile = Some(RetileConfig {
-                                n_heads: p as u8,
+                                n_heads: p as u16,
                                 burst: 1,
                                 source_tile: 1,
-                                target_tile: p as u8,
+                                target_tile: p as u16,
                                 inverse: false,
                                 rank: 1,
                             });
@@ -2913,12 +2913,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             let m_outer = &a_shape[a_shape.len() - 4];
                             let k_outer = &a_shape[a_shape.len() - 3];
                             if let (Some(tr), Some(tc)) = (
-                                Downtiler::outer_dim_u8(m_outer, "A-gather rows (M_outer)"),
-                                Downtiler::outer_dim_div_u8(k_outer, p, "A-gather cols (K_outer/p)"),
+                                Downtiler::outer_dim_u16(m_outer, "A-gather rows (M_outer)"),
+                                Downtiler::outer_dim_div_u16(k_outer, p, "A-gather cols (K_outer/p)"),
                             ) {
                                 a_buf.retile_tile_dims = Some([tr, tc]);
                                 a_buf.parallel_reorder = Some(nodes::ParallelReorder {
-                                    rows_per_mgroup: p as u8,
+                                    rows_per_mgroup: p as u16,
                                     cols_per_chunk: 1,
                                     linear_to_blocked: true,
                                 });
@@ -2944,10 +2944,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         b_buf.self_loop_repeat = b_self_loop_repeat;
                         if needs_b_retile {
                             b_buf.retile = Some(RetileConfig {
-                                n_heads: p as u8,
+                                n_heads: p as u16,
                                 burst: 1,
                                 source_tile: 1,
-                                target_tile: p as u8,
+                                target_tile: p as u16,
                                 inverse: false,
                                 rank: 1,
                             });
@@ -2964,12 +2964,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             // K (cols / n axis) is split across the p lanes; N (rows) is
                             // bundled by rows_per_mgroup=p, not split.
                             if let (Some(tr), Some(tc)) = (
-                                Downtiler::outer_dim_u8(n_outer, "B-gather rows (N_outer)"),
-                                Downtiler::outer_dim_div_u8(k_outer, p, "B-gather cols (K_outer/p)"),
+                                Downtiler::outer_dim_u16(n_outer, "B-gather rows (N_outer)"),
+                                Downtiler::outer_dim_div_u16(k_outer, p, "B-gather cols (K_outer/p)"),
                             ) {
                                 b_buf.retile_tile_dims = Some([tr, tc]);
                                 b_buf.parallel_reorder = Some(nodes::ParallelReorder {
-                                    rows_per_mgroup: p as u8,
+                                    rows_per_mgroup: p as u16,
                                     cols_per_chunk: 1,
                                     linear_to_blocked: true,
                                 });
@@ -3006,7 +3006,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     // writing directly to out_all[m].
                     let scatter_n_heads = if needs_input_retile {
                         match repeat_n {
-                            SymTileDim::Static(n) => (*n / p).min(255) as u8,
+                            SymTileDim::Static(n) => u16::try_from(*n / p).expect("scatter head count exceeds u16"),
                             SymTileDim::Dynamic(_) => {
                                 panic!("Dynamic N dim not supported in scatter retile")
                             }
@@ -3045,7 +3045,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             partial_sum.retile = Some(RetileConfig {
                                 n_heads: scatter_n_heads,
                                 burst: 1,
-                                source_tile: p as u8,
+                                source_tile: p as u16,
                                 target_tile: 1,
                                 inverse: true,
                                 rank: 1,
@@ -3088,10 +3088,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                     partial_sum.get_id()
                                 );
                             } else if let (Some(tr), Some(tc)) = (
-                                Downtiler::outer_dim_u8(m_outer, "scatter rows (M_outer)"),
-                                Downtiler::outer_dim_div_u8(repeat_n, p, "scatter cols (N_outer/p)"),
+                                Downtiler::outer_dim_u16(m_outer, "scatter rows (M_outer)"),
+                                Downtiler::outer_dim_div_u16(repeat_n, p, "scatter cols (N_outer/p)"),
                             ) {
-                                let rpm = (p / sh) as u8; // chain_len(p) / cpc
+                                let rpm = u16::try_from(p / sh).expect("scatter row-group count exceeds u16"); // chain_len(p) / cpc
                                 if (tr as usize) % (rpm as usize) != 0 {
                                     eprintln!(
                                         "downtiler: scatter rows M_outer={tr} not divisible by \
@@ -4692,15 +4692,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     vec![copy.input], vec![token], vec![token], vec![reordered],
                     1, vec![], false, None, next_id(), cropped.clone());
                 buffer.retile = Some(RetileConfig {
-                    n_heads: physical_rows as u8, burst: chunk_cols as u8,
-                    source_tile: 1, target_tile: physical_rows as u8,
+                    n_heads: physical_rows as u16, burst: chunk_cols as u16,
+                    source_tile: 1, target_tile: physical_rows as u16,
                     inverse: false, rank: 1,
                 });
                 buffer.parallel_reorder = Some(nodes::ParallelReorder {
-                    rows_per_mgroup: physical_rows as u8,
-                    cols_per_chunk: chunk_cols as u8, linear_to_blocked: true,
+                    rows_per_mgroup: physical_rows as u16,
+                    cols_per_chunk: chunk_cols as u16, linear_to_blocked: true,
                 });
-                buffer.retile_tile_dims = Some([physical_rows as u8, physical_cols as u8]);
+                buffer.retile_tile_dims = Some([physical_rows as u16, physical_cols as u16]);
                 buffer.size_hint = Some(physical_cols as u16);
                 // All row heads are needed before the first column chunk.
                 buffer.storage_limit = Some(physical_rows as u32);
@@ -5473,10 +5473,10 @@ impl<'a> Downtiler<'a> {
                 );
 
                 buf_pmu.retile = Some(RetileConfig {
-                    n_heads: length as u8,
-                    burst: other_col_length as u8,
-                    source_tile: other_col_length as u8,
-                    target_tile: target_tile_length as u8,
+                    n_heads: length as u16,
+                    burst: other_col_length as u16,
+                    source_tile: other_col_length as u16,
+                    target_tile: target_tile_length as u16,
                     inverse: true,
                     rank: 4
                 });
@@ -5490,8 +5490,8 @@ impl<'a> Downtiler<'a> {
                     SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                 };
                 buf_pmu.parallel_reorder = Some(nodes::ParallelReorder {
-                    rows_per_mgroup: input_tile_row as u8,
-                    cols_per_chunk: input_tile_col as u8,
+                    rows_per_mgroup: input_tile_row as u16,
+                    cols_per_chunk: input_tile_col as u16,
                     linear_to_blocked: false,
                 });
                 
@@ -5501,7 +5501,7 @@ impl<'a> Downtiler<'a> {
                 };
                 println!("AccumRetile: output tile size: ({}, {})", out_x, out_y);
 
-                buf_pmu.retile_tile_dims = Some([(out_x) as u8, (out_y) as u8]);
+                buf_pmu.retile_tile_dims = Some([(out_x) as u16, (out_y) as u16]);
                 
                 buf_pmu.size_hint = self.bufferize_size_hint(
                     buf_pmu.rank, &self.get_original_shape_of_input(node.input).unwrap());

@@ -19,6 +19,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     obj = out / 'ring-stimulus.o'
     subprocess.run(['c++', '-fPIC', '-c', str(repo / 'scripts/fixtures/cache_passthrough_ring/ring_stimulus.cpp'), '-o', str(obj)], check=True)
+    inputs = sorted([*hardware.joinpath('src').rglob('*.bsv'),
+                     hardware / 'res/Include_Makefile.mk', hardware / 'res/gen_bsv_deps.py',
+                     hardware / 'test/CachePassthroughRingMainTest.bsv',
+                     repo / 'scripts/fixtures/cache_passthrough_ring/ring_stimulus.cpp'])
+    source_before = {str(p.relative_to(repo)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     results = []
     commands = []
     for hints in (True, False):
@@ -27,8 +32,10 @@ def main():
         command = ['make', 'b_compile_mono', 'b_link',
                    'TOPFILE=test/CachePassthroughRingMainTest.bsv',
                    'TOPMODULE=mkCachePassthroughRingMainTest',
-                   f'BUILD_ROOT={build}', 'NPROC=2',
-                   'BSC_DEFS=-D SIM_SCALAR_BITS=4' + ('' if hints else ' -D CACHE_NO_DEALLOC'),
+                   f'BUILD_ROOT={build}', f'B_SIM_BUILD_DIR={build / "bsv"}', f'BIN_DIR={build / "bin"}',
+                   'MEMORY_BACKEND=cache', 'NPROC=2',
+                   'BSC_COMP_FLAGS=-aggressive-conditions -no-warn-action-shadowing -steps 400000000 -steps-max-intervals 80 +RTS -K3G -RTS -cpp',
+                   'BSC_DEFS=-D SIM_SCALAR_BITS=4 -D CACHE_L1_TILES=512 -D CACHE_L2_TILES=512 -D CACHE_NO_FETCH_WA' + ('' if hints else ' -D CACHE_NO_DEALLOC'),
                    f'BSC_LINK_FLAGS=-parallel-sim-link 2 -Xc++ -O0 -Xl {obj}']
         commands.append(command)
         with (out / f'{family}-build.log').open('w') as log:
@@ -42,23 +49,38 @@ def main():
                                      stdout=log, stderr=subprocess.STDOUT)
             content = log_path.read_text()
             leases = re.findall(r'RING_LEASE_PASS lease=(\d+) written=(\d+) received=(\d+) quiet=256 max_backlog=(\d+) requests=(\d+) responses=(\d+)', content)
-            passed = (run.returncode == 0 and
+            traffic = [json.loads(line.split('CACHE_TRAFFIC ', 1)[1])
+                       for line in content.splitlines() if line.startswith('CACHE_TRAFFIC ')]
+            zero_backing = bool(leases) and int(leases[-1][-2]) == 0
+            ledger_ok = (not zero_backing or (hints and mode == 0 and len(traffic) == 1
+                and traffic[0]['read_hits'] == 131586 and traffic[0]['read_misses'] == 0
+                and traffic[0]['write_hits'] + traffic[0]['write_misses'] == 131586
+                and traffic[0]['dirty_writebacks_to_l2'] == 0
+                and traffic[0]['dirty_evictions'] == traffic[0]['dead_writebacks_dropped'] > 0))
+            full_window = re.findall(r'RING_SINK_BACKPRESSURE_PASS written=(\d+) received=0 held_cycles=256', content)
+            passed = (ledger_ok and run.returncode == 0 and
                       'CACHE_PASSTHROUGH_RING_PASS full_period=32768 leases=2' in content and
                       not re.search(r'FAIL|ERROR|\$fatal|timeout', content, re.I) and
                       len(leases) == 2 and
-                      all(int(lease) == i and written == received == '65793' and int(requests) > 0 and requests == responses
+                      all(int(lease) == i and written == received == '65793' and requests == responses
                           for i, (lease, written, received, backlog, requests, responses) in enumerate(leases)) and
-                      (mode == 0 or content.count('RING_SINK_BACKPRESSURE_PASS') == 2))
+                      (mode == 0 or (len(full_window) == 2 and all(32768 <= int(n) <= 32769 for n in full_window))))
             results.append(dict(family=family, mode=mode, exit_code=run.returncode,
                                 passed=passed, log=str(log_path), leases=leases,
+                                zero_backing_ledger=traffic if zero_backing else None,
                                 binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest()))
             print(f'{family} mode{mode}: {"PASS" if passed else "FAIL"}', flush=True)
+    source_after = {str(p.relative_to(repo)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
+    if source_before != source_after:
+        raise RuntimeError('Hardware inputs changed during cache qualification')
     sources = ['elasticy/src/SMU/CachePMU.bsv', 'elasticy/src/Cache/L1Cache.bsv',
-               'elasticy/src/Cache/CacheImports.bsv', 'elasticy/test/CachePassthroughRingMainTest.bsv']
+               'elasticy/src/Cache/CacheImports.bsv', 'elasticy/src/Cache/L2Banked.bsv',
+               'elasticy/src/SMU/MemoryBackendIfc.bsv', 'elasticy/test/CachePassthroughRingMainTest.bsv']
     (out / 'result.json').write_text(json.dumps(dict(
-        commands=commands, cases=results,
+        memory_backend='cache', cache_implementation='nonblocking-l1-banked-l2',
+        commands=commands, cases=results, source_before=source_before, source_after=source_after,
         sources={name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in sources},
-        scope='Current blocking L1/L2: two wraparound leases and sink backpressure. The historical nonblocking full-window plateau and ordinary-overrun negative control are separate fixtures.'), indent=2) + '\n')
+        scope='Current nonblocking L1 and banked L2: two wraparound leases and sink backpressure. The full-window plateau is distinguished from lower-level backpressure in the log.'), indent=2) + '\n')
     if not all(case['passed'] for case in results):
         raise SystemExit(1)
 

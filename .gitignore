@@ -55,3 +55,6 @@ step_tl-merge/
 # checked-in file. The fingerprint is in the DAM node-cache key, so these are
 # reproducible build inputs, not artifacts worth reviewing.
 designs/.generated/
+
+# Serializes per-run instruction encoding.
+elasticy/instructions.hex.lock

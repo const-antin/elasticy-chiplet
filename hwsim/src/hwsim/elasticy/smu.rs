@@ -2771,3 +2771,23 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod parallel256_physical_smu_contract {
+    use super::*;
+    #[test]
+    fn parallel256_4096x256_chunk64_origin_stop_end() {
+        let input:Vec<StreamElem>=(0..4096).map(|i|(Tile::from_scalar(i as i64), if i+1==4096 {5} else if (i+1)%16==0 {1} else {0},u8::from(i+1==4096),0)).collect();
+        let cfg=ParallelConfig{n:4,m:1,rows_per_mgroup:256u16 as _,cols_per_chunk:4,mode:ParallelMode::LinearToBlocked};
+        let output=retile(&input,&cfg,None);
+        assert_eq!(output.len(),4096);
+        for (index,(tile,st,end,_)) in output.iter().enumerate() {
+            let chunk=index/1024;let row=(index/4)%256;let column=index%4;
+            assert_eq!(tile.vals[0],(row*16+chunk*4+column) as i64,"SMU_256_ORIGIN index={index}");
+            let expected=if index+1==4096 {7} else if column==3 && row==255 {2} else if column==3 {1} else {0};
+            assert_eq!(*st,expected,"SMU_256_STOP index={index}");
+            assert_eq!(*end,u8::from(index+1==4096),"SMU_256_END index={index}");
+        }
+        println!("PARALLEL256_PHYSICAL_SMU_ORIGIN_STOP_END_PASS tiles=4096");
+    }
+}

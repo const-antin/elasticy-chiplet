@@ -36,7 +36,7 @@ module mkL1OrderingThroughputTest(Empty);
     endrule
     rule backing;
         let req <- cache.toL2.request.get;
-        replies.enq(CacheLineResp {data:replicate(CacheTile {t:0,st:0,t_st:0,et:0})});
+        replies.enq(CacheLineResp {txn:req.txn,data:replicate(CacheTile {t:0,st:0,t_st:0,et:0})});
     endrule
     rule backing_reply;
         cache.toL2.response.put(replies.first);replies.deq;

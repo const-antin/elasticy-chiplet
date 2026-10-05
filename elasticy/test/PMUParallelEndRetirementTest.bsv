@@ -84,7 +84,7 @@ module mkPMUParallelEndRetirementTest(Empty);
         $display("FAIL: End retirement timeout case=%0d configured=%0d sent=%0d data=%0d data_end=%0d ref_end=%0d in_count=%0d out_count=%0d", 0, configured, sent, got_data, got_end, got_ref_end, sent_count, output_count);
         $finish(1);
     endrule
-    rule configure (!configured);
+    rule configure (!configured && cycle > 0);
         pmu.reconfigure(tagged Valid 2, tagged Valid 4, tagged Invalid,
             repeat_twice ? 2 : 0, 2, False, tagged Valid ParallelConfig {
                 n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 2,

@@ -1,0 +1,48 @@
+{
+  "files": {
+    "bridge-green-result.json": {
+      "sha256": "6cfac5fb3a07cb8eeefff2c1345bfc83f4296e05d19455873f4ee36a52d9103b",
+      "bytes": 974
+    },
+    "CacheGrantProtocolHarness.bsv": {
+      "sha256": "3dca0b329d4ad5b6b195a247bd5fdde12f759da040ec5b42e3096caf14697a79",
+      "bytes": 764
+    },
+    "v7-grant-decode.patch": {
+      "sha256": "2d10bc0d54275535604cfe512c9f665609b56b3408a9600b51fc1ed514dfd837",
+      "bytes": 2050
+    },
+    "test_l2_credit_protocol.py": {
+      "sha256": "eda8a48f1e8bf96073f7ba182cbf98047be379f6e6314d9d7ab25dfa4565bf5d",
+      "bytes": 4677
+    },
+    "bridge-red.log": {
+      "sha256": "5f9579cef22fe7fdaa6437da8d04a41c92e53061b5732f40d360a290cb5034af",
+      "bytes": 436
+    },
+    "README.md": {
+      "sha256": "f6f0838cab176d29b544cf18f60a928b239cae26c53199008e3b3c7c2fef8b4a",
+      "bytes": 2739
+    },
+    "production512-result.json": {
+      "sha256": "dfdafeaff7b0526cbc25bc0094be980727003d6ff6370ecad2edca4fa3b30258",
+      "bytes": 1241
+    },
+    "original-v7/NodeWorker.bsv": {
+      "sha256": "185751cf5e4e57756816fa76ea765ba8e1c40ef2166105225871b65481949466",
+      "bytes": 12357
+    },
+    "original-v7/DamNodeProtocol.bsv": {
+      "sha256": "78e3521ebdd516af9f37f28a5cb166fc3cb3de0e136987bfc9ba0ed8bd228a75",
+      "bytes": 7845
+    },
+    "original-v7/L2Node.bsv": {
+      "sha256": "859372733d1300714c426ad5e47d6add5b3e6458289b0522851a8c1cf1231249",
+      "bytes": 19525
+    },
+    "evidence.json": {
+      "sha256": "c5ae25195a678984dff910f6b78400f32562b9b8a720f11b3a336b57dcf7ad10",
+      "bytes": 2279
+    }
+  }
+}

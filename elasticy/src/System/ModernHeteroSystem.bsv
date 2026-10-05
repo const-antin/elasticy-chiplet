@@ -29,6 +29,25 @@ import Parameters::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 import HandshakeTypes::*;
+`ifdef USE_CACHE_MEMORY
+import ClientServer::*;
+import CacheTypes::*;
+import CacheImports::*;
+
+// CACHE_LOCAL_L2 means "this build owns the chip's L2", which is the right
+// question rather than "is this a node build". A whole-chip build always owns
+// it. A DAM node owns it only when that node IS the chip -- a single-node
+// design, where NUM_PMUS_X/Y already describe the whole fabric and
+// L2MUX_NUM_PMU is the real PMU count. build_node.py passes it in that case.
+// With several nodes none of them may own it, because each sees only its own
+// tiles, and the L2 lives in a node of its own instead.
+`ifndef NODE_LAYOUT
+`define CACHE_LOCAL_L2
+`endif
+`ifdef CACHE_LOCAL_L2
+import CacheSubsystems::*;
+`endif
+`endif
 `ifndef HYBRID_VC
 import HandshakeFabricBridge::*;
 `endif
@@ -71,6 +90,18 @@ interface ModernHeteroSystem;
     (* always_ready *)
     method Bool is_any_active;
     method Action print_all_pmu_stats();
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+    // A DAM node holds only its own tiles, so it cannot own the L2: NUM_PMUS_X/Y
+    // come from the generated per-node LAYOUT_* constants and L2MUX_NUM_PMU with
+    // them, which would make an in-node mkL2Subsystem a four-port bank rather
+    // than the chip's L2. The node therefore publishes its PMUs' line ports and
+    // the shared L2 lives in a node of its own. Indexed like spill_units:
+    // standalone PMUs first, then each MMU's three embedded buffers.
+    interface Vector#(NUM_SPILL_ENDPOINTS, Client#(CacheLineReq#(L1_LINE_SIZE),
+                                       CacheLineResp#(L1_LINE_SIZE))) pmu_toL2;
+`endif
+`endif
 `ifdef OFFCHIP_EXTERNAL_POOL
     // One chip cut into DAM nodes has ONE off-chip interface, but each node
     // instantiated its own token bucket, so aggregate bandwidth scaled with the
@@ -147,6 +178,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
 `endif
     NeighborMeshIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT) noc_mesh <- mkNeighborMesh_PMUGrid;
+    // Chip-wide origin of this node's spill slice, for the traffic records.
+    Reg#(PMUCoord) rg_spill_origin_x <- mkReg(0);
+    Reg#(PMUCoord) rg_spill_origin_y <- mkReg(0);
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
 
     Reg#(Bool) rg_act_inject <- mkDReg(False);
@@ -319,6 +353,45 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     end
 
     // PMU units
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+    // Rewrite each request's stream id to a CHIP-WIDE one on the way out.
+    //
+    // CachePMU keys its address space on a dense endpoint index over this
+    // node's neighbor grid, so every node numbers its endpoints from zero. The
+    // L1 is private, so that is harmless inside the unit, but the L2 and
+    // off-chip memory are shared: a local id there would make endpoints in
+    // different nodes alias each other's tiles -- silently, as wrong values.
+    //
+    // The chip-wide id is the endpoint's neighbor-grid coordinate folded as
+    // gx * LAYOUT_CHIP_NEIGHBOR_HEIGHT + gy. It covers the MMU-embedded buffers
+    // as well as standalone PMUs (they sit at distinct grid cells), and stays
+    // below 108 on the 12x9 one-chip grid, inside OC_VPN_ID_BITS. The slice
+    // origin arrives at runtime with set_spill_origin.
+    function StreamID globalEndpointStream(Integer e);
+        UInt#(16) gx = zeroExtend(rg_spill_origin_x) + fromInteger(spill_x(e));
+        UInt#(16) gy = zeroExtend(rg_spill_origin_y) + fromInteger(spill_y(e));
+        return StreamID { id: gx * fromInteger(valueOf(LAYOUT_CHIP_NEIGHBOR_HEIGHT)) + gy,
+                          compute_type: ComputeType_PMU };
+    endfunction
+
+    function Client#(CacheLineReq#(L1_LINE_SIZE), CacheLineResp#(L1_LINE_SIZE))
+        getEndpointToL2(Integer e, PMUSpillEndpoint u);
+        return (interface Client;
+                    interface Get request;
+                        method ActionValue#(CacheLineReq#(L1_LINE_SIZE)) get();
+                            let r <- u.toL2.request.get();
+                            r.addr = VirtualAddr { stream: globalEndpointStream(e),
+                                                   tile_idx: r.addr.tile_idx };
+                            return r;
+                        endmethod
+                    endinterface
+                    // Responses carry data only, so nothing to map back.
+                    interface response = u.toL2.response;
+                endinterface);
+    endfunction
+`endif
+`endif
     Vector#(NUM_PMU, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
@@ -332,6 +405,33 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
         for (Integer b = 0; b < 3; b = b + 1)
             spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_units[i].spill_ports[b];
+
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+    Vector#(NUM_SPILL_ENDPOINTS, Client#(CacheLineReq#(L1_LINE_SIZE),
+                             CacheLineResp#(L1_LINE_SIZE))) pmu_toL2_vec = newVector;
+    for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+        pmu_toL2_vec[e] = getEndpointToL2(e, spill_units[e]);
+`endif
+`endif
+
+`ifdef USE_CACHE_MEMORY
+`ifdef CACHE_LOCAL_L2
+    // The chip-wide memory hierarchy, instantiated here ONLY when this build is
+    // the whole chip. mkL2Subsystem already contains the
+    // L2MUX_NUM_PMU-to-L2_NUM_PORTS round-robin mux, so the PMUs' line ports
+    // attach directly, and CachePMU holds only its private L1.
+    //
+    // Under NODE_LAYOUT this must not happen: see pmu_toL2 on the interface.
+    L2Subsystem l2sub <- mkL2Subsystem;
+    if (valueOf(NUM_SPILL_ENDPOINTS) > valueOf(L2MUX_NUM_PMU))
+        error("the local L2 has " + integerToString(valueOf(L2MUX_NUM_PMU))
+              + " ports for " + integerToString(valueOf(NUM_SPILL_ENDPOINTS))
+              + " memory endpoints; pass -D CACHE_CHIP_NUM_PMU");
+    for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+        mkConnection(spill_units[e].toL2, l2sub.pmu_ports[e]);
+`endif
+`endif
 
     // One rule per client: sampling all wants in a single rule makes BSC schedule/codegen a
     // cross-product across every PMU (huge VP muxes, multi-GB compile RAM).
@@ -390,6 +490,18 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if (wg) write_rr <= wr_choice == 2 ? 0 : wr_choice + 1;
         endrule
     end
+`ifdef USE_CACHE_MEMORY
+`ifdef CACHE_LOCAL_L2
+    // The shared L2 is the only off-chip client on the cache backend: every
+    // memory endpoint reports False, and all their misses funnel through here.
+    // It takes the slot after the MMU clients (see OFFCHIP_CREDIT_CLIENTS).
+    // Under NODE_LAYOUT the L2 is in another node and registers itself there.
+    rule oc_sample_l2_offchip_want;
+        oc_rd_want[n_io + n_pmu + n_mmu] <= l2sub.offchip_read_credit_wanted();
+        oc_wr_want[n_io + n_pmu + n_mmu] <= l2sub.offchip_write_credit_wanted();
+    endrule
+`endif
+`endif
     // Slots [n_oci .. OFFCHIP_HUB_MAX_CLIENTS) stay False (Reg reset). Do not add per-index
     // clear rules: each would write oc_*_want and conflict with offchip_credit_arb reading
     // the full vector — dozens of fire_when_enabled clears starve the arbiter (grants stuck
@@ -407,6 +519,14 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             pmu_units[i].offchip_write_credit_grant(ocWriteGranted(n_io + i));
         endrule
     end
+`ifdef USE_CACHE_MEMORY
+`ifdef CACHE_LOCAL_L2
+    rule oc_drive_l2_grants;
+        l2sub.offchip_read_credit_grant(ocReadGranted(n_io + n_pmu + n_mmu));
+        l2sub.offchip_write_credit_grant(ocWriteGranted(n_io + n_pmu + n_mmu));
+    endrule
+`endif
+`endif
 
     Reg#(UInt#(64)) oc_cnt_rd_stall <- mkReg(0);
     Reg#(UInt#(64)) oc_cnt_wr_stall <- mkReg(0);
@@ -645,8 +765,18 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
 `endif
     // Every occupied memory endpoint participates, including embedded MMU PMUs.
+    // Neighbor traffic: every tile-carrying NoC message, counted once at its
+    // sender (stores to a host, load replies, accumulate updates and drains).
+    Vector#(NUM_SPILL_ENDPOINTS, Reg#(UInt#(64))) noc_data_sends <- replicateM(mkReg(0));
     for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
-        mkConnection(spill_units[e].bfs_noc_out, noc_mesh.inject[spill_y(e)][spill_x(e)]);
+        rule inject_noc;
+            let bits <- spill_units[e].bfs_noc_out.get;
+            PMUNocMsg msg = unpack(bits);
+            if (msg.operation == NocData || msg.operation == NocAccumUpdate
+                || msg.operation == NocAccumDrain || msg.operation == NocAccumRetileDrain)
+                noc_data_sends[e] <= noc_data_sends[e] + 1;
+            noc_mesh.inject[spill_y(e)][spill_x(e)].put(bits);
+        endrule
         mkConnection(noc_mesh.eject[spill_y(e)][spill_x(e)], spill_units[e].bfs_noc_in);
     end
     for (Integer y = 0; y < valueOf(NEIGHBOR_HEIGHT); y = y + 1) begin
@@ -830,6 +960,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(4) peers);
         noc_mesh.set_origin(x, y);
+        rg_spill_origin_x <= x;
+        rg_spill_origin_y <= y;
         // Lane side order to PMUDir bits {E, W, S, N}.
         Bit#(4) dirs = {peers[1], peers[0], peers[2], peers[3]};
         for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
@@ -844,10 +976,22 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                              || rg_act_egress_mmu || rg_act_egress_cu;
 
     method Action print_all_pmu_stats();
-        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
             spill_units[e].print_pmu_stats();
+            $display("NEIGHBOR_TRAFFIC {\"x\":%0d,\"y\":%0d,\"neighbor_data_tiles\":%0d}",
+                rg_spill_origin_x + fromInteger(spill_x(e)), rg_spill_origin_y + fromInteger(spill_y(e)),
+                noc_data_sends[e]);
+        end
     endmethod
 
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+    // Forwarded untouched. The node does not arbitrate between its own PMUs:
+    // mkL2Subsystem's round-robin mux already does that for all of them, and
+    // duplicating it per node would make arbitration depend on the partition.
+    interface pmu_toL2 = pmu_toL2_vec;
+`endif
+`endif
 `ifdef OFFCHIP_EXTERNAL_POOL
     method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
         Bit#(OFFCHIP_HUB_MAX_CLIENTS) w = 0;
