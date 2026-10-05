@@ -1,0 +1,9 @@
+{
+  "status": "PASS",
+  "observed_exit": 0,
+  "command_log_sha256": "580ed097c133a82ee871b7d3ccefab5d412e2a3152b1c4ee6dc08bf4faa6271b",
+  "completion": "CHIPLET_GLOBAL_DONE cycle=3782\nCHIPLET_EXECUTION_CYCLES=3575\nChiplet test complete\n",
+  "runtime_config_sha256": "5218dc6f44128869b33c4bb139d6e5ee57f6f0a008fe58df4acd6cdf2a3f876f",
+  "instructions_sha256": "9eaaafeba07dbe2c5b8ae32566c2a5dd31b5ba876c371b86d1a87d237fa0b795",
+  "scope": "Real placement and metadata; scalar_bits=4; external tensor reads/writes mocked. Control/termination qualification, not model numerics or an application performance comparison."
+}
