@@ -24,6 +24,15 @@ import MemoryBackendIfc::*;
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
 
 // Compatibility name for direct PMU test benches.
+// Re-export the shared interface so existing BSV_PMU callers can access
+// methods through the compatibility alias without an additional import.
+export MemoryBackendIfc::*;
+export BSV_PMU_IFC, mkBSV_PMU, mkCRegSizedFIFOF;
+export HostedPageProgress(..), AccumPending(..), AccumOwnerState(..), PMUStoreControl(..), PMULoadBuffer(..);
+export FIFO_CAP, OC_TOTAL_ENTRIES, OC_ADDR_W, ON_TOTAL_ENTRIES, ON_ADDR_W;
+export AccumReclaimCycles, AccumReclaimWait, AccumRequesters, AccumWindow, AccumOwnerCapacity, LB_CNT_W;
+export firstShuffleBucket, frpsMaxIdx, ocAddr, onAddr, linkUpdatePrevVP, reqDataNotLocal, satSubTileSt, drainTileSt;
+
 typedef MemoryBackendIfc BSV_PMU_IFC;
 
 // A hosted page receives frame stores in order. Track committed payloads
