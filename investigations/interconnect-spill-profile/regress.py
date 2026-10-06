@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out', type=Path, required=True)
 parser.add_argument('--build-dir', type=Path, required=True)
 parser.add_argument('--resume', action='store_true', help='Reuse verified logs and binaries from this exact source snapshot')
+parser.add_argument('--continuation', action='store_true', help='Include remote accumulation and parallel page traversal')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 out = args.out.resolve()
@@ -37,6 +38,16 @@ cases = [
     ('PMUReleaseOnEndCapacityTest', 'mkPMUReleaseOnEndCapacityTest', [[]]),
     ('SMU/PMUNeighborBlockedLocalReadTest', 'mkPMUNeighborBlockedLocalReadTest', [[]]),
 ]
+if args.continuation:
+    cases.extend([
+        ('PMUAccumRemoteTest', 'mkPMUAccumRemoteTest',
+         [[], ['+metadata'], ['+force'], ['+force', '+credits'],
+          ['+spill', '+metadata', '+credits']]),
+        ('PMUAccumParallelNeighborTest', 'mkPMUAccumParallelNeighborTest',
+         [[], ['+crossing'], ['+crossing', '+hold', '+repeat'],
+          ['+spill'], ['+spill', '+credits', '+hold'],
+          ['+subblocks', '+repeat', '+hold']]),
+    ])
 inputs = [*root.joinpath('elasticy/src').rglob('*.bsv'),
           *root.joinpath('elasticy/test').rglob('*.bsv')]
 def identity():

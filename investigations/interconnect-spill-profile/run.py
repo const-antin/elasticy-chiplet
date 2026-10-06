@@ -62,6 +62,10 @@ for name, flags in variants:
         for owner, measured in result["per_owner"].items():
             if set(measured["within_page_spacing"]) != {1}:
                 raise RuntimeError(f"Neighbor service bubble at owner {owner}: {measured}")
+    if args.expect_pipelined and name == "local":
+        control = result["local_output"]
+        if control["span"] != control["payloads"] or set(control["spacing"]) != {1}:
+            raise RuntimeError(f"Local throughput regression: {control}")
     if "held" in name and max(result["remote_output"]["spacing"], default=0) < 128:
         raise RuntimeError(f"Requested backpressure was not exercised: {name}")
     result["variant"] = name
