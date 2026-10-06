@@ -136,6 +136,7 @@ typedef TAdd#(TLog#(FRAMES_PER_SET), 1) LB_CNT_W;
 interface PMULoadBuffer#(type t);
     interface FIFOF#(t) fifo;
     method Bool hasReadSpace;
+    method Bool hasSingleEntry;
 endinterface
 
 module mkCRegSizedFIFOF(PMULoadBuffer#(t))
@@ -158,6 +159,7 @@ module mkCRegSizedFIFOF(PMULoadBuffer#(t))
     // An earlier response may enqueue in the same cycle as a new read issues.
     // Allow room for both without depending combinationally on dequeue/ack.
     method Bool hasReadSpace = (cnt < fromInteger(n - 1));
+    method Bool hasSingleEntry = (cnt == 1);
 
     interface FIFOF fifo;
     method Bool notFull  = (cnt < fromInteger(n));
@@ -198,6 +200,7 @@ module mkNeighborReplyBuffer(PMULoadBuffer#(t)) provisos (Bits#(t, tsz));
     // An older response may enqueue in this cycle. Leave room for it and
     // the one newly admitted SRAM read even while the link is blocked.
     method Bool hasReadSpace = occupied == 0;
+    method Bool hasSingleEntry = occupied == 1;
     interface FIFOF fifo;
         method Bool notFull = queue.notFull;
         method Bool notEmpty = queue.notEmpty;
@@ -5549,6 +5552,39 @@ module mkBSV_PMU#(
     Wire#(Bool) w_token_out_activity <- mkDWire(False);
 
     PulseWire ack_data_out <- mkPulseWire;
+    PulseWire pw_page_continuation_issued <- mkPulseWire;
+
+    // Acknowledging the only buffered tile of a completed remote page frees
+    // the entire page-sized buffer. Issue the next remote page here rather
+    // than waiting for retirement; no future consumer progress is assumed.
+    // Keep parallel, accumulation, passthrough and chunk chaining on the
+    // established retirement path, where their traversal context advances.
+    rule continue_remote_page_on_ack (ack_data_out
+                                      && load_queue.hasSingleEntry
+                                      && !rg_shuffle && !rg_passthrough
+                                      && !rg_parallel_active && !isValid(rg_accum_rank)
+                                      && !rg_release_on_et && rg_chained_chunks == 0
+                                      && !isValid(rg_next_pending_load)
+                                      && !w_reconfiguring && !w_restoring
+                                      && configured == CONFIGURED
+                                      &&& w_presented matches tagged Valid .raw);
+        LoadBufEntry e = unpack(raw);
+        if (!e.par_read && !e.pt_preview && !e.pt_resolve && !e.next_issued
+            && !vpLocIsLocal(e.loc, px, py)
+            &&& e.next matches tagged Valid .nloc
+            &&& !vpLocSamePage(nloc, e.loc)
+            &&& !vpLocIsLocal(nloc, px, py)) begin
+            let dir = routingDirection(px, py, nloc.x, nloc.y);
+            if (dir matches tagged Valid .dd) begin
+                if (fifo_out_req_data[pack(dd)].notFull) begin
+                    fifo_out_req_data[pack(dd)].enq(pack(
+                        msgReqLoad(px, py, nloc, nloc.x, nloc.y)));
+                    pw_page_continuation_issued.send();
+                end
+            end
+        end
+    endrule
+
     (* fire_when_enabled *)
     rule do_ack_data_out if (ack_data_out);
         w_data_out_activity <= True;
@@ -5573,7 +5609,10 @@ module mkBSV_PMU#(
     // the watchdog exists because a dropped push would silently strand a page.
     rule push_retire ((ack_data_out || pw_retire_unpresented)
                       &&& w_presented matches tagged Valid .eb);
-        retire_q.enq(eb);
+        LoadBufEntry e = unpack(eb);
+        if (pw_page_continuation_issued)
+            e.next_issued = True;
+        retire_q.enq(pack(e));
     endrule
     (* preempts = "push_retire, push_retire_failed" *)
     rule push_retire_failed ((ack_data_out || pw_retire_unpresented) &&& isValid(w_presented));

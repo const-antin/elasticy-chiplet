@@ -43,6 +43,8 @@ if args.repeat:
         ("mesh-held-response", ["+mesh", "+hold_response"]),
         ("mesh-held-output", ["+mesh", "+stall_output"]),
         ("mesh-held-both", ["+mesh", "+hold_response", "+stall_output"]),
+        ("mesh-held-boundary", ["+mesh", "+stall_boundary"]),
+        ("mesh-held-boundary-response", ["+mesh", "+stall_boundary", "+hold_response"]),
     ])
 for name, flags in variants:
     path = out / f"{name}.log"

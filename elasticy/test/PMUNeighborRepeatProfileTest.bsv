@@ -76,6 +76,9 @@ module mkPMUNeighborRepeatProfileTest(Empty);
 
     Reg#(Bool) hold_response <- mkReg(False);
     Reg#(Bool) stall_output <- mkReg(False);
+    Reg#(Bool) stall_boundary <- mkReg(False);
+    Reg#(UInt#(9)) boundary_hold <- mkReg(0);
+    Reg#(UInt#(32)) boundary_stalls <- mkReg(0);
     Reg#(Bool) use_contention <- mkReg(False);
     Reg#(UInt#(32)) bg_sent <- mkReg(0);
     Reg#(UInt#(32)) bg_received <- mkReg(0);
@@ -201,7 +204,12 @@ module mkPMUNeighborRepeatProfileTest(Empty);
     Reg#(UInt#(32)) received <- mkReg(0);
     Reg#(Bool) saw_end <- mkReg(False);
 
-    rule drain_data (cycle_ctr > 12000 && (!stall_output || cycle_ctr % 2048 >= 128));
+    rule count_boundary_hold (boundary_hold != 0);
+        boundary_hold <= boundary_hold - 1;
+    endrule
+
+    rule drain_data (cycle_ctr > 12000 && boundary_hold == 0
+                     && (!stall_output || cycle_ctr % 2048 >= 128));
         ChannelMessage cm = unpack(out_s[1].first);
         out_s[1].deq;
         if (cm.body matches tagged Tag_Data {.inner, .st, .*}
@@ -215,6 +223,14 @@ module mkPMUNeighborRepeatProfileTest(Empty);
             end
             $display("PROFILE OUTPUT cycle=%0d tile=%0d", cycle_ctr, received);
             received <= received + 1;
+            // Remote pages in this fixture end at payloads 1032, 1040, ... .
+            // Stop immediately after acknowledging each page's final tile:
+            // continuation must fit even with no further consumer progress.
+            if (stall_boundary && !local_only && expected >= 1032
+                && expected % 8 == 0 && expected + 1 < count) begin
+                boundary_hold <= 128;
+                boundary_stalls <= boundary_stalls + 1;
+            end
             if (received == 0) bg_active <= True;
         end else if (channel_message_inner_stream_end(cm)) begin
             if (saw_end || received != count * 8) begin
@@ -237,7 +253,8 @@ module mkPMUNeighborRepeatProfileTest(Empty);
     rule drain_neighbor_token; out_n[0].deq; endrule
     rule drain_nb_s; nb_out_s.deq; endrule
     rule drain_nb_n; nb_out_n.deq; endrule
-    rule timeout (cycle_ctr == 200000);
+    // Boundary holds deliberately add 191 * 8 * 128 cycles.
+    rule timeout (cycle_ctr == (stall_boundary ? 400000 : 200000));
         $display("FAIL repeat neighbor profile timeout: sent=%0d received=%0d remote=%0d",
             sent, received, remote_tiles);
         $finish(1);
@@ -250,8 +267,10 @@ module mkPMUNeighborRepeatProfileTest(Empty);
             let c <- $test$plusargs("contention");
             let h <- $test$plusargs("hold_response");
             let o <- $test$plusargs("stall_output");
+            let sb <- $test$plusargs("stall_boundary");
             hold_response <= h;
             stall_output <= o;
+            stall_boundary <= sb;
             use_contention <= c;
             use_mesh <= m;
             local_only <= l;
@@ -279,6 +298,9 @@ module mkPMUNeighborRepeatProfileTest(Empty);
             end
             if (bg_sent != bg_received || (use_contention && bg_sent == 0)) $fatal(1, "FAIL background count sent=%0d received=%0d", bg_sent, bg_received);
             $display("PROFILE BACKGROUND sent=%0d received=%0d", bg_sent, bg_received);
+            if (stall_boundary && boundary_stalls != 1528)
+                $fatal(1, "FAIL boundary stalls: expected 1528 got %0d", boundary_stalls);
+            $display("PROFILE BOUNDARY_STALLS count=%0d", boundary_stalls);
             pmu_s.print_stats();
             pmu_n.print_stats();
             pmu_f.print_stats();

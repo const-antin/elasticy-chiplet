@@ -2,6 +2,16 @@
 
 Local native Bluesim investigation and fix for [issue 130](https://github.com/const-antin/elasticy-integrated/issues/130), based on main `771e9b572de6979e9fc9254ebcc9502cbdbb87db`. The fix changes the PMU neighbor-read pipeline. PR 112 is untouched.
 
+## Acknowledgment continuation follow-up
+
+The local `fix/pmu-ack-page-continuation` branch adds a narrow follow-up to main `fef018594357a78545241f380b8f7c881ec3800e`. Ordinary stored-buffer remote page transitions take **eight/eleven cycles instead of ten/thirteen**. Each of the eight 2,560-tile mesh passes takes **4,101 cycles instead of 4,483**, an additional **8.5% cycle reduction**. Shared-bus passes take 4,036 instead of 4,418; the fixed background-flow case takes 4,990 instead of 5,372. Within-page service remains one response per cycle without contention.
+
+The shortcut requires an actual output acknowledgment, exactly one buffered entry, a terminal remote-page response with a different remote successor, no already-issued continuation and no pending or chained read. Acknowledgment frees the entire eight-entry buffer before the next page burst can arrive. It sends the request directly from acknowledgment, bypassing retirement and subsequent issue staging, and marks `next_issued` in the queued retirement entry. Retirement still advances the consumer cursor and deallocates normally. If the request FIFO cannot accept, or the shortcut does not apply, the existing retirement path remains responsible for continuation. No future draining is assumed and buffer capacity is unchanged.
+
+Parallel, accumulation, passthrough, shuffle, release-on-End and transitions involving a local page retain the existing path. The optimization therefore targets serial stored-buffer traversal, including internal repeat replay; it is not a general prefetch protocol.
+
+The repeated fixture now has `+stall_boundary`: it stops output for 128 cycles immediately after each complete remote page. Both boundary-stop cases, including combined blocked response transport, exercise **1,528 stops** and check all 20,480 payloads, stop metadata, one End, a quiet tail, and zero off-chip traffic. All nine repeated profiles pass. All 42 focused regressions pass with result summaries identical to the main baseline, including exact local passthrough timing. Follow-up receipts are under `page-ack/`. These are local native simulated-cycle measurements; no full application sweep was repeated.
+
 ## Pipeline fix
 
 Uncontended neighbor reads now produce **one response every cycle within a page**. The response rule clears CReg port 0 after transferring its response into the reply queue; the request rule observes port 1 and may admit the replacement that same cycle. Ordinary registers retain the prior response's metadata until the end of that cycle, when replacement metadata is written. Other SRAM users and configuration retain the conservative port-0 ownership check. Only neighbor replacement admission uses port 1.
