@@ -184,6 +184,39 @@ module mkCRegSizedFIFOF(PMULoadBuffer#(t))
     endinterface
 endmodule
 
+// Bypass delivery retains the existing uncontended response latency. Track
+// occupancy separately so request admission does not read a FIFO guard that
+// must execute before response enqueue, opposite to retire-before-issue.
+module mkNeighborReplyBuffer(PMULoadBuffer#(t)) provisos (Bits#(t, tsz));
+    FIFOF#(t) queue <- mkSizedBypassFIFOF(2);
+    Reg#(UInt#(2)) occupied <- mkReg(0);
+    PulseWire enqueued <- mkPulseWire;
+    PulseWire dequeued <- mkPulseWire;
+    rule account (enqueued || dequeued);
+        occupied <= occupied + (enqueued ? 1 : 0) - (dequeued ? 1 : 0);
+    endrule
+    // An older response may enqueue in this cycle. Leave room for it and
+    // the one newly admitted SRAM read even while the link is blocked.
+    method Bool hasReadSpace = occupied == 0;
+    interface FIFOF fifo;
+        method Bool notFull = queue.notFull;
+        method Bool notEmpty = queue.notEmpty;
+        method t first = queue.first;
+        method Action enq(t value);
+            queue.enq(value);
+            enqueued.send();
+        endmethod
+        method Action deq;
+            queue.deq;
+            dequeued.send();
+        endmethod
+        method Action clear;
+            queue.clear;
+            occupied <= 0;
+        endmethod
+    endinterface
+endmodule
+
 module mkBSV_PMU#(
         PMUCoord px_local,
         PMUCoord py_local,
@@ -638,7 +671,10 @@ module mkBSV_PMU#(
     Reg#(NextKind) rg_evict_saved_nk     <- mkRegU;
 
     // BRAM read pipeline registers -- neighbor load path
-    Reg#(Bool)                  rg_nbr_bram_pending  <- mkReg(False);
+    // Retire the old response before admitting its replacement. Saved request
+    // registers retain the old metadata for the response rule's reads while
+    // the request rule writes the next context at the end of the cycle.
+    Reg#(Bool)                  rg_nbr_bram_pending[2] <- mkCReg(2, False);
     Reg#(NextKind)              rg_nbr_saved_nk      <- mkRegU;
     Reg#(VPStorageLoc)          rg_nbr_saved_loc     <- mkRegU;
     Reg#(PMUReqDataMsg)         rg_nbr_saved_msg     <- mkRegU;
@@ -797,7 +833,10 @@ module mkBSV_PMU#(
         max(valueOf(FRAMES_PER_SET), valueOf(OFFCHIP_FRPS)));
     // Reserve before a neighbor BRAM read. Its response releases memory even
     // when the shared outgoing NoC is blocked; bypass preserves normal timing.
-    FIFOF#(PMUNocBits) neighbor_replies <- mkBypassFIFOF;
+    // Admission reserves space for the old response and its replacement
+    // without a combinational dependency on the outgoing NoC handshake.
+    PMULoadBuffer#(PMUNocBits) neighbor_reply_queue <- mkNeighborReplyBuffer;
+    FIFOF#(PMUNocBits) neighbor_replies = neighbor_reply_queue.fifo;
 
     FIFOF#(VPReference) fifo_pending_remote_dealloc <- mkFIFOF;
     FIFOF#(VPReference) fifo_ack_remote_dealloc    <- mkFIFOF;
@@ -891,7 +930,7 @@ module mkBSV_PMU#(
             // phase8_issue_load_rsp (G0021), which silently kills every load.
             $display("  rd_block: oc_active=%0d lat=%0d nbram=%0d ebram=%0d evicting=%0d nbr_load=%0d dir=%0d oc_nbr=%0d",
                      pack(oc_read_active), oc_read_lat_rem,
-                     pack(rg_nbr_bram_pending), pack(rg_evict_bram_pending),
+                     pack(rg_nbr_bram_pending[0]), pack(rg_evict_bram_pending),
                      pack(rg_evicting), pack(isValid(rg_next_neighbor_load)),
                      rg_neighbor_load_dir, pack(isValid(rg_oc_nbr_loc)));
             if (rg_next_to_dequeue matches tagged Valid .q)
@@ -2451,7 +2490,7 @@ module mkBSV_PMU#(
             && rg_v2p_inited
             && !rg_evicting && !rg_evict_bram_pending
             && !oc_read_active && !rg_accum_bram_pending[1]
-            && !rg_load_bram_pending[1] && !rg_nbr_bram_pending
+            && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0]
             && !w_reconfiguring && !w_restoring);
         if (!vpLocIsLocal(owner_next_request.body.loc, px, py)
             || !isValid(w_accum_vp_entry))
@@ -2473,7 +2512,7 @@ module mkBSV_PMU#(
         if (rg_owner_mapping.kind == LOC_OFFCHIP && oc_read_active)
             $fatal(1, "simultaneous off-chip reader and accumulator ownership");
         if (rg_owner_mapping.kind == LOC_ONCHIP
-            && (rg_load_bram_pending[1] || rg_nbr_bram_pending || rg_accum_bram_pending[1]))
+            && (rg_load_bram_pending[1] || rg_nbr_bram_pending[0] || rg_accum_bram_pending[1]))
             $fatal(1, "simultaneous SRAM reader and accumulator owner execution");
     endrule
 
@@ -3086,7 +3125,7 @@ module mkBSV_PMU#(
                             && isValid(rg_next_pending_load)
                             && !rg_load_bram_pending[1]
                             && !rg_accum_bram_pending[1]
-                            && !rg_nbr_bram_pending
+                            && !rg_nbr_bram_pending[0]
                             && !rg_evict_bram_pending
                             && load_queue.hasReadSpace
                             && !(isValid(rg_oc_nbr_loc)
@@ -4286,7 +4325,7 @@ module mkBSV_PMU#(
         Bool waiting = isValid(rg_next_to_dequeue)
                     && !load_buf.notEmpty
                     && !rg_load_bram_pending[1]
-                    && !rg_nbr_bram_pending
+                    && !rg_nbr_bram_pending[0]
                     && !isValid(rg_next_pending_load);
         if (waiting) begin
             rg_read_stuck_ctr <= rg_read_stuck_ctr + 1;
@@ -4317,7 +4356,7 @@ module mkBSV_PMU#(
                          head_msg.hdr.target_x, head_msg.hdr.target_y,
                          head_msg.body.loc.vp, head_msg.body.loc.idx,
                          pack(isValid(rg_oc_nbr_loc)), pack(rg_evicting),
-                         pack(rg_nbr_bram_pending), pack(rg_load_bram_pending[1]),
+                         pack(rg_nbr_bram_pending[0]), pack(rg_load_bram_pending[1]),
                          pack(isValid(rg_next_neighbor_load)), rg_neighbor_load_dir);
         end else
             rg_req_blocked_ctr <= 0;
@@ -4359,7 +4398,7 @@ module mkBSV_PMU#(
     // resumes; incoming requests must not start reads on the issuer's credit.
     Bool neighbor_read_credit_wanted = !oc_read_active && !rg_evicting
         && rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
-        && !rg_nbr_bram_pending && !rg_load_bram_pending[1] && neighbor_replies.notFull
+        && !rg_nbr_bram_pending[0] && !rg_load_bram_pending[1] && neighbor_replies.notFull
         && ((isValid(neighbor_req_dir) && neighbor_req_map.kind == LOC_OFFCHIP
                 && !isValid(rg_oc_nbr_loc))
             || (isValid(rg_oc_nbr_loc) && rg_oc_nbr_retry_credit));
@@ -4370,7 +4409,7 @@ module mkBSV_PMU#(
     (* preempts = "(phase8_issue_load_req, phase8_issue_load_req_small), phase4_handle_req_data" *)
     rule phase4_handle_req_data (rg_accum_owner_state == ACCUM_OWNER_IDLE &&& !owner_lookup_reserved
                                 &&& !isValid(rg_oc_nbr_loc) &&& !rg_evicting
-                                &&& !rg_nbr_bram_pending &&& neighbor_replies.notFull
+                                &&& !rg_nbr_bram_pending[1] &&& neighbor_reply_queue.hasReadSpace
                                 &&& !rg_load_bram_pending[1] &&& neighbor_req_ready);
         Maybe#(Bit#(2)) found_dir = neighbor_req_dir;
         PMUReqDataMsg found_msg = neighbor_req_msg;
@@ -4392,7 +4431,7 @@ module mkBSV_PMU#(
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
                     });
-                    rg_nbr_bram_pending <= True;
+                    rg_nbr_bram_pending[1] <= True;
                     rg_nbr_saved_nk  <= nk_val;
                     rg_nbr_saved_loc <= loc;
                     rg_nbr_saved_msg <= found_msg;
@@ -4432,7 +4471,7 @@ module mkBSV_PMU#(
     (* preempts = "phase4_handle_req_data_rsp, phase7_accum_rmw_rsp" *)
     (* preempts = "phase4_handle_req_data_rsp, phase7_accum_drain_rsp" *)
     (* preempts = "phase8_issue_load_rsp, phase4_handle_req_data_rsp" *)
-    rule phase4_handle_req_data_rsp (rg_nbr_bram_pending);
+    rule phase4_handle_req_data_rsp (rg_nbr_bram_pending[0]);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile tt = unpack(raw);
         VPStorageLoc loc = rg_nbr_saved_loc;
@@ -4456,7 +4495,7 @@ module mkBSV_PMU#(
             msgLoad(px, py, loc, tt, nxt_snd,
                 found_msg.hdr.origin_x, found_msg.hdr.origin_y)));
 
-        rg_nbr_bram_pending <= False;
+        rg_nbr_bram_pending[0] <= False;
     endrule
 
     (* preempts = "accum_send_ack, send_neighbor_reply" *)
@@ -5679,7 +5718,7 @@ module mkBSV_PMU#(
                      pnk, pack(oc_read_active), pack(oc_rd_grant_w),
                      pack(rg_oc_rd_want_snap), pack(load_buf.notFull),
                      pack(rg_load_bram_pending[1]), pack(rg_accum_bram_pending[1]),
-                     pack(rg_nbr_bram_pending), pack(rg_evict_bram_pending)));
+                     pack(rg_nbr_bram_pending[0]), pack(rg_evict_bram_pending)));
         end
     endrule
 
@@ -5802,7 +5841,7 @@ module mkBSV_PMU#(
         rg_cross_neighbors <= cross_dirs;
     endmethod
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
