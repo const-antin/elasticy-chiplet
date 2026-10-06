@@ -253,6 +253,9 @@ module mkBSV_PMU#(
     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
+    // A retirement continuation can already be in the outgoing request FIFO
+    // while its ordinary pending cursor is still registered for one cycle.
+    Reg#(Bool) rg_retirement_request_sent <- mkReg(False);
     // Issuing may cross several short chunks before their last beats retire.
     // Keep the newest issue context separate from the retirement cursor, and
     // count every crossed boundary (a Boolean loses crossings under backpressure).
@@ -3123,6 +3126,7 @@ module mkBSV_PMU#(
     Bool issue_load_ready = rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
                             && !pt_issue_stalled
                             && isValid(rg_next_pending_load)
+                            && !rg_retirement_request_sent
                             && !rg_load_bram_pending[1]
                             && !rg_accum_bram_pending[1]
                             && !rg_nbr_bram_pending[0]
@@ -3132,6 +3136,29 @@ module mkBSV_PMU#(
                                   && vpLocIsLocal(fromMaybe(?, rg_next_pending_load), px, py)
                                   && w_pending_load_vp_map.kind == LOC_OFFCHIP)
                             && !w_reconfiguring && !oc_read_active && configured == CONFIGURED;
+
+    function PMUReqDataMsg remoteLoadRequest(VPStorageLoc loc);
+        PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
+        if (rg_pr_reading)
+            begin
+            // Remote transport serves at most the remainder of one
+            // physical page. Geometry counters stay16-bit; the
+            // independent eight-frame page-burst limit stays8-bit.
+            UInt#(16) chunk_left = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
+            UInt#(16) page_left = fromInteger(valueOf(FRAMES_PER_SET)) - zeroExtend(loc.idx);
+            req.body.frame_limit = truncate(min(chunk_left, page_left));
+        end
+        // A release-on-End stream can finish inside a remote page.
+        // Its final store did not carry an in-band stop, so the
+        // owner's next-kind metadata need not terminate that page.
+        if (!rg_pr_reading && rg_release_on_et && rg_data_stream_closed
+            &&& rg_et_last_loc matches tagged Valid .tail
+            &&& vpLocSamePage(loc, tail)) begin
+            req.body.frame_limit = zeroExtend(tail.idx) - zeroExtend(loc.idx) + 1;
+            req.body.discard_successor = True;
+        end
+        return req;
+    endfunction
 
     // The pool and general readers share one issue body. Only the pool's
     // terminal wait observes same-cycle data input, so only the general reader
@@ -3323,25 +3350,7 @@ module mkBSV_PMU#(
             let dir = routingDirection(px, py, loc.x, loc.y);
             if (dir matches tagged Valid .dd) begin
                 if (fifo_out_req_data[pack(dd)].notFull) begin
-                    PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
-                    if (rg_pr_reading)
-                        begin
-                        // Remote transport serves at most the remainder of one
-                        // physical page. Geometry counters stay16-bit; the
-                        // independent eight-frame page-burst limit stays8-bit.
-                        UInt#(16) chunk_left = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
-                        UInt#(16) page_left = fromInteger(valueOf(FRAMES_PER_SET)) - zeroExtend(loc.idx);
-                        req.body.frame_limit = truncate(min(chunk_left, page_left));
-                    end
-                    // A release-on-End stream can finish inside a remote page.
-                    // Its final store did not carry an in-band stop, so the
-                    // owner's next-kind metadata need not terminate that page.
-                    if (!rg_pr_reading && rg_release_on_et && rg_data_stream_closed
-                        &&& rg_et_last_loc matches tagged Valid .tail
-                        &&& vpLocSamePage(loc, tail)) begin
-                        req.body.frame_limit = zeroExtend(tail.idx) - zeroExtend(loc.idx) + 1;
-                        req.body.discard_successor = True;
-                    end
+                    PMUReqDataMsg req = remoteLoadRequest(loc);
                     fifo_out_req_data[pack(dd)].enq(pack(req));
                     rg_next_pending_load <= tagged Invalid;
                 end
@@ -5219,6 +5228,8 @@ module mkBSV_PMU#(
 
     PulseWire pw_capacity_matrix_retired <- mkPulseWire;
 
+    Wire#(Maybe#(VPStorageLoc)) w_retired_continuation <- mkDWire(tagged Invalid);
+
     rule do_ack (retire_q.notEmpty);
         LoadBufEntry e = unpack(retire_q.first);
         Bool final_store_retired = False;
@@ -5477,8 +5488,10 @@ module mkBSV_PMU#(
                      $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
                      nloc.vp, nloc.x, nloc.y,
                      pack(isValid(rg_next_pending_load))));
-            if (!isValid(rg_next_pending_load))
+            if (!isValid(rg_next_pending_load)) begin
                 rg_next_pending_load <= e.next;
+                w_retired_continuation <= e.next;
+            end
         end
 
         // Assertion (GH #2): on a plain sequential walk the only legal same-page
@@ -5544,6 +5557,35 @@ module mkBSV_PMU#(
         $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
     endrule
 
+
+    // Keep the outgoing request port outside do_ack: putting its FIFO write
+    // in retirement serializes retirement with local read issuance. The wire
+    // publishes only the continuation established by retirement in this cycle.
+    rule issue_retired_remote_page (!rg_retirement_request_sent
+                                   && !load_buf.notEmpty && !rg_load_bram_pending[1]
+                                   && !rg_accum_bram_pending[1] && !rg_nbr_bram_pending[0]
+                                   && !rg_evict_bram_pending && !oc_read_active
+                                   && rg_accum_owner_state == ACCUM_OWNER_IDLE
+                                   && !owner_lookup_reserved && !w_reconfiguring && !w_restoring
+                                   && configured == CONFIGURED
+                                   &&& w_retired_continuation matches tagged Valid .loc
+                                   &&& !vpLocIsLocal(loc, px, py));
+        let dir = routingDirection(px, py, loc.x, loc.y);
+        if (dir matches tagged Valid .dd) begin
+            if (fifo_out_req_data[pack(dd)].notFull) begin
+                fifo_out_req_data[pack(dd)].enq(pack(remoteLoadRequest(loc)));
+                rg_retirement_request_sent <= True;
+            end
+        end
+    endrule
+
+    // The normal issue rule is suppressed while this marker is set. Clear
+    // the already-issued cursor without requiring SRAM ownership or further
+    // consumer progress; a full returning burst cannot block this cleanup.
+    rule clear_retired_remote_page (rg_retirement_request_sent);
+        rg_next_pending_load <= tagged Invalid;
+        rg_retirement_request_sent <= False;
+    endrule
 
     Wire#(Bool) w_data_out_activity <- mkDWire(False);
     Wire#(Bool) w_token_out_activity <- mkDWire(False);
@@ -5841,7 +5883,7 @@ module mkBSV_PMU#(
         rg_cross_neighbors <= cross_dirs;
     endmethod
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_retirement_request_sent && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;

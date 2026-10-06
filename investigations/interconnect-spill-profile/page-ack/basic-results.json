@@ -1,0 +1,406 @@
+{
+  "source": {
+    "elasticy/src/Cache/CacheImports.bsv": "99c5224611176bd62bc017b8190c8597e0445fba98c86489ef25a0704ab07064",
+    "elasticy/src/Cache/CacheSubsystems.bsv": "eb4eaf5bb5c6ddcfbf2aabb8a2bbdc8a15d547359743548245056bac1f64c160",
+    "elasticy/src/Cache/CacheTypes.bsv": "711c10ef31cc9618c70fd7cd7f5fbe2b2e4cd01feea246f3210c420281a534f7",
+    "elasticy/src/Cache/L1Cache.bsv": "ce59e55a24b54299ccfeb76d681cae611d8e9d764cd19d4e3a71c07343ce38c5",
+    "elasticy/src/Cache/L2Banked.bsv": "e76d144196dacda15957f1a91270ead22b0df6abdd7f5dca0f588990c4755352",
+    "elasticy/src/Cache/L2Cache.bsv": "993e43953110745847a0def8461fe138f80f5edac75374b7933ab629fd90aa06",
+    "elasticy/src/Cache/L2Stub.bsv": "5bca19baa9807fd11d8c360477617d3de08403a7330ef92b75a16829d58b4974",
+    "elasticy/src/Cache/OffChipMemory.bsv": "6accb95a801f8279acfaee24a58312f1c1341d682d459f4f756c80ae1638b89c",
+    "elasticy/src/DebugCommon.bsv": "3e409864399f84c269173c9a002aa6f3ed65a57a5fcdd4acd9b17a5c1a357b80",
+    "elasticy/src/DebugFlags.bsv": "b92421b625b6d5e60b35374ab43fa723965362d4c3a2659bb0bc8706a18ecb5c",
+    "elasticy/src/DebugFlagsShared.bsv": "42386b8aaa67d6222f6d89a5a787f5f18472604ca2f73cf57a51fc3f91727e64",
+    "elasticy/src/Handshake/HandshakeFabricBridge.bsv": "baebbf9ff81bfb4e43f847c734654315faec18ca533a7c7dde68439da080f777",
+    "elasticy/src/Handshake/HandshakeInput.bsv": "0938f7a6db3973934b815a8c12e7d8b6aad8a6ffbe545b8bbea917f4a77ae3c6",
+    "elasticy/src/Handshake/HandshakeOutput.bsv": "bfb2fc139ee0fc11debdfe1c54f6fb72f99761526a711dbb61cba1a11f8fa46d",
+    "elasticy/src/Handshake/HandshakeTypes.bsv": "5c3f1b58c9cfb1ac3703fde3c32c3f2973aba0e7cf7ce5a7849ca871a584a7a3",
+    "elasticy/src/Handshake/HybridHandshakeFabricBridge.bsv": "c9a4535818eeee008006648de1d25448d70bdae8767c60e0490e61e2f58350d3",
+    "elasticy/src/Interconnect/ChipletBandwidth.bsv": "f8f98c3384bebebe20eb5d0c84a5f45ea2a90ac345c44693fbd91ffbcd8e7d00",
+    "elasticy/src/Interconnect/HybridVCAllocation.bsv": "abfefa9a0afbb8374c0d134150db31153b8d6dca9fcbb2bf1dda9c27415c749f",
+    "elasticy/src/Interconnect/HybridVCBoundary.bsv": "ce973f7199efaf0b30bf01ff3917ef1775d94b28018722c013e63cbdae780712",
+    "elasticy/src/Interconnect/HybridVCControl.bsv": "c1be8e8a286d86b9c2f4cae00c20c19b7869f2ae64682e5649cf0967ee761a63",
+    "elasticy/src/Interconnect/HybridVCDestinationEndpoint.bsv": "153d325e28a50cbca9f9790629f2a046f44b1af4ca676a459d9ea8f297d128ab",
+    "elasticy/src/Interconnect/HybridVCMesh.bsv": "fd505f0134f20cd1b0580d38b179d84e0cbcc6bfe4e4b0f5d0783778f8b8c7f9",
+    "elasticy/src/Interconnect/HybridVCNode.bsv": "21de15049a14baef44cb69d890701e7e39eb80a8a13ce235b5a5e4cfaa926291",
+    "elasticy/src/Interconnect/HybridVCProtocol.bsv": "ced56c28071be2c16a46ce1bf3ac53fd54e69c2ef567501363581cfd17916e83",
+    "elasticy/src/Interconnect/HybridVCRegisteredBoundary.bsv": "4b35ca94a76cd76cde5c156fee294f22ee39c46d76f652f55d18fc2d150b71c8",
+    "elasticy/src/Interconnect/HybridVCRegisteredEdge.bsv": "2d3db4b8f26051d246e9cf07fa00832340bd3aa1cbe79ae67a772e99f4ff0684",
+    "elasticy/src/Interconnect/HybridVCRouter.bsv": "228fa4d90ca45b648ea80a6f0cc840234d5f08c5384632171c8c5a00d734fe91",
+    "elasticy/src/Interconnect/HybridVCSetup.bsv": "8827707365adbd3550b2c84302f0caa8939962cda3ec84471c9d615b6b9988a4",
+    "elasticy/src/Interconnect/HybridVCSetupPending.bsv": "fb92e535d7b4369578f62473bbac4980b727ad0f7e26b6a07e09138884f185a5",
+    "elasticy/src/Interconnect/HybridVCSourceEndpoint.bsv": "b864db7de0301c2c0c0b3c0939a6e17da5d9441c005c5f3e14896c0a08778d6f",
+    "elasticy/src/Interconnect/HybridVCTransportNode.bsv": "33ea5757e462d841497a018affeda981d4b796702129c3ce6f8e025f4523ce65",
+    "elasticy/src/Interconnect/HybridVCTypes.bsv": "e4cdddde7bdec09cc615f590892a24ed211712b248a2ecf1b65b8b9fdea4285e",
+    "elasticy/src/Interconnect/Interconnect.bsv": "450db980d9e880e3ed40547139e2051eebf82f38a2ed01302db1e2ae2935b390",
+    "elasticy/src/Interconnect/InterconnectTypes.bsv": "b18ba7b1ff5f74157b6ce90fc824ef4b6a3ff938863888004a75c34094ac2076",
+    "elasticy/src/Interconnect/NeighborInterconnect.bsv": "9f3c8be67a1ad1617419656a9da4f81fd575550b59360e23755ae980218731a2",
+    "elasticy/src/Interconnect/Routing.bsv": "e125bad453800b1bb72a721a256ca97edbf2b679dba61c443005a2c608a7e3fd",
+    "elasticy/src/Interconnect/VCInterconnect.bsv": "8754be2a07c28894a4f23ee9b7adb6f10958499c7df5783d92789fda5c2927ef",
+    "elasticy/src/Interconnect/VCInterconnectTiled.bsv": "dc8fc17f6511e5775574d8df2ed1e9f0408bb9391726269db5a6ea8c294f5a5d",
+    "elasticy/src/Misc/CommitToFIFO.bsv": "9bfc89a0269fbd7d63cde4e883aba5e17a36d0cf1f7c50465bfef3293c7c14bf",
+    "elasticy/src/Misc/CommitToFIFO_DataPTarget.bsv": "e320e003536d725aaf8f9ec9eda1ad452a300e0e365419ecc0406061fc04bd32",
+    "elasticy/src/Misc/SerDesInstruction.bsv": "0475aa8da39377183a1581bb6936572ec1d02b2faec61faff7d9d9c301034bea",
+    "elasticy/src/Misc/Transpose_tile.bsv": "1e54b2f0776c5f11684d4addda0d737b0a8d7e6a261e38a7d9a328101a183964",
+    "elasticy/src/OffChip/FileReader.bsv": "ab2826b4d9142196576b385f832cc59d8129c1985c09b21b5bbf87cd18353cde",
+    "elasticy/src/OffChip/OffChipCredit.bsv": "11006d1b5de8b79294f0014ada14a7eccbc119c626c83f7467bd2f4dddc3eb32",
+    "elasticy/src/OffChip/RamulatorArbiter.bsv": "b13f50dc4d5694e82ee60d628978f603dcb125eba8ce6b24478806d635fd2560",
+    "elasticy/src/OffChip/RamulatorFIFO.bsv": "ccb81034bafd66bb1cca68cd1366aeb0e125c55a77b3d907ee93ad0e8d415301",
+    "elasticy/src/OffChip/RamulatorInterface.bsv": "1c3a3624e6503a0c56e6b75a4bc0b27e79a6f1efb085e9bc9c00773a24796818",
+    "elasticy/src/Operation.bsv": "dbf689e9f733ddaa259f5124094e13b94b5057e24c085795ecafb4f0242738af",
+    "elasticy/src/Parameters.bsv": "ccc4bad47145b49a804640c0366b5f052e31275217b07596a76c72778b4e028c",
+    "elasticy/src/PathForId.bsv": "fdd367aaf28185528386e3b20270ca84a98898c15041ab435ccb1b1e6f99bb9e",
+    "elasticy/src/SCU/ALU.bsv": "e6143e6b07d343abff0f3129e486c582b8b36e54670d834b7d046443beebd54c",
+    "elasticy/src/SCU/ActivityTypes.bsv": "7b4b278af6bb8999a0b9fd8f0fd4708acdaef03fd2b6610c8bd4a41bb9d2657c",
+    "elasticy/src/SCU/Configs.bsv": "897016c533deaf0a49315787cbc75491bc50082f7e79c638b7fefb871b610582",
+    "elasticy/src/SCU/Groups/PMUSpillPort.bsv": "d1da17deccfa432d6f3d770240806f4aeffa3705958eb3b2bc2f9fe2ae3c5d7a",
+    "elasticy/src/SCU/Groups/Reconfigurable_Any.bsv": "fb404f0798f0db01bfa7345c8b9c4e2d803a17454df555557d62976c31a3371c",
+    "elasticy/src/SCU/Groups/Reconfigurable_COMPUTE_DIRECT.bsv": "2303fe93e2d0b4660c611d0fff5cce0d18780400e36f03f1d0d677c95fb885e8",
+    "elasticy/src/SCU/Groups/Reconfigurable_IO_3META.bsv": "af5d1be5aa55b2b5dbef6e951b419a9bd0087601e112e4e75fa999d6a1c87550",
+    "elasticy/src/SCU/Groups/Reconfigurable_MATMUL_2BUF_1BUF.bsv": "41bd2ecffd6baa11159cd1a676c6480ef05529e8ae2de63a4c8f0f41efaba669",
+    "elasticy/src/SCU/Groups/Reconfigurable_META_CHAIN_3.bsv": "5ba587ad7f9702668336f5a75c513c8c369cf6f6ea476cf95f99cbf9e79af32a",
+    "elasticy/src/SCU/Groups/Reconfigurable_META_CHAIN_3_Top.bsv": "f0c3f0b415190c176b93d3e44dfb3d4cc9ee677af2013c6e594d17747a92cfd5",
+    "elasticy/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv": "6c35d08349c3b15ea6a7440130c5bf49d7606866f084e999fad838f3f79bf5a8",
+    "elasticy/src/SCU/IOHelper.bsv": "7be1c35d8c98f333773221992da8f0bed5058d20b80eb31d285e80d4e10521c4",
+    "elasticy/src/SCU/MetaComplexControl.bsv": "c245efb6d154f8183fa78deba8cb923af1142fc6470e6867e0d83f6b2c949b09",
+    "elasticy/src/SCU/MetaControl.bsv": "293549729319234033cde89a5528419d65f1b305ab90d906d0fd1936a3baed18",
+    "elasticy/src/SCU/MetaControlTypes.bsv": "f7a11cce9eea856139b2a1171697684c9f500974b55bfb502e840a344938a9d0",
+    "elasticy/src/SCU/MetaDataGenHelper.bsv": "d515dad2741442060e1ef40e6d5079a20b1fbc9c213a3873b5559282c42491c5",
+    "elasticy/src/SCU/MetaDecode.bsv": "c4670c57904362048e8417194cc71154ed72f30c9f4d0ddf6ef25acabb76787d",
+    "elasticy/src/SCU/MetaInstructions.bsv": "135811c0b12a3a1d74cfa3053f86cfe2efbe2754884f3a95370eca7567fabc3f",
+    "elasticy/src/SCU/Operators/Accum.bsv": "8209c0a3b875cb56387b87565a15942a2d1d96c07834bda829a95d30df5a8cee",
+    "elasticy/src/SCU/Operators/AccumBigTile.bsv": "f347eeb40e20fb56592027cab9dcb8417eb76a4c9922d32e952cb9582614df63",
+    "elasticy/src/SCU/Operators/AccumRetile.bsv": "27f948cc40b9e12330e4a0ebe146620616ecb180750ff28bd76709ae1da70cea",
+    "elasticy/src/SCU/Operators/BinaryMap.bsv": "b29f1bf65ae68e3c2617da17ac43dbf9b6eda4eba26d4deae7d356aa3df7979a",
+    "elasticy/src/SCU/Operators/Broadcast.bsv": "b95662c45f371bce5b838b40b8224d338db68843394abbde4cf66a83c0021390",
+    "elasticy/src/SCU/Operators/ColWiseAppend.bsv": "469221c0919fb4773c327d67509cd56bc43b42b49edb5168f2bf4559b9e9ab53",
+    "elasticy/src/SCU/Operators/Deparallelize.bsv": "d001ce883bd926a2ae4d6d1ffc437032ef00356bf520f2edc6f69267af96bef7",
+    "elasticy/src/SCU/Operators/EagerMerge.bsv": "ec8e3daa552742f11577dfd0f781e8a10b5186df8591ce93b76040fda6a198ce",
+    "elasticy/src/SCU/Operators/ExpandRef.bsv": "c0d2744290d2534e963f0f0a680f905883668d39e6e7418de5007096caa53525",
+    "elasticy/src/SCU/Operators/Filter.bsv": "a1e5f98661a632bb7039d207c8f5056d5c8eae0ea1af09ec9f1e27b090a2c7aa",
+    "elasticy/src/SCU/Operators/FilterLastTile.bsv": "522126a659c6cceebd215540ea46d7570e91bd4c8c954014f2bed92b9880b997",
+    "elasticy/src/SCU/Operators/Flatten.bsv": "9dfccd1ba9f12ee633104ff22e8849b50b307bc42197283faff242051a83fc7f",
+    "elasticy/src/SCU/Operators/GemmNode.bsv": "292d7a76a0cc985acb9f3412daa1ba3c28118c4b1e926c7a30fd5109652fb481",
+    "elasticy/src/SCU/Operators/HwSimCounter.bsv": "9189858aa87e3587ab3b866174deee28a7399f889a7a9461f4bba5365b1bc88d",
+    "elasticy/src/SCU/Operators/ParallelHelper.bsv": "e4e53a867d9c0903c2080d08840f03646854fdc52e2c96c79ca5a0ff807b1103",
+    "elasticy/src/SCU/Operators/ParallelSync.bsv": "5b46114c22a340ea2e6d4eadf62b04d9ff5112cc6f6033a7a2c09c151184dc6d",
+    "elasticy/src/SCU/Operators/Parallelize.bsv": "26c116f455cb4f1e51df236855cdfa946689c70637d1293576c65d87e49b8461",
+    "elasticy/src/SCU/Operators/Partition.bsv": "0fad6694cf972e56a49d7dde3806cd2ae4ae671820b429ba17b6a435c955219b",
+    "elasticy/src/SCU/Operators/Printer.bsv": "59f9d20253fb3adda96b9b64d3a380c98c1bed8209a1a5f51438e1c2b047c54f",
+    "elasticy/src/SCU/Operators/Promote.bsv": "4c2d44f13d3090ad119baecacfefbe9781f5874cf43e22278c5c450eaf26d7dd",
+    "elasticy/src/SCU/Operators/PromoteOuter.bsv": "608b7257960eea0f149b6a7d9b9b53f93ad2135ebe0de06465167252dc049a79",
+    "elasticy/src/SCU/Operators/Reassemble.bsv": "e68b417f699be7f44d05873e230127ce78d1c4ae96411b16513cc7a7bd6885b9",
+    "elasticy/src/SCU/Operators/RepeatRef.bsv": "fa1e11bc87ee24f04ef7cec655916dc9c0c794170845a059be9de0ff07fa208d",
+    "elasticy/src/SCU/Operators/RepeatStatic.bsv": "3ebd59691da3cb2685b97d286fab561716f411343e6469764b93b9e6019743ea",
+    "elasticy/src/SCU/Operators/Reshape.bsv": "64424e024bca484635b24af66fb11d493fd7410d98e4c15b195513b0162674dd",
+    "elasticy/src/SCU/Operators/Rotate.bsv": "e40ada67b92ebb897f29620737a55b633eed263e0112c6f68139f3379052eb07",
+    "elasticy/src/SCU/Operators/RowWiseAppend.bsv": "ff1cf15b149560b3506eac5117e1e6c26a940c7a92d281e14d25b817ee0c06c4",
+    "elasticy/src/SCU/Operators/Scan.bsv": "93d6743d4b4874da30a9a0348c74b55274fe3ebc7767428913faa2f053f405b9",
+    "elasticy/src/SCU/Operators/Select.bsv": "cf75b02f6a8db0a7fe0b9e190d031a6977694ef66a6518db1ef0a57b21fd562f",
+    "elasticy/src/SCU/Operators/StepDeparallelize.bsv": "c976ce500f743c29c492e9dd03d85fa453bd15e7ca59cd411ef7e25e341e1832",
+    "elasticy/src/SCU/Operators/StepParallelize.bsv": "2048b1d7098116aaa1edba74cff9dcba04dc5d38c435f877836d3836f28345ca",
+    "elasticy/src/SCU/Operators/TakeLast.bsv": "67c2b0fa948890927748396a14f115b7fa0ecfea67d14aa03b79c6f98ae86384",
+    "elasticy/src/SCU/Operators/TiledReshape.bsv": "4935a214af9748dccb8cfe093d3d943e014375c04dd190aa3ef1c089e7e7eb74",
+    "elasticy/src/SCU/Operators/TiledRetileStreamify.bsv": "b38a4bb6e2b4c9fa014b1f1a9e02ef5c6bb440c02531d725df0204e4afee5795",
+    "elasticy/src/SCU/Operators/UnaryMap.bsv": "38ad7629e0269cb71bf7a8e106aa6311234a9865dbe3f97371b9be30b804ce8a",
+    "elasticy/src/SCU/Operators/UnifiedMeta.bsv": "c3efe866979fd88bbc7062b52d75aac60c75167b68fdc13b411743a52bd75eee",
+    "elasticy/src/SCU/elements/AddressStream.bsv": "6d8c002777e254fadfd30061abe516963d9b7db18a09d45f907d10e4ff79b222",
+    "elasticy/src/SCU/elements/AddressStreamFile.bsv": "23aad56dc2f0347eede6c07ebdc3f70e1ee46c5b90073e0cbc2a3e511502a208",
+    "elasticy/src/SCU/elements/ReconfigurableIOUnit.bsv": "6c3eba8ecc4aa447e28988074c6a5c57486aa76112ae370d36e2c118c9c1b168",
+    "elasticy/src/SCU/elements/ReconfigurableMatmulUnit.bsv": "58ce1862bd54527add2eaf266378099061edae5fe5028aa1481eaab4d8536c0d",
+    "elasticy/src/SCU/elements/ReconfigurableMemoryUnit.bsv": "cc1e6e2c3cd814597fe31f7d1e28bb6356ba5e1374da1f967803e747d40b16de",
+    "elasticy/src/SCU/elements/ReconfigurableMetaUnit.bsv": "2219cba67c320b32dfc945bdd6b3a88c4604c70bc09768cc667597e1b777cdab",
+    "elasticy/src/SCU/elements/ReconfigurableScalarUnit.bsv": "ab4345dfd179e32df8f409d73ddce099d208fb7775999e953e0a0df6453bae73",
+    "elasticy/src/SMU/BSV_PMU.bsv": "4d517431a1fdb662f635a4045419b18732bb535ff4594fd888805c2624a50f4a",
+    "elasticy/src/SMU/CachePMU.bsv": "c8c56807c21d52f83988c392429fbc4746e5b0e551a263967dc6de377aba1111",
+    "elasticy/src/SMU/CachePMUElabCheck.bsv": "23575ee5d9d9dfa4da7175639e53dc95e8a2346be5c9165029e81c309b3c3c61",
+    "elasticy/src/SMU/DirectBRAM2Port.bsv": "92975f22712a7a7f106f2d5d7cea52f4ef85e7d207ef3f13ecc6638abc4a0b61",
+    "elasticy/src/SMU/MemoryBackendIfc.bsv": "df18747e6700dac1373f2d368582e762f9e9e1c16ae923f18c75c4e5cf876ec6",
+    "elasticy/src/SMU/PMUFreeList.bsv": "8963710455157c59bebc4b5bb2f450aec20783817841d07d08e4ce8902923020",
+    "elasticy/src/SMU/PMUTypes.bsv": "34e1aa8874c4f8c6dd7d7c31a57f3eef655d4424c120725fd7a7e142d48af6cd",
+    "elasticy/src/SMU/SynthBSV_PMU.bsv": "95d69b3936ed265b9558cc157da9ed6320cb3f4743eb11750cb2f6da6b2768f0",
+    "elasticy/src/SMU/VPFreeList.bsv": "7473e44e11953ec8ee2ff50b54415cd4c49b5c577396df486ede3a94d9850f0e",
+    "elasticy/src/Scheduler/Scheduler.bsv": "6c30a9b66a4616281730528ed42a0ff54b1091107c9aeec1b897cb8151a6c837",
+    "elasticy/src/Scheduler/SchedulerImport.bsv": "983a6bcceef50d0f9538e0e64aaf122f1141a2e21b3cb03e44836f7a38b3ee93",
+    "elasticy/src/Scheduler/Stack.bsv": "ca7561981974987320348b2cd409f5f89582740e6880797e655e5a78753c93ec",
+    "elasticy/src/Scheduler/Synth/SynthComputeDirectScheduler.bsv": "aad4d7a375b7d5d43a833210debfcf1f52f595c0554a2d4d5b03705bc29c3a2d",
+    "elasticy/src/Scheduler/Synth/SynthIOScheduler.bsv": "49a02dcac21712aa01e71a9376ff2564b20566e19aadaca0ff374981b59584a1",
+    "elasticy/src/Scheduler/Synth/SynthMatmulScheduler.bsv": "e29732b3981f3906b06d094f488b2fb270dff479014d43cc558bf368f9d08cdc",
+    "elasticy/src/Scheduler/Synth/SynthMetaScheduler.bsv": "8a90272b1524c3ce46fa77611625ca7483e2c5bf439560e1a24b24853a77e0d7",
+    "elasticy/src/Scheduler/Synth/SynthPMUScheduler.bsv": "37d73d5fa463918c9230b94497f2a185dab98d3502554e1dccdb57b73d4a8d1d",
+    "elasticy/src/Scheduler/Synth/SynthSchedulerSubs_GRID.bsv": "2f6584023bff50532010fd25b35fd62677f6ee34ec5984f9e9f573e00c506b90",
+    "elasticy/src/Scheduler/Synth/SynthSchedulerSubs_IO.bsv": "79668eea950324c1ffc33e2303fd5b50a14edbb2ba167ad53093086cd0bda873",
+    "elasticy/src/Scheduler/Synth/SynthSchedulerSubs_PMU.bsv": "4aef41b99d19a51ad24852f3c6ea96544e611d09f247168b29909019253f4f3d",
+    "elasticy/src/SelectGenHelper.bsv": "e5e94c6d0486587e2b6a9b150e79a1a7cf74fdca76fd1758767dcf1ee7a9100e",
+    "elasticy/src/System/ChipletSystem.bsv": "253ebb4a9ccf045f697e46415644c43e57cd4cc4efc14b1e5dc1a808e0621424",
+    "elasticy/src/System/FIFONto1.bsv": "0f6de27b2616384c9492ffcc64253d563932a2c34e2f5aaa7517968be331612d",
+    "elasticy/src/System/HybridChipletLinks.bsv": "6f4b2d823ea48963d84b40b66d44571098b717b7056ffd0ce99040e81d319750",
+    "elasticy/src/System/HybridSystemFabric.bsv": "5def3f921b6387efd4d0fe533f638ecdf3253c8cee34411441f8abe3e3116e83",
+    "elasticy/src/System/ModernHeteroSystem.bsv": "51ff713da0967ff2af0cf834c6800032469c5c532a1c2be1750f32be0c3ed7b5",
+    "elasticy/src/System/ModernHeteroSystemImports.bsv": "0e426629e1d3cbcae07e492914ccb7b4d395ab1ba096229d44fecf9a8c28c2f7",
+    "elasticy/src/System/MultiChipSystem.bsv": "5dfabd8f97022bb9a267772642f506b2a3192ade7b47c0c034565f8f46e1a0b4",
+    "elasticy/src/System/Synth/SynthChipletBandwidth.bsv": "3a9456c3ce3b748793f4a54ccca6cc0ccf7e95f6ce3b462c2e91b517dcb492ad",
+    "elasticy/src/System/Synth/SynthInstructionDecoder.bsv": "41a509f7b6459e64b27e5aeb1de7447e2c4efe2cd905b68e60bad469677c48f5",
+    "elasticy/src/System/Synth/SynthInterconnect.bsv": "7922c7fc9eaaa732c2eee23e9bd7afb5a7053ad8753b6ca0a6ecf6e8caa71ce8",
+    "elasticy/src/System/Synth/SynthInvalidationArbiter.bsv": "c35e3a33332040db60b619e3a1dae234cf4d86699ae15be2facc90da51445c95",
+    "elasticy/src/System/Synth/SynthInvalidationBroadcast.bsv": "4a3407dc22c30b1f292bebea08ca70bc23fa209cd99f6a2c5d68575b6ed59199",
+    "elasticy/src/System/Synth/SynthRequestArbiter.bsv": "0c7a20eb9fa5dadf55e2e92abd7d0013efab0fe1fbe8f4c0660023dcceca85ad",
+    "elasticy/src/System/Synth/SynthResponseArbiter.bsv": "81a56d464bb81c1d7b66b68316ec315248b10c6963549c6e67c9250cce59ee09",
+    "elasticy/src/System/Synth/SynthResponseBroadcast.bsv": "39d635a3a6f8e14a7c41763bb7eac9a3b51c1303dba1b1f545e1e676b3b50fdd",
+    "elasticy/src/System/Synth/SynthUnblockArbiter.bsv": "edc17526c1c93b9c96f9971a35bc28906fc432e20141cb35933c76d6c9491f53",
+    "elasticy/src/Types.bsv": "fdfa65701f29318660286a40a578035eb9d6db56aeb024c53a795dadb592de06",
+    "elasticy/test/PMUNeighborSpillProfileTest.bsv": "571ffd68aff1301998a4222869e87f006f789aa3aedd52619d2751ded263e230"
+  },
+  "binary_sha256": "650cf6d1563a4df36414bbc9fb12934c59c13c0a76f1580a265fb1fe99151bd2",
+  "library_sha256": "e462fa71af1097f237844cb64e154ab85e0d19a6032feaea3d998fea7f17b3e9",
+  "cases": [
+    {
+      "log": "/private/tmp/elasticy-page-ack/basic/local.log",
+      "sha256": "5c5e1c8ba2295db17abfd32d52d4e3650f25647ed29bd7da03bde5dba26baf8a",
+      "offchip_transactions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "payloads": 768,
+      "serve": {
+        "payloads": 0,
+        "span": 0,
+        "tiles_per_cycle": null,
+        "within_page_spacing": {},
+        "page_boundary_spacing": {}
+      },
+      "arrive": {
+        "payloads": 0,
+        "span": 0,
+        "tiles_per_cycle": null,
+        "within_page_spacing": {},
+        "page_boundary_spacing": {}
+      },
+      "transport_latency": {},
+      "local_output": {
+        "payloads": 768,
+        "span": 768,
+        "tiles_per_cycle": 1.0,
+        "spacing": {
+          "1": 767
+        }
+      },
+      "remote_output": {
+        "payloads": 0,
+        "span": 0,
+        "tiles_per_cycle": null,
+        "spacing": {}
+      },
+      "per_pass": [
+        {
+          "iteration": 0,
+          "payloads": 768,
+          "span": 768,
+          "tiles_per_cycle": 1.0,
+          "remote_payloads": 0,
+          "remote_span": 0,
+          "remote_tiles_per_cycle": null
+        }
+      ],
+      "per_owner": {},
+      "mode": [
+        [
+          "0",
+          "1"
+        ]
+      ],
+      "background": [],
+      "variant": "local"
+    },
+    {
+      "log": "/private/tmp/elasticy-page-ack/basic/bus.log",
+      "sha256": "80e633d9e5648c70d35ed2700846b89722ba395ef8b994556faa215a451f7abb",
+      "offchip_transactions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "payloads": 1800,
+      "serve": {
+        "payloads": 775,
+        "span": 1639,
+        "tiles_per_cycle": 0.47284929835265405,
+        "within_page_spacing": {
+          "1": 678
+        },
+        "page_boundary_spacing": {
+          "10": 96
+        }
+      },
+      "arrive": {
+        "payloads": 775,
+        "span": 1639,
+        "tiles_per_cycle": 0.47284929835265405,
+        "within_page_spacing": {
+          "1": 678
+        },
+        "page_boundary_spacing": {
+          "10": 96
+        }
+      },
+      "transport_latency": {
+        "1": 775
+      },
+      "local_output": {
+        "payloads": 1025,
+        "span": 1025,
+        "tiles_per_cycle": 1.0,
+        "spacing": {
+          "1": 1024
+        }
+      },
+      "remote_output": {
+        "payloads": 775,
+        "span": 1639,
+        "tiles_per_cycle": 0.47284929835265405,
+        "spacing": {
+          "1": 678,
+          "10": 96
+        }
+      },
+      "per_pass": [
+        {
+          "iteration": 0,
+          "payloads": 1800,
+          "span": 2673,
+          "tiles_per_cycle": 0.6734006734006734,
+          "remote_payloads": 775,
+          "remote_span": 1639,
+          "remote_tiles_per_cycle": 0.47284929835265405
+        }
+      ],
+      "per_owner": {
+        "0": {
+          "within_page_spacing": {
+            "1": 678
+          },
+          "page_boundary_spacing": {
+            "10": 96
+          },
+          "transport_latency": {
+            "1": 775
+          }
+        }
+      },
+      "mode": [
+        [
+          "0",
+          "0"
+        ]
+      ],
+      "background": [],
+      "variant": "bus"
+    },
+    {
+      "log": "/private/tmp/elasticy-page-ack/basic/mesh.log",
+      "sha256": "89e87c16ab1ce36e2878cdbd6ee12a5cfccf631321b96b3b2fe2f0d7ece7e1ba",
+      "offchip_transactions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "payloads": 1800,
+      "serve": {
+        "payloads": 775,
+        "span": 1639,
+        "tiles_per_cycle": 0.47284929835265405,
+        "within_page_spacing": {
+          "1": 678
+        },
+        "page_boundary_spacing": {
+          "10": 96
+        }
+      },
+      "arrive": {
+        "payloads": 775,
+        "span": 1639,
+        "tiles_per_cycle": 0.47284929835265405,
+        "within_page_spacing": {
+          "1": 678
+        },
+        "page_boundary_spacing": {
+          "10": 96
+        }
+      },
+      "transport_latency": {
+        "1": 775
+      },
+      "local_output": {
+        "payloads": 1025,
+        "span": 1025,
+        "tiles_per_cycle": 1.0,
+        "spacing": {
+          "1": 1024
+        }
+      },
+      "remote_output": {
+        "payloads": 775,
+        "span": 1639,
+        "tiles_per_cycle": 0.47284929835265405,
+        "spacing": {
+          "1": 678,
+          "10": 96
+        }
+      },
+      "per_pass": [
+        {
+          "iteration": 0,
+          "payloads": 1800,
+          "span": 2673,
+          "tiles_per_cycle": 0.6734006734006734,
+          "remote_payloads": 775,
+          "remote_span": 1639,
+          "remote_tiles_per_cycle": 0.47284929835265405
+        }
+      ],
+      "per_owner": {
+        "0": {
+          "within_page_spacing": {
+            "1": 678
+          },
+          "page_boundary_spacing": {
+            "10": 96
+          },
+          "transport_latency": {
+            "1": 775
+          }
+        }
+      },
+      "mode": [
+        [
+          "1",
+          "0"
+        ]
+      ],
+      "background": [],
+      "variant": "mesh"
+    }
+  ]
+}

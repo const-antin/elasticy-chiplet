@@ -1,0 +1,21 @@
+{
+  "rejected": {
+    "payloads": 6144,
+    "span": 12279,
+    "tiles_per_cycle": 0.5003664793549963,
+    "spacing": {
+      "1": 4098,
+      "4": 2045
+    }
+  },
+  "accepted": {
+    "payloads": 6144,
+    "span": 6144,
+    "tiles_per_cycle": 1.0,
+    "spacing": {
+      "1": 6143
+    }
+  },
+  "rejected_source_sha256": "19524fbf39f72a4a59b2806fe36f8629c1cdb7a4192b905f41a4a0300d347512",
+  "rejected_library_sha256": "8a70ba7cae952017a6dbaac25c8b351a5ccc83f41bfef4ca9aaddb19a008e834"
+}

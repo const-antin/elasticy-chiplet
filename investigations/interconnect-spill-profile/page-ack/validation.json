@@ -1,0 +1,32 @@
+{
+  "status": "PASS",
+  "base_main": "fef018594357a78545241f380b8f7c881ec3800e",
+  "native_cases": 54,
+  "cases": {
+    "basic": 3,
+    "repeat": 9,
+    "regression": 42
+  },
+  "pmu_source_sha256": "4d517431a1fdb662f635a4045419b18732bb535ff4594fd888805c2624a50f4a",
+  "regression_summaries_match_main": true,
+  "simple_control_timing_matches_main": true,
+  "mesh_pass_cycles": {
+    "main": 4483,
+    "candidate": 4101
+  },
+  "page_transition_cycles": {
+    "main": [
+      10,
+      13
+    ],
+    "candidate": [
+      8,
+      11
+    ]
+  },
+  "scripts": {
+    "run.py": "adc771690143cdbf6bac46da7fbfc7661acfadd4bcfce24a5ad3171439167acb",
+    "regress.py": "0b62d19a7d7e2594dad824d6da1d44ff48cea2f93a104eb6e6e28b9fe80e2e1f",
+    "analyze.py": "14471789c8dc2e56d19248cf5e5c144817602a045982f8f4c132fa2cf1f39a2e"
+  }
+}
