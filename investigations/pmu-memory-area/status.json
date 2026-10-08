@@ -1,14 +1,12 @@
 {
   "base": "28853c0142a5e6e926a126a4985cb5b94ff2ffff",
-  "status": "All qualification gates passed; verified RTL packages copied into both freeze branches; landing pending",
+  "status": "Qualification complete; implementation landed on main and both local RTL freeze branches",
   "payload_queue": "one global pipelined tile register replacing 432-entry queue; no per-neighbor or per-address payload slots",
   "completion_transport": "independent PMUAccumCompletionBits lanes; no tiles in the added lanes",
   "completion_capacity": "original compact global completion FIFO retained for behavioral compatibility with held-reply tests",
   "baseline_sustained_update_cycles": 65,
   "candidate_sustained_update_cycles": 65,
-  "remaining": [
-    "commit and land main and both freeze branches"
-  ],
+  "remaining": [],
   "historical_prototypes": "both the BRAM/cached-front and arbitrary 16-entry queue prototypes were removed",
   "direct_ingress_candidate": "withdrawn after throughput test exposed arbitration/load scheduling stalls",
   "initial_sustained_test": "PASS: 35 updates and numerical readback; owner issued=26 and forwarded=26 match baseline",
@@ -222,7 +220,7 @@
       "verification": "Both v2 replays running; no completion claim yet."
     }
   ],
-  "freeze_shared_assertion_fix": "Shared changes staged in main and both freeze branches; protocol9 ABI and full package verification passed. Landing pending.",
+  "freeze_shared_assertion_fix": "Shared changes landed on main and both local freeze branches. Protocol9 ABI, selected memory bug fixes, full generated RTL packages and all qualification gates passed.",
   "completion_capacity_proof": {
     "mesh_rectangular_slots": 108,
     "occupied_memory_endpoints": 84,
@@ -246,5 +244,11 @@
   "current_flash_runs": {
     "candidate": "/tmp/pmu-flash-current-replay-candidate-v3",
     "baseline": "/tmp/pmu-flash-current-replay-baseline-v3"
+  },
+  "landed_implementation": {
+    "main": "7fa45b4d",
+    "isca/rtl-freeze": "222657af",
+    "isca/rtl-freeze-static-memory": "ea1b5526",
+    "remote_push": false
   }
 }
