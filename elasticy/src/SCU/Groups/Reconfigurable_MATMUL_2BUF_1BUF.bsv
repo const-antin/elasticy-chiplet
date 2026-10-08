@@ -488,11 +488,13 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
             interface bfs_out_rsp_space = buffers[b].pmu_out_rsp_space;
             interface bfs_out_dealloc = buffers[b].pmu_out_dealloc;
             interface bfs_out_upd = buffers[b].pmu_out_upd;
+            interface bfs_out_accum_ack = buffers[b].pmu_out_accum_ack;
             interface bfs_out_req_data = buffers[b].pmu_out_req_data;
             interface bfs_in_req_space = buffers[b].pmu_in_req_space;
             interface bfs_in_rsp_space = buffers[b].pmu_in_rsp_space;
             interface bfs_in_dealloc = buffers[b].pmu_in_dealloc;
             interface bfs_in_upd = buffers[b].pmu_in_upd;
+            interface bfs_in_accum_ack = buffers[b].pmu_in_accum_ack;
             interface bfs_in_req_data = buffers[b].pmu_in_req_data;
             interface bfs_noc_out = buffers[b].pmu_noc_out;
             interface bfs_noc_in = buffers[b].pmu_noc_in;

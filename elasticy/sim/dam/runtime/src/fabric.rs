@@ -726,7 +726,8 @@ pub fn run(path: &Path) -> Result<()> {
             path.display()
         );
         let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?
-            .with_spill(candidate.spill_width, candidate.spill_height)?;
+            .with_spill_planes(candidate.spill_width, candidate.spill_height,
+                if candidate.protocol_version >= 9 { 7 } else { 6 })?;
         // Lanes past the spill planes carry cache traffic: a fabric node has
         // one request/response pair to the shared L2, and the L2 node has one
         // per fabric node. The count is not a function of geometry, so whole
@@ -744,7 +745,7 @@ pub fn run(path: &Path) -> Result<()> {
         let geometry = geometry.with_cache(reported_lanes - geometry.lanes)?;
         if planned { geometries[index] = geometry; } else { geometries.fill(geometry); }
         ensure!(
-            matches!(candidate.protocol_version, 3..=8)
+            matches!(candidate.protocol_version, 3..=9)
                 && (candidate.protocol_version >= 5 || candidate.transport_mode == 0)
                 && (planned || candidate.grid_n == Some(config.grid_n))
                 && (candidate.width, candidate.height) == (geometry.width, geometry.height),

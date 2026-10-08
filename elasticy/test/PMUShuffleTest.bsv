@@ -42,7 +42,9 @@ module mkShuffleTest#(Bool use_neighbor, Bool use_wrapper)(Empty);
         mkConnection(pmu.out_upd[3], neighbor.in_upd[2]);
         mkConnection(neighbor.out_upd[2], pmu.in_upd[3]);
         mkConnection(pmu.out_req_data[3], neighbor.in_req_data[2]);
+        mkConnection(pmu.out_accum_ack[3], neighbor.in_accum_ack[2]);
         mkConnection(neighbor.out_req_data[2], pmu.in_req_data[3]);
+        mkConnection(neighbor.out_accum_ack[2], pmu.in_accum_ack[3]);
         mkConnection(pmu.out_dealloc[3], neighbor.in_dealloc[2]);
         mkConnection(neighbor.out_dealloc[2], pmu.in_dealloc[3]);
         // Match the production PMU NoC's bus and destination queues. Link

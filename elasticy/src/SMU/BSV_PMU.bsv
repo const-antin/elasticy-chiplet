@@ -596,9 +596,9 @@ module mkBSV_PMU#(
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
     // VP layer: 3 shadow RegFiles (store+eviction, load+neighbor, link+dealloc)
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFile(0, fromInteger(valueOf(TOTAL_VP_SPACE) - 1));
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFile(0, fromInteger(valueOf(TOTAL_VP_SPACE) - 1));
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFile(0, fromInteger(valueOf(TOTAL_VP_SPACE) - 1));
 
     // Cached v2p results to reduce read ports
     Reg#(VPMapping) rg_oc_nbr_cached_map     <- mkRegU;
@@ -722,7 +722,10 @@ module mkBSV_PMU#(
     Reg#(UInt#(32)) cnt_owner_pipelined <- mkReg(0);
     Reg#(UInt#(32)) cnt_owner_forwarded <- mkReg(0);
     FIFOF#(PMUNocBits) accum_local_work <- mkFIFOF;
-    FIFOF#(PMUNocBits) accum_remote_work <- mkSizedFIFOF(valueOf(AccumOwnerCapacity));
+    // One pipeline stage decouples network dequeue from owner arbitration.
+    // Unlike a conservative one-slot FIFO, full dequeue/enqueue can coincide,
+    // preserving one update per cycle without topology-sized tile storage.
+    FIFOF#(PMUNocBits) accum_remote_work <- mkPipelineFIFOF;
     FIFOF#(PMUAccumCompletionBits) accum_local_done <- mkSizedFIFOF(valueOf(AccumWindow));
     FIFOF#(PMUAccumCompletionBits) accum_remote_done <- mkSizedFIFOF(valueOf(AccumOwnerCapacity));
 
@@ -819,12 +822,14 @@ module mkBSV_PMU#(
     Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) fifo_in_rsp_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMUDeallocBits))  fifo_in_dealloc    <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMUUpdBits))      fifo_in_upd        <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUAccumCompletionBits))      fifo_in_accum_ack        <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMUReqDataBits))  fifo_in_req_data   <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
 
     Vector#(NUM_DIRS, FIFOF#(PMUReqSpaceBits)) fifo_out_req_space <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) fifo_out_rsp_space <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMUDeallocBits))  fifo_out_dealloc   <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMUUpdBits))      fifo_out_upd       <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
+    Vector#(NUM_DIRS, FIFOF#(PMUAccumCompletionBits))      fifo_out_accum_ack       <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMUReqDataBits))  fifo_out_req_data  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
 
     FIFOF#(PMUNocBits) noc_in_fifo  <- mkSizedFIFOF(valueOf(FIFO_CAP));
@@ -2431,16 +2436,35 @@ module mkBSV_PMU#(
     // Completion buffers are independent of memory execution and survive
     // reconfiguration. A full window of compact slots per remote issuer prevents
     // blocked acknowledgements from retaining the owner's execution resource.
-    (* preempts = "accum_send_ack, phase7_store" *)
+    // Completions have a narrow, independent network. Payload backpressure
+    // cannot block acknowledgements and hence cannot require a tile queue
+    // large enough to absorb every issuer's outstanding window.
     rule accum_send_ack;
         PMUAccumCompletion c = unpack(accum_remote_done.first);
-        PMUNocMsg reply = msgLoad(px, py, c.loc,
-            PMUTaggedTile { t: 0, st: c.st, t_st: c.t_st, et: c.et },
-            c.next, c.target_x, c.target_y);
-        reply.operation = NocAccumAck;
-        noc_out_fifo.enq(pack(reply));
-        accum_remote_done.deq;
+        if (routingDirection(px, py, c.target_x, c.target_y) matches tagged Valid .d) begin
+            fifo_out_accum_ack[pack(d)].enq(pack(c));
+            accum_remote_done.deq;
+        end
     endrule
+
+    for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
+        PMUAccumCompletion c = unpack(fifo_in_accum_ack[d].first);
+        rule accum_route_ack (c.target_x != px || c.target_y != py);
+            if (routingDirection(px, py, c.target_x, c.target_y) matches tagged Valid .next_dir) begin
+                fifo_out_accum_ack[pack(next_dir)].enq(pack(c));
+                fifo_in_accum_ack[d].deq;
+            end
+        endrule
+        rule accum_accept_ack (c.target_x == px && c.target_y == py);
+            Bool matched = False;
+            for (Integer i = 0; i < valueOf(AccumWindow); i = i + 1)
+                if (vr_accum_pending[i] matches tagged Valid .pending)
+                    matched = matched || pending.loc == c.loc;
+            if (!matched) $fatal(1, "unexpected accumulator completion");
+            accum_local_done.enq(pack(c));
+            fifo_in_accum_ack[d].deq;
+        endrule
+    end
 
     // Match by address; admission forbids two outstanding writes to one address.
     // Owners may complete out of order, but publication and slot reuse retire in order.
@@ -2511,7 +2535,13 @@ module mkBSV_PMU#(
             ? ACCUM_OWNER_LATENCY : ACCUM_OWNER_READ;
     endrule
 
-    rule check_accum_owner_ownership (rg_accum_owner_state != ACCUM_OWNER_IDLE);
+    // Fire only on a violation. An unconditional no-op assertion rule can
+    // otherwise win scheduling conflicts and prevent legal owner execution.
+    rule check_accum_owner_ownership (rg_accum_owner_state != ACCUM_OWNER_IDLE
+            && ((rg_owner_mapping.kind == LOC_OFFCHIP && oc_read_active)
+                || (rg_owner_mapping.kind == LOC_ONCHIP
+                    && (rg_load_bram_pending[1] || rg_nbr_bram_pending[0]
+                        || rg_accum_bram_pending[1]))));
         if (rg_owner_mapping.kind == LOC_OFFCHIP && oc_read_active)
             $fatal(1, "simultaneous off-chip reader and accumulator ownership");
         if (rg_owner_mapping.kind == LOC_ONCHIP
@@ -4507,7 +4537,6 @@ module mkBSV_PMU#(
         rg_nbr_bram_pending[0] <= False;
     endrule
 
-    (* preempts = "accum_send_ack, send_neighbor_reply" *)
     (* preempts = "send_neighbor_reply, phase7_store" *)
     rule send_neighbor_reply;
         noc_out_fifo.enq(neighbor_replies.first);
@@ -5857,12 +5886,14 @@ module mkBSV_PMU#(
     interface out_rsp_space = map(toGet, fifo_out_rsp_space);
     interface out_dealloc   = map(toGet, fifo_out_dealloc);
     interface out_upd       = map(toGet, fifo_out_upd);
+    interface out_accum_ack       = map(toGet, fifo_out_accum_ack);
     interface out_req_data  = map(toGet, fifo_out_req_data);
 
     interface in_req_space = map(toPut, fifo_in_req_space);
     interface in_rsp_space = map(toPut, fifo_in_rsp_space);
     interface in_dealloc   = map(toPut, fifo_in_dealloc);
     interface in_upd       = map(toPut, fifo_in_upd);
+    interface in_accum_ack       = map(toPut, fifo_in_accum_ack);
     interface in_req_data  = map(toPut, fifo_in_req_data);
 
     method Bool has_remote_output();
@@ -5870,6 +5901,7 @@ module mkBSV_PMU#(
         for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
             pending = pending || fifo_out_req_space[d].notEmpty
                 || fifo_out_rsp_space[d].notEmpty || fifo_out_dealloc[d].notEmpty
+                || fifo_out_accum_ack[d].notEmpty
                 || fifo_out_upd[d].notEmpty || fifo_out_req_data[d].notEmpty;
         return pending;
     endmethod

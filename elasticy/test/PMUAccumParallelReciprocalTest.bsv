@@ -173,11 +173,15 @@ module mkPMUAccumParallelReciprocalTest(Empty);
     mkConnection(a.pmu_out_dealloc[3], b.pmu_in_dealloc[2]);
     mkConnection(a.pmu_out_upd[3], b.pmu_in_upd[2]);
     mkConnection(a.pmu_out_req_data[3], b.pmu_in_req_data[2]);
+    rule ack_a;
+        let raw <- a.pmu_out_accum_ack[3].get;
+        b.pmu_in_accum_ack[2].put(raw);
+        a_acks <= a_acks + 1;
+    endrule
     rule noc_a;
         let raw <- a.pmu_noc_out.get;
         PMUNocMsg m = unpack(raw);
         if (m.operation != NocData && m.operation != NocAccumAck) a_updates <= a_updates + 1;
-        if (m.operation == NocAccumAck) a_acks <= a_acks + 1;
         b.pmu_noc_in.put(raw);
     endrule
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
@@ -204,11 +208,15 @@ module mkPMUAccumParallelReciprocalTest(Empty);
     mkConnection(b.pmu_out_dealloc[2], a.pmu_in_dealloc[3]);
     mkConnection(b.pmu_out_upd[2], a.pmu_in_upd[3]);
     mkConnection(b.pmu_out_req_data[2], a.pmu_in_req_data[3]);
+    rule ack_b;
+        let raw <- b.pmu_out_accum_ack[2].get;
+        a.pmu_in_accum_ack[3].put(raw);
+        b_acks <= b_acks + 1;
+    endrule
     rule noc_b;
         let raw <- b.pmu_noc_out.get;
         PMUNocMsg m = unpack(raw);
         if (m.operation != NocData && m.operation != NocAccumAck) b_updates <= b_updates + 1;
-        if (m.operation == NocAccumAck) b_acks <= b_acks + 1;
         a.pmu_noc_in.put(raw);
     endrule
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin

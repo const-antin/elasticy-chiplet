@@ -71,11 +71,13 @@ interface ReconfigurablePMU_3META_COMPUTE;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) bfs_out_rsp_space;
     interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  bfs_out_dealloc;
     interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      bfs_out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUAccumCompletionBits))      bfs_out_accum_ack;
     interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  bfs_out_req_data;
     interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) bfs_in_req_space;
     interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) bfs_in_rsp_space;
     interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  bfs_in_dealloc;
     interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      bfs_in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUAccumCompletionBits))      bfs_in_accum_ack;
     interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  bfs_in_req_data;
 `ifdef USE_CACHE_MEMORY
     // Forwarded straight from this tile's memory unit; ModernHeteroSystem
@@ -566,11 +568,13 @@ module mkReconfigurablePMU_3META_COMPUTE#(
             interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
             interface bfs_out_dealloc = pmu1.pmu_out_dealloc;
             interface bfs_out_upd = pmu1.pmu_out_upd;
+            interface bfs_out_accum_ack = pmu1.pmu_out_accum_ack;
             interface bfs_out_req_data = pmu1.pmu_out_req_data;
             interface bfs_in_req_space = pmu1.pmu_in_req_space;
             interface bfs_in_rsp_space = pmu1.pmu_in_rsp_space;
             interface bfs_in_dealloc = pmu1.pmu_in_dealloc;
             interface bfs_in_upd = pmu1.pmu_in_upd;
+            interface bfs_in_accum_ack = pmu1.pmu_in_accum_ack;
             interface bfs_in_req_data = pmu1.pmu_in_req_data;
             interface bfs_noc_out = pmu1.pmu_noc_out;
             interface bfs_noc_in = pmu1.pmu_noc_in;
@@ -593,11 +597,13 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     interface bfs_out_rsp_space = replicate(inertGet);
     interface bfs_out_dealloc   = replicate(inertGet);
     interface bfs_out_upd       = replicate(inertGet);
+    interface bfs_out_accum_ack       = replicate(inertGet);
     interface bfs_out_req_data  = replicate(inertGet);
     interface bfs_in_req_space = replicate(inertPut);
     interface bfs_in_rsp_space = replicate(inertPut);
     interface bfs_in_dealloc   = replicate(inertPut);
     interface bfs_in_upd       = replicate(inertPut);
+    interface bfs_in_accum_ack       = replicate(inertPut);
     interface bfs_in_req_data  = replicate(inertPut);
     interface Client toL2;
         interface request = inertGet;
@@ -611,11 +617,13 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
     interface bfs_out_dealloc   = pmu1.pmu_out_dealloc;
     interface bfs_out_upd       = pmu1.pmu_out_upd;
+    interface bfs_out_accum_ack       = pmu1.pmu_out_accum_ack;
     interface bfs_out_req_data  = pmu1.pmu_out_req_data;
     interface bfs_in_req_space = pmu1.pmu_in_req_space;
     interface bfs_in_rsp_space = pmu1.pmu_in_rsp_space;
     interface bfs_in_dealloc   = pmu1.pmu_in_dealloc;
     interface bfs_in_upd       = pmu1.pmu_in_upd;
+    interface bfs_in_accum_ack       = pmu1.pmu_in_accum_ack;
     interface bfs_in_req_data  = pmu1.pmu_in_req_data;
     interface bfs_noc_out = pmu1.pmu_noc_out;
     interface bfs_noc_in  = pmu1.pmu_noc_in;

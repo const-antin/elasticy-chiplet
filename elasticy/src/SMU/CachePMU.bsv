@@ -1698,6 +1698,7 @@ module mkCachePMU#(
     Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) tie_rsp_space <- replicateM(mkFIFOF);
     Vector#(NUM_DIRS, FIFOF#(PMUDeallocBits))  tie_dealloc   <- replicateM(mkFIFOF);
     Vector#(NUM_DIRS, FIFOF#(PMUUpdBits))      tie_upd       <- replicateM(mkFIFOF);
+    Vector#(NUM_DIRS, FIFOF#(PMUAccumCompletionBits))      tie_accum_ack       <- replicateM(mkFIFOF);
     Vector#(NUM_DIRS, FIFOF#(PMUReqDataBits))  tie_req_data  <- replicateM(mkFIFOF);
     FIFOF#(PMUNocBits) tie_noc <- mkFIFOF;
 
@@ -1826,12 +1827,14 @@ module mkCachePMU#(
         interface out_rsp_space = map(toGet, tie_rsp_space);
         interface out_dealloc   = map(toGet, tie_dealloc);
         interface out_upd       = map(toGet, tie_upd);
+        interface out_accum_ack       = map(toGet, tie_accum_ack);
         interface out_req_data  = map(toGet, tie_req_data);
 
         interface in_req_space = replicate(discardPut());
         interface in_rsp_space = replicate(discardPut());
         interface in_dealloc   = replicate(discardPut());
         interface in_upd       = replicate(discardPut());
+        interface in_accum_ack       = replicate(discardPut());
         interface in_req_data  = replicate(discardPut());
 
         interface noc_out = toGet(tie_noc);

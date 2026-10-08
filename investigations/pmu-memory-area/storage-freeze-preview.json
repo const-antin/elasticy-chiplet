@@ -1,0 +1,1833 @@
+{
+  "baseline": {
+    "instances": [
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "applied",
+        "primitive": "FIFO1",
+        "width": 1,
+        "depth": 1,
+        "bits": 1
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pending",
+        "primitive": "FIFO1",
+        "width": 240,
+        "depth": 1,
+        "bits": 240
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_local_done",
+        "primitive": "SizedFIFO",
+        "width": 62,
+        "depth": 4,
+        "bits": 248
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_local_work",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_remote_done",
+        "primitive": "SizedFIFO",
+        "width": 62,
+        "depth": 432,
+        "bits": 26784
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_remote_work",
+        "primitive": "SizedFIFO",
+        "width": 4176,
+        "depth": 432,
+        "bits": 1804032
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ec_A",
+        "primitive": "RegFile",
+        "width": 37,
+        "depth": 128,
+        "bits": 4736
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ec_member",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 128,
+        "bits": 1536
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_qa",
+        "primitive": "FIFO2",
+        "width": 17,
+        "depth": 2,
+        "bits": 34
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_qb",
+        "primitive": "FIFO2",
+        "width": 17,
+        "depth": 2,
+        "bits": 34
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_ra",
+        "primitive": "FIFO2",
+        "width": 2,
+        "depth": 2,
+        "bits": 4
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_rb",
+        "primitive": "FIFO2",
+        "width": 2,
+        "depth": 2,
+        "bits": 4
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_qa",
+        "primitive": "FIFO2",
+        "width": 31,
+        "depth": 2,
+        "bits": 62
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_qb",
+        "primitive": "FIFO2",
+        "width": 31,
+        "depth": 2,
+        "bits": 62
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_ra",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_rb",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_qa",
+        "primitive": "FIFO2",
+        "width": 24,
+        "depth": 2,
+        "bits": 48
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_qb",
+        "primitive": "FIFO2",
+        "width": 24,
+        "depth": 2,
+        "bits": 48
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_ra",
+        "primitive": "FIFO2",
+        "width": 9,
+        "depth": 2,
+        "bits": 18
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_rb",
+        "primitive": "FIFO2",
+        "width": 9,
+        "depth": 2,
+        "bits": 18
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_qa",
+        "primitive": "FIFO2",
+        "width": 4111,
+        "depth": 2,
+        "bits": 8222
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_qb",
+        "primitive": "FIFO2",
+        "width": 4111,
+        "depth": 2,
+        "bits": 8222
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_ra",
+        "primitive": "FIFO2",
+        "width": 4096,
+        "depth": 2,
+        "bits": 8192
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_rb",
+        "primitive": "FIFO2",
+        "width": 4096,
+        "depth": 2,
+        "bits": 8192
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_ack_remote_dealloc",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_ec_patch",
+        "primitive": "SizedFIFO",
+        "width": 34,
+        "depth": 4,
+        "bits": 136
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_evict_remove",
+        "primitive": "FIFO2",
+        "width": 10,
+        "depth": 2,
+        "bits": 20
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_0",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_1",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_2",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_3",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_0",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_1",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_2",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_3",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_0",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_1",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_2",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_3",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_0",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_1",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_2",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_3",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_0",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_1",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_2",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_3",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_nbr_evict_insert",
+        "primitive": "FIFO2",
+        "width": 24,
+        "depth": 2,
+        "bits": 48
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_0",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_1",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_2",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_3",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_0",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_1",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_2",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_3",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_0",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_1",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_2",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_3",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_0",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_1",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_2",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_3",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_0",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_1",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_2",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_3",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_pending_ack_dealloc",
+        "primitive": "FIFO2",
+        "width": 11,
+        "depth": 2,
+        "bits": 22
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_pending_remote_dealloc",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_pending_vp_free",
+        "primitive": "FIFO2",
+        "width": 11,
+        "depth": 2,
+        "bits": 22
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_hosted_page_progress",
+        "primitive": "RegFile",
+        "width": 5,
+        "depth": 128,
+        "bits": 640
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_link_upd_fifo",
+        "primitive": "SizedFIFO",
+        "width": 35,
+        "depth": 4,
+        "bits": 140
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_load_queue_storage",
+        "primitive": "RegFile",
+        "width": 4155,
+        "depth": 8,
+        "bits": 33240
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_bram_memory",
+        "primitive": "BRAM2",
+        "width": 4105,
+        "depth": 1024,
+        "bits": 4203520
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_bram_serverAdapterA_outData_ff",
+        "primitive": "SizedFIFO",
+        "width": 4105,
+        "depth": 3,
+        "bits": 12315
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_bram_serverAdapterB_outData_ff",
+        "primitive": "SizedFIFO",
+        "width": 4105,
+        "depth": 3,
+        "bits": 12315
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_nk_body",
+        "primitive": "RegFile",
+        "width": 2,
+        "depth": 1024,
+        "bits": 2048
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_nk_head",
+        "primitive": "RegFile",
+        "width": 2,
+        "depth": 128,
+        "bits": 256
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_np",
+        "primitive": "RegFile",
+        "width": 19,
+        "depth": 128,
+        "bits": 2432
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_noc_in_fifo",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_noc_load_responses_ff",
+        "primitive": "SizedFIFO",
+        "width": 4176,
+        "depth": 8,
+        "bits": 33408
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_noc_out_fifo",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_retire_q",
+        "primitive": "FIFO2",
+        "width": 4155,
+        "depth": 2,
+        "bits": 8310
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_small_free",
+        "primitive": "SizedFIFO",
+        "width": 22,
+        "depth": 128,
+        "bits": 2816
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_small_reservations",
+        "primitive": "RegFile",
+        "width": 21,
+        "depth": 128,
+        "bits": 2688
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_v2p_A",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 2048,
+        "bits": 24576
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_v2p_B",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 2048,
+        "bits": 24576
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_v2p_C",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 2048,
+        "bits": 24576
+      },
+      {
+        "module": "mkPMUVPFreeList",
+        "instance": "l_free_map",
+        "primitive": "RegFile",
+        "width": 1,
+        "depth": 2048,
+        "bits": 2048
+      },
+      {
+        "module": "mkPMUVPFreeList",
+        "instance": "l_next_ptr",
+        "primitive": "RegFile",
+        "width": 11,
+        "depth": 2048,
+        "bits": 22528
+      },
+      {
+        "module": "mkPMUOnChipFreeList",
+        "instance": "l_free_map",
+        "primitive": "RegFile",
+        "width": 1,
+        "depth": 128,
+        "bits": 128
+      },
+      {
+        "module": "mkPMUOnChipFreeList",
+        "instance": "l_next_ptr",
+        "primitive": "RegFile",
+        "width": 7,
+        "depth": 128,
+        "bits": 896
+      },
+      {
+        "module": "mkPMUOffChipFreeList",
+        "instance": "l_free_map",
+        "primitive": "RegFile",
+        "width": 1,
+        "depth": 1024,
+        "bits": 1024
+      },
+      {
+        "module": "mkPMUOffChipFreeList",
+        "instance": "l_next_ptr",
+        "primitive": "RegFile",
+        "width": 10,
+        "depth": 1024,
+        "bits": 10240
+      }
+    ],
+    "primitive_bits": {
+      "FIFO1": 19301,
+      "SizedFIFO": 1892194,
+      "FIFO2": 70406,
+      "RegFile": 158168,
+      "BRAM2": 4203520
+    },
+    "file_sha256": {
+      "mkSynthBSV_PMU.v": "5d79cf144d304155c255e3a03b0c59c09d00ffc68df8dd46721570865c0accba",
+      "mkPMUVPFreeList.v": "46ec296d230336f688d59871be60a797ba0346deb0625a34d6ef62dec9a82128",
+      "mkPMUOnChipFreeList.v": "933489c34db9cfdd3cfde4a76c251160241c5975d0849ec1ebfd52091203f6a5",
+      "mkPMUOffChipFreeList.v": "261792876f30873a536197f5213669aaba1e30ada927e769551270e9ca34d431"
+    }
+  },
+  "candidate": {
+    "instances": [
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "applied",
+        "primitive": "FIFO1",
+        "width": 1,
+        "depth": 1,
+        "bits": 1
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pending",
+        "primitive": "FIFO1",
+        "width": 240,
+        "depth": 1,
+        "bits": 240
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_local_done",
+        "primitive": "SizedFIFO",
+        "width": 62,
+        "depth": 4,
+        "bits": 248
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_local_work",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_accum_remote_done",
+        "primitive": "SizedFIFO",
+        "width": 62,
+        "depth": 432,
+        "bits": 26784
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ec_A",
+        "primitive": "RegFile",
+        "width": 37,
+        "depth": 128,
+        "bits": 4736
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ec_member",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 128,
+        "bits": 1536
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_qa",
+        "primitive": "FIFO2",
+        "width": 17,
+        "depth": 2,
+        "bits": 34
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_qb",
+        "primitive": "FIFO2",
+        "width": 17,
+        "depth": 2,
+        "bits": 34
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_ra",
+        "primitive": "FIFO2",
+        "width": 2,
+        "depth": 2,
+        "bits": 4
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_rb",
+        "primitive": "FIFO2",
+        "width": 2,
+        "depth": 2,
+        "bits": 4
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_kind_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_qa",
+        "primitive": "FIFO2",
+        "width": 31,
+        "depth": 2,
+        "bits": 62
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_qb",
+        "primitive": "FIFO2",
+        "width": 31,
+        "depth": 2,
+        "bits": 62
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_ra",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_rb",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_page_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_qa",
+        "primitive": "FIFO2",
+        "width": 24,
+        "depth": 2,
+        "bits": 48
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_qb",
+        "primitive": "FIFO2",
+        "width": 24,
+        "depth": 2,
+        "bits": 48
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_ra",
+        "primitive": "FIFO2",
+        "width": 9,
+        "depth": 2,
+        "bits": 18
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_rb",
+        "primitive": "FIFO2",
+        "width": 9,
+        "depth": 2,
+        "bits": 18
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tag_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_arq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_awq",
+        "primitive": "FIFO1",
+        "width": 78,
+        "depth": 1,
+        "bits": 78
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_qa",
+        "primitive": "FIFO2",
+        "width": 4111,
+        "depth": 2,
+        "bits": 8222
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_qb",
+        "primitive": "FIFO2",
+        "width": 4111,
+        "depth": 2,
+        "bits": 8222
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_ra",
+        "primitive": "FIFO2",
+        "width": 4096,
+        "depth": 2,
+        "bits": 8192
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_rb",
+        "primitive": "FIFO2",
+        "width": 4096,
+        "depth": 2,
+        "bits": 8192
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_ext_tile_tile_wq",
+        "primitive": "FIFO1",
+        "width": 4609,
+        "depth": 1,
+        "bits": 4609
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_ack_remote_dealloc",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_ec_patch",
+        "primitive": "SizedFIFO",
+        "width": 34,
+        "depth": 4,
+        "bits": 136
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_evict_remove",
+        "primitive": "FIFO2",
+        "width": 10,
+        "depth": 2,
+        "bits": 20
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_accum_ack_0",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_accum_ack_1",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_accum_ack_2",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_accum_ack_3",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_0",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_1",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_2",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_dealloc_3",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_0",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_1",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_2",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_data_3",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_0",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_1",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_2",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_req_space_3",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_0",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_1",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_2",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_rsp_space_3",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_0",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_1",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_2",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_in_upd_3",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_nbr_evict_insert",
+        "primitive": "FIFO2",
+        "width": 24,
+        "depth": 2,
+        "bits": 48
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_accum_ack_0",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_accum_ack_1",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_accum_ack_2",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_accum_ack_3",
+        "primitive": "FIFO2",
+        "width": 62,
+        "depth": 2,
+        "bits": 124
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_0",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_1",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_2",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_dealloc_3",
+        "primitive": "FIFO2",
+        "width": 35,
+        "depth": 2,
+        "bits": 70
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_0",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_1",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_2",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_data_3",
+        "primitive": "FIFO2",
+        "width": 47,
+        "depth": 2,
+        "bits": 94
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_0",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_1",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_2",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_req_space_3",
+        "primitive": "FIFO2",
+        "width": 43,
+        "depth": 2,
+        "bits": 86
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_0",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_1",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_2",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_rsp_space_3",
+        "primitive": "FIFO2",
+        "width": 44,
+        "depth": 2,
+        "bits": 88
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_0",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_1",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_2",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_out_upd_3",
+        "primitive": "FIFO2",
+        "width": 57,
+        "depth": 2,
+        "bits": 114
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_pending_ack_dealloc",
+        "primitive": "FIFO2",
+        "width": 11,
+        "depth": 2,
+        "bits": 22
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_pending_remote_dealloc",
+        "primitive": "FIFO2",
+        "width": 19,
+        "depth": 2,
+        "bits": 38
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_fifo_pending_vp_free",
+        "primitive": "FIFO2",
+        "width": 11,
+        "depth": 2,
+        "bits": 22
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_hosted_page_progress",
+        "primitive": "RegFile",
+        "width": 5,
+        "depth": 128,
+        "bits": 640
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_link_upd_fifo",
+        "primitive": "SizedFIFO",
+        "width": 35,
+        "depth": 4,
+        "bits": 140
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_load_queue_storage",
+        "primitive": "RegFile",
+        "width": 4155,
+        "depth": 8,
+        "bits": 33240
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_bram_memory",
+        "primitive": "BRAM2",
+        "width": 4105,
+        "depth": 1024,
+        "bits": 4203520
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_bram_serverAdapterA_outData_ff",
+        "primitive": "SizedFIFO",
+        "width": 4105,
+        "depth": 3,
+        "bits": 12315
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_bram_serverAdapterB_outData_ff",
+        "primitive": "SizedFIFO",
+        "width": 4105,
+        "depth": 3,
+        "bits": 12315
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_nk_body",
+        "primitive": "RegFile",
+        "width": 2,
+        "depth": 1024,
+        "bits": 2048
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_nk_head",
+        "primitive": "RegFile",
+        "width": 2,
+        "depth": 128,
+        "bits": 256
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_mem_np",
+        "primitive": "RegFile",
+        "width": 19,
+        "depth": 128,
+        "bits": 2432
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_neighbor_reply_queue_queue_ff",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_noc_in_fifo",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_noc_load_responses_ff",
+        "primitive": "SizedFIFO",
+        "width": 4176,
+        "depth": 8,
+        "bits": 33408
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_noc_out_fifo",
+        "primitive": "FIFO2",
+        "width": 4176,
+        "depth": 2,
+        "bits": 8352
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_offchip_hosted_last_committed",
+        "primitive": "RegFile",
+        "width": 4,
+        "depth": 1024,
+        "bits": 4096
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_retire_q",
+        "primitive": "FIFO2",
+        "width": 4155,
+        "depth": 2,
+        "bits": 8310
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_small_free",
+        "primitive": "SizedFIFO",
+        "width": 22,
+        "depth": 128,
+        "bits": 2816
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_small_reservations",
+        "primitive": "RegFile",
+        "width": 21,
+        "depth": 128,
+        "bits": 2688
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_v2p_A",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 1152,
+        "bits": 13824
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_v2p_B",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 1152,
+        "bits": 13824
+      },
+      {
+        "module": "mkSynthBSV_PMU",
+        "instance": "pmu_v2p_C",
+        "primitive": "RegFile",
+        "width": 12,
+        "depth": 1152,
+        "bits": 13824
+      },
+      {
+        "module": "mkPMUVPFreeList",
+        "instance": "l_free_map",
+        "primitive": "RegFile",
+        "width": 1,
+        "depth": 1152,
+        "bits": 1152
+      },
+      {
+        "module": "mkPMUVPFreeList",
+        "instance": "l_next_ptr",
+        "primitive": "RegFile",
+        "width": 11,
+        "depth": 1152,
+        "bits": 12672
+      },
+      {
+        "module": "mkPMUOnChipFreeList",
+        "instance": "l_free_map",
+        "primitive": "RegFile",
+        "width": 1,
+        "depth": 128,
+        "bits": 128
+      },
+      {
+        "module": "mkPMUOnChipFreeList",
+        "instance": "l_next_ptr",
+        "primitive": "RegFile",
+        "width": 7,
+        "depth": 128,
+        "bits": 896
+      },
+      {
+        "module": "mkPMUOffChipFreeList",
+        "instance": "l_free_map",
+        "primitive": "RegFile",
+        "width": 1,
+        "depth": 1024,
+        "bits": 1024
+      },
+      {
+        "module": "mkPMUOffChipFreeList",
+        "instance": "l_next_ptr",
+        "primitive": "RegFile",
+        "width": 10,
+        "depth": 1024,
+        "bits": 10240
+      }
+    ],
+    "primitive_bits": {
+      "FIFO1": 19301,
+      "SizedFIFO": 88162,
+      "FIFO2": 79750,
+      "RegFile": 119256,
+      "BRAM2": 4203520
+    },
+    "file_sha256": {
+      "mkSynthBSV_PMU.v": "46e1375df75910ada612934d7e9568dc1725ccfc81d60f5cef3ef9f69c207ba4",
+      "mkPMUVPFreeList.v": "4d0e76de8765f22e42ba28e28d37604b3d480ef5d37078cbcc2721b83758fc73",
+      "mkPMUOnChipFreeList.v": "234758bb57cac7e433b712e8e6cb76715885226682fed312323d41a9cf5fbc5f",
+      "mkPMUOffChipFreeList.v": "7d4d89a02ab687a067d3903b3b77ec4d59a39fd234b686d5df87053e2f1d48ca"
+    }
+  },
+  "interpretation": "Declared bits only. Individual registers, FIFO output registers, muxes, macro overhead and mapped area are excluded. BRAM mapping must be verified downstream. The single pipeline register is counted separately. Generated RTL verifies removal, not SRAM relocation, of the 432-entry tile FIFO.",
+  "separate_pipeline_register": {
+    "width_including_valid": 4177,
+    "source": "mkSynthBSV_PMU.v: pmu_accum_remote_work_rv; absent from primitive totals above"
+  },
+  "verified_delta": {
+    "remote_payload_bits_before": 1804032,
+    "remote_pipeline_bits_including_valid_after": 4177,
+    "new_ack_fifo_bits": 992,
+    "virtual_pointer_array_bits_saved": 38912,
+    "bram_bits_before": 4203520,
+    "bram_bits_after": 4203520
+  }
+}

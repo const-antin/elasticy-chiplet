@@ -796,7 +796,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                     mkConnection(spill_units[e].bfs_out_dealloc[dir], spill_units[other].bfs_in_dealloc[rev]);
                     mkConnection(spill_units[other].bfs_out_dealloc[rev], spill_units[e].bfs_in_dealloc[dir]);
                     mkConnection(spill_units[e].bfs_out_upd[dir], spill_units[other].bfs_in_upd[rev]);
+                    mkConnection(spill_units[e].bfs_out_accum_ack[dir], spill_units[other].bfs_in_accum_ack[rev]);
                     mkConnection(spill_units[other].bfs_out_upd[rev], spill_units[e].bfs_in_upd[dir]);
+                    mkConnection(spill_units[other].bfs_out_accum_ack[rev], spill_units[e].bfs_in_accum_ack[dir]);
                     mkConnection(spill_units[e].bfs_out_req_data[dir], spill_units[other].bfs_in_req_data[rev]);
                     mkConnection(spill_units[other].bfs_out_req_data[rev], spill_units[e].bfs_in_req_data[dir]);
                 end
@@ -812,18 +814,21 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         SpillLane#(PMURspSpaceBits) rsp_space_lane;
         SpillLane#(PMUDeallocBits) dealloc_lane;
         SpillLane#(PMUUpdBits) upd_lane;
+        SpillLane#(PMUAccumCompletionBits) accum_ack_lane;
         SpillLane#(PMUReqDataBits) req_data_lane;
         if (e >= 0) begin
             req_space_lane <- mkSpillLane(spill_units[e].bfs_in_req_space[dir], spill_units[e].bfs_out_req_space[dir]);
             rsp_space_lane <- mkSpillLane(spill_units[e].bfs_in_rsp_space[dir], spill_units[e].bfs_out_rsp_space[dir]);
             dealloc_lane <- mkSpillLane(spill_units[e].bfs_in_dealloc[dir], spill_units[e].bfs_out_dealloc[dir]);
             upd_lane <- mkSpillLane(spill_units[e].bfs_in_upd[dir], spill_units[e].bfs_out_upd[dir]);
+            accum_ack_lane <- mkSpillLane(spill_units[e].bfs_in_accum_ack[dir], spill_units[e].bfs_out_accum_ack[dir]);
             req_data_lane <- mkSpillLane(spill_units[e].bfs_in_req_data[dir], spill_units[e].bfs_out_req_data[dir]);
         end else begin
             req_space_lane <- mkUnusedSpillLane(name);
             rsp_space_lane <- mkUnusedSpillLane(name);
             dealloc_lane <- mkUnusedSpillLane(name);
             upd_lane <- mkUnusedSpillLane(name);
+            accum_ack_lane <- mkUnusedSpillLane(name);
             req_data_lane <- mkUnusedSpillLane(name);
         end
         interface noc = noc_lane;
@@ -831,6 +836,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         interface rsp_space = rsp_space_lane;
         interface dealloc = dealloc_lane;
         interface upd = upd_lane;
+        interface accum_ack = accum_ack_lane;
         interface req_data = req_data_lane;
     endmodule
     Integer nw = valueOf(NEIGHBOR_WIDTH);

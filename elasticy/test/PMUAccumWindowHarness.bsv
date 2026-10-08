@@ -37,7 +37,7 @@ module mkPMUAccumWindowHarness#(Bool reverse_completions)(Empty);
     Reg#(UInt#(32)) released <- mkReg(0);
     Reg#(UInt#(32)) update_start <- mkReg(0);
     Reg#(UInt#(32)) update_finish <- mkReg(0);
-    Vector#(4, Reg#(PMUNocBits)) replies <- replicateM(mkRegU);
+    Vector#(4, Reg#(PMUAccumCompletionBits)) replies <- replicateM(mkRegU);
     Reg#(UInt#(3)) buffered <- mkReg(0);
     Reg#(Bool) returning <- mkReg(False);
     Reg#(UInt#(32)) received <- mkReg(0);
@@ -79,10 +79,11 @@ module mkPMUAccumWindowHarness#(Bool reverse_completions)(Empty);
             requests <= requests + 1;
         end
     endrule
+    mkConnection(peer.pmu_noc_out, rmu.pmu_noc_in);
+    mkConnection(rmu.pmu_out_accum_ack[3], peer.pmu_in_accum_ack[2]);
     rule from_peer (!returning);
-        let raw <- peer.pmu_noc_out.get;
-        PMUNocMsg message = unpack(raw);
-        if (message.operation == NocAccumAck) begin
+        let raw <- peer.pmu_out_accum_ack[2].get;
+        begin
             acknowledgements <= acknowledgements + 1;
             if (reverse_completions) begin
                 Bit#(2) slot = truncate(pack(buffered));
@@ -90,15 +91,15 @@ module mkPMUAccumWindowHarness#(Bool reverse_completions)(Empty);
                 buffered <= buffered + 1;
                 if (buffered == 3 || acknowledgements + 1 == expectedRequests()) returning <= True;
             end else begin
-                rmu.pmu_noc_in.put(raw);
+                rmu.pmu_in_accum_ack[3].put(raw);
                 released <= released + 1;
                 if (released + 1 == expectedRequests()) update_finish <= cycle;
             end
-        end else rmu.pmu_noc_in.put(raw);
+        end
     endrule
     rule reverse_reply (returning);
         Bit#(2) slot = truncate(pack(buffered - 1));
-        rmu.pmu_noc_in.put(replies[slot]);
+        rmu.pmu_in_accum_ack[3].put(replies[slot]);
         buffered <= buffered - 1;
         released <= released + 1;
         if (released + 1 == expectedRequests()) update_finish <= cycle;

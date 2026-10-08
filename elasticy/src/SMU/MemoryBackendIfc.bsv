@@ -17,12 +17,14 @@ interface MemoryBackendIfc;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) out_rsp_space;
     interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  out_dealloc;
     interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUAccumCompletionBits))      out_accum_ack;
     interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  out_req_data;
 
     interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) in_req_space;
     interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) in_rsp_space;
     interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  in_dealloc;
     interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUAccumCompletionBits))      in_accum_ack;
     interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  in_req_data;
 
     interface Get#(PMUNocBits) noc_out;

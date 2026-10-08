@@ -116,7 +116,7 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
     if (version == 3 || version == 4) {
         if (data_words != 34) fail("invalid geometry/vector size");
         lanes = 2 * plane_lanes;
-    } else if (version >= 5 && version <= 8 && fields) {
+    } else if (version >= 5 && version <= 9 && fields) {
         const uint32_t mode = fields[0], data_bits = fields[1], control_bits = fields[2];
         const uint32_t vcs = fields[3], depth = fields[4], control_depth = fields[5];
         const uint32_t skid = fields[6], grid_x = fields[7], grid_y = fields[8];
@@ -137,7 +137,7 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
         // v7 legacy envelopes also carry spill payloads the descriptor does not size.
         if (data_words != (maximum + 31) / 32 && (version < 7 || mode == 1)) fail("nonminimal data envelope");
         lanes = (mode == 1 ? 5 : 2) * plane_lanes;
-        if (spill_w) { spill_base = lanes; lanes += 12 * (spill_w + spill_h); }
+        if (spill_w) { spill_base = lanes; lanes += (version >= 9 ? 14 : 12) * (spill_w + spill_h); }
         // Cache seam lanes follow every plane, spill included.
         if (extra_lanes) { seam_base = lanes; lanes += extra_lanes; }
         descriptor_words = version >= 7 ? 11 : 9;
@@ -292,6 +292,16 @@ extern "C" void node_begin_v8(uint32_t* result, uint32_t data_words, uint32_t co
     const uint32_t fields[11] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
                                   control_depth, skid_slots, grid_x, grid_y, spill_width, spill_height};
     begin(result, 8, data_words, config_words, width, height, fields, extra_lanes);
+}
+extern "C" void node_begin_v9(uint32_t* result, uint32_t data_words, uint32_t config_words,
+                               uint32_t width, uint32_t height, uint32_t transport_mode,
+                               uint32_t data_bits, uint32_t control_bits, uint32_t data_vcs,
+                               uint32_t data_depth, uint32_t control_depth, uint32_t skid_slots,
+                               uint32_t grid_x, uint32_t grid_y, uint32_t spill_width,
+                               uint32_t spill_height, uint32_t extra_lanes) {
+    const uint32_t fields[11] = {transport_mode, data_bits, control_bits, data_vcs, data_depth,
+                                  control_depth, skid_slots, grid_x, grid_y, spill_width, spill_height};
+    begin(result, 9, data_words, config_words, width, height, fields, extra_lanes);
 }
 extern "C" void node_input(uint32_t* result, uint32_t lane) {
     if (!frame_open || lane >= lanes || !bit(input_mask, lane)) fail("invalid input read");

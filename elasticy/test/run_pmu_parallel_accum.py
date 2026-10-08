@@ -57,7 +57,7 @@ def main():
     if not args.no_build:
         with (args.output / "build.log").open("w") as log:
             subprocess.run(["make", "lightning", f"TOPFILE=test/{name}.bsv",
-                            f"TOPMODULE=mk{name}", "NPROC=4", "BSC_DEFS=-D SIM_SCALAR_BITS=4"],
+                            f"TOPMODULE=mk{name}", "NPROC=4", "BIN_DIR=build/bin", "BSC_DEFS=-D SIM_SCALAR_BITS=4"],
                            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                            check=True, timeout=1800)
     after = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}

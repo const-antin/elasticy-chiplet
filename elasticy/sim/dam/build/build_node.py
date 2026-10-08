@@ -21,7 +21,7 @@ DESIGNS = ELASTICY.parent / 'designs'
 # the off-chip grants word (GH #49); 6 is the first number that names exactly
 # one frame layout, so a pre-merge model is rejected at the handshake. 7 adds
 # the PMU spill slice to the hello and the location frame.
-PROTOCOL = 8
+PROTOCOL = 9
 HELLO_WORDS = 18
 sys.path.insert(0, str(DESIGNS))
 
@@ -195,7 +195,7 @@ def main():
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
     # Spill lanes join one chip's node slices, after either transport's planes.
     spill = design.spill_size(node) if design and node else (0, 0)
-    lane_total = (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 12*sum(spill)
+    lane_total = (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 14*sum(spill)
     if args.l2_node:
         lane_total = design.l2_node_lanes()
     if lane_total > 1024:

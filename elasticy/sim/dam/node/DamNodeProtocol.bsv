@@ -50,8 +50,8 @@ typedef 2 DamPlanes;
 `endif
 typedef TMul#(2,TAdd#(HETERO_IC_WIDTH,HETERO_IC_HEIGHT)) DamEdgeCount;
 typedef TMul#(DamPlanes,DamEdgeCount) DamLaneCount;
-// Six spill planes after the fabric lanes: NoC, then the five BFS control
-// channels, each ordered left, right, top, bottom over the neighbor grid.
+// Seven spill planes: NoC, the five BFS control channels, then independent
+// accumulation completions; each orders left, right, top, bottom ports.
 `ifdef DAM_SPILL_LANES
 // 0x0 for chiplet designs, whose chips keep node-local spill networks.
 typedef LAYOUT_SPILL_WIDTH DamSpillWidth;
@@ -61,7 +61,7 @@ typedef 0 DamSpillWidth;
 typedef 0 DamSpillHeight;
 `endif
 typedef TMul#(2,TAdd#(DamSpillWidth,DamSpillHeight)) DamSpillPlaneLanes;
-typedef TMul#(6,DamSpillPlaneLanes) DamSpillLaneCount;
+typedef TMul#(7,DamSpillPlaneLanes) DamSpillLaneCount;
 // Cache seam lanes after every plane, spill included. The cache backend adds a
 // request/response pair to the shared L2; everything else has none. The node
 // reports the total in its hello, which already carries a lane count, so the
@@ -88,7 +88,8 @@ import "BDPI" function ActionValue#(Bit#(64)) node_corner();
 // merged frame layout takes its own number rather than overloading theirs.
 // v7 adds the spill grid (0x0 without spill lanes) and node_spill_origin;
 // v8 adds opcode 5, which prints the final statistics once after the run.
-import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v8(
+// v9 appends an independent narrow accumulation-completion spill plane.
+import "BDPI" function ActionValue#(Bit#(2112)) node_begin_v9(
     Bit#(32) dataWords, Bit#(32) configWords, Bit#(32) width, Bit#(32) height,
     Bit#(32) mode, Bit#(32) dataBits, Bit#(32) controlBits,
     Bit#(32) dataVCs, Bit#(32) dataDepth, Bit#(32) controlDepth,
@@ -123,7 +124,7 @@ function ActionValue#(Bit#(2112)) damBegin()
 `endif
     return actionvalue
 `ifdef HYBRID_VC
-        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v9(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
@@ -133,7 +134,7 @@ function ActionValue#(Bit#(2112)) damBegin()
             fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)),
             fromInteger(valueOf(DamExtraLanes)));
 `else
-        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v9(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32),
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             0,fromInteger(valueOf(SizeOf#(VCDataFlit))),fromInteger(valueOf(SizeOf#(VCCreditFlit))),
@@ -158,7 +159,7 @@ function Integer damL2MeshLanes() = valueOf(DamPlanes) * 4;
 function ActionValue#(Bit#(2112)) damL2Begin(Integer base, Integer channels);
     return actionvalue
 `ifdef HYBRID_VC
-        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v9(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32), 1, 1,
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
             fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
@@ -166,7 +167,7 @@ function ActionValue#(Bit#(2112)) damL2Begin(Integer base, Integer channels);
             fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
             0, 0, fromInteger(base + 2 * channels - damL2MeshLanes()));
 `else
-        let command <- node_begin_v8(fromInteger(valueOf(WireBits)/32),
+        let command <- node_begin_v9(fromInteger(valueOf(WireBits)/32),
             fromInteger((valueOf(ConfigBits)+31)/32), 1, 1,
             0,fromInteger(valueOf(SizeOf#(VCDataFlit))),fromInteger(valueOf(SizeOf#(VCCreditFlit))),
             0,0,0,0,fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),

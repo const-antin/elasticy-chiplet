@@ -12,7 +12,7 @@ VARIANTS = ((), ("copies4",), ("force",), ("copies4", "force"))
 SUITES = (
     ("PMUAccumWindowFullTest", "PASS full window", VARIANTS),
     ("PMUAccumWindowTimingTest", "PASS issuer timing", VARIANTS),
-    ("PMUAccumContentionTest", "PASS contention", ((),)),
+    ("PMUAccumContentionTest", "PASS contention", ((), ("fixed_release",), ("fixed_release", "all_endpoints"))),
     ("PMUAccumPipelineTimingTest", "PASS pipeline timing", ((),)),
 )
 
@@ -42,7 +42,7 @@ def main():
             with (args.output / f"{name}-build.log").open("w") as log:
                 subprocess.run(
                     ["make", "b_compile", "b_link", f"TOPFILE=test/{name}.bsv",
-                     f"TOPMODULE=mk{name}", "NPROC=4", "BSC_DEFS=-D SIM_SCALAR_BITS=4"],
+                     f"TOPMODULE=mk{name}", "NPROC=4", "BIN_DIR=build/bin", "BSC_DEFS=-D SIM_SCALAR_BITS=4"],
                     cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                     check=True, timeout=3600)
         if hashes(sources) != frozen:

@@ -18,7 +18,7 @@ def main():
     stub = build/'runtime-knobs.o'
     subprocess.run([os.environ.get('CC', 'cc'), '-c', str(root/'test/pmu_test_runtime_knobs.c'), '-o', str(stub)], check=True)
     make = ['make', 'TOPFILE=test/PMUParallelEndRetirementTest.bsv',
-            'TOPMODULE=mkPMUParallelEndRetirementTest', f'BUILD_ROOT={build}',
+            'TOPMODULE=mkPMUParallelEndRetirementTest', f'BUILD_ROOT={build}', f'BIN_DIR={build}/bin',
             'BSC_DEFS=-D SIM_SCALAR_BITS=4 -D DAM_RUNTIME_KNOBS', 'NPROC=2',
             f'BSC_LINK_FLAGS=-parallel-sim-link 2 -Xc++ -O0 -Xl {stub}']
     with (build/'build.log').open('w') as log:

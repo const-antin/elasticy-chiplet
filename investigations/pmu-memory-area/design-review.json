@@ -1,0 +1,61 @@
+{
+  "implementation": {
+    "remote_tile_storage": "One global pipeline stage; existing upstream buffers hold unaccepted requests. Dequeue and enqueue can coincide while full.",
+    "acknowledgements": "Independent narrow channels carry only PMUAccumCompletionBits. Keep local4 and global compact completion buffering to preserve held-reply behavior.",
+    "shared_area_reduction": "Bound1152-entry VP mapping and free-list memories instead of allocating the2048-entry address space.",
+    "arbitration": "Existing owner burst, local/remote preference and yield policy retained."
+  },
+  "behavior_limits": {
+    "burst_admission": "35-request synthetic burst is accepted in58 cycles rather than36. This is deliberate upstream backpressure, not increased execution latency; its impact on shared fabric traffic remains under application qualification.",
+    "deadlock": "Independent acknowledgements remove a request/ack cycle. Existing credit/link dependencies still require tests; finite buffers alone do not prove liveness.",
+    "frequency": "Simulation cycle comparisons do not establish equal timing closure. No full synthesis requested or performed."
+  },
+  "area_bits_at_freeze_16bit": {
+    "old_remote_payload_queue": 1804032,
+    "new_remote_payload_stage": 4176,
+    "payload_bits_removed": 1799856,
+    "ack_directional_queue_bits_added": 992,
+    "retained_compact_completion_queue": 26784,
+    "old_vp_entries": 2048,
+    "new_vp_entries": 1152,
+    "vp_entries_reduction_fraction": 0.4375
+  },
+  "heuristic_next_candidates": [
+    {
+      "candidate": "Compact completion FIFO in a small SRAM/BRAM, preserving cached-front behavior and capacity.",
+      "reason": "Metadata is62bits per entry rather than4176bits of tile data; original432 entries total26784bits.",
+      "status": "Not implemented. Must preserve ready/valid behavior and sustained completion rate."
+    },
+    {
+      "candidate": "Reduce or share parallel-head snapshots after proving lifetimes.",
+      "reason": "Several address vectors scale with MAX_PARALLEL_HEADS.",
+      "status": "Not implemented. Do not replace combinational reads with extra-latency memory without proving performance."
+    }
+  ],
+  "not_area_evidence": "Historical neighbor BRAM/cached-front prototype inventories do not describe this candidate. Declared storage counts omit individual registers, muxes and mapped macro costs.",
+  "generated_storage_evidence": {
+    "distributed_non_bram_bits_before": 2189924,
+    "distributed_non_bram_bits_after": 360565,
+    "static_non_bram_bits_before": 293467,
+    "static_non_bram_bits_after": 253149,
+    "distributed_storage_reduction_fraction": 0.8353527337021741,
+    "static_storage_reduction_fraction": 0.13738512336991893,
+    "distributed_extra_storage_before": 1896457,
+    "distributed_extra_storage_after": 107416,
+    "distributed_extra_storage_reduction_fraction": 0.9433596437989367,
+    "bram_bits_unchanged_each": 4203520,
+    "scope": "Same 16-bit freeze configuration; includes BSC-labelled state registers and memory/FIFO primitive bits. Omits FIFO internal state, muxes, arithmetic, control logic and macro costs. PMU instantiation counts multiply these savings.",
+    "source": "Fresh full RTL packages storage-neighbor-final.json and storage-static-final.json; supersedes preview counts"
+  },
+  "heuristic_mapped_pmu_area_estimate": {
+    "distributed_reduction_percent_range": [
+      60,
+      80
+    ],
+    "static_reduction_percent_range": [
+      5,
+      15
+    ],
+    "assumptions": "BRAM maps to memory macros; tile FIFOs map to cells; metadata arrays may map to cells. Heuristic only, not synthesis or timing evidence. Actual reduction depends strongly on SRAM and cell area."
+  }
+}

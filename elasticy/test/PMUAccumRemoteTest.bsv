@@ -41,7 +41,13 @@ module mkPMUAccumRemoteTest(Empty);
     mkConnection(peer.pmu_out_dealloc[3], rmu.pmu_in_dealloc[2]);
     mkConnection(peer.pmu_out_upd[3], rmu.pmu_in_upd[2]);
     mkConnection(rmu.pmu_out_req_data[2], peer.pmu_in_req_data[3]);
+    mkConnection(rmu.pmu_out_accum_ack[2], peer.pmu_in_accum_ack[3]);
     mkConnection(peer.pmu_out_req_data[3], rmu.pmu_in_req_data[2]);
+    rule completion_to_dut;
+        let raw <- peer.pmu_out_accum_ack[3].get;
+        rmu.pmu_in_accum_ack[2].put(raw);
+        remote_acks <= remote_acks + 1;
+    endrule
     rule noc_to_peer;
         let raw <- rmu.pmu_noc_out.get;
         PMUNocMsg msg = unpack(raw);
@@ -52,8 +58,7 @@ module mkPMUAccumRemoteTest(Empty);
     rule noc_to_dut;
         let raw <- peer.pmu_noc_out.get;
         PMUNocMsg msg = unpack(raw);
-        if (msg.operation == NocAccumAck) remote_acks <= remote_acks + 1;
-        else if (msg.is_load) remote_reads <= remote_reads + 1;
+        if (msg.is_load) remote_reads <= remote_reads + 1;
         rmu.pmu_noc_in.put(raw);
     endrule
     Reg#(UInt#(32)) cycle <- mkReg(0);

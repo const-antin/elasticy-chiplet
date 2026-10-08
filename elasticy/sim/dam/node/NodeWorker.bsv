@@ -172,19 +172,20 @@ module mkDamNode(Empty);
     Integer sw = valueOf(DamSpillWidth);
     Integer sh = valueOf(DamSpillHeight);
     Integer plane = valueOf(DamSpillPlaneLanes);
-    module mkSpillEdgeLanes#(Integer port, SpillEdge edge_ports)(Vector#(6, LaneReport));
-        Vector#(6, LaneReport) planes = newVector;
+    module mkSpillEdgeLanes#(Integer port, SpillEdge edge_ports)(Vector#(7, LaneReport));
+        Vector#(7, LaneReport) planes = newVector;
         planes[0] <- mkNodeExternalLane(count + port, edge_ports.noc.out, edge_ports.noc.try_put, frame);
         planes[1] <- mkNodeExternalLane(count + plane + port, edge_ports.req_space.out, edge_ports.req_space.try_put, frame);
         planes[2] <- mkNodeExternalLane(count + 2*plane + port, edge_ports.rsp_space.out, edge_ports.rsp_space.try_put, frame);
         planes[3] <- mkNodeExternalLane(count + 3*plane + port, edge_ports.dealloc.out, edge_ports.dealloc.try_put, frame);
         planes[4] <- mkNodeExternalLane(count + 4*plane + port, edge_ports.upd.out, edge_ports.upd.try_put, frame);
         planes[5] <- mkNodeExternalLane(count + 5*plane + port, edge_ports.req_data.out, edge_ports.req_data.try_put, frame);
+        planes[6] <- mkNodeExternalLane(count + 6*plane + port, edge_ports.accum_ack.out, edge_ports.accum_ack.try_put, frame);
         return planes;
     endmodule
     function Vector#(DamSpillLaneCount, LaneReport) placeLanes(Vector#(DamSpillLaneCount, LaneReport) all,
-                                                               Integer port, Vector#(6, LaneReport) planes);
-        for (Integer i = 0; i < 6; i = i + 1)
+                                                               Integer port, Vector#(7, LaneReport) planes);
+        for (Integer i = 0; i < 7; i = i + 1)
             all[i*plane + port] = planes[i];
         return all;
     endfunction

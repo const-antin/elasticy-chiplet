@@ -436,7 +436,9 @@ module mkPMUNeighborSpillChainTest(Empty);
     mkConnection(rmuA.pmu_out_upd[3],       rmuB.pmu_in_upd[2]);
     mkConnection(rmuB.pmu_out_upd[2],       rmuA.pmu_in_upd[3]);
     mkConnection(rmuA.pmu_out_req_data[3],  rmuB.pmu_in_req_data[2]);
+    mkConnection(rmuA.pmu_out_accum_ack[3],  rmuB.pmu_in_accum_ack[2]);
     mkConnection(rmuB.pmu_out_req_data[2],  rmuA.pmu_in_req_data[3]);
+    mkConnection(rmuB.pmu_out_accum_ack[2],  rmuA.pmu_in_accum_ack[3]);
 
     // ---- PMU NoC: shared bus delivered by target coordinate (A=x0, B=x1).
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);

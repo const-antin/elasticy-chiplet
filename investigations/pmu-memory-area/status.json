@@ -1,0 +1,250 @@
+{
+  "base": "28853c0142a5e6e926a126a4985cb5b94ff2ffff",
+  "status": "All qualification gates passed; verified RTL packages copied into both freeze branches; landing pending",
+  "payload_queue": "one global pipelined tile register replacing 432-entry queue; no per-neighbor or per-address payload slots",
+  "completion_transport": "independent PMUAccumCompletionBits lanes; no tiles in the added lanes",
+  "completion_capacity": "original compact global completion FIFO retained for behavioral compatibility with held-reply tests",
+  "baseline_sustained_update_cycles": 65,
+  "candidate_sustained_update_cycles": 65,
+  "remaining": [
+    "commit and land main and both freeze branches"
+  ],
+  "historical_prototypes": "both the BRAM/cached-front and arbitrary 16-entry queue prototypes were removed",
+  "direct_ingress_candidate": "withdrawn after throughput test exposed arbitration/load scheduling stalls",
+  "initial_sustained_test": "PASS: 35 updates and numerical readback; owner issued=26 and forwarded=26 match baseline",
+  "qualifications": {
+    "pipeline": {
+      "cases": 12,
+      "all_functional_pass": true,
+      "fixed_release_contention_cycles": {
+        "baseline": 2653,
+        "candidate": 2653
+      },
+      "burst_admission_cycles": {
+        "baseline": 36,
+        "candidate": 58
+      },
+      "original_relative_release_total_cycles": {
+        "baseline": 2654,
+        "candidate": 2676
+      },
+      "note": "Original relative-release benchmark remains 22 cycles slower; fixed release establishes equal owner completion under identical external reply timing. Earlier burst backpressure is real and must be checked in fabric workloads.",
+      "full_mesh_fixed_release": {
+        "senders": 83,
+        "baseline_cycles": 3325,
+        "candidate_cycles": 3325,
+        "baseline_admission_cycles": 84,
+        "candidate_admission_cycles": 142
+      }
+    },
+    "remote": {
+      "cases": 54,
+      "all_functional_pass": true,
+      "cycle_delta_min": -30,
+      "cycle_delta_max": 0
+    },
+    "mixed": {
+      "cases": 17,
+      "all_functional_pass": true,
+      "cycle_delta_min": -1,
+      "cycle_delta_max": -1
+    },
+    "reciprocal": {
+      "cases": 4,
+      "all_functional_pass": true,
+      "cycle_delta_min": 0,
+      "cycle_delta_max": 0
+    },
+    "parallel_neighbor": {
+      "cases": 79,
+      "all_functional_pass": true,
+      "output_end_cycle_delta_min": 0,
+      "output_end_cycle_delta_max": 0
+    },
+    "reorder": {
+      "cases": 10,
+      "all_functional_pass": true,
+      "output_end_cycle_delta_min": 0,
+      "output_end_cycle_delta_max": 0
+    },
+    "end_retirement": {
+      "cases": 33,
+      "all_functional_pass": true
+    },
+    "parallel_end_retirement": {
+      "cases": 128,
+      "all_functional_pass": true
+    },
+    "dam_node_abi": {
+      "passed": true,
+      "model_manifest": "/tmp/pmu-owner-stage-dam-node/model.json",
+      "protocol": 9,
+      "scope": "Compiled full node and probed its hello descriptor; application execution is a separate gate."
+    },
+    "static_freeze_rtl": {
+      "passed_cases": 7,
+      "total_cases": 7,
+      "spill_cycles": 13847,
+      "remaining": null,
+      "timeout_resolution": "Original 300-second wall limit was too short. Same compiled spill test completed correctly with output draining and PASS.",
+      "force_close_cycles": 13879,
+      "all_functional_pass": true,
+      "throttled_credits_cycles": 13847,
+      "result_file": "/tmp/pmu-owner-stage-static-rtl-tests/results.json"
+    },
+    "freeze_preview_rtl": {
+      "cases": 6,
+      "expected_cases": 6,
+      "all_functional_pass": true,
+      "result_file": "/tmp/pmu-freeze-queue-preview-rtl/results.json"
+    },
+    "freeze_preview_pipeline": {
+      "cases": 12,
+      "expected_cases": 12,
+      "all_functional_pass": true,
+      "result_file": "/tmp/pmu-freeze-queue-preview-pipeline-v6/results.json",
+      "scope": "Includes 83 occupied sender endpoints, fixed reply release and duplicate/misroute checks; source core hashes match staged freeze port."
+    },
+    "generated_freeze_storage": {
+      "result_file": "investigations/pmu-memory-area/storage-freeze-preview.json",
+      "payload_queue_bits_removed": 1804032,
+      "pipeline_bits_added_including_valid": 4177,
+      "ack_fifo_bits_added": 992,
+      "vp_array_bits_saved": 38912,
+      "bram_bits_unchanged": 4203520,
+      "scope": "Generated RTL storage inventory; not mapped area or timing closure."
+    },
+    "freeze_simulator_port": {
+      "backend_tests_passed": 62,
+      "runtime_tests_passed": 28,
+      "backend_log": "/tmp/pmu-freeze-ack-backend-tests-v3.log",
+      "runtime_log": "/tmp/pmu-freeze-ack-runtime-tests-v4.log",
+      "node_build": "/tmp/pmu-freeze-ack-dam-node",
+      "node_build_state": "running; full-node ABI probe pending"
+    },
+    "fresh_flash_preparation": {
+      "dataflow_passed": true,
+      "compiler_output": "/tmp/pmu-flash-current-c1/hwsim/graph/PackedConfigs.bsv",
+      "instruction_encoding_passed": true,
+      "encoder_log": "/tmp/pmu-flash-current-encode.log",
+      "dataflow_log": "/tmp/pmu-flash-current-dfsim-long.log",
+      "rtl_replay": "running, completion and cycles pending",
+      "mock_tensor_reads": "1",
+      "mock_tensor_writes": "1",
+      "metadata": "real files",
+      "scope": "Completion/performance only; reduced-width mocked tensor datapaths do not validate numerical attention."
+    },
+    "rtl_tool_tests": {
+      "neighbor": {
+        "passed": 27,
+        "log": "/tmp/elasticy-pmu-freeze-area-rtl-tool-tests.log"
+      },
+      "static": {
+        "passed": 32,
+        "log": "/tmp/elasticy-pmu-freeze-area-static-rtl-tool-tests.log"
+      },
+      "scope": "RTL generation/audit tooling unit tests; full generated-package structural checks are separate and pending."
+    },
+    "full_fabric_throughput": {
+      "cases": 120,
+      "complete": true,
+      "passed": true,
+      "measured_regressions": 0,
+      "cycle_comparison": "identical",
+      "report": "fabric-comparison.json"
+    },
+    "freeze_dam_node_abi": {
+      "passed": true,
+      "protocol": 9,
+      "model_manifest": "/tmp/pmu-freeze-ack-dam-node/model.json"
+    },
+    "fresh_flash_decode": {
+      "passed": true,
+      "baseline_execution_cycles": 309278,
+      "candidate_execution_cycles": 309278,
+      "baseline_global_done_cycle": 309498,
+      "candidate_global_done_cycle": 309498,
+      "chunk_factor": 1,
+      "batch": 16,
+      "sequence_scale": 1,
+      "tokens_per_kv_tile": 16,
+      "scope": "current compiler, tiny Qwen inner layer; mocked tensor arithmetic, real metadata; single chunk only"
+    },
+    "full_rtl_packages": {
+      "neighbor": {
+        "passed": true,
+        "audited_files": 53
+      },
+      "static": {
+        "passed": true,
+        "audited_files": 48,
+        "memory_audit": "84 static PMUs, 336 external masters, no memory-neighbor ports/state/modules"
+      },
+      "static_check": "per-module actual source with temporary child signatures; no full synthesis"
+    }
+  },
+  "live_work": {
+    "dam_node_build": "/tmp/pmu-owner-stage-dam-node",
+    "full_throughput_candidate": "/tmp/pmu-owner-stage-candidate-full-throughput-v2",
+    "full_throughput_baseline": "/tmp/pmu-owner-stage-baseline-full-throughput-v2",
+    "small_flash_candidate": "/tmp/pmu-flash-current-replay-candidate-v2",
+    "small_flash_baseline": "/tmp/pmu-flash-current-replay-baseline-v2",
+    "small_flash_scope": "Fresh current-compiler C1 B16 scale1 workload, same instructions and metadata on unchanged baseline and candidate. Mocked tensor reads and writes, real control metadata. Completion and performance comparison pending.",
+    "static_freeze_rtl": "/tmp/pmu-owner-stage-static-rtl-tests",
+    "freeze_queue_preview": "/tmp/pmu-freeze-queue-preview",
+    "freeze_preview_pipeline": "/tmp/pmu-freeze-queue-preview-pipeline-v6",
+    "freeze_preview_rtl": "/tmp/pmu-freeze-queue-preview-rtl",
+    "full_mesh_fanin_candidate": "/tmp/pmu-owner-stage-pipeline-candidate-v6",
+    "full_mesh_fanin_baseline": "/tmp/pmu-owner-stage-pipeline-baseline-v6",
+    "fresh_flash_workload": "/tmp/pmu-flash-current-c1",
+    "fresh_flash_log": "/tmp/pmu-flash-current-c1-unrestricted.log",
+    "static_spill_diagnostic_log": "/tmp/pmu-static-accum-spill-long.log",
+    "neighbor_freeze_full_rtl": "/tmp/pmu-owner-stage-neighbor-freeze-generated",
+    "neighbor_freeze_full_rtl_log": "/tmp/pmu-owner-stage-neighbor-freeze-full.log",
+    "static_remaining_log": "/tmp/pmu-static-accum-remaining.log",
+    "static_freeze_full_rtl": "/tmp/pmu-owner-stage-static-freeze-generated",
+    "static_freeze_full_rtl_log": "/tmp/pmu-owner-stage-static-freeze-full.log"
+  },
+  "integration_fixes": [
+    {
+      "problem": "Fabric model validation accepted protocols3..8 and rejected9 before RTL execution.",
+      "fix": "Accept protocol9; bridge, hello decoder and spill-plane geometry already support it.",
+      "verification": "Rust tests pass; first candidate fabric point completes after runtime rebuild."
+    },
+    {
+      "problem": "Baseline snapshot has no.git; throughput runner required git rev-parse for provenance.",
+      "fix": "Optional explicit --source-revision while recording exact source/model/driver hashes.",
+      "verification": "Baseline restarted from cached model, executing benchmarks."
+    },
+    {
+      "problem": "First fresh RTL replay omitted DAM_MOCK_TENSOR_READS/WRITES despite using dummy tensor hex files; both models failed short/malformed tensor word at cycle235.",
+      "fix": "Fresh identical replay directories and explicit mock tensor environment; real metadata files retained.",
+      "verification": "Both v2 replays running; no completion claim yet."
+    }
+  ],
+  "freeze_shared_assertion_fix": "Shared changes staged in main and both freeze branches; protocol9 ABI and full package verification passed. Landing pending.",
+  "completion_capacity_proof": {
+    "mesh_rectangular_slots": 108,
+    "occupied_memory_endpoints": 84,
+    "remote_issuers_per_owner": 83,
+    "issuer_window": 4,
+    "maximum_valid_remote_outstanding": 332,
+    "compact_completion_capacity": 432,
+    "note": "Capacity remains sufficient even if every remote issuer fills its four distinct-address pending slots and all outgoing acknowledgements are held. Does not prove payload-network liveness."
+  },
+  "flash_wall_timeout": {
+    "baseline_and_candidate": 1800,
+    "cause": "both still processing at deadline; completion not established",
+    "next_run": "fresh v3 runs, unchanged workload and models, 10800-second wall allowance"
+  },
+  "rtl_package_retry": {
+    "original_failure": "both exhausted 6G BSC heap in top-level elaboration",
+    "retry_heap": "12G",
+    "retry_physical_gib": 18,
+    "status": "passed"
+  },
+  "current_flash_runs": {
+    "candidate": "/tmp/pmu-flash-current-replay-candidate-v3",
+    "baseline": "/tmp/pmu-flash-current-replay-baseline-v3"
+  }
+}

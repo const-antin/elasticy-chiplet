@@ -1,5 +1,6 @@
 import Vector::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 import StmtFSM::*;
 import Configs::*;
 import Types::*;
@@ -39,8 +40,25 @@ module mkPMUAccumPipelineTimingTest(Empty);
             lease <= tagged Valid vpRefToLoc(space.loc, 0);
         else begin $display("FAIL lease denied"); $finish(1); end
     endrule
-    rule collect_ack (response_release != 0 && cycle >= response_release);
+    // Keep completions independent of payload traffic, including when held.
+    FIFOF#(PMUNocBits) observed <- mkSizedBypassFIFOF(2);
+    rule observe_data (response_release != 0 && cycle >= response_release);
         let raw <- rmu.pmu_noc_out.get;
+        observed.enq(raw);
+    endrule
+    for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
+        rule observe_ack (response_release != 0 && cycle >= response_release);
+            let raw <- rmu.pmu_out_accum_ack[d].get;
+            PMUAccumCompletion c = unpack(raw);
+            PMUNocMsg m = msgLoad(c.loc.x, c.loc.y, c.loc,
+                PMUTaggedTile {t: 0, st: c.st, t_st: c.t_st, et: c.et},
+                c.next, c.target_x, c.target_y);
+            m.operation = NocAccumAck;
+            observed.enq(pack(m));
+        endrule
+    end
+    rule collect_ack (response_release != 0 && cycle >= response_release);
+        let raw = observed.first; observed.deq;
         PMUNocMsg ack = unpack(raw);
         if (ack.operation == NocData) begin
             Tile expected = (1 << request_count) - 1;

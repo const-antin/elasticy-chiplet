@@ -213,7 +213,7 @@ impl NodeWorker {
             ensure!(read_word(&mut stream)? == MAGIC, "invalid node hello magic");
             let version = read_word(&mut stream)?;
             ensure!(
-                (3..=8).contains(&version),
+                (3..=9).contains(&version),
                 "unsupported node protocol version"
             );
             let mut hello = NodeHello {
@@ -277,7 +277,7 @@ impl NodeWorker {
                 hello.spill_width,
                 hello.spill_height
             );
-            let fixed_lanes = mesh_lanes + 12 * (hello.spill_width + hello.spill_height);
+            let fixed_lanes = mesh_lanes + (if version >= 9 { 14 } else { 12 }) * (hello.spill_width + hello.spill_height);
             ensure!(
                 hello.lanes >= fixed_lanes
                     && (hello.lanes - fixed_lanes) % CACHE_SEAM_LANES == 0

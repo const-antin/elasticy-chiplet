@@ -78,21 +78,21 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
             if (message.operation != NocData && message.operation != NocAccumAck)
                 remote_requests <= remote_requests + 1;
         endrule
-        Reg#(Maybe#(PMUNocBits)) held_ack <- mkReg(tagged Invalid);
+        Reg#(Maybe#(PMUAccumCompletionBits)) held_ack <- mkReg(tagged Invalid);
         Reg#(UInt#(8)) ack_age <- mkReg(0);
         rule age_ack (isValid(held_ack) && ack_age < 64);
             ack_age <= ack_age + 1;
         endrule
+        mkConnection(peer.pmu_noc_out, rmu.pmu_noc_in);
+        mkConnection(rmu.pmu_out_accum_ack[3], peer.pmu_in_accum_ack[2]);
         rule from_peer;
-            let raw <- peer.pmu_noc_out.get;
-            PMUNocMsg message = unpack(raw);
-            if (reorder_completions && !reordered_ack && !isValid(held_ack)
-                    && message.operation == NocAccumAck) begin
+            let raw <- peer.pmu_out_accum_ack[2].get;
+            if (reorder_completions && !reordered_ack && !isValid(held_ack)) begin
                 held_ack <= tagged Valid raw;
                 ack_age <= 0;
             end else begin
-                rmu.pmu_noc_in.put(raw);
-                if (isValid(held_ack) && message.operation == NocAccumAck)
+                rmu.pmu_in_accum_ack[3].put(raw);
+                if (isValid(held_ack))
                     reordered_ack <= True;
             end
         endrule
@@ -100,7 +100,7 @@ module mkPMUAccumParallelHarness#(Bool available_neighbor, Bool reorder_completi
         // overlap must still reorder at least one pair before this test passes.
         rule release_ack (held_ack matches tagged Valid .raw
                 &&& (reordered_ack || ack_age == 64));
-            rmu.pmu_noc_in.put(raw);
+            rmu.pmu_in_accum_ack[3].put(raw);
             held_ack <= tagged Invalid;
         endrule
         rule peer_credits;

@@ -83,6 +83,7 @@ interface SpillEdge;
     interface SpillLane#(PMURspSpaceBits) rsp_space;
     interface SpillLane#(PMUDeallocBits)  dealloc;
     interface SpillLane#(PMUUpdBits)      upd;
+    interface SpillLane#(PMUAccumCompletionBits)      accum_ack;
     interface SpillLane#(PMUReqDataBits)  req_data;
 endinterface
 

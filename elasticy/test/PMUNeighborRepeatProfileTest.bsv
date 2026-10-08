@@ -62,6 +62,7 @@ module mkPMUNeighborRepeatProfileTest(Empty);
         pmu_n.pmu_in_req_data[3].put(b);
     endrule
     mkConnection(pmu_n.pmu_out_req_data[3],  pmu_s.pmu_in_req_data[2]);
+    mkConnection(pmu_n.pmu_out_accum_ack[3],  pmu_s.pmu_in_accum_ack[2]);
 
     mkConnection(pmu_n.pmu_out_req_space[2], pmu_f.pmu_in_req_space[3]);
     mkConnection(pmu_f.pmu_out_req_space[3], pmu_n.pmu_in_req_space[2]);
@@ -72,7 +73,9 @@ module mkPMUNeighborRepeatProfileTest(Empty);
     mkConnection(pmu_n.pmu_out_upd[2], pmu_f.pmu_in_upd[3]);
     mkConnection(pmu_f.pmu_out_upd[3], pmu_n.pmu_in_upd[2]);
     mkConnection(pmu_n.pmu_out_req_data[2], pmu_f.pmu_in_req_data[3]);
+    mkConnection(pmu_n.pmu_out_accum_ack[2], pmu_f.pmu_in_accum_ack[3]);
     mkConnection(pmu_f.pmu_out_req_data[3], pmu_n.pmu_in_req_data[2]);
+    mkConnection(pmu_f.pmu_out_accum_ack[3], pmu_n.pmu_in_accum_ack[2]);
 
     Reg#(Bool) hold_response <- mkReg(False);
     Reg#(Bool) stall_output <- mkReg(False);

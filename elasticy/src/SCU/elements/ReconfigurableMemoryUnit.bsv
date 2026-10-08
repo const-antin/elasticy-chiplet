@@ -88,12 +88,14 @@ interface MemoryUnit;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) pmu_out_rsp_space;
     interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  pmu_out_dealloc;
     interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      pmu_out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUAccumCompletionBits))      pmu_out_accum_ack;
     interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  pmu_out_req_data;
 
     interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) pmu_in_req_space;
     interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) pmu_in_rsp_space;
     interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  pmu_in_dealloc;
     interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      pmu_in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUAccumCompletionBits))      pmu_in_accum_ack;
     interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  pmu_in_req_data;
 
     interface Get#(PMUNocBits) pmu_noc_out;
@@ -758,12 +760,14 @@ module mkMemoryUnit#(
     interface pmu_out_rsp_space = pmu.out_rsp_space;
     interface pmu_out_dealloc   = pmu.out_dealloc;
     interface pmu_out_upd       = pmu.out_upd;
+    interface pmu_out_accum_ack       = pmu.out_accum_ack;
     interface pmu_out_req_data  = pmu.out_req_data;
 
     interface pmu_in_req_space = pmu.in_req_space;
     interface pmu_in_rsp_space = pmu.in_rsp_space;
     interface pmu_in_dealloc   = pmu.in_dealloc;
     interface pmu_in_upd       = pmu.in_upd;
+    interface pmu_in_accum_ack       = pmu.in_accum_ack;
     interface pmu_in_req_data  = pmu.in_req_data;
 
     interface pmu_noc_out = pmu.noc_out;

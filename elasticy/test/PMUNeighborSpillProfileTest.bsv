@@ -54,6 +54,7 @@ module mkPMUNeighborSpillProfileTest(Empty);
         pmu_n.pmu_in_req_data[3].put(b);
     endrule
     mkConnection(pmu_n.pmu_out_req_data[3],  pmu_s.pmu_in_req_data[2]);
+    mkConnection(pmu_n.pmu_out_accum_ack[3],  pmu_s.pmu_in_accum_ack[2]);
 
     Reg#(Bool) use_mesh <- mkReg(False);
     Reg#(Bool) local_only <- mkReg(False);

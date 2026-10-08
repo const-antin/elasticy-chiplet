@@ -247,6 +247,7 @@ def main():
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--self-loop-baseline', action='store_true',
                         help='Deprecated no-op: every mode now uses an internal token loop')
+    parser.add_argument('--source-revision', help='Base revision of a source-only snapshot; source hashes still record the exact inputs')
     parser.add_argument('--jobs', type=int, default=3)
     parser.add_argument('--timeout', type=float, default=1800)
     parser.add_argument('--mode', action='append', choices=sorted(bench.MODES),
@@ -269,8 +270,8 @@ def main():
     os.environ.update(DAM_BUILD_JOBS='8', DAM_MOCK_TENSOR_READS=mock_reads(ROOT), DAM_MOCK_TENSOR_WRITES='1')
     models = prepare_models(ROOT, fabric)
     driver = backend.ensure_driver(ROOT)
-    provenance = dict(**fabric.topology, revision=subprocess.check_output(
-        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+    provenance = dict(**fabric.topology, revision=(args.source_revision or subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()),
         source_sha256={str(p.relative_to(ROOT)): backend.digest(p) for p in backend.source_files(ROOT)},
         model_sha256={key: backend.digest(model / 'node.so') for key, model in models.items()},
         driver_sha256=backend.digest(driver),

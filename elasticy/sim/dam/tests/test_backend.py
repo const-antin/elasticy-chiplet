@@ -36,11 +36,11 @@ def cache(tmp_path, monkeypatch):
         hybrid = transport_mode == 'hybrid'
         spill_width, spill_height = dam.spill_size(design, node, transport_mode)
         metadata = {
-            'grid_n': grid_n, 'protocol_version': 8, 'scalar_bits': scalar_bits,
+            'grid_n': grid_n, 'protocol_version': 9, 'scalar_bits': scalar_bits,
             'opt_level': opt, 'link_mode': link_mode, 'transport_mode': int(hybrid),
             'grid_x': grid_x, 'grid_y': grid_y, 'width': width, 'height': height,
             'spill_width': spill_width, 'spill_height': spill_height,
-            'lanes': (10 if hybrid else 4)*(width+height) + 12*(spill_width+spill_height),
+            'lanes': (10 if hybrid else 4)*(width+height) + 14*(spill_width+spill_height),
             'data_words': 43 if hybrid else 35, 'config_words': 256,
             'config_bits': 8192,
             'data_bits': 1364 if hybrid else 1086,
@@ -392,7 +392,7 @@ def test_design_cache_checks_geometry_mode_topology_and_design_identity(cache):
     metadata = json.loads((hybrid / 'model.json').read_text())
     assert (metadata['width'], metadata['height'], metadata['grid_x'], metadata['grid_y']) == (2, 2, 2, 1)
     # Five hybrid planes, then six spill planes over the node's 3x1 slice.
-    assert metadata['lanes'] == 40 + 12*(3+1)
+    assert metadata['lanes'] == 40 + 14*(3+1)
     assert dam.ensure_model(repo, 1, design_path=path, node_class=key,
                              transport_mode='hybrid') == hybrid
     legacy = dam.ensure_model(repo, 1, design_path=path, node_class=key)
@@ -410,17 +410,19 @@ def test_design_cache_checks_geometry_mode_topology_and_design_identity(cache):
 def test_hybrid_design_links_use_each_endpoint_geometry(tmp_path):
     design, _ = uneven_design(tmp_path)
     legacy = dam.design_links(design, 'legacy')
-    assert legacy == [list(link) for link in design.links()]
+    historical = [list(link) for link in design.links()]
+    assert all(link in legacy for link in historical)
+    assert len(legacy) == len(historical) + 2
     hybrid = dam.design_links(design, 'hybrid')
     # 20 transport links, then 12 spill links (six planes, one facing port).
-    assert len(hybrid) == 32 and len({tuple(link) for link in hybrid}) == 32
+    assert len(hybrid) == 34 and len({tuple(link) for link in hybrid}) == 34
     for plane in range(5):
         for row in range(2):
             assert [0, 2+row+plane*6, 1, row+plane*8] in hybrid
             assert [1, row+plane*8, 0, 2+row+plane*6] in hybrid
     # Spill planes follow the five hybrid planes: node 0's 1x1 slice meets
     # node 1's 3x1 slice at one row.
-    for plane in range(6):
+    for plane in range(7):
         assert [0, 5*6 + plane*4 + 1, 1, 5*8 + plane*8] in hybrid
         assert [1, 5*8 + plane*8, 0, 5*6 + plane*4 + 1] in hybrid
 
@@ -436,10 +438,10 @@ def test_one_chip_nodes_get_spill_lanes_and_placement(cache):
         metadata = json.loads((directory / 'model.json').read_text())
         return metadata['spill_width'], metadata['spill_height'], metadata['lanes']
     # Data and credit, then six spill planes over the 3x2 / 3x3 slice.
-    assert model(corner, 'legacy') == (3, 2, 4*6 + 12*5)
-    assert model(bottom, 'legacy') == (3, 3, 4*5 + 12*6)
+    assert model(corner, 'legacy') == (3, 2, 4*6 + 14*5)
+    assert model(bottom, 'legacy') == (3, 3, 4*5 + 14*6)
     # Hybrid keeps its five planes and gets the same spill planes after them.
-    assert model(corner, 'hybrid') == (3, 2, 10*6 + 12*5)
+    assert model(corner, 'hybrid') == (3, 2, 10*6 + 14*5)
     for mode in ('legacy', 'hybrid'):
         assert dam.spill_placement(design, bottom, mode) == {'spill_origin': [9, 6], 'spill_peers': 0b0101}
     legacy = dam.design_links(design, 'legacy')
@@ -544,7 +546,7 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     assert 'NODE_LAYOUT' in elaboration
     assert 'typedef 2 LAYOUT_IC_WIDTH;' in (output / 'layout/NodeLayout.bsv').read_text()
     manifest = json.loads((output / 'model.json').read_text())
-    assert manifest['protocol_version'] == 8
+    assert manifest['protocol_version'] == 9
     assert manifest['node_class'] == node.class_key()
 
 

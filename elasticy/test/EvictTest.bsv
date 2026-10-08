@@ -87,7 +87,9 @@ module mkEvictTest(Test);
     mkConnection(pmu00.pmu_out_upd[3], pmu10.pmu_in_upd[2]);
     mkConnection(pmu10.pmu_out_upd[2], pmu00.pmu_in_upd[3]);
     mkConnection(pmu00.pmu_out_req_data[3], pmu10.pmu_in_req_data[2]);
+    mkConnection(pmu00.pmu_out_accum_ack[3], pmu10.pmu_in_accum_ack[2]);
     mkConnection(pmu10.pmu_out_req_data[2], pmu00.pmu_in_req_data[3]);
+    mkConnection(pmu10.pmu_out_accum_ack[2], pmu00.pmu_in_accum_ack[3]);
 
     // NoC routing between 2 PMUs
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);

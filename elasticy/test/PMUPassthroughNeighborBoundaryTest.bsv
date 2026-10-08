@@ -45,7 +45,9 @@ module mkPMUPassthroughNeighborBoundaryTest(Empty);
     mkConnection(pmu_s.pmu_out_upd[2],       pmu_n.pmu_in_upd[3]);
     mkConnection(pmu_n.pmu_out_upd[3],       pmu_s.pmu_in_upd[2]);
     mkConnection(pmu_s.pmu_out_req_data[2],  pmu_n.pmu_in_req_data[3]);
+    mkConnection(pmu_s.pmu_out_accum_ack[2],  pmu_n.pmu_in_accum_ack[3]);
     mkConnection(pmu_n.pmu_out_req_data[3],  pmu_s.pmu_in_req_data[2]);
+    mkConnection(pmu_n.pmu_out_accum_ack[3],  pmu_s.pmu_in_accum_ack[2]);
 
     // NoC routing between the two PMUs (target_x bit 0 selects destination)
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);

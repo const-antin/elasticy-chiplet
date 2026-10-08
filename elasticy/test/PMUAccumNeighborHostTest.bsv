@@ -80,7 +80,9 @@ module mkPMUAccumNeighborHostTest(Empty);
     mkConnection(pmu_b.pmu_out_upd[2],       pmu_a.pmu_in_upd[3]);
     mkConnection(pmu_a.pmu_out_upd[3],       pmu_b.pmu_in_upd[2]);
     mkConnection(pmu_b.pmu_out_req_data[2],  pmu_a.pmu_in_req_data[3]);
+    mkConnection(pmu_b.pmu_out_accum_ack[2],  pmu_a.pmu_in_accum_ack[3]);
     mkConnection(pmu_a.pmu_out_req_data[3],  pmu_b.pmu_in_req_data[2]);
+    mkConnection(pmu_a.pmu_out_accum_ack[3],  pmu_b.pmu_in_accum_ack[2]);
 
     // PMU NoC (target_x bit 0 selects the destination)
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);

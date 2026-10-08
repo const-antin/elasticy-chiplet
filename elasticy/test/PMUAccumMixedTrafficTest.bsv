@@ -61,7 +61,18 @@ module mkPMUAccumMixedTrafficTest(Empty);
     mkConnection(pmu_s.pmu_out_upd[2],       pmu_n.pmu_in_upd[3]);
     mkConnection(pmu_n.pmu_out_upd[3],       pmu_s.pmu_in_upd[2]);
     mkConnection(pmu_s.pmu_out_req_data[2],  pmu_n.pmu_in_req_data[3]);
+    mkConnection(pmu_s.pmu_out_accum_ack[2],  pmu_n.pmu_in_accum_ack[3]);
     mkConnection(pmu_n.pmu_out_req_data[3],  pmu_s.pmu_in_req_data[2]);
+    mkConnection(pmu_n.pmu_out_accum_ack[3],  pmu_s.pmu_in_accum_ack[2]);
+
+    rule third_party_ack;
+        let raw <- pmu_s.pmu_out_accum_ack[3].get;
+        PMUAccumCompletion c = unpack(raw);
+        if (c.target_x != 2 || c.loc != fromMaybe(?, atomic_page)
+                || !atomic_sent || atomic_ack)
+            $fatal(1, "unexpected atomic ack");
+        atomic_ack <= True;
+    endrule
 
     // NoC routing between the two PMUs (target_x bit 0 selects destination)
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
@@ -77,15 +88,10 @@ module mkPMUAccumMixedTrafficTest(Empty);
         if (msg.hdr.target_x == 2) begin
             if (msg.body.loc != fromMaybe(?, atomic_page) || msg.hdr.origin_x != 1)
                 $fatal(1, "incorrect atomic response location");
-            if (msg.operation == NocAccumAck) begin
-                if (!atomic_sent || atomic_ack) $fatal(1, "unexpected atomic ack");
-                atomic_ack <= True;
-            end else begin
-                if (!readback_sent || readback_done || !msg.is_load || msg.body.data.t != 2
-                    || msg.body.data.st != 2 || msg.body.data.t_st != 0 || isValid(msg.body.next))
-                    $fatal(1, "incorrect atomic readback");
-                readback_done <= True;
-            end
+            if (!readback_sent || readback_done || !msg.is_load || msg.body.data.t != 2
+                || msg.body.data.st != 2 || msg.body.data.t_st != 0 || isValid(msg.body.next))
+                $fatal(1, "incorrect atomic readback");
+            readback_done <= True;
             noc_bus.deq;
         end else if (noc_dst[idx].notFull) begin
             noc_bus.deq;

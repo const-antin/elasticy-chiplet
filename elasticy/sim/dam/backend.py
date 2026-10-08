@@ -159,7 +159,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
               else load_build_design(design_path, node_class)[0])
     if design is not None:
         grid_x, grid_y = design.grid_x, design.grid_y
-    identity = {'schema': 7, 'protocol': 8, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
+    identity = {'schema': 7, 'protocol': 9, 'scalar_bits': scalar_bits, 'link_mode': link_mode, 'build_jobs': os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1)), 'grid_n': grid_n, 'opt_level': opt_level,
                 'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
@@ -221,10 +221,20 @@ def design_links(design, transport_mode):
 
     The design numbers spill lanes after two legacy planes; hybrid has five,
     so its spill lanes shift by three planes."""
-    if transport_mode == 'legacy':
-        return [list(link) for link in design.links()]
     strides = [2*(node.width+node.height) for node in design.nodes()]
-    links = design.links()
+    links = [list(link) for link in design.links()]
+    # Existing designs describe the six historical spill planes. Append the
+    # independent accumulation-completion plane with the same peer topology
+    # as req_data; it carries only PMUAccumCompletionBits.
+    spill_strides = [2*sum(spill_size(design, node, transport_mode)) for node in design.nodes()]
+    ack_links = []
+    for src, sl, dst, dl in links:
+        step = spill_strides[src]
+        if step and 2*strides[src]+5*step <= sl < 2*strides[src]+6*step:
+            ack_links.append([src, sl+step, dst, dl+spill_strides[dst]])
+    links += ack_links
+    if transport_mode == 'legacy':
+        return links
     physical = [link for link in links if link[1] < strides[link[0]]]
     spill = [[src, sl+3*strides[src], dst, dl+3*strides[dst]]
              for src, sl, dst, dl in links if sl >= 2*strides[src]]
@@ -249,12 +259,12 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
     else:
         width, height = (node.width, node.height) if node else (2*grid_n+1, 2*grid_n+2)
         spill_width, spill_height = spill_size(design, node, transport_mode)
-    expected = {'protocol_version': 8, 'scalar_bits': scalar_bits,
+    expected = {'protocol_version': 9, 'scalar_bits': scalar_bits,
                 'opt_level': opt_level, 'link_mode': link_mode,
                 'transport_mode': int(hybrid), 'grid_x': grid_x, 'grid_y': grid_y,
                 'width': width, 'height': height,
                 'spill_width': spill_width, 'spill_height': spill_height,
-                'lanes': (10 if hybrid else 4)*(width+height) + 12*(spill_width+spill_height)}
+                'lanes': (10 if hybrid else 4)*(width+height) + 14*(spill_width+spill_height)}
     # The cache backend gives a fabric node two extra lanes -- one out for an
     # L1 miss, one back for the line -- after its spill planes. Only the lane
     # COUNT moves; the frame itself is unchanged.
@@ -319,7 +329,7 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
         # The L2 node's geometry is nominal 1x1 and its lane budget is spent on
         # seams, not edges, so the edge-derived bound does not apply to it.
         spill = (0, 0) if l2_node else spill_size(design, node, transport_mode)
-        if not l2_node and (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) + 12*sum(spill) > 1024:
+        if not l2_node and (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) + 14*sum(spill) > 1024:
             raise ValueError('DAM node exceeds 1024 boundary lanes')
     elif (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
             grid_x*(2*grid_n+1) > 64 or grid_y*(2*grid_n+2) > 64):
