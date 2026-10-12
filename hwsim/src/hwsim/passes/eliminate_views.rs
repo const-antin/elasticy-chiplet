@@ -30,10 +30,10 @@ mod chiplet_metadata_tests {
             operations: vec![(Operation::Permute { op: BaseOp::Variable(0, ValueType::Float), permute: vec![1, 0], transpose: false }, vec![0])],
             n_inputs: 1, n_outputs: 1,
         });
-        permute.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2 });
+        permute.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut buffer = Bufferize::new_inlined_streamify(vec![mid], vec![ChannelID::new()], vec![ChannelID::new()],
             vec![ChannelID::new()], 1, vec![], false, None, next_id());
-        if conflict { buffer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3 }); }
+        if conflict { buffer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3, grid_rows: 0, grid_cols: 0 }); }
         vec![Box::new(permute), Box::new(buffer)]
     }
 
@@ -43,7 +43,7 @@ mod chiplet_metadata_tests {
         assert_eq!(nodes.len(), 1);
         let buffer = nodes[0].as_any().downcast_ref::<Bufferize>().unwrap();
         assert_eq!(buffer.permute, vec![1, 0]);
-        assert_eq!(buffer.meta.chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+        assert_eq!(buffer.meta.chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
     }
 
     #[test]

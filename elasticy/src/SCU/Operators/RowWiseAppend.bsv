@@ -52,12 +52,13 @@ typedef enum {
 
 (* synthesize *)
 module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
-    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    // Port 0 configures before port 1 reads/acks; the pulse gates reconfiguration.
+    Reg#(ConfiguredState) configured[2] <- mkCReg(2, NOT_SELECTED);
     PulseWire reconfiguring <- mkPulseWireOR;
 
-    Reg#(RowWiseAppendState) state <- mkRegU;
-    Reg#(StopToken) row_rank <- mkRegU;
-    Reg#(UInt#(32)) remaining_row <- mkRegU;
+    Reg#(RowWiseAppendState) state[2] <- mkCReg(2, RWA_WAIT_INDEX);
+    Reg#(StopToken) row_rank[2] <- mkCReg(2, 0);
+    Reg#(UInt#(32)) remaining_row[2] <- mkCReg(2, 0);
 
     Wire#(ChannelMessage) tensor_message <- mkWire;
     Wire#(ChannelMessage) vector_message <- mkWire;
@@ -69,8 +70,8 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
     PulseWire consume_index <- mkPulseWire;
     Wire#(Bool) end_token_acked <- mkDWire(False);
 
-    Wire#(RowWiseAppendState) next_state <- mkDWire(state);
-    Wire#(UInt#(32)) next_remaining_row <- mkDWire(remaining_row);
+    Wire#(RowWiseAppendState) next_state <- mkDWire(state[1]);
+    Wire#(UInt#(32)) next_remaining_row <- mkDWire(remaining_row[1]);
     Wire#(Bool) patch_consumes_vector <- mkDWire(False);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
@@ -79,13 +80,13 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
 
     // Resolve index loading and tile selection in the transaction itself.
     // Only narrow state commits on ack; stalled payload remains upstream.
-    rule compute_data (configured == CONFIGURED &&& !reconfiguring &&&
+    rule compute_data (configured[1] == CONFIGURED &&& !reconfiguring &&&
         tensor_message.body matches tagged Tag_Data .t_tuple &&&
         tpl_1(t_tuple) matches tagged Tag_Tile .t_tile);
-            Bool have_index = state != RWA_WAIT_INDEX;
-            UInt#(32) remaining = remaining_row;
-            RowWiseAppendState effective = state;
-            if (state == RWA_WAIT_INDEX) begin
+            Bool have_index = state[1] != RWA_WAIT_INDEX;
+            UInt#(32) remaining = remaining_row[1];
+            RowWiseAppendState effective = state[1];
+            if (state[1] == RWA_WAIT_INDEX) begin
                 if (index_message.body matches tagged Tag_Data .i_tuple &&&
                     tpl_1(i_tuple) matches tagged Tag_Tile .i_tile) begin
                     remaining = unpack(truncate(i_tile));
@@ -108,13 +109,13 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
                         ready = True;
                     end
                     following = st >= 2 ? RWA_WAIT_INDEX :
-                        (st >= row_rank ? RWA_DRAIN_MATRIX : RWA_PATCH_ROW);
+                        (st >= row_rank[1] ? RWA_DRAIN_MATRIX : RWA_PATCH_ROW);
                 end else if (effective == RWA_SEEK_ROW) begin
                     if (st >= 2) begin
                         $display("ERROR RowWiseAppend index out of range at matrix boundary");
                         $finish(1);
                     end
-                    if (st >= row_rank) remaining = remaining - fromInteger(valueOf(TILE_SIZE));
+                    if (st >= row_rank[1]) remaining = remaining - fromInteger(valueOf(TILE_SIZE));
                 end else if (st >= 2) following = RWA_WAIT_INDEX;
                 if (ready) begin
                     output_message <= tagged Valid ChannelMessage {
@@ -122,13 +123,13 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
                     next_state <= following;
                     next_remaining_row <= remaining;
                     patch_consumes_vector <= effective == RWA_PATCH_ROW;
-                    starts_matrix <= state == RWA_WAIT_INDEX;
+                    starts_matrix <= state[1] == RWA_WAIT_INDEX;
                 end
             end
     endrule
 
-    rule handle_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
-                              state == RWA_WAIT_INDEX &&&
+    rule handle_end_token if (configured[1] == CONFIGURED &&& !reconfiguring &&&
+                              state[1] == RWA_WAIT_INDEX &&&
                               tensor_message.body matches tagged Tag_EndToken &&&
                               vector_message.body matches tagged Tag_EndToken &&&
                               index_message.body matches tagged Tag_EndToken);
@@ -174,8 +175,8 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
                 consume_tensor.send();
                 if (patch_consumes_vector) consume_vector.send();
                 if (starts_matrix) consume_index.send();
-                state <= next_state;
-                remaining_row <= next_remaining_row;
+                state[1] <= next_state;
+                remaining_row[1] <= next_remaining_row;
             end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -186,13 +187,13 @@ module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RowWiseAppend .x) begin
-            row_rank <= x.row_rank;
-            remaining_row <= 0;
-            state <= RWA_WAIT_INDEX;
-            configured <= CONFIGURED;
+            row_rank[0] <= x.row_rank;
+            remaining_row[0] <= 0;
+            state[0] <= RWA_WAIT_INDEX;
+            configured[0] <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
-            configured <= NOT_SELECTED;
+            configured[0] <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end
     endmethod

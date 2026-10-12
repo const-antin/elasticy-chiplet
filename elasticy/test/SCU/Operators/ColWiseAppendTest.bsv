@@ -253,7 +253,7 @@ module mkColWiseAppendTest (Test);
         endaction
     endfunction
 
-    // A 2x3 grid of physical 4x4 tiles. Logical column 5 is local column 1
+    // A 2x3 grid of physical tiles. Logical column TILE_SIZE + 1 is local column 1
     // in physical tile-grid column 1. Each row skips col 0, patches col 1,
     // and forwards the row tail.
     mkAutoFSM(seq
@@ -262,7 +262,7 @@ module mkColWiseAppendTest (Test);
                 tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3
             });
         endaction
-        action index_fifo.enq(mkMsg(indexTile(5), 2)); endaction
+        action index_fifo.enq(mkMsg(indexTile(fromInteger(valueOf(TILE_SIZE) + 1)), 2)); endaction
         action vector_fifo.enq(mkMsg(sequentialTile(300), 0)); endaction
         action vector_fifo.enq(mkMsg(sequentialTile(400), 2)); endaction
         action tensor_fifo.enq(mkMsg(sequentialTile(10), 0)); endaction

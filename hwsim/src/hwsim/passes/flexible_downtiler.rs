@@ -42,7 +42,7 @@ mod chiplet_metadata_tests {
             r.out_shape_tiled = vec![SymTileDim::Static(4)];
             r.stride_tiled = vec![SymTileDim::Static(1)];
             r.ragged = vec![false];
-            r.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard });
+            r.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard, grid_rows: 0, grid_cols: 0 });
             r
         };
         let ar_a = reader(a, 0, 2);
@@ -51,10 +51,10 @@ mod chiplet_metadata_tests {
             operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
             n_inputs: 2, n_outputs: 1,
         }, tile.clone());
-        matmul.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 4 });
+        matmul.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 4, grid_rows: 0, grid_cols: 0 });
         let mut aw = AddressWriter::new(c, 2, vec![SymTileDim::Static(4)], Scalar::FP32(0.0));
         aw.tile_size = Some(tile);
-        aw.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 5 });
+        aw.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 5, grid_rows: 0, grid_cols: 0 });
         let nodes = build_flexible_gemm(&ar_a, &ar_b, &matmul, &aw, &FlexibleDowntilerConfig {
             hardware_tile_size: 16, lo_par_factor: 1, hi_par_factor: 2, threshold_rank: 1, threshold_value: 4,
         });
@@ -63,7 +63,7 @@ mod chiplet_metadata_tests {
         for node in &nodes {
             let want = if node.as_any().is::<Threshold>() { Some(2) }
                 else if node.as_any().is::<Reassemble>() { Some(5) } else { None };
-            if let Some(shard) = want { assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard })); }
+            if let Some(shard) = want { assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard, grid_rows: 0, grid_cols: 0 })); }
         }
     }
 }

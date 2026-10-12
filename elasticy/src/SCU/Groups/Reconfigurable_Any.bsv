@@ -17,6 +17,19 @@ typedef struct {
 } ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
+    Maybe#(ReconfigurableIOUnitConfig) io1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu3;
+    Maybe#(ReconfigurableMemoryUnitConfig) pmu1;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurableIO_3META_PMU_Config deriving (Bits, FShow, Eq);
+
+typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu1;
     Maybe#(ReconfigurableMetaUnitConfig) mu2;
     Maybe#(ReconfigurableMetaUnitConfig) mu3;
@@ -71,6 +84,7 @@ typedef union tagged {
   ReconfigurablePMU_3META_COMPUTE_Config Tag_PMU_3META_COMPUTE;
   ReconfigurableMATMUL_2BUF_1BUF_Config Tag_MATMUL_2BUF_1BUF;
   ReconfigurableCOMPUTE_DIRECT_Config Tag_COMPUTE_DIRECT;
+  ReconfigurableIO_3META_PMU_Config Tag_IO_3META_PMU;
 } AnyGroupConfig deriving (Bits, FShow, Eq);
 
 typedef AnyGroupConfig Reconfigurable_Any_Config;
@@ -83,6 +97,7 @@ instance HasStreamID#(AnyGroupConfig);
     function StreamID getStreamID(AnyGroupConfig x);
         case (x) matches
             tagged Tag_IO_3META .cfg: return cfg.id;
+            tagged Tag_IO_3META_PMU .cfg: return cfg.id;
             tagged Tag_META_CHAIN_3 .cfg: return cfg.id;
             tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.id;
             tagged Tag_MATMUL_2BUF_1BUF .cfg: return cfg.id;
@@ -95,6 +110,7 @@ instance HasPlacement#(AnyGroupConfig);
     function Maybe#(Location) getPlacement(AnyGroupConfig x);
         case (x) matches
             tagged Tag_IO_3META .cfg: return cfg.placement;
+            tagged Tag_IO_3META_PMU .cfg: return cfg.placement;
             tagged Tag_META_CHAIN_3 .cfg: return cfg.placement;
             tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.placement;
             tagged Tag_MATMUL_2BUF_1BUF .cfg: return cfg.placement;
@@ -109,6 +125,10 @@ endinstance
 
 instance HasStreamID#(ReconfigurableIO_3META_Config);
     function StreamID getStreamID(ReconfigurableIO_3META_Config x) = x.id;
+endinstance
+
+instance HasStreamID#(ReconfigurableIO_3META_PMU_Config);
+    function StreamID getStreamID(ReconfigurableIO_3META_PMU_Config x) = x.id;
 endinstance
 
 instance HasStreamID#(ReconfigurablePMU_3META_COMPUTE_Config);
@@ -127,6 +147,10 @@ instance HasPlacement#(ReconfigurableIO_3META_Config);
     function Maybe#(Location) getPlacement(ReconfigurableIO_3META_Config x) = x.placement;
 endinstance
 
+instance HasPlacement#(ReconfigurableIO_3META_PMU_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableIO_3META_PMU_Config x) = x.placement;
+endinstance
+
 instance HasPlacement#(ReconfigurablePMU_3META_COMPUTE_Config);
     function Maybe#(Location) getPlacement(ReconfigurablePMU_3META_COMPUTE_Config x) = x.placement;
 endinstance
@@ -141,6 +165,10 @@ endinstance
 
 instance HasOrderIndex#(ReconfigurableIO_3META_Config);
     function OrderIndex getOrderIndex(ReconfigurableIO_3META_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableIO_3META_PMU_Config);
+    function OrderIndex getOrderIndex(ReconfigurableIO_3META_PMU_Config x) = x.order_index;
 endinstance
 
 instance HasOrderIndex#(ReconfigurableMETA_CHAIN_3_Config);
@@ -163,6 +191,7 @@ instance HasOrderIndex#(AnyGroupConfig);
     function OrderIndex getOrderIndex(AnyGroupConfig x);
         case (x) matches
             tagged Tag_IO_3META .cfg: return cfg.order_index;
+            tagged Tag_IO_3META_PMU .cfg: return cfg.order_index;
             tagged Tag_META_CHAIN_3 .cfg: return cfg.order_index;
             tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.order_index;
             tagged Tag_MATMUL_2BUF_1BUF .cfg: return cfg.order_index;
@@ -180,6 +209,12 @@ endinstance
 instance ToReconfigurableAnyConfig#(ReconfigurableIO_3META_Config);
     function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableIO_3META_Config x);
         return tagged Tag_IO_3META x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableIO_3META_PMU_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableIO_3META_PMU_Config x);
+        return tagged Tag_IO_3META_PMU x;
     endfunction
 endinstance
 
@@ -204,5 +239,14 @@ endinstance
 instance HasStreamID#(ReconfigurableCOMPUTE_DIRECT_Config);
     function StreamID getStreamID(ReconfigurableCOMPUTE_DIRECT_Config x) = x.id;
 endinstance 
+
+
+// Legacy IO programs bypass the added PMU on a chiplet build.
+function ReconfigurableIO_3META_PMU_Config withIOPMU(ReconfigurableIO_3META_Config c);
+    return ReconfigurableIO_3META_PMU_Config {
+        io1: c.io1, mu1: c.mu1, mu2: c.mu2, mu3: c.mu3, pmu1: tagged Invalid,
+        id: c.id, ready: c.ready, targets: c.targets, placement: c.placement,
+        order_index: c.order_index };
+endfunction
 
 endpackage

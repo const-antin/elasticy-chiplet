@@ -1,4 +1,5 @@
 import importlib.util
+import pytest
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location("chiplet_validator",
@@ -27,3 +28,9 @@ def test_target_at_one_location_does_not_feed_same_sid_elsewhere():
     errors = validator.check_unit_inputs(configs, text)
     assert len(errors) == 1
     assert "sink_b" in errors[0]
+
+
+def test_larger_chiplet_coordinates():
+    assert validator.hardware_geometry('-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=4 -D CHIPLET_GRID_X=8 -D CHIPLET_GRID_Y=8') == (4, 8, 8, True)
+    with pytest.raises(ValueError, match='coordinate overflow'):
+        validator.hardware_geometry('-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=8 -D CHIPLET_GRID_X=8 -D CHIPLET_GRID_Y=8')

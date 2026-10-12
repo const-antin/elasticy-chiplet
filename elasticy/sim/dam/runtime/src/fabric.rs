@@ -560,8 +560,9 @@ fn available(
         }
     }
 }
-// Includes the count header; matches ModernHeteroSystem.NUM_MAX_INSTRUCTIONS.
-const INSTRUCTION_CAPACITY: usize = 1024;
+// Standalone decoder ROM capacity, including its count header. DAM streams
+// larger programs directly and supplies an empty image to that unused ROM.
+const FILE_DECODER_CAPACITY: usize = 1024;
 
 fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
     let text = fs::read_to_string(path)?;
@@ -571,9 +572,9 @@ fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
         .filter(|s| !s.is_empty())
         .collect();
     ensure!(!lines.is_empty(), "empty instruction file");
-    let count = usize::from_str_radix(lines[0], 16).context("instruction count")?;
+    let count = u32::from_str_radix(lines[0], 16).context("instruction count")? as usize;
     ensure!(
-        count < INSTRUCTION_CAPACITY && lines.len() == count + 1,
+        lines.len() - 1 == count,
         "invalid instruction count/length"
     );
     lines[1..]
@@ -596,6 +597,33 @@ fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
         })
         .collect()
 }
+/// DAM streams configurations through the hardware sys.write_config method. The system's
+/// standalone file decoder is still instantiated, but must not load that stream
+/// into its smaller ROM. Give workers an empty ROM image while retaining every
+/// other input asset. Keep this view in the run artifacts, including new outputs.
+fn streamed_worker_data(data_dir: &Path, run_dir: &Path) -> Result<PathBuf> {
+    let source = fs::canonicalize(data_dir)?;
+    let mut index = 0;
+    let view = loop {
+        let candidate = run_dir.join(format!("node-data-{index}"));
+        match fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => index += 1,
+            Err(error) => return Err(error).context("creating streamed-worker data view"),
+        }
+    };
+    let canonical_view = fs::canonicalize(&view)?;
+    for entry in fs::read_dir(&source)? {
+        let entry = entry?;
+        if entry.file_name() == "instructions.hex" || entry.path() == canonical_view {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), view.join(entry.file_name()))?;
+    }
+    fs::write(view.join("instructions.hex"), "00000000\n")?;
+    Ok(view)
+}
+
 /// How long a lane must be refused, or an output backed up, before it is
 /// called out. A deadlocked fabric only ever reports "did not complete within
 /// N cycles", and a stalled run never writes report.json, so the one fact that
@@ -841,6 +869,13 @@ pub fn run(path: &Path) -> Result<()> {
             fs::remove_file(old)?;
         }
     }
+    // Preserve existing file-output locations for ROM-sized workloads. Large
+    // streamed workloads retain their new output files in the run's data view.
+    let worker_data = if configs.len() >= FILE_DECODER_CAPACITY {
+        streamed_worker_data(&config.data_dir, &config.run_dir)?
+    } else {
+        config.data_dir.clone()
+    };
     // A planned mesh carries its own link table, derived from the design's
     // partition; the uniform GRID_N path still computes one here.
     let mesh: Vec<(usize, usize, usize, usize)> = if planned {
@@ -888,6 +923,7 @@ pub fn run(path: &Path) -> Result<()> {
         outputs[a][ap] = Some(tx);
         inputs[b][bp] = Some(rx);
     }
+    let progress = std::env::var("DAM_PROGRESS").as_deref() == Ok("1");
     let mut writer = FunctionContext::new();
     let mut broadcasts = Vec::new();
     let mut initialized = Vec::new();
@@ -908,6 +944,7 @@ pub fn run(path: &Path) -> Result<()> {
             tx.attach_sender(&context);
         }
         let cfg = config.clone();
+        let worker_data = worker_data.clone();
         let pool = offchip_pool.clone();
         let geometry = geometries[index];
         let model_path = if planned {
@@ -934,7 +971,7 @@ pub fn run(path: &Path) -> Result<()> {
         context.set_run(move |time| {
             checked_context(time, &group, &format!("chiplet {index}"), |time| {
                 let log = cfg.run_dir.join(format!("chip_{index}.log"));
-                let mut worker = NodeWorker::spawn(&model_path, &cfg.data_dir, &log)?;
+                let mut worker = NodeWorker::spawn(&model_path, &worker_data, &log)?;
                 ensure!(
                     (
                         worker.hello.lanes as usize,
@@ -1007,6 +1044,7 @@ pub fn run(path: &Path) -> Result<()> {
                 // one thing the timeout message cannot say.
                 let mut refused = vec![0u64; geometry.lanes];
                 let mut backed_up = vec![0u64; geometry.lanes];
+                let progress_clock = Instant::now();
                 let mut begin = 0;
                 loop {
                     let end = (begin + cfg.epoch_cycles).min(cfg.max_cycles);
@@ -1031,6 +1069,9 @@ pub fn run(path: &Path) -> Result<()> {
                             ensure!(reply.status & 32 != 0, "hardware location not accepted");
                             ack.enqueue(time, ChannelElement::new(Time::new(clock_scale), true))?;
                             report.location_acknowledged = true;
+                            if progress {
+                                eprintln!("DAM_LOCATION node={index} x={x} y={y}");
+                            }
                             reply
                         } else {
                             let command = match control.peek() {
@@ -1211,7 +1252,13 @@ pub fn run(path: &Path) -> Result<()> {
                         time.tick().time() == end*clock_scale,
                         "epoch ended at wrong logical tick"
                     );
-                    if group.arrive(index, begin, history)? {
+                    let completed = group.arrive(index, begin, history)?;
+                    if progress && index == 0 {
+                        eprintln!("DAM_PROGRESS cycle={end} start_cycle={start_cycle} execution_cycles={} configs_node0={} status_node0={:#x} completed={completed} wall_seconds={:.3}",
+                            end.saturating_sub(start_cycle), report.configs_written,
+                            report.last_status, progress_clock.elapsed().as_secs_f64());
+                    }
+                    if completed {
                         report.simulated_cycles = end;
                         break;
                     }
@@ -1449,38 +1496,51 @@ mod tests {
     }
 
     #[test]
-    fn instruction_capacity_matches_hardware() {
+    fn file_decoder_threshold_matches_hardware() {
         let hardware = include_str!("../../../../src/System/ModernHeteroSystem.bsv");
-        assert!(hardware.contains(&format!(
-            "typedef {INSTRUCTION_CAPACITY} NUM_MAX_INSTRUCTIONS;"
-        )));
+        assert!(hardware.contains(&format!("typedef {FILE_DECODER_CAPACITY} NUM_MAX_INSTRUCTIONS;")));
     }
 
     #[test]
-    fn instruction_capacity_includes_count_header() {
+    fn streamed_instructions_are_not_limited_by_file_decoder_rom() {
         let path = std::env::temp_dir().join(format!(
-            "dam-instruction-capacity-{}.hex",
-            std::process::id()
+            "dam-streamed-instructions-{}.hex", std::process::id()
         ));
-        for count in [820, 1023] {
-            fs::write(
-                &path,
-                format!("{count:08x}\n{}", "00000001\n".repeat(count)),
-            )
-            .unwrap();
-            let parsed =
-                instructions(&path, 1).expect("valid workload must fit 1024-entry decoder");
+        for count in [0, 820, 1023, 1024, 5350] {
+            fs::write(&path, format!("{count:08x}\n{}", "00000001\n".repeat(count))).unwrap();
+            let parsed = instructions(&path, 1).expect("host-streamed program must load");
             assert_eq!(parsed.len(), count);
             assert!(parsed.iter().all(|words| words == &[1]));
         }
-        fs::write(&path, format!("00000400\n{}", "00000001\n".repeat(1024))).unwrap();
-        assert!(
-            instructions(&path, 1).is_err(),
-            "header needs one decoder entry"
-        );
-        fs::write(&path, "00000334\n00000001\n").unwrap();
-        assert!(instructions(&path, 1).is_err(), "truncated input must fail");
+        for invalid in ["00000334\n00000001\n", "00000000\n00000001\n",
+                        "100000000\n", "00000001\ngg\n", "00000001\n100000000\n"] {
+            fs::write(&path, invalid).unwrap();
+            assert!(instructions(&path, 1).is_err(), "malformed program must fail: {invalid}");
+        }
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn streamed_worker_view_isolates_unused_rom_and_preserves_assets() {
+        let root = std::env::temp_dir().join(format!("dam-worker-view-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let data = root.join("data");
+        let run = root.join("run");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&run).unwrap();
+        let original = "000014e6\nactual host program\n";
+        fs::write(data.join("instructions.hex"), original).unwrap();
+        fs::write(data.join("tensor.hex"), "1234\n").unwrap();
+        fs::create_dir(data.join("nested")).unwrap();
+        fs::write(data.join("nested/asset.hex"), "5678\n").unwrap();
+        let view = streamed_worker_data(&data, &run).unwrap();
+        assert_eq!(fs::read_to_string(view.join("instructions.hex")).unwrap(), "00000000\n");
+        assert_eq!(fs::read_to_string(data.join("instructions.hex")).unwrap(), original);
+        assert_eq!(fs::read_to_string(view.join("tensor.hex")).unwrap(), "1234\n");
+        assert_eq!(fs::read_to_string(view.join("nested/asset.hex")).unwrap(), "5678\n");
+        let second = streamed_worker_data(&data, &run).unwrap();
+        assert_ne!(view, second, "repeated runs preserve prior data views");
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn exercise(epochs: Arc<Epochs>, histories: Vec<Vec<Vec<Activity>>>) -> Vec<Result<bool>> {

@@ -18,6 +18,13 @@ import VPFreeList::*;
 import Configs::*;
 import MemoryBackendIfc::*;
 
+`ifdef DAM_RUNTIME_KNOBS
+// DAM nodes: DLSM variant from DAM_MEMORY_VARIANT, read once at reset.
+// Bit 0: Elasticy-Local (no borrowing, in-node or across seams).
+// Bit 1: Elasticy-Distributed (no priority eviction).
+import "BDPI" function ActionValue#(Bit#(32)) dam_memory_variant();
+`endif
+
 `include "DebugFlags.bsv"
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
@@ -229,7 +236,20 @@ module mkBSV_PMU#(
     Reg#(Bit#(NUM_DIRS)) rg_cross_neighbors <- mkConfigReg(0);
     PMUCoord px = px_local + rg_spill_origin_x;
     PMUCoord py = py_local + rg_spill_origin_y;
-    Vector#(NUM_DIRS, Bool) neighbors = unpack(pack(neighbors_local) | rg_cross_neighbors);
+    // Memory-system variants (DAM_MEMORY_VARIANT); both off outside DAM nodes.
+    Reg#(Bool) rg_local_only <- mkConfigReg(False);
+    Reg#(Bool) rg_no_priority <- mkConfigReg(False);
+`ifdef DAM_RUNTIME_KNOBS
+    Reg#(Bool) rg_variant_read <- mkReg(False);
+    rule read_memory_variant (!rg_variant_read);
+        let v <- dam_memory_variant;
+        rg_local_only <= v[0] == 1;
+        rg_no_priority <= v[1] == 1;
+        rg_variant_read <= True;
+    endrule
+`endif
+    Vector#(NUM_DIRS, Bool) neighbors = rg_local_only ? replicate(False)
+        : unpack(pack(neighbors_local) | rg_cross_neighbors);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(16)) rg_small_repeats <- mkReg(1);
@@ -253,9 +273,6 @@ module mkBSV_PMU#(
     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
-    // A retirement continuation can already be in the outgoing request FIFO
-    // while its ordinary pending cursor is still registered for one cycle.
-    Reg#(Bool) rg_retirement_request_sent <- mkReg(False);
     // Issuing may cross several short chunks before their last beats retire.
     // Keep the newest issue context separate from the retirement cursor, and
     // count every crossed boundary (a Boolean loses crossings under backpressure).
@@ -583,6 +600,17 @@ module mkBSV_PMU#(
     BRAM_Configure oc_bram_cfg = defaultValue;
     oc_bram_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
     BRAM2Port#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_bram <- mkBRAM2Server(oc_bram_cfg);
+    // Ground-truth off-chip traffic: every data access to the modeled off-chip
+    // memory, one pulse per request site (reads use port B, writes port A).
+    PulseWire pw_oc_rd_accum <- mkPulseWire;
+    PulseWire pw_oc_rd_load <- mkPulseWire;
+    PulseWire pw_oc_wr_store <- mkPulseWire;
+    PulseWire pw_oc_wr_accum <- mkPulseWire;
+    PulseWire pw_oc_wr_evict <- mkPulseWire;
+    Reg#(UInt#(64)) cnt_oc_bram_reads <- mkReg(0);
+    Reg#(UInt#(64)) cnt_oc_bram_writes <- mkReg(0);
+    Reg#(UInt#(64)) cnt_oc_rd_grants <- mkReg(0);
+    Reg#(UInt#(64)) cnt_oc_wr_grants <- mkReg(0);
 
     BRAM_Configure oc_nk_cfg = defaultValue;
     oc_nk_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
@@ -596,9 +624,9 @@ module mkBSV_PMU#(
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
     // VP layer: 3 shadow RegFiles (store+eviction, load+neighbor, link+dealloc)
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFile(0, fromInteger(valueOf(TOTAL_VP_SPACE) - 1));
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFile(0, fromInteger(valueOf(TOTAL_VP_SPACE) - 1));
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFile(0, fromInteger(valueOf(TOTAL_VP_SPACE) - 1));
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
 
     // Cached v2p results to reduce read ports
     Reg#(VPMapping) rg_oc_nbr_cached_map     <- mkRegU;
@@ -722,9 +750,6 @@ module mkBSV_PMU#(
     Reg#(UInt#(32)) cnt_owner_pipelined <- mkReg(0);
     Reg#(UInt#(32)) cnt_owner_forwarded <- mkReg(0);
     FIFOF#(PMUNocBits) accum_local_work <- mkFIFOF;
-    // One pipeline stage decouples network dequeue from owner arbitration.
-    // Unlike a conservative one-slot FIFO, full dequeue/enqueue can coincide,
-    // preserving one update per cycle without topology-sized tile storage.
     FIFOF#(PMUNocBits) accum_remote_work <- mkPipelineFIFOF;
     FIFOF#(PMUAccumCompletionBits) accum_local_done <- mkSizedFIFOF(valueOf(AccumWindow));
     FIFOF#(PMUAccumCompletionBits) accum_remote_done <- mkSizedFIFOF(valueOf(AccumOwnerCapacity));
@@ -786,6 +811,15 @@ module mkBSV_PMU#(
 
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
+
+    // At most one off-chip read (port B) and one write (port A) per cycle.
+    // Grants are counted separately: a granted credit need not become an access.
+    rule count_offchip_accesses;
+        if (pw_oc_rd_accum || pw_oc_rd_load) cnt_oc_bram_reads <= cnt_oc_bram_reads + 1;
+        if (pw_oc_wr_store || pw_oc_wr_accum || pw_oc_wr_evict) cnt_oc_bram_writes <= cnt_oc_bram_writes + 1;
+        if (oc_rd_grant_w) cnt_oc_rd_grants <= cnt_oc_rd_grants + 1;
+        if (oc_wr_grant_w) cnt_oc_wr_grants <= cnt_oc_wr_grants + 1;
+    endrule
 
     PMULoadBuffer#(LoadBufEntryBits) load_queue <- mkCRegSizedFIFOF;
     FIFOF#(LoadBufEntryBits) load_buf = load_queue.fifo;
@@ -856,37 +890,37 @@ module mkBSV_PMU#(
     // ================================================================
     // Performance counters (read by print_stats / $display only)
     // ================================================================
-    Reg#(UInt#(16)) cnt_tiles_stored_onchip    <- mkReg(0);
-    Reg#(UInt#(16)) cnt_tiles_sent_neighbor     <- mkReg(0);
-    Reg#(UInt#(16)) cnt_tiles_recv_neighbor     <- mkReg(0);
-    Reg#(UInt#(16)) cnt_tiles_loaded      <- mkReg(0);
+    Reg#(UInt#(64)) cnt_tiles_stored_onchip    <- mkReg(0);
+    Reg#(UInt#(64)) cnt_tiles_sent_neighbor     <- mkReg(0);
+    Reg#(UInt#(64)) cnt_tiles_recv_neighbor     <- mkReg(0);
+    Reg#(UInt#(64)) cnt_tiles_loaded      <- mkReg(0);
 
-    Reg#(UInt#(16)) cnt_lines_written     <- mkReg(0);
-    Reg#(UInt#(16)) cnt_lines_read        <- mkReg(0);
-    Reg#(UInt#(16)) cnt_local_lines_written   <- mkReg(0);
-    Reg#(UInt#(16)) cnt_local_lines_read      <- mkReg(0);
-    Reg#(UInt#(16)) cnt_offchip_lines_written <- mkReg(0);
-    Reg#(UInt#(16)) cnt_offchip_lines_read    <- mkReg(0);
-    Reg#(UInt#(16)) cnt_offchip_tiles_written <- mkReg(0);
-    Reg#(UInt#(16)) cnt_offchip_tiles_read    <- mkReg(0);
-    Reg#(UInt#(16)) cnt_neighbor_lines_written <- mkReg(0);
-    Reg#(UInt#(16)) cnt_neighbor_lines_read    <- mkReg(0);
+    Reg#(UInt#(64)) cnt_lines_written     <- mkReg(0);
+    Reg#(UInt#(64)) cnt_lines_read        <- mkReg(0);
+    Reg#(UInt#(64)) cnt_local_lines_written   <- mkReg(0);
+    Reg#(UInt#(64)) cnt_local_lines_read      <- mkReg(0);
+    Reg#(UInt#(64)) cnt_offchip_lines_written <- mkReg(0);
+    Reg#(UInt#(64)) cnt_offchip_lines_read    <- mkReg(0);
+    Reg#(UInt#(64)) cnt_offchip_tiles_written <- mkReg(0);
+    Reg#(UInt#(64)) cnt_offchip_tiles_read    <- mkReg(0);
+    Reg#(UInt#(64)) cnt_neighbor_lines_written <- mkReg(0);
+    Reg#(UInt#(64)) cnt_neighbor_lines_read    <- mkReg(0);
 
-    Reg#(UInt#(16)) cnt_sets_allocated    <- mkReg(0);
-    Reg#(UInt#(16)) cnt_sets_freed        <- mkReg(0);
-    Reg#(UInt#(16)) cnt_oc_sets_allocated <- mkReg(0);
-    Reg#(UInt#(16)) cnt_oc_sets_freed     <- mkReg(0);
-    Reg#(UInt#(16)) cnt_oc_sets_freed_repoll <- mkReg(0);
-    Reg#(UInt#(16)) cnt_evictions              <- mkReg(0);
-    Reg#(UInt#(16)) cnt_evicted_tiles_written  <- mkReg(0);
+    Reg#(UInt#(64)) cnt_sets_allocated    <- mkReg(0);
+    Reg#(UInt#(64)) cnt_sets_freed        <- mkReg(0);
+    Reg#(UInt#(64)) cnt_oc_sets_allocated <- mkReg(0);
+    Reg#(UInt#(64)) cnt_oc_sets_freed     <- mkReg(0);
+    Reg#(UInt#(64)) cnt_oc_sets_freed_repoll <- mkReg(0);
+    Reg#(UInt#(64)) cnt_evictions              <- mkReg(0);
+    Reg#(UInt#(64)) cnt_evicted_tiles_written  <- mkReg(0);
 
-    Reg#(UInt#(16)) cnt_tokens_in         <- mkReg(0);
-    Reg#(UInt#(16)) cnt_tokens_out        <- mkReg(0);
-    Reg#(UInt#(16)) cnt_data_out          <- mkReg(0);
-    Reg#(UInt#(16)) cnt_total_cycles      <- mkReg(0);
-    Reg#(UInt#(16)) cnt_peak_onchip_sets  <- mkReg(0);
-    Reg#(UInt#(16)) cnt_peak_offchip_sets <- mkReg(0);
-    Reg#(UInt#(16)) cnt_vp_stall_cycles   <- mkReg(0);
+    Reg#(UInt#(64)) cnt_tokens_in         <- mkReg(0);
+    Reg#(UInt#(64)) cnt_tokens_out        <- mkReg(0);
+    Reg#(UInt#(64)) cnt_data_out          <- mkReg(0);
+    Reg#(UInt#(64)) cnt_total_cycles      <- mkReg(0);
+    Reg#(UInt#(64)) cnt_peak_onchip_sets  <- mkReg(0);
+    Reg#(UInt#(64)) cnt_peak_offchip_sets <- mkReg(0);
+    Reg#(UInt#(64)) cnt_vp_stall_cycles   <- mkReg(0);
 
 `ifdef STORAGE_CAPACITY_TRACE
     Reg#(UInt#(16)) capacity_last_on <- mkReg(maxBound);
@@ -902,10 +936,20 @@ module mkBSV_PMU#(
     endrule
 `endif
 
+    // Peak on-chip sets in use (own and hosted pages), reported with the
+    // traffic record so a run measures its working set per endpoint.
+    Reg#(UInt#(64)) rg_peak_sets_used <- mkReg(0);
+    // The free list starts empty and fills during initialization; sample
+    // only afterwards, against the run-time capacity.
+    rule track_peak_sets (freelist.initialized);
+        UInt#(64) used = extend(freelist.capacity) - extend(freelist.num_free());
+        if (used > rg_peak_sets_used) rg_peak_sets_used <= used;
+    endrule
+
     rule count_cycles if (`PMU_PERF_COUNTERS_DISPLAY != 0);
         cnt_total_cycles <= cnt_total_cycles + 1;
-        UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
-        UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+        UInt#(64) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+        UInt#(64) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
         if (onchip_in_use > cnt_peak_onchip_sets)
             cnt_peak_onchip_sets <= onchip_in_use;
         if (offchip_in_use > cnt_peak_offchip_sets)
@@ -977,7 +1021,7 @@ module mkBSV_PMU#(
     // ================================================================
     Integer oom_stall_cycles = 20000;
     Reg#(UInt#(32)) rg_oom_ctr         <- mkReg(0);
-    Reg#(UInt#(16)) rg_oom_last_loaded <- mkReg(0);
+    Reg#(UInt#(64)) rg_oom_last_loaded <- mkReg(0);
 
     rule detect_storage_exhausted (configured == CONFIGURED);
         Bool no_space = !isValid(rg_next_free)
@@ -1476,7 +1520,10 @@ module mkBSV_PMU#(
         fifo_pending_vp_free.enq(nf.vp);
     endrule
 
-    function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
+    // Elasticy-Distributed has no priority eviction: every page ranks zero, so
+    // the strict higher-rank victim test never fires; borrowing stays on.
+    function StopToken effectiveEvictRank() = rg_no_priority ? 0
+        : (isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank);
 
     // NON-PARALLEL accumulator boundaries, mirroring dfsim accum_ingest
     // (buffer.rs): the CONFIGURED accum_rank is one above the stop-token
@@ -1857,6 +1904,7 @@ module mkBSV_PMU#(
                         write: True, responseOnWrite: False,
                         address: ocAddr(loc_map.set, loc.idx), datain: tt
                     });
+                    pw_oc_wr_store.send;
                     rg_pending_nk_none_oc[1] <= tagged Valid ocAddr(loc_map.set, loc.idx);
 
                     if (loc.idx > 0) begin
@@ -2598,6 +2646,7 @@ module mkBSV_PMU#(
             let addr = ocAddr(rg_owner_mapping.set, loc.idx);
             oc_bram.portB.request.put(BRAMRequest {
                 write: False, responseOnWrite: False, address: addr, datain: ? });
+            pw_oc_rd_accum.send;
             oc_nk_bram.portB.request.put(BRAMRequest {
                 write: False, responseOnWrite: False, address: addr, datain: ? });
             oc_np_bram.portB.request.put(BRAMRequest {
@@ -2699,6 +2748,7 @@ module mkBSV_PMU#(
             write: True, responseOnWrite: False,
             address: ocAddr(rg_owner_mapping.set, rg_owner_request.body.loc.idx),
             datain: rg_owner_result });
+        pw_oc_wr_accum.send;
         cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
         rg_accum_owner_state <= ACCUM_OWNER_DONE;
     endrule
@@ -2894,6 +2944,11 @@ module mkBSV_PMU#(
         // dfsim accum_ingest: drained tile inherits the trigger's t_st,
         // decremented when the accumulator collapses a logical dim.
         TileSt drain_t_st = rg_accum_reduces_t_st ? satSubTileSt(rg_accum_saved_t_st, 1) : rg_accum_saved_t_st;
+`ifdef CACHE_PMU_TRACE
+        $display("[BPMU x=%0d y=%0d DRAIN] saved_st=%0d saved_t_st=%0d emit=%0d drain_t_st=%0d reduces=%0d",
+                 px, py, rg_accum_saved_st, rg_accum_saved_t_st, np_emit_st,
+                 drain_t_st, pack(rg_accum_reduces_t_st));
+`endif
         // Parallel B2L: keep the stored blocked stop token (like the RMW path and
         // a non-accum B2L store) so the strided read sees an identical layout;
         // the read engine derives output stop tokens from position. Non-parallel
@@ -3156,7 +3211,6 @@ module mkBSV_PMU#(
     Bool issue_load_ready = rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
                             && !pt_issue_stalled
                             && isValid(rg_next_pending_load)
-                            && !rg_retirement_request_sent
                             && !rg_load_bram_pending[1]
                             && !rg_accum_bram_pending[1]
                             && !rg_nbr_bram_pending[0]
@@ -3166,29 +3220,6 @@ module mkBSV_PMU#(
                                   && vpLocIsLocal(fromMaybe(?, rg_next_pending_load), px, py)
                                   && w_pending_load_vp_map.kind == LOC_OFFCHIP)
                             && !w_reconfiguring && !oc_read_active && configured == CONFIGURED;
-
-    function PMUReqDataMsg remoteLoadRequest(VPStorageLoc loc);
-        PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
-        if (rg_pr_reading)
-            begin
-            // Remote transport serves at most the remainder of one
-            // physical page. Geometry counters stay16-bit; the
-            // independent eight-frame page-burst limit stays8-bit.
-            UInt#(16) chunk_left = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
-            UInt#(16) page_left = fromInteger(valueOf(FRAMES_PER_SET)) - zeroExtend(loc.idx);
-            req.body.frame_limit = truncate(min(chunk_left, page_left));
-        end
-        // A release-on-End stream can finish inside a remote page.
-        // Its final store did not carry an in-band stop, so the
-        // owner's next-kind metadata need not terminate that page.
-        if (!rg_pr_reading && rg_release_on_et && rg_data_stream_closed
-            &&& rg_et_last_loc matches tagged Valid .tail
-            &&& vpLocSamePage(loc, tail)) begin
-            req.body.frame_limit = zeroExtend(tail.idx) - zeroExtend(loc.idx) + 1;
-            req.body.discard_successor = True;
-        end
-        return req;
-    endfunction
 
     // The pool and general readers share one issue body. Only the pool's
     // terminal wait observes same-cycle data input, so only the general reader
@@ -3380,7 +3411,25 @@ module mkBSV_PMU#(
             let dir = routingDirection(px, py, loc.x, loc.y);
             if (dir matches tagged Valid .dd) begin
                 if (fifo_out_req_data[pack(dd)].notFull) begin
-                    PMUReqDataMsg req = remoteLoadRequest(loc);
+                    PMUReqDataMsg req = msgReqLoad(px, py, loc, loc.x, loc.y);
+                    if (rg_pr_reading)
+                        begin
+                        // Remote transport serves at most the remainder of one
+                        // physical page. Geometry counters stay16-bit; the
+                        // independent eight-frame page-burst limit stays8-bit.
+                        UInt#(16) chunk_left = rg_par_cols_per_chunk - rg_pr_tile_in_chunk;
+                        UInt#(16) page_left = fromInteger(valueOf(FRAMES_PER_SET)) - zeroExtend(loc.idx);
+                        req.body.frame_limit = truncate(min(chunk_left, page_left));
+                    end
+                    // A release-on-End stream can finish inside a remote page.
+                    // Its final store did not carry an in-band stop, so the
+                    // owner's next-kind metadata need not terminate that page.
+                    if (!rg_pr_reading && rg_release_on_et && rg_data_stream_closed
+                        &&& rg_et_last_loc matches tagged Valid .tail
+                        &&& vpLocSamePage(loc, tail)) begin
+                        req.body.frame_limit = zeroExtend(tail.idx) - zeroExtend(loc.idx) + 1;
+                        req.body.discard_successor = True;
+                    end
                     fifo_out_req_data[pack(dd)].enq(pack(req));
                     rg_next_pending_load <= tagged Invalid;
                 end
@@ -3436,6 +3485,12 @@ module mkBSV_PMU#(
             // Parallel reads forward the stored t_st unchanged; otherwise
             // apply the dfsim drain promotion.
             tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
+`ifdef CACHE_PMU_TRACE
+            $display("[BPMU x=%0d y=%0d RD] meta_st=%0d nk_none=%0d dealloc=%0d rank=%0d accum=%0d promo=%0d -> (%0d,%0d)",
+                     px, py, load_st, pack(nk_val == NEXT_NONE), pack(load_dealloc),
+                     rg_rank, pack(isValid(rg_accum_rank)),
+                     pack(rg_token_promotes_t_st), tt.st, tt.t_st);
+`endif
         end
 
         // A preview computes its payload exactly like the read that later
@@ -3923,6 +3978,7 @@ module mkBSV_PMU#(
             write: False, responseOnWrite: False,
             address: addr, datain: ?
         });
+        pw_oc_rd_load.send;
         oc_nk_bram.portB.request.put(BRAMRequest {
             write: False, responseOnWrite: False,
             address: addr, datain: ?
@@ -4822,7 +4878,9 @@ module mkBSV_PMU#(
     // fifo_pending_ack_dealloc fills -> do_ack blocks -> the reader halts
     // permanently (GH issue #2: scratch PMU froze once its unread backlog
     // covered all 128 on-chip sets).
-    rule prefetch_next_set (!rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+    // Speculative allocation belongs to the current configuration. Suppress it
+    // during reconfiguration, just like demand allocation and store admission.
+    rule prefetch_next_set (!w_reconfiguring &&& !rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                             &&& !isValid(rg_prefetch_free)
                             &&& isValid(rg_next_free)
                             &&& !rg_space_req_in_flight
@@ -5036,6 +5094,7 @@ module mkBSV_PMU#(
             write: True, responseOnWrite: False,
             address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: tt
         });
+        pw_oc_wr_evict.send;
         oc_nk_bram.portA.request.put(BRAMRequest {
             write: True, responseOnWrite: False,
             address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: nk
@@ -5256,8 +5315,6 @@ module mkBSV_PMU#(
     endrule
 
     PulseWire pw_capacity_matrix_retired <- mkPulseWire;
-
-    Wire#(Maybe#(VPStorageLoc)) w_retired_continuation <- mkDWire(tagged Invalid);
 
     rule do_ack (retire_q.notEmpty);
         LoadBufEntry e = unpack(retire_q.first);
@@ -5517,10 +5574,8 @@ module mkBSV_PMU#(
                      $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
                      nloc.vp, nloc.x, nloc.y,
                      pack(isValid(rg_next_pending_load))));
-            if (!isValid(rg_next_pending_load)) begin
+            if (!isValid(rg_next_pending_load))
                 rg_next_pending_load <= e.next;
-                w_retired_continuation <= e.next;
-            end
         end
 
         // Assertion (GH #2): on a plain sequential walk the only legal same-page
@@ -5586,35 +5641,6 @@ module mkBSV_PMU#(
         $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
     endrule
 
-
-    // Keep the outgoing request port outside do_ack: putting its FIFO write
-    // in retirement serializes retirement with local read issuance. The wire
-    // publishes only the continuation established by retirement in this cycle.
-    rule issue_retired_remote_page (!rg_retirement_request_sent
-                                   && !load_buf.notEmpty && !rg_load_bram_pending[1]
-                                   && !rg_accum_bram_pending[1] && !rg_nbr_bram_pending[0]
-                                   && !rg_evict_bram_pending && !oc_read_active
-                                   && rg_accum_owner_state == ACCUM_OWNER_IDLE
-                                   && !owner_lookup_reserved && !w_reconfiguring && !w_restoring
-                                   && configured == CONFIGURED
-                                   &&& w_retired_continuation matches tagged Valid .loc
-                                   &&& !vpLocIsLocal(loc, px, py));
-        let dir = routingDirection(px, py, loc.x, loc.y);
-        if (dir matches tagged Valid .dd) begin
-            if (fifo_out_req_data[pack(dd)].notFull) begin
-                fifo_out_req_data[pack(dd)].enq(pack(remoteLoadRequest(loc)));
-                rg_retirement_request_sent <= True;
-            end
-        end
-    endrule
-
-    // The normal issue rule is suppressed while this marker is set. Clear
-    // the already-issued cursor without requiring SRAM ownership or further
-    // consumer progress; a full returning burst cannot block this cleanup.
-    rule clear_retired_remote_page (rg_retirement_request_sent);
-        rg_next_pending_load <= tagged Invalid;
-        rg_retirement_request_sent <= False;
-    endrule
 
     Wire#(Bool) w_data_out_activity <- mkDWire(False);
     Wire#(Bool) w_token_out_activity <- mkDWire(False);
@@ -5915,7 +5941,7 @@ module mkBSV_PMU#(
         rg_cross_neighbors <= cross_dirs;
     endmethod
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_retirement_request_sent && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -6096,13 +6122,20 @@ module mkBSV_PMU#(
     endmethod
 
     method Action print_stats();
+        // One record per memory endpoint, keyed by chip-wide PMU coordinates.
+        // Spill writes cover demand spills and evictions; reloads are off-chip reads.
+        $display("MEMORY_TRAFFIC {\"x\":%0d,\"y\":%0d,\"counter_bits\":64,\"storage_spill_write_tiles\":%0d,\"storage_reload_read_tiles\":%0d,\"neighbor_store_tiles\":%0d,\"neighbor_hosted_tiles\":%0d,\"local_store_tiles\":%0d,\"evictions\":%0d,\"peak_onchip_sets\":%0d,\"onchip_sets\":%0d,\"local_only\":%0d,\"no_priority\":%0d,\"offchip_reads\":%0d,\"offchip_writes\":%0d,\"offchip_read_grants\":%0d,\"offchip_write_grants\":%0d,\"simulator_tile_bits\":%0d}",
+            px, py, cnt_offchip_tiles_written + cnt_evicted_tiles_written, cnt_offchip_tiles_read,
+            cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor, cnt_tiles_stored_onchip, cnt_evictions,
+            rg_peak_sets_used, freelist.capacity, pack(rg_local_only), pack(rg_no_priority),
+            cnt_oc_bram_reads, cnt_oc_bram_writes, cnt_oc_rd_grants, cnt_oc_wr_grants, valueOf(SizeOf#(Tile)));
         $display("OWNER_PIPELINE issued=%0d forwarded=%0d", cnt_owner_pipelined, cnt_owner_forwarded);
         $display("ISSUER_WINDOW overlap=%0d", cnt_accum_overlap);
         $display("OFFCHIP_TRANSACTIONS stores=%0d reads=%0d eviction_writes=%0d",
                  cnt_offchip_tiles_written, cnt_offchip_tiles_read, cnt_evicted_tiles_written);
         if (`PMU_PERF_COUNTERS_DISPLAY != 0) begin
-            UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
-            UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+            UInt#(64) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+            UInt#(64) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
             $display("+----------------------------------------------------------");
             $display("| PMU [%0d,%0d]  (%0d on-chip sets, %0d off-chip sets, %0d tiles/set)",
                      px, py, valueOf(SETS), valueOf(OFFCHIP_SETS), valueOf(FRAMES_PER_SET));
@@ -6111,7 +6144,7 @@ module mkBSV_PMU#(
                      cnt_lines_written, cnt_local_lines_written, cnt_offchip_lines_written, cnt_neighbor_lines_written);
             $display("| Lines read:       %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
                      cnt_lines_read, cnt_local_lines_read, cnt_offchip_lines_read, cnt_neighbor_lines_read);
-            UInt#(16) total_stored = cnt_tiles_stored_onchip + cnt_offchip_tiles_written
+            UInt#(64) total_stored = cnt_tiles_stored_onchip + cnt_offchip_tiles_written
                                    + cnt_tiles_sent_neighbor + cnt_tiles_recv_neighbor;
             $display("| Tiles stored:     %0d  (onchip: %0d, offchip: %0d, sent_nbr: %0d, recv_nbr: %0d)",
                      total_stored, cnt_tiles_stored_onchip, cnt_offchip_tiles_written,

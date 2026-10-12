@@ -458,7 +458,7 @@ impl NodeWorker {
                 "location request must have zero ready mask"
             );
             ensure!(
-                config[0] <= 64 - self.hello.width && config[1] <= 64 - self.hello.height,
+                config[0] <= 128 - self.hello.width && config[1] <= 128 - self.hello.height,
                 "location exceeds coordinate capacity"
             );
             if self.hello.protocol_version >= 7 {

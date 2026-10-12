@@ -17,10 +17,11 @@ class NeighborTopology:
     height: int
     standalone: tuple[tuple[int, int], ...]
     embedded: tuple[tuple[int, int], ...]
+    io: tuple[tuple[int, int], ...] = ()
 
     @property
     def endpoints(self):
-        return self.standalone + self.embedded
+        return self.standalone + self.embedded + self.io
 
     @property
     def routes(self):
@@ -79,6 +80,8 @@ def topology(design, node=None):
     the next MMU's B: the same neighbours the router grid gives them.
     """
     from design import DesignError
+    if node is None and design.mode == 'chiplet' and len(design.nodes()) == 1:
+        node = design.nodes()[0]
     nodes = [node] if node is not None else design.nodes()
     pmus = sorted((u for n in nodes for u in n.units('PMU')),
                   key=lambda u: (u.abs_y, u.abs_x))
@@ -111,12 +114,30 @@ def topology(design, node=None):
             raise DesignError(f'{design.name}: MMU ({mmu.abs_x},{mmu.abs_y}) '
                               'requires a PMU row below it in the same DAM node')
         embedded.extend(((cx,cy), (cx+1,cy), (cx,cy+1)))
-    endpoints = standalone+tuple(embedded)
+    io = []
+    if design.mode == 'chiplet':
+        # Every node is a whole chiplet. North/south IO occupy bottom-row
+        # holes; west IO occupy column 2 of odd rows. No routers are added.
+        ios = sorted((u for n in nodes for u in n.units('IO')),
+                     key=lambda u: (u.abs_y, u.abs_x))
+        if node is None:
+            # Global topology is only meaningful for non-chiplet designs.
+            raise DesignError('chiplet memory topology requires a node')
+        for u in ios:
+            if u.local_y == 0:
+                io.append((3*((u.local_x-1)//2), height-1))
+            elif u.local_x == 0:
+                io.append((2, u.local_y))
+            elif u.local_y == node.height-1:
+                io.append((3*((u.local_x-1)//2)+2, height-1))
+            else:
+                raise DesignError('chiplet IO PMUs require perimeter IO placement')
+    endpoints = standalone+tuple(embedded)+tuple(io)
     if len(set(endpoints)) != len(endpoints):
         raise DesignError(f'{design.name}: duplicate neighbor endpoint coordinates')
     if 3*width > 64 or height > 64:
         raise DesignError(f'{design.name}: expanded neighbor mesh exceeds 64x64 coordinates')
-    return NeighborTopology(3*width,height,standalone,tuple(embedded))
+    return NeighborTopology(3*width,height,standalone,tuple(embedded),tuple(io))
 
 
 def origin(design, node):
@@ -138,7 +159,7 @@ def closed_form_rows(grid):
     def occupied(x, y):
         return (y%2 == 0 and y < rows) or (y%2 == 1 and x%3 != 2) or (y == rows and x%3 == 1)
     expected = {(x,y) for y in range(grid.height) for x in range(grid.width) if occupied(x,y)}
-    return rows if expected == set(grid.endpoints) else None
+    return rows if expected == set(grid.standalone + grid.embedded) else None
 
 
 def adjacent(design, node, direction):

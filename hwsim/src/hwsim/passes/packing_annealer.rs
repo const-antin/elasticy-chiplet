@@ -63,6 +63,7 @@ pub struct PackingResult {
 
 struct Problem<'a> {
     ctx: GraphPackingCtx<'a>,
+    port_checker: port_assignment::CandidatePortChecker<'a>,
     templates: Vec<GroupTemplate>,
     edges: Vec<(usize, usize)>,
     neighbors: Vec<Vec<usize>>,
@@ -75,6 +76,9 @@ struct Problem<'a> {
     replay_anchors: HashSet<usize>,
     // Keys use stable vector indices, never process-global node/channel IDs.
     layouts: BTreeMap<Vec<usize>, Vec<Group>>,
+    // The graph is immutable during search. Avoid rescanning every node for
+    // the same closed PMU token loop on each candidate score.
+    token_channels: std::cell::RefCell<HashMap<Vec<usize>, HashSet<ChannelID>>>,
 }
 
 impl<'a> Problem<'a> {
@@ -169,6 +173,7 @@ impl<'a> Problem<'a> {
             }
         }
         Self {
+            port_checker: port_assignment::CandidatePortChecker::new(nodes),
             ctx,
             templates: hardware_groups(),
             edges,
@@ -181,6 +186,7 @@ impl<'a> Problem<'a> {
             replay_anchors: HashSet::new(),
             shared_placement_groups,
             layouts: BTreeMap::new(),
+            token_channels: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -238,6 +244,36 @@ impl<'a> Problem<'a> {
             }
         }
         self.reservations=reserved;
+        Ok(())
+    }
+
+    /// Leave local sites for buffers inserted after packing. This changes the
+    /// native packing budget, never the hardware capacity or chiplet owner.
+    /// A domain budget applies to all its shards in every phase; final phase
+    /// placement still validates the actual buffers and carried reservations.
+    fn reserve_owned_capacity(&mut self, json: &str) -> Result<(),String> {
+        let budgets: BTreeMap<u32,BTreeMap<String,usize>> = serde_json::from_str(json)
+            .map_err(|e|format!("invalid owned reservation JSON: {e}"))?;
+        let mut capacity=self.owner_capacity.clone();
+        for (domain, resources) in budgets {
+            if !capacity.keys().any(|(owner,_)|owner.domain==domain) {
+                return Err(format!("unknown reservation domain {domain}"));
+            }
+            for (name,count) in resources {
+                let ty=match name.as_str() {
+                    "PMU"=>TileType::PMU,"MMU"=>TileType::MMU,
+                    "CU"=>TileType::CU,"IO"=>TileType::IO,
+                    _=>return Err(format!("unknown reserved resource type {name}")),
+                };
+                for ((owner,kind),available) in capacity.iter_mut() {
+                    if owner.domain==domain && *kind==ty {
+                        *available=available.checked_sub(count).ok_or_else(||
+                            format!("domain {domain} reserves {count} {name}, capacity {available}"))?;
+                    }
+                }
+            }
+        }
+        self.owner_capacity=capacity;
         Ok(())
     }
 
@@ -357,8 +393,7 @@ impl<'a> Problem<'a> {
                     if !forward {
                         continue;
                     }
-                    if port_assignment::group_fits_ports(
-                        self.ctx.graph,
+                    if self.port_checker.fits(
                         &ordered,
                         &tpl.types,
                         MAX_PORTS,
@@ -420,12 +455,11 @@ impl<'a> Problem<'a> {
             if let Some(owner) = meta.chiplet_placement {
                 *owned.entry((phase, owner, ty)).or_insert(0usize) += 1;
             }
-            internal_tokens.extend(
+            let mut cached = self.token_channels.borrow_mut();
+            let channels = cached.entry(g.nodes.clone()).or_insert_with(||
                 crate::hwsim::passes::codegen_config::internal_pmu_token_channels(
-                    self.ctx.graph,
-                    &g.nodes,
-                ),
-            );
+                    self.ctx.graph, &g.nodes));
+            internal_tokens.extend(channels.iter().copied());
             for (stage, &n) in g.nodes.iter().enumerate() {
                 node_group[n] = gid;
                 node_stage[n] = stage;
@@ -481,14 +515,65 @@ impl<'a> Problem<'a> {
     }
 }
 
+// During initial seeding every candidate appends the SAME singleton node.
+// Group count, communication and all previous groups are therefore constant.
+// Only capacity, shared-placement type transitions and unused slots can differ.
+// Track those exactly instead of rebuilding whole-graph scores O(N^2) times.
+#[derive(Default)]
+struct SeedUsage {
+    usage: HashMap<(usize, TileType), usize>,
+    owned: HashMap<(usize, ChipletPlacement, TileType), usize>,
+    coloc: BTreeMap<usize, TileType>,
+}
+impl SeedUsage {
+    fn new(p: &Problem, groups: &[Group]) -> Self {
+        let mut result=Self { usage:p.reservations.clone(), ..Self::default() };
+        for group in groups { result.append(p,group); }
+        result
+    }
+    fn append(&mut self, p: &Problem, group: &Group) {
+        let ty=node_type_to_tile_type(&p.templates[group.template].types);
+        let phase=p.phase[group.nodes[0]];
+        *self.usage.entry((phase,ty)).or_default()+=1;
+        if let Some(owner)=p.ctx.graph[group.nodes[0]].get_meta().chiplet_placement {
+            *self.owned.entry((phase,owner,ty)).or_default()+=1;
+        }
+        for &n in &group.nodes {
+            if let Some(pg)=p.ctx.graph[n].get_meta().placement_group
+                .filter(|pg|p.shared_placement_groups.contains(pg)) {
+                self.coloc.insert(pg,ty);
+            }
+        }
+    }
+    fn key(&self,p:&Problem,group:&Group)->(usize,usize,usize) {
+        assert_eq!(group.nodes.len(),1);
+        let n=group.nodes[0]; let meta=p.ctx.graph[n].get_meta();
+        let ty=node_type_to_tile_type(&p.templates[group.template].types);
+        let phase=p.phase[n];
+        let mut overflow=usize::from(self.usage.get(&(phase,ty)).copied().unwrap_or(0)
+            >=p.capacity.get(&ty).copied().unwrap_or(0));
+        if let Some(owner)=meta.chiplet_placement {
+            overflow+=usize::from(self.owned.get(&(phase,owner,ty)).copied().unwrap_or(0)
+                >=p.owner_capacity.get(&(owner,ty)).copied().unwrap_or(0));
+        }
+        if let Some(pg)=meta.placement_group.filter(|pg|p.shared_placement_groups.contains(pg)) {
+            overflow+=usize::from(self.coloc.get(&pg).is_some_and(|previous|*previous!=ty));
+        }
+        (overflow,p.templates[group.template].types.len(),group.template)
+    }
+}
+
 // Exact-incumbent diagnostics deliberately reuse the production legality checks.
 fn snapshot_identity(p: &Problem, atomic: &[Group]) -> serde_json::Value {
     let mut reservations: Vec<_> = p.reservations.iter().map(|((ph,ty),n)| (*ph,format!("{ty:?}"),*n)).collect();
     reservations.sort();
+    let mut owned_capacity:Vec<_>=p.owner_capacity.iter().map(|((o,t),n)|
+        (o.domain,o.shard,o.grid_rows,o.grid_cols,format!("{t:?}"),*n)).collect();
+    owned_capacity.sort();
     let mut anchors: Vec<_> = p.replay_anchors.iter().copied().collect(); anchors.sort();
     let mut capacity:Vec<_>=p.capacity.iter().map(|(t,n)|(format!("{t:?}"),*n)).collect(); capacity.sort();
     serde_json::json!({"nodes":p.ctx.graph.iter().map(|n|format!("{n:?}")).collect::<Vec<_>>(),
-        "phase":p.phase,"reservations":reservations,"anchors":anchors,
+        "phase":p.phase,"reservations":reservations,"owned_capacity":owned_capacity,"anchors":anchors,
         "atomic":atomic.iter().map(|g|(&g.nodes,&p.templates[g.template].name)).collect::<Vec<_>>(),
         "fabric":capacity})
 }
@@ -527,6 +612,13 @@ fn repair_incumbent(p: &mut Problem, groups: &[Group], reserved: &HashSet<usize>
         for target in 0..groups.len() {
             if target==source || groups[target].nodes.iter().any(|n|reserved.contains(n))
                 || p.phase[groups[target].nodes[0]]!=p.phase[n] {continue;}
+            // Explicitly owned groups on other chiplets can never accept this
+            // node. Do not spend the bounded allocator budget on those sites.
+            let source_owner = p.ctx.graph[n].get_meta().chiplet_placement;
+            if groups[target].nodes.iter().any(|&i| {
+                let target_owner = p.ctx.graph[i].get_meta().chiplet_placement;
+                source_owner.is_some() && target_owner.is_some() && source_owner != target_owner
+            }) { continue; }
             if *budget==0 {return None;} *budget-=1; // Count rejected allocator probes too.
             let mut ids=groups[target].nodes.clone(); ids.push(n);
             for layout in p.layouts(ids) {
@@ -541,16 +633,42 @@ fn repair_incumbent(p: &mut Problem, groups: &[Group], reserved: &HashSet<usize>
         None
     }
     let initial=p.score(groups); let mut budget=100_000usize;
-    for source in 0..groups.len() {
-        let ids=&groups[source].nodes;
-        let phase=p.phase[ids[0]];
-        let ty=node_type_to_tile_type(&p.templates[groups[source].template].types);
-        let used=groups.iter().filter(|g|p.phase[g.nodes[0]]==phase && node_type_to_tile_type(&p.templates[g.template].types)==ty).count();
-        if used+p.reservations.get(&(phase,ty)).copied().unwrap_or(0)<=p.capacity.get(&ty).copied().unwrap_or(0) {continue;}
-        if ids.len()>3 || ids.iter().any(|n|reserved.contains(n)||!p.can_extract_node(*n)) {continue;}
-        if let Some(result)=evacuate(p,groups.to_vec(),source,ids,reserved,initial,&mut budget) {
-            eprintln!("Packing legal repair evacuated nodes {:?}: {:?} -> {:?}; probes={}",ids,initial,p.score(&result),100_000-budget);
-            return Some(result);
+    // Try every cheap whole-group retarget before spending the bounded
+    // search budget on evacuation of the first difficult group. Otherwise
+    // one unmovable IO reader hides legal metadata moves later in the list.
+    for retarget_only in [true, false] {
+        for source in 0..groups.len() {
+            let ids=&groups[source].nodes;
+            let phase=p.phase[ids[0]];
+            let ty=node_type_to_tile_type(&p.templates[groups[source].template].types);
+            let used=groups.iter().filter(|g|p.phase[g.nodes[0]]==phase && node_type_to_tile_type(&p.templates[g.template].types)==ty).count();
+            let global_overflow=used+p.reservations.get(&(phase,ty)).copied().unwrap_or(0)>p.capacity.get(&ty).copied().unwrap_or(0);
+            let owner_overflow=p.ctx.graph[ids[0]].get_meta().chiplet_placement.is_some_and(|owner| {
+                let owned=groups.iter().filter(|g|p.phase[g.nodes[0]]==phase
+                    && p.ctx.graph[g.nodes[0]].get_meta().chiplet_placement==Some(owner)
+                    && node_type_to_tile_type(&p.templates[g.template].types)==ty).count();
+                owned>p.owner_capacity.get(&(owner,ty)).copied().unwrap_or(0)
+            });
+            if !global_overflow && !owner_overflow {continue;}
+            if ids.iter().any(|n|reserved.contains(n)) {continue;}
+            // A legal template change can free a scarce local IO site without
+            // moving any operator or touching its chiplet/phase/atomic membership.
+            if retarget_only {
+            for alternative in p.layouts(ids.clone()) {
+                if budget==0 {return None;} budget-=1;
+                let mut trial=groups.to_vec();trial[source]=alternative;
+                if p.score(&trial).overflow<initial.overflow {
+                    eprintln!("Packing legal repair retargeted group {source}: {:?} -> {:?}",initial,p.score(&trial));
+                    return Some(trial);
+                }
+            }
+            continue;
+            }
+            if ids.len()>3 || ids.iter().any(|n|!p.can_extract_node(*n)) {continue;}
+            if let Some(result)=evacuate(p,groups.to_vec(),source,ids,reserved,initial,&mut budget) {
+                eprintln!("Packing legal repair evacuated nodes {:?}: {:?} -> {:?}; probes={}",ids,initial,p.score(&result),100_000-budget);
+                return Some(result);
+            }
         }
     }
     eprintln!("Packing legal repair found no improvement in {} probes",100_000-budget);
@@ -585,6 +703,10 @@ pub fn pack(
         p.reserve_context_capacity(&json)?;
         eprintln!("Packing context carry reservations: {json}");
     }
+    if let Ok(json)=std::env::var("HWSIM_PACK_OWNER_RESERVATIONS") {
+        p.reserve_owned_capacity(&json)?;
+        eprintln!("Packing per-chiplet domain headroom: {json}");
+    }
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
     let atomic = groups.clone();
@@ -597,26 +719,20 @@ pub fn pack(
         p.pin_replay_cores(&cores);
         groups.extend(cores);
     }
+    let replay=std::env::var("HWSIM_PACK_REPLAY_SNAPSHOT").ok();
     let assigned: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
-    for n in 0..nodes.len() {
+    let mut seed_usage=SeedUsage::new(&p,&groups);
+    for n in 0..if replay.is_some() { 0 } else { nodes.len() } {
         if assigned.contains(&n) { continue; }
         let candidates = p.layouts(vec![n]);
-        let Some(g) = candidates.into_iter().min_by_key(|g| {
-            let mut trial = groups.clone();
-            trial.push(g.clone());
-            (
-                p.score(&trial),
-                p.templates[g.template].types.len(),
-                g.template,
-            )
-        }) else {
+        let Some(g) = candidates.into_iter().min_by_key(|g| seed_usage.key(&p,g)) else {
             return Err(format!(
                 "operator {n} cannot fit any hardware template's slots and ports"
             ));
         };
+        seed_usage.append(&p,&g);
         groups.push(g);
     }
-    let replay=std::env::var("HWSIM_PACK_REPLAY_SNAPSHOT").ok();
     if let Some(path)=&replay {
         let value:serde_json::Value=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         if let Ok(pb)=std::env::var("HWSIM_PACK_SOURCE_PB") {
@@ -738,11 +854,13 @@ pub fn pack(
         eprintln!("Saved packing incumbent {path}: {best_score:?}");
     }
     if std::env::var("HWSIM_PACK_REPAIR_INCUMBENT").as_deref()==Ok("1") && best_score.overflow>0 {
-        if let Some(repaired)=repair_incumbent(&mut p,&best,&reserved) {
+        for _ in 0..best_score.overflow.min(64) {
+            let Some(repaired)=repair_incumbent(&mut p,&best,&reserved) else {break;};
             best=repaired; best_score=p.score(&best);
             if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
                 save_snapshot(&p,&atomic,&best,&format!("{path}.repaired.json"),config)?;
             }
+            if best_score.overflow==0 {break;}
         }
     }
     best.sort_by_key(|g| *g.nodes.iter().min().unwrap());
@@ -763,12 +881,19 @@ pub fn pack(
         // The scalar overflow includes both resource demand and cross-context
         // co-location type conflicts. Expose which constraint actually failed.
         let mut demand = BTreeMap::new();
+        let mut owner_demand = BTreeMap::new();
         let mut shared_types: BTreeMap<usize, std::collections::BTreeSet<String>> = BTreeMap::new();
         for (_, ids, types) in &groups {
             let ty = node_type_to_tile_type(types);
             let key = (p.phase[ids[0]], format!("{ty:?}"));
             let entry = demand.entry(key).or_insert((0usize, *p.capacity.get(&ty).unwrap_or(&0)));
             entry.0 += 1;
+            if let Some(owner)=nodes[ids[0]].get_meta().chiplet_placement {
+                let key=(p.phase[ids[0]],owner.domain,owner.shard,format!("{ty:?}"));
+                let entry=owner_demand.entry(key).or_insert((0usize,
+                    *p.owner_capacity.get(&(owner,ty)).unwrap_or(&0)));
+                entry.0+=1;
+            }
             for &id in ids {
                 if let Some(pg) = nodes[id].get_meta().placement_group.filter(|pg| p.shared_placement_groups.contains(pg)) {
                     shared_types.entry(pg).or_default().insert(format!("{ty:?}"));
@@ -782,6 +907,11 @@ pub fn pack(
         for ((phase, ty), (used, available)) in demand {
             let reserved=p.reservations.iter().filter(|((ph,t),_)|*ph==phase&&format!("{t:?}")==ty).map(|(_,n)|*n).sum::<usize>();
             eprintln!("Packing demand: phase={phase} type={ty} used={used} reserved={reserved} capacity={available} excess={}", (used+reserved).saturating_sub(available));
+        }
+        for ((phase,domain,shard,ty),(used,available)) in owner_demand {
+            if used>available {
+                eprintln!("Packing owner overflow: phase={phase} domain={domain} shard={shard} type={ty} used={used} capacity={available}");
+            }
         }
         for (pg, types) in shared_types.into_iter().filter(|(_, types)| types.len() > 1) {
             eprintln!("Packing co-location conflict: placement_group={pg} types={types:?}");
@@ -817,6 +947,37 @@ mod tests {
     }
 
     #[test]
+    fn singleton_seed_ranking_matches_full_score_with_owners_and_colocation() {
+        let mut nodes=chain(&(0..96).map(|i|i%3).collect::<Vec<_>>());
+        for (i,node) in nodes.iter_mut().enumerate() {
+            node.get_meta_mut().placement_group=Some(i/4);
+            node.get_meta_mut().chiplet_placement=Some(ChipletPlacement { domain:0, shard:(i%2) as u32, ..Default::default() });
+        }
+        let fabric=crate::hwsim::passes::fabric::default_fabric();
+        let mut p=Problem::new(&nodes,&fabric,&[]);
+        // Exercise both capacity overflow and carried reservations.
+        for capacity in p.capacity.values_mut() { *capacity=2; }
+        p.reservations.insert((0,TileType::CU),1);
+        let mut groups=Vec::new();
+        let mut usage=SeedUsage::new(&p,&groups);
+        let mut compared=0;
+        for n in 0..nodes.len() {
+            let candidates=p.layouts(vec![n]);
+            let key_full=|g:&Group| {
+                let mut trial=groups.clone();trial.push(g.clone());
+                (p.score(&trial),p.templates[g.template].types.len(),g.template)
+            };
+            for a in &candidates { for b in &candidates {
+                assert_eq!(usage.key(&p,a).cmp(&usage.key(&p,b)),key_full(a).cmp(&key_full(b)));
+                compared+=1;
+            }}
+            let chosen=candidates.into_iter().min_by_key(|g|usage.key(&p,g)).unwrap();
+            usage.append(&p,&chosen);groups.push(chosen);
+        }
+        assert!(compared>96);
+    }
+
+    #[test]
     fn bounded_repair_evacuates_group_without_changing_nodes_or_atomic_core() {
         let nodes=chain(&[0,0]);
         let fabric=CgraFabric::new(vec![vec![TileType::IO]]);
@@ -829,6 +990,50 @@ mod tests {
         let mut ids:Vec<_>=repaired.iter().flat_map(|g|g.nodes.iter().copied()).collect(); ids.sort();
         assert_eq!(ids,vec![0,1]);
         for g in repaired {assert!(p.layouts(g.nodes.clone()).contains(&g));}
+    }
+
+    #[test]
+    fn bounded_repair_handles_local_owner_overflow_with_spare_global_capacity() {
+        let mut nodes=chain(&[0,0]);
+        let owner=ChipletPlacement {domain:0,shard:0,grid_rows:1,grid_cols:2};
+        for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
+        let fabric=crate::hwsim::passes::fabric::chiplet_fabric(2,1,1,1.0);
+        let mut p=Problem::new(&nodes,&fabric,&[]);
+        p.owner_capacity.insert((owner,TileType::IO),1);
+        let groups:Vec<_>=(0..2).map(|n|p.layouts(vec![n]).into_iter()
+            .find(|g|node_type_to_tile_type(&p.templates[g.template].types)==TileType::IO).unwrap()).collect();
+        assert!(p.capacity[&TileType::IO]>=2);
+        assert_eq!(p.score(&groups).overflow,1);
+        assert!(repair_incumbent(&mut p,&groups,&HashSet::from([0,1])).is_none());
+        let repaired=repair_incumbent(&mut p,&groups,&HashSet::new()).unwrap();
+        assert_eq!(p.score(&repaired).overflow,0);
+        for group in repaired {assert!(p.layouts(group.nodes.clone()).contains(&group));}
+    }
+
+    #[test]
+    fn owned_headroom_repackages_without_changing_hardware_or_ownership() {
+        let mut nodes=chain(&[2,2]);
+        let owner=ChipletPlacement {domain:1,shard:0,grid_rows:1,grid_cols:2};
+        for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
+        let fabric=crate::hwsim::passes::fabric::chiplet_fabric(2,1,4,1.0);
+        let mut p=Problem::new(&nodes,&fabric,&[]);
+        let hardware_capacity=p.capacity.clone();
+        let local=p.owner_capacity[&(owner,TileType::PMU)];
+        let groups:Vec<_>=(0..2).map(|n|p.layouts(vec![n]).into_iter()
+            .find(|g|node_type_to_tile_type(&p.templates[g.template].types)==TileType::PMU).unwrap()).collect();
+        assert_eq!(p.score(&groups).overflow,0);
+        let budget=serde_json::json!({"1":{"PMU":local-1}}).to_string();
+        p.reserve_owned_capacity(&budget).unwrap();
+        assert_eq!(p.capacity,hardware_capacity);
+        assert_eq!(p.score(&groups).overflow,1);
+        let repaired=repair_incumbent(&mut p,&groups,&HashSet::new()).unwrap();
+        assert_eq!(p.score(&repaired).overflow,0);
+        assert!(p.ctx.graph.iter().all(|n|n.get_meta().chiplet_placement==Some(owner)));
+        let before=p.owner_capacity.clone();
+        for bad in [r#"{"9":{"PMU":1}}"#,r#"{"1":{"PMU":999}}"#,r#"{"1":{"NOPE":1}}"#] {
+            assert!(p.reserve_owned_capacity(bad).is_err());
+            assert_eq!(p.owner_capacity,before);
+        }
     }
 
     #[test]
@@ -1006,8 +1211,7 @@ mod tests {
         let mut nodes = chain(&[0; 3]);
         let owner = ChipletPlacement {
             domain: 0,
-            shard: 0,
-        };
+            shard: 0, grid_rows: 0, grid_cols: 0 };
         for n in nodes.iter_mut().take(2) {
             n.get_meta_mut().chiplet_placement = Some(owner);
         }

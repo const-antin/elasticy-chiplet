@@ -39,7 +39,7 @@ def hardware_geometry(build_definitions):
     n = int(defines.get("CHIPLET_GRID_N", "1"))
     x = int(defines.get("CHIPLET_GRID_X", "2"))
     y = int(defines.get("CHIPLET_GRID_Y", "2"))
-    if min(n, x, y) <= 0 or x * (2*n+1) > 64 or y * (2*n+2) > 64:
+    if min(n, x, y) <= 0 or x * (2*n+1) > 128 or y * (2*n+2) > 128:
         raise ValueError("invalid chiplet grid or global coordinate overflow")
     return n, x, y, True
 
@@ -132,6 +132,7 @@ def gen_cu_coords(n):
 
 TAG_TO_TILE = {
     "IO_3META":            "IO",
+    "IO_3META_PMU":        "IO",
     "PMU_3META_COMPUTE":   "PMU",
     "MATMUL_2BUF_1BUF":   "MMU",
     "COMPUTE_DIRECT":      "CU",
@@ -576,6 +577,7 @@ def check_cross_edge_budget(configs, n):
 # the Reconfigurable_*.bsv group modules).
 PIPELINE = {
     "IO_3META":          ["io1", "mu1", "mu2", "mu3"],
+    "IO_3META_PMU":      ["io1", "mu1", "mu2", "mu3", "pmu1"],
     "PMU_3META_COMPUTE": ["pmu1", "mu1", "mu2", "mu3", "cu1"],
     "MATMUL_2BUF_1BUF": ["pmu1", "pmu2", "mmu1", "cu1", "pmu3"],
     "META_CHAIN_3":      ["mu1", "mu2", "mu3"],

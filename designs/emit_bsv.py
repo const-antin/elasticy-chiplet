@@ -102,6 +102,8 @@ def emit(design: Design, node: Node) -> str:
         f'typedef {len(neighbors.endpoints)} LAYOUT_NUM_NEIGHBOR_ENDPOINTS;',
         '',
         CHIP_BEGIN,
+        f'typedef {design.width} LAYOUT_GLOBAL_IC_WIDTH;',
+        f'typedef {design.height} LAYOUT_GLOBAL_IC_HEIGHT;',
         '// The chip the slice belongs to; set_location supplies the slice origin.',
         f'typedef {chip.width} LAYOUT_CHIP_NEIGHBOR_WIDTH;',
         f'typedef {chip.height} LAYOUT_CHIP_NEIGHBOR_HEIGHT;',
@@ -125,7 +127,12 @@ def emit(design: Design, node: Node) -> str:
         name = f'layout_{prefix}_neighbor' if prefix != 'endpoint' else 'layout_neighbor_endpoint'
         lines.append(_table(name + '_x', [x for x,y in coords]))
         lines.append(_table(name + '_y', [y for x,y in coords]))
+    # Production PMUTypes uses the checked closed-form route. Keep the dense
+    # table available for profiling patches without asking BSC to type-check
+    # an unused quadratic-size lookup in every normal node build.
+    lines.append('`ifdef LAYOUT_DENSE_ROUTE_TABLE')
     lines.append(_table('layout_neighbor_route', list(neighbors.routes)))
+    lines.append('`endif')
     lines.append(_table('layout_neighbor_flags', list(neighbors.flags)))
     lines.append(_table('layout_neighbor_slot_endpoint', list(neighbors.slots)))
     lines.append(_table('layout_neighbor_slot_occupied', [int(i >= 0) for i in neighbors.slots]))

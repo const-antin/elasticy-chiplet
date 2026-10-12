@@ -1,3 +1,4 @@
+`include "ChipletIO.bsvh"
 import Interconnect::*;
 `ifndef HYBRID_VC
 import VCInterconnect::*;
@@ -14,6 +15,7 @@ import Reconfigurable_COMPUTE_DIRECT::*;
 import Reconfigurable_MATMUL_2BUF_1BUF::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
 import Reconfigurable_IO_3META::*;
+import Reconfigurable_IO_3META_PMU::*;
 import Routing::*;
 import SpecialFIFOs::*;
 import FIFONto1::*;
@@ -139,6 +141,12 @@ interface ModernHeteroSystem;
     interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_bottom;
 `endif
 endinterface
+
+`ifdef CHIPLET_IO_PMU
+typedef ReconfigurableIO_3META_PMU IOGroup;
+`else
+typedef ReconfigurableIO_3META IOGroup;
+`endif
 
 Integer n_io  = valueOf(NUM_IO);
 Integer n_cu  = valueOf(NUM_CU);
@@ -294,7 +302,14 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         if (e < valueOf(NUM_PMU)) begin
             Integer y = e / valueOf(NUM_PMUS_X);
             return 3 * (e % valueOf(NUM_PMUS_X)) + ((y % 2 == 0 && y < 2 * n) ? 2 : 1);
-        end else begin
+        end
+`ifdef CHIPLET_IO_PMU
+        else if (e >= valueOf(NUM_PMU) + 3*valueOf(NUM_MMU)) begin
+            Integer i = e - valueOf(NUM_PMU) - 3*valueOf(NUM_MMU);
+            return i < n ? 3*i : (i < 2*n ? 2 : 3*(i-2*n)+2);
+        end
+`endif
+        else begin
             Integer m = (e - valueOf(NUM_PMU)) / 3;
             Integer b = (e - valueOf(NUM_PMU)) % 3;
             return 3 * (m % n) + (b == 1 ? 1 : 0);
@@ -302,6 +317,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endfunction
     function Integer spill_y(Integer e);
         if (e < valueOf(NUM_PMU)) return e / valueOf(NUM_PMUS_X);
+`ifdef CHIPLET_IO_PMU
+        else if (e >= valueOf(NUM_PMU) + 3*valueOf(NUM_MMU)) begin
+            Integer i = e - valueOf(NUM_PMU) - 3*valueOf(NUM_MMU);
+            return (i >= n && i < 2*n) ? 2*(i-n)+1 : 2*n;
+        end
+`endif
         else begin
             Integer m = (e - valueOf(NUM_PMU)) / 3;
             Integer b = (e - valueOf(NUM_PMU)) % 3;
@@ -326,10 +347,20 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
 
     // IO units (off-chip credit client ids 0 .. n_io-1)
+`ifdef CHIPLET_IO_PMU
+    Vector#(NUM_IO, ReconfigurableIO_3META_PMU) io_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
+        Integer e = valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i;
+        io_units[i] <- mkReconfigurableIO_3META_PMU(
+            Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) },
+            Location { x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e)) }, spill_flags(e));
+    end
+`else
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
         io_units[i] <- mkReconfigurableIO_3META(Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) });
     end
+`endif
 
     // CU (Compute) units
     Vector#(NUM_CU, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
@@ -405,6 +436,10 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
         for (Integer b = 0; b < 3; b = b + 1)
             spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_units[i].spill_ports[b];
+`ifdef CHIPLET_IO_PMU
+    for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1)
+        spill_units[valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i] = io_units[i].spill_port;
+`endif
 
 `ifdef USE_CACHE_MEMORY
 `ifndef CACHE_LOCAL_L2
@@ -855,16 +890,16 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         spill_bottoms[x] <- mkSpillEdge(noc_mesh.edge_bottom[x], x, nh - 1, 0);
     end
 
-    function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
-    function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
+    function Get#(AddressRequest) io_memory_requests(IOGroup io) = io.memory_requests;
+    function Put#(Tile) io_memory_responses(IOGroup io) = io.memory_responses;
 
     // Location is a one-time transaction propagated before any configuration.
     // Constructor arguments above remain static: no Reg is passed through a
     // synthesized module boundary (which Bluesim does not support).
     function Action relocate(UInt#(32) x, UInt#(32) y, UInt#(32) scheduler_x, UInt#(32) scheduler_y);
       action
-        if (x > fromInteger(64 - valueOf(HETERO_IC_WIDTH)) ||
-            y > fromInteger(64 - valueOf(HETERO_IC_HEIGHT))) begin
+        if (x > fromInteger(valueOf(IC_MAX_WIDTH) - valueOf(HETERO_IC_WIDTH)) ||
+            y > fromInteger(valueOf(IC_MAX_HEIGHT) - valueOf(HETERO_IC_HEIGHT))) begin
             $display("FAIL: chiplet location exceeds coordinate capacity (%0d,%0d)", x, y);
             $finish(1);
         end
@@ -915,7 +950,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     method Action write_config(AnyGroupConfig cfg) if (location_set);
         case (cfg) matches
             tagged Tag_IO_3META .c:
+`ifdef CHIPLET_IO_PMU
+                for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(withIOPMU(c), c.ready);
+            tagged Tag_IO_3META_PMU .c:
                 for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(c, c.ready);
+`else
+                for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(c, c.ready);
+            tagged Tag_IO_3META_PMU .c:
+                $fatal(1, "IO_3META_PMU requires a chiplet build");
+`endif
             tagged Tag_COMPUTE_DIRECT .c:
                 for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].write_config(c, c.ready);
             tagged Tag_MATMUL_2BUF_1BUF .c:

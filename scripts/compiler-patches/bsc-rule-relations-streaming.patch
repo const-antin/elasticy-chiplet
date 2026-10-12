@@ -1,0 +1,30 @@
+--- a/src/comp/AScheduleInfo.hs
++++ b/src/comp/AScheduleInfo.hs
+@@ -27,7 +27,7 @@
+ 
+ import qualified Data.Map as M
+ import qualified Data.Set as S
+-import Data.List(intersperse)
++import Data.List(intersperse, foldl')
+ import Util(thd)
+ import Eval
+ 
+@@ -300,8 +300,16 @@
+ rrdbFromList :: [((ARuleId,ARuleId),Bool,(Maybe RuleRelationInfo))] ->
+                 RuleRelationDB
+ rrdbFromList xs =
+-    let dset = S.fromList [ k | (k,True,_) <- xs ]
+-        cmap = M.fromList [ (k,rri) | (k,_,(Just rri)) <- xs ]
++    -- The input can enumerate every pair of rules. Building each table in
++    -- a separate pass retains that entire quadratic list for the other pass.
++    -- Consume each relation once and force both table updates before advancing.
++    let add (dset, cmap) (k, disjoint, minfo) =
++            let dset' = if disjoint then S.insert k dset else dset
++                cmap' = case minfo of
++                            Nothing -> cmap
++                            Just rri -> M.insert k rri cmap
++            in dset' `seq` cmap' `seq` (dset', cmap')
++        (dset, cmap) = foldl' add (S.empty, M.empty) xs
+     in RuleRelationDB dset cmap
+ 
+ instance Show RuleRelationDB where

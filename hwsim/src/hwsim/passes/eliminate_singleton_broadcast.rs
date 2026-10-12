@@ -10,7 +10,8 @@
 //! nothing. A `Broadcast` with *zero* live outputs is simply dead code. In
 //! both cases the node costs a real tile for zero benefit, so this pass
 //! deletes it and rewires its sole surviving consumer (if any) directly to
-//! the `Broadcast`'s own producer edge.
+//! the `Broadcast`'s own producer edge. Distributed-tree injection anchors are
+//! retained so their original tile co-location constraints are not erased.
 //!
 //! # When to run
 //!
@@ -62,6 +63,9 @@ impl EliminateSingletonBroadcastPass {
                         .copied()
                         .filter(|o| consumed.contains(o))
                         .collect();
+                    // A live root may now only inject into a distributed receiver tree.
+                    // Retain its explicit cross-context tile pin even though it has one output.
+                    if live.len() == 1 && bc.routing_anchor { continue; }
                     if live.len() <= 1 {
                         dead_ids.insert(bc.id);
                         if let Some(only_live) = live.first() {
@@ -132,7 +136,9 @@ mod tests {
         let producer_out = EdgeID::new();
         let bc_out = EdgeID::new();
 
-        let bc = Broadcast::new(producer_out, vec![bc_out]);
+        let mut bc = Broadcast::new(producer_out, vec![bc_out]);
+        // Ordinary protobuf color/co-location metadata is not a routing anchor.
+        bc.meta.placement_group = Some(42);
         let consumer = Printer::new(bc_out);
 
         let nodes: Vec<Box<dyn Node>> = vec![Box::new(bc), Box::new(consumer)];

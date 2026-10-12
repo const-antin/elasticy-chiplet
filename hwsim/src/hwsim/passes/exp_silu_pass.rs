@@ -42,6 +42,7 @@ impl SiluToExpPass {
         let x_for_neg = ChannelID::new();
         let x_for_mul = ChannelID::new();
         nodes_vec.push(Box::new(Broadcast {
+            routing_anchor: false,
             input: x_in,
             outputs: vec![x_for_neg, x_for_mul],
             id, meta: NodeMeta::default(), tile_size: tile.clone(),

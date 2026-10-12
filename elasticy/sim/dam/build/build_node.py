@@ -31,9 +31,9 @@ def system_source_slots(design):
     return 4 * sum(sum(node.counts().values()) for node in design.nodes())
 
 
-def memory_endpoints(node) -> int:
-    """Memory endpoints a node holds: standalone PMUs plus three buffers per MMU."""
-    return sum(1 if t == 'PMU' else 3 if t == 'MMU' else 0 for row in node.tiles for t in row)
+def memory_endpoints(node, *, io_pmu: bool = False) -> int:
+    """Memory endpoints: standalone PMUs, three per MMU, and one per chiplet IO."""
+    return sum(1 if t == 'PMU' or (t == 'IO' and io_pmu) else 3 if t == 'MMU' else 0 for row in node.tiles for t in row)
 
 
 # On-chip sets per endpoint that a build provisions (SETS_C in Parameters.bsv).
@@ -53,7 +53,7 @@ def cache_flags(design, *, l2_bypass: bool = False):
     L2 at all, which is a separate bypass model of the L2 node only.
     Write-validate allocation is feat/cache-banked's validated policy.
     """
-    endpoints = sum(memory_endpoints(n) for n in design.nodes())
+    endpoints = sum(memory_endpoints(n, io_pmu=design.mode == 'chiplet') for n in design.nodes())
     per_endpoint = 8 * BUILT_PMU_SETS
     flags = ['-D', 'CACHE_NO_FETCH_WA', '-D', f'CACHE_CHIP_ENDPOINTS={endpoints}',
              '-D', f'CACHE_L1_TILES={per_endpoint}']
@@ -183,8 +183,8 @@ def main():
         args.grid_x, args.grid_y = design.grid_x, design.grid_y
         if args.transport_mode == 'hybrid' and system_source_slots(design) == 0:
             parser.error('hybrid designs require at least one resource unit (source ports)')
-    elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 64 or args.grid_y*(2*args.grid_n+2) > 64:
-        parser.error('compiled global topology must fit 64x64')
+    elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 128 or args.grid_y*(2*args.grid_n+2) > 128:
+        parser.error('compiled global topology must fit 128x128')
     if args.l2_node:
         # Nominal 1x1, matching damL2Begin. The L2 has no tiles, no mesh links
         # and no spill slice; the seams sit above the reserved mesh lanes.
@@ -219,6 +219,7 @@ def main():
               'transport_mode': int(args.transport_mode == 'hybrid'),
               'grid_x': args.grid_x, 'grid_y': args.grid_y,
               'cache_memory': bool(args.cache_memory),
+              'io_pmu': design.mode == 'chiplet' if design else True,
               'cache_pmu_trace': bool(os.environ.get('CACHE_PMU_TRACE')),
               'cache_cfg': os.environ.get('CACHE_CFG'),
               'l2_node': bool(args.l2_node),
@@ -260,6 +261,8 @@ def main():
         (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
         source_roots.append(layout_dir)
         layout_flags = ['-D', 'NODE_LAYOUT']
+        if design.mode == 'chiplet':
+            layout_flags += ['-D', 'CHIPLET_IO_PMU']
         if args.cache_memory:
             # The seam carries a GLOBAL PMU id so PMUs in different nodes cannot
             # alias each other in the shared L2. It is derived from the PMU's
@@ -274,7 +277,7 @@ def main():
             # count. Some ports go unused when nodes hold different numbers of
             # PMUs; a dense map would need chip geometry inside the seam, which
             # is what this arrangement exists to avoid.
-            per_node = max(memory_endpoints(n) for n in design.nodes())
+            per_node = max(memory_endpoints(n, io_pmu=design.mode == 'chiplet') for n in design.nodes())
             chip_pmus = len(design.nodes()) * per_node
             layout_flags += ['-D', f'CACHE_CHIP_HEIGHT={len(design.grid)}',
                              '-D', f'CACHE_CHIP_WIDTH={len(design.grid[0])}',
@@ -356,13 +359,11 @@ def main():
         common += ['-steps', '400000000', '-steps-max-intervals', '80']
     if args.transport_mode == 'hybrid':
         common += ['-D', 'HYBRID_VC']
-        if design is not None:
-            common += ['-D', f'HYBRID_SYSTEM_SOURCE_SLOTS={system_source_slots(design)}']
     if args.l2_node:
         # No NODE_LAYOUT: the L2 derives nothing from a local tile map, and
         # asking for one would require a generated NodeLayout it has no use
         # for. L2MUX_NUM_PMU comes from CACHE_CHIP_NUM_PMU instead.
-        per_node = max(memory_endpoints(n) for n in design.nodes())
+        per_node = max(memory_endpoints(n, io_pmu=design.mode == 'chiplet') for n in design.nodes())
         common += ['-D', 'USE_CACHE_MEMORY',
                    '-D', f'CACHE_CHIP_NUM_PMU={len(design.nodes()) * per_node}',
                    '-D', f'CACHE_PMUS_PER_NODE={per_node}',
@@ -383,7 +384,7 @@ def main():
     subprocess.run([bsc, *common, '-u', '-aggressive-conditions', '-g', top, str(source)],
                    cwd=build, check=True)
     obj = build / 'node_bridge.o'
-    subprocess.run([compiler, '-std=c++17', '-O2', '-fPIC', '-c',
+    subprocess.run([compiler, '-std=c++17', '-O2', '-fPIC', '-DDAM_BLUESIM_FILE_PATHS', '-c',
                     str(ROOT / 'native/node_bridge.cpp'), '-o', str(obj)], check=True)
     env = dict(os.environ, CXX=str(ELASTICY / 'sim/dam/build/cxx_wrapper.py'),
                DAM_CXX=compiler, DAM_BUILD_JOBS=str(args.jobs), DAM_LINK_MODE=args.link_mode)

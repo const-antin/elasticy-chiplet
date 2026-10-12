@@ -130,6 +130,7 @@ impl ReassembleToTreePass {
         );
 
         nodes_vec.push(Box::new(Broadcast {
+            routing_anchor: false,
             input: sel,
             outputs: selector_wires,
             id: id_ctr,

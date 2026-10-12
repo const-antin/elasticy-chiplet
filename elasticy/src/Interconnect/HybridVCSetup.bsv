@@ -40,9 +40,9 @@ function HybridControl setupReverse(HybridControl c, Location here, HybridContro
     return c;
 endfunction
 
-// Size pending_capacity for all live source ports in the legal topology. A
-// too-small table is an admission-contract error (fatal in the primitive),
-// never a reason to hold a failed setup ahead of route cleanup in class 0.
+// Pending capacity is local metadata storage. When full, return fallback
+// without registering a waiter; the source retries after a bounded delay.
+// Never hold a failed setup ahead of route cleanup in class 0.
 // A continuation cannot leave this queue until the data router acknowledges
 // the corresponding metadata update. No payload storage is allocated here.
 typedef struct {
@@ -63,7 +63,11 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     Vector#(2, FIFOF#(HybridSetupUpdate)) updates <- replicateM(mkSizedFIFOF(1));
     Vector#(2, Reg#(Bool)) applied <- replicateM(mkReg(False));
     Vector#(2, RWire#(HybridSetupUpdate)) update_heads <- replicateM(mkRWire);
-    PulseWire binding_acked <- mkPulseWire;
+    // Capture the class selected by the public handshake. Re-evaluating
+    // reverse_update in the acknowledgement rule can select a different
+    // class when an already-applied reverse continuation departs while a
+    // forward cleanup is acknowledged in the same cycle.
+    RWire#(Bool) binding_acked <- mkRWire;
     for (Integer cls = 0; cls < 2; cls = cls + 1)
         rule snapshot_update;
             update_heads[cls].wset(updates[cls].first);
@@ -75,8 +79,8 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     // work in a rule, avoiding a method/rule scheduling cycle with allocation
     // readers. These assertions require every accepted pulse to be serviced.
     (* fire_when_enabled, no_implicit_conditions *)
-    rule acknowledge_binding (binding_acked && (reverse_update || forward_update));
-        if (reverse_update) begin
+    rule acknowledge_binding (binding_acked.wget matches tagged Valid .reverse_class);
+        if (reverse_class) begin
             let op = fromMaybe(?, update_heads[1].wget);
             for (Integer d = 0; d < 4; d = d + 1)
                 if (op.update.incoming == unpack(fromInteger(d))) begin
@@ -86,7 +90,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
                     else banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
                 end
             applied[1] <= True;
-        end else if (forward_update) begin
+        end else begin
             let op = fromMaybe(?, update_heads[0].wget);
             for (Integer d = 0; d < 4; d = d + 1)
                 if (op.update.incoming == unpack(fromInteger(d)))
@@ -155,9 +159,14 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
                     outputs[0].enq(c);
                 end
             end else begin
-                c.waiter = here;
-                pending.enq(HybridPending {key: c.key, setup_id: c.setup_id, age: c.age,
-                    incoming: unpack(fromInteger(d)), armed: False, control: c});
+                // A failed setup never waits at its own source, so that
+                // address unambiguously denotes source-managed retry.
+                c.waiter = c.key.source;
+                if (pending.can_enq(c.key)) begin
+                    c.waiter = here;
+                    pending.enq(HybridPending {key: c.key, setup_id: c.setup_id, age: c.age,
+                        incoming: unpack(fromInteger(d)), armed: False, control: c});
+                end
                 outputs[1].enq(setupReverse(c, here, HFallback));
             end
             inputs[0].deq;
@@ -256,7 +265,8 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
             else return fromMaybe(?, update_heads[0].wget).update;
         endmethod
         method Action ack;
-            binding_acked.send;
+            if (reverse_update || forward_update)
+                binding_acked.wset(reverse_update);
         endmethod
     endinterface
 endmodule

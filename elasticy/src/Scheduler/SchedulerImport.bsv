@@ -12,6 +12,12 @@ module mkIOScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, Rec
 endmodule
 
 (* synthesize *)
+module mkIOPMUScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_PMU_Config));
+    let sc <- mkSchedulerCore(location);
+    return sc;
+endmodule
+
+(* synthesize *)
 module mkCUScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
     let sc <- mkSchedulerCore(location);
     return sc;

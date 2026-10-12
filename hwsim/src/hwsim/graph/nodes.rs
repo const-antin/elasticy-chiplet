@@ -11,10 +11,22 @@ pub type EdgeID = ChannelID;
 pub type NodeID = usize;
 
 /// Logical ownership, independent of execution context and physical coordinates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ChipletPlacement {
     pub domain: u32,
     pub shard: u32,
+    /// Optional row-major logical grid; zero dimensions preserve legacy placement.
+    pub grid_rows: u32,
+    pub grid_cols: u32,
+}
+impl PartialEq for ChipletPlacement {
+    fn eq(&self, other: &Self) -> bool { (self.domain, self.shard) == (other.domain, other.shard) }
+}
+impl Eq for ChipletPlacement {}
+impl std::hash::Hash for ChipletPlacement {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&(self.domain, self.shard), state);
+    }
 }
 
 use crate::hwsim::graph::tile::SymTileDim;
@@ -58,10 +70,17 @@ impl Default for NodeMeta {
 pub fn merged_chiplet_placement<'a>(
     metas: impl IntoIterator<Item = &'a NodeMeta>,
 ) -> Result<Option<ChipletPlacement>, &'static str> {
-    let mut owner = None;
+    let mut owner: Option<ChipletPlacement> = None;
     for next in metas.into_iter().filter_map(|m| m.chiplet_placement) {
         if owner.is_some_and(|current| current != next) {
             return Err("incompatible chiplet ownership in fused node");
+        }
+        if let Some(current) = owner {
+            if current.grid_rows != 0 && next.grid_rows != 0
+                && (current.grid_rows, current.grid_cols) != (next.grid_rows, next.grid_cols) {
+                return Err("incompatible chiplet grid hints in fused node");
+            }
+            if current.grid_rows != 0 { continue; }
         }
         owner = Some(next);
     }
@@ -1053,6 +1072,8 @@ impl Node for BigAccumRetile {
 
 #[derive(Debug, Clone)]
 pub struct Broadcast {
+    /// Keep the source-side tile anchor when injecting into a distributed receiver tree.
+    pub routing_anchor: bool,
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
     pub id: usize,
@@ -1063,6 +1084,7 @@ pub struct Broadcast {
 impl Broadcast {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>) -> Self {
         Self {
+            routing_anchor: false,
             input,
             outputs,
             id: next_id(),
@@ -1077,6 +1099,7 @@ impl Broadcast {
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {
+            routing_anchor: false,
             input,
             outputs,
             id: next_id(),

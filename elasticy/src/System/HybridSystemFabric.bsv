@@ -11,15 +11,10 @@ import HybridVCSourceEndpoint::*;
 import HybridVCDestinationEndpoint::*;
 import HybridVCTransportNode::*;
 
-// Every supported physical source port across every chip can be live at once.
-// Empty mesh locations retain NIC capacity but do not create source units.
-`ifdef HYBRID_SYSTEM_SOURCE_SLOTS
-// Design-driven node classes can have different local resource counts. The
-// builder supplies the total physical source-port bound across the design.
-typedef `HYBRID_SYSTEM_SOURCE_SLOTS HybridSystemSourceSlots;
-`else
-typedef TMul#(TMul#(NUM_RESOURCES, NUM_PORTS), TMul#(CHIPS_X, CHIPS_Y)) HybridSystemSourceSlots;
-`endif
+// Four directional ingress links, each with twenty local waiting records.
+// This is setup metadata, separate from the 20-entry connection tables.
+// Overflow falls back to end-to-end mode with source-managed retry.
+typedef TMul#(4, HybridDestinationConnections) HybridSystemSourceSlots;
 
 (* synthesize *)
 module mkHybridSystemPending(HybridSetupPending#(HybridSystemSourceSlots));

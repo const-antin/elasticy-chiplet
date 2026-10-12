@@ -1,3 +1,4 @@
+`include "ChipletIO.bsvh"
 package CachePMU;
 
 import Vector::*;
@@ -401,6 +402,12 @@ module mkCachePMU#(
                     e = y * valueOf(NUM_PMUS_X) + mesh_cell;
                 else if (mmu_row) e = mmus_before + column;
                 else if (y % 2 == 1 && column == 0) e = mmus_before + 2;
+`ifdef CHIPLET_IO_PMU
+                Integer io_base = valueOf(NUM_PMUS_X) * valueOf(NUM_PMUS_Y) + 3*valueOf(GRID_N)*valueOf(GRID_N);
+                if (y == 2*valueOf(GRID_N) && column == 0) e = io_base + mesh_cell;
+                else if (y == 2*valueOf(GRID_N) && column == 2) e = io_base + 2*valueOf(GRID_N) + mesh_cell;
+                else if (y % 2 == 1 && x == 2) e = io_base + valueOf(GRID_N) + y/2;
+`endif
 `endif
                 if (e >= 0 && px == fromInteger(x) && py == fromInteger(y))
                     dense = fromInteger(e);

@@ -1,3 +1,4 @@
+`include "ChipletIO.bsvh"
 import Types::*;
 import InterconnectTypes::*;
 import HandshakeTypes::*;
@@ -23,7 +24,11 @@ typedef NUM_CU NUM_MMU;
 typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
 `endif
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
+`ifdef CHIPLET_IO_PMU
+typedef TAdd#(NUM_IO, TAdd#(NUM_PMU, TMul#(3, NUM_MMU))) NUM_SPILL_ENDPOINTS;
+`else
 typedef TAdd#(NUM_PMU, TMul#(3, NUM_MMU)) NUM_SPILL_ENDPOINTS;
+`endif
 // Embedded buffers share one fair credit client per MMU group.
 typedef TAdd#(NUM_IO, TAdd#(NUM_PMU, NUM_MMU)) OFFCHIP_ENDPOINT_CLIENTS;
 `ifdef USE_CACHE_MEMORY

@@ -1,3 +1,4 @@
+`include "ChipletIO.bsvh"
 package PMUTypes;
 
 import Parameters::*;
@@ -149,6 +150,22 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
 `endif
     function Bool occupied(UInt#(32) x, UInt#(32) y) =
         (y % 2 == 0 && y < rows) || (y % 2 == 1 && x % 3 != 2) || (y == rows && x % 3 == 1);
+`ifdef CHIPLET_IO_PMU
+    Bool source_io = !occupied(source_x, source_y);
+    Bool target_io = !occupied(target_x, target_y);
+    UInt#(32) io_target_x = target_x;
+    if (target_io) begin
+        target_x = target_x % 3 == 0 ? target_x + 1 : target_x - 1;
+        if (target_y > source_y) result = tagged Valid DIR_N;
+        else if (target_y < source_y) result = tagged Valid DIR_S;
+        else if (target_x > source_x) result = tagged Valid DIR_E;
+        else if (target_x < source_x) result = tagged Valid DIR_W;
+    end
+    if (source_io) begin
+        result = tagged Valid (source_x % 3 == 0 ? DIR_E : DIR_W);
+    end
+    else begin
+`endif
     if (occupied(source_x, source_y) && occupied(target_x, target_y)) begin
         UInt#(32) column = source_x % 3;
         if (source_x / 3 != target_x / 3) begin
@@ -164,6 +181,12 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
         else if (source_y != target_y && !(column == 1 || (column == 0 && target_y < rows)))
             result = tagged Valid (column == 0 ? DIR_E : DIR_W);
     end
+`ifdef CHIPLET_IO_PMU
+        if (target_io && source_x == target_x && source_y == target_y)
+            result = tagged Valid (io_target_x > source_x ? DIR_E : DIR_W);
+    end
+    if (fx == tx && fy == ty) result = tagged Invalid;
+`endif
     // Also preserves legacy isolated-PMU test coordinates outside this mesh.
     return result;
 endfunction

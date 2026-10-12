@@ -232,3 +232,28 @@ fn observed_direct_reference_loop_is_not_internal() {
         assert!(internal_pmu_token_channels(&graph,&groups[0].1).is_empty());
     }
 }
+
+#[test]
+fn chiplet_io_has_a_trailing_pmu_and_codegen_emits_it() {
+    let (graph, _, _) = fixture(1, false, false);
+    let template = hardware_groups_for_chiplets(true).remove(0);
+    assert_eq!(template.name, "IO_3META_PMU");
+    assert_eq!(template.types, vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::PMU]);
+    assert_eq!(hardware_groups_for_chiplets(false)[0].name, "IO_3META");
+    // AddressReader -> PMU: metadata stages are bypassed. The token loop
+    // stays local; neither its reference nor its credit consumes a mesh lane.
+    let groups = vec![(template.name, vec![2, 0], template.types)];
+    let mut graph = graph;
+    // Remove the fanout consumer: this fixture tests the IO group's output.
+    graph.remove(1);
+    let groups = vec![(groups[0].0.clone(), vec![1, 0], groups[0].2.clone())];
+    assert!(port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
+    let dir = std::env::temp_dir().join(format!("hwsim-chiplet-io-pmu-{}", std::process::id()));
+    let mut codegen = ConvertPackedToDynamicBluespecPass::new(16, dir.to_string_lossy().into_owned());
+    codegen.convert_to_bluespec(&graph, &groups, &[(0, (0, 1))].into_iter().collect());
+    let bsv = std::fs::read_to_string(dir.join("PackedConfigs.bsv")).unwrap();
+    assert!(bsv.contains("ReconfigurableIO_3META_PMU_Config"));
+    assert!(bsv.contains("pmu1: tagged Valid"));
+    assert!(bsv.contains("compute_type: ComputeType_IO"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

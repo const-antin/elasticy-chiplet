@@ -99,17 +99,22 @@ def test_chiplet_elasticy_uses_fresh_instructions_and_production_top(tmp_path, m
     calls = []
     def run(cmd, **kwargs):
         calls.append(cmd)
-        if 'TOPMODULE=mkPackedConfigsSmoke' in cmd:
-            (elasticy / 'instructions.hex').write_text('fresh instructions\n')
         if 'capture_file' in kwargs:
             assert (kwargs['cwd'] / 'instructions.hex').read_text() == 'fresh instructions\n'
             assert (kwargs['cwd'] / 'chiplet_bandwidth.hex').read_text() == flow.ChipletConfig(grid_n=3).bandwidth_hex()
             kwargs['capture_file'].write_text('CHIPLET_EXECUTION_CYCLES=42\nChiplet test complete\n')
         return 0
     monkeypatch.setattr(flow, 'run', run)
+    def encode(packed, output, defs, env):
+        assert packed == graph / 'PackedConfigs.bsv'
+        assert env['ELASTICY_DESIGN']
+        calls.append(defs)
+        (elasticy / 'instructions.hex').write_text('fresh instructions\n')
+        return 0
+    monkeypatch.setattr(flow, 'encode_instructions', encode)
     assert flow.stage_elasticy(out, chiplets=flow.ChipletConfig(grid_n=3))[0]
     assert 'TOPFILE=src/System/ChipletSystem.bsv' in calls[1]
     assert 'TOPMODULE=mkChipletSystemTest' in calls[1]
     assert flow.ChipletConfig(grid_n=3).build_args()[0] in calls[0]
     assert flow.ChipletConfig(grid_n=3).build_args()[0] in calls[1]
-    assert calls[2][0].endswith('/chiplets_2x2_n3/mkChipletSystemTest_b_sim')
+    assert calls[2][0].endswith('/chiplets_2x2_n3_pmu/mkChipletSystemTest_b_sim')

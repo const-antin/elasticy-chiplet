@@ -25,7 +25,7 @@ TILE_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'Rsv')
 UNIT_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU')
 MODES = ('non-chiplet', 'chiplet')
 # Absolute router coordinates are carried in fixed-width hardware fields.
-MAX_COORD = 64
+MAX_COORD = 128
 # PMU spill lanes: the NoC mesh edge, then the five BFS control channels
 # (req_space, rsp_space, dealloc, upd, req_data), each over every node edge port.
 SPILL_PLANES = 6

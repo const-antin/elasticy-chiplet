@@ -91,6 +91,64 @@ pub fn group_fits_ports_with_cuts(
     nodes: &[Box<dyn Node>], node_ids: &[usize], types: &[NodeType], usable_ports: u32,
     cuts: &[ChannelID],
 ) -> bool {
+    CandidatePortChecker::new(nodes).fits_with_cuts(node_ids, types, usable_ports, cuts)
+}
+
+/// Candidate groups share an immutable graph. Build its channel incidence once;
+/// only candidate membership and stage positions vary during packing search.
+/// This retains the same lane requests and interval coloring as code generation.
+pub(crate) struct CandidatePortChecker<'a> {
+    nodes: &'a [Box<dyn Node>],
+    node_to_group: HashMap<usize, usize>,
+    producers: HashMap<ChannelID, usize>,
+    consumers: HashMap<ChannelID, usize>,
+}
+
+impl<'a> CandidatePortChecker<'a> {
+    pub(crate) fn new(nodes: &'a [Box<dyn Node>]) -> Self {
+        let mut producers = HashMap::new();
+        let mut consumers = HashMap::new();
+        for (i, node) in nodes.iter().enumerate() {
+            for ch in node.get_outputs() { producers.insert(ch, i); }
+            for ch in node.get_inputs() { consumers.insert(ch, i); }
+        }
+        Self { nodes, producers, consumers,
+               node_to_group: (0..nodes.len()).map(|i| (i, 1)).collect() }
+    }
+
+    pub(crate) fn fits(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32) -> bool {
+        self.fits_with_cuts(node_ids, types, usable_ports, &[])
+    }
+
+    fn fits_with_cuts(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32,
+                      cuts: &[ChannelID]) -> bool {
+        let order = canonical_stage_order(self.nodes, node_ids, types);
+        let mut node_to_pos = HashMap::new();
+        for (pos, &nid) in order.iter().enumerate() {
+            self.node_to_group.insert(nid, 0);
+            node_to_pos.insert(nid, pos);
+        }
+        let mut reqs = lane_requests_for_group(self.nodes, 0, &order, &self.node_to_group,
+            &node_to_pos, &self.producers, &self.consumers);
+        // Restore membership before evaluating cuts/coloring, so a failed
+        // candidate cannot affect the next one.
+        for &nid in &order { self.node_to_group.insert(nid, 1); }
+        for ch in cuts {
+            if let Some(i) = reqs.iter().position(|r| r.ch == *ch && r.role == LaneRole::Internal) {
+                let old = reqs.remove(i);
+                reqs.push(LaneReq { ch: *ch, role: LaneRole::Out, start: old.start, end: order.len() + 1 });
+                reqs.push(LaneReq { ch: *ch, role: LaneRole::In, start: 0, end: old.end });
+            }
+        }
+        color_lane_requests(&reqs).iter().all(|&lane| lane < usable_ports)
+    }
+}
+
+#[cfg(test)]
+fn full_graph_port_reference(
+    nodes: &[Box<dyn Node>], node_ids: &[usize], types: &[NodeType], usable_ports: u32,
+    cuts: &[ChannelID],
+) -> bool {
     let order = canonical_stage_order(nodes, node_ids, types);
     let mut node_to_group: HashMap<usize, usize> = (0..nodes.len()).map(|i| (i, 1)).collect();
     let mut node_to_pos = HashMap::new();
@@ -545,4 +603,66 @@ mod tests {
             pa_port, pb_port,
         );
     }
+    #[test]
+    fn cached_candidate_ports_match_full_graph_checks_and_reset_membership() {
+        use rand::{Rng, SeedableRng, seq::SliceRandom};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(17);
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+        for _ in 0..8 {
+            let inputs: Vec<_> = (0..12).map(|_| ChannelID::new()).collect();
+            let mut outputs = vec![Vec::new(); 12];
+            for &input in &inputs {
+                let producer = rng.gen_range(0..14);
+                if producer < 12 { outputs[producer].push(input); }
+            }
+            // Include unused sink outputs as well as external inputs, cycles,
+            // fanouts, and forward/internal edges in arbitrary stage orders.
+            for output in &mut outputs { output.push(ChannelID::new()); }
+            let graph: Vec<Box<dyn Node>> = inputs.iter().enumerate().map(|(i, &input)|
+                Box::new(nodes::Rotate::new_with_tile_size(input, outputs[i].clone(), None, tile.clone()))
+                    as Box<dyn Node>).collect();
+            let mut checker = CandidatePortChecker::new(&graph);
+            for _ in 0..128 {
+                let mut ids: Vec<_> = (0..12).collect();
+                ids.shuffle(&mut rng);
+                ids.truncate(rng.gen_range(0..=6));
+                let types = vec![NodeType::Meta; ids.len()];
+                let cuts = vec![inputs[rng.gen_range(0..12)], inputs[rng.gen_range(0..12)]];
+                for ports in 0..=5 {
+                    for cut in [&[][..], &cuts[..]] {
+                        assert_eq!(checker.fits_with_cuts(&ids, &types, ports, cut),
+                            full_graph_port_reference(&graph, &ids, &types, ports, cut),
+                            "candidate={ids:?}, ports={ports}, cuts={cut:?}");
+                    }
+                }
+                assert!(checker.node_to_group.values().all(|&group| group == 1));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "packing port-check microbenchmark"]
+    fn benchmark_cached_candidate_port_checks() {
+        let channels: Vec<_> = (0..=5000).map(|_| ChannelID::new()).collect();
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+        let graph: Vec<Box<dyn Node>> = (0..5000).map(|i|
+            Box::new(nodes::Rotate::new_with_tile_size(channels[i], vec![channels[i+1]], None, tile.clone()))
+                as Box<dyn Node>).collect();
+        let candidates: Vec<_> = (0..256).map(|i| {
+            let start = (i * 19) % 4996;
+            (start..start+4).collect::<Vec<_>>()
+        }).collect();
+        let types = vec![NodeType::Meta; 4];
+        let start = std::time::Instant::now();
+        let expected: Vec<_> = candidates.iter().map(|ids|
+            full_graph_port_reference(&graph, ids, &types, 4, &[])).collect();
+        let full_seconds = start.elapsed().as_secs_f64();
+        let start = std::time::Instant::now();
+        let mut checker = CandidatePortChecker::new(&graph);
+        let actual: Vec<_> = candidates.iter().map(|ids| checker.fits(ids, &types, 4)).collect();
+        let cached_seconds = start.elapsed().as_secs_f64();
+        assert_eq!(actual, expected);
+        println!("PORT_CHECK_BENCH nodes=5000 candidates=256 full_seconds={full_seconds:.6} cached_seconds={cached_seconds:.6}");
+    }
+
 }

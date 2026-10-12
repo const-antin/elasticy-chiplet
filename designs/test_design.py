@@ -214,8 +214,8 @@ def test_partition_that_splits_the_pmu_mesh_is_rejected():
 
 
 def test_oversized_fabric_is_rejected():
-    with pytest.raises(DesignError, match='exceeds the 64x64'):
-        generate.build('non-chiplet', 1, 40, 4)
+    with pytest.raises(DesignError, match='exceeds the 128x128'):
+        generate.build('non-chiplet', 1, 80, 4)
 
 
 # ---------------------------------------------------------------- BSV codegen
@@ -458,3 +458,9 @@ def test_cache_links_are_absent_until_asked_for():
     d = Design.load(HERE / 'monolithic-n4-4x4.json')
     assert all(src < d.l2_node_index() and dst < d.l2_node_index()
                for src, _, dst, _ in d.links())
+
+
+def test_eight_by_eight_chiplets_with_larger_local_grid():
+    d = generate.build('chiplet', 4, 8, 8)
+    assert (d.width, d.height) == (72, 80)
+    assert len(list(d.nodes())) == 64

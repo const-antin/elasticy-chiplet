@@ -124,7 +124,7 @@ module mkRowWiseAppendHandshakeTest (Test);
         delay(8);
         action
             if (!maybeMatchesTile(r.send.dataout(), expectedRowOne(50, 300), 2, 9) ||
-                !tensor_fifo.notEmpty || !vector_fifo.notEmpty || index_fifo.notEmpty) begin
+                !tensor_fifo.notEmpty || !vector_fifo.notEmpty || !index_fifo.notEmpty) begin
                 $display("ERROR: RowWiseAppend changed or dequeued a stalled patched output");
                 test_failure();
             end
@@ -254,7 +254,7 @@ module mkRowWiseAppendTest (Test);
         endaction
     endfunction
 
-    // A 3x2 grid of physical 4x4 tiles. Logical row 5 is local row 1 in
+    // A 3x2 grid of physical tiles. Logical row TILE_SIZE + 1 is local row 1 in
     // physical tile-grid row 1: the first physical row is forwarded, both
     // tiles of the target row are patched, and the final row is forwarded.
     mkAutoFSM(seq
@@ -263,7 +263,7 @@ module mkRowWiseAppendTest (Test);
                 tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1
             });
         endaction
-        action index_fifo.enq(mkMsg(indexTile(5), 2)); endaction
+        action index_fifo.enq(mkMsg(indexTile(fromInteger(valueOf(TILE_SIZE) + 1)), 2)); endaction
         action vector_fifo.enq(mkMsg(sequentialTile(300), 0)); endaction
         action vector_fifo.enq(mkMsg(sequentialTile(400), 2)); endaction
         action tensor_fifo.enq(mkMsg(sequentialTile(10), 0)); endaction

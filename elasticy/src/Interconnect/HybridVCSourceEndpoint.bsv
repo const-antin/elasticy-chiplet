@@ -48,6 +48,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     Reg#(HybridCounter) attempt <- mkReg(0);
     Reg#(Bool) active_attempt <- mkReg(False);
     Reg#(Bool) retry_pending <- mkReg(False);
+    Reg#(UInt#(7)) retry_delay <- mkReg(0);
     Reg#(Maybe#(HybridControl)) arm_pending <- mkReg(tagged Invalid);
     Reg#(Maybe#(HybridControl)) mode_pending <- mkReg(tagged Invalid);
     Reg#(HybridVCID) first_vc <- mkReg(0);
@@ -76,7 +77,10 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         if (!life.closing) commands.enq(c);
         arm_pending <= tagged Invalid;
     endrule
-    rule issue_retry (retry_pending);
+    rule count_retry_delay (retry_delay != 0);
+        retry_delay <= retry_delay - 1;
+    endrule
+    rule issue_retry (retry_pending && retry_delay == 0);
         if (!life.closing && !life.idle) begin
             if (attempt == maxBound) begin
                 $display("FATAL hybrid setup attempt overflow"); $finish(1);
@@ -108,8 +112,15 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
                         first_epoch <= c.allocation_epoch;
                         if (c.upgrade) life.upgrade_ready(key.generation, life.epoch);
                     end else if (!life.closing) begin
-                        let a = c; a.tag = HArm; a.target = c.waiter;
-                        arm_pending <= tagged Valid a;
+                        if (c.waiter == here) begin
+                            // Local waiting queue was full. Keep end-to-end
+                            // payload progress while retrying private setup.
+                            retry_pending <= True;
+                            retry_delay <= 64;
+                        end else begin
+                            let a = c; a.tag = HArm; a.target = c.waiter;
+                            arm_pending <= tagged Valid a;
+                        end
                     end
                 end
                 HRetry: if (!active_attempt && !life.closing && !life.is_private && !life.fencing)
@@ -179,7 +190,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         c.tag = HEndpointRequest; c.target = target; outgoing.enq(c);
         life.open(generation);
         key <= k; age <= request_age; ctr <= request_ctr; attempt <= 1;
-        active_attempt <= True; retry_pending <= False;
+        active_attempt <= True; retry_pending <= False; retry_delay <= 0;
         endpoint_seen <= False; fence_sent <= False; close_sent <= False;
         close_done <= False; cancel_sent <= False;
     endmethod

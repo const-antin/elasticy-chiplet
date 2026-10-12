@@ -13,7 +13,10 @@ def main():
     if os.environ.get('DAM_LINK_MODE', 'ordinary') == 'ordinary':
         args = [x for x in args if x not in ('-Wl,-Bsymbolic', '-Bsymbolic')]
     if 'clang' in Path(compiler).name:
-        args = ['-fbracket-depth=4096', *args]
+        # Generated schedules access enormous nested hardware-state records.
+        # Clang's type-based alias analysis can dominate their build time.
+        # Conservative aliasing preserves behavior and avoids those scans.
+        args = ['-fbracket-depth=4096', '-fno-strict-aliasing', *args]
     source = next((Path(x) for x in args if x.endswith('.cxx') and Path(x).name.startswith('model_mk')), None)
     if source is None or '-c' not in args:
         subprocess.run([compiler, *args], check=True)

@@ -108,6 +108,206 @@ fn legal(problem: &PlacementProblem, state: &PlacementState, complete: bool) -> 
     true
 }
 
+// Try a linear sequence of legal placements before the exhaustive MRV search.
+// The latter rescans every remaining group and every chiplet at every depth,
+// which is prohibitive for full layers. Failure here still uses that search;
+// neither ownership nor context/co-location constraints are relaxed.
+fn greedy_initial(
+    problem: &PlacementProblem,
+    units: &[Vec<usize>],
+    rng: &mut dyn rand::RngCore,
+) -> Option<PlacementState> {
+    let info: HashMap<_, _> = problem.groups.iter().map(|g| (g.id, g)).collect();
+    // Earlier phases remove their still-live sites from phase_fabric. Binding
+    // an owner's first CU to a chiplet is unsafe if that chiplet lacks enough
+    // IO/PMU sites for the REST of the engine. Screen the whole owner's lower
+    // bound before committing its first group, and place constrained owners first.
+    let mut capacity = HashMap::new();
+    for r in 0..problem.fabric.rows() { for c in 0..problem.fabric.cols() {
+        *capacity.entry((problem.fabric.chiplet_at((r,c)),problem.fabric.tile_type_at(r,c)))
+            .or_insert(0usize)+=1;
+    }}
+    let mut demand: HashMap<ChipletPlacement,HashMap<(usize,TileType),usize>>=HashMap::new();
+    for group in &problem.groups {
+        if let Some(owner)=group.chiplet_placement {
+            let ctx=problem.group_context.get(&group.id).copied().unwrap_or(0);
+            *demand.entry(owner).or_default().entry((ctx,group.tile_type)).or_default()+=1;
+        }
+    }
+    let chips: HashSet<_>=capacity.keys().map(|(chip,_)|*chip).collect();
+    let feasible: HashMap<_,HashSet<_>>=demand.iter().map(|(&owner,need)| {
+        let allowed=chips.iter().copied().filter(|chip| need.iter().all(|((_,ty),n)|
+            *n<=capacity.get(&(*chip,*ty)).copied().unwrap_or(0))).collect();
+        (owner,allowed)
+    }).collect();
+    let mut ordered = units.to_vec();
+    ordered.sort_by_key(|unit| {
+        let owner = unit.iter().filter_map(|id| info[id].chiplet_placement)
+            .map(|o| (o.domain, o.shard)).min();
+        let options=unit.iter().filter_map(|id|info[id].chiplet_placement)
+            .map(|o|feasible[&o].len()).min().unwrap_or(usize::MAX);
+        (owner.is_none(), options, owner, std::cmp::Reverse(unit.len()))
+    });
+    let mut bindings = problem.fabric.chiplets.as_ref()
+        .map(|t| t.bindings.clone()).unwrap_or_default();
+    let mut state = PlacementState::new();
+    for unit in ordered {
+        let owners: Vec<_> = unit.iter().filter_map(|id| info[id].chiplet_placement).collect();
+        let mut candidates = problem.fabric.tiles_of_type(info[&unit[0]].tile_type);
+        candidates.shuffle(rng);
+        // Prefer empty sites, but permit legal context reuse when necessary.
+        candidates.sort_by_key(|&(r,c)| !state.groups_at(r,c).is_empty());
+        let mut placed = false;
+        for (r,c) in candidates {
+            let chip = problem.fabric.chiplet_at((r,c));
+            if owners.iter().any(|owner| {
+                !feasible[owner].contains(&chip)
+                    || bindings.get(owner).is_some_and(|bound| *bound != chip)
+                    || bindings.iter().any(|(other, bound)|
+                        other.domain == owner.domain && other.shard != owner.shard && *bound == chip)
+            }) { continue; }
+            for &id in &unit { state.place(id,r,c); }
+            if legal(problem,&state,false) {
+                for owner in &owners { bindings.insert(*owner,chip); }
+                placed = true;
+                break;
+            }
+            for &id in &unit { state.remove(id); }
+        }
+        if !placed { return None; }
+    }
+    legal(problem,&state,true).then_some(state)
+}
+
+/// Geometry is explicit metadata, never inferred from operation IDs or contexts.
+/// Rows/columns are a soft seed; ownership and pinned locations remain hard constraints.
+#[derive(Clone, Copy, Debug)]
+struct RegularGrid {
+    domain: u32,
+    rows: usize,
+    cols: usize,
+}
+impl RegularGrid {
+    // Transpose, then independently mirror the two physical axes (all eight symmetries).
+    fn shape(self, orientation: usize) -> (usize, usize) {
+        if orientation & 4 != 0 { (self.cols, self.rows) } else { (self.rows, self.cols) }
+    }
+    fn coordinate(self, shard: u32, orientation: usize) -> (usize, usize) {
+        let (mut r, mut c) = (shard as usize / self.cols, shard as usize % self.cols);
+        if orientation & 4 != 0 { std::mem::swap(&mut r, &mut c); }
+        let (rows, cols) = self.shape(orientation);
+        if orientation & 1 != 0 { r = rows - 1 - r; }
+        if orientation & 2 != 0 { c = cols - 1 - c; }
+        (r, c)
+    }
+    fn owners(self, p: &PlacementProblem) -> Vec<ChipletPlacement> {
+        let mut owners: Vec<_> = p.groups.iter().filter_map(|g| g.chiplet_placement)
+            .chain(p.fabric.chiplets.iter().flat_map(|t| t.bindings.keys().copied()))
+            .filter(|o| o.domain == self.domain).collect();
+        owners.sort_by_key(|o| o.shard);
+        owners.dedup();
+        owners
+    }
+    fn fits(self, p: &PlacementProblem, orientation: usize, origin: (usize, usize)) -> bool {
+        let Some(t) = &p.fabric.chiplets else { return false; };
+        let shape = self.shape(orientation);
+        origin.0 + shape.0 <= t.grid_y && origin.1 + shape.1 <= t.grid_x
+    }
+}
+
+fn regular_grids(p: &PlacementProblem) -> Vec<RegularGrid> {
+    let mut shapes = std::collections::BTreeMap::new();
+    for owner in p.groups.iter().filter_map(|g| g.chiplet_placement)
+        .chain(p.fabric.chiplets.iter().flat_map(|t| t.bindings.keys().copied())) {
+        assert_eq!(owner.grid_rows == 0, owner.grid_cols == 0, "partial chiplet grid shape");
+        if owner.grid_rows != 0 {
+            let shape = (owner.grid_rows as usize, owner.grid_cols as usize);
+            assert!(shapes.insert(owner.domain, shape).is_none_or(|old| old == shape),
+                "conflicting chiplet grid shapes in domain {}", owner.domain);
+        }
+    }
+    let grids: Vec<_> = shapes.into_iter().map(|(domain, (rows, cols))|
+        RegularGrid { domain, rows, cols }).collect();
+    for grid in &grids {
+        assert!(grid.owners(p).iter().all(|o| (o.shard as u64) < grid.rows as u64 * grid.cols as u64),
+            "chiplet grid does not contain every shard in domain {}", grid.domain);
+    }
+    grids
+}
+
+fn grid_initial(p: &PlacementProblem, units: &[Vec<usize>], rng: &mut dyn rand::RngCore)
+    -> Option<PlacementState> {
+    let grids = regular_grids(p);
+    if grids.is_empty() || p.fabric.chiplets.is_none() { return None; }
+    let mut seeded = p.clone();
+    let mut accepted_state = None;
+    let mut seeded_domains = 0;
+    for grid in grids {
+        let owners = grid.owners(p);
+        let t = seeded.fabric.chiplets.as_ref().unwrap();
+        let (height, width) = (t.grid_y, t.grid_x);
+        let mut attempts = 0;
+        let mut footprints = HashSet::new();
+        'orientations: for orientation in 0..8 {
+            let (rows, cols) = grid.shape(orientation);
+            if rows > height || cols > width { continue; }
+            for r in 0..=height - rows {
+                for c in 0..=width - cols {
+                    let placements: Vec<_> = owners.iter().map(|o| {
+                        let (rr, cc) = grid.coordinate(o.shard, orientation);
+                        (*o, (r + rr, c + cc))
+                    }).collect();
+                    let bindings = &seeded.fabric.chiplets.as_ref().unwrap().bindings;
+                    if placements.iter().any(|(o, pos)| bindings.get(o).is_some_and(|old| old != pos)) {
+                        continue;
+                    }
+                    // Bound retries and avoid degenerate orientations of 1D/singleton grids.
+                    if !footprints.insert(placements.iter().map(|(_, pos)| *pos).collect::<Vec<_>>()) {
+                        continue;
+                    }
+                    attempts += 1;
+                    if attempts > 64 { break 'orientations; }
+                    let mut candidate = seeded.clone();
+                    candidate.fabric.chiplets.as_mut().unwrap().bindings.extend(placements);
+                    // Validate placement of ALL domains, not just the newly pinned domain.
+                    // Keep earlier successful grids if a later grid cannot be accommodated.
+                    if let Some(state) = greedy_initial(&candidate, units, rng) {
+                        seeded = candidate;
+                        accepted_state = Some(state);
+                        seeded_domains += 1;
+                        break 'orientations;
+                    }
+                }
+            }
+        }
+    }
+    if accepted_state.is_some() {
+        eprintln!("Chiplet initial placement: {seeded_domains} regular domain grids");
+    }
+    accepted_state
+}
+
+/// Re-form one domain into a transformed grid without splitting an owner or
+/// rotating the heterogeneous tile layout inside each chiplet. Different domains
+/// remain independent; full legality checks reject resource/pin/co-location conflicts.
+fn transform_grid(p: &PlacementProblem, s: &mut PlacementState, grid: RegularGrid,
+                  orientation: usize, origin: (usize, usize)) -> bool {
+    if !grid.fits(p, orientation, origin) { return false; }
+    let t = p.fabric.chiplets.as_ref().unwrap();
+    let updates: Vec<_> = p.groups.iter().filter_map(|g| {
+        let owner = g.chiplet_placement?;
+        if owner.domain != grid.domain { return None; }
+        let old = s.pos[&g.id];
+        let chip = grid.coordinate(owner.shard, orientation);
+        Some((g.id, ((origin.0 + chip.0) * t.local_height + old.0 % t.local_height,
+                     (origin.1 + chip.1) * t.local_width + old.1 % t.local_width)))
+    }).collect();
+    let changed = updates.iter().any(|(id, pos)| s.pos[id] != *pos);
+    for (id, _) in &updates { s.remove(*id); }
+    for (id, pos) in updates { s.place(id, pos.0, pos.1); }
+    changed
+}
+
 fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> PlacementState {
     let nchips = problem
         .fabric
@@ -145,12 +345,19 @@ fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> Placement
     }
     for ((owner, ctx, ty), need) in demand {
         let available = problem.fabric.tiles_of_type(ty);
-        let capacity = if owner.is_some() {
+        let capacity = if let Some(owner) = owner {
             let mut per_chip = HashMap::new();
             for pos in available {
                 *per_chip.entry(problem.fabric.chiplet_at(pos)).or_insert(0) += 1;
             }
-            per_chip.values().copied().max().unwrap_or(0)
+            // Earlier phases may pin this owner to a chiplet whose live
+            // buffers occupy sites. A free site on another chiplet cannot
+            // satisfy that bound owner's demand; reject before MRV search.
+            if let Some(bound) = problem.fabric.chiplets.as_ref().and_then(|t|t.bindings.get(&owner)) {
+                per_chip.get(bound).copied().unwrap_or(0)
+            } else {
+                per_chip.values().copied().max().unwrap_or(0)
+            }
         } else {
             available.len()
         };
@@ -163,6 +370,13 @@ fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> Placement
         if !colocated.contains(&group.id) {
             units.push(vec![group.id]);
         }
+    }
+    if let Some(state) = grid_initial(problem, &units, rng) {
+        return state;
+    }
+    if let Some(state) = greedy_initial(problem, &units, rng) {
+        eprintln!("Chiplet initial placement: legal greedy assignment of {} groups", problem.groups.len());
+        return state;
     }
     let group_types: HashMap<_, _> = problem.groups.iter().map(|g| (g.id, g.tile_type)).collect();
     let mut budget = 1_000_000usize;
@@ -265,9 +479,21 @@ struct MoveSpace {
     local: HashMap<(usize, usize, TileType), Vec<(usize, usize)>>,
     movable: Vec<usize>,
     chips: Vec<(usize, usize)>,
+    grids: Vec<RegularGrid>,
 }
 
 impl MoveSpace {
+    fn grid_propose(&self, p: &PlacementProblem, s: &mut PlacementState,
+                    rng: &mut dyn rand::RngCore) -> bool {
+        let Some(&grid) = self.grids.choose(rng) else { return false; };
+        let Some(t) = &p.fabric.chiplets else { return false; };
+        let orientations: Vec<_> = (0..8).filter(|&o| grid.fits(p, o, (0, 0))).collect();
+        let Some(&orientation) = orientations.choose(rng) else { return false; };
+        let (rows, cols) = grid.shape(orientation);
+        let origin = (rng.gen_range(0..=t.grid_y - rows), rng.gen_range(0..=t.grid_x - cols));
+        transform_grid(p, s, grid, orientation, origin)
+    }
+
     fn stage_propose(
         &self,
         p: &PlacementProblem,
@@ -276,6 +502,9 @@ impl MoveSpace {
         coarse: bool,
     ) {
         if coarse {
+            if !self.grids.is_empty() && rng.gen_bool(0.25) && self.grid_propose(p, s, rng) {
+                return;
+            }
             if self.chips.len() < 2 {
                 return;
             }
@@ -438,6 +667,7 @@ impl MoveSpace {
             local,
             movable,
             chips,
+            grids: regular_grids(p),
         }
     }
 
@@ -447,6 +677,9 @@ impl MoveSpace {
         s: &mut PlacementState,
         rng: &mut dyn rand::RngCore,
     ) -> bool {
+        if !self.grids.is_empty() && rng.gen_bool(0.25) && self.grid_propose(p, s, rng) {
+            return true;
+        }
         if self.chips.len() > 1 && (self.movable.is_empty() || rng.gen_range(0..100) < 35) {
             let mut chips = self.chips.clone();
             chips.shuffle(rng);
@@ -1140,7 +1373,8 @@ mod tests {
                 chiplet_placement: g["owner"].as_object().map(|o| ChipletPlacement {
                     domain: o["domain"].as_u64().unwrap() as u32,
                     shard: o["shard"].as_u64().unwrap() as u32,
-                }),
+                    grid_rows: o.get("grid_rows").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    grid_cols: o.get("grid_cols").and_then(|v| v.as_u64()).unwrap_or(0) as u32 }),
             })
             .collect();
         let connections = json["connections"]
@@ -1181,7 +1415,7 @@ mod tests {
             p.groups.iter().map(|g| {
             let pos = s.pos[&g.id];
             serde_json::json!({"id":g.id,"row":pos.0,"col":pos.1,"owner":g.chiplet_placement.map(|o|
-                serde_json::json!({"domain":o.domain,"shard":o.shard}))})
+                serde_json::json!({"domain":o.domain,"shard":o.shard,"grid_rows":o.grid_rows,"grid_cols":o.grid_cols}))})
         }).collect::<Vec<_>>()
         };
         let mut output = json.clone();
@@ -1206,7 +1440,7 @@ mod tests {
                     .map(move |(i, ty)| GroupInfo {
                         id: shard as usize * 2 + i,
                         tile_type: ty,
-                        chiplet_placement: Some(ChipletPlacement { domain: 0, shard }),
+                        chiplet_placement: Some(ChipletPlacement { domain: 0, shard, grid_rows: 0, grid_cols: 0 }),
                     })
             })
             .collect();
@@ -1218,6 +1452,251 @@ mod tests {
             co_location_sets: vec![],
             group_context: HashMap::new(),
             blocked_contexts: HashMap::new(),
+        }
+    }
+
+    #[test]
+    #[ignore = "run from STeP test_spatial_grid_serialization_and_native_placement with HWSIM_GRID_TEST_BIN"]
+    fn regular_grid_serialized_spatial_kernel() {
+        let path = std::env::var("HWSIM_GRID_PROTO").expect("HWSIM_GRID_PROTO");
+        let nodes = crate::simple_step_perf_parser::prepare_graph_for_packing(&path);
+        assert!(!nodes.is_empty());
+        assert!(nodes.iter().all(|n| n.get_meta().chiplet_placement
+            .is_some_and(|o| o.domain == 9 && (o.grid_rows, o.grid_cols) == (2, 3))));
+        // The 4-way downtiler needs additional IO at the owned output reassembly.
+        let fabric = crate::hwsim::passes::fabric::chiplet_fabric(3, 2, 6, 5.0);
+        let packed = crate::hwsim::passes::packed_packing::annealer::pack(
+            &nodes, &fabric, &[], &crate::hwsim::passes::packed_packing::annealer::PackingConfig {
+                seed: 42, iterations: 0,
+            }).unwrap();
+        assert_eq!(packed.score.overflow, 0);
+        let (groups, connections) = extract_problem(&nodes, &packed.groups);
+        let p = PlacementProblem {
+            fabric,
+            cluster_membership: single_cluster(&groups), groups, connections,
+            co_location_sets: vec![], group_context: HashMap::new(), blocked_contexts: HashMap::new(),
+        };
+        let state = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(42));
+        assert!(legal(&p, &state, true));
+        assert_eq!(regular_grids(&p).len(), 1);
+        for group in &p.groups {
+            let shard = group.chiplet_placement.unwrap().shard as usize;
+            assert_eq!(p.fabric.chiplet_at(state.pos[&group.id]), (shard / 3, shard % 3));
+        }
+        eprintln!("PASS serialized spatial 2x3 GEMM: {} lowered nodes, {} placed groups", nodes.len(), p.groups.len());
+    }
+
+    fn hint(p: &mut PlacementProblem, domain: u32, rows: u32, cols: u32) {
+        for group in &mut p.groups {
+            if let Some(owner) = group.chiplet_placement.as_mut() {
+                if owner.domain == domain { owner.grid_rows = rows; owner.grid_cols = cols; }
+            }
+        }
+    }
+
+    #[test]
+    fn regular_grid_seed_lowers_parallel_neighbor_wirelength() {
+        let mut p = problem(64);
+        p.fabric = crate::hwsim::passes::fabric::chiplet_fabric(8, 8, 1, 5.0);
+        for r in 0..8 { for c in 0..8 {
+            let src = (r * 8 + c) * 2 + 1;
+            for dst in [if r < 7 { Some(src + 16) } else { None },
+                        if c < 7 { Some(src + 2) } else { None }].into_iter().flatten() {
+                p.connections.push(Connection { src, dst, weight: 1, traffic_volume: 1 });
+            }
+        }}
+        let units: Vec<_> = p.groups.iter().map(|g| vec![g.id]).collect();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let baseline = greedy_initial(&p, &units, &mut rng).unwrap();
+        hint(&mut p, 0, 8, 8);
+        let seeded = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(42));
+        assert!(legal(&p, &seeded, true));
+        for g in &p.groups {
+            let shard = g.chiplet_placement.unwrap().shard as usize;
+            assert_eq!(p.fabric.chiplet_at(seeded.pos[&g.id]), (shard / 8, shard % 8));
+        }
+        let a = coarse_score(&p, &baseline);
+        let b = coarse_score(&p, &seeded);
+        eprintln!("REGULAR_GRID_BENCH seed=42 neighbor_channels=112 baseline={a:?} grid={b:?}");
+        assert_eq!(b.2, 112);
+        assert!(b.2 < a.2);
+    }
+
+    #[test]
+    fn regular_grid_all_eight_rectangular_symmetries_preserve_owners_and_local_sites() {
+        let mut p = problem(6);
+        p.fabric = crate::hwsim::passes::fabric::chiplet_fabric(3, 3, 1, 5.0);
+        hint(&mut p, 0, 2, 3);
+        let state = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(42));
+        let grid = regular_grids(&p)[0];
+        let t = p.fabric.chiplets.as_ref().unwrap();
+        let mut results = HashSet::new();
+        for orientation in 0..8 {
+            let mut next = state.clone();
+            transform_grid(&p, &mut next, grid, orientation, (0, 0));
+            assert!(legal(&p, &next, true));
+            let shape = grid.shape(orientation);
+            let mut coords = Vec::new();
+            for shard in 0..6 {
+                let a = state.pos[&(shard * 2)];
+                let b = next.pos[&(shard * 2)];
+                assert_eq!((a.0 % t.local_height, a.1 % t.local_width),
+                           (b.0 % t.local_height, b.1 % t.local_width));
+                let chip = p.fabric.chiplet_at(b);
+                assert!(chip.0 < shape.0 && chip.1 < shape.1);
+                assert_eq!(chip, p.fabric.chiplet_at(next.pos[&(shard * 2 + 1)]));
+                coords.push(chip);
+            }
+            results.insert(coords);
+        }
+        assert_eq!(results.len(), 8);
+    }
+
+    #[test]
+    fn regular_grid_seed_respects_cross_phase_binding_and_transform_is_checked() {
+        let mut p = problem(4);
+        hint(&mut p, 0, 2, 2);
+        let owner = p.groups[0].chiplet_placement.unwrap();
+        p.fabric.chiplets.as_mut().unwrap().bindings.insert(owner, (1, 1));
+        let state = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(1));
+        assert!(legal(&p, &state, true));
+        assert_eq!(p.fabric.chiplet_at(state.pos[&0]), (1, 1));
+        let mut moved = state.clone();
+        transform_grid(&p, &mut moved, regular_grids(&p)[0], 0, (0, 0));
+        assert!(!legal(&p, &moved, true));
+    }
+
+    #[test]
+    fn regular_grid_oversized_soft_hint_falls_back_without_relaxing_ownership() {
+        let mut p = problem(4);
+        hint(&mut p, 0, 1, 4); // Neither orientation fits 2x2.
+        let state = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(1));
+        assert!(legal(&p, &state, true));
+        assert_eq!((0..4).map(|s| p.fabric.chiplet_at(state.pos[&(s * 2)]))
+                   .collect::<HashSet<_>>().len(), 4);
+    }
+
+    #[test]
+    fn regular_grid_multiple_domains_retry_origins_in_same_context() {
+        let mut p = problem(4);
+        p.fabric = crate::hwsim::passes::fabric::chiplet_fabric(4, 2, 1, 5.0);
+        let mut extra = p.groups.clone();
+        for g in &mut extra { g.id += 8; g.chiplet_placement.as_mut().unwrap().domain = 1; }
+        p.groups.extend(extra);
+        hint(&mut p, 0, 2, 2); hint(&mut p, 1, 2, 2);
+        let units: Vec<_> = p.groups.iter().map(|g| vec![g.id]).collect();
+        let state = grid_initial(&p, &units, &mut rand::rngs::StdRng::seed_from_u64(1)).unwrap();
+        assert!(legal(&p, &state, true));
+        let origins = [p.fabric.chiplet_at(state.pos[&0]), p.fabric.chiplet_at(state.pos[&8])];
+        assert_eq!(origins.into_iter().collect::<HashSet<_>>(), HashSet::from([(0, 0), (0, 2)]));
+        for domain in 0..2 { for shard in 0..4 {
+            assert_eq!(p.fabric.chiplet_at(state.pos[&(domain * 8 + shard * 2)]),
+                       (shard / 2, origins[domain].1 + shard % 2));
+        }}
+    }
+
+    #[test]
+    fn regular_grid_domains_transform_independently_across_contexts() {
+        let mut p = problem(4);
+        let mut extra = p.groups.clone();
+        for g in &mut extra { g.id += 8; g.chiplet_placement.as_mut().unwrap().domain = 1; }
+        p.groups.extend(extra);
+        p.group_context = p.groups.iter().map(|g| (g.id, g.id / 8)).collect();
+        hint(&mut p, 0, 2, 2); hint(&mut p, 1, 2, 2);
+        let state = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(1));
+        let mut moved = state.clone();
+        assert!(transform_grid(&p, &mut moved, regular_grids(&p)[0], 3, (0, 0)));
+        assert!(legal(&p, &moved, true));
+        for id in 8..16 { assert_eq!(state.pos[&id], moved.pos[&id]); }
+    }
+
+    #[test]
+    #[should_panic(expected = "conflicting chiplet grid shapes")]
+    fn regular_grid_conflicting_domain_hints_fail_explicitly() {
+        let mut p = problem(4);
+        hint(&mut p, 0, 2, 2);
+        p.groups[1].chiplet_placement.as_mut().unwrap().grid_rows = 1;
+        p.groups[1].chiplet_placement.as_mut().unwrap().grid_cols = 4;
+        regular_grids(&p);
+    }
+
+    #[test]
+    fn regular_grid_hint_is_not_part_of_owner_identity_and_survives_fusion() {
+        use crate::hwsim::graph::nodes::{NodeMeta, merged_chiplet_placement};
+        let plain = ChipletPlacement { domain: 4, shard: 1, ..Default::default() };
+        let grid = ChipletPlacement { grid_rows: 2, grid_cols: 2, ..plain };
+        assert_eq!(plain, grid);
+        assert_eq!(HashSet::from([plain, grid]).len(), 1);
+        let a = NodeMeta { chiplet_placement: Some(plain), ..Default::default() };
+        let b = NodeMeta { chiplet_placement: Some(grid), ..Default::default() };
+        for metas in [[&a, &b], [&b, &a]] {
+            let merged = merged_chiplet_placement(metas).unwrap().unwrap();
+            assert_eq!((merged.grid_rows, merged.grid_cols), (2, 2));
+        }
+    }
+
+    #[test]
+    fn greedy_initial_places_full_grid_with_owned_and_floating_groups() {
+        let mut p = problem(64);
+        p.fabric = crate::hwsim::passes::fabric::chiplet_fabric(8,8,4,5.0);
+        let types = [TileType::IO, TileType::MMU, TileType::CU, TileType::PMU];
+        p.groups = (0..2048).map(|id| GroupInfo {
+            id, tile_type: types[id % 4],
+            chiplet_placement: (id < 1024).then_some(ChipletPlacement {
+                domain: 0, shard: (id / 16) as u32, grid_rows: 0, grid_cols: 0 }),
+        }).collect();
+        p.fabric.chiplets.as_mut().unwrap().bindings.insert(
+            ChipletPlacement {domain:0,shard:0, grid_rows: 0, grid_cols: 0 },(7,7));
+        let units: Vec<_> = p.groups.iter().map(|g|vec![g.id]).collect();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let state = greedy_initial(&p,&units,&mut rng).unwrap();
+        assert!(legal(&p,&state,true));
+        assert_eq!(p.fabric.chiplet_at(state.pos[&0]),(7,7));
+        let chips: HashSet<_> = (0..64).map(|r|p.fabric.chiplet_at(state.pos[&(r*16)])).collect();
+        assert_eq!(chips.len(),64);
+    }
+
+    #[test]
+    #[should_panic(expected="maximum available 0")]
+    fn bound_owner_rejects_reserved_sites_before_exhaustive_search() {
+        let mut p=problem(1);
+        p.fabric=crate::hwsim::passes::fabric::chiplet_fabric(2,1,1,5.0);
+        let owner=ChipletPlacement {domain:0,shard:0,grid_rows:0,grid_cols:0};
+        p.fabric.chiplets.as_mut().unwrap().bindings.insert(owner,(0,0));
+        for pos in p.fabric.tiles_of_type(TileType::PMU) {
+            if p.fabric.chiplet_at(pos)==(0,0) {p.fabric.grid[pos.0][pos.1]=TileType::Reserved;}
+        }
+        // Another chiplet has free PMUs, but ownership is already pinned.
+        assert!(!p.fabric.tiles_of_type(TileType::PMU).is_empty());
+        p.groups=vec![GroupInfo {id:0,tile_type:TileType::PMU,chiplet_placement:Some(owner)}];
+        initial(&p,&mut rand::rngs::StdRng::seed_from_u64(42));
+    }
+
+    #[test]
+    fn greedy_owner_binding_accounts_for_reserved_sites_of_other_tile_types() {
+        let mut p=problem(2);
+        p.fabric=crate::hwsim::passes::fabric::chiplet_fabric(2,1,2,5.0);
+        let full_io=p.fabric.tiles_of_type(TileType::IO).iter()
+            .filter(|&&pos|p.fabric.chiplet_at(pos)==(0,1)).count();
+        let missing=p.fabric.tiles_of_type(TileType::IO).into_iter()
+            .find(|&pos|p.fabric.chiplet_at(pos)==(0,0)).unwrap();
+        p.fabric.grid[missing.0][missing.1]=TileType::Reserved;
+        p.groups.clear();
+        for shard in 0..2 {
+            let owner=Some(ChipletPlacement {domain:0,shard,grid_rows:0,grid_cols:0});
+            p.groups.push(GroupInfo {id:p.groups.len(),tile_type:TileType::CU,chiplet_placement:owner});
+            for _ in 0..if shard==1 {full_io} else {full_io-1} {
+                p.groups.push(GroupInfo {id:p.groups.len(),tile_type:TileType::IO,chiplet_placement:owner});
+            }
+        }
+        let units:Vec<_>=p.groups.iter().map(|g|vec![g.id]).collect();
+        for seed in 0..32 {
+            let state=greedy_initial(&p,&units,&mut rand::rngs::StdRng::seed_from_u64(seed)).unwrap();
+            assert!(legal(&p,&state,true));
+            for group in &p.groups {
+                assert_eq!(p.fabric.chiplet_at(state.pos[&group.id]),
+                    (0,group.chiplet_placement.unwrap().shard as usize));
+            }
         }
     }
 
@@ -1497,8 +1976,7 @@ mod tests {
             tile_type: TileType::IO,
             chiplet_placement: Some(ChipletPlacement {
                 domain: 1,
-                shard: 0,
-            }),
+                shard: 0, grid_rows: 0, grid_cols: 0 }),
         });
         p.cluster_membership = single_cluster(&p.groups);
         let result = anneal_with_config(
@@ -1560,8 +2038,7 @@ mod tests {
         p.fabric.chiplets.as_mut().unwrap().bindings.insert(
             ChipletPlacement {
                 domain: 0,
-                shard: 0,
-            },
+                shard: 0, grid_rows: 0, grid_cols: 0 },
             (1, 0),
         );
         assert!(!legal(&p, &state, true));

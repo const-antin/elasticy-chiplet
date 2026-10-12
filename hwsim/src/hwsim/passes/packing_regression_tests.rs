@@ -22,17 +22,14 @@ fn chain(tags: &[Option<ChipletPlacement>]) -> NodeVec {
 fn chiplet_packing_declines_incompatible_tags_including_untagged_bridge() {
     let a = ChipletPlacement {
         domain: 0,
-        shard: 0,
-    };
+        shard: 0, grid_rows: 0, grid_cols: 0 };
     for b in [
         ChipletPlacement {
             domain: 0,
-            shard: 1,
-        },
+            shard: 1, grid_rows: 0, grid_cols: 0 },
         ChipletPlacement {
             domain: 1,
-            shard: 0,
-        },
+            shard: 0, grid_rows: 0, grid_cols: 0 },
     ] {
         let nodes = chain(&[Some(a), None, Some(b)]);
         let packed = optimize(&nodes, &crate::hwsim::passes::fabric::default_fabric());
@@ -49,8 +46,7 @@ fn chiplet_packing_declines_incompatible_tags_including_untagged_bridge() {
 fn chiplet_packing_keeps_unowned_groups_free_to_float() {
     let a = ChipletPlacement {
         domain: 0,
-        shard: 0,
-    };
+        shard: 0, grid_rows: 0, grid_cols: 0 };
     let nodes = chain(&[Some(a), None]);
     let packed = optimize(&nodes, &crate::hwsim::passes::fabric::default_fabric());
     assert_eq!(packed.len(), 2);
@@ -84,6 +80,7 @@ fn packing_tries_another_host_when_first_exceeds_live_lanes() {
         node.get_meta_mut().chiplet_placement = Some(ChipletPlacement {
             domain: 0,
             shard: if [0, 1, 5].contains(&i) { 0 } else { i as u32 },
+            grid_rows: 0, grid_cols: 0,
         });
     }
     let packed = optimize(&nodes, &crate::hwsim::passes::fabric::default_fabric());
@@ -137,8 +134,7 @@ fn packing_respects_per_owner_capacity_and_keeps_tags() {
     use crate::hwsim::passes::fabric::chiplet_fabric;
     let owner = ChipletPlacement {
         domain: 0,
-        shard: 0,
-    };
+        shard: 0, grid_rows: 0, grid_cols: 0 };
     let nodes = chain(&[Some(owner), Some(owner)]);
     // Four CUs globally, but just one CU on any owner's chiplet.
     let packed = optimize(&nodes, &chiplet_fabric(2, 2, 1, 0.0));

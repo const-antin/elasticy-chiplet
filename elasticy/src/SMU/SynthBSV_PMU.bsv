@@ -2,6 +2,7 @@ package SynthBSV_PMU;
 
 import Parameters::*;
 import PMUTypes::*;
+import PMUTokenDescriptor::*;
 import Types::*;
 import Configs::*;
 import MemoryBackendIfc::*;
@@ -139,10 +140,10 @@ module mkSynthBSV_PMU#(
     Reg#(Bool) transaction_busy <- mkReg(False);
     Bool blocked = transaction_busy || configuring;
 
-    // Stream ports cross this boundary unbuffered, exactly as the PMU's own
-    // Commit interfaces behave inline. A FIFO here costs a cycle on every
-    // token round trip and holds one more tile than the storage_limit
-    // contract allows for transport. Each method only touches a wire and an
+    // Data ports cross this boundary unbuffered: buffering a TILE would change
+    // the storage_limit transport allowance. Token output instead has its own
+    // bounded lookahead queue below; references do not refund stored capacity.
+    // Each exported method only touches a wire and an
     // internal rule talks to the PMU in the same cycle. BSC cannot break a
     // scheduling cycle through an exported method, and a value method that
     // reads PMU state outranks every rule it conflicts with (one such rule
@@ -157,6 +158,13 @@ module mkSynthBSV_PMU#(
     Wire#(Maybe#(ChannelMessageBits)) w_token_out <- mkDWire(tagged Invalid);
     PulseWire pw_data_ack <- mkPulseWire;
     PulseWire pw_token_ack <- mkPulseWire;
+
+    // Own references as soon as the core publishes them, even when the routed
+    // token consumer is stalled. This is a per-PMU descriptor budget, not a
+    // connection/setup table and not additional data-storage capacity. Use a
+    // registered FIFO to keep external ack off the core's same-cycle store path.
+    // End shares the queue so it cannot overtake any outstanding reference.
+    FIFOF#(PMUTokenDescriptor) token_lookahead <- mkSizedFIFOF(valueOf(PMU_TOKEN_LOOKAHEAD_DEPTH));
 
     // Storage-limit accounting (GH #75). Live stored chunks, including the one
     // being filled. A reference accepted by a reader keeps its reservation until
@@ -281,14 +289,22 @@ module mkSynthBSV_PMU#(
     rule sample_data_out (!blocked &&& pmu.data_out.dataout() matches tagged Valid .bits);
         w_data_out <= tagged Valid bits;
     endrule
-    rule sample_token_out (!blocked &&& pmu.token_out.dataout() matches tagged Valid .bits);
-        w_token_out <= tagged Valid bits;
+    rule capture_token_out (!blocked &&& pmu.token_out.dataout() matches tagged Valid .bits);
+        if (compactPMUToken(bits) matches tagged Valid .token) begin
+            token_lookahead.enq(token);
+            pmu.token_out.ack();
+        end
+        else
+            $fatal(1, "Unsupported PMU token-output message");
+    endrule
+    rule sample_token_out (!blocked && token_lookahead.notEmpty);
+        w_token_out <= tagged Valid expandPMUToken(token_lookahead.first);
     endrule
     rule forward_data_ack (!blocked && pw_data_ack);
         pmu.data_out.ack();
     endrule
     rule forward_token_ack (!blocked && pw_token_ack);
-        pmu.token_out.ack();
+        token_lookahead.deq;
     endrule
     rule refund_retired_chunks (!blocked && capacity_cfg.refunds);
         // Parallel accumulation may span several stored row groups in one
@@ -323,7 +339,9 @@ module mkSynthBSV_PMU#(
         ordinary_applied <= False;
     endrule
 
-    method Action configure(SynthPMUConfig cfg) if (!transaction_busy);
+    // A configuration may not discard descriptors owned by the outgoing stream.
+    // The enclosing group also waits for both input/output End retirements.
+    method Action configure(SynthPMUConfig cfg) if (!transaction_busy && !token_lookahead.notEmpty);
         pending.enq(cfg);
         transaction_busy <= True;
         configuring.send();
@@ -365,7 +383,7 @@ module mkSynthBSV_PMU#(
     interface in_req_data = pmu.in_req_data;
     interface noc_out = pmu.noc_out;
     interface noc_in = pmu.noc_in;
-    method Bool streams_empty() = !transaction_busy;
+    method Bool streams_empty() = !transaction_busy && !token_lookahead.notEmpty;
     method Action print_stats() = pmu.print_stats();
     method Bool has_remote_output() = pmu.has_remote_output();
     method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = pmu.set_spill_origin(x, y, cross_dirs);

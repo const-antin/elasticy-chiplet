@@ -33,7 +33,7 @@ class NeighborTopologyTests(unittest.TestCase):
         for design in (build('non-chiplet',1,4,4),build('chiplet',2,2,2)):
             for node in design.nodes():
                 grid=topology(design,node)
-                self.assertEqual(len(grid.endpoints),len(node.units('PMU'))+3*len(node.units('MMU')))
+                self.assertEqual(len(grid.endpoints),len(node.units('PMU'))+3*len(node.units('MMU'))+(len(node.units('IO')) if design.mode == 'chiplet' else 0))
                 occupied=set(grid.endpoints)
                 for i,(x,y) in enumerate(grid.endpoints):
                     self.assertEqual(grid.slots[y*grid.width+x],i)
@@ -68,7 +68,7 @@ class NeighborTopologyTests(unittest.TestCase):
             design = build('chiplet', n, 1, 1)
             grid = topology(design, design.nodes()[0])
             pmus = n*(2*n+1)
-            endpoints = pmus+3*n*n
+            endpoints = pmus+3*n*n+3*n
             self.assertLessEqual(endpoints,128)
             self.assertEqual(3*n+pmus+n*n, 2*n*n+4*n+n*n)
             self.assertLessEqual(3*n+pmus+n*n,64)
@@ -76,6 +76,10 @@ class NeighborTopologyTests(unittest.TestCase):
                 if e < pmus:
                     x,y = e%n,e//n
                     x,y = 3*x+(2 if y%2 == 0 and y < 2*n else 1),y
+                elif e >= pmus+3*n*n:
+                    i = e-pmus-3*n*n
+                    x = 3*i if i < n else 2 if i < 2*n else 3*(i-2*n)+2
+                    y = 2*(i-n)+1 if n <= i < 2*n else 2*n
                 else:
                     m,b = divmod(e-pmus,3)
                     x,y = 3*(m%n)+(1 if b == 1 else 0),2*(m//n)+(1 if b == 2 else 0)
@@ -90,6 +94,9 @@ class NeighborTopologyTests(unittest.TestCase):
                     dense = pmus+3*((y//2)*n+c)+2
                 else:
                     dense = -1
+                if y == 2*n and k == 0: dense = pmus+3*n*n+c
+                elif y == 2*n and k == 2: dense = pmus+3*n*n+2*n+c
+                elif y%2 == 1 and x == 2: dense = pmus+3*n*n+n+y//2
                 self.assertEqual(dense,e)
                 self.assertEqual(grid.slots[y*grid.width+x],e)
             # Slot table is never indexed as a dense endpoint vector.
@@ -136,6 +143,12 @@ class NeighborTopologyTests(unittest.TestCase):
             # PMUTypes.bsv regular-layout branch, independent of generated BFS.
             def occupied(x,y):
                 return (y%2 == 0 and y < 2*n) or (y%2 == 1 and x%3 != 2) or (y == 2*n and x%3 == 1)
+            if (fx,fy) == (tx,ty): return -1
+            if not occupied(fx,fy): return 3 if fx%3 == 0 else 2
+            if not occupied(tx,ty):
+                parent = tx+1 if tx%3 == 0 else tx-1
+                if (fx,fy) == (parent,ty): return 3 if tx>fx else 2
+                tx = parent
             if occupied(fx,fy) and occupied(tx,ty):
                 if fx//3 != tx//3:
                     if fy%2 == 0 and fy < 2*n: return 3 if tx>fx else 2

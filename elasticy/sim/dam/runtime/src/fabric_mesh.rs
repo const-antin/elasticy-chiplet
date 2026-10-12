@@ -27,8 +27,8 @@ impl Geometry {
         let width = 2 * grid_n + 1;
         let height = 2 * grid_n + 2;
         ensure!(
-            nx > 0 && ny > 0 && nx <= 64 / width && ny <= 64 / height,
-            "mesh exceeds 64x64 hardware coordinates"
+            nx > 0 && ny > 0 && nx <= 128 / width && ny <= 128 / height,
+            "mesh exceeds 128x128 hardware coordinates"
         );
         let lanes = 2 * (width + height) * if mode == 1 { 5 } else { 2 };
         ensure!(lanes <= 1024, "geometry exceeds worker lane capacity");
@@ -194,6 +194,14 @@ mod tests {
     }
 
     #[test]
+    fn enlarged_chiplet_grid_uses_seven_bit_global_coordinates() {
+        let g = Geometry::with_mode(4, 8, 8, 1).unwrap();
+        assert_eq!((g.width, g.height), (9, 10));
+        assert!(Geometry::new(7, 8, 8).is_ok());
+        assert!(Geometry::new(8, 8, 8).is_err());
+    }
+
+    #[test]
     fn spill_planes_follow_transport_planes() {
         let g = Geometry::of(3, 2).unwrap().with_spill(3, 2).unwrap();
         assert_eq!((g.transport_lanes(), g.spill_lanes(), g.lanes), (20, 10, 80));
@@ -260,7 +268,7 @@ mod tests {
             }
         }
         assert_eq!(Geometry::new(2, 2, 2).unwrap().lanes, 44);
-        assert!(Geometry::new(1, 22, 2).is_err());
+        assert!(Geometry::new(1, 43, 2).is_err());
         assert!(Geometry::new(0, 2, 2).is_err());
     }
     #[test]

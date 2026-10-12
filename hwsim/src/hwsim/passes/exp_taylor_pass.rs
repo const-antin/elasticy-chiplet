@@ -39,6 +39,7 @@ impl ExpToTaylorPass {
         let x_poly = ChannelID::new();
         let x_product = ChannelID::new();
         result.push(Box::new(Broadcast {
+            routing_anchor: false,
             input: node.inputs[0], outputs: vec![x_poly, x_product],
             id: node.id, meta: node.meta.clone(), tile_size: node.tile_size.clone(),
         }));
@@ -82,6 +83,7 @@ impl ExpToTaylorPass {
         let x_b1 = ChannelID::new();
         let x_b2 = ChannelID::new();
         nodes_vec.push(Box::new(Broadcast {
+            routing_anchor: false,
             input: x_in,
             outputs: vec![x_a, x_b1, x_b2],
             id, meta: NodeMeta::default(), tile_size: tile.clone(),

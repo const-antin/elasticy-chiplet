@@ -142,8 +142,8 @@ def test_wrong_manifest_artifact_hash_is_not_published(cache, monkeypatch):
     assert not list((repo / 'sim/dam/artifacts/node-cache').glob('*/cache.json'))
 
 @pytest.mark.parametrize(('mode', 'x', 'y'), [
-    ('unknown', 2, 2), ('legacy', 0, 2), ('legacy', 22, 2),
-    ('legacy', 2, 17),
+    ('unknown', 2, 2), ('legacy', 0, 2), ('legacy', 43, 2),
+    ('legacy', 2, 33),
 ])
 def test_invalid_build_mode_or_topology_is_rejected_before_build(cache, mode, x, y):
     repo, _, builds = cache
@@ -319,10 +319,10 @@ def test_explicit_model_requires_a_uniform_chiplet_fabric(tmp_path):
 
 def test_standalone_rejects_oversized_mesh_before_build(tmp_path, monkeypatch):
     path = tmp_path / 'config.json'
-    # 32 node columns of n=1 is a 65-column chip: one past the coordinate space.
-    path.write_text(json.dumps({'grid_x': 32, 'grid_y': 4, 'grid_n': 1}))
+    # 64 node columns of n=1 is a 129-column chip: one past the coordinate space.
+    path.write_text(json.dumps({'grid_x': 64, 'grid_y': 4, 'grid_n': 1}))
     monkeypatch.setattr(dam, 'ensure_model', lambda *a, **k: pytest.fail('must validate before building'))
-    with pytest.raises(ValueError, match='64x64'):
+    with pytest.raises(ValueError, match='128x128'):
         dam.run_config(path)
 
 
@@ -330,9 +330,9 @@ def test_chiplet_mesh_keeps_the_looser_legacy_bound(tmp_path, monkeypatch):
     # Replicated tiles spend coordinates on per-chiplet IO rings, so a mesh that
     # fits as one chip can still overflow as chiplets.
     path = tmp_path / 'config.json'
-    path.write_text(json.dumps({'grid_x': 16, 'grid_y': 17, 'grid_n': 1, 'chiplet': True}))
+    path.write_text(json.dumps({'grid_x': 16, 'grid_y': 33, 'grid_n': 1, 'chiplet': True}))
     monkeypatch.setattr(dam, 'ensure_model', lambda *a, **k: pytest.fail('must validate before building'))
-    with pytest.raises(ValueError, match='64x64'):
+    with pytest.raises(ValueError, match='128x128'):
         dam.run_config(path)
 
 def test_scalar_and_link_settings_have_separate_cache_entries(cache):
@@ -516,7 +516,7 @@ def test_nonobject_manifest_is_not_published(cache, monkeypatch, invalid):
     assert not list((repo / 'sim/dam/artifacts/node-cache').glob('*/cache.json'))
 
 
-def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path, monkeypatch):
+def test_design_builder_uses_actual_topology_and_local_setup_capacity(tmp_path, monkeypatch):
     from build import build_node
     design, path = uneven_design(tmp_path)
     node = design.nodes()[1]
@@ -542,7 +542,7 @@ def test_design_builder_uses_actual_topology_and_physical_source_count(tmp_path,
     build_node.main()
     elaboration = next(command for command in commands if '-u' in command)
     assert 'CHIPLET_GRID_X=2' in elaboration and 'CHIPLET_GRID_Y=1' in elaboration
-    assert 'HYBRID_SYSTEM_SOURCE_SLOTS=16' in elaboration
+    assert not any(arg.startswith('HYBRID_SYSTEM_SOURCE_SLOTS=') for arg in elaboration)
     assert 'NODE_LAYOUT' in elaboration
     assert 'typedef 2 LAYOUT_IC_WIDTH;' in (output / 'layout/NodeLayout.bsv').read_text()
     manifest = json.loads((output / 'model.json').read_text())

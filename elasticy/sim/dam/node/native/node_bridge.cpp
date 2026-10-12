@@ -202,7 +202,11 @@ void begin(uint32_t* result, uint32_t version, uint32_t data_words, uint32_t con
     if (opcode == 4) {
         for (auto word : ready_mask) if (word) fail("location request must have zero ready mask");
         uint64_t x = read_word(), y = read_word();
-        if (x + grid_w > 64 || y + grid_h > 64) fail("location exceeds coordinate capacity");
+        // v9 designs may use seven-bit global coordinates. The hardware
+        // independently checks its compiled per-axis extent on relocation.
+        const uint64_t coordinate_capacity = version >= 9 ? 128 : 64;
+        if (x + grid_w > coordinate_capacity || y + grid_h > coordinate_capacity)
+            fail("location exceeds coordinate capacity");
         uint64_t corner_x = version == 3 ? x : read_word();
         uint64_t corner_y = version == 3 ? y : read_word();
         if (corner_x > x || corner_y > y) fail("scheduler corner exceeds node origin");
@@ -394,3 +398,15 @@ extern "C" uint32_t dam_cache_hints() {
     fail("DAM_CACHE_HINTS must be on or off");
     return 1;
 }
+
+#ifdef DAM_BLUESIM_FILE_PATHS
+// Use the same Bluesim file registry as $fopen/$fgetc/$fclose. Building the
+// decimal filename on the host avoids a huge elaborated string case table.
+extern uint32_t dollar_fopen(const char*, const std::string*, const std::string*);
+extern "C" uint32_t dam_file_open(uint32_t id, uint8_t mode) {
+    if (id > INT32_MAX || mode > 2) return 0;
+    const std::string path = std::to_string(id) + ".hex";
+    const std::string access = mode == 0 ? "r" : mode == 1 ? "r+" : "w+";
+    return dollar_fopen("", &path, &access);
+}
+#endif

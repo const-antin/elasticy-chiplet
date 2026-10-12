@@ -156,7 +156,10 @@ application scaling under full load.
 Full compute workloads have been exercised at `GRID_N=1` on 2×2 through 16×16
 meshes. `GRID_N=4` has a real 76-lane Bluespec ABI test crossing the 64-bit mask
 boundary. Historical GRID_N=2 performance measurements are archived in the
-parent repository; see the integration validation report for fresh coverage. The full mesh must fit the 64×64 hardware coordinate space.
+parent repository; see the integration validation report for fresh coverage. Coordinates widen with the design (at least 6 bits, up to the supported 128×128 mesh).
+Local connection tables remain at 20 entries. Setup waiters use a shared
+80-record local queue (four ingress directions × 20); overflow preserves
+end-to-end fallback and retries private setup from the source after 64 cycles.
 Completion requires all hardware finished/idle plus a final quiet suffix with
 no outstanding boundary flits; this does not prove arbitrary hidden internal
 buffers are empty. Queue depth is buffering, not 20 cycles of lookahead.
@@ -195,7 +198,26 @@ python3 sim/dam/cli.py run sim/dam/examples/tiny-linear/config.json
 Changing only the mesh size or bandwidth in the JSON reuses the model. Changing
 scalar width also requires re-encoding and setting `scalar_bits` in the JSON.
 `run_flow` performs both steps consistently. All workers acknowledge their runtime
-locations before global instruction loading and start.
+locations before global instruction loading and start. Set `DAM_PROGRESS=1` to
+log each placement acknowledgment and globally completed epoch in `driver.log`;
+these diagnostics do not change simulated cycles or completion checks.
+
+DAM streams configurations directly into each node. Programs with 1,024 or more
+instructions use a fresh `run_dir/node-data-*` view: tensor assets are linked from
+`data_dir`, and the unused standalone decoder receives a zero-count ROM image.
+The original encoded program stays intact and is still checked against
+`data_dir/instructions.hex`. New output files from these larger programs live in
+the data view; existing linked files retain their original locations. Smaller
+programs keep the existing `data_dir` working-directory behavior. This does not
+enlarge instruction ROMs or local interconnect tables.
+
+DAM opens address-stream images by their full nonnegative signed 32-bit file ID
+through the Bluesim file registry. Filenames remain `<id>.hex`; the native helper
+returns ordinary Bluesim handles, so reads, writes, and close operations retain
+the existing adapter behavior. Standalone builds keep the legacy static path
+table. `test_address_image.py` checks real file round trips across ID 511 and at
+the signed 32-bit maximum.
+
 
 For shape/control validation with tensor-file output deferred, set `DAM_MOCK_TENSOR_WRITES=1`. Workers receive `+mock-tensor-writes`: the address engine still accepts every write and emits AW events with the original file ID, but the file adapter discards write payloads. Real metadata/selector reads and the default file-writing behavior are unchanged. This switch does not validate output tensor files.
 

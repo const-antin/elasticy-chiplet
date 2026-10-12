@@ -813,6 +813,10 @@ fn splice_boundary_pmu(
         tile_size,
     );
     buf.meta.context = Some(crossing.prod_ctx);
+    // Keep phase-boundary storage with its producer; otherwise an owned
+    // reduction edge can silently detour through an unrelated chiplet.
+    buf.meta.chiplet_placement = all_nodes[gated_prod_idx].get_meta().chiplet_placement
+        .or(all_nodes[gated_cons_idx].get_meta().chiplet_placement);
     buf.meta.out_shape = all_nodes[gated_prod_idx].get_meta().out_shape.clone();
 
     all_nodes[gated_cons_idx].rewrite_source(gated_ch, vec![data_out]);
@@ -826,6 +830,120 @@ fn splice_boundary_pmu(
     safe_packed.push((tpl.name, vec![new_idx], tpl.types));
     group_ctxs.push(crossing.prod_ctx);
     new_gid
+}
+
+/// Fold newly synthesized boundary storage into an unused PMU stage. The
+/// phase planner first makes a conservative standalone-buffer plan; this pass
+/// preserves every wire and extends the HOST's reservation to cover the hold.
+/// Packing and codegen use the same fixed-stage four-lane legality check.
+fn reuse_boundary_pmu_slots(
+    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
+    reservations: &mut Vec<ReservedGroup>, boundary_groups: &[usize],
+    capacity: &HashMap<TileType, usize>,
+) -> usize {
+    use crate::hwsim::graph::nodes::{Bufferize, Select};
+    use crate::hwsim::passes::port_assignment::CandidatePortChecker;
+    let count = packed.safe_packed.len();
+    let phase_of_ctx: HashMap<_, _> = phases.iter().enumerate()
+        .flat_map(|(p, spec)| spec.group_ids.iter().map(move |&ctx| (ctx as usize, p))).collect();
+    let types: Vec<_> = packed.safe_packed.iter()
+        .map(|(_, _, ts)| placer::node_type_to_tile_type(ts)).collect();
+    let owners: Vec<_> = packed.safe_packed.iter().map(|(_, ids, _)|
+        crate::hwsim::graph::nodes::merged_chiplet_placement(
+            ids.iter().map(|&n| packed.all_nodes[n].get_meta())).expect("valid packed ownership")).collect();
+    let mut spans: Vec<_> = packed.group_ctxs.iter().map(|ctx| {
+        let p = phase_of_ctx[ctx]; (p, p)
+    }).collect();
+    for r in reservations.iter() {
+        spans[r.gid].0 = spans[r.gid].0.min(r.anneal_phase);
+        spans[r.gid].1 = spans[r.gid].1.max(r.hold_through_phase);
+    }
+    let mut demand = vec![HashMap::<TileType, usize>::new(); phases.len()];
+    for g in 0..count {
+        for p in spans[g].0..=spans[g].1 { *demand[p].entry(types[g]).or_default() += 1; }
+    }
+    let feedback: HashSet<_> = packed.all_nodes.iter().filter_map(|n|
+        n.as_any().downcast_ref::<Select>().map(|s| s.feedback_input)).collect();
+    let consumers: HashMap<_, _> = packed.all_nodes.iter().enumerate()
+        .flat_map(|(n, node)| node.get_inputs().into_iter().map(move |ch| (ch, n))).collect();
+    let forward: Vec<Vec<usize>> = packed.all_nodes.iter().map(|n| n.get_outputs().into_iter()
+        .filter(|ch| !feedback.contains(ch)).filter_map(|ch| consumers.get(&ch).copied()).collect()).collect();
+    let convex = |ids: &[usize]| {
+        for &start in ids {
+            let mut seen = HashSet::new();
+            let mut stack: Vec<_> = forward[start].iter().copied().filter(|n| !ids.contains(n)).collect();
+            while let Some(n) = stack.pop() {
+                if ids.contains(&n) { if n != start { return false; } continue; }
+                if seen.insert(n) { stack.extend(forward[n].iter().copied()); }
+            }
+        }
+        true
+    };
+    let mut checker = CandidatePortChecker::new(&packed.all_nodes);
+    let mut representative: Vec<_> = (0..count).collect();
+    let boundary_set: HashSet<_> = boundary_groups.iter().copied().collect();
+    let mut reused = 0;
+    for &source in boundary_groups {
+        let ids = &packed.safe_packed[source].1;
+        if ids.len() != 1 || !packed.all_nodes[ids[0]].as_any().is::<Bufferize>() { continue; }
+        let buffer = ids[0];
+        // Prefer spare matmul PMUs to relieve the crowded PMU-type sites.
+        // Never consume a different owner's stage or a differently timed host.
+        let mut hosts: Vec<_> = (0..count).filter(|&g| !boundary_set.contains(&g)
+            && packed.group_ctxs[g] == packed.group_ctxs[source] && owners[g] == owners[source]
+            && spans[g].0 == spans[source].0
+            && packed.safe_packed[g].2.iter().filter(|&&t| t == NodeType::PMU).count()
+                > packed.safe_packed[g].1.iter().filter(|&&n|
+                    node_to_nodetype(&packed.all_nodes[n]) == NodeType::PMU).count()).collect();
+        hosts.sort_by_key(|&g| (types[g] != TileType::MMU, packed.safe_packed[g].1.len(), g));
+        for host in hosts {
+            let mut candidate = packed.safe_packed[host].1.clone();
+            candidate.push(buffer);
+            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4) || !convex(&candidate) { continue; }
+            let end = spans[host].1.max(spans[source].1);
+            let fits = (spans[host].1 + 1..=end).all(|p| {
+                let removal = usize::from(p >= spans[source].0 && p <= spans[source].1
+                    && types[source] == types[host]);
+                demand[p].get(&types[host]).copied().unwrap_or(0) + 1 - removal
+                    <= capacity.get(&types[host]).copied().unwrap_or(0)
+            });
+            if !fits { continue; }
+            for p in spans[source].0..=spans[source].1 {
+                *demand[p].get_mut(&types[source]).unwrap() -= 1;
+            }
+            for p in spans[host].1 + 1..=end { *demand[p].entry(types[host]).or_default() += 1; }
+            spans[host].1 = end;
+            packed.safe_packed[host].1 = candidate;
+            representative[source] = host;
+            eprintln!("[boundary-reuse] buffer node={} context={} owner={:?}: group {} -> {} ({}) hold through phase {}",
+                packed.all_nodes[buffer].get_id(), packed.group_ctxs[source], owners[source], source, host,
+                packed.safe_packed[host].0, end);
+            reused += 1;
+            break;
+        }
+    }
+    if reused == 0 { return 0; }
+    // Compact once, remapping every reservation, including reservations for
+    // original groups. A shared host gets the union of all buffer lifetimes.
+    let mut new_id = vec![usize::MAX; count];
+    let mut groups = Vec::new();
+    let mut contexts = Vec::new();
+    for (g, group) in std::mem::take(&mut packed.safe_packed).into_iter().enumerate() {
+        if representative[g] != g { continue; }
+        new_id[g] = groups.len(); groups.push(group); contexts.push(packed.group_ctxs[g]);
+    }
+    let mut holds: std::collections::BTreeMap<usize, ReservedGroup> = std::collections::BTreeMap::new();
+    for r in reservations.iter() {
+        let host = representative[r.gid];
+        let gid = new_id[host];
+        let span = spans[host];
+        holds.insert(gid, ReservedGroup { gid, tile_type: types[host],
+            anneal_phase: span.0, hold_through_phase: span.1 });
+    }
+    packed.safe_packed = groups; packed.group_ctxs = contexts;
+    *reservations = holds.into_values().collect();
+    eprintln!("[boundary-reuse] reused {reused}/{} boundary PMUs in existing tiles", boundary_groups.len());
+    reused
 }
 
 /// [T1] PRE-PACK pass: buffer the fast branch of every reduce-and-re-expand
@@ -1041,6 +1159,7 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
             1, vec![], false, None, crate::hwsim::graph::nodes::next_id(), tile_size,
         );
         buf.meta.context = nodes[cons].get_meta().context;
+        buf.meta.chiplet_placement = nodes[cons].get_meta().chiplet_placement;
         buf.meta.out_shape = nodes[cons].get_meta().out_shape.clone();
         nodes[cons].rewrite_source(ch, vec![data_out]);
         nodes.push(Box::new(buf));
@@ -1116,6 +1235,7 @@ pub fn buffer_scan_fold_streams(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         );
         buf.passthrough = true;
         buf.meta.context = nodes[cons].get_meta().context;
+        buf.meta.chiplet_placement = nodes[cons].get_meta().chiplet_placement;
         buf.meta.out_shape = prod
             .map(|p| nodes[p].get_meta().out_shape.clone())
             .unwrap_or_else(|| nodes[cons].get_meta().out_shape.clone());
@@ -1190,6 +1310,8 @@ fn buffer_edge_any_group(
         rank, vec![], false, None, next_id(), tile_size,
     );
     buf.meta.context = Some(ctx);
+    buf.meta.chiplet_placement = safe_packed[gid].1.iter()
+        .find_map(|&nid| all_nodes[nid].get_meta().chiplet_placement);
     buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
     all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
     let new_idx = all_nodes.len();
@@ -1227,6 +1349,8 @@ fn buffer_edge_in_place(
         rank, vec![], false, None, next_id(), tile_size,
     );
     buf.meta.context = Some(ctx);
+    buf.meta.chiplet_placement = safe_packed[gid].1.iter()
+        .find_map(|&nid| all_nodes[nid].get_meta().chiplet_placement);
     buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
 
     all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
@@ -1270,6 +1394,7 @@ fn splice_barrier_on_edge(
         tile_size,
     );
     buf.meta.context = Some(ctx);
+    buf.meta.chiplet_placement = all_nodes[cons_idx].get_meta().chiplet_placement;
     buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
 
     all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
@@ -1330,6 +1455,7 @@ fn splice_passthrough_pmu_on_edge(
     );
     buf.passthrough = true;
     buf.meta.context = Some(ctx);
+    buf.meta.chiplet_placement = all_nodes[cons_idx].get_meta().chiplet_placement;
     buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
 
     all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
@@ -1732,7 +1858,7 @@ fn phase_concat_with_policy(
         ci
     });
 
-    let (final_phases, reservations, splice_order) =
+    let (final_phases, mut reservations, splice_order) =
         match plan_phases_with_boundary_host(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity, exact, mmu_crossing) {
             Ok(v) => v,
             Err(msg) => {
@@ -1959,11 +2085,13 @@ fn phase_concat_with_policy(
         }
     }
 
+    let mut boundary_groups = Vec::new();
     for &ci in &splice_order {
         let gid = splice_boundary_pmu(
             &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
             &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
         );
+        boundary_groups.push(gid);
         if mmu_crossing == Some(ci) {
             let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
             assert!(crate::hwsim::passes::port_assignment::group_fits_ports(
@@ -2288,6 +2416,10 @@ fn phase_concat_with_policy(
         } else { String::new() },
     );
 
+    if std::env::var("HWSIM_REUSE_BOUNDARY_PMU_SLOTS").as_deref() == Ok("1") {
+        reuse_boundary_pmu_slots(packed, &final_phases, &mut reservations,
+            &boundary_groups, fabric_capacity);
+    }
     (final_phases, reservations)
 }
 
@@ -2747,6 +2879,172 @@ fn run_bluespec_codegen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attach_test_endpoints(nodes: &mut NodeVec) {
+        use crate::hwsim::graph::nodes::Flatten;
+        let inputs: Vec<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect();
+        let outputs: Vec<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
+        for ch in inputs { nodes.push(Box::new(Flatten::new(ChannelID::new(), ch, vec![1]))); }
+        for ch in outputs { nodes.push(Box::new(Flatten::new(ch, ChannelID::new(), vec![1]))); }
+    }
+
+    #[test]
+    fn boundary_slot_reuse_preserves_edges_ownership_and_lifetime() {
+        use crate::hwsim::graph::nodes::{Bufferize, ChipletPlacement, Flatten};
+        for matmul in [false, true] {
+            let owner = ChipletPlacement { domain: 1, shard: 7, grid_rows: 8, grid_cols: 8 };
+            let mut nodes: NodeVec = vec![
+                Box::new(Flatten::new(ChannelID::new(), ChannelID::new(), vec![1])),
+                if matmul { Box::new(Bufferize::new(ChannelID::new(), ChannelID::new(), 15)) }
+                else { Box::new(Flatten::new(ChannelID::new(), ChannelID::new(), vec![1])) },
+                Box::new(Bufferize::new(ChannelID::new(), ChannelID::new(), 15)),
+            ];
+            for n in &mut nodes { n.get_meta_mut().chiplet_placement = Some(owner); }
+            // The earlier candidate is on a different chiplet and must not win.
+            nodes[0].get_meta_mut().chiplet_placement = Some(ChipletPlacement { shard: 6, ..owner });
+            attach_test_endpoints(&mut nodes);
+            let before: Vec<_> = nodes.iter().map(|n| (n.get_inputs(), n.get_outputs())).collect();
+            let pmu = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+            let host = hardware_groups().into_iter().find(|t| t.name == if matmul {
+                "MATMUL_2BUF_1BUF" } else { "PMU_3META_COMPUTE" }).unwrap();
+            let host_type = placer::node_type_to_tile_type(&host.types);
+            let mut packed = PackedPhaseGraph { all_nodes: nodes, group_ctxs: vec![0, 0, 0],
+                safe_packed: vec![(pmu.name.clone(), vec![0], pmu.types.clone()),
+                    (host.name, vec![1], host.types), (pmu.name, vec![2], pmu.types)] };
+            let mut holds = vec![ReservedGroup { gid: 2, tile_type: TileType::PMU,
+                anneal_phase: 0, hold_through_phase: 2 }];
+            let phases = vec![bundle("scan", &[0]), bundle("local", &[1]), bundle("global", &[2])];
+            let cap = HashMap::from([(TileType::PMU, 8), (TileType::MMU, 8)]);
+            assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap), 1);
+            assert_eq!(packed.safe_packed.len(), 2);
+            assert_eq!(packed.safe_packed[1].1, vec![1, 2]);
+            assert_eq!(holds.len(), 1);
+            assert_eq!((holds[0].gid, holds[0].anneal_phase, holds[0].hold_through_phase), (1, 0, 2));
+            assert_eq!(holds[0].tile_type, host_type);
+            let after: Vec<_> = packed.all_nodes.iter().map(|n| (n.get_inputs(), n.get_outputs())).collect();
+            assert_eq!(before, after, "packing must not rewrite the streaming graph");
+        }
+    }
+
+    #[test]
+    fn boundary_slot_reuse_rejects_full_ports_and_wrong_context() {
+        use crate::hwsim::graph::nodes::{Broadcast, Bufferize, Flatten};
+        // The host already uses four lanes; the buffer would need a fifth.
+        let mut nodes: NodeVec = (0..3).map(|_| Box::new(Flatten::new(
+            ChannelID::new(), ChannelID::new(), vec![1])) as Box<dyn Node>).collect();
+        nodes[0] = Box::new(Broadcast::new(ChannelID::new(), vec![ChannelID::new(), ChannelID::new()]));
+        nodes.push(Box::new(Bufferize::new(ChannelID::new(), ChannelID::new(), 15)));
+        attach_test_endpoints(&mut nodes);
+        let pmu = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let mut packed = PackedPhaseGraph { all_nodes: nodes, group_ctxs: vec![0, 1],
+            safe_packed: vec![(pmu.name.clone(), vec![0, 1, 2], pmu.types.clone()),
+                (pmu.name, vec![3], pmu.types)] };
+        let mut holds = vec![ReservedGroup { gid: 1, tile_type: TileType::PMU,
+            anneal_phase: 1, hold_through_phase: 2 }];
+        let phases = vec![bundle("first", &[0]), bundle("scan", &[1]), bundle("merge", &[2])];
+        let cap = HashMap::from([(TileType::PMU, 8)]);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 0);
+        packed.group_ctxs[0] = 1;
+        assert!(!crate::hwsim::passes::port_assignment::group_fits_ports(
+            &packed.all_nodes, &[0, 1, 2, 3], &packed.safe_packed[0].2, 4));
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 0);
+        assert_eq!(packed.safe_packed.len(), 2);
+    }
+
+    #[test]
+    fn boundary_slot_reuse_rejects_external_dependency_detour() {
+        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        let a = ChannelID::new(); let b = ChannelID::new();
+        let mut nodes: NodeVec = vec![
+            Box::new(Flatten::new(ChannelID::new(), a, vec![1])),
+            Box::new(Flatten::new(a, b, vec![1])),
+            Box::new(Bufferize::new(b, ChannelID::new(), 15)),
+        ];
+        // Add only the graph's true outside endpoints.
+        let first = nodes[0].get_inputs()[0]; let last = nodes[2].get_outputs()[0];
+        nodes.push(Box::new(Flatten::new(ChannelID::new(), first, vec![1])));
+        nodes.push(Box::new(Flatten::new(last, ChannelID::new(), vec![1])));
+        let pmu = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let cu = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+        let mut packed = PackedPhaseGraph { all_nodes: nodes, group_ctxs: vec![0, 0, 0],
+            safe_packed: vec![(pmu.name.clone(), vec![0], pmu.types.clone()),
+                (cu.name, vec![1], cu.types), (pmu.name, vec![2], pmu.types)] };
+        let mut holds = vec![ReservedGroup { gid: 2, tile_type: TileType::PMU,
+            anneal_phase: 0, hold_through_phase: 1 }];
+        let phases = vec![bundle("scan", &[0]), bundle("merge", &[1])];
+        let cap = HashMap::from([(TileType::PMU, 8), (TileType::CU, 8)]);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap), 0);
+        assert_eq!(holds[0].gid, 2);
+    }
+
+    #[test]
+    fn boundary_slot_reuse_checks_host_capacity_through_consumer_phase() {
+        use crate::hwsim::graph::nodes::Bufferize;
+        let mut nodes: NodeVec = (0..3).map(|_| Box::new(Bufferize::new(
+            ChannelID::new(), ChannelID::new(), 15)) as Box<dyn Node>).collect();
+        attach_test_endpoints(&mut nodes);
+        let pmu = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let mmu = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
+        let mut packed = PackedPhaseGraph { all_nodes: nodes, group_ctxs: vec![0, 0, 1],
+            safe_packed: vec![(mmu.name.clone(), vec![0], mmu.types.clone()),
+                (pmu.name, vec![1], pmu.types), (mmu.name, vec![2], mmu.types)] };
+        let phases = vec![bundle("scan", &[0]), bundle("merge", &[1])];
+        let mut holds = vec![ReservedGroup { gid: 1, tile_type: TileType::PMU,
+            anneal_phase: 0, hold_through_phase: 1 }];
+        let mut cap = HashMap::from([(TileType::PMU, 1), (TileType::MMU, 1)]);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 0,
+            "pinning the host would consume the next phase's only matmul site");
+        cap.insert(TileType::MMU, 2);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 1);
+        assert_eq!(holds[0].tile_type, TileType::MMU);
+        assert_eq!(holds[0].hold_through_phase, 1);
+        assert_eq!(packed.safe_packed.len(), 2);
+    }
+
+    #[test]
+    fn spatial_boundary_storage_stays_at_producer() {
+        use crate::hwsim::graph::nodes::{Flatten, ChipletPlacement};
+        let a = ChipletPlacement { domain: 1, shard: 0, grid_rows: 8, grid_cols: 8 };
+        let b = ChipletPlacement { shard: 1, ..a };
+        let ch = ChannelID::new();
+        let mut prod = Flatten::new(ChannelID::new(), ch, vec![1]);
+        let mut cons = Flatten::new(ch, ChannelID::new(), vec![1]);
+        prod.meta.chiplet_placement = Some(a);
+        cons.meta.chiplet_placement = Some(b);
+        let mut nodes: NodeVec = vec![Box::new(prod), Box::new(cons)];
+        let mut groups = vec![("producer".into(), vec![0], vec![NodeType::Meta]),
+                              ("consumer".into(), vec![1], vec![NodeType::Meta])];
+        let mut contexts = vec![2, 3];
+        let c = ContextCrossing { prod_idx: 0, cons_idx: 1, ch, prod_group: 0,
+            cons_group: 1, prod_ctx: 2, cons_ctx: 3, kind: CrossingKind::NeedsPmu };
+        splice_boundary_pmu(&mut nodes, &mut groups, &mut contexts, &c, None);
+        assert_eq!(nodes[2].get_meta().chiplet_placement, Some(a));
+        assert_eq!(nodes[2].get_inputs()[0], ch);
+        assert!(!nodes[1].get_inputs().contains(&ch));
+        assert_eq!(contexts, vec![2, 3, 2]);
+    }
+
+    #[test]
+    fn spatial_edge_buffers_keep_consumer_ownership() {
+        use crate::hwsim::graph::nodes::{Flatten, ChipletPlacement};
+        let owner = ChipletPlacement { domain: 1, shard: 7, grid_rows: 8, grid_cols: 8 };
+        for passthrough in [false, true] {
+            let ch = ChannelID::new();
+            let mut cons = Flatten::new(ch, ChannelID::new(), vec![1]);
+            cons.meta.chiplet_placement = Some(owner);
+            let mut nodes: NodeVec = vec![Box::new(cons)];
+            let mut groups = vec![("consumer".into(), vec![0], vec![NodeType::Meta])];
+            let mut contexts = vec![3];
+            if passthrough {
+                splice_passthrough_pmu_on_edge(&mut nodes, &mut groups, &mut contexts, 0, ch, 3);
+            } else {
+                splice_barrier_on_edge(&mut nodes, &mut groups, &mut contexts, 0, ch, 3);
+            }
+            assert_eq!(nodes[1].get_meta().chiplet_placement, Some(owner));
+            assert!(!nodes[0].get_inputs().contains(&ch));
+        }
+    }
+
 
     #[test]
     fn carried_connection_attribution_does_not_repeat_old_traffic() {

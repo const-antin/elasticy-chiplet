@@ -209,7 +209,13 @@ fn run_pipeline(
 
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
-    let (all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
+    let (mut all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
+    if let Ok(value) = std::env::var("HWSIM_IO_PREFETCH_TILES") {
+        let budget = value.parse().expect("HWSIM_IO_PREFETCH_TILES must be 1..512");
+        let report = hwsim::hwsim::passes::io_prefetch::insert(&mut all_nodes, &mut safe_packed, budget);
+        println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
+        std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    }
     let mut group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
     if let Some(value) = std::env::var_os("HWSIM_PMU_ONLY_MMU_CONTEXT") {
         let context = value.to_str().and_then(|s| s.parse::<usize>().ok())
@@ -264,6 +270,20 @@ fn run_pipeline(
         phase_declared(&mut packed, &bundles, &fabric_capacity)
     };
     println!("[pnr] {} execution phase(s)", merged_phases.len());
+    // Include synthesized buffers and their actual shared hosts in artifacts.
+    // Keep the pre-boundary dump for diagnosing native packing demand.
+    if std::env::var_os("HWSIM_DUMP_PACKING_DETAILS").is_some() {
+        let details: Vec<_> = packed.safe_packed.iter().enumerate().map(|(gid, (name, ids, types))| {
+            serde_json::json!({"group": gid, "context": packed.group_ctxs[gid],
+                "template": name, "types": format!("{:?}", types),
+                "nodes": ids.iter().map(|&id| serde_json::json!({"index": id,
+                    "id": packed.all_nodes[id].get_id(), "operator": format!("{:?}", packed.all_nodes[id])}))
+                    .collect::<Vec<_>>()})
+        }).collect();
+        std::fs::write(format!("{out_dir}/packing-final-details.json"),
+            serde_json::to_string_pretty(&details).unwrap()).unwrap();
+    }
+
 
     place_packed_phases(packed, &merged_phases, &reservations, out_dir);
 

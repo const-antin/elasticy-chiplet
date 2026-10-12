@@ -7,6 +7,7 @@ import HybridVCAllocation::*;
 // Setup only uses these five queue operations. Each leaf is a separately
 // synthesized 16-record metadata table, not an inlined capacity-wide vector.
 interface HybridSetupPending#(numeric type capacity);
+    method Bool can_enq(HybridConnectionKey key);
     method Action enq(HybridPending request);
     method Maybe#(HybridPending) eligible(Bit#(4) available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id);
@@ -15,6 +16,7 @@ interface HybridSetupPending#(numeric type capacity);
 endinterface
 
 interface HybridPendingLeaf;
+    method Bool can_enq(HybridConnectionKey key);
     method Bool contains(HybridConnectionKey key);
     method Bool has_room;
     method Action enq(HybridPending request);
@@ -27,6 +29,7 @@ endinterface
 (* synthesize *)
 module mkHybridPendingLeaf(HybridPendingLeaf);
     HybridPendingQueue#(16) queue <- mkHybridPendingQueue;
+    method Bool can_enq(HybridConnectionKey key) = queue.can_enq(key);
     method Bool contains(HybridConnectionKey key) = queue.contains(key);
     method Bool has_room = queue.count < 16;
     method Action enq(HybridPending request) = queue.enq(request);
@@ -61,6 +64,12 @@ module mkHybridSetupPendingBanked(HybridSetupPending#(capacity));
         end
         return result;
     endfunction
+    method Bool can_enq(HybridConnectionKey key);
+        Bool room = False;
+        for (Integer i = 0; i < valueOf(TMax#(1, TDiv#(capacity, 16))); i = i + 1)
+            room = room || leaves[i].can_enq(key);
+        return room;
+    endmethod
     method Action enq(HybridPending request);
         Maybe#(UInt#(TMax#(1, TLog#(TMax#(1, TDiv#(capacity, 16)))))) duplicate = tagged Invalid;
         Maybe#(UInt#(TMax#(1, TLog#(TMax#(1, TDiv#(capacity, 16)))))) vacant = tagged Invalid;
@@ -109,6 +118,7 @@ endmodule
 module mkHybridSetupPendingFlat(HybridSetupPending#(capacity))
     provisos (Add#(1, spare, capacity));
     HybridPendingQueue#(capacity) queue <- mkHybridPendingQueue;
+    method Bool can_enq(HybridConnectionKey key) = queue.can_enq(key);
     method Action enq(HybridPending request) = queue.enq(request);
     method Maybe#(HybridPending) eligible(Bit#(4) available) = queue.eligible(available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id) = queue.arm(key, setup_id);

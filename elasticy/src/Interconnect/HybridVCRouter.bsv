@@ -124,7 +124,12 @@ module mkHybridVCRouterCore#(Location initial_location)(HybridVCRouterCore);
                         fromMaybe(?, binding).allocation_epoch == f.allocation_epoch;
                 end
                 if (!valid) begin
-                    $display("HYBRID_ROUTER_INVALID owner_or_epoch direction=%0d vc=%0d", d, v);
+                    $display("HYBRID_ROUTER_INVALID owner_or_epoch direction=%0d vc=%0d location=(%0d,%0d)",
+                        d, v, location.x, location.y);
+                    $display("HYBRID_ROUTER_FLIT epoch=%0d mode_epoch=%0d sequence=%0d key=",
+                        f.allocation_epoch, f.mode_epoch, f.sequence_number, fshow(f.key));
+                    if (v < valueOf(HybridPrivateVCs))
+                        $display("HYBRID_ROUTER_BINDING ", fshow(bindings[d][v]));
                     $finish(1);
                 end else begin
                     banks[d][v].enq(f);

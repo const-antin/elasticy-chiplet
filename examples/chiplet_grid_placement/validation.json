@@ -1,0 +1,44 @@
+{
+  "scope": "Compiler/placer validation; no Bluesim or numerical performance claim.",
+  "rust_chiplet_placer": {
+    "passed": 32,
+    "ignored": 1,
+    "log": "/tmp/regular-grid-rust.log"
+  },
+  "rust_metadata_lowering": {
+    "passed": 12,
+    "log": "/tmp/regular-grid-metadata-rust.log"
+  },
+  "rust_final_grid_checks": {
+    "passed": 8,
+    "ignored": 1,
+    "log": "/tmp/regular-grid-final-rust.log"
+  },
+  "python_ownership_sequence_kv_gpt": {
+    "passed": 128,
+    "log": "/tmp/regular-grid-python-final.log"
+  },
+  "python_linear_existing_suite": {
+    "passed": 75,
+    "failed": 4,
+    "log": "/tmp/regular-grid-linear.log",
+    "failure": "Pre-existing example/API mismatch: tiny_linear_chiplet_spatial.py supplies chiplet_float_output=True, absent from git HEAD and current Linear_Spatial signature. No behavior changed to hide these failures."
+  },
+  "spatial_end_to_end": {
+    "passed": 1,
+    "source": "Linear_Spatial with logical grid 2x3, chiplet domain9",
+    "pipeline": "Python serialization -> Rust hardware lowering -> capacity-checked packing -> legal seeded placement",
+    "lowered_nodes": 292,
+    "placed_groups": 292,
+    "fabric": {
+      "chiplets_x": 3,
+      "chiplets_y": 2,
+      "grid_n": 6
+    },
+    "log": "/tmp/regular-grid-spatial-integration.log"
+  },
+  "reproduction": {
+    "spatial_test": "Set HWSIM_GRID_TEST_BIN to the built hwsim lib-test executable, then run pytest step_tl/tests/test_linear_chiplet.py::test_spatial_grid_serialization_and_native_placement -s.",
+    "benchmark": "Run ignored benchmark_frozen_chiplet_placement with HWSIM_BENCH_FIXTURE, HWSIM_BENCH_OUTPUT, HWSIM_PLACER_SEED=42 and HWSIM_ANNEAL_ITERS=0. Add grid_rows=8, grid_cols=8 to domain0 owners in a copy of the frozen expert phase for seeded comparison."
+  }
+}

@@ -327,13 +327,13 @@ mod tests {
     fn chiplet_ownership_survives_kv_write_fusion_and_prevents_conflicts() {
         use crate::hwsim::graph::nodes::ChipletPlacement;
         let make = || kv_write_chain(vec![SymTileDim::Static(1), SymTileDim::Static(1)]);
-        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut nodes = make();
         nodes[1].get_meta_mut().chiplet_placement = owner;
         let fused = ContractKvWrites::run(nodes);
         assert_eq!(fused.len(), 1);
         assert_eq!(fused[0].get_meta().chiplet_placement, owner);
-        for conflicting in [ChipletPlacement { domain: 7, shard: 3 }, ChipletPlacement { domain: 8, shard: 2 }] {
+        for conflicting in [ChipletPlacement { domain: 7, shard: 3, grid_rows: 0, grid_cols: 0 }, ChipletPlacement { domain: 8, shard: 2, grid_rows: 0, grid_cols: 0 }] {
             let mut nodes = make();
             nodes[0].get_meta_mut().chiplet_placement = owner;
             nodes[2].get_meta_mut().chiplet_placement = Some(conflicting);
@@ -347,13 +347,13 @@ mod tests {
     #[test]
     fn chiplet_ownership_survives_kv_read_fusion_and_prevents_conflicts() {
         use crate::hwsim::graph::nodes::ChipletPlacement;
-        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         for conflict in [false, true] {
             let addr = ChannelID::new();
             let mut gen = CacheReadAddrGen::new(ChannelID::new(), ChannelID::new(), 0, addr);
             gen.meta.chiplet_placement = owner;
             let mut reader = AddressReaderRef::new(addr, ChannelID::new(), 0, 1, Scalar::FP32(0.0));
-            if conflict { reader.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 2 }); }
+            if conflict { reader.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 2, grid_rows: 0, grid_cols: 0 }); }
             let result = ContractKvReads::run(vec![Box::new(gen), Box::new(reader)]);
             assert_eq!(result.len(), if conflict { 2 } else { 1 });
             assert_eq!(result[0].get_meta().chiplet_placement, owner);

@@ -24,7 +24,7 @@ use crate::hwsim::elasticy::configs::{
     SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
 };
-use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
+use crate::hwsim::elasticy::groups::{Io3MetaPmu, Io3MetaPmuConfig, Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
 use crate::hwsim::elasticy::types::{ComputeType, GlobalPortID, Grid};
 use crate::hwsim::elasticy::fabric::Fabric;
 use crate::hwsim::elasticy::groups::{ComputeDirect, Io3Meta, Pmu3MetaCompute, Matmul0Pre0Post, MetaChain3};
@@ -51,6 +51,7 @@ use dam::channel::ChannelID;
 /// must outlive the simulation, not just the code that built it.
 pub enum PlacedGroup {
     Io3Meta(Rc<Io3Meta>),
+    Io3MetaPmu(Rc<Io3MetaPmu>),
     Pmu3MetaCompute(Rc<Pmu3MetaCompute>),
     Matmul0Pre0Post(Rc<Matmul0Pre0Post>),
     ComputeDirect(Rc<ComputeDirect>),
@@ -68,6 +69,7 @@ impl PlacedGroup {
     pub fn recvs(&self) -> &crate::hwsim::elasticy::groups::adapters::Layer {
         match self {
             PlacedGroup::Io3Meta(g) => &g.recvs,
+            PlacedGroup::Io3MetaPmu(g) => &g.recvs,
             PlacedGroup::Pmu3MetaCompute(g) => &g.recvs,
             PlacedGroup::Matmul0Pre0Post(g) => &g.recvs,
             PlacedGroup::ComputeDirect(g) => &g.recvs,
@@ -78,6 +80,7 @@ impl PlacedGroup {
     pub fn is_done(&self) -> bool {
         match self {
             PlacedGroup::Io3Meta(g) => g.is_done(),
+            PlacedGroup::Io3MetaPmu(g) => g.is_done(),
             PlacedGroup::Pmu3MetaCompute(g) => g.is_done(),
             PlacedGroup::Matmul0Pre0Post(g) => g.is_done(),
             PlacedGroup::ComputeDirect(g) => g.is_done(),
@@ -1007,6 +1010,28 @@ pub fn build_simulation_from_configs(
                     .filter_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)))
                     .collect();
 
+                if group.name == "IO_3META_PMU" {
+                    let pmu1 = node_keys.iter()
+                        .find_map(|nid| pmu_map.and_then(|m| m.get(nid)))
+                        .map(pmu_cfg_to_config)
+                        .and_then(|cfg| match cfg {
+                            ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.pmu1,
+                            _ => None,
+                        });
+                    let grp = Io3MetaPmu::build(&mut sim);
+                    fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
+                    let cfg = ReconfigurableAnyConfig::Io3MetaPmu(Io3MetaPmuConfig {
+                        id: stream_id, targets, io1,
+                        mu1: meta_configs.get(0).cloned(), mu2: meta_configs.get(1).cloned(),
+                        mu3: meta_configs.get(2).cloned(), pmu1,
+                        placement: Some(location), order_index: 0,
+                    });
+                    fabric.dispatch(cfg.clone(), true);
+                    dispatched.push((group.name.clone(), cfg));
+                    placed_groups.push(PlacedGroup::Io3MetaPmu(grp));
+                    continue;
+                }
+
                 let grp = Io3Meta::build(&mut sim);
                 fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
 
@@ -1542,6 +1567,7 @@ pub fn simulate_fabric_traced(
             .map(|(i, g)| {
                 let kind = match g {
                     PlacedGroup::Io3Meta(_) => "IO",
+                    PlacedGroup::Io3MetaPmu(_) => "IO",
                     PlacedGroup::Pmu3MetaCompute(_) => "PMU",
                     PlacedGroup::Matmul0Pre0Post(_) => "MMU",
                     PlacedGroup::ComputeDirect(_) => "CU",

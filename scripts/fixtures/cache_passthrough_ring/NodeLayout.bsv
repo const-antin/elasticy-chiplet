@@ -6,6 +6,9 @@
 
 package NodeLayout;
 
+typedef 64 LAYOUT_GLOBAL_IC_WIDTH;
+typedef 64 LAYOUT_GLOBAL_IC_HEIGHT;
+
 typedef 2 LAYOUT_IC_WIDTH;
 typedef 2 LAYOUT_IC_HEIGHT;
 typedef 0 LAYOUT_NUM_IO;

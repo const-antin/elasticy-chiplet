@@ -319,7 +319,7 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
     design, node = ((design_modules().Design.load(design_path), None) if l2_node
                     else load_build_design(design_path, node_class))
     if design is None and (type(grid_n) is not int or not 1 <= grid_n <= 31):
-        raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 64x64 coordinates')
+        raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 128x128 coordinates')
     if type(scalar_bits) is not int or scalar_bits not in (1, 4) or type(opt_level) is not int or opt_level not in range(4) or link_mode not in ('ordinary', 'symbolic'):
         raise ValueError('invalid DAM scalar width, optimization level or link mode')
     if transport_mode not in ('legacy', 'hybrid'):
@@ -332,8 +332,8 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
         if not l2_node and (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) + 14*sum(spill) > 1024:
             raise ValueError('DAM node exceeds 1024 boundary lanes')
     elif (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
-            grid_x*(2*grid_n+1) > 64 or grid_y*(2*grid_n+2) > 64):
-        raise ValueError('DAM compiled topology exceeds six-bit global coordinates (64x64)')
+            grid_x*(2*grid_n+1) > 128 or grid_y*(2*grid_n+2) > 128):
+        raise ValueError('DAM compiled topology exceeds seven-bit global coordinates (128x128)')
     identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
                               design_path=design_path, node_class=node_class,
                               transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y,
@@ -495,8 +495,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         if config.get('design') or not config.get('chiplet'):
             raise ValueError('an explicit model only applies to a uniform chiplet fabric; '
                              'set "chiplet": true and drop "design", or omit "model"')
-        if nx * (2*n+1) > 64 or ny * (2*n+2) > 64:
-            raise ValueError('DAM mesh exceeds six-bit global coordinates (64x64)')
+        if nx * (2*n+1) > 128 or ny * (2*n+2) > 128:
+            raise ValueError('DAM mesh exceeds seven-bit global coordinates (128x128)')
         model_dirs = [Path(config['model']).parent]
     else:
         design, design_path = resolve_design(config)

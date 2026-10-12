@@ -45,6 +45,7 @@ fn flatten_targets(cfg: &ReconfigurableAnyConfig) -> Vec<(u32, GlobalPortID)> {
         ReconfigurableAnyConfig::Matmul0Pre0Post(c) => &c.targets,
         ReconfigurableAnyConfig::Pmu3MetaCompute(c) => &c.targets,
         ReconfigurableAnyConfig::Io3Meta(c) => &c.targets,
+        ReconfigurableAnyConfig::Io3MetaPmu(c) => &c.targets,
         // The egress forwarder's targets carry a physical Location too; expose
         // just the GlobalPortID here.
         ReconfigurableAnyConfig::EgressForwarder(c) => {

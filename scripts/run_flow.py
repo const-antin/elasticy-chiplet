@@ -79,9 +79,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import uuid
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -724,6 +722,21 @@ def ensure_elasticy_branch(branch: str) -> bool:
     return run(["git", "checkout", branch], cwd=REPO_ROOT / "elasticy") == 0
 
 
+def encode_instructions(packed_bsv, output_dir, build_args, env):
+    """Serialize typed BSV constants without compiling a program-sized selector."""
+    from encode_packed_chunks import encode
+    defs = next((arg.partition('=')[2] for arg in build_args
+                 if arg.startswith('BSC_DEFS=')), '')
+    try:
+        encoded = encode(packed_bsv, output_dir, defs, make_cmd=native_make(), env=env,
+                         backend=os.environ.get('ELASTICY_ENCODER_BACKEND', 'constants'))
+        shutil.copy2(encoded, REPO_ROOT / 'elasticy/instructions.hex')
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f'  instruction encoding failed: {exc}; logs: {output_dir}', file=sys.stderr)
+        return 1
+    return 0
+
+
 def stage_elasticy(out_dir: Path, fpga: bool = False,
                    chiplets: ChipletConfig | None = None, backend: str = 'bluesim',
                    dam_max_cycles: int = 1_000_000,
@@ -770,14 +783,6 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
 
     if backend == 'dam':
         defs = [arg + f' -D SIM_SCALAR_BITS={dam_scalar_bits}' if arg.startswith('BSC_DEFS=') else arg for arg in defs]
-        # BSC's .bo freshness does not encode command-line macro changes.
-        encoder_key = hashlib.sha256((str(packed_bsv.resolve()) + repr(defs)).encode()).hexdigest()[:16]
-        if dam_force_rebuild:
-            # A fresh directory bypasses all timestamp-based encoder objects.
-            encoder_key += '-forced-' + uuid.uuid4().hex
-        defs += [f'B_SIM_BUILD_DIR=build/dam-encoder/{encoder_key}',
-                 f'BIN_DIR=build/dam-encoder/{encoder_key}/bin']
-
     # Phase A: generate instructions.hex
     print("  Phase A: generating instructions.hex")
     encoder_env = {"LC_ALL": "C", "LANG": "C"}
@@ -792,14 +797,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     import fcntl
     with open(elasticy_dir / 'instructions.hex.lock', 'w') as encode_lock:
         fcntl.flock(encode_lock, fcntl.LOCK_EX)
-        rc = run(
-            [*native_make(), "lightning",
-             f"TOPFILE={packed_bsv}",
-             "TOPMODULE=mkPackedConfigsSmoke",
-             *defs],
-            cwd=elasticy_dir,
-            env=encoder_env,
-        )
+        rc = encode_instructions(packed_bsv, hwsim_out / 'encoder', defs, encoder_env)
         if rc == 0 and backend == 'dam':
             (out_dir / 'step').mkdir(parents=True, exist_ok=True)
             shutil.copy2(elasticy_dir / 'instructions.hex', out_dir / 'step' / 'instructions.hex.encoded')
@@ -985,11 +983,11 @@ def stage_fpga_collect(out_dir: Path, program: str, phase_a_done: bool) -> bool:
         print("  Phase A already ran in this invocation (-e); reusing instructions.hex")
     else:
         print("  Phase A: generating instructions.hex")
-        rc = run(
-            ["make", "lightning", f"TOPFILE={packed_bsv}",
-             "TOPMODULE=mkPackedConfigsSmoke", "BSC_DEFS=-D FPGA"],
-            cwd=elasticy_dir, env=env,
-        )
+        import fcntl
+        with open(elasticy_dir / 'instructions.hex.lock', 'w') as encode_lock:
+            fcntl.flock(encode_lock, fcntl.LOCK_EX)
+            rc = encode_instructions(packed_bsv, hwsim_dir(out_dir) / 'encoder',
+                                     ['BSC_DEFS=-D FPGA'], env)
         if rc != 0:
             return False
 

@@ -19,6 +19,13 @@
 import NodeLayout::*;
 `endif
 
+// Local descriptor buffering, independent of fabric size and link tables.
+// One compact entry holds a reference, shuffle selector or End, not tile data.
+`ifndef PMU_TOKEN_LOOKAHEAD
+`define PMU_TOKEN_LOOKAHEAD 64
+`endif
+typedef `PMU_TOKEN_LOOKAHEAD PMU_TOKEN_LOOKAHEAD_DEPTH;
+
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
@@ -207,8 +214,15 @@ typedef struct {
 // Interconnect Parameters (must cover grid-derived coordinates; see ModernHeteroSystem layout)
 // Widened to give headroom for multi-chip absolute coordinates (CHIPS_X/CHIPS_Y tiles
 // offset into one grid): a coordinate may be as large as CHIPS_* * (per-chip extent).
-typedef 64 IC_MAX_WIDTH;
-typedef 64 IC_MAX_HEIGHT;
+// Retain six-bit locations for existing small builds, and derive wider
+// locations for larger chiplet fabrics. This does not size local link tables.
+`ifdef NODE_LAYOUT
+typedef TMax#(64, LAYOUT_GLOBAL_IC_WIDTH) IC_MAX_WIDTH;
+typedef TMax#(64, LAYOUT_GLOBAL_IC_HEIGHT) IC_MAX_HEIGHT;
+`else
+typedef TMax#(64, TMul#(CHIPS_X, TAdd#(TMul#(2, GRID_N), 1))) IC_MAX_WIDTH;
+typedef TMax#(64, TMul#(CHIPS_Y, TAdd#(TMul#(2, GRID_N), 2))) IC_MAX_HEIGHT;
+`endif
 
 typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
 typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;

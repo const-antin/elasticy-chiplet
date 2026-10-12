@@ -364,12 +364,11 @@ impl Module for ScalarUnit {
                 ) = (&ma.body, &mb.body)
                 {
                     let r = compute_binary(ta, tb, c.opc);
-                    // `tokens_from_input_1` (BinaryMap.bsv's field of the same
-                    // name): a Scan fold's input 0 is loop-carried state with
-                    // meaningless tokens; the real streamed operand's st /
-                    // end_token / t_st must drive the output.
+                    // Match BinaryMap.bsv: input 1 supplies physical stream
+                    // boundaries, but either operand can carry Select's final
+                    // logical loop marker. Input-0 mode trusts input 0 alone.
                     let (st, end, t_st) = if c.tokens_from_input_1 {
-                        (*stb, *eb, *t_st_b)
+                        (*stb, *eb, (*t_st_a).max(*t_st_b))
                     } else {
                         (*sta, *ea, *t_st_a)
                     };
@@ -444,6 +443,38 @@ impl Module for ScalarUnit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn binary_map_matches_native_logical_boundary_merge() {
+        use crate::hwsim::elasticy::configs::BinaryMapConfig;
+        // A promoted score boundary must not disappear in Rust simulation:
+        // native input-1 mode merges it with the selected operand's marker.
+        for (select_second, a_logical, b_logical, expected) in
+            [(true, 1, 0, 1), (true, 0, 2, 2), (false, 1, 2, 1)] {
+            let mut sim = Simulation::new();
+            let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+            let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+            let unit = Rc::new(ScalarUnit::new(
+                sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
+                sim.reg_bank::<u8, NUM_THREADS>(0),
+                sim.reg_bank::<bool, NUM_THREADS>(false),
+                inputs.clone(), outputs.clone(), gid()));
+            unit.reconfigure(Some(ReconfigurableComputeUnitConfig::BinaryMap(BinaryMapConfig {
+                opc: Opcode::SubBf16, input_idx: [0, 1], output_idx: 0,
+                tokens_from_input_1: select_second, skip_stop_token_check: true,
+            })));
+            sim.add_module(unit);
+            inputs[0].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(7)), 3, 0, a_logical, gid()));
+            inputs[1].enq(ChannelMessage::inner(Data::Tile(Tile::from_scalar(2)), 2, 1, b_logical, gid()));
+            inputs[0].commit(); inputs[1].commit(); sim.run(5);
+            match &outputs[0].first().body {
+                ChannelMessageBody::Inner((_, st, end, logical)) =>
+                    assert_eq!((*st, *end, *logical),
+                        (if select_second {2} else {3}, u8::from(select_second), expected)),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn retile_and_extraction_agree_on_physical_vector_layout() {
         let mut packed = [0; 16];

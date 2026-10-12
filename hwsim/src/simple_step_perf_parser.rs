@@ -282,13 +282,15 @@ mod chiplet_metadata_tests {
             if let Some(OpType::Accum(accum)) = &mut op.op_type {
                 accum.func = Some(step_perf_ir_proto::AccumFunc { accum_fn: Some(func) });
             }
-            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard: 2 });
+            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard: 2, grid_rows: 2, grid_cols: 2 });
             op.parallel_factor = 3;
             let groups = [(op.id, 23)].into_iter().collect();
             let nodes = parse_to_nodes_graph_with_groups(&graph, &groups);
             let accum = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AccumRetile>()).expect("retile descendant");
             assert_eq!(accum.axis, axis);
-            assert_eq!(accum.meta.chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+            let owner = accum.meta.chiplet_placement.unwrap();
+            assert_eq!((owner.grid_rows, owner.grid_cols), (2, 2));
+            assert_eq!(accum.meta.chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
             assert_eq!(accum.meta.context, Some(23));
             assert_eq!(accum.meta.parallel_factor, 3);
         }
@@ -301,7 +303,7 @@ mod chiplet_metadata_tests {
         assert!(!old_nodes.is_empty());
         assert!(old_nodes.iter().all(|n| n.get_meta().chiplet_placement.is_none()));
         for op in &mut graph.operators {
-            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard: 2 });
+            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         }
         let groups = graph.operators.iter().map(|op| (op.id, 23)).collect();
         let nodes = parse_to_nodes_graph_with_groups(&graph, &groups);
@@ -309,9 +311,9 @@ mod chiplet_metadata_tests {
         let check = |nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>]| {
             assert!(!nodes.is_empty());
             for node in nodes {
-                assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+                assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
                 assert_eq!(node.get_meta().context, Some(23));
-                assert_eq!(node.clone_box().get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+                assert_eq!(node.clone_box().get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
             }
         };
         check(&nodes);
@@ -329,12 +331,12 @@ mod chiplet_metadata_tests {
             operations: vec![(Operation::Silu(BaseOp::Variable(0, ValueType::Float)), vec![0])],
             n_inputs: 1, n_outputs: 1,
         });
-        node.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2 });
+        node.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let nodes = SiluToExpPass::run(vec![Box::new(node) as Box<dyn Node>]);
         assert!(nodes.len() > 1);
-        for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 })); }
+        for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 })); }
         let nodes = ExpToTaylorPass::run(nodes);
-        for n in nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 })); }
+        for n in nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 })); }
     }
 
     #[test]
@@ -343,20 +345,20 @@ mod chiplet_metadata_tests {
         let channel = ChannelID::new();
         let mut producer = RepeatStatic::new(ChannelID::new(), 2, channel);
         producer.meta.parallel_factor = 2;
-        producer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2 });
+        producer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut consumer = RepeatStatic::new(channel, 2, ChannelID::new());
-        consumer.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 3 });
+        consumer.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 3, grid_rows: 0, grid_cols: 0 });
         let nodes = crate::hwsim::passes::parallelism_adapters::insert_parallelism_rescale_nodes(
             vec![Box::new(producer) as Box<dyn Node>, Box::new(consumer)]);
         assert_eq!(nodes.len(), 3);
         let adapter = nodes.iter().find(|n| n.as_any().is::<ParallelismRescale>()).unwrap();
-        assert_eq!(adapter.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+        assert_eq!(adapter.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
     }
 
     #[test]
     fn chiplet_ownership_survives_reshape_and_flatmap_rewrites() {
         use crate::hwsim::graph::nodes::{Node, FlatMap};
-        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut reshape = Reshape::new(ChannelID::new(), ChannelID::new(), None, vec![1], vec![1], None);
         reshape.meta.chiplet_placement = owner;
         let nodes = rewrite_reshape_chunk1_to_promote(vec![Box::new(reshape)]);
@@ -371,7 +373,7 @@ mod chiplet_metadata_tests {
     #[test]
     fn chiplet_ownership_append_fusion_preserves_and_declines_conflicts() {
         use crate::hwsim::graph::{nodes::Node, function::{Operation, ValueType}};
-        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         for conflict in [false, true] {
             let mid = ChannelID::new();
             let var = |i| BaseOp::Variable(i, ValueType::Float);
@@ -382,7 +384,7 @@ mod chiplet_metadata_tests {
             let mut append = Map::new(vec![mid, ChannelID::new()], ChannelID::new(), TypelessFunction {
                 operations: vec![(Operation::RowWiseAppend(var(0), var(1)), vec![0])], n_inputs: 2, n_outputs: 1,
             });
-            if conflict { append.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3 }); }
+            if conflict { append.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3, grid_rows: 0, grid_cols: 0 }); }
             let nodes = crate::hwsim::passes::binarymap_to_append::BinaryMapToAppendPass::run(vec![Box::new(offset) as Box<dyn Node>, Box::new(append)]);
             assert_eq!(nodes.len(), if conflict { 2 } else { 1 });
             assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
@@ -392,7 +394,7 @@ mod chiplet_metadata_tests {
     #[test]
     fn chiplet_ownership_survives_concat_movement_and_hypernode_wrapper() {
         use crate::hwsim::graph::nodes::{Node, Concatenate, Hypernode, next_id};
-        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let token = ChannelID::new();
         let mut concat = Concatenate::new(vec![ChannelID::new(), ChannelID::new()], token, 1);
         concat.meta.chiplet_placement = owner;
@@ -412,7 +414,7 @@ mod chiplet_metadata_tests {
         use crate::hwsim::graph::nodes::{Node, Hypernode};
         let nodes = [2, 3].into_iter().map(|shard| {
             let mut n = RepeatStatic::new(ChannelID::new(), 2, ChannelID::new());
-            n.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard });
+            n.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard, grid_rows: 0, grid_cols: 0 });
             Box::new(n) as Box<dyn Node>
         }).collect();
         Hypernode::new(nodes);
@@ -424,7 +426,7 @@ mod chiplet_metadata_tests {
         let mut graph = decode_program_graph("examples/attention_layernorm.pb");
         for op in &mut graph.operators {
             let shard = if matches!(op.op_type, Some(step_perf_ir_proto::operation::OpType::Streamify(_))) { 3 } else { 2 };
-            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard });
+            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard, grid_rows: 0, grid_cols: 0 });
         }
         finish_pre_downtile_load(parse_to_nodes_graph(&graph));
     }
@@ -1833,28 +1835,19 @@ fn parse_to_nodes_graph_inner(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
-                // TEMPORARY: build AddressReaderRef instead of RandomAddressReader
+                // Control/timing lowering: one fixed-shape block per index.
+                // Address values are honored by functional STeP; this legacy
+                // hardware path is pulse-driven and does not validate addresses.
                 let shape_tiled: Vec<SymTileDim> = vec![SymTileDim::Static(0)];
-                /*random_load
-                    .tensor_shape_tiled
-                    .iter()
-                    .map(|&dim| SymTileDim::Static(dim as usize))
-                    .collect();
-                */
                 let mut reader = AddressReaderRef::new_with_tile_size(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(random_load.tile_row as usize),
-                        SymTileDim::Static(random_load.tile_col as usize),
-                    ],
+                    [SymTileDim::Static(random_load.tile_row as usize),
+                     SymTileDim::Static(random_load.tile_col as usize)],
                     random_load.transposed,
-                    shape_tiled.clone(),
-                    shape_tiled.clone(),
-                    shape_tiled,
-                    0, // trigger_rank
-                    dtype,
+                    shape_tiled.clone(), shape_tiled.clone(), shape_tiled,
+                    0, dtype,
                 );
                 reader.bsv_random_base_byte = Some(u64::from(random_load.base_addr_byte));
                 nodes.push(Box::new(reader));
@@ -2976,7 +2969,7 @@ fn parse_to_nodes_graph_inner(
             let meta = node.get_meta_mut();
             meta.parallel_factor = pf;
             meta.chiplet_placement = operation.chiplet_placement.as_ref().map(|p|
-                crate::hwsim::graph::nodes::ChipletPlacement { domain: p.domain, shard: p.shard });
+                crate::hwsim::graph::nodes::ChipletPlacement { domain: p.domain, shard: p.shard, grid_rows: p.grid_rows, grid_cols: p.grid_cols });
         }
 
         // Stamp group_id as context on all nodes created by this operation
@@ -3893,8 +3886,7 @@ mod test {
             op_type: Some(op_type),
             chiplet_placement: Some(step_perf_ir_proto::ChipletPlacement {
                 domain: 7,
-                shard: 2,
-            }),
+                shard: 2, grid_rows: 0, grid_cols: 0 }),
         };
         let load = |id: u32, name: &str, dtype: DataType, tile_row, tile_col| {
             operation(
@@ -4000,8 +3992,7 @@ mod test {
             kv_write.get_meta().chiplet_placement,
             Some(ChipletPlacement {
                 domain: 7,
-                shard: 2,
-            }),
+                shard: 2, grid_rows: 0, grid_cols: 0 }),
             "the contracted write must preserve the source chain's chiplet owner",
         );
     }

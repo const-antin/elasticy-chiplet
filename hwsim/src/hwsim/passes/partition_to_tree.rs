@@ -62,6 +62,7 @@ impl PartitionToTreePass {
         // broadcast original input to all partitions
         if partition_inputs.len() > 1 {
             nodes_vec.push(Box::new(Broadcast {
+                routing_anchor: false,
                 input,
                 outputs: partition_inputs,
                 id: id_ctr,
@@ -74,6 +75,7 @@ impl PartitionToTreePass {
         // broadcast original selector to all partitions
         if partition_selectors.len() > 1 {
             nodes_vec.push(Box::new(Broadcast {
+                routing_anchor: false,
                 input: sel,
                 outputs: partition_selectors,
                 id: id_ctr,

@@ -21,13 +21,13 @@ module mkVPFreeList(VPFreeListIfc#(maxVPs))
 
     Integer num_entries = valueOf(maxVPs);
 
-    RegFile#(Bit#(logVPs), Bit#(logVPs)) next_ptr <- mkRegFile(0, fromInteger(num_entries - 1));
+    RegFile#(Bit#(logVPs), Bit#(logVPs)) next_ptr <- mkRegFileFull;
     // Free-state bitmap: True = in the freelist. Guards free_safe against
     // double-frees, which corrupt the intrusive list (the same vp ends up
     // allocated to two live pages, and v2p aliasing then cross-links VP
     // chains -- GH #2's 3.6M-cycle wedge; a double-free of the current head
     // even makes next_ptr[h]=h, so alloc returns h forever).
-    RegFile#(Bit#(logVPs), Bool) free_map <- mkRegFile(0, fromInteger(num_entries - 1));
+    RegFile#(Bit#(logVPs), Bool) free_map <- mkRegFileFull;
     Reg#(Maybe#(Bit#(logVPs))) rg_head <- mkReg(tagged Invalid);
     Reg#(VPCount) rg_num_free <- mkReg(0);
 

@@ -8,6 +8,34 @@ import FIFOF::*;
 import PathForId::*;
 import Vector::*;
 
+`ifndef SYNTHESIS
+`ifdef DAM_RUNTIME_KNOBS
+import "BDPI" function ActionValue#(Bit#(32)) dam_file_open(Bit#(32) id, Bit#(2) mode);
+`endif
+
+function ActionValue#(File) openAddressImage(Int#(32) id, Bool write);
+    actionvalue
+`ifdef DAM_RUNTIME_KNOBS
+        let bits <- dam_file_open(pack(id), write ? 1 : 0);
+        File f = unpack(bits);
+        if (f == InvalidFile && write) begin
+            let created <- dam_file_open(pack(id), 2);
+            f = unpack(created);
+        end
+`else
+        Int#(32) limit = fromInteger(PathForId::numPathIds);
+        if (id < 0 || id >= limit)
+            $fatal(1, "AddressStreamFile: file_path_id %0d exceeds the %0d-entry path table", id, limit);
+        String path = PathForId::pathForId(unpack(truncate(pack(id))));
+        File f <- $fopen(path, write ? "r+" : "r");
+        if (f == InvalidFile && write) f <- $fopen(path, "w+");
+`endif
+        if (f == InvalidFile) $fatal(1, "AddressStreamFile: cannot open file id %0d", id);
+        return f;
+    endactionvalue
+endfunction
+`endif
+
 // Compatibility for hand-authored linear configs. New compiler output embeds
 // the table in AddressStreamCfg, so synthesis never depends on a file loader.
 function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(ReconfigurableIOUnitConfig oldCfg);
@@ -22,14 +50,7 @@ function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(Recon
         `ifndef SYNTHESIS
         if (oldCfg matches tagged Tag_AR_Linear .x &&& x.ragged_file_path_id >= 0 &&& result matches tagged Valid .initialCfg) begin
             AddressStreamCfg c = initialCfg;
-            Int#(32) raggedLimit = fromInteger(PathForId::numPathIds);
-            // Never truncate: a wrapped id silently resolves to another
-            // stream's image instead of failing.
-            if (x.ragged_file_path_id >= raggedLimit)
-                $fatal(1, "AddressStreamFile: ragged file_path_id %0d exceeds the %0d-entry path table",
-                       x.ragged_file_path_id, raggedLimit);
-            let f <- $fopen(PathForId::pathForId(unpack(truncate(pack(x.ragged_file_path_id)))), "r");
-            if (f == InvalidFile) $fatal(1, "Cannot open legacy ragged extent file");
+            let f <- openAddressImage(x.ragged_file_path_id, False);
             // Keep each entry's EOF predicate independent. Accumulating an
             // eof flag across this unrolled loop makes full IO elaboration
             // spend minutes comparing nested predicates. Repeated fgetc at
@@ -111,18 +132,7 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
             UInt#(64) bytes = zeroExtend((req.bits + 7) / 8);
             if (bytes == 0 || req.address % bytes != 0)
                 $fatal(1, "AddressStreamFile: beat address must be aligned");
-            Int#(32) pathLimit = fromInteger(PathForId::numPathIds);
-            // Never truncate: a wrapped id silently resolves to another
-            // stream's image, so reads return foreign data and writes
-            // overwrite it. Compiler file_path_ids are frontend op ids and
-            // grow with graph size, so this is reachable on large graphs.
-            if (fileId >= pathLimit)
-                $fatal(1, "AddressStreamFile: file_path_id %0d exceeds the %0d-entry path table",
-                       fileId, pathLimit);
-            String path = PathForId::pathForId(unpack(truncate(pack(fileId))));
-            File f <- $fopen(path, req.write ? "r+" : "r");
-            if (f == InvalidFile && req.write) f <- $fopen(path, "w+");
-            if (f == InvalidFile) $fatal(1, "AddressStreamFile: cannot open %s", path);
+            let f <- openAddressImage(fileId, req.write);
             handle <= f;
             target <= (req.address / bytes) * (zeroExtend((req.bits + 3) / 4) + 1);
             cursor <= 0; busy <= True; digitIndex <= 0; accumulator <= 0;

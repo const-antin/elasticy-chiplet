@@ -2629,7 +2629,7 @@ impl PlacementResult {
                 let p = state.pos.get(&g.id);
                 serde_json::json!({"id": g.id, "row": p.map(|p| p.0),
                     "col": p.map(|p| p.1), "owner": g.chiplet_placement.map(|o|
-                        serde_json::json!({"domain": o.domain, "shard": o.shard}))})
+                        serde_json::json!({"domain": o.domain, "shard": o.shard, "grid_rows": o.grid_rows, "grid_cols": o.grid_cols}))})
             }).collect();
             // Reserved carried endpoints are absent from the movable group list,
             // but every serialized connection needs a visible endpoint.

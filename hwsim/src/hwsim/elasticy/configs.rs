@@ -323,6 +323,7 @@ pub mod frag_tags {
     pub const MATMUL_0PRE_0POST: u16 = 2;
     pub const PMU_3META_COMPUTE: u16 = 3;
     pub const IO_3META: u16 = 4;
+    pub const IO_3META_PMU: u16 = 6;
     pub const EGRESS_FORWARDER: u16 = 5;
 }
 
@@ -336,6 +337,7 @@ pub enum ReconfigurableAnyConfig {
     Matmul0Pre0Post(super::groups::Matmul0Pre0PostConfig),
     Pmu3MetaCompute(super::groups::Pmu3MetaComputeConfig),
     Io3Meta(super::groups::Io3MetaConfig),
+    Io3MetaPmu(super::groups::Io3MetaPmuConfig),
     EgressForwarder(super::groups::EgressForwarderConfig),
 }
 
@@ -362,6 +364,10 @@ impl FragmentCodec for ReconfigurableAnyConfig {
                 w.write_u16(frag_tags::IO_3META);
                 c.encode(w);
             }
+            ReconfigurableAnyConfig::Io3MetaPmu(c) => {
+                w.write_u16(frag_tags::IO_3META_PMU);
+                c.encode(w);
+            }
             ReconfigurableAnyConfig::EgressForwarder(c) => {
                 w.write_u16(frag_tags::EGRESS_FORWARDER);
                 c.encode(w);
@@ -383,6 +389,7 @@ impl FragmentCodec for ReconfigurableAnyConfig {
                 ReconfigurableAnyConfig::Pmu3MetaCompute(FragmentCodec::decode(r))
             }
             frag_tags::IO_3META => ReconfigurableAnyConfig::Io3Meta(FragmentCodec::decode(r)),
+            frag_tags::IO_3META_PMU => ReconfigurableAnyConfig::Io3MetaPmu(FragmentCodec::decode(r)),
             frag_tags::EGRESS_FORWARDER => {
                 ReconfigurableAnyConfig::EgressForwarder(FragmentCodec::decode(r))
             }
@@ -399,6 +406,7 @@ impl SchedulableConfig for ReconfigurableAnyConfig {
             ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.stream_id(),
             ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.stream_id(),
             ReconfigurableAnyConfig::Io3Meta(c) => c.stream_id(),
+            ReconfigurableAnyConfig::Io3MetaPmu(c) => c.stream_id(),
             ReconfigurableAnyConfig::EgressForwarder(c) => c.stream_id(),
         }
     }
@@ -409,6 +417,7 @@ impl SchedulableConfig for ReconfigurableAnyConfig {
             ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.placement(),
             ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.placement(),
             ReconfigurableAnyConfig::Io3Meta(c) => c.placement(),
+            ReconfigurableAnyConfig::Io3MetaPmu(c) => c.placement(),
             ReconfigurableAnyConfig::EgressForwarder(c) => c.placement(),
         }
     }
@@ -419,6 +428,7 @@ impl SchedulableConfig for ReconfigurableAnyConfig {
             ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.order_index(),
             ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.order_index(),
             ReconfigurableAnyConfig::Io3Meta(c) => c.order_index(),
+            ReconfigurableAnyConfig::Io3MetaPmu(c) => c.order_index(),
             ReconfigurableAnyConfig::EgressForwarder(c) => c.order_index(),
         }
     }
@@ -429,6 +439,7 @@ impl SchedulableConfig for ReconfigurableAnyConfig {
             ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.to_fragments(),
             ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.to_fragments(),
             ReconfigurableAnyConfig::Io3Meta(c) => c.to_fragments(),
+            ReconfigurableAnyConfig::Io3MetaPmu(c) => c.to_fragments(),
             ReconfigurableAnyConfig::EgressForwarder(c) => c.to_fragments(),
         }
     }
@@ -562,8 +573,10 @@ frag_struct!(UnaryMapConfig {
 });
 
 /// `BinaryMapConfig`. `tokens_from_input_1` mirrors the BSV field of the
-/// same name (see `Configs.bsv`): when set, the output's st/end_token/t_st
-/// come from input 1 instead of input 0 -- for folds where input 0 is
+/// same name (see `BinaryMap.bsv`): when set, physical st/end_token come
+/// from input 1 and logical t_st is the maximum of both operands, preserving
+/// Select's final loop marker. Otherwise all tokens come from input 0.
+/// This mode is used for folds where input 0 is
 /// loop-carried state with no meaningful tokens of its own (e.g. a Scan
 /// loop's Select feedback). Codegen derives it from the IR Map's
 /// `st_from_input == Some(1)`; rustsim used to silently drop it and always

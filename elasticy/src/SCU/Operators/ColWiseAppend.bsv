@@ -51,12 +51,13 @@ typedef enum {
 
 (* synthesize *)
 module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
-    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    // Port 0 configures before port 1 reads/acks; the pulse gates reconfiguration.
+    Reg#(ConfiguredState) configured[2] <- mkCReg(2, NOT_SELECTED);
     PulseWire reconfiguring <- mkPulseWireOR;
 
-    Reg#(ColWiseAppendState) state <- mkRegU;
-    Reg#(UInt#(32)) column_index <- mkRegU;
-    Reg#(UInt#(32)) remaining_column <- mkRegU;
+    Reg#(ColWiseAppendState) state[2] <- mkCReg(2, CWA_WAIT_INDEX);
+    Reg#(UInt#(32)) column_index[2] <- mkCReg(2, 0);
+    Reg#(UInt#(32)) remaining_column[2] <- mkCReg(2, 0);
 
     Wire#(ChannelMessage) tensor_message <- mkWire;
     Wire#(ChannelMessage) vector_message <- mkWire;
@@ -68,25 +69,25 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
     PulseWire consume_index <- mkPulseWire;
     Wire#(Bool) end_token_acked <- mkDWire(False);
 
-    Wire#(ColWiseAppendState) next_state <- mkDWire(state);
-    Wire#(UInt#(32)) next_remaining_column <- mkDWire(remaining_column);
+    Wire#(ColWiseAppendState) next_state <- mkDWire(state[1]);
+    Wire#(UInt#(32)) next_remaining_column <- mkDWire(remaining_column[1]);
     Wire#(Bool) patch_consumes_vector <- mkDWire(False);
     Wire#(Bool) matrix_consumes_index <- mkDWire(False);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
-    Wire#(UInt#(32)) next_column_index <- mkDWire(column_index);
+    Wire#(UInt#(32)) next_column_index <- mkDWire(column_index[1]);
 
     // Index selection and row restart are combinational, so even consecutive
     // singleton matrices can patch on every cycle without internal tile state.
-    rule compute_data (configured == CONFIGURED &&& !reconfiguring &&&
+    rule compute_data (configured[1] == CONFIGURED &&& !reconfiguring &&&
         tensor_message.body matches tagged Tag_Data .t_tuple &&&
         tpl_1(t_tuple) matches tagged Tag_Tile .t_tile);
-            Bool have_index = state != CWA_WAIT_INDEX;
-            UInt#(32) original = column_index;
-            UInt#(32) remaining = remaining_column;
-            ColWiseAppendState effective = state;
-            if (state == CWA_WAIT_INDEX) begin
+            Bool have_index = state[1] != CWA_WAIT_INDEX;
+            UInt#(32) original = column_index[1];
+            UInt#(32) remaining = remaining_column[1];
+            ColWiseAppendState effective = state[1];
+            if (state[1] == CWA_WAIT_INDEX) begin
                 if (index_message.body matches tagged Tag_Data .i_tuple &&&
                     tpl_1(i_tuple) matches tagged Tag_Tile .i_tile) begin
                     original = unpack(truncate(i_tile));
@@ -134,8 +135,8 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
             end
     endrule
 
-    rule handle_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
-                              state == CWA_WAIT_INDEX &&&
+    rule handle_end_token if (configured[1] == CONFIGURED &&& !reconfiguring &&&
+                              state[1] == CWA_WAIT_INDEX &&&
                               tensor_message.body matches tagged Tag_EndToken &&&
                               vector_message.body matches tagged Tag_EndToken &&&
                               index_message.body matches tagged Tag_EndToken);
@@ -181,9 +182,9 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
                 consume_tensor.send();
                 if (patch_consumes_vector) consume_vector.send();
                 if (matrix_consumes_index) consume_index.send();
-                state <= next_state;
-                remaining_column <= next_remaining_column;
-                column_index <= next_column_index;
+                state[1] <= next_state;
+                remaining_column[1] <= next_remaining_column;
+                column_index[1] <= next_column_index;
             end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -194,13 +195,13 @@ module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_ColWiseAppend .x) begin
-            column_index <= 0;
-            remaining_column <= 0;
-            state <= CWA_WAIT_INDEX;
-            configured <= CONFIGURED;
+            column_index[0] <= 0;
+            remaining_column[0] <= 0;
+            state[0] <= CWA_WAIT_INDEX;
+            configured[0] <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
-            configured <= NOT_SELECTED;
+            configured[0] <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end
     endmethod

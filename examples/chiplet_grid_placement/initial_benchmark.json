@@ -1,0 +1,53 @@
+{
+  "gpt_expert_phase": [
+    {
+      "variant": "baseline",
+      "groups": 2026,
+      "connections": 2283,
+      "all_interchip_channel_hops": 2264,
+      "owned_interchip_channel_hops": 341,
+      "mode": "physical_reheat",
+      "seed": "42",
+      "wirelength": 32969,
+      "max_congestion": 9,
+      "total_congestion": 17521,
+      "congested_links": 8909,
+      "proposals": 0
+    },
+    {
+      "variant": "seeded",
+      "groups": 2026,
+      "connections": 2283,
+      "all_interchip_channel_hops": 2150,
+      "owned_interchip_channel_hops": 108,
+      "mode": "physical_reheat",
+      "seed": "42",
+      "wirelength": 32014,
+      "max_congestion": 8,
+      "total_congestion": 16623,
+      "congested_links": 8589,
+      "proposals": 0
+    }
+  ],
+  "synthetic_8x8_neighbors": {
+    "seed": 42,
+    "connections": 112,
+    "baseline_channel_hops": 634,
+    "seeded_channel_hops": 112,
+    "baseline_peak_excess": 5,
+    "seeded_peak_excess": 0
+  },
+  "definitions": {
+    "channel_hops": "sum of connection weight times Manhattan chiplet distance",
+    "owned_channel_hops": "only edges with both endpoints carrying chiplet ownership",
+    "wirelength": "all weighted physical-router hops",
+    "max_congestion": "max directed physical-link usage minus one; not the 20-entry local connection-table capacity",
+    "total_congestion": "sum of max(usage - 1, 0) across directed physical links",
+    "scope": "initial placement only, seed 42, zero annealing proposals; no hardware performance claim",
+    "frozen_problem": "Existing expert phase reconstructed without context folding/co-location sets; all 2026 original initial positions were distinct"
+  },
+  "source": {
+    "path": "example/out/gpt_oss_tp64_grid8x8_n4_phased/hwsim/graph_phase_color_20_color_21_placement.json",
+    "sha256": "e34a959419fbd6eb2796b6c2b03ecaf03095c6f0e58148035f7a1a05b4cd6704"
+  }
+}

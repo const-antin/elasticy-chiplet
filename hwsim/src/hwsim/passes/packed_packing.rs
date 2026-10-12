@@ -50,8 +50,12 @@ pub struct GroupTemplate {
 /// start with IO / PMU / Matmul / ElementWise and absorb Meta, so they cover
 /// every `NodeType`.
 pub fn hardware_groups() -> Vec<GroupTemplate> {
+    hardware_groups_for_chiplets(crate::hwsim::passes::fabric::chiplet_mode_enabled())
+}
+
+pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
     let cap: isize = 4;
-    vec![
+    let mut groups = vec![
         GroupTemplate {
             name: "IO_3META".to_string(),
             types: vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta],
@@ -91,7 +95,13 @@ pub fn hardware_groups() -> Vec<GroupTemplate> {
             types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
             connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
         },
-    ]
+    ];
+    if chiplets {
+        groups[0].name = "IO_3META_PMU".to_string();
+        groups[0].types.push(NodeType::PMU);
+        groups[0].connections.push((4, 5, cap));
+    }
+    groups
 }
 
 pub struct GraphPackingCtx<'a> {
