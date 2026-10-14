@@ -1065,7 +1065,10 @@ typedef struct {
     // Passthrough (cut-through streaming) mode: the bufferize forwards data to its
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).
-    // storage_limit is ignored. Original stop levels are preserved;
+    // storage_limit is ignored except the opt-in encoding 0x8000_NNNN:
+    // NNNN (1..512) caps stored tiles, refunding on data drain. This bounded
+    // mode backpressures instead of overflowing into the spill hierarchy.
+    // Original stop levels are preserved;
     // repeat/parallel/accum transforms are disabled in this mode.
     // See CrossChipCompilerRequirements.md.
     Bool passthrough;

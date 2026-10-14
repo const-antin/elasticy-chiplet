@@ -1,0 +1,374 @@
+{
+  "passed": true,
+  "layer": {
+    "passed": true,
+    "scope": "full-layer hardware control/transport completion; not numerical or HBM validation",
+    "run": "/Users/hossfeld/git/kunle/elasticy-chiplet/example/out/neighbor_sweep_128k_streaming_masks/g8_bw1-1_lat2/hwsim/dam/run-7un0nvq_",
+    "grid": [
+      8,
+      8
+    ],
+    "grid_n": 4,
+    "instructions": 9297,
+    "execution_cycles": 33010,
+    "boundary_transfers": 281038,
+    "output_tiles": 252,
+    "sinks": [
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v0",
+        "file_path_id": 22,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 1
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v1",
+        "file_path_id": 33,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 9
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v2",
+        "file_path_id": 44,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 17
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v3",
+        "file_path_id": 55,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 25
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v4",
+        "file_path_id": 66,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 33
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v5",
+        "file_path_id": 77,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 41
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v6",
+        "file_path_id": 88,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 49
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_v7",
+        "file_path_id": 99,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 57
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k0",
+        "file_path_id": 21,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 1
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k1",
+        "file_path_id": 32,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 9
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k2",
+        "file_path_id": 43,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 17
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k3",
+        "file_path_id": 54,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 25
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k4",
+        "file_path_id": 65,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 33
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k5",
+        "file_path_id": 76,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 41
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k6",
+        "file_path_id": 87,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 49
+      },
+      {
+        "shape": [
+          1,
+          1,
+          4
+        ],
+        "tiles": 4,
+        "name": "gpt_oss_layer_k7",
+        "file_path_id": 98,
+        "observed_tiles": 4,
+        "end_count": 1,
+        "chiplet": 57
+      },
+      {
+        "shape": [
+          1,
+          1,
+          8
+        ],
+        "tiles": 8,
+        "name": "gpt_oss_layer_router",
+        "file_path_id": 8220,
+        "observed_tiles": 8,
+        "end_count": 1,
+        "chiplet": 1
+      },
+      {
+        "shape": [
+          1,
+          1,
+          180
+        ],
+        "tiles": 180,
+        "name": "gpt_oss_layer_output",
+        "file_path_id": 8219,
+        "observed_tiles": 180,
+        "end_count": 1,
+        "chiplet": 1
+      }
+    ]
+  },
+  "kv": {
+    "passed": true,
+    "scope": "Real BSV control/address trace; synthetic tensor payloads. Numerical correctness is tested separately.",
+    "execution_cycles": 33010,
+    "wall_seconds": 3031.903917584,
+    "kv_first_cycle": 9313,
+    "kv_last_cycle": 27395,
+    "kv_read_window_cycles": 18083,
+    "kv_reads": 524288,
+    "required_logical_kv_elements": 134216704,
+    "padding_elements": 1024,
+    "duplicate_logical_reads": 0,
+    "duplicate_physical_reads": 0,
+    "missing_logical_reads": 0,
+    "useful_bf16_equivalent_bytes": 268433408,
+    "padding_bf16_equivalent_bytes": 2048,
+    "physical_bf16_equivalent_bytes": 268435456,
+    "padding_tile_equivalents": 4.0,
+    "other_data_beat_overhead_bf16_bytes": 0,
+    "simulated_transfer_bytes": 16777216,
+    "storage_spill_write_tiles": 0,
+    "storage_reload_read_tiles": 0,
+    "tiles_per_cycle_during_kv_reads": 28.993419233534258,
+    "useful_bf16_bytes_per_cycle_during_kv_reads": 14844.51739202566,
+    "fraction_of_64_tiles_per_cycle": 0.4530221755239728,
+    "whole_attention_tiles_per_cycle": 15.882702211451075,
+    "observed_pmu_storage": {
+      "scope": "Sum of observed per-PMU peak allocations, including unused frames; not simultaneous payload occupancy.",
+      "frames_per_set": 8,
+      "per_chip_peak_set_sum": {
+        "chip_0.log": 586,
+        "chip_1.log": 609,
+        "chip_10.log": 393,
+        "chip_11.log": 347,
+        "chip_12.log": 420,
+        "chip_13.log": 373,
+        "chip_14.log": 384,
+        "chip_15.log": 358,
+        "chip_16.log": 505,
+        "chip_17.log": 378,
+        "chip_18.log": 390,
+        "chip_19.log": 364,
+        "chip_2.log": 370,
+        "chip_20.log": 346,
+        "chip_21.log": 371,
+        "chip_22.log": 351,
+        "chip_23.log": 385,
+        "chip_24.log": 454,
+        "chip_25.log": 400,
+        "chip_26.log": 364,
+        "chip_27.log": 423,
+        "chip_28.log": 450,
+        "chip_29.log": 346,
+        "chip_3.log": 339,
+        "chip_30.log": 393,
+        "chip_31.log": 386,
+        "chip_32.log": 466,
+        "chip_33.log": 400,
+        "chip_34.log": 379,
+        "chip_35.log": 375,
+        "chip_36.log": 386,
+        "chip_37.log": 396,
+        "chip_38.log": 380,
+        "chip_39.log": 351,
+        "chip_4.log": 341,
+        "chip_40.log": 475,
+        "chip_41.log": 418,
+        "chip_42.log": 392,
+        "chip_43.log": 424,
+        "chip_44.log": 337,
+        "chip_45.log": 362,
+        "chip_46.log": 388,
+        "chip_47.log": 352,
+        "chip_48.log": 501,
+        "chip_49.log": 444,
+        "chip_5.log": 341,
+        "chip_50.log": 364,
+        "chip_51.log": 391,
+        "chip_52.log": 358,
+        "chip_53.log": 454,
+        "chip_54.log": 362,
+        "chip_55.log": 379,
+        "chip_56.log": 517,
+        "chip_57.log": 406,
+        "chip_58.log": 359,
+        "chip_59.log": 452,
+        "chip_6.log": 387,
+        "chip_60.log": 444,
+        "chip_61.log": 387,
+        "chip_62.log": 400,
+        "chip_63.log": 430,
+        "chip_7.log": 402,
+        "chip_8.log": 475,
+        "chip_9.log": 427
+      },
+      "max_chip_allocated_frame_envelope": 4872,
+      "max_single_pmu_peak_sets": 94
+    },
+    "outputs": {
+      "22": 4,
+      "21": 4,
+      "8220": 8,
+      "8219": 180,
+      "44": 4,
+      "43": 4,
+      "55": 4,
+      "54": 4,
+      "66": 4,
+      "65": 4,
+      "77": 4,
+      "76": 4,
+      "88": 4,
+      "87": 4,
+      "99": 4,
+      "98": 4,
+      "33": 4,
+      "32": 4
+    },
+    "transport_mode": 1,
+    "host_boundary_channel_depth": 1
+  }
+}

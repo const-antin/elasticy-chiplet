@@ -50,9 +50,14 @@ typedef TAdd#(OFFCHIP_ENDPOINT_CLIENTS, 1) OFFCHIP_CREDIT_CLIENTS;
 `else
 typedef OFFCHIP_ENDPOINT_CLIENTS OFFCHIP_CREDIT_CLIENTS;
 `endif
-typedef 2 OFFCHIP_READ_REFILL_PER_CYCLE;
+// Local memory read limit: one credit is one tile request. Keep the bucket
+// equal to the refill so idle cycles cannot accumulate a larger burst.
+`ifndef LOCAL_MEMORY_READ_TILES_PER_CYCLE
+`define LOCAL_MEMORY_READ_TILES_PER_CYCLE 2
+`endif
+typedef `LOCAL_MEMORY_READ_TILES_PER_CYCLE OFFCHIP_READ_REFILL_PER_CYCLE;
 typedef 1 OFFCHIP_WRITE_REFILL_PER_CYCLE;
-typedef 2 OFFCHIP_READ_BUCKET_MAX;
+typedef `LOCAL_MEMORY_READ_TILES_PER_CYCLE OFFCHIP_READ_BUCKET_MAX;
 typedef 1 OFFCHIP_WRITE_BUCKET_MAX;
 // Credits consumed per SMU off-chip read burst start.
 typedef 1 OFFCHIP_READ_BURST_CREDITS;

@@ -15,8 +15,9 @@ interface ChipletBandwidth#(numeric type n);
     interface Vector#(n, ChipletBandwidthPort) ports;
 endinterface
 
-// Runtime inputs are stable for a simulation run. No shared grant accumulation:
-// every refill opportunity expires immediately except for one held bit/port.
+// Runtime inputs are stable for a simulation run. Each side shares a bounded
+// credit pool; unassigned credits survive between refills. Requesting channels
+// receive round-robin grants, so one active channel can use the full side rate.
 // A used credit can be replenished in the same cycle, sustaining C transfers
 // per cycle when period=1 without an artificial every-other-cycle bubble.
 module mkChipletBandwidth#(UInt#(32) credits, UInt#(32) period, Bool bypass)
@@ -25,6 +26,7 @@ module mkChipletBandwidth#(UInt#(32) credits, UInt#(32) period, Bool bypass)
     Vector#(n, PulseWire) wants <- replicateM(mkPulseWire);
     Vector#(n, PulseWire) used <- replicateM(mkPulseWire);
     Reg#(UInt#(32)) phase <- mkReg(0);
+    Reg#(UInt#(32)) pool <- mkReg(0);
     Reg#(UInt#(32)) next_port <- mkReg(0);
 
     rule allocate;
@@ -32,7 +34,9 @@ module mkChipletBandwidth#(UInt#(32) credits, UInt#(32) period, Bool bypass)
             $display("FAIL: chiplet bandwidth period must be positive");
             $finish(1);
         end
-        UInt#(32) remaining = (phase == 0) ? credits : 0;
+        // Bucket capacity equals one refill batch. At a refill the bucket
+        // fills to capacity, avoiding overflow even for maxBound credits.
+        UInt#(32) remaining = (phase == 0) ? credits : pool;
         UInt#(32) cursor = next_port;
         Vector#(n, Bool) new_held = replicate(False);
         for (Integer i = 0; i < valueOf(n); i = i + 1)
@@ -48,6 +52,7 @@ module mkChipletBandwidth#(UInt#(32) credits, UInt#(32) period, Bool bypass)
         end
         for (Integer i = 0; i < valueOf(n); i = i + 1)
             held[i] <= new_held[i];
+        pool <= remaining;
         next_port <= cursor;
         phase <= (phase + 1 >= period) ? 0 : phase + 1;
     endrule

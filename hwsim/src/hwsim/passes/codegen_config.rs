@@ -1237,6 +1237,17 @@ pub fn collect_pmu_cfg_for_group(
             // to spill instead of ever backpressuring its producer.
             if b.passthrough {
                 storage_limit = STOP_TOKEN_MAX_STORAGE_LIMIT;
+                // Opt-in bounded cut-through FIFO: retain legacy instructions'
+                // semantics, but limit attention's stored tiles independently
+                // of stream length. The RMU refunds on data drain, not tokens.
+                if let Ok(value) = std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES") {
+                    let limits: std::collections::HashMap<usize, u32> = serde_json::from_str(&value)
+                        .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits");
+                    if let Some(limit) = b.meta.context.and_then(|c| limits.get(&c)).copied() {
+                        assert!((1..=512).contains(&limit), "bounded passthrough tile limit must be 1..512");
+                        storage_limit = 0x8000_0000 | limit;
+                    }
+                }
             }
             // accum_rank: forward the IR value UNCHANGED.
             //

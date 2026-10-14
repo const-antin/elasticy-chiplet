@@ -11,6 +11,8 @@ The default fixture preserves distinct residual/Q widths and GQA; it is not120B 
 GPT_OSS_LOCAL_CHUNKS controls independent FlashDecode scan contexts.
 GPT_OSS_FEEDBACK_BUFFER=1 requests PMUs on all three scan feedback paths.
 GPT_OSS_BALANCED_OUTPUT=1 (default) reduces output projections with a binary tree.
+GPT_OSS_REDUCTION_TOPOLOGY=linear overrides attention, output and expert TP
+reductions with streaming row-then-column neighbor chains.
 For bounded IO-PMU read-ahead, compile with HWSIM_IO_PREFETCH_TILES=512.
 For C=8 on grid_n=4, HWSIM_REUSE_BOUNDARY_PMU_SLOTS=1 lets phase-boundary
 buffers share idle PMU stages in existing same-chiplet compute/matmul groups.
@@ -74,8 +76,11 @@ def build_graph(seed=DEFAULT_SEED):
                          layer_index=index,store_prefix=OUTPUT_STEM,cache_tile_multiple=16,
                          store_routing_weights=False,tensor_parallel=tp,
                          expert_parallel=ep,shard_tile_multiple=16,runtime_expert_indices=True,
+                         batch_local_projections=os.environ.get('GPT_OSS_BATCH_LOCAL_PROJECTIONS','0')=='1',
+                         neighbor_collectives=os.environ.get("GPT_OSS_NEIGHBOR_COLLECTIVES", "0") == "1",
+                         reduction_topology=os.environ.get("GPT_OSS_REDUCTION_TOPOLOGY", "tree"),
                          balanced_output_reduction=os.environ.get("GPT_OSS_BALANCED_OUTPUT", "1") == "1",
-                         attention_grid_shape=(8,8) if os.environ.get("GPT_OSS_ATTENTION", "flashdecode") == "flashdecode" else None,
+                         attention_grid_shape=(int(os.environ.get('HWSIM_CHIPLET_GRID_Y','8')),int(os.environ.get('HWSIM_CHIPLET_GRID_X','8'))) if os.environ.get("GPT_OSS_ATTENTION", "flashdecode") == "flashdecode" else None,
                          attention_local_chunks=int(os.environ.get("GPT_OSS_LOCAL_CHUNKS", "1")),
                          attention_feedback_buffer=os.environ.get("GPT_OSS_FEEDBACK_BUFFER", "0") == "1",
                          head_parallel_degree=int(os.environ.get("GPT_OSS_HEAD_PARALLEL", "1")),
@@ -98,9 +103,11 @@ def build_graph(seed=DEFAULT_SEED):
             # Auto-concatenating these levels can overfill an individual chiplet.
             phase=result.graph.graph['flashdecode']['phase_groups']
             PHASE_NAMES={0:'projection',phase['local']:'local_attention'}
+            if result.graph.graph.get('batch_local_projections'):PHASE_NAMES[1]='query_assembly'
             PHASE_NAMES.update({g:f'attention_merge_{i}' for i,g in enumerate(phase['merge_levels'])})
             PHASE_NAMES.update({phase['normalize']:'attention_normalize',
                 phase['normalize']+1:'output_projection_router',20:'experts',21:'residual'})
+    if PHASE_NAMES is not None:PHASE_NAMES=dict(sorted(PHASE_NAMES.items()))
     for name in ('output','router_logits','routing_weights'):
         np.save(f'{OUTPUT_STEM}_expected_{name}.npy',expected[name].numpy())
     with open(f'{OUTPUT_STEM}_manifest.json','w') as f:

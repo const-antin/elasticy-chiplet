@@ -767,8 +767,9 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(random.base, "(2147483648 + 0)");
         assert!(random.start.starts_with("tagged IndexedPulse"));
-        // This scalar producer is downtiled with physical trigger rank 2.
-        assert!(random.start.contains("trigger_rank: 2"));
+        // Scalar metadata is not tensor-downtiled: each scalar st0
+        // triggers the complete fixed-shape weight block.
+        assert!(random.start.contains("trigger_rank: 0"));
         assert_eq!(random.shape, [0, 2, 1]);
     }
 
@@ -793,7 +794,7 @@ pub(crate) mod tests {
             .find(|r| r.par_offset == 1)
             .unwrap();
         // The actual producer swaps axes before slicing the final axis.
-        assert_eq!(dims(&lane1.stride_tiled)[3], 32);
+        assert_eq!(dims(&lane1.stride_tiled)[3], 8);
         assert_eq!(
             parallel_base(
                 lane1.par_offset,
@@ -801,7 +802,7 @@ pub(crate) mod tests {
                 lane1.meta.parallel_factor,
                 "128"
             ),
-            "(16 * 128)"
+            "(4 * 128)"
         );
     }
 

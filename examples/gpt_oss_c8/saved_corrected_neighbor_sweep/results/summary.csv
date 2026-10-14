@@ -1,0 +1,14 @@
+id,grid,grid_n,context,credits,period,fifo_latency,status,execution_cycles,wall_seconds,kv_read_tiles,spill_tiles,reload_tiles,useful_kv_bf16_bytes,padding_kv_bf16_bytes,kv_read_window_cycles,kv_only_read_window_utilization,boundary_transfers,source,run
+g2_bw1-1_lat1,2,4,131072,1,1,1,running,,,,,,,,,,,,
+g2_bw1-2_lat1,2,4,131072,1,2,1,running,,,,,,,,,,,,
+g2_bw1-4_lat1,2,4,131072,1,4,1,running,,,,,,,,,,,,
+g2_bw16-125_lat1,2,4,131072,16,125,1,running,,,,,,,,,,,,
+g4_bw1-1_lat1,4,4,131072,1,1,1,running,,,,,,,,,,,,
+g4_bw1-2_lat1,4,4,131072,1,2,1,running,,,,,,,,,,,,
+g4_bw1-4_lat1,4,4,131072,1,4,1,not_started,,,,,,,,,,,,
+g4_bw16-125_lat1,4,4,131072,16,125,1,not_started,,,,,,,,,,,,
+g8_bw1-1_lat1,8,4,131072,1,1,1,passed,32698,4869.775169585,524288,0,0,268433408,2048,18028,0.4544042600399379,281064,example/out/neighbor_sweep_128k_streaming_masks/lagos-results/g8_bw1-1_lat1,example/out/neighbor_sweep_128k_streaming_masks/lagos-results/g8_bw1-1_lat1/hwsim/dam/run-u0e2usgt
+g8_bw1-1_lat2,8,4,131072,1,1,2,passed,33010,3031.903917584,524288,0,0,268433408,2048,18083,0.4530221755239728,281038,example/out/neighbor_sweep_128k_streaming_masks/g8_bw1-1_lat2,example/out/neighbor_sweep_128k_streaming_masks/g8_bw1-1_lat2/hwsim/dam/run-7un0nvq_
+g8_bw1-2_lat1,8,4,131072,1,2,1,running,,,,,,,,,,,,
+g8_bw1-4_lat1,8,4,131072,1,4,1,not_started,,,,,,,,,,,,
+g8_bw16-125_lat1,8,4,131072,16,125,1,running,,,,,,,,,,,,

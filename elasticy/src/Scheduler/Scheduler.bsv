@@ -103,13 +103,14 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
 
     Reg#(UInt#(16)) order_waiting_count <- mkReg(0);
 
-    Reg#(Maybe#(UInt#(TLog#(MAX_ORDER_WAITING)))) free_order_slot <- mkReg(tagged Invalid);
-
     function Bool is_free_slot(Maybe#(SchedulerReadyEntry) x) = !isValid(x);
 
-    rule compute_free_order_slot;
-        free_order_slot <= findIndex(is_free_slot, readVReg(order_waiting));
-    endrule
+    // Select from current occupancy in the allocating transaction. A cached
+    // index can name an occupied slot on consecutive requests, overwriting
+    // the earlier entry and permanently blocking ordered configurations.
+    function Maybe#(UInt#(TLog#(MAX_ORDER_WAITING))) free_order_slot();
+        return findIndex(is_free_slot, readVReg(order_waiting));
+    endfunction
 
     function Bool order_eligible(OrderIndex z) = (z == 0) || (z <= resource_order_level);
 
@@ -175,7 +176,6 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
     endrule
 
     (* descending_urgency = "promote_order_waiting, handle_request" *)
-    (* descending_urgency = "handle_request, compute_free_order_slot" *)
     rule handle_request if (started &&& request_from_ic.notEmpty);
         let rq = request_from_ic.first;
         case (rq) matches
@@ -202,7 +202,7 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
                             if (ready_fifo.notFull)
                                 ready_fifo.enq(entry);
                         end else begin
-                            if (free_order_slot matches tagged Valid .j) begin
+                            if (free_order_slot() matches tagged Valid .j) begin
                                 order_waiting[j] <= tagged Valid entry;
                                 order_waiting_count <= order_waiting_count + 1;
                                 `DEBUG_SCHEDULER_DISPLAY(("handle_request: SID ", id.sid.id, " order-blocked, buffered in order_waiting[", j, "]"));
@@ -261,7 +261,7 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
                     if (ready_fifo.notFull)
                         ready_fifo.enq(entry);
                 end else begin
-                    if (free_order_slot matches tagged Valid .j) begin
+                    if (free_order_slot() matches tagged Valid .j) begin
                         order_waiting[j] <= tagged Valid entry;
                         order_waiting_count <= order_waiting_count + 1;
                     end

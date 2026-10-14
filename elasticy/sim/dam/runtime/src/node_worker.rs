@@ -154,6 +154,9 @@ impl NodeWorker {
         if std::env::var("DAM_MOCK_TENSOR_WRITES").as_deref() == Ok("1") {
             command.arg("+mock-tensor-writes");
         }
+        if std::env::var("DAM_TRACE_MEMORY_ADDRESSES").as_deref() == Ok("1") {
+            command.arg("+trace-memory-addresses");
+        }
         let mock_reads = std::env::var("DAM_MOCK_TENSOR_READS");
         if matches!(mock_reads.as_deref(), Ok("1") | Ok("address")) {
             command.arg("+mock-tensor-reads");
@@ -327,7 +330,8 @@ impl NodeWorker {
                         (2..=32).contains(&hello.data_vcs)
                             && hello.data_depth > 0
                             && hello.control_depth >= 2
-                            && hello.skid_slots == hello.data_vcs,
+                            && hello.skid_slots >= hello.data_vcs
+                            && hello.skid_slots % hello.data_vcs == 0,
                         "invalid hybrid transport descriptor"
                     );
                 }

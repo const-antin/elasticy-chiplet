@@ -89,6 +89,8 @@ module mkPMUPassthroughFeedbackMatrixTest(Empty);
         pid: 0
     };
 
+    Reg#(UInt#(16)) p_bound <- mkReg(0);
+
     // The Mamba carry buffer from GH #80: data on port 1, token self-loop on 0.
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
         size_hint: 96,
@@ -98,7 +100,7 @@ module mkPMUPassthroughFeedbackMatrixTest(Empty);
         token_input_idx: 0,
         token_output_idx: 0,
         data_output_idx: 1,
-        storage_limit: 65535,
+        storage_limit: p_bound == 0 ? 65535 : (32'h80000000 + zeroExtend(p_bound)),
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
         repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
@@ -283,6 +285,8 @@ module mkPMUPassthroughFeedbackMatrixTest(Empty);
             let endfb    <- plusargBits("endfb");
             let enddly   <- plusargBits("enddly");
             let nooc     <- plusargBits("nooc");
+            let bound    <- plusargBits("bound");
+            p_bound <= bound;
             p_tiles <= tiles; p_free <= free; p_window <= window;
             p_stallat <= stallat; p_stalllen <= stalllen; p_stallevery <= stallevery;
             stall_next <= extend(stallat);
@@ -313,6 +317,7 @@ module mkPMUPassthroughFeedbackMatrixTest(Empty);
             noAction;
 
         action
+            rmu.print_stats();
             $display("\n===== RESULTS =====");
             $display("Tiles out:        %0d / %0d", out_count, n_tiles);
             $display("Tiles sent:       %0d", gen_idx);

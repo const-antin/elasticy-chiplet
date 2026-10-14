@@ -76,14 +76,228 @@ fn receiving_owner(
     None
 }
 
+/// A stream shared by current and later contexts needs one crossing per
+/// context, not one crossing per receiver. Leave the source in its original
+/// context and move only newly created fan-out nodes into the consumer context.
+/// The existing phase-boundary pass supplies the crossing's PMU as usual.
+fn split_mixed_context_broadcasts(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+    let consumers: HashMap<_, _> = nodes
+        .iter()
+        .flat_map(|n| {
+            n.get_inputs()
+                .into_iter()
+                .map(move |c| (c, n.get_meta().context))
+        })
+        .collect();
+    let mut occupied: HashSet<_> = nodes.iter().map(|n| n.get_id()).collect();
+    let mut result = Vec::new();
+    for node in nodes {
+        let Some(bc) = node.as_any().downcast_ref::<Broadcast>() else {
+            result.push(node);
+            continue;
+        };
+        let mut contexts: BTreeMap<Option<usize>, Vec<ChannelID>> = BTreeMap::new();
+        for &edge in &bc.outputs {
+            contexts
+                .entry(consumers.get(&edge).copied().flatten())
+                .or_default()
+                .push(edge);
+        }
+        if contexts.len() < 2 {
+            result.push(node);
+            continue;
+        }
+        let mut root = bc.clone();
+        root.outputs.clear();
+        for (context, outputs) in contexts {
+            if context.is_none() || context == bc.meta.context || outputs.len() < 2 {
+                root.outputs.extend(outputs);
+                continue;
+            }
+            let input = ChannelID::new();
+            crate::hwsim::graph::channel_provenance::inherit(bc.input, input);
+            let mut meta = bc.meta.clone();
+            meta.context = context;
+            meta.placement_group = None;
+            meta.chiplet_placement = None;
+            result.push(Box::new(Broadcast {
+                routing_anchor: false,
+                input,
+                outputs,
+                id: take_fresh_id(&mut occupied),
+                meta,
+                tile_size: bc.tile_size.clone(),
+            }) as Box<dyn Node>);
+            root.outputs.push(input);
+        }
+        result.push(Box::new(root));
+    }
+    result
+}
+
+/// Carry an unambiguous receiving owner back through local adapter/compute
+/// groups. A placement_group is indivisible: all of its nodes must agree before
+/// it can be pinned. Never infer across contexts, terminal IO, or feedback
+/// cycles without an already explicit owner. This changes placement, not data.
+fn infer_receiving_ownership(nodes: &mut [Box<dyn Node>]) -> usize {
+    let mut consumers: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    let mut groups: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for edge in n.get_inputs() {
+            consumers.entry(edge).or_default().push(i);
+        }
+        let key = n
+            .get_meta()
+            .placement_group
+            .map_or((false, i), |g| (true, g));
+        groups.entry(key).or_default().push(i);
+    }
+    let mut changed = 0;
+    loop {
+        let mut updates = Vec::new();
+        for indices in groups.values() {
+            if indices
+                .iter()
+                .all(|&i| nodes[i].get_meta().chiplet_placement.is_some())
+            {
+                continue;
+            }
+            let members: HashSet<_> = indices.iter().copied().collect();
+            let context = nodes[indices[0]].get_meta().context;
+            if indices
+                .iter()
+                .any(|&i| nodes[i].get_meta().context != context)
+            {
+                continue;
+            }
+            let mut owner = None;
+            let mut valid = true;
+            let mut exits = 0;
+            for &i in indices {
+                if let Some(o) = nodes[i].get_meta().chiplet_placement {
+                    if owner.is_some_and(|old| old != o) {
+                        valid = false;
+                    }
+                    owner = Some(o);
+                }
+                let outputs = nodes[i].get_outputs();
+                if outputs.is_empty() {
+                    valid = false;
+                }
+                for edge in outputs {
+                    let Some(readers) = consumers.get(&edge) else {
+                        valid = false;
+                        continue;
+                    };
+                    for &j in readers {
+                        if members.contains(&j) {
+                            continue;
+                        }
+                        exits += 1;
+                        if nodes[j].get_meta().context != context {
+                            valid = false;
+                            continue;
+                        }
+                        match nodes[j].get_meta().chiplet_placement {
+                            Some(o) => {
+                                if owner.is_some_and(|old| old != o) {
+                                    valid = false;
+                                }
+                                owner = Some(o);
+                            }
+                            None => valid = false,
+                        }
+                    }
+                }
+            }
+            if valid && exits > 0 {
+                if let Some(owner) = owner {
+                    updates.push((indices.clone(), owner));
+                }
+            }
+        }
+        if updates.is_empty() {
+            break;
+        }
+        for (indices, owner) in updates {
+            for i in indices {
+                if nodes[i].get_meta().chiplet_placement.is_none() {
+                    nodes[i].get_meta_mut().chiplet_placement = Some(owner);
+                    changed += 1;
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Split an owned point-to-point stream into row-first, column-second hops.
+/// Broadcast fanout has already been lowered. These are bounded streaming
+/// identities, not materialized copies; anchors survive singleton cleanup.
+fn route_neighbor_streams(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+    let producers: HashMap<_, _> = nodes.iter().flat_map(|n| {
+        n.get_outputs().into_iter().map(move |c|
+            (c, (n.get_meta().clone(), n.get_tile_size())))
+    }).collect();
+    let consumers: HashMap<_, usize> = nodes.iter().flat_map(|n| n.get_inputs())
+        .fold(HashMap::new(), |mut m, c| { *m.entry(c).or_default() += 1; m });
+    let mut ids: HashSet<_> = nodes.iter().map(|n| n.get_id()).collect();
+    let mut relays: Vec<Box<dyn Node>> = Vec::new();
+    for node in &mut nodes {
+        let Some(destination) = node.get_meta().chiplet_placement else { continue; };
+        for input in node.get_inputs() {
+            let Some((source_meta, tile)) = producers.get(&input) else { continue; };
+            let Some(source) = source_meta.chiplet_placement else { continue; };
+            if source.domain != destination.domain || source.grid_cols == 0
+                || source.grid_cols != destination.grid_cols
+                || source.grid_rows != destination.grid_rows { continue; }
+            let cols = source.grid_cols;
+            let (mut x, mut y) = (source.shard % cols, source.shard / cols);
+            let (dx, dy) = (destination.shard % cols, destination.shard / cols);
+            if x.abs_diff(dx) + y.abs_diff(dy) <= 1 { continue; }
+            assert_eq!(consumers[&input], 1, "neighbor routing requires explicit fanout");
+            let mut previous = input;
+            loop {
+                if x != dx { if x < dx { x += 1; } else { x -= 1; } }
+                else if y != dy { if y < dy { y += 1; } else { y -= 1; } }
+                if (x,y) == (dx,dy) { break; }
+                let output = ChannelID::new();
+                crate::hwsim::graph::channel_provenance::inherit(input, output);
+                let mut meta = source_meta.clone();
+                meta.chiplet_placement = Some(ChipletPlacement { shard:y*cols+x, ..source });
+                meta.placement_group = None;
+                // Cross-phase state is retained by the existing boundary pass.
+                // Put transit operators in the consumer phase so they do not
+                // wait for a future consumer while blocking the producer phase.
+                meta.context = node.get_meta().context;
+                relays.push(Box::new(Broadcast { routing_anchor:true, input:previous,
+                    outputs:vec![output], id:take_fresh_id(&mut ids), meta,
+                    tile_size:tile.clone() }));
+                previous = output;
+            }
+            assert!(node.rewrite_source(input,vec![previous]));
+        }
+    }
+    eprintln!("Neighbor stream routing: {} bounded transit sites",relays.len());
+    nodes.extend(relays);
+    nodes
+}
+
 pub struct BroadcastToTreePass {}
 
 impl BroadcastToTreePass {
-    pub fn run(nodes: Vec<Box<dyn Node>>, max_fanout: usize) -> Vec<Box<dyn Node>> {
+    pub fn run(mut nodes: Vec<Box<dyn Node>>, max_fanout: usize) -> Vec<Box<dyn Node>> {
         assert!(
             max_fanout >= 2,
             "broadcast tree fanout must be at least two"
         );
+        nodes = split_mixed_context_broadcasts(nodes);
+        let inferred = infer_receiving_ownership(&mut nodes);
+        if inferred > 0 {
+            eprintln!(
+                "Distributed chiplet broadcasts: pinned {inferred} unambiguous receiving adapters"
+            );
+        }
         let grids = receiver_grids(&nodes);
         let mut consumers: HashMap<ChannelID, Vec<usize>> = HashMap::new();
         for (i, node) in nodes.iter().enumerate() {
@@ -123,7 +337,11 @@ impl BroadcastToTreePass {
         if distributed_roots != 0 {
             eprintln!("Distributed chiplet broadcasts: {distributed_roots} roots, {receiver_sites} receiving sites");
         }
-        new_nodes
+        if std::env::var("HWSIM_NEIGHBOR_STREAMS").as_deref() == Ok("1") {
+            route_neighbor_streams(new_nodes)
+        } else {
+            new_nodes
+        }
     }
 
     fn distributed_tree(
@@ -151,7 +369,13 @@ impl BroadcastToTreePass {
         let mut sites = 0;
         let mut root_reused = false;
         for (domain, local_outputs) in domains {
-            if local_outputs.len() < 2 {
+            // Even a single remote receiver needs relays when its source is
+            // owned in this domain (e.g. the later attention merge levels).
+            if local_outputs.len() < 2
+                && !node.meta.chiplet_placement.is_some_and(|o| {
+                    o.domain == domain && local_outputs.keys().any(|&s| s != o.shard)
+                })
+            {
                 continue;
             }
             let grid = &grids[&domain];
@@ -160,7 +384,8 @@ impl BroadcastToTreePass {
                 source_owner.map_or_else(|| *local_outputs.keys().next().unwrap(), |o| o.shard);
             let mut members: HashSet<u32> = local_outputs.keys().copied().collect();
             members.insert(root_shard);
-            // Do not introduce new ownership shards merely to bridge holes in a sparse grid.
+            // Use only ownership shards already declared by this program.
+            // A non-receiving shard may relay a stream across a gap.
             if !members.is_subset(&grid.owners) {
                 continue;
             }
@@ -172,20 +397,32 @@ impl BroadcastToTreePass {
                 // Stable horizontal-then-vertical neighbor tree. On 1xN this is a chain.
                 let adjacent = [
                     (c + 1 < grid.cols).then(|| shard + 1),
-                    (r + 1 < grid.rows).then(|| shard + grid.cols),
                     (c > 0).then(|| shard - 1),
+                    (r + 1 < grid.rows).then(|| shard + grid.cols),
                     (r > 0).then(|| shard - grid.cols),
                 ];
                 for neighbor in adjacent.into_iter().flatten() {
-                    if members.contains(&neighbor) && !parents.contains_key(&neighbor) {
+                    if grid.owners.contains(&neighbor) && !parents.contains_key(&neighbor) {
                         parents.insert(neighbor, shard);
                         queue.push_back(neighbor);
                     }
                 }
             }
-            if parents.len() != members.len() {
+            if !members.iter().all(|s| parents.contains_key(s)) {
                 continue;
             }
+            // Prune the spanning tree to receiver paths. The surviving edges
+            // are axis-aligned nearest-neighbor hops, including transit-only
+            // chiplets. They carry the same stream; no extra external reads.
+            let mut needed = members.clone();
+            for &receiver in &members {
+                let mut at = receiver;
+                while at != root_shard {
+                    at = parents[&at];
+                    needed.insert(at);
+                }
+            }
+            members = needed;
             let original_count: usize = local_outputs.values().map(Vec::len).sum();
             let reuse_root = source_owner.is_some() && original_count == node.outputs.len();
             let injection = if reuse_root {
@@ -239,7 +476,12 @@ impl BroadcastToTreePass {
                     meta.placement_group = None;
                 }
                 let relay = Broadcast {
-                    routing_anchor: is_original && node.routing_anchor,
+                    // A transit-only singleton must remain in the graph;
+                    // deleting it would recreate a long-distance connection.
+                    routing_anchor: (is_original && node.routing_anchor)
+                        || outputs.get(&shard).is_some_and(|out| {
+                            out.len() == 1 && out.iter().all(|e| !original_outputs.contains(e))
+                        }),
                     input: inputs[&shard],
                     outputs: outputs.remove(&shard).unwrap_or_default(),
                     id: if is_original {
@@ -431,6 +673,60 @@ mod tests {
     }
 
     #[test]
+    fn all_stream_neighbor_routes_preserve_delivery_and_axis_order() {
+        let (mut nodes, input, _) = grid_fixture(4, 4, 1, true);
+        // Exercise a later consumer phase as well as same-phase receivers.
+        nodes.last_mut().unwrap().get_meta_mut().context = Some(8);
+        let nodes = EliminateSingletonBroadcastPass::run(route_neighbor_streams(nodes));
+        assert_delivery(&nodes, input, 16);
+        assert_neighbor_edges(&nodes);
+        let producer: HashMap<_,_> = nodes.iter().flat_map(|n|
+            n.get_outputs().into_iter().map(move |c|(c,n))).collect();
+        let mut current = nodes.iter().find(|n|n.get_id()==215).unwrap();
+        let mut path=vec![15];
+        while current.get_id()!=101 {
+            current=producer.get(&current.get_inputs()[0]).unwrap();
+            path.push(current.get_meta().chiplet_placement.unwrap().shard);
+        }
+        path.reverse();
+        assert_eq!(path,vec![0,1,2,3,7,11,15]);
+        for n in &nodes {
+            if path[1..path.len()-1].contains(&n.get_meta().chiplet_placement.unwrap().shard)
+                && n.get_meta().context==Some(8) {
+                assert!(n.as_any().downcast_ref::<Broadcast>().unwrap().routing_anchor);
+            }
+        }
+    }
+
+    #[test]
+    fn interior_root_broadcast_finishes_row_before_column() {
+        let (mut nodes,input,_) = grid_fixture(4,4,1,true);
+        for node in &mut nodes[..2] {
+            node.get_meta_mut().chiplet_placement.as_mut().unwrap().shard=5;
+        }
+        let nodes=BroadcastToTreePass::run(nodes,3);
+        assert_delivery(&nodes,input,16);
+        assert_neighbor_edges(&nodes);
+        let producer:HashMap<_,_>=nodes.iter().flat_map(|n|
+            n.get_outputs().into_iter().map(move |c|(c,n))).collect();
+        for id in 200..216 {
+            let mut n=nodes.iter().find(|n|n.get_id()==id).unwrap();
+            let mut path=Vec::new();
+            loop {
+                path.push(n.get_meta().chiplet_placement.unwrap().shard);
+                if n.get_id()==100 {break;}
+                n=producer.get(&n.get_inputs()[0]).unwrap();
+            }
+            path.reverse();
+            let mut column_started=false;
+            for pair in path.windows(2) {
+                if pair[0]/4!=pair[1]/4 {column_started=true;}
+                if pair[0]%4!=pair[1]%4 {assert!(!column_started,"non-row-first path: {path:?}");}
+            }
+        }
+    }
+
+    #[test]
     fn distributed_line_consumes_locally_and_forwards_to_next_shard() {
         let (nodes, input, outputs) = grid_fixture(1, 5, 1, true);
         let nodes = BroadcastToTreePass::run(nodes, 2);
@@ -566,6 +862,174 @@ mod tests {
             .iter()
             .filter_map(|n| n.as_any().downcast_ref::<Broadcast>())
             .all(|b| b.meta.chiplet_placement.unwrap().shard == 0));
+    }
+
+    #[test]
+    fn mixed_phase_fanout_crosses_once_then_forwards_at_receivers() {
+        let (mut nodes, input, _) = grid_fixture(1, 5, 1, true);
+        for id in 201..205 {
+            nodes
+                .iter_mut()
+                .find(|n| n.get_id() == id)
+                .unwrap()
+                .get_meta_mut()
+                .context = Some(8);
+        }
+        let result = EliminateSingletonBroadcastPass::run(BroadcastToTreePass::run(nodes, 3));
+        assert_delivery(&result, input, 5);
+        assert_neighbor_edges(&result);
+        let contexts: HashMap<_, _> = result
+            .iter()
+            .flat_map(|n| {
+                n.get_outputs()
+                    .into_iter()
+                    .map(move |e| (e, n.get_meta().context))
+            })
+            .collect();
+        let crossings: Vec<_> = result
+            .iter()
+            .flat_map(|n| {
+                n.get_inputs()
+                    .into_iter()
+                    .filter(|e| contexts[e] != n.get_meta().context)
+            })
+            .collect();
+        assert_eq!(
+            crossings.len(),
+            1,
+            "one PMU crossing replaces four per-receiver crossings"
+        );
+        for n in result.iter().filter(|n| n.get_meta().context == Some(8)) {
+            if n.as_any().is::<Broadcast>() {
+                assert!(n.get_meta().chiplet_placement.is_some());
+                assert_ne!(n.get_meta().placement_group, Some(13));
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_receivers_use_existing_transit_shards_and_keep_singleton_relays() {
+        let (mut nodes, input, _) = grid_fixture(1, 5, 1, true);
+        // Shards 1..3 still exist in the program, but are not receivers of
+        // this particular stream. Their independent work declares the grid.
+        for shard in 1..4 {
+            nodes
+                .iter_mut()
+                .find(|n| n.get_id() == 200 + shard)
+                .unwrap()
+                .get_meta_mut()
+                .chiplet_placement = None;
+            let mut declaration = Counter::new(None, ChannelID::new(), 1);
+            declaration.id = 300 + shard;
+            declaration.meta.context = Some(7);
+            declaration.meta.chiplet_placement = Some(ChipletPlacement {
+                domain: 9,
+                shard: shard as u32,
+                grid_rows: 1,
+                grid_cols: 5,
+            });
+            nodes.push(Box::new(declaration));
+        }
+        let result = EliminateSingletonBroadcastPass::run(BroadcastToTreePass::run(nodes, 3));
+        assert_delivery(&result, input, 5);
+        assert_neighbor_edges(&result);
+        for shard in 1..4 {
+            assert!(result
+                .iter()
+                .filter_map(|n| n.as_any().downcast_ref::<Broadcast>())
+                .any(
+                    |b| b.meta.chiplet_placement.is_some_and(|o| o.shard == shard)
+                        && b.outputs.len() == 1
+                        && b.routing_anchor
+                ));
+        }
+    }
+
+    #[test]
+    fn a_single_remote_branch_is_relayed_without_adding_receivers() {
+        let (mut nodes, input, outputs) = grid_fixture(1, 5, 1, true);
+        // All five outputs terminate at one distant owner; the other owners
+        // are present independently and can act as transit chiplets.
+        for shard in 0..5 {
+            nodes
+                .iter_mut()
+                .find(|n| n.get_id() == 200 + shard)
+                .unwrap()
+                .get_meta_mut()
+                .chiplet_placement
+                .as_mut()
+                .unwrap()
+                .shard = 4;
+            let mut declaration = Counter::new(None, ChannelID::new(), 1);
+            declaration.id = 300 + shard;
+            declaration.meta.context = Some(7);
+            declaration.meta.chiplet_placement = Some(ChipletPlacement {
+                domain: 9,
+                shard: shard as u32,
+                grid_rows: 1,
+                grid_cols: 5,
+            });
+            nodes.push(Box::new(declaration));
+        }
+        let result = EliminateSingletonBroadcastPass::run(BroadcastToTreePass::run(nodes, 3));
+        assert_delivery(&result, input, outputs.len());
+        assert_neighbor_edges(&result);
+        assert!(result
+            .iter()
+            .filter_map(|n| n.as_any().downcast_ref::<Broadcast>())
+            .any(|b| b.meta.chiplet_placement.is_some_and(|o| o.shard == 2)));
+    }
+
+    #[test]
+    fn adapter_owner_inference_respects_shared_pins_and_context_boundaries() {
+        let (mut nodes, _, outputs) = grid_fixture(1, 5, 1, true);
+        for shard in 0..3 {
+            let next = ChannelID::new();
+            let mut adapter = Broadcast::new(outputs[shard], vec![next]);
+            adapter.id = 400 + shard;
+            adapter.meta.context = Some(if shard == 2 { 8 } else { 7 });
+            // Two adapters on different owners share a pin: don't split it.
+            adapter.meta.placement_group = (shard < 2).then_some(999);
+            nodes
+                .iter_mut()
+                .find(|n| n.get_id() == 200 + shard)
+                .unwrap()
+                .rewrite_source(outputs[shard], vec![next]);
+            nodes.push(Box::new(adapter));
+        }
+        infer_receiving_ownership(&mut nodes);
+        for id in 400..403 {
+            assert!(nodes
+                .iter()
+                .find(|n| n.get_id() == id)
+                .unwrap()
+                .get_meta()
+                .chiplet_placement
+                .is_none());
+        }
+        // Removing the conflicting pin allows inference independently.
+        for id in 400..402 {
+            nodes
+                .iter_mut()
+                .find(|n| n.get_id() == id)
+                .unwrap()
+                .get_meta_mut()
+                .placement_group = None;
+        }
+        assert_eq!(infer_receiving_ownership(&mut nodes), 2);
+        for shard in 0..2 {
+            assert_eq!(
+                nodes
+                    .iter()
+                    .find(|n| n.get_id() == 400 + shard)
+                    .unwrap()
+                    .get_meta()
+                    .chiplet_placement
+                    .unwrap()
+                    .shard,
+                shard as u32
+            );
+        }
     }
 
     /// Run separately because graph parsing uses a machine-wide Symbolica instance.

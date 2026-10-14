@@ -1,0 +1,12 @@
+{
+  "g8_bw1-1_lat2": {
+    "host": "lagos",
+    "results": "example/out/neighbor_sweep_128k_pipelined_latency",
+    "reason": "Replacement pipelined latency sweep; one validated fixed-capacity model per host"
+  },
+  "g8_bw1-1_lat8": {
+    "host": "lagos",
+    "results": "example/out/neighbor_sweep_128k_pipelined_latency",
+    "reason": "Replacement pipelined latency sweep; one validated fixed-capacity model per host"
+  }
+}

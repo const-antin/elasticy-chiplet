@@ -20,18 +20,25 @@ def extract(schedule, directory, streams=None):
     count=schedule['chiplet_count']
     sp=schedule['sequence_parallel_degree']
     packing=json.loads((directory/'packing-details.json').read_text())
-    broadcasts={}; by_input={}; group_nodes={}
+    broadcasts={}; by_input={}; group_nodes={}; query_receivers={}
     for group in packing:
         group_nodes[group['group']]=[n['id'] for n in group['nodes']]
         for node in group['nodes']:
             text=node['operator']
+            if text.startswith('Bufferize {'):
+                owner=OWNER.search(text)
+                inputs=re.search(r'data_inputs: \[(.*?)\]',text)
+                if owner and inputs:
+                    for channel in CHANNEL.findall(inputs[1]):
+                        query_receivers[int(channel)]=dict(id=node['id'],group=group['group'],
+                            owner=list(map(int,owner.groups())))
             if not text.startswith('Broadcast {'): continue
             owner=OWNER.search(text)
             input_ch=int(re.search(r'input: ChannelID \{ id: (\d+) \}',text)[1])
             outputs=list(map(int,CHANNEL.findall(re.search(r'outputs: \[(.*?)\]',text)[1])))
             broadcasts[node['id']]=dict(id=node['id'],group=group['group'],input=input_ch,
                 outputs=outputs,owner=None if owner is None else list(map(int,owner.groups())),
-                anchor='routing_anchor: true' in text)
+                context=group['context'],anchor='routing_anchor: true' in text)
             assert input_ch not in by_input, 'duplicate broadcast consumer'
             by_input[input_ch]=node['id']
     phases=[]; ranks={}; sites={}; physical_edges=set()
@@ -55,7 +62,14 @@ def extract(schedule, directory, streams=None):
     assert set(ranks)==set(range(count)), 'missing attention engines'
     assert len(set(map(tuple,ranks.values())))==count, 'two engines share a chiplet'
     trees=[]
-    for anchor in (n for n in broadcasts.values() if n['anchor']):
+    # Owned injection roots need not carry routing_anchor. Discover complete
+    # local-attention broadcast components from their input connectivity;
+    # otherwise explicit ownership would make the verifier miss valid trees.
+    local_context=schedule['phase_groups']['local']
+    local_outputs={ch for n in broadcasts.values() if n['context']==local_context
+                   for ch in n['outputs']}
+    for anchor in (n for n in broadcasts.values() if n['context']==local_context
+                   and n['input'] not in local_outputs):
         visited=set();edges=[];outputs=[]
         def walk(nid):
             assert nid not in visited, 'cyclic or duplicate query forwarding'
@@ -65,8 +79,11 @@ def extract(schedule, directory, streams=None):
                     target=by_input[ch];edges.append(dict(source=nid,target=target));walk(target)
                 else: outputs.append(ch)
         walk(anchor['id'])
-        owned={tuple(broadcasts[n]['owner']) for n in visited if broadcasts[n]['owner'] is not None}
+        receivers=[dict(query_receivers[ch],channel=ch) for ch in outputs if ch in query_receivers]
+        owned={tuple(r['owner']) for r in receivers} | {tuple(broadcasts[n]['owner']) for n in visited if broadcasts[n]['owner'] is not None}
         if not any(o[0]==domain for o in owned): continue
+        # Arithmetic-local fanouts are not query-distribution collectives.
+        if len({rank for dom,rank in owned if dom==domain})<=1 and sp>1: continue
         assert all(o[0]==domain for o in owned), 'query tree crosses ownership domains'
         partitions={rank//sp for _,rank in owned}
         assert len(partitions)==1, 'query tree crosses head partitions'
@@ -82,7 +99,15 @@ def extract(schedule, directory, streams=None):
         for edge in edges:
             a,b=broadcasts[edge['source']],broadcasts[edge['target']]
             assert a['group']==b['group'] or (a['group'],b['group']) in physical_edges, 'missing forwarding edge'
-        trees.append(dict(head_partition=h,root=anchor['id'],nodes=nodes,edges=edges,outputs=len(outputs)))
+        for receiver in receivers:
+            site=sites[receiver['group']]
+            assert site['chip']==ranks[receiver['owner'][1]], 'query receiver escaped owner'
+            producers=[broadcasts[n]['group'] for n in visited
+                       if receiver['channel'] in broadcasts[n]['outputs']]
+            assert len(producers)==1, 'ambiguous query receiver source'
+            assert producers[0]==receiver['group'] or (producers[0],receiver['group']) in physical_edges, 'missing terminal query forwarding edge'
+        trees.append(dict(head_partition=h,root=anchor['id'],nodes=nodes,edges=edges,
+            receivers=[dict(r,**sites[r['group']]) for r in receivers],outputs=len(outputs)))
     if sp>1:
         assert {t['head_partition'] for t in trees}==set(range(schedule['head_parallel_degree'])), 'missing query trees'
     # Native IDs are allocated while parsing/lowering Scans; they are NOT
@@ -127,6 +152,8 @@ def extract(schedule, directory, streams=None):
             native[gid]['targets'].append(dict(group=target,port=int(port)))
     merge_levels=set(schedule['phase_groups']['merge_levels'])
     global_groups={g['group'] for g in packing if g['context'] in merge_levels}
+    transit_groups={b['group'] for b in broadcasts.values()
+                    if b['anchor'] and b['owner'] is not None and len(b['outputs'])==1}
     observed={}
     for a,site in sites.items():
         oa=site['owner']
@@ -136,7 +163,7 @@ def extract(schedule, directory, streams=None):
             b,path=queue.pop()
             if b in seen:continue
             seen.add(b);ob=sites[b]['owner']
-            if ob is not None:
+            if ob is not None and b not in transit_groups:
                 if ob['domain']==domain and ob['shard']!=oa['shard'] and b in global_groups:
                     observed.setdefault((oa['shard'],ob['shard']),[]).append(path)
                 continue
@@ -174,8 +201,8 @@ def main():
     parser.add_argument('--require-local-buffers',action='store_true')
     args=parser.parse_args()
     manifest=json.loads(args.manifest.read_text())
-    schedule=manifest.get('flashdecode',manifest)
-    result=extract(schedule,args.placement_dir,manifest.get('streams'))
+    schedule=manifest.get('flashdecode',manifest.get('attention',manifest))
+    result=extract(schedule,args.placement_dir,manifest.get('streams',manifest.get('readers')))
     result['source_hashes']={
         'manifest_sha256':hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
         'packed_source_sha256':hashlib.sha256((args.placement_dir/'graph/PackedConfigs.bsv').read_bytes()).hexdigest(),

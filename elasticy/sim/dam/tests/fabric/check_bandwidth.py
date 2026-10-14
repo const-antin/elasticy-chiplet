@@ -31,9 +31,12 @@ def main():
             return sorted(tuple(map(int, line.split()[1:])) for line in result.stdout.splitlines()
                           if line.startswith('BUDGET '))
         bsv, rust = trace('bsv'), trace('rust')
-        if len(bsv) != 480 or bsv != rust:
+        if len(bsv) != 9009 or bsv != rust:
             raise SystemExit(f'Bandwidth differential failed: BSV {len(bsv)} rows, Rust {len(rust)} rows')
-        print('PASS: 480 cycle/budget records match production BSV (held grants, blocking, zero, bypass, phase, RR)')
+        for budget, active in [(6,1),(7,2),(8,4)]:
+            counts = [sum((row[3] >> port) & 1 for row in bsv if row[1] == budget) for port in range(4)]
+            assert counts[:active] == [128//active]*active and sum(counts) == 128, counts
+        print('PASS: 9009 records match production BSV; 16/125 shared fully and evenly across 1, 2, and 4 active ports')
 
 
 if __name__ == '__main__':

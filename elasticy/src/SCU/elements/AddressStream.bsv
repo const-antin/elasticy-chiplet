@@ -150,6 +150,9 @@ module mkAddressStreamQueue(FIFOF#(t)) provisos (Bits#(t, width));
 endmodule
 
 module mkAddressStream(AddressStream);
+    `ifndef SYNTHESIS
+    Reg#(Bool) traceReads <- mkReg(False);
+    `endif
     Reg#(AddressStreamCfg) cfg <- mkReg(defaultAddressStreamCfg());
     Reg#(GlobalPortID) id <- mkRegU;
     Reg#(Bool) enabled <- mkReg(False);
@@ -337,6 +340,13 @@ module mkAddressStream(AddressStream);
             if (address > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
             Tile data = 0;
             if (addressStreamReads(cfg)) begin
+                `ifndef SYNTHESIS
+                if (traceReads) begin
+                    let ticks <- $time;
+                    $display("[AR_TRACE CC:%0d file_path_id:%0d address:%0d bits:%0d]",
+                        ticks/10, cfg.file_path_id, address, cfg.bits_per_beat);
+                end
+                `endif
                 let ext = addressStreamExtents(cfg,idx[0],suffixes);
                 match {.st, .lt, .last} = addressStreamStops(ext, idx[0]);
                 StopToken trigger = 0; StopToken addSt = 0; TileSt addLt = 0;
@@ -446,6 +456,10 @@ module mkAddressStream(AddressStream);
     // may be cancelled, matching the existing reconfiguration contract.
     method Action set_config(Maybe#(AddressStreamCfg) newCfg, StreamID sid) if (!readMetadata.notEmpty);
         reconfiguring.send;
+        `ifndef SYNTHESIS
+        Bool tracing <- $test$plusargs("trace-memory-addresses");
+        traceReads <= tracing;
+        `endif
         outputQueue.clear; occupied[1] <= 0; eofQueued <= False;
         idx[1] <= replicate(0); remaining[1] <= 1; beatOffset[1] <= 0;
         if (newCfg matches tagged Valid .c) begin

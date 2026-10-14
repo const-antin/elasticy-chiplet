@@ -32,6 +32,8 @@ fn requests(which: usize, cycle: u32) -> u32 {
                 2
             }
         }
+        6 => 1,
+        7 => 3,
         _ => 15,
     }
 }
@@ -43,14 +45,17 @@ fn main() {
         (0, 2, false),
         (0, 7, true),
         (2, 5, false),
+        (16, 125, false),
+        (16, 125, false),
+        (16, 125, false),
     ]
     .into_iter()
     .map(|(c, p, b)| Budget::new(4, c, p, b))
     .collect();
-    for cycle in 0..80 {
+    for cycle in 0..1001 {
         for (b, budget) in budgets.iter_mut().enumerate() {
             let wants = requests(b, cycle);
-            let accepts = if b == 2 {
+            let accepts = if b >= 6 { 15 } else if b == 2 {
                 if cycle >= 12 {
                     15
                 } else {

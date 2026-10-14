@@ -1,0 +1,695 @@
+diff --git a/end_to_end/gpt_oss.py b/end_to_end/gpt_oss.py
+index 1807c38..ad3f8b5 100644
+--- a/end_to_end/gpt_oss.py
++++ b/end_to_end/gpt_oss.py
+@@ -191,7 +191,8 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+                 shard_tile_multiple=1, chiplet_domain=0, buffer_reconvergence=True,
+                 attention_grid_shape=None, attention_local_chunks=1, attention_tile_tokens=16,
+                 head_parallel_degree=1, sequence_parallel_degree=None,
+-                balanced_output_reduction=True, attention_feedback_buffer=False, runtime_expert_indices=False):
++                balanced_output_reduction=True, attention_feedback_buffer=False, runtime_expert_indices=False,
++                reduction_topology="tree", neighbor_collectives=False):
+     """Build a trace-specialized BS=1 decode graph with existing STeP operators.
+ 
+     selected_experts is an explicit top-k boundary, not fabricated random routing.
+@@ -215,7 +216,11 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+     attention_grid_shape selects streaming, sequence-sharded FlashDecode;
+     attention_local_chunks independently controls interleaved local scan states.
+     None retains the legacy materialized backend for comparison.
++    reduction_topology="linear" selects row/column neighbor chains for attention,
++    head-output summation and expert TP; EP combination retains its existing tree.
+     """
++    if reduction_topology not in ("tree", "linear"):
++        raise ValueError("reduction_topology must be tree or linear")
+     if attention_grid_shape is None and sequence_parallel_degree is not None:
+         from step_py.ops import balanced_chiplet_grid
+         attention_grid_shape=balanced_chiplet_grid(head_parallel_degree*sequence_parallel_degree)
+@@ -281,6 +286,13 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+         return scale(binary(scale(a, -1), load(torch.tensor([[-limit]]), 'clamp', 'constants'), map_fn.Max()), -1)
+     def store(a, name, category):
+         node = OffChipStore(graph, a, 1, store_file_name=name, group_id=phase_group)
++        if neighbor_collectives and category == 'kv_write':
++            owner=a.chiplet_placement
++            rows,cols=owner.grid_shape
++            if cols>1:
++                destination=owner.shard+(1 if owner.shard%cols<cols-1 else -1)
++                node.on_chiplet(domain=owner.domain,shard=destination,grid_shape=owner.grid_shape)
++
+         manifest.append(dict(name=name, category=category, elements=int(node.off_chip_traffic())//4,
+                              bytes=int(node.off_chip_traffic()), node_id=node.instance_id))
+     source = load(x, 'input', 'activation_read')
+@@ -292,10 +304,35 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+     # compiler transpose propagation across their multiple consumers.
+     rotation = load(rotation.T, 'rope.rotation', 'constants')
+     d = c.head_dim
++    def own_projection(nodes, head):
++        if attention_grid_shape is None:
++            return
++        count = attention_grid_shape[0] * attention_grid_shape[1]
++        hp = head_parallel_degree
++        sp = sequence_parallel_degree or count // hp
++        # Keep GQA head families in the attention ownership domain while
++        # distributing their projection engines along its sequence axis.
++        heads_per_partition = c.num_attention_heads // hp
++        partition, local_head = divmod(head, heads_per_partition)
++        shard = partition * sp + local_head % sp
++        for node in nodes:
++            node.on_chiplet(domain=chiplet_domain+1, shard=shard,
++                            grid_shape=attention_grid_shape)
++    # Shared normalization/rotary operands start on one grid chiplet;
++    # receiver-side chains distribute them to the owned projection branches.
++    own_projection(list(graph), 0)
+     def project_head(offset, rotary, name):
++        before = set(graph)
+         weight, bias = weights['attn.qkv.weight'], weights['attn.qkv.bias']
+         projected = linear(normalized, weight[offset:offset+d], bias[offset:offset+d], name)
+-        return binary(projected, rotation, map_fn.Matmul(True)) if rotary else projected
++        result = binary(projected, rotation, map_fn.Matmul(True)) if rotary else projected
++        if offset < c.query_width:
++            head = offset // d
++        else:
++            kv = ((offset - c.query_width) % c.kv_width) // d
++            head = kv * (c.num_attention_heads // c.num_key_value_heads)
++        own_projection((n for n in graph if n not in before), head)
++        return result
+     lo = max(0, past+1-c.sliding_window) if layer_index % 2 == 0 else 0
+     active_past = past-lo
+     padded_past = ((active_past+cache_tile_multiple-1)//cache_tile_multiple)*cache_tile_multiple
+@@ -335,7 +372,7 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+             grid_shape=attention_grid_shape, local_chunks=attention_local_chunks,
+             head_parallel_degree=head_parallel_degree, sequence_parallel_degree=sequence_parallel_degree,
+             tile_tokens=attention_tile_tokens, chiplet_domain=chiplet_domain+1,
+-            feedback_buffer=attention_feedback_buffer)
++            feedback_buffer=attention_feedback_buffer, reduction_topology=reduction_topology)
+         attended_heads = flash.heads
+         manifest.extend(flash.manifest)
+         graph.graph['flashdecode'] = flash.schedule
+@@ -363,14 +400,32 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+                 probability = binary(hold(exp_past, f'attn.h{head}.sum_bypass'), denom, map_fn.Div())
+                 attended = add(attended, binary(probability, values[kv], map_fn.Matmul(True)))
+             attended_heads.append(attended)
+-    # Independent head projections feed a logarithmic-depth sum. Keep the
+-    # serial form selectable for timing controls; neither form changes reads.
+-    projected_heads = [linear(attended, weights['attn.out.weight'][:, head*d:(head+1)*d],
+-                              None, f'attn.out{head}')
+-                       for head, attended in enumerate(attended_heads)]
++    # Independent head projections feed the selected streaming reduction.
++    # Topology changes neither the projection arithmetic nor external reads.
++    projected_heads = []
++    for head, attended in enumerate(attended_heads):
++        before = set(graph)
++        projected = linear(attended, weights['attn.out.weight'][:, head*d:(head+1)*d],
++                           None, f'attn.out{head}')
++        own_projection((n for n in graph if n not in before), head)
++        projected_heads.append(projected)
+     output_reduction = []
+     level = projected_heads
+-    if balanced_output_reduction:
++    if reduction_topology == "linear":
++        from step_py.kernels.reduction import linear_grid_reduce
++        def combine(left, right, rank):
++            merged = add(left, right)
++            owner = left.chiplet_placement
++            if owner is not None:
++                merged.on_chiplet(domain=owner.domain, shard=rank, grid_shape=owner.grid_shape)
++            output_reduction.append(dict(node_id=merged.instance_id,
++                inputs=[left.instance_id, right.instance_id]))
++            return merged
++        projected, _ = linear_grid_reduce(
++            [(node, node.chiplet_placement.shard if node.chiplet_placement else 0)
++             for node in projected_heads],
++            attention_grid_shape[1] if attention_grid_shape else 1, combine)
++    elif balanced_output_reduction:
+         while len(level) > 1:
+             following = []
+             for i in range(0, len(level), 2):
+@@ -378,6 +433,10 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+                     following.append(level[i])
+                 else:
+                     merged = add(level[i], level[i+1])
++                    if level[i].chiplet_placement is not None:
++                        owner = level[i].chiplet_placement
++                        merged.on_chiplet(domain=owner.domain, shard=owner.shard,
++                                          grid_shape=owner.grid_shape)
+                     output_reduction.append(dict(node_id=merged.instance_id,
+                         inputs=[level[i].instance_id, level[i+1].instance_id]))
+                     following.append(merged)
+@@ -391,9 +450,10 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+                 inputs=[projected.instance_id, partial.instance_id]))
+             projected = merged
+     graph.graph['output_projection_reduction'] = dict(
+-        kind='balanced' if balanced_output_reduction else 'serial',
++        kind='linear_grid' if reduction_topology == 'linear' else ('balanced' if balanced_output_reduction else 'serial'),
+         leaves=[n.instance_id for n in projected_heads], merges=output_reduction,
+         root=projected.instance_id)
++    routing_before = set(graph)
+     residual = add(hold(source, 'attn.residual_bypass'), add(projected, load(weights['attn.out.bias'], 'attn.out.bias')))
+     post = norm(residual, weights['mlp.norm.scale'], 'mlp.norm.scale')
+     router = linear(post, weights['mlp.gate.weight'], weights['mlp.gate.bias'], 'mlp.gate')
+@@ -450,6 +510,12 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+         selected_logits = binary(router, load(selector, 'routing.selector', 'routing_metadata'), map_fn.Matmul(True))
+     route_exp = unary(binary(hold(selected_logits, 'routing.max_bypass'), unary(selected_logits, map_fn.RowWiseMax()), map_fn.Sub()), map_fn.Exp())
+     routing = binary(hold(route_exp, 'routing.sum_bypass'), unary(route_exp, map_fn.RowWiseSum()), map_fn.Div())
++    # Scalar routing and normalization are a local control path. Only its
++    # shared outputs are forwarded to the independently owned expert grid.
++    # Use the neighboring projection shard: the reduction root retains
++    # attention-final buffers while this path needs its own IO resources.
++    own_projection((n for n in graph if n not in routing_before),
++                   min(1, c.num_attention_heads-1))
+     expert_kernel = None
+     if tensor_parallel is not None or expert_parallel is not None or runtime_expert_indices:
+         from end_to_end.gpt_oss_experts import build_expert_waves
+@@ -457,8 +523,11 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+             graph,post,routing,weights,selected,c,
+             tensor_parallel=1 if tensor_parallel is None else tensor_parallel,
+             expert_parallel=1 if expert_parallel is None else expert_parallel,
+-            shard_tile_multiple=shard_tile_multiple,chiplet_domain=chiplet_domain,
+-            expert_indices=expert_indices)
++            shard_tile_multiple=shard_tile_multiple,
++            chiplet_domain=chiplet_domain+1 if neighbor_collectives else chiplet_domain,
++            chiplet_grid_shape=attention_grid_shape if neighbor_collectives else None,
++            expert_indices=expert_indices, reduction_topology=reduction_topology,
++            distribute_root_io=neighbor_collectives)
+         mixture = expert_kernel.output
+         manifest.extend(expert_kernel.manifest)
+         graph.graph['expert_kernel'] = expert_kernel.schedule
+@@ -485,6 +554,29 @@ def build_layer(x, k_cache, v_cache, weights, selected_experts, c=GPTOSSConfig()
+         store(router, store_prefix+'_router', 'debug_write')
+         if store_routing_weights:
+             store(routing, store_prefix+'_routing', 'debug_write')
++    if neighbor_collectives:
++        if reduction_topology != 'linear' or attention_grid_shape is None:
++            raise ValueError('neighbor collectives require linear reductions and a spatial grid')
++        # Layout-only adapters, stores, and residual plumbing inherit an actual
++        # adjacent operation's owner. Arithmetic and tensor streams are unchanged.
++        # Explicit owners always win; no sequence-sized storage is introduced.
++        pending = {node for node in graph if node.chiplet_placement is None}
++        while pending:
++            changed = []
++            for node in sorted(pending, key=lambda n: n.instance_id):
++                neighbors = list(graph.predecessors(node)) + list(graph.successors(node))
++                owner = next((n.chiplet_placement for n in neighbors
++                              if n.chiplet_placement is not None), None)
++                if owner is not None:
++                    node.on_chiplet(domain=owner.domain, shard=owner.shard,
++                                    grid_shape=owner.grid_shape)
++                    changed.append(node)
++            if not changed:
++                raise ValueError('collective ownership has an unconnected unowned component')
++            pending.difference_update(changed)
++        if expert_kernel is not None:
++            expert_kernel.schedule['chiplet_domain'] = chiplet_domain+1
++        graph.graph['neighbor_collectives'] = True
+     graph.graph.update(model='gpt-oss-120b', layer_index=layer_index,
+                        routing='runtime host index files' if runtime_expert_indices else 'explicit host top-k fixture', precision='FP32',
+                        past_tokens=past, active_past_tokens=active_past,
+diff --git a/end_to_end/gpt_oss_experts.py b/end_to_end/gpt_oss_experts.py
+index d3e8bc5..1441a1c 100644
+--- a/end_to_end/gpt_oss_experts.py
++++ b/end_to_end/gpt_oss_experts.py
+@@ -25,7 +25,7 @@ class ExpertWaveGraph:
+ 
+ def build_expert_waves(graph, inputs, routing_weights, weights, selected_experts,
+                        config, *, tensor_parallel=1, expert_parallel=1,
+-                       shard_tile_multiple=1, chiplet_domain=0, group_base=20, chiplet_grid_shape=None, expert_indices=None):
++                       shard_tile_multiple=1, chiplet_domain=0, group_base=20, chiplet_grid_shape=None, expert_indices=None, reduction_topology="tree", distribute_root_io=False):
+     """Column-parallel gate/up, local activation, row-parallel down, sum to root.
+ 
+     expert_indices optionally supplies one U64 stream per EP group. Every
+@@ -40,7 +40,8 @@ def build_expert_waves(graph, inputs, routing_weights, weights, selected_experts
+     to shard_tile_multiple; gate/up padding and down columns are zero. Down bias
+     is applied exactly once after rank reduction.
+ 
+-    A balanced tree reduces each expert output to rank0, which consumes it
++    The selected tree or streaming row/column chain reduces each expert output
++    to rank0, which consumes it
+     for weighting. This single-output contract needs no broadcast of replicas.
+     Expert slots are distributed round-robin to EP groups, with zero inactive
+     tokens in their last wave. Repeat and per-wave loads keep the same operators
+@@ -68,6 +69,8 @@ def build_expert_waves(graph, inputs, routing_weights, weights, selected_experts
+     if type(group_base) is not int or group_base < 0:
+         raise ValueError('group_base must be a nonnegative integer')
+     rank_count = tensor_parallel * expert_parallel
++    if reduction_topology not in ("tree", "linear"):
++        raise ValueError("reduction_topology must be tree or linear")
+     chiplet_grid_shape = chiplet_grid_shape or balanced_chiplet_grid(rank_count)
+     ChipletPlacement(chiplet_domain, rank_count - 1, chiplet_grid_shape)
+     h,f,k = config.hidden_size,config.intermediate_size,config.experts_per_token
+@@ -183,20 +186,30 @@ def build_expert_waves(graph, inputs, routing_weights, weights, selected_experts
+         partials_by_group.append([node for node,_ in rank_partials])
+         current_role='tp_reduce'
+         level=rank_partials
+-        while len(level)>1:
+-            next_level=[]
+-            for i in range(0,len(level),2):
+-                if i+1==len(level):
+-                    next_level.append(level[i]); continue
+-                left,owner=level[i]; right,_=level[i+1]
+-                next_level.append((add(left,right,owner),owner))
+-            level=next_level
++        if reduction_topology == 'linear':
++            from step_py.kernels.reduction import linear_grid_reduce
++            result, owner = linear_grid_reduce(
++                [(node, root_rank+rank) for node,rank in rank_partials], chiplet_grid_shape[1],
++                lambda left,right,rank: add(left,right,rank-root_rank))
++            level = [(result, owner-root_rank)]
++        else:
++            while len(level)>1:
++                next_level=[]
++                for i in range(0,len(level),2):
++                    if i+1==len(level):
++                        next_level.append(level[i]); continue
++                    left,owner=level[i]; right,_=level[i+1]
++                    next_level.append((add(left,right,owner),owner))
++                level=next_level
+         current_role='output_bias'
++        # The root consumes the bias, but an adjacent TP shard can read it.
++        # This frees root IO capacity without adding a long link or new phase.
++        bias_rank=1 if distribute_root_io and tensor_parallel>1 else 0
+         if expert_indices is not None:
+-            bias_reader = dynamic_load(weights['mlp.mlp2_bias'].unsqueeze(1),'mlp.expert.down.bias')
++            bias_reader = dynamic_load(weights['mlp.mlp2_bias'].unsqueeze(1),'mlp.expert.down.bias',bias_rank)
+         else:
+             bias = [weights['mlp.mlp2_bias'][e].reshape(1,h) if e is not None else None for e in experts]
+-            bias_reader = load(padded(bias,1,h),'mlp.expert.down.bias')
++            bias_reader = load(padded(bias,1,h),'mlp.expert.down.bias',bias_rank)
+         reduced=add(level[0][0],bias_reader)
+         # Probabilities are selected from live logits, independently per wave.
+         current_role='routing'
+@@ -246,7 +259,8 @@ def build_expert_waves(graph, inputs, routing_weights, weights, selected_experts
+                   index_sources=[n.instance_id for n in expert_indices] if expert_indices is not None else [],
+                   shard_tile_multiple=shard_tile_multiple,
+                   execution='fixed rank pipelines; ordered expert tokens, cross-stage wave overlap allowed',
+-                  collective='sum_to_root; balanced reduction, output bias once per expert',
++                  collective=f'sum_to_root; {reduction_topology} TP reduction, output bias once per expert',
++                  reduction_topology=reduction_topology,
+                   node_roles=node_roles,
+                   logical_ownership_only=True)
+     return ExpertWaveGraph(level[0][0],groups,partials_by_group,manifest,schedule)
+diff --git a/src/step_py/kernels/attention.py b/src/step_py/kernels/attention.py
+index 9598c5d..92e557b 100644
+--- a/src/step_py/kernels/attention.py
++++ b/src/step_py/kernels/attention.py
+@@ -1,7 +1,7 @@
+ """Spatial GQA decode using the shared online-softmax Scan kernel.
+ 
+-Each chiplet schedules query heads through one engine. Local PMUs replay a KV
+-head's shard for its GQA query heads, so external K/V is read only once.
++Each chiplet processes one KV block against a matrix of its GQA queries.
++Only query matrices and running states are retained across KV blocks.
+ """
+ from dataclasses import dataclass
+ from math import ceil, log2
+@@ -9,9 +9,10 @@ from types import SimpleNamespace
+ import torch
+ from step_py.ops import (LinearOffChipLoad, BinaryMap, UnaryMap, Bufferize,
+     Streamify, RepeatStatic, StaticReassemble, Flatten, PromoteOuter, Parallelize,
+-    balanced_chiplet_grid)
++    balanced_chiplet_grid, Accum, RetileStreamify, FlatmapCounter, RepeatRef)
+ from step_py.utility_ops import MetadataGen
+-from step_py.functions import map_fn
++from step_py.functions import map_fn, accum_fn, init_fn
++from step_py.datatype import Tile, Float32
+ from step_py.kernels.online_softmax import _online_softmax_tail
+ 
+ 
+@@ -43,7 +44,7 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+                            grid_shape=(8, 8), local_chunks=1, tile_tokens=16,
+                            chiplet_domain=1, input_group=0, scan_group=2, merge_group=3,
+                            rank_offset=0, head_offset=0, kv_offset=0,
+-                           physical_grid_shape=None, feedback_buffer=False):
++                           physical_grid_shape=None, feedback_buffer=False, reduction_topology="tree"):
+     """Merge unnormalized states along rows, then column zero, then divide.
+ 
+     Shards own balanced ranges of GLOBAL token indices including the current
+@@ -75,8 +76,8 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+         roles[node.instance_id]=dict(node_id=node.instance_id,rank=rank+rank_offset,role=role,
+                                      operator=type(node).__name__)
+         return node
+-    def binary(a,b,fn):
+-        return own(BinaryMap(graph,a,b,fn,False,1024,group_id=gid,st_from_input=0))
++    def binary(a,b,fn,st_from_input=0):
++        return own(BinaryMap(graph,a,b,fn,False,1024,group_id=gid,st_from_input=st_from_input))
+     def unary(a,fn):
+         return own(UnaryMap(graph,a,fn,False,1024,group_id=gid))
+     def load(value,name,category,shape,stride,tile):
+@@ -103,6 +104,15 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+         flat=Flatten(graph,merged,0,1,group_id=input_group)
+         return PromoteOuter(graph,flat,group_id=input_group)
+     query_stream=schedule(queries)
++    # Fold only the fixed GQA head axis into a query matrix. The KV block
++    # axis remains the innermost scan axis; no sequence-sized replay exists.
++    query_matrices=[]
++    for h in range(kv_heads):
++        q=schedule(queries[h*repeats:(h+1)*repeats])
++        query_matrices.append(PromoteOuter(graph,Accum(graph,q,Tile(Float32(),(repeats,d)),
++            accum_fn.RetileRow(),init_fn.Empty((0,d),Float32()),1,False,1024,
++            group_id=input_group),group_id=input_group))
++    grouped_queries=schedule(query_matrices)
+     key_now=schedule(current_k); value_now=schedule(current_v)
+     def expand_gqa(source):
+         return Flatten(graph,RepeatStatic(graph,source,repeats,group_id=input_group),0,1,group_id=input_group)
+@@ -121,7 +131,8 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+         cached_end=max(read_begin,min(end,past)); valid=max(0,cached_end-read_begin)
+         steps=max(local_chunks,ceil(ceil(valid/tile_tokens)/local_chunks)*local_chunks)
+         padded=steps*tile_tokens
+-        # Shared external reads: [KV head, step] followed by local GQA replay.
++        # One external pass in [KV head, block] order. Grouped matmuls reuse
++        # each block across query rows inside the bounded matrix operation.
+         def kv_stream(cache,name,transposed=False):
+             packed=torch.zeros(kv_heads,padded,d,device=cache.device,dtype=cache.dtype)
+             if valid:
+@@ -135,32 +146,41 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+                 padding_bytes=(padded-valid)*kv_heads*d*src.n_byte,
+                 kv_head_range=[kv_offset,kv_offset+kv_heads],
+                 token_range=[read_begin+cache_start,cached_end+cache_start])
+-            buffer=own(Bufferize(graph,src,1,group_id=gid))
+-            replay=own(Streamify(graph,buffer,[repeats],1,group_id=gid))
+-            return own(Flatten(graph,replay,1,2,group_id=gid))
++            return src
+         keys=kv_stream(k_cache,'k'); values=kv_stream(v_cache,'v',True)
+-        received=own(RepeatStatic(graph,query_stream,steps,group_id=gid))
++        received=own(RepeatStatic(graph,grouped_queries,steps,group_id=gid))
+         scores=unary(binary(received,keys,map_fn.Matmul(True)),map_fn.MulImmediate(float(d**-.5)))
+-        positions=torch.arange(padded)+read_begin+cache_start
+-        allowed=(positions<cached_end+cache_start)&(positions>=window_start)
+-        mask=torch.where(allowed,0.,-torch.inf).reshape(steps,1,tile_tokens)
+-        bias=load(mask,f'flash.{rank+rank_offset}.mask','constants',(heads,steps),(0,1),(1,tile_tokens))
+-        scores=binary(scores,bias,map_fn.Add())
++        # A scalar block counter generates the mask, with O(1) source storage.
++        # MaskCol interprets a wrapped negative count as zero valid columns.
++        role='mask_generation'
++        mask_steps=own(MetadataGen(torch.tensor(steps,dtype=torch.uint64),group_id=gid))
++        extent=own(RepeatStatic(graph,mask_steps,kv_heads,group_id=gid))
++        pos=unary(own(FlatmapCounter(graph,extent,group_id=gid)),map_fn.MulImmediate(tile_tokens))
++        length=own(MetadataGen(torch.tensor(valid,dtype=torch.uint64),group_id=gid))
++        lengths=own(RepeatRef(graph,own(RepeatStatic(graph,length,kv_heads,group_id=gid)),pos,group_id=gid))
++        remaining=binary(lengths,pos,map_fn.Sub())
++        mask=unary(remaining,map_fn.MaskCol(Tile(Float32(),(1,tile_tokens))))
++        # 0/1 -> -inf/0 without 0 * infinity (which would create NaNs).
++        bias=binary(unary(mask,map_fn.AddImmediate(-1.0)),mask,map_fn.Div())
++        role='local_attention'
++        # Keep the dynamic mask shape first, but inherit the tensor score
++        # boundaries. Scalar mask markers lack the two physical tile axes;
++        # taking them collapses every block into one native row-max reduction.
++        scores=binary(bias,scores,map_fn.Add(),st_from_input=1)
+         counter=own(MetadataGen(torch.tensor(steps//local_chunks,dtype=torch.uint64),group_id=gid))
+         before=set(graph)
+-        state=_online_softmax_tail(graph,SimpleNamespace(query_per_kvhead=1,
+-                num_kv_heads=heads,head_dim=d),scores,values,counter,
++        state=_online_softmax_tail(graph,SimpleNamespace(query_per_kvhead=repeats,
++                num_kv_heads=kv_heads,head_dim=d),scores,values,counter,
+                 {name:1024 for name in ('matmul','exp','multv','tile_wise_rowsum',
+                                        'intra_tile_rowsum','softmax_div')},gid,
+                 chunk_factor=local_chunks,chunk_ctr_metadata=counter,
+                 scores_masked=True,return_partial=True,feedback_buffer=feedback_buffer)
+         for node in set(graph)-before:
+             own(node)
+-        role='current_token'
+-        if begin<=past<end:
+-            logit=unary(binary(query_stream,key_now,map_fn.Matmul(True)),map_fn.MulImmediate(float(d**-.5)))
+-            ones=load(torch.ones(heads,1,1),f'flash.{rank+rank_offset}.current.ones','constants',(heads,),(1,),(1,1))
+-            state=merge(state,(logit,ones,value_now))
++        # Restore the public per-query-head partial stream only after the
++        # block scan and local chunk merge have finished.
++        state=tuple(own(RetileStreamify(graph,n,split_row=True,group_id=gid))
++                    for n in state)
+         role='partial_drain'
+         # Greedy scan-phase PMUs hold the small final states across any late
+         # global-merge configuration. Never put a bare TakeLast across phases.
+@@ -173,12 +193,19 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+                 continue
+             held=own(Bufferize(graph,node,1,group_id=gid))
+             drained.append(own(Streamify(graph,held,[],1,group_id=gid)))
+-        partials.append(tuple(drained))
++        gid=merge_group
++        state=tuple(drained)
++        role='current_token'
++        if begin<=past<end:
++            logit=unary(binary(query_stream,key_now,map_fn.Matmul(True)),map_fn.MulImmediate(float(d**-.5)))
++            ones=load(torch.ones(heads,1,1),f'flash.{rank+rank_offset}.current.ones','constants',(heads,),(1,),(1,1))
++            state=merge(state,(logit,ones,value_now))
++        partials.append(state)
+         engines.append(dict(rank=rank+rank_offset,grid=[(rank+rank_offset)//physical_width,(rank+rank_offset)%physical_width],token_range=[begin+cache_start,end+cache_start],
+                             cached_range=[read_begin+cache_start,cached_end+cache_start],
+                             kv_head_range=[kv_offset,kv_offset+kv_heads],
+                             query_head_range=[head_offset,head_offset+heads],
+-                            visible_cached_tokens=int(allowed.sum()),
++                            visible_cached_tokens=valid,
+                             current_token=begin<=past<end,local_chunks=local_chunks,
+                             padded_tokens=padded,steps=steps,heads=heads,kv_heads=kv_heads,
+                             query_receiver=received.instance_id,
+@@ -209,10 +236,31 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+             items=nxt
+             level+=1
+         return items[0]
+-    row_levels=ceil(log2(gx)); column_levels=ceil(log2(gy))
+-    rows=[tree([(partials[y*gx+x],y*gx+x) for x in range(gx)],'row',0) for y in range(gy)]
+-    global_state,rank=tree(rows,'column',row_levels)
+-    gid=merge_group+row_levels+column_levels
++    if reduction_topology == "linear":
++        from step_py.kernels.reduction import linear_grid_reduce
++        def combine(left, right, destination):
++            nonlocal rank, role, gid
++            a, _ = left; b, source = right
++            rank=destination; gid=merge_group
++            axis='row' if source//gx == rank//gx else 'column'
++            role='global_'+axis+'_merge'
++            result=merge(a,b)
++            # Small final-state buffers preserve draining across the normalize
++            # boundary. Every neighbor merge runs in this SAME phase.
++            result=tuple(own(Streamify(graph,own(Bufferize(graph,node,1,group_id=gid)),
++                                       [],1,group_id=gid)) for node in result)
++            routes.append(dict(source=source+rank_offset,destination=rank+rank_offset,axis=axis,
++                merge_level=0,phase_group=gid,partial_nodes=[n.instance_id for n in b],
++                output_nodes=[n.instance_id for n in result],elements=heads*(d+2)))
++            return result,rank
++        (global_state,rank),_=linear_grid_reduce(
++            [((state,r),r) for r,state in enumerate(partials)],gx,combine)
++        gid=merge_group+int(count>1)
++    else:
++        row_levels=ceil(log2(gx)); column_levels=ceil(log2(gy))
++        rows=[tree([(partials[y*gx+x],y*gx+x) for x in range(gx)],'row',0) for y in range(gy)]
++        global_state,rank=tree(rows,'column',row_levels)
++        gid=merge_group+row_levels+column_levels
+     if sinks is not None:
+         role='sink'
+         sink=load(sinks.reshape(heads,1,1),f'flash.{rank_offset}.sinks','weights',(heads,),(1,),(1,1))
+@@ -234,7 +282,7 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
+     schedule_info=dict(implementation='online_flashdecode',grid_shape=list(grid_shape),
+         chiplet_count=count,local_chunks=local_chunks,tile_tokens=tile_tokens,
+         chiplet_domain=chiplet_domain,query_position=position,engines=engines,global_routes=routes,
+-        node_roles=roles,query_source=query_stream.instance_id,output_rank=rank+rank_offset,
++        node_roles=roles,query_source=grouped_queries.instance_id,output_rank=rank+rank_offset,
+         output_node=output.instance_id,sink_copies=int(sinks is not None),current_token_copies=1,
+         local_external_kv_bytes=sum(x['bytes'] for x in manifest if x['category']=='kv_read'),
+         global_merge_payload_elements=sum(x['elements'] for x in routes),
+@@ -248,7 +296,7 @@ def build_spatial_attention(graph, queries, current_k, current_v, k_cache,
+                            head_parallel_degree=1, sequence_parallel_degree=None,
+                            grid_shape=None, local_chunks=1, tile_tokens=16,
+                            chiplet_domain=1, input_group=0, scan_group=2, merge_group=3,
+-                           feedback_buffer=False):
++                           feedback_buffer=False, reduction_topology="tree"):
+     """Build streaming single-token attention, including the live current K/V.
+ 
+     ``queries`` contains one [1, head_dim] tile stream per query head;
+@@ -265,6 +313,8 @@ def build_spatial_attention(graph, queries, current_k, current_v, k_cache,
+     ``input_group`` schedules input heads and lets the kernel compose after
+     earlier model phases. Local scan finals drain into PMUs before
+     ``merge_group`` is configured.
++    reduction_topology="linear" runs row/column neighbor merges in one phase;
++    "tree" retains separate balanced-tree levels. Both normalize only at the root.
+     Reduction levels occupy consecutive phase groups starting there, followed
+     by a final sink/normalization phase (reported in ``schedule.phase_groups``).
+     ``local_chunks`` controls interleaved scans within each chiplet, independently
+@@ -294,6 +344,8 @@ def build_spatial_attention(graph, queries, current_k, current_v, k_cache,
+         raise ValueError('phase groups must be nonnegative integers')
+     if not input_group<=scan_group<merge_group:
+         raise ValueError('require input_group <= scan_group < merge_group')
++    if reduction_topology not in ("tree", "linear"):
++        raise ValueError("reduction_topology must be tree or linear")
+     hp=head_parallel_degree
+     if sequence_parallel_degree is None:
+         grid_shape=grid_shape or (8,8)
+@@ -327,7 +379,7 @@ def build_spatial_attention(graph, queries, current_k, current_v, k_cache,
+             window_size=window_size,position=position,grid_shape=local_grid,
+             local_chunks=local_chunks,tile_tokens=tile_tokens,chiplet_domain=chiplet_domain,
+             input_group=input_group,scan_group=scan_group,merge_group=merge_group,rank_offset=h*sp,
+-            head_offset=ql,kv_offset=kl,physical_grid_shape=grid_shape,feedback_buffer=feedback_buffer)
++            head_offset=ql,kv_offset=kl,physical_grid_shape=grid_shape,feedback_buffer=feedback_buffer,reduction_topology=reduction_topology)
+         heads.extend(part.heads);partials.extend(part.partials);manifest.extend(part.manifest)
+         for engine in part.schedule['engines']:
+             engine.update(head_partition=h,sequence_partition=engine['rank']-h*sp)
+@@ -339,7 +391,7 @@ def build_spatial_attention(graph, queries, current_k, current_v, k_cache,
+             output_rank=part.schedule['output_rank'],output_node=part.schedule['output_node']))
+     useful=sum(e.get('useful_bytes',0) for e in manifest)
+     padding=sum(e.get('padding_bytes',0) for e in manifest)
+-    schedule=dict(implementation='online_flashdecode',grid_shape=list(grid_shape),
++    schedule=dict(implementation='online_flashdecode',reduction_topology=reduction_topology,grid_shape=list(grid_shape),
+         chiplet_count=hp*sp,head_parallel_degree=hp,sequence_parallel_degree=sp,
+         local_chunks=local_chunks,tile_tokens=tile_tokens,chiplet_domain=chiplet_domain,
+         feedback_buffer=feedback_buffer,engines=engines,global_routes=routes,node_roles=roles,head_partitions=partitions,
+diff --git a/src/step_py/kernels/spatial_attention.md b/src/step_py/kernels/spatial_attention.md
+index 7c8291c..b1298b0 100644
+--- a/src/step_py/kernels/spatial_attention.md
++++ b/src/step_py/kernels/spatial_attention.md
+@@ -39,12 +39,20 @@ The current K/V streams contribute once; the caller owns cache writeback.
+ 
+ Logical chiplet rank is `head_partition * sequence_parallel_degree + sequence_partition`.
+ Head partitions own contiguous KV heads together with all their GQA queries.
+-Each chiplet has one K reader and one V reader. Local PMUs replay each cached KV
+-head for its associated queries; remaining heads run over time. This version
+-schedules individual query heads through the engine; it does not require a
+-separate external KV read for each query head. Masked historical tokens are
++Each chiplet has one K reader and one V reader, in `[KV head, block]` order.
++All queries sharing a KV head are rows of one query matrix. Each incoming
++`tile_tokens × head_dim` K/V block is consumed by grouped matrix operations;
++no full-shard KV Bufferize or query-head replay remains. The three scans carry
++one maximum, denominator and output per query row and local chunk. Remaining
++KV heads run over time. Masks are generated from a scalar block counter and
++valid-token count; there is no context-sized mask input. Masked historical tokens are
+ excluded from useful reads; tile/chunk padding is explicitly recorded.
+ 
++The mask/score join keeps the dynamic mask shape as its first input but takes
++stop markers from the tensor score input (`st_from_input=1`). Scalar metadata
++has no physical tensor axes: inheriting its markers collapses the block axis
++inside native row reductions and deadlocks a scan waiting for more blocks.
++
+ Local interleaved scans use the existing online-softmax recurrence, merge their
+ chunks without normalization, and drain final states while the scan phase is
+ active. Sequence partitions merge stable `(m, l, O)` states along rows and then
+@@ -79,3 +87,134 @@ and scalar control-only Bluesim completion are separate validation results.
+ the default remains `False` to preserve earlier FlashDecode schedules. The
+ schedule manifest records the choice. Feedback buffering holds a full round
+ of interleaved states and adds a PMU traversal to each recurrence.
++
++
++## Bounded block schedule
++
++```mermaid
++flowchart LR
++  K["External K: one read pass"] --> QK["Grouped QK: all GQA queries"]
++  Q["Fixed query matrix"] --> QK
++  QK --> SM["Incremental mask + online softmax"]
++  ML["C running m/l states"] <--> SM
++  SM --> PV["Grouped probability × V"]
++  V["External V: one read pass"] --> PV
++  OS["C running O states"] <--> PV
++  ML --> LM["Drain final states; merge local chunks"]
++  OS --> LM
++  LM --> GM["Stable merge across sequence partitions"]
++  GM --> OUT["Add sink once; normalize O/l"]
++```
++
++K and V streams advance block-first; the GQA query dimension is inside each
++matrix operation, not outside the cache traversal. Interleaved chunks retain
++independent running states but do not reread cache blocks. Completed blocks
++leave the pipeline; their K/V do not become replayable sequence-shard buffers.
++The current token contributes through a separate live partial after the scan
++states drain and before the global merge. The diagram omits routing FIFOs;
++those are fixed hardware resources, not context-sized tensors.
++
++For GPT-OSS HP8/SP8, `tile_tokens=16`, D=64 and C=8, a physical tile is
++16×16 lanes. The principal data extents are:
++
++| Object | Maximum physical tiles per instance |
++| --- | ---: |
++| K operand block | 4 |
++| V operand block | 4 |
++| GQA query matrix (8 logical rows, padded physically) | 4 |
++| Interleaved m/l/O feedback round | 8 / 8 / 32 |
++| C final m/l/O states waiting for local chunk merge | 8 / 8 / 32 |
++| Merged grouped local state | 1 / 1 / 4 |
++| Unfolded per-head partials crossing a phase boundary | 8 / 8 / 32 |
++
++These are payload extents, **not yet a complete peak live hardware storage
++inventory**: compiler-created operand buffers, pipeline FIFOs, overlapping
++blocks and IO read-ahead must also be counted. Do not sum this table and call
++it a measured SRAM requirement. The example run caps IO prefetch at eight
++physical tiles. This is a nominal budget: for a four-tile identity replay,
++the current native small-pool allocator reserves eight sets (32 payload tiles
++plus unused set capacity), so eight is not a hard SRAM-allocation limit. The
++existing compiler skips prefetch insertion for readers shorter than 128 tiles,
++so the 2K fixture currently uses the reader's bounded queues directly.
++
++The attention fixture additionally sets `HWSIM_PASSTHROUGH_PHASE_TILES='{"1":64}'`.
++This is a **final phase index**, not the original STeP group ID. Each cut-through
++attention PMU can hold at most 64 stored tiles before backpressuring its producer;
++capacity returns when stored data drains, independently of reference tokens.
++Direct bypass and the unit's ordinary input/output FIFOs are separate bounded
++pipeline storage. The instruction ABI is unchanged: tagged passthrough limits
++opt in; existing untagged passthrough configurations retain their old behavior.
++This covers seven cut-through PMUs per engine (448 stored tiles as a conservative
++sum of their independent caps), not just the three feedback paths. It is not the
++total engine storage bound.
++
++`elasticy/test/run_pmu_passthrough_feedback_matrix.py --cases control
++bounded_long_stall bounded_feedback32 bounded_gaps` tests the actual PMU RTL.
++All four pass, and the complete legacy-plus-bounded matrix passes 55/55 cases.
++The bounded cases report zero storage spills/reloads, including
++2,000 tiles with a 2,000-cycle downstream stall and off-chip credits disabled.
++That stress case peaks at 10 allocated sets out of the existing 128 sets.
++The full 64-chiplet run is a separate completion check.
++
++The new storage regression compares every explicit STeP Bufferize, RepeatStatic,
++Accum and Scan storage requirement at contexts 2,048 and 131,072 for each of
++HP1/SP64, HP2/SP32, HP4/SP16, HP8/SP8. It rejects symbolic/context-sized storage.
++The native query replay regression additionally checks a four-tile replay chunk
++for both 16 and 1,024 KV blocks. These are structural checks, not a spill audit.
++
++For global attention with context including the current token, useful external
++cache reads are `2 × (context - 1) × KV_heads × D` elements. At HP8/SP8 the
++2K fixture transfers 8,192 physical KV tiles and the 128K fixture transfers
++524,288, including four aggregate tiles' worth of padding in either case.
++There is no GQA or C multiplier. The current K/V arrive from live input streams;
++they are not included in the cache read count. Host fixture serialization
++constructs the external cache image; this is not an accelerator-side off-chip
++copy or a temporary PMU buffer.
++
++## Reproduction and validation status
++
++Use `scripts/run_bounded_attention.py build|encode|hardware|audit --out PATH`
++from the repository root. `build` accepts `--context 2048` or `--context 131072`
++and `--hp 1|2|4|8`, and requires a fresh output directory. Select a built compiler
++with `--pnr PATH`. The fixture uses 64 chiplets, grid_n=4, C=8, feedback PMUs,
++regular PMU storage, and hybrid transport. No connection-table or FIFO capacity
++is enlarged by this change.
++
++`DAM_TRACE_MEMORY_ADDRESSES=1` enables BSV accepted-request events with file ID,
++address, beat width and cycle. The auditor maps every physical KV request back
++to logical token/head/feature addresses, rejects duplicates and missing reads,
++separates padding, checks all output counts and Ends, and requires zero PMU
++spill and reload counters. Synthetic-log tests also verify that each failure
++is rejected. A successful numerical test alone does not pass this hardware audit.
++
++The 81 attention numerical/structural tests and eight address-auditor tests pass. Reader lowering also
++checks physical addresses for asymmetric and transposed blocks; row strides
++are physical tile-column counts, not the 16 scalar lanes within a tile.
++
++Numerical graph tests use real FP32 values. The hardware fixture uses synthetic
++tensor payloads with real scalar metadata and measures actual BSV control and
++transport; it is **not a numerical BF16 hardware test**. The 2K HP8/SP8/C8 run completed on the regular-PMU 8x8 n4 design in
++7,021 execution cycles, separately from 6,449 configuration/startup cycles
++(1,082 seconds host simulation time). Accepted-address traces verify 8,192
++unique physical K/V reads, 2,096,128 useful elements and 1,024 padding elements,
++with no duplicate or missing logical reads. All 64 output heads produced four
++tiles and one End. Every reported PMU has zero spill/reload tiles.
++
++The KV read interval spans 3,148 cycles: 2.602 physical tiles/cycle aggregate,
++or 4.066% of a nominal 64-tile/cycle roofline. Across the complete attention run,
++it is 1.167 tiles/cycle. These are control-model transfer rates; the payload is
++one bit per lane, so BF16 byte rates are equivalents, not measured BF16 hardware.
++The sum of independent per-PMU peak allocations is at most 1,592 frames per
++chiplet in this run; no single PMU exceeded nine of its 128 sets. This includes
++allocation padding and phases outside the local scan. It is an observed
++conservative allocation envelope, not a simultaneous occupancy measurement or
++static total-storage proof.
++
++Artifacts: `example/out/bounded_attention_2k_v2/hwsim/dam/run-jzkvhktm/`
++contains `bounded-attention-audit.json`, `report.json`, and accepted-address logs.
++`hwsim/attention-routes.json` verifies 64 engines, eight query trees, 56 global
++reduction routes and local reduction buffers. Terminal query consumers are
++included even when they do not forward further.
++
++The 128K hardware audit and the complete lowered storage/FIFO inventory remain
++pending. Do not extend the 2K runtime result to 128K before its audit passes.

@@ -73,6 +73,7 @@ struct Problem<'a> {
     capacity: HashMap<TileType, usize>,
     owner_capacity: HashMap<(ChipletPlacement, TileType), usize>,
     reservations: HashMap<(usize, TileType), usize>,
+    phase_owner_reservations: HashMap<(usize, u32, TileType), usize>,
     replay_anchors: HashSet<usize>,
     // Keys use stable vector indices, never process-global node/channel IDs.
     layouts: BTreeMap<Vec<usize>, Vec<Group>>,
@@ -183,6 +184,7 @@ impl<'a> Problem<'a> {
             capacity,
             owner_capacity,
             reservations: HashMap::new(),
+            phase_owner_reservations: HashMap::new(),
             replay_anchors: HashSet::new(),
             shared_placement_groups,
             layouts: BTreeMap::new(),
@@ -275,6 +277,49 @@ impl<'a> Problem<'a> {
         }
         self.owner_capacity=capacity;
         Ok(())
+    }
+
+    /// Additional local headroom only in the phase containing a context.
+    /// Counts are subtracted from the domain-wide native budget. Placement
+    /// remains responsible for checking actual live buffers and physical sites.
+    fn reserve_phase_owned_capacity(&mut self, json: &str) -> Result<(), String> {
+        let budgets: BTreeMap<usize, BTreeMap<u32, BTreeMap<String, usize>>> =
+            serde_json::from_str(json).map_err(|e| format!("invalid phase owner reservation JSON: {e}"))?;
+        let mut reserved = HashMap::new();
+        let mut seen = HashSet::new();
+        for (context, domains) in budgets {
+            let phases: HashSet<_> = self.ctx.graph.iter().enumerate()
+                .filter(|(_, n)| n.get_meta().context == Some(context))
+                .map(|(n, _)| self.phase[n]).collect();
+            if phases.len() != 1 { return Err(format!("context {context} must identify exactly one phase")); }
+            let phase = *phases.iter().next().unwrap();
+            if !seen.insert(phase) { return Err(format!("multiple reservation contexts map to phase {phase}")); }
+            for (domain, resources) in domains {
+                if !self.owner_capacity.keys().any(|(owner, _)| owner.domain == domain) {
+                    return Err(format!("unknown reservation domain {domain}"));
+                }
+                for (name, count) in resources {
+                    let ty = match name.as_str() {
+                        "PMU" => TileType::PMU, "MMU" => TileType::MMU,
+                        "CU" => TileType::CU, "IO" => TileType::IO,
+                        _ => return Err(format!("unknown reserved resource type {name}")),
+                    };
+                    for ((owner, kind), available) in &self.owner_capacity {
+                        if owner.domain == domain && *kind == ty && count > *available {
+                            return Err(format!("context {context} domain {domain} reserves {count} {name}, remaining capacity {available}"));
+                        }
+                    }
+                    reserved.insert((phase, domain, ty), count);
+                }
+            }
+        }
+        self.phase_owner_reservations = reserved;
+        Ok(())
+    }
+
+    fn owner_limit(&self, phase: usize, owner: ChipletPlacement, ty: TileType) -> usize {
+        self.owner_capacity.get(&(owner, ty)).copied().unwrap_or(0)
+            .saturating_sub(self.phase_owner_reservations.get(&(phase, owner.domain, ty)).copied().unwrap_or(0))
     }
 
     /// Opt-in PMU-only cores free standalone slots before native packing.
@@ -480,8 +525,8 @@ impl<'a> Problem<'a> {
             .sum::<usize>();
         overflow += owned
             .iter()
-            .map(|((_, o, t), &n)| {
-                n.saturating_sub(*self.owner_capacity.get(&(*o, *t)).unwrap_or(&0))
+            .map(|((phase, o, t), &n)| {
+                n.saturating_sub(self.owner_limit(*phase, *o, *t))
             })
             .sum::<usize>();
         let external_connections = self
@@ -554,7 +599,7 @@ impl SeedUsage {
             >=p.capacity.get(&ty).copied().unwrap_or(0));
         if let Some(owner)=meta.chiplet_placement {
             overflow+=usize::from(self.owned.get(&(phase,owner,ty)).copied().unwrap_or(0)
-                >=p.owner_capacity.get(&(owner,ty)).copied().unwrap_or(0));
+                >=p.owner_limit(phase,owner,ty));
         }
         if let Some(pg)=meta.placement_group.filter(|pg|p.shared_placement_groups.contains(pg)) {
             overflow+=usize::from(self.coloc.get(&pg).is_some_and(|previous|*previous!=ty));
@@ -570,10 +615,12 @@ fn snapshot_identity(p: &Problem, atomic: &[Group]) -> serde_json::Value {
     let mut owned_capacity:Vec<_>=p.owner_capacity.iter().map(|((o,t),n)|
         (o.domain,o.shard,o.grid_rows,o.grid_cols,format!("{t:?}"),*n)).collect();
     owned_capacity.sort();
+    let mut phase_owner_reservations: Vec<_> = p.phase_owner_reservations.iter().map(|((ph,domain,ty),n)| (*ph,*domain,format!("{ty:?}"),*n)).collect();
+    phase_owner_reservations.sort();
     let mut anchors: Vec<_> = p.replay_anchors.iter().copied().collect(); anchors.sort();
     let mut capacity:Vec<_>=p.capacity.iter().map(|(t,n)|(format!("{t:?}"),*n)).collect(); capacity.sort();
     serde_json::json!({"nodes":p.ctx.graph.iter().map(|n|format!("{n:?}")).collect::<Vec<_>>(),
-        "phase":p.phase,"reservations":reservations,"owned_capacity":owned_capacity,"anchors":anchors,
+        "phase":p.phase,"reservations":reservations,"owned_capacity":owned_capacity,"phase_owner_reservations":phase_owner_reservations,"anchors":anchors,
         "atomic":atomic.iter().map(|g|(&g.nodes,&p.templates[g.template].name)).collect::<Vec<_>>(),
         "fabric":capacity})
 }
@@ -647,7 +694,7 @@ fn repair_incumbent(p: &mut Problem, groups: &[Group], reserved: &HashSet<usize>
                 let owned=groups.iter().filter(|g|p.phase[g.nodes[0]]==phase
                     && p.ctx.graph[g.nodes[0]].get_meta().chiplet_placement==Some(owner)
                     && node_type_to_tile_type(&p.templates[g.template].types)==ty).count();
-                owned>p.owner_capacity.get(&(owner,ty)).copied().unwrap_or(0)
+                owned>p.owner_limit(phase,owner,ty)
             });
             if !global_overflow && !owner_overflow {continue;}
             if ids.iter().any(|n|reserved.contains(n)) {continue;}
@@ -707,6 +754,10 @@ pub fn pack(
         p.reserve_owned_capacity(&json)?;
         eprintln!("Packing per-chiplet domain headroom: {json}");
     }
+    if let Ok(json)=std::env::var("HWSIM_PACK_PHASE_OWNER_RESERVATIONS") {
+        p.reserve_phase_owned_capacity(&json)?;
+        eprintln!("Packing phase-specific per-chiplet headroom: {json}");
+    }
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
     let atomic = groups.clone();
@@ -743,7 +794,13 @@ pub fn pack(
         groups=load_snapshot(&mut p,&atomic,&value)?;
         eprintln!("Replaying validated packing incumbent {path}");
     }
-    let iterations=if replay.is_some(){0}else{config.iterations};
+    // A validated incumbent can seed a further search when a larger or more
+    // constrained graph needs more packing work. Default replay remains exact.
+    let refine_replay = std::env::var("HWSIM_PACK_REFINE_REPLAY").as_deref() == Ok("1");
+    let iterations=if replay.is_some() && !refine_replay {0}else{config.iterations};
+    if replay.is_some() && refine_replay {
+        eprintln!("Refining validated packing incumbent for {iterations} proposals");
+    }
     let mut current = p.score(&groups);
     let mut best_score = current;
     let mut best = groups.clone();
@@ -891,7 +948,7 @@ pub fn pack(
             if let Some(owner)=nodes[ids[0]].get_meta().chiplet_placement {
                 let key=(p.phase[ids[0]],owner.domain,owner.shard,format!("{ty:?}"));
                 let entry=owner_demand.entry(key).or_insert((0usize,
-                    *p.owner_capacity.get(&(owner,ty)).unwrap_or(&0)));
+                    p.owner_limit(p.phase[ids[0]],owner,ty)));
                 entry.0+=1;
             }
             for &id in ids {
@@ -1034,6 +1091,34 @@ mod tests {
             assert!(p.reserve_owned_capacity(bad).is_err());
             assert_eq!(p.owner_capacity,before);
         }
+    }
+
+    #[test]
+    fn phase_owned_headroom_preserves_other_phases_and_rejects_invalid_budgets() {
+        let mut nodes=chain(&[0,0,2,2]);
+        let owner=ChipletPlacement {domain:1,shard:0,grid_rows:1,grid_cols:2};
+        for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
+        let fabric=crate::hwsim::passes::fabric::chiplet_fabric(2,1,4,1.0);
+        let mut p=Problem::new(&nodes,&fabric,&[]);
+        let local=p.owner_limit(p.phase[0],owner,TileType::IO);
+        p.reserve_owned_capacity(&serde_json::json!({"1":{"IO":local-2}}).to_string()).unwrap();
+        let hardware=p.capacity.clone();
+        let groups:Vec<_>=(0..4).map(|n|p.layouts(vec![n]).into_iter()
+            .find(|g|node_type_to_tile_type(&p.templates[g.template].types)==TileType::IO).unwrap()).collect();
+        assert_eq!(p.score(&groups).overflow,0);
+        p.reserve_phase_owned_capacity(r#"{"2":{"1":{"IO":1}}}"#).unwrap();
+        assert_eq!(p.owner_limit(p.phase[0],owner,TileType::IO),2);
+        assert_eq!(p.owner_limit(p.phase[2],owner,TileType::IO),1);
+        assert_eq!(p.score(&groups).overflow,1);
+        assert_eq!(p.capacity,hardware);
+        let before=p.phase_owner_reservations.clone();
+        for bad in [r#"{"9":{"1":{"IO":1}}}"#,r#"{"2":{"9":{"IO":1}}}"#,
+                    r#"{"2":{"1":{"IO":3}}}"#,r#"{"2":{"1":{"BAD":1}}}"#] {
+            assert!(p.reserve_phase_owned_capacity(bad).is_err());
+            assert_eq!(p.phase_owner_reservations,before);
+        }
+        let mut combined=Problem::new(&nodes,&fabric,&[vec![0,2]]);
+        assert!(combined.reserve_phase_owned_capacity(r#"{"0":{"1":{"IO":1}},"2":{"1":{"IO":1}}}"#).is_err());
     }
 
     #[test]

@@ -1,0 +1,424 @@
+{
+  "time_unix": 1791964921.888156,
+  "pid": 29007,
+  "local": {
+    "neighbor_sweep_128k_demand_shared": {
+      "points": {
+        "g8_bw1-1_lat2": {
+          "state": "passed",
+          "execution_cycles": 33010,
+          "returncode": 0,
+          "pid": 12353,
+          "child_pid": 12354,
+          "runner_live": false
+        },
+        "g8_bw16-125_lat1": {
+          "state": "passed",
+          "execution_cycles": 41470,
+          "returncode": 0,
+          "pid": 94331,
+          "child_pid": 94344,
+          "runner_live": false
+        }
+      },
+      "queues": {}
+    },
+    "neighbor_sweep_128k_scheduler_fixed": {
+      "points": {},
+      "queues": {}
+    },
+    "neighbor_sweep_128k_pipelined_latency": {
+      "points": {
+        "g8_bw1-1_lat1": {
+          "state": "passed",
+          "execution_cycles": 32796,
+          "returncode": 0,
+          "pid": 27144,
+          "child_pid": 27145,
+          "runner_live": false,
+          "memory": {
+            "id": "g8_bw1-1_lat1",
+            "run": "run-qj409wab",
+            "execution_cycles": 32796,
+            "chiplets": 64,
+            "read_beats_by_bits": {
+              "256": 1048701,
+              "32": 196
+            },
+            "total_read_beats": 1048897,
+            "outside_execution_reads": 0,
+            "first_read": 9313,
+            "last_read": 40956,
+            "read_beats_per_cycle": 31.98246737407001,
+            "full_execution_read_utilization": 0.4997260527198439,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        },
+        "g8_bw1-1_lat16": {
+          "state": "passed",
+          "execution_cycles": 34576,
+          "returncode": 0,
+          "pid": 61196,
+          "child_pid": 61197,
+          "runner_live": false,
+          "memory": {
+            "id": "g8_bw1-1_lat16",
+            "run": "run-xrm6mu23",
+            "execution_cycles": 34576,
+            "chiplets": 64,
+            "read_beats_by_bits": {
+              "256": 1048701,
+              "32": 196
+            },
+            "total_read_beats": 1048897,
+            "outside_execution_reads": 0,
+            "first_read": 9313,
+            "last_read": 42596,
+            "read_beats_per_cycle": 30.335984497917632,
+            "full_execution_read_utilization": 0.473999757779963,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        },
+        "g8_bw1-1_lat4": {
+          "state": "passed",
+          "execution_cycles": 33121,
+          "returncode": 0,
+          "pid": 42190,
+          "child_pid": 42191,
+          "runner_live": false,
+          "memory": {
+            "id": "g8_bw1-1_lat4",
+            "run": "run-9ocg7mpb",
+            "execution_cycles": 33121,
+            "chiplets": 64,
+            "read_beats_by_bits": {
+              "256": 1048701,
+              "32": 196
+            },
+            "total_read_beats": 1048897,
+            "outside_execution_reads": 0,
+            "first_read": 9313,
+            "last_read": 41236,
+            "read_beats_per_cycle": 31.66863923190725,
+            "full_execution_read_utilization": 0.4948224879985508,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        }
+      },
+      "queues": {
+        "pipeline-queue.json": {
+          "state": "finished",
+          "pid": 88218,
+          "child_pid": 61196,
+          "current_point": "g8_bw1-1_lat16",
+          "error": null,
+          "live": false
+        }
+      }
+    },
+    "neighbor_sweep_128k_pipelined_crosscheck": {
+      "points": {},
+      "queues": {}
+    }
+  },
+  "lagos": {
+    "neighbor_sweep_128k_demand_shared": {
+      "points": {
+        "g2_bw1-1_lat1": {
+          "state": "passed",
+          "execution_cycles": 271278,
+          "returncode": 0,
+          "pid": 2751889,
+          "child_pid": 2751897,
+          "runner_live": false
+        },
+        "g2_bw1-2_lat1": {
+          "state": "passed",
+          "execution_cycles": 271279,
+          "returncode": 0,
+          "pid": 2751890,
+          "child_pid": 2751898,
+          "runner_live": false
+        },
+        "g2_bw1-4_lat1": {
+          "state": "passed",
+          "execution_cycles": 272305,
+          "returncode": 0,
+          "pid": 2753403,
+          "child_pid": 2753404,
+          "runner_live": false
+        },
+        "g2_bw16-125_lat1": {
+          "state": "passed",
+          "execution_cycles": 274048,
+          "returncode": 0,
+          "pid": 2751892,
+          "child_pid": 2751896,
+          "runner_live": false
+        },
+        "g4_bw1-1_lat1": {
+          "state": "aborted_scheduler_race",
+          "execution_cycles": null,
+          "returncode": null,
+          "pid": 2751883,
+          "child_pid": 2751901,
+          "runner_live": false
+        },
+        "g4_bw1-2_lat1": {
+          "state": "aborted_scheduler_race",
+          "execution_cycles": null,
+          "returncode": null,
+          "pid": 2751888,
+          "child_pid": 2751900,
+          "runner_live": false
+        },
+        "g8_bw1-1_lat1": {
+          "state": "passed",
+          "execution_cycles": 32698,
+          "returncode": 0,
+          "pid": 2780461,
+          "child_pid": 2780462,
+          "runner_live": false
+        },
+        "g8_bw1-2_lat1": {
+          "state": "passed",
+          "execution_cycles": 32933,
+          "returncode": 0,
+          "pid": 2751894,
+          "child_pid": 2752734,
+          "runner_live": false
+        },
+        "g8_bw1-4_lat1": {
+          "state": "passed",
+          "execution_cycles": 34675,
+          "returncode": 0,
+          "pid": 2759659,
+          "child_pid": 2759661,
+          "runner_live": false
+        }
+      },
+      "queues": {}
+    },
+    "neighbor_sweep_128k_scheduler_fixed": {
+      "points": {
+        "g4_bw1-1_lat1": {
+          "state": "passed",
+          "execution_cycles": 91444,
+          "returncode": 0,
+          "pid": 2785297,
+          "child_pid": 2785301,
+          "runner_live": false,
+          "memory": {
+            "id": "g4_bw1-1_lat1",
+            "run": "run-cn3u3prc",
+            "execution_cycles": 91444,
+            "chiplets": 16,
+            "read_beats_by_bits": {
+              "256": 1048125,
+              "32": 52
+            },
+            "total_read_beats": 1048177,
+            "outside_execution_reads": 0,
+            "first_read": 2087,
+            "last_read": 92690,
+            "read_beats_per_cycle": 11.462501640348192,
+            "full_execution_read_utilization": 0.716406352521762,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        },
+        "g4_bw1-2_lat1": {
+          "state": "passed",
+          "execution_cycles": 91475,
+          "returncode": 0,
+          "pid": 2785298,
+          "child_pid": 2785302,
+          "runner_live": false,
+          "memory": {
+            "id": "g4_bw1-2_lat1",
+            "run": "run-lamb5xzu",
+            "execution_cycles": 91475,
+            "chiplets": 16,
+            "read_beats_by_bits": {
+              "256": 1048125,
+              "32": 52
+            },
+            "total_read_beats": 1048177,
+            "outside_execution_reads": 0,
+            "first_read": 2087,
+            "last_read": 92691,
+            "read_beats_per_cycle": 11.45861710849959,
+            "full_execution_read_utilization": 0.7161635692812244,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        },
+        "g4_bw1-4_lat1": {
+          "state": "passed",
+          "execution_cycles": 92576,
+          "returncode": 0,
+          "pid": 2793442,
+          "child_pid": 2793450,
+          "runner_live": false,
+          "memory": {
+            "id": "g4_bw1-4_lat1",
+            "run": "run-sgwzj3tn",
+            "execution_cycles": 92576,
+            "chiplets": 16,
+            "read_beats_by_bits": {
+              "256": 1048125,
+              "32": 52
+            },
+            "total_read_beats": 1048177,
+            "outside_execution_reads": 0,
+            "first_read": 2087,
+            "last_read": 93430,
+            "read_beats_per_cycle": 11.322340563428966,
+            "full_execution_read_utilization": 0.7076462852143104,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        },
+        "g4_bw16-125_lat1": {
+          "state": "passed",
+          "execution_cycles": 96506,
+          "returncode": 0,
+          "pid": 2793898,
+          "child_pid": 2793916,
+          "runner_live": false,
+          "memory": {
+            "id": "g4_bw16-125_lat1",
+            "run": "run-nr6xhp41",
+            "execution_cycles": 96506,
+            "chiplets": 16,
+            "read_beats_by_bits": {
+              "32": 52,
+              "256": 1048125
+            },
+            "total_read_beats": 1048177,
+            "outside_execution_reads": 0,
+            "first_read": 2087,
+            "last_read": 96462,
+            "read_beats_per_cycle": 10.86126251217541,
+            "full_execution_read_utilization": 0.6788289070109631,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        }
+      },
+      "queues": {}
+    },
+    "neighbor_sweep_128k_pipelined_latency": {
+      "points": {
+        "g8_bw1-1_lat2": {
+          "state": "passed",
+          "execution_cycles": 32894,
+          "returncode": 0,
+          "pid": 2833271,
+          "child_pid": 2833284,
+          "runner_live": false,
+          "memory": {
+            "id": "g8_bw1-1_lat2",
+            "run": "run-iu9pllbs",
+            "execution_cycles": 32894,
+            "chiplets": 64,
+            "read_beats_by_bits": {
+              "256": 1048701,
+              "32": 196
+            },
+            "total_read_beats": 1048897,
+            "outside_execution_reads": 0,
+            "first_read": 9313,
+            "last_read": 41046,
+            "read_beats_per_cycle": 31.887183072900832,
+            "full_execution_read_utilization": 0.4982372355140755,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        },
+        "g8_bw1-1_lat8": {
+          "state": "passed",
+          "execution_cycles": 33579,
+          "returncode": 0,
+          "pid": 2850748,
+          "child_pid": 2850749,
+          "runner_live": false,
+          "mbu_collection_returncode": 0,
+          "memory": {
+            "id": "g8_bw1-1_lat8",
+            "run": "run-wnoqscbj",
+            "execution_cycles": 33579,
+            "chiplets": 64,
+            "read_beats_by_bits": {
+              "32": 196,
+              "256": 1048701
+            },
+            "total_read_beats": 1048897,
+            "outside_execution_reads": 0,
+            "first_read": 9313,
+            "last_read": 41662,
+            "read_beats_per_cycle": 31.236695553768726,
+            "full_execution_read_utilization": 0.48807336802763635,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        }
+      },
+      "queues": {
+        "pipeline-queue.json": {
+          "state": "finished",
+          "pid": 2805979,
+          "child_pid": 2850748,
+          "current_point": "g8_bw1-1_lat8",
+          "error": null,
+          "live": false
+        },
+        "remote-launcher.json": {
+          "state": "finished",
+          "pid": 2803394,
+          "child_pid": 2805979,
+          "current_point": null,
+          "error": null,
+          "live": false
+        }
+      }
+    },
+    "neighbor_sweep_128k_pipelined_crosscheck": {
+      "points": {
+        "g8_bw1-1_lat1": {
+          "state": "passed",
+          "execution_cycles": 32796,
+          "returncode": 0,
+          "pid": 2834468,
+          "child_pid": 2834475,
+          "runner_live": false,
+          "memory": {
+            "id": "g8_bw1-1_lat1",
+            "run": "run-qh7k_fo9",
+            "execution_cycles": 32796,
+            "chiplets": 64,
+            "read_beats_by_bits": {
+              "256": 1048701,
+              "32": 196
+            },
+            "total_read_beats": 1048897,
+            "outside_execution_reads": 0,
+            "first_read": 9313,
+            "last_read": 40956,
+            "read_beats_per_cycle": 31.98246737407001,
+            "full_execution_read_utilization": 0.4997260527198439,
+            "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+          }
+        }
+      },
+      "queues": {
+        "queue.json": {
+          "state": "finished",
+          "pid": 2804102,
+          "child_pid": 2834468,
+          "current_point": null,
+          "error": null,
+          "live": false
+        }
+      }
+    }
+  },
+  "bandwidth_passed": 12,
+  "pipelined_latency_passed": 5,
+  "cross_host_baseline": "passed",
+  "complete": true
+}

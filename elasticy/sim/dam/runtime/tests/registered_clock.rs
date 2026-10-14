@@ -8,10 +8,10 @@ use dam::structures::Time;
 use dam::utility_contexts::FunctionContext;
 use std::sync::{Arc, Mutex};
 
-fn exercise(host_ticks: u64, pause_receiver: bool) -> Vec<Vec<u64>> {
+fn exercise(host_ticks: u64, pause_receiver: bool, latency: u64, depth: usize) -> Vec<Vec<u64>> {
     let mut program = ProgramBuilder::default();
-    let (a_tx, b_rx) = program.bounded::<u64>(1);
-    let (b_tx, a_rx) = program.bounded::<u64>(1);
+    let (a_tx, b_rx) = program.bounded::<u64>(depth);
+    let (b_tx, a_rx) = program.bounded::<u64>(depth);
     let results = Arc::new(Mutex::new(vec![Vec::new(), Vec::new()]));
     for (id, (tx, rx)) in [(a_tx, a_rx), (b_tx, b_rx)].into_iter().enumerate() {
         let mut worker = FunctionContext::new();
@@ -47,7 +47,7 @@ fn exercise(host_ticks: u64, pause_receiver: bool) -> Vec<Vec<u64>> {
                     };
                     if ready {
                         tx.enqueue(time, ChannelElement::new(
-                            Time::new((cycle + 1) * host_ticks), sent)).unwrap();
+                            Time::new((cycle + latency) * host_ticks), sent)).unwrap();
                         sent += 1;
                     }
                 }
@@ -67,22 +67,50 @@ fn exercise(host_ticks: u64, pause_receiver: bool) -> Vec<Vec<u64>> {
 
 #[test]
 fn one_host_tick_exposes_depth_one_feedback_bubbles() {
-    for arrivals in exercise(1, false) {
+    for arrivals in exercise(1, false, 1, 1) {
         assert_eq!(arrivals, (0..64).map(|n| 1 + 2*n).collect::<Vec<_>>());
     }
 }
 
 #[test]
 fn two_host_subphases_preserve_one_hardware_token_per_cycle() {
-    for arrivals in exercise(2, false) {
+    for arrivals in exercise(2, false, 1, 1) {
         assert_eq!(arrivals, (1..=64).collect::<Vec<_>>());
     }
 }
 
 #[test]
 fn paused_receiver_preserves_capacity_order_and_full_rate_restart() {
-    let arrivals = exercise(2, true);
+    let arrivals = exercise(2, true, 1, 1);
     assert_eq!(arrivals[0], (1..=64).collect::<Vec<_>>());
     let expected: Vec<_> = (1..=15).chain(24..=72).collect();
     assert_eq!(arrivals[1], expected);
+}
+
+#[test]
+fn two_cycle_fifo_delay_retains_depth_one_capacity_and_order() {
+    for arrivals in exercise(2, false, 2, 1) {
+        assert_eq!(arrivals, (1..=64).map(|n| 2*n).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn latency_sized_transport_pipeline_accepts_one_flit_every_cycle() {
+    for latency in [1,2,4,8,16] {
+        for arrivals in exercise(2, false, latency, latency as usize) {
+            assert_eq!(arrivals, (latency..latency+64).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn pipelined_transport_preserves_order_and_drains_after_receiver_stall() {
+    for latency in [1,2,4,8,16] {
+        let arrivals = exercise(2, true, latency, latency as usize);
+        assert_eq!(arrivals[0], (latency..latency+64).collect::<Vec<_>>());
+        assert!(arrivals[1].windows(2).all(|w| w[1]>w[0]));
+        assert!(arrivals[1].iter().all(|&t| !(16..24).contains(&t)));
+        assert!(arrivals[1].iter().rev().take(16).collect::<Vec<_>>().windows(2)
+            .all(|w| *w[0]==*w[1]+1));
+    }
 }

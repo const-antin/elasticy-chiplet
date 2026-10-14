@@ -37,7 +37,7 @@ common=set.intersection(*({r[0]for r in rows}for rows in credits.values())); tic
 for a,b in zip(ticks,ticks[1:]):
  if b<=start or a>=done:continue
  delta=[sum(rows[b][i]-rows[a][i] for rows in lookup.values())for i in range(4)]
- samples.append(dict(start=a-start,end=b-start,rd_grants=delta[0],rd_stalls=delta[1],wr_grants=delta[2],wr_stalls=delta[3],read_pct=100*delta[0]/(128*(b-a))))
+ samples.append(dict(start=a-start,end=b-start,rd_grants=delta[0],rd_stalls=delta[1],wr_grants=delta[2],wr_stalls=delta[3],read_credits_per_cycle=delta[0]/(b-a)))
 writers={k:dict(tiles=sum(e[0]=='TRACE' for e in v),first=min(t for k,t in v),last_data=max(t for k,t in v if k=='TRACE'),end=max(t for k,t in v if k=='END'))for k,v in writers.items()}
 # Query edge delivery events, using the verified native target ports.
 queries=[]

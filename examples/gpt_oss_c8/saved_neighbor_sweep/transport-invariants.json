@@ -1,0 +1,48 @@
+{
+  "recorded_utc": "2026-10-13T11:29:26.764152+00:00",
+  "models": {
+    "relink-g2": {
+      "design_fingerprint": "e0d2a41aeec19eae8536cd8dda60b3546bbf6016d5a19debd6098e1ac90f5ba7",
+      "grid_x": 2,
+      "grid_y": 2,
+      "data_vcs": 5,
+      "data_depth": 2,
+      "control_depth": 2,
+      "local_memory_read_tiles_per_cycle": 1,
+      "cache_memory": false,
+      "io_pmu": true
+    },
+    "relink-g4": {
+      "design_fingerprint": "f8ce36c4a3030843d178eda30f5aaf924dce8e7d8e67e9c28d49cbfa1a30d6f7",
+      "grid_x": 4,
+      "grid_y": 4,
+      "data_vcs": 5,
+      "data_depth": 2,
+      "control_depth": 2,
+      "local_memory_read_tiles_per_cycle": 1,
+      "cache_memory": false,
+      "io_pmu": true
+    },
+    "portable-g8": {
+      "design_fingerprint": "a58ede4ac7b4f12af20afcad0f04962995eb96dd7d889fcb7af0da0217208e00",
+      "grid_x": 8,
+      "grid_y": 8,
+      "data_vcs": 5,
+      "data_depth": 2,
+      "control_depth": 2,
+      "local_memory_read_tiles_per_cycle": 1,
+      "cache_memory": false,
+      "io_pmu": true
+    }
+  },
+  "local_connection_cap": 20,
+  "source_sha256": {
+    "elasticy/src/Interconnect/HybridVCTypes.bsv": "e4cdddde7bdec09cc615f590892a24ed211712b248a2ecf1b65b8b9fdea4285e",
+    "elasticy/src/System/HybridSystemFabric.bsv": "9c08e34491827e30bc0aea12fdf3e3a5b4dc28056896e26cd92b18135183fb68"
+  },
+  "dam_data_control_depth": 1,
+  "dam_feedback_depth": "equals fifo_latency_cycles",
+  "historical_manifest_erratum": "hardware link depth 20 refers incorrectly to the connection table bound; compiled router data depth is 2 per VC",
+  "hardware_modified": false,
+  "source_hashes_match_selected_g8_cache": true
+}

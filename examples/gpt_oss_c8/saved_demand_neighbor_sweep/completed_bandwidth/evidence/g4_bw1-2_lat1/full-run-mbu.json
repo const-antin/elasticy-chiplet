@@ -1,0 +1,17 @@
+{
+  "id": "g4_bw1-2_lat1",
+  "run": "run-lamb5xzu",
+  "execution_cycles": 91475,
+  "chiplets": 16,
+  "read_beats_by_bits": {
+    "256": 1048125,
+    "32": 52
+  },
+  "total_read_beats": 1048177,
+  "outside_execution_reads": 0,
+  "first_read": 2087,
+  "last_read": 92691,
+  "read_beats_per_cycle": 11.45861710849959,
+  "full_execution_read_utilization": 0.7161635692812244,
+  "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+}

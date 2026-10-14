@@ -44,7 +44,8 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
               'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,
               'bypass': chiplets.bypass or not chiplets.separate,
               'max_cycles': max_cycles, 'epoch_cycles': 256,
-              'quiet_cycles': int(os.environ.get('DAM_QUIET_CYCLES', '20'))}
+              'quiet_cycles': int(os.environ.get('DAM_QUIET_CYCLES', '20')),
+              'fifo_latency_cycles': int(os.environ.get('DAM_FIFO_LATENCY_CYCLES', '1'))}
     config['memory_backend'] = 'cache' if cache_memory else 'pmu'
     config['cache_implementation'] = 'nonblocking-l1-banked-l2' if cache_memory else None
     config['cache_memory'] = cache_memory

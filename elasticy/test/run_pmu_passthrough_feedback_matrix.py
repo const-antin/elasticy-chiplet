@@ -29,7 +29,7 @@ TOPMODULE = "mkPMUPassthroughFeedbackMatrixTest"
 GAP_PIVOT = 16
 
 PARAMS = ("tiles", "free", "window", "stallat", "stalllen", "stallevery",
-          "burst", "gap", "vary", "endfb", "enddly", "nooc")
+          "burst", "gap", "vary", "endfb", "enddly", "nooc", "bound")
 METRICS = {
     "tiles_out": re.compile(r"^Tiles out:\s+(\d+) /", re.M),
     "end_out": re.compile(r"^End out:\s+(\d+)", re.M),
@@ -44,11 +44,11 @@ METRICS = {
 
 
 def case(tiles, free=None, window=0, stallat=8, stalllen=6, stallevery=0,
-         burst=0, gap=0, vary=0, endfb=0, enddly=0, nooc=0):
+         burst=0, gap=0, vary=0, endfb=0, enddly=0, nooc=0, bound=0):
     return dict(tiles=tiles, free=tiles if free is None else free,
                 window=window, stallat=stallat, stalllen=stalllen,
                 stallevery=stallevery, burst=burst, gap=gap, vary=vary,
-                endfb=endfb, enddly=enddly, nooc=nooc)
+                endfb=endfb, enddly=enddly, nooc=nooc, bound=bound)
 
 
 def cases():
@@ -57,6 +57,10 @@ def cases():
         # The reported shapes. endfb=1 withholds the End until every tile is
         # out, as the Scan's Select does.
         "control": case(64),
+        "bounded_long_stall": case(2000, stallat=1, stalllen=2000, nooc=1, bound=64),
+        "bounded_feedback32": case(1200, free=32, window=32, endfb=1, nooc=1, bound=64),
+        "bounded_gaps": case(1200, stallat=4, stalllen=70, stallevery=40,
+                             burst=9, vary=1, gap=k+8, endfb=1, nooc=1, bound=64),
         "tail": case(64, endfb=1),
         "window2": case(64, free=2, window=2, endfb=1),
         "window96": case(256, free=96, window=96, endfb=1),
@@ -114,6 +118,7 @@ def main():
                         default=root / "build/pmu-passthrough-feedback-matrix")
     parser.add_argument("--cases", nargs="*", help="run only these cases")
     parser.add_argument("--json", type=Path, help="write per-case results here")
+    parser.add_argument("--bsc-defs", default="")
     parser.add_argument("--no-build", action="store_true",
                         help="reuse the existing binary under --build-root")
     parser.add_argument("--report-only", action="store_true",
@@ -128,6 +133,7 @@ def main():
     make = ["make", f"TOPFILE={TOPFILE}", f"TOPMODULE={TOPMODULE}",
             f"BUILD_ROOT={build}", "NPROC=4",
             "BSC_LINK_FLAGS=-parallel-sim-link 4 -Xc++ -O0"]
+    if args.bsc_defs: make.append(f"BSC_DEFS={args.bsc_defs}")
     if not args.no_build:
         with (build / "build.log").open("w") as log:
             result = subprocess.run([*make, "b_compile", "b_link"], cwd=root,
@@ -151,7 +157,13 @@ def main():
         log.write_text(result.stdout)
         out = result.stdout
         passed = (not result.returncode and "PASSED" in out and "FAIL" not in out)
-        entry = dict(params=params, passed=passed, log=str(log))
+        traffic = [json.loads(line.split("MEMORY_TRAFFIC ",1)[1]) for line in out.splitlines()
+                   if "MEMORY_TRAFFIC " in line]
+        if params.get("bound"):
+            passed = passed and bool(traffic) and all(
+                row["storage_spill_write_tiles"] == row["storage_reload_read_tiles"] == 0
+                for row in traffic)
+        entry = dict(params=params, passed=passed, log=str(log), memory_traffic=traffic)
         for key, pattern in METRICS.items():
             match = pattern.search(out)
             entry[key] = int(match[1]) if match else None

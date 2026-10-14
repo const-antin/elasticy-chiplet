@@ -1,0 +1,147 @@
+package HybridVCTransportNode;
+import Vector::*;
+import FIFOF::*;
+import GetPut::*;
+import CommitIfc::*;
+import Types::*;
+import Parameters::*;
+import HybridVCTypes::*;
+import HybridVCProtocol::*;
+import HybridVCNode::*;
+import HybridVCRouter::*;
+import HybridVCControl::*;
+import HybridVCSourceEndpoint::*;
+import HybridVCDestinationEndpoint::*;
+
+typedef struct {
+    HybridCounter private_tokens;
+    HybridCounter e2e_tokens;
+} HybridDeliveryStats deriving(Bits,Eq,FShow);
+
+interface HybridTransportNode#(numeric type source_slots);
+    // Atomic, one-time identity change through synthesized components before traffic.
+    method Action set_location(Location location);
+    // Mesh edges belong to the enclosing fabric. Local data/control ports and
+    // setup command/event ports are wired exclusively by this composition.
+    interface HybridVCNode#(source_slots) fabric;
+    // Application side: source open/put/response/idle, destination requests/
+    // endpoint_response/data_out/idle. Network-side methods are owned below.
+    interface Vector#(4,HybridSourceEndpoint) sources;
+    interface Vector#(4,HybridDestinationEndpoint#(source_slots)) destinations;
+    // Source/destination data-connection lifetimes only. Transit payload,
+    // reservations, setup/control and raw termination may remain in flight.
+    // This is not fabric quiescence and must not determine global shutdown.
+    method Bool endpoints_idle;
+    // Cumulative committed destination arrivals, including ordered end tokens.
+    // Eight counters/node add512 metadata bits, never payload capacity.
+    method HybridDeliveryStats delivered(PortID port);
+endinterface
+
+// No extra storage. Accept pre-instantiated components so callers can choose
+// synthesis boundaries independently of the topology's source-port bound.
+module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
+    Vector#(4,HybridSourceEndpoint) source,
+    Vector#(4,HybridDestinationEndpoint#(source_slots)) destination)
+    (HybridTransportNode#(source_slots));
+    Vector#(4,Reg#(HybridDeliveryStats)) counts <- replicateM(mkReg(HybridDeliveryStats{private_tokens:0,e2e_tokens:0}));
+    rule destination_permissions;
+        Bit#(4) mask=0;
+        for(Integer p=0;p<4;p=p+1) mask[p]=pack(destination[p].ready);
+        node.data.destination_ready(mask);
+    endrule
+    for(Integer c=0;c<3;c=c+1) begin
+        rule endpoint_permissions;
+            Bit#(4) mask=0;
+            for(Integer p=0;p<4;p=p+1)
+                mask[p]=pack(c==1 ? source[p].network_in.notFull : destination[p].network_in[c].notFull);
+            node.endpoint_permissions[c].put(mask);
+        endrule
+    end
+    for(Integer p=0;p<4;p=p+1) begin
+        rule source_drain_state;
+            source[p].injection_drained(!node.data.local_in[p].notEmpty);
+        endrule
+        rule inject_payload;
+            let flit=source[p].data_out.dataout;
+            node.data.local_in[p].enq(flit);
+            source[p].data_out.ack;
+        endrule
+        rule deliver_payload;
+            let flit=node.data.local_out[p].dataout;
+            destination[p].put(flit);
+            node.data.local_out[p].ack;
+            let next=counts[p];
+            if(flit.private_mode) begin
+                if(next.private_tokens==maxBound) begin $display("FATAL hybrid private delivery counter overflow"); $finish(1); end
+                next.private_tokens=next.private_tokens+1;
+            end else begin
+                if(next.e2e_tokens==maxBound) begin $display("FATAL hybrid E2E delivery counter overflow"); $finish(1); end
+                next.e2e_tokens=next.e2e_tokens+1;
+            end
+            counts[p]<=next;
+        endrule
+        rule setup_request;
+            node.source_commands[p].enq(source[p].setup_commands.first);
+            source[p].setup_commands.deq;
+        endrule
+        rule setup_response;
+            source[p].setup_events.enq(node.source_events[p].first);
+            node.source_events[p].deq;
+        endrule
+        // Source requests travel XY in class0. Its independent addressed mode,
+        // fence and close requests travel XY in class2. Destination replies use
+        // class1 YX, with no request FIFO feeding itself through a local loop.
+        rule source_control;
+            let c=source[p].network_out.first;
+            if(c.tag==HEndpointRequest || c.tag==HEndpointTerminate)
+                node.control.planes[0].local_in[p].enq(c);
+            else node.control.planes[2].local_in[p].enq(c);
+            source[p].network_out.deq;
+        endrule
+        rule destination_control;
+            node.control.planes[1].local_in[p].enq(destination[p].network_out.first);
+            destination[p].network_out.deq;
+        endrule
+        for(Integer c=0;c<3;c=c+1) begin
+            rule deliver_control;
+                let f=node.control.planes[c].local_out[p].dataout;
+                if(c==1) source[p].network_in.enq(f);
+                else destination[p].network_in[c].enq(f);
+                node.control.planes[c].local_out[p].ack;
+            endrule
+        end
+    end
+    method Action set_location(Location location);
+        node.set_location(location);
+        for(Integer p=0;p<4;p=p+1) begin
+            source[p].set_location(location);
+            destination[p].set_location(location);
+        end
+    endmethod
+    interface fabric=node;
+    interface sources=source;
+    interface destinations=destination;
+    method Bool endpoints_idle;
+        Bool result=True;
+        for(Integer p=0;p<4;p=p+1) result=result && source[p].idle && destination[p].idle;
+        return result;
+    endmethod
+    method HybridDeliveryStats delivered(PortID port);
+        Vector#(4,HybridDeliveryStats) values=readVReg(counts);
+        return values[port];
+    endmethod
+endmodule
+
+module mkHybridTransportNodeWithFabric#(Location here, HybridVCNode#(source_slots) node,
+    Integer window)(HybridTransportNode#(source_slots))
+    provisos(Add#(1,spare,source_slots));
+    Vector#(4,HybridSourceEndpoint) source=newVector;
+    Vector#(4,HybridDestinationEndpoint#(source_slots)) destination=newVector;
+    for(Integer p=0;p<4;p=p+1) begin
+        source[p] <- mkHybridSourceEndpoint(here,fromInteger(p));
+        destination[p] <- mkHybridDestinationEndpoint(here,fromInteger(p),window);
+    end
+    let transport <- mkHybridTransportNodeWithEndpoints(node,source,destination);
+    return transport;
+endmodule
+endpackage

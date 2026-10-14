@@ -1,0 +1,43 @@
+{
+  "updated_utc": "2026-10-13T16:17:14.106042+00:00",
+  "completed_and_audited": 2,
+  "required": 13,
+  "files": {
+    "summary.json": {
+      "sha256": "ae61bbfcb7e227113ed14c8e157e4591c2269e53c2427237e3094adb8f7d5ed5",
+      "bytes": 4413
+    },
+    "summary.csv": {
+      "sha256": "9f885aa57dba2e1d4e9572e881ee15c4f1e2c45c342137c41ae93fd718d0f552",
+      "bytes": 1415
+    },
+    "sweep.png": {
+      "sha256": "1c9ff467326d991491533c9d2aae4ebacc6d05b26c6b3f96703fb105a97c5da3",
+      "bytes": 93176
+    },
+    "g8_bw1-1_lat2/report.json": {
+      "sha256": "6d84240d56e477ff338b12d0cbad48588bef43a5633a34dc5e892b7272ffb60a",
+      "bytes": 29634
+    },
+    "g8_bw1-1_lat2/output-completion-audit.json": {
+      "sha256": "0739e5f4982994e640fe18f4ef05fef8e1912a199171aacfd4bf156b0595063c",
+      "bytes": 8446
+    },
+    "g8_bw1-1_lat2/status.json": {
+      "sha256": "88d1530e74e3e252bbcabed9ff3b656e6fcba11a13db2a78d069ebdac0bc6368",
+      "bytes": 1265
+    },
+    "g8_bw1-1_lat1/report.json": {
+      "sha256": "9aea354359d78c7f42ae84d4cfb4a47f6b54803f22e9ceba91f789d29368af5a",
+      "bytes": 29708
+    },
+    "g8_bw1-1_lat1/output-completion-audit.json": {
+      "sha256": "a58c886cf907e26898fb4ff4f28ca17c350b71478e2b9e8f644d1aa205dcb95b",
+      "bytes": 8461
+    },
+    "g8_bw1-1_lat1/status.json": {
+      "sha256": "1631344c0bcff1b2d5cb049b498aa48f8e685912616c5bffeab18f2e6a01e2bf",
+      "bytes": 1321
+    }
+  }
+}

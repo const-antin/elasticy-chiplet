@@ -139,6 +139,8 @@ def main():
     parser.add_argument('--grid-x', type=int, default=2)
     parser.add_argument('--grid-y', type=int, default=2)
     parser.add_argument('--transport-mode', choices=('legacy', 'hybrid'), default='legacy')
+    parser.add_argument('--boundary-pipeline-latency', type=int, choices=range(1,65), default=1,
+                        help='Provision boundary hop credits and storage for this one-way latency')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--opt-level', type=int, choices=range(4), default=2)
     parser.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
@@ -213,7 +215,10 @@ def main():
     # The design fingerprint and node class are part of the cache key: a changed
     # tile map produces different hardware, and reusing a model across classes
     # would silently place the wrong units at the wrong coordinates.
-    inputs = {'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
+    local_read_tiles = int(os.environ.get('DAM_LOCAL_MEMORY_READ_TILES', '2'))
+    if not 1 <= local_read_tiles <= 64:
+        raise ValueError('DAM_LOCAL_MEMORY_READ_TILES must be between 1 and 64')
+    inputs = {'boundary_pipeline_latency': args.boundary_pipeline_latency, 'local_memory_read_tiles_per_cycle': local_read_tiles, 'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
               'architecture': platform.machine(),
               'transport_mode': int(args.transport_mode == 'hybrid'),
@@ -329,6 +334,7 @@ def main():
               # the existing ones are cleared.)
               *(['-promote-warnings', 'G0021']
                 if args.cache_memory or args.l2_node else []),
+              '-D', f'LOCAL_MEMORY_READ_TILES_PER_CYCLE={local_read_tiles}',
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
               '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n or 1}',
               '-D', f'CHIPLET_GRID_X={args.grid_x}', '-D', f'CHIPLET_GRID_Y={args.grid_y}', *layout_flags,
@@ -358,7 +364,8 @@ def main():
         # node instantiates it. The last occurrence of each flag wins.
         common += ['-steps', '400000000', '-steps-max-intervals', '80']
     if args.transport_mode == 'hybrid':
-        common += ['-D', 'HYBRID_VC']
+        common += ['-D', 'HYBRID_VC', '-D',
+                   f'HYBRID_BOUNDARY_EXTRA_SLOTS={1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency}']
     if args.l2_node:
         # No NODE_LAYOUT: the L2 derives nothing from a local tile map, and
         # asking for one would require a generated NodeLayout it has no use

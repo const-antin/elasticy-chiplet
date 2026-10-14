@@ -21,7 +21,9 @@ pairs=[]
 for v in rows.values():
  if 'last_data'in v and 'end'in v:v['gap']=v['end']-v['last_data'];pairs.append(v)
 pairs.sort(key=lambda r:r['gap'],reverse=True)
-pack={g['group']:g for g in json.loads((b/'packing-details.json').read_text())}
+pack_path=b/'packing-final-details.json'
+if not pack_path.exists():pack_path=b/'packing-details.json'
+pack={g['group']:g for g in json.loads(pack_path.read_text())}
 for row in pairs:
  row['operators']=[n['operator'].split('{')[0].strip() for n in pack.get(row['group'],{}).get('nodes',[])]
 result=dict(scope='End minus last data arrival per physical unit input port and configuration; arrival times, not source emission or release latency.',streams=len(pairs),threshold_counts={str(n):sum(v['gap']>=n for v in pairs)for n in [10,100,500,1000,2000,5000]},top=pairs[:80],all_streams=pairs,phase_summary={ph:dict(streams=sum(v['phase']==ph for v in pairs),over1000=sum(v['phase']==ph and v['gap']>=1000 for v in pairs),max_gap=max(v['gap'] for v in pairs if v['phase']==ph),worst=next(v for v in pairs if v['phase']==ph))for ph in sorted({v['phase']for v in pairs})},missing_ends=[v for v in rows.values()if 'last_data'in v and 'end'not in v])

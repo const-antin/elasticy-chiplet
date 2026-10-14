@@ -1,0 +1,7 @@
+{
+  "pid": 3841,
+  "interval_seconds": 600,
+  "output": "example/out/neighbor_sweep_128k_pipelined_latency/monitor",
+  "scope": "Read-only job monitoring and derived memory-utilization extraction; no simulation starts/stops/restarts",
+  "completion_requires": "12 bandwidth points, 5 pipelined latency points, and matching local/Lagos latency-1 cycles and read counts"
+}

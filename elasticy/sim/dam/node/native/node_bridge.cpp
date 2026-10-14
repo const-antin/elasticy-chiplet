@@ -128,7 +128,7 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
             grid_x == 0 || grid_y == 0 || grid_x > 64 || grid_y > 64)
             fail("invalid transport descriptor");
         if ((mode == 0 && (vcs || depth || control_depth || skid)) ||
-            (mode == 1 && (vcs < 2 || vcs > 32 || depth == 0 || control_depth < 2 || skid != vcs)))
+            (mode == 1 && (vcs < 2 || vcs > 32 || depth == 0 || control_depth < 2 || skid < vcs || skid % vcs != 0)))
             fail("invalid transport capacities");
         const uint32_t feedback_bits = mode == 1 ? vcs + 3 : 0;
         const uint32_t maximum = data_bits > control_bits ?

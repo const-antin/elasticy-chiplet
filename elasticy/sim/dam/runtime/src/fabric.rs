@@ -77,6 +77,9 @@ struct Config {
     period: u32,
     #[serde(default)]
     bypass: bool,
+    /// Visibility delay of a DAM boundary FIFO, in hardware cycles.
+    #[serde(default = "one")]
+    fifo_latency_cycles: u32,
     #[serde(default = "max_cycles")]
     max_cycles: u64,
     #[serde(default = "epoch_cycles")]
@@ -362,6 +365,8 @@ struct Report {
     design: Option<String>,
     design_mode: Option<String>,
     channel_depth: usize,
+    fifo_latency_cycles: u32,
+    feedback_channel_depth: usize,
     host_ticks_per_cycle: u64,
     transport_mode: u32,
     directed_channels: usize,
@@ -703,6 +708,7 @@ pub fn run(path: &Path) -> Result<()> {
         vec![uniform; config.grid_x * config.grid_y]
     };
     ensure!(config.period > 0, "bandwidth period must be positive");
+    ensure!((1..=64).contains(&config.fifo_latency_cycles), "FIFO latency must be 1..=64 hardware cycles");
     ensure!(
         (1..=4096).contains(&config.epoch_cycles),
         "epoch_cycles must be 1..4096"
@@ -818,11 +824,16 @@ pub fn run(path: &Path) -> Result<()> {
     let model = model.unwrap();
     if !planned { node_models.resize(config.grid_x * config.grid_y, model.clone()); }
     let hybrid = model.transport_mode == 1;
+    // Forward slots alone cannot hide a delayed hop-credit round trip.
+    // The compiled boundary descriptor advertises actual additional storage.
+    if hybrid && config.fifo_latency_cycles > 1 {
+        ensure!(model.data_vcs > 0 && model.skid_slots / model.data_vcs >= model.data_depth + 2 * config.fifo_latency_cycles,
+            "FIFO latency {} requires a pipelined boundary model with at least {} extra slots per VC; rebuild with --boundary-pipeline-latency {}",
+            config.fifo_latency_cycles, 2 * config.fifo_latency_cycles, config.fifo_latency_cycles);
+    }
     let clock_scale = if hybrid { 2 } else { 1 };
-    let channel_depth = if hybrid { 1 } else { 20 };
-    // Spill lanes are backpressured like legacy lanes under either transport,
-    // so they keep the legacy buffering rather than hybrid's credit-backed one.
-    let spill_depth = 20;
+    let channel_depth = if hybrid { config.fifo_latency_cycles as usize } else { 20 };
+    let feedback_channel_depth = if hybrid { config.fifo_latency_cycles as usize } else { 20 };
     ensure!(
         (1..=4096).contains(&model.data_words) && (1..=4096).contains(&model.config_words),
         "invalid model ABI widths"
@@ -918,7 +929,7 @@ pub fn run(path: &Path) -> Result<()> {
         .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
     for &(a, ap, b, bp) in &mesh {
-        let depth = if geometries[a].is_spill(ap) { spill_depth } else { channel_depth };
+        let depth = geometries[a].host_channel_depth(ap, config.fifo_latency_cycles);
         let (tx, rx) = program.bounded::<Flit>(depth);
         outputs[a][ap] = Some(tx);
         inputs[b][bp] = Some(rx);
@@ -1204,7 +1215,7 @@ pub fn run(path: &Path) -> Result<()> {
                                 );
                                 output[lane].as_ref().unwrap().enqueue(
                                     time,
-                                    ChannelElement::new(Time::new((cycle+1)*clock_scale), Flit(words.clone())),
+                                    ChannelElement::new(Time::new((cycle+u64::from(cfg.fifo_latency_cycles))*clock_scale), Flit(words.clone())),
                                 )?;
                                 report.sent += 1;
                                 if geometry.is_cache(lane) {
@@ -1346,7 +1357,7 @@ pub fn run(path: &Path) -> Result<()> {
         offchip_read_refill: offchip_pool.as_ref().map_or(0, |_| config.offchip_read_refill),
         offchip_write_refill: offchip_pool.as_ref().map_or(0, |_| config.offchip_write_refill),
         design: config.design.clone(), design_mode: config.design_mode.clone(),
-        channel_depth, host_ticks_per_cycle: clock_scale, transport_mode: model.transport_mode,
+        channel_depth, fifo_latency_cycles: config.fifo_latency_cycles, feedback_channel_depth, host_ticks_per_cycle: clock_scale, transport_mode: model.transport_mode,
         directed_channels: mesh.len(), instructions: config_count,
         simulated_cycles, global_done_cycle, execution_cycles: global_done_cycle - start_cycle, start_cycle,
         observed_quiet_cycles: simulated_cycles - global_done_cycle, wall_seconds: start.elapsed().as_secs_f64(),

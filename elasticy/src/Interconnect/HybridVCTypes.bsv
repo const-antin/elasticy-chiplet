@@ -25,6 +25,21 @@ import HybridVCProtocol::*;
 `define HYBRID_DESTINATION_CONNECTIONS 20
 `endif
 
+// Boundary-only buffering for a pipelined forward/return credit loop.
+// Connection bookkeeping and interior router banks remain independent.
+`ifndef HYBRID_BOUNDARY_EXTRA_SLOTS
+`define HYBRID_BOUNDARY_EXTRA_SLOTS 1
+`endif
+typedef `HYBRID_BOUNDARY_EXTRA_SLOTS HybridBoundaryExtraSlots;
+typedef TAdd#(HybridVCDepth, HybridBoundaryExtraSlots) HybridBoundaryDataWindow;
+// The pipelined implementation uses one FIFO per VC, each large enough for
+// the full credit window. Bank slots are separately allocated but share that
+// window; this avoids relying on a same-cycle pop from a full FIFO.
+typedef TMul#(HybridDataVCs, TAdd#(HybridBoundaryExtraSlots,
+    TMul#(TMin#(1,TSub#(HybridBoundaryExtraSlots,1)),HybridVCDepth))) HybridBoundarySkidSlots;
+typedef TMul#(HybridBoundaryExtraSlots, TMin#(1,TSub#(HybridBoundaryExtraSlots,1))) HybridBoundaryControlExtra;
+typedef TAdd#(HybridControlDepth, HybridBoundaryControlExtra) HybridBoundaryControlWindow;
+
 typedef `HYBRID_DATA_VCS HybridDataVCs;
 typedef `HYBRID_E2E_VCS HybridE2EVCs;
 typedef TSub#(HybridDataVCs, HybridE2EVCs) HybridPrivateVCs;

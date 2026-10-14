@@ -1,0 +1,63 @@
+<div id="neighbor-sweep-view">
+  <h2>Neighbor decode sweep</h2>
+  <div class="text-small text-muted" id="sweep-caption"></div>
+  <div class="card" aria-live="polite" id="sweep-detail"></div>
+  <div id="sweep-matrix" role="group" aria-label="Select a measured or pending sweep point"></div>
+  <div class="text-small text-muted">NSEW configured budget: tiles/cycle per direction · Cells: execution cycles or run status</div>
+</div>
+<style>
+#neighbor-sweep-view {display:grid;gap:16px}
+#neighbor-sweep-view #sweep-matrix {display:grid;grid-template-columns:minmax(72px,1.2fr) repeat(4,minmax(0,1fr));gap:8px;align-items:stretch}
+#neighbor-sweep-view .matrix-label {display:flex;align-items:center;justify-content:center;overflow-wrap:anywhere}
+#neighbor-sweep-view .detail-metrics {display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:8px}
+#neighbor-sweep-view .matrix-label:first-child {justify-content:start}
+</style>
+<script type="application/json" id="neighbor-sweep-data">__SWEEP_JSON__</script>
+<script>
+(() => {
+  const root=document.getElementById('neighbor-sweep-view');
+  const data=JSON.parse(document.getElementById('neighbor-sweep-data').textContent);
+  const matrix=root.querySelector('#sweep-matrix'), detail=root.querySelector('#sweep-detail');
+  const fmt=n=>new Intl.NumberFormat('en-US').format(n);
+  const rates=[[1,1,'1'],[1,2,'0.5'],[1,4,'0.25'],[16,125,'0.128']];
+  const rows=[[2,1],[4,1],[8,1],[8,2]], buttons=new Map();
+  root.querySelector('#sweep-caption').textContent=`${data.passed}/${data.required} audited · BS 1 · Context ${fmt(data.context)} · C=8 · Regular PMU · Snapshot ${data.snapshot_utc}`;
+  let selected='g8_bw1-1_lat1';
+  const saved=window.openai?.widgetState?.modelContent?.selected;
+  if(data.points.some(p=>p.id===saved)) selected=saved;
+  function label(text){const el=document.createElement('div');el.className='matrix-label text-small';el.textContent=text;matrix.append(el);}
+  label('Grid / latency');rates.forEach(r=>label(r[2]));
+  rows.forEach(([grid,lat])=>{
+    label(`${grid}×${grid} · ${lat} CC`);
+    rates.forEach(([c,p])=>{
+      const point=data.points.find(x=>x.grid===grid&&x.fifo_latency===lat&&x.credits===c&&x.period===p);
+      if(!point){label('—');return;}
+      const button=document.createElement('button');button.type='button';button.className='btn viz-tile tabular-nums';
+      button.textContent=point.status==='passed'?fmt(point.execution_cycles):point.status==='running'?'Running':point.status==='failed'?'Failed':'Pending';
+      button.setAttribute('aria-label',`${grid} by ${grid}, ${c/p} tiles per cycle, latency ${lat}: ${button.textContent}${point.status==='passed'?' execution cycles':''}`);
+      button.setAttribute('aria-pressed','false');
+      button.addEventListener('click',()=>{selected=point.id;draw();window.openai?.setWidgetState?.({modelContent:{selected},privateContent:null})?.catch(()=>{});});
+      buttons.set(point.id,button);matrix.append(button);
+    });
+  });
+  function draw(){
+    const p=data.points.find(p=>p.id===selected);if(!p)return;
+    buttons.forEach((b,id)=>b.setAttribute('aria-pressed',String(id===selected)));
+    detail.replaceChildren();
+    const title=document.createElement('div');title.textContent=`${p.grid}×${p.grid} · ${p.credits/p.period} tiles/cycle/direction · DAM latency ${p.fifo_latency} CC`;detail.append(title);
+    const metrics=document.createElement('div');metrics.className='detail-metrics text-small';detail.append(metrics);
+    const values=p.status==='passed'?[
+      `${fmt(p.execution_cycles)} execution cycles`,`${fmt(p.kv_read_tiles)} KV tiles`,
+      `${(100*p.kv_only_read_window_utilization).toFixed(2)}% KV-only read-window utilization`,
+      `${fmt(p.useful_kv_bf16_bytes)} useful BF16 bytes`,`${fmt(p.padding_kv_bf16_bytes)} padding bytes`,
+      `${fmt(p.spill_tiles)}/${fmt(p.reload_tiles)} attention spill/reload tiles`
+    ]:[p.status==='running'?'Running · result not yet audited':`${p.status} · no measured result`];
+    values.forEach(text=>{const span=document.createElement('span');span.textContent=text;metrics.append(span);});
+  }
+  window.addEventListener('openai:set_globals',event=>{
+    const id=event.detail?.globals?.widgetState?.modelContent?.selected;
+    if(data.points.some(p=>p.id===id)){selected=id;draw();}
+  });
+  draw();
+})();
+</script>

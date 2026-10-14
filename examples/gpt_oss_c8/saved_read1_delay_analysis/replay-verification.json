@@ -1,0 +1,14 @@
+{
+  "verified_utc": "2026-10-13T08:10:23.922416+00:00",
+  "archive_sha256": "9487b55980509ae90e45975f7f9c6b3552440d48540eb161be93f794d0521437",
+  "verified_input_count": 107,
+  "fresh_extraction": true,
+  "analysis_json_equal": {
+    "c8-delay-analysis.json": true,
+    "end-token-gaps.json": true,
+    "engine-tail.json": true
+  },
+  "plotter_completed": true,
+  "hardware_rerun": false,
+  "scope": "Replay of archived measured run; not additional causal ablations."
+}

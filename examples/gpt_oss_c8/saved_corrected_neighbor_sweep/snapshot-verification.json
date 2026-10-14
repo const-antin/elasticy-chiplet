@@ -1,0 +1,10 @@
+{
+  "recorded_utc": "2026-10-13T14:45:47.087172+00:00",
+  "archive_sha256": "80cb8ca0cb5533c80b61256c9ef62aab3c5023828b098add9d2027152fa5b6e4",
+  "verified_input_count": 620,
+  "numerical_structural_tests_passed": 97,
+  "lowering_tests_passed": 22,
+  "audit_tests_passed": 19,
+  "hardware_completed": 0,
+  "scope": "Preparation and archive verification complete; hardware sweep in progress"
+}

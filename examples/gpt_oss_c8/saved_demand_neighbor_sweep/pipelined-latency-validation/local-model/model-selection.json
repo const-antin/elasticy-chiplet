@@ -1,0 +1,6 @@
+{
+  "design_fingerprint": "a58ede4ac7b4f12af20afcad0f04962995eb96dd7d889fcb7af0da0217208e00",
+  "models": {
+    "e16024e38ac2": "/Users/hossfeld/git/kunle/elasticy-chiplet/example/out/neighbor_sweep_128k_pipelined_latency/node-model"
+  }
+}

@@ -1,0 +1,14 @@
+id,grid,grid_n,context,credits,period,fifo_latency,status,execution_cycles,wall_seconds,kv_read_tiles,spill_tiles,reload_tiles,useful_kv_bf16_bytes,padding_kv_bf16_bytes,kv_read_window_cycles,kv_only_read_window_utilization,boundary_transfers,source,run
+g2_bw1-1_lat1,2,4,131072,1,1,1,running,,,,,,,,,,,,
+g2_bw1-2_lat1,2,4,131072,1,2,1,running,,,,,,,,,,,,
+g2_bw1-4_lat1,2,4,131072,1,4,1,running,,,,,,,,,,,,
+g2_bw16-125_lat1,2,4,131072,16,125,1,running,,,,,,,,,,,,
+g4_bw1-1_lat1,4,4,131072,1,1,1,running,,,,,,,,,,,,
+g4_bw1-2_lat1,4,4,131072,1,2,1,running,,,,,,,,,,,,
+g4_bw1-4_lat1,4,4,131072,1,4,1,running,,,,,,,,,,,,
+g4_bw16-125_lat1,4,4,131072,16,125,1,running,,,,,,,,,,,,
+g8_bw1-1_lat1,8,4,131072,1,1,1,passed,32626,2998.654480834,524288,0,0,268433408,2048,19382,0.42266020018573935,280398,example/out/neighbor_sweep_128k/g8_bw1-1_lat1,example/out/neighbor_sweep_128k/g8_bw1-1_lat1/hwsim/dam/run-o757017e
+g8_bw1-1_lat2,8,4,131072,1,1,2,passed,32886,3019.283901875,524288,0,0,268433408,2048,19416,0.4219200659250103,280312,example/out/neighbor_sweep_128k/g8_bw1-1_lat2,example/out/neighbor_sweep_128k/g8_bw1-1_lat2/hwsim/dam/run-cjgh2amf
+g8_bw1-2_lat1,8,4,131072,1,2,1,passed,32915,6106.122347833,524288,0,0,268433408,2048,19416,0.4219200659250103,280118,example/out/neighbor_sweep_128k/g8_bw1-2_lat1,example/out/neighbor_sweep_128k/g8_bw1-2_lat1/hwsim/dam/run-s_qrl1ty
+g8_bw1-4_lat1,8,4,131072,1,4,1,passed,34780,5890.819284479,524288,0,0,268433408,2048,19768,0.4144071226224201,280019,example/out/neighbor_sweep_128k/lagos-results/g8_bw1-4_lat1,example/out/neighbor_sweep_128k/lagos-results/g8_bw1-4_lat1/hwsim/dam/run-1_wxck7p
+g8_bw16-125_lat1,8,4,131072,16,125,1,running,,,,,,,,,,,,

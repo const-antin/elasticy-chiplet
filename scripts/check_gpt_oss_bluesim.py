@@ -49,25 +49,26 @@ def expected_writers(source: Path, manifest: Path):
     return writers
 
 
-def check(out: Path, run: Path):
+def check(out: Path, run: Path, expected_context: int = 2048, expected_grid: int = 8, expected_grid_n: int = 4):
+    chiplets = expected_grid * expected_grid
     report = json.loads((run / 'report.json').read_text())
     config = json.loads((run / 'runtime-config.json').read_text())
     require(config.get('memory_backend') == 'pmu' and not config.get('cache_memory'),
             'run did not select regular PMUs')
-    require(report['grid'] == [8, 8] and report['grid_n'] == 4, 'wrong hardware grid')
+    require(report['grid'] == [expected_grid, expected_grid] and report['grid_n'] == expected_grid_n, 'wrong hardware grid')
     count = json.loads((out / 'hwsim/encoder-comparison.json').read_text())['instructions']
     manifest = json.loads((out / 'step/gpt_oss_layer_manifest.json').read_text())
     dimensions = dict(hidden_size=2880, intermediate_size=2880, num_attention_heads=64,
                       num_key_value_heads=8, head_dim=64, num_experts=128, experts_per_token=4)
     require(manifest.get('full_model_dimensions') is True
             and all(manifest.get('config', {}).get(k) == v for k, v in dimensions.items())
-            and manifest.get('context') == 2048 and manifest.get('layer_index') == 1,
+            and manifest.get('context') == expected_context and manifest.get('layer_index') == 1,
             'wrong full-layer dimensions or attention context')
     flash = manifest.get('flashdecode')
     if flash is not None:
         hp, sp = flash['head_parallel_degree'], flash['sequence_parallel_degree']
-        require((hp, sp) in ((1,64),(2,32),(4,16),(8,8))
-                and flash['chiplet_count'] == 64 and len(flash['engines']) == 64,
+        require(hp in (1,2,4,8) and hp*sp == chiplets
+                and flash['chiplet_count'] == chiplets and len(flash['engines']) == chiplets,
                 'wrong spatial attention parallelism')
         routes = json.loads((out / 'hwsim/spatial-attention-routes.json').read_text())
         require(routes['schedule'] == flash, 'route audit uses a different attention schedule')
@@ -85,7 +86,7 @@ def check(out: Path, run: Path):
         require(encoder_info.get('packed_source_sha256') == hashes['packed_source_sha256'],
                 'encoder and spatial route audit used different native programs')
     schedule = manifest.get('expert_kernel', {})
-    require(schedule.get('tensor_parallel') == 64 and schedule.get('expert_parallel') == 1
+    require(schedule.get('tensor_parallel') == chiplets and schedule.get('expert_parallel') == 1
             and schedule.get('waves') == 4, 'wrong expert parallelism')
     require(type(count) is int and count > 0 and report['instructions'] == count,
             'wrong full-layer program')
@@ -112,7 +113,7 @@ def check(out: Path, run: Path):
             and completion.splitlines().count('Chiplet test complete') == 1,
             'missing or inconsistent completion markers')
     nodes = report['nodes']
-    require(len(nodes) == 64 and {n['index'] for n in nodes} == set(range(64)),
+    require(len(nodes) == chiplets and {n['index'] for n in nodes} == set(range(chiplets)),
             'missing or duplicate chiplet reports')
     for node in nodes:
         require(node['location_acknowledged'] and node['configs_written'] == count,

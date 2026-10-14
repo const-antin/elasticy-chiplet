@@ -129,7 +129,7 @@ function ActionValue#(Bit#(2112)) damBegin()
             fromInteger(valueOf(HETERO_IC_WIDTH)),fromInteger(valueOf(HETERO_IC_HEIGHT)),
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
             fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
-            fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridDataVCs)),
+            fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridBoundarySkidSlots)),
             fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
             fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)),
             fromInteger(valueOf(DamExtraLanes)));
@@ -163,7 +163,7 @@ function ActionValue#(Bit#(2112)) damL2Begin(Integer base, Integer channels);
             fromInteger((valueOf(ConfigBits)+31)/32), 1, 1,
             1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
             fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
-            fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridDataVCs)),
+            fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridBoundarySkidSlots)),
             fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
             0, 0, fromInteger(base + 2 * channels - damL2MeshLanes()));
 `else

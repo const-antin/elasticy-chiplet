@@ -4,13 +4,21 @@
 //! after its metadata stages. No extra physical group or network connection
 //! is needed. A direct identity reference loop preserves the stream's ranks.
 //! Storage is returned by replay retirement, never just by token acceptance.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 use crate::hwsim::graph::{nodes::{self, AddressReader, Bufferize, Node}, tile::SymTileDim};
 use crate::simple_step_perf_parser::{NodeVec, PackedGroups};
 
 pub fn insert(nodes: &mut NodeVec, groups: &mut PackedGroups, tile_budget: usize) -> Vec<serde_json::Value> {
+    insert_with_context_budgets(nodes, groups, tile_budget, &HashMap::new())
+}
+
+/// Per-phase budgets keep attention block read-ahead small while large weight
+/// readers in other phases can still use their original prefetch allocation.
+pub fn insert_with_context_budgets(nodes: &mut NodeVec, groups: &mut PackedGroups,
+    tile_budget: usize, context_budgets: &HashMap<usize, usize>) -> Vec<serde_json::Value> {
     assert!((1..=512).contains(&tile_budget), "IO prefetch budget must be 1..512 physical tiles");
+    assert!(context_budgets.values().all(|v| (1..=512).contains(v)), "context IO prefetch budget must be 1..512 physical tiles");
     let mut report = Vec::new();
     for (gid, group) in groups.iter_mut().enumerate() {
         if group.0 != "IO_3META_PMU" || group.1.iter().any(|&i| nodes[i].as_any().is::<Bufferize>()) { continue; }
@@ -20,6 +28,8 @@ pub fn insert(nodes: &mut NodeVec, groups: &mut PackedGroups, tile_budget: usize
                 .is_some_and(|r| r.bsv_random_base_byte.is_some())).collect();
         if readers.len() != 1 { continue; }
         let reader_index = readers[0];
+        let tile_budget = nodes[reader_index].get_meta().context
+            .and_then(|c| context_budgets.get(&c)).copied().unwrap_or(tile_budget);
         let (reader_id, file_id, shape) = if let Some(reader) = nodes[reader_index].as_any().downcast_ref::<AddressReader>() {
             (reader.id, reader.file_path_id, Some(&reader.out_shape_tiled))
         } else {
@@ -74,7 +84,7 @@ pub fn insert(nodes: &mut NodeVec, groups: &mut PackedGroups, tile_budget: usize
             "IO prefetch changed physical port requirements for group {gid}");
         report.push(serde_json::json!({"group":gid,"reader_id":reader_id,"file_path_id":file_id,
             "buffer_id":nodes[index].get_id(),"context":nodes[index].get_meta().context,
-            "chunk_tiles":chunk_tiles,"storage_limit":slots,"prefetch_tiles":chunk_tiles*slots as usize,
+            "tile_budget":tile_budget,"chunk_tiles":chunk_tiles,"storage_limit":slots,"prefetch_tiles":chunk_tiles*slots as usize,
             "backend":"regular PMU","internal_identity_replay":true}));
     }
     report
@@ -118,6 +128,21 @@ mod tests {
         assert_eq!((*token_input_idx,*token_output_idx),(DISABLED_PMU_TOKEN_PORT,DISABLED_PMU_TOKEN_PORT));
         assert!(insert(&mut nodes,&mut groups,512).is_empty());
     }
+    #[test]
+    fn attention_context_uses_a_small_budget_without_changing_other_phases() {
+        let (mut nodes, mut groups) = fixture();
+        let reader = nodes[0].as_any_mut().downcast_mut::<AddressReader>().unwrap();
+        reader.out_shape_tiled = vec![SymTileDim::Static(1024), SymTileDim::Static(4)];
+        reader.meta.out_shape = Some(reader.out_shape_tiled.clone());
+        let overrides = HashMap::from([(20, 8)]);
+        let report = insert_with_context_budgets(&mut nodes, &mut groups, 512, &overrides);
+        assert_eq!(report[0]["prefetch_tiles"], 8);
+        assert_eq!(report[0]["storage_limit"], 2);
+        let (mut nodes, mut groups) = fixture();
+        let report = insert_with_context_budgets(&mut nodes, &mut groups, 512, &HashMap::from([(2, 8)]));
+        assert_eq!(report[0]["prefetch_tiles"], 360);
+    }
+
     #[test]
     fn triggered_expert_blocks_use_fixed_geometry() {
         let (mut nodes,mut groups)=fixture();

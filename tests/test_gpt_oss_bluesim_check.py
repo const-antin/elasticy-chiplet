@@ -161,3 +161,14 @@ def test_spatial_completion_requires_matching_verified_routes(run_fixture, fault
     else:
         with pytest.raises(ValueError):
             check(out, run)
+
+
+def test_explicit_128k_context_scope(run_fixture):
+    out, run = run_fixture
+    path = out / 'step/gpt_oss_layer_manifest.json'
+    manifest = json.loads(path.read_text())
+    manifest['context'] = 131072
+    write_json(path, manifest)
+    assert check(out, run, expected_context=131072)['passed']
+    with pytest.raises(ValueError):
+        check(out, run)

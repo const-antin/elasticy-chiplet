@@ -97,6 +97,15 @@ impl Geometry {
     pub fn is_cache(self, lane: usize) -> bool {
         lane >= self.lanes - self.cache_lanes
     }
+    /// L pipeline slots allow one injection per hardware cycle at delay L.
+    /// Hardware hop-credit windows must separately cover the round trip.
+    /// Spill/cache lanes retain their independent legacy capacity.
+    pub fn host_channel_depth(self, lane: usize, latency: u32) -> usize {
+        assert!(lane < self.lanes && latency > 0);
+        let hybrid = self.transport_lanes() == 5 * self.data_lanes();
+        if self.is_spill(lane) || !hybrid { 20 } else { latency as usize }
+    }
+
     /// Lanes in one spill plane.
     pub fn spill_lanes(self) -> usize {
         2 * (self.spill_width + self.spill_height)
@@ -271,6 +280,20 @@ mod tests {
         assert!(Geometry::new(1, 43, 2).is_err());
         assert!(Geometry::new(0, 2, 2).is_err());
     }
+    #[test]
+    fn all_transport_planes_have_a_slot_per_pipeline_cycle() {
+        let hybrid=Geometry::of_mode(9,10,1).unwrap().with_spill(2,2).unwrap().with_cache(2).unwrap();
+        for latency in [1,2,4,8,16] {
+            for lane in 0..hybrid.lanes {
+                let expected=if hybrid.is_spill(lane) {20}
+                    else {latency as usize};
+                assert_eq!(hybrid.host_channel_depth(lane,latency),expected);
+            }
+        }
+        let legacy=Geometry::of(9,10).unwrap();
+        assert!((0..legacy.lanes).all(|lane|legacy.host_channel_depth(lane,2)==20));
+    }
+
     #[test]
     fn single_lane_side_mapping_and_channel_count() {
         let g = Geometry::new(2, 8, 8).unwrap();

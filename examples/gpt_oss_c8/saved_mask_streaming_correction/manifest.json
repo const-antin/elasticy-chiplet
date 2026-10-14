@@ -1,0 +1,31 @@
+{
+  "saved_utc": "2026-10-13T14:25:06.405979+00:00",
+  "hwsim_head": "815517ed2319e09fd49dfa0b9e069a450189a7a8",
+  "hardware_validation": "pending",
+  "files": {
+    "neighbor-mask-streaming-tests.log": {
+      "sha256": "6b8c93f36fa337017543953171ce3be80fd0efb2304b7b343406529f9804c51b",
+      "bytes": 33997
+    },
+    "downtiler.rs": {
+      "sha256": "2c5523ae7013e2be8af3caf1e4aa46a44967a72894a01bb39a6a002b0a85203e",
+      "bytes": 298896
+    },
+    "neighbor-mask-pnr-build.log": {
+      "sha256": "8492b1b6170e9dd031f9cffbdd79334b29676cdc32aef945ae1f674d1115bf5a",
+      "bytes": 31135
+    },
+    "neighbor-mask-downtiler-tests.log": {
+      "sha256": "263183d6b9697adb898e4b1e78ef3fa8a3207e4c753b58d300ddda9ca101c81b",
+      "bytes": 34683
+    },
+    "README.md": {
+      "sha256": "e10f9a8fbace21df9f77ecdcdda5f9b0438ffaf27c834aff59f01612b18d85d3",
+      "bytes": 1948
+    },
+    "downtiler.patch": {
+      "sha256": "ccf01abc7a3ef85b9a6006b91a2e3c02563149234cb663413fca9f9d0f385ee2",
+      "bytes": 10285
+    }
+  }
+}

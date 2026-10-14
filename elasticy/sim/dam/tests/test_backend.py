@@ -575,3 +575,109 @@ def test_zero_source_design_is_rejected_early_only_for_hybrid(tmp_path, monkeypa
         with pytest.raises(RuntimeError, match='legacy reached compiler'):
             build_node.main()
         assert len(commands) == 1
+
+
+def test_local_memory_read_cap_has_separate_model_identity(cache, monkeypatch):
+    repo, _, _ = cache
+    monkeypatch.delenv('DAM_LOCAL_MEMORY_READ_TILES', raising=False)
+    default = dam.model_identity(repo, 1, 2)
+    monkeypatch.setenv('DAM_LOCAL_MEMORY_READ_TILES', '1')
+    capped = dam.model_identity(repo, 1, 2)
+    assert default != capped
+    assert capped['local_memory_read_tiles_per_cycle'] == 1
+    for bad in ('0', '-1', '65', 'not-a-number'):
+        monkeypatch.setenv('DAM_LOCAL_MEMORY_READ_TILES', bad)
+        with pytest.raises(ValueError):
+            dam.model_identity(repo, 1, 2)
+
+
+@pytest.fixture
+def prebuilt_design(cache, monkeypatch):
+    import shutil
+    repo, _, _ = cache
+    design, path = uneven_design(repo)
+    models = {}
+    monkeypatch.setenv('DAM_LOCAL_MEMORY_READ_TILES', '1')
+    for key in design.node_classes():
+        cached = dam.ensure_model(repo, 1, design_path=path, node_class=key,
+                                  transport_mode='hybrid')
+        directory = repo / 'prebuilt' / key
+        shutil.copytree(cached, directory)
+        (directory / 'cache.json').unlink()
+        p = directory / 'model.json'
+        metadata = json.loads(p.read_text())
+        metadata.update(cache_memory=False, local_memory_read_tiles_per_cycle=1)
+        p.write_text(json.dumps(metadata))
+        models[key] = str(directory.relative_to(repo))
+    manifest = repo / 'prebuilt.json'
+    manifest.write_text(json.dumps({'design_fingerprint': design.fingerprint(), 'models': models}))
+    return design, manifest
+
+
+def test_prebuilt_design_accepts_all_validated_classes_without_cache(prebuilt_design):
+    design, manifest = prebuilt_design
+    models = dam.load_prebuilt_design_models(manifest, design, 1, 2, 1, 'ordinary', 'hybrid')
+    assert set(models) == set(design.node_classes())
+    assert all(not (p / 'cache.json').exists() for p in models.values())
+
+
+@pytest.mark.parametrize('change', ['missing_class', 'wrong_design', 'wrong_grid',
+                                   'cache_backend', 'wrong_read_rate', 'corrupt_binary',
+                                   'missing_hash'])
+def test_prebuilt_design_rejects_mismatched_or_corrupt_models(prebuilt_design, change):
+    design, manifest = prebuilt_design
+    selected = json.loads(manifest.read_text())
+    key = next(iter(selected['models']))
+    directory = manifest.parent / selected['models'][key]
+    p = directory / 'model.json'
+    metadata = json.loads(p.read_text())
+    if change == 'missing_class': del selected['models'][key]
+    elif change == 'wrong_design': selected['design_fingerprint'] = 'wrong'
+    elif change == 'wrong_grid': metadata['grid_x'] += 1
+    elif change == 'cache_backend': metadata['cache_memory'] = True
+    elif change == 'wrong_read_rate': metadata['local_memory_read_tiles_per_cycle'] = 2
+    elif change == 'corrupt_binary': (directory / 'node.so').write_text('corrupted')
+    elif change == 'missing_hash': del metadata['artifact_sha256']['node.so']
+    p.write_text(json.dumps(metadata))
+    manifest.write_text(json.dumps(selected))
+    with pytest.raises(ValueError):
+        dam.load_prebuilt_design_models(manifest, design, 1, 2, 1, 'ordinary', 'hybrid')
+
+
+@pytest.mark.parametrize('selection', ['config', 'environment'])
+@pytest.mark.parametrize('tamper', [False, True])
+def test_run_config_uses_prebuilt_models_and_rechecks_artifacts(prebuilt_design, monkeypatch, selection, tamper):
+    design, manifest = prebuilt_design
+    repo = manifest.parent
+    config = {'grid_x': design.grid_x, 'grid_y': design.grid_y, 'grid_n': 1,
+              'design': str(repo / 'uneven.json'), 'transport_mode': 'hybrid',
+              'data_dir': str(repo), 'instructions': str(repo / 'instructions.hex'),
+              'run_dir': str(repo / 'run-prebuilt')}
+    if selection == 'config': config['prebuilt_models'] = manifest.name
+    else: monkeypatch.setenv('DAM_PREBUILT_MODELS', str(manifest))
+    path = repo / 'run-config.json'
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(dam, 'ensure_model', lambda *a, **kw: pytest.fail('prebuilt run rebuilt a model'))
+    monkeypatch.setattr(dam, 'ensure_driver', lambda root: repo / 'driver')
+    selected = json.loads(manifest.read_text())['models']
+
+    def execute(command, cwd, log_path, timeout):
+        runtime = json.loads(Path(command[-1]).read_text())
+        assert len(runtime['nodes']) == design.grid_x * design.grid_y
+        for node in runtime['nodes']:
+            assert Path(node['model']).parent == repo / selected[node['class']]
+        assert runtime['links'] == dam.design_links(design, 'hybrid')
+        run = Path(runtime['run_dir'])
+        for i in range(len(runtime['nodes'])): (run / f'chip_{i}.log').write_text('worker done\n')
+        (run / 'report.json').write_text(json.dumps({'grid': [design.grid_x, design.grid_y],
+            'grid_n': 1, 'observed_quiet_cycles': 20, 'global_done_cycle': 100,
+            'simulated_cycles': 256, 'execution_cycles': 80}))
+        (run / 'completion.log').write_text('CHIPLET_EXECUTION_CYCLES=80\nChiplet test complete\n')
+        log_path.write_text('driver finished\n')
+        if tamper: (Path(runtime['nodes'][0]['model']).parent / 'node.so').write_text('changed during run')
+        return 0
+
+    monkeypatch.setattr(dam, 'run_process', execute)
+    ok, log = dam.run_config(path, elasticy_root=repo)
+    assert ok is not tamper
+    if tamper: assert 'artifacts changed during execution' in log.read_text()

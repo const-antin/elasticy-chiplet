@@ -1,0 +1,20 @@
+{
+  "host": "lagos.stanford.edu",
+  "pipeline_pid": 2765426,
+  "results_root": "/home/hossfeld/codex-runs/chiplet-neighbor-sweep-20261013/example/out/neighbor_sweep_128k_scheduler_fixed",
+  "points": [
+    "g4_bw1-1_lat1",
+    "g4_bw1-2_lat1",
+    "g4_bw1-4_lat1",
+    "g4_bw16-125_lat1"
+  ],
+  "concurrency": 2,
+  "stages": [
+    "real BSV scheduler regression",
+    "native model compile",
+    "ABI/model validation",
+    "four full-layer simulations and output audits"
+  ],
+  "supersedes": "4x4 points in neighbor_sweep_128k_demand_shared",
+  "other_jobs": "2x2 and 8x8 continue using their already selected native models"
+}

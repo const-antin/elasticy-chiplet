@@ -145,6 +145,24 @@ module mkMemoryUnit#(
     // PMU's final-read refund is visible in the cycle it happens; this unit
     // derives the per-configuration parameters (SynthPMUCapacityConfig).
     Reg#(Bool) rg_passthrough_mode <- mkConfigReg(False);
+    // Optional bounded FIFO mode. 0x8000_NNNN in the otherwise ignored
+    // passthrough storage_limit opts in without changing the instruction ABI.
+    // Legacy passthrough configurations retain their unbounded-spill contract.
+    Reg#(UInt#(16)) rg_pt_tile_limit <- mkConfigReg(0);
+    Reg#(UInt#(16)) rg_pt_live_tiles <- mkReg(0);
+    PulseWire pt_tile_stored <- mkPulseWire;
+    PulseWire pt_tile_drained <- mkPulseWire;
+    rule count_passthrough_tiles (!reconfiguring);
+        if (pt_tile_drained && !pt_tile_stored && rg_pt_live_tiles == 0)
+            $fatal(1, "Bounded passthrough capacity underflow");
+        if (pt_tile_stored && !pt_tile_drained)
+            rg_pt_live_tiles <= rg_pt_live_tiles + 1;
+        else if (pt_tile_drained && !pt_tile_stored)
+            rg_pt_live_tiles <= rg_pt_live_tiles - 1;
+        if (rg_pt_tile_limit != 0 && rg_pt_live_tiles > rg_pt_tile_limit)
+            $fatal(1, "Bounded passthrough capacity overflow");
+    endrule
+
 
     // Cut-through bypass arming (passthrough only).
     //
@@ -342,7 +360,8 @@ module mkMemoryUnit#(
             if (!external_ref && data_port && !pt_bypass_now && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 // The PMU core applies storage_limit admission to tiles.
-                if (isMyEndToken(cm) || isMyTile(cm))
+                Bool capacity = rg_pt_tile_limit == 0 || rg_pt_live_tiles < rg_pt_tile_limit;
+                if (isMyEndToken(cm) || (isMyTile(cm) && capacity))
                     pmu.data_in.datain(input_fifos[i].first);
             end
         end
@@ -361,6 +380,7 @@ module mkMemoryUnit#(
                     || isMyEndToken(unpack(input_fifos[i].first)))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 if (isMyEndToken(cm)) rg_data_input_ended[1] <= True;
+                if (rg_pt_tile_limit != 0 && isMyTile(cm)) pt_tile_stored.send;
                 // One beat in the spill path is enough to forbid the bypass for
                 // the rest of the stream: see rg_pt_bypass_armed.
                 if (rg_passthrough_mode) rg_pt_bypass_armed <= False;
@@ -532,6 +552,8 @@ module mkMemoryUnit#(
                 end else if (has_tile_out) begin 
                     pmu.data_out.ack;
                     ChannelMessage tile_cm = unpack(pmu.data_out.dataout.Valid);
+                    if (rg_pt_tile_limit != 0 &&& tile_cm.body matches tagged Tag_Data {.payload, .*, .*}
+                        &&& payload matches tagged Tag_Tile .*) pt_tile_drained.send;
                     tile_cm.id = fromMaybe(tile_cm.id, my_id);
                     if (channel_message_inner_stream_end(tile_cm)) begin
                         rg_data_end_token_acked[1] <= True;
@@ -554,6 +576,8 @@ module mkMemoryUnit#(
     // ================================================================
     method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg) if (!rg_pmu_config_pending);
         reconfiguring.send();
+        rg_pt_live_tiles <= 0;
+        UInt#(16) new_pt_tile_limit = 0;
         configured <= SELECTED_BUT_NOT_CONFIGURED;
         rg_pmu_config_pending <= True;
         rg_pmu_config_selected <= isValid(new_cfg);
@@ -595,6 +619,12 @@ module mkMemoryUnit#(
                     rg_token_input_ended[0] <= False;
                 end
                 tagged Tag_Bufferize .buff: begin
+                    if (buff.passthrough && (buff.storage_limit >> 16) == 32'h8000) begin
+                        UInt#(16) limit = truncate(buff.storage_limit);
+                        if (limit == 0 || limit > 512)
+                            $fatal(1, "Bounded passthrough tile limit must be 1..512");
+                        new_pt_tile_limit = limit;
+                    end
                     rg_data_in_idx   <= buff.data_input_idx;
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
@@ -703,6 +733,7 @@ module mkMemoryUnit#(
             rg_self_loop_active[1] <= False;
             rg_self_loop_end_pending[1] <= False;
         end
+        rg_pt_tile_limit <= new_pt_tile_limit;
 
         Bool small_pool = False;
         UInt#(16) small_repeats = 1;

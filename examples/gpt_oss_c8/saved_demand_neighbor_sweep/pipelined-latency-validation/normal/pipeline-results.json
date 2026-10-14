@@ -1,0 +1,47 @@
+[
+  {
+    "latency": 1,
+    "first": 35,
+    "last": 290,
+    "stall": false,
+    "chiplets": 3,
+    "ordered_tiles": 256,
+    "passed": true
+  },
+  {
+    "latency": 2,
+    "first": 37,
+    "last": 292,
+    "stall": false,
+    "chiplets": 3,
+    "ordered_tiles": 256,
+    "passed": true
+  },
+  {
+    "latency": 4,
+    "first": 41,
+    "last": 296,
+    "stall": false,
+    "chiplets": 3,
+    "ordered_tiles": 256,
+    "passed": true
+  },
+  {
+    "latency": 8,
+    "first": 49,
+    "last": 304,
+    "stall": false,
+    "chiplets": 3,
+    "ordered_tiles": 256,
+    "passed": true
+  },
+  {
+    "latency": 16,
+    "first": 65,
+    "last": 320,
+    "stall": false,
+    "chiplets": 3,
+    "ordered_tiles": 256,
+    "passed": true
+  }
+]

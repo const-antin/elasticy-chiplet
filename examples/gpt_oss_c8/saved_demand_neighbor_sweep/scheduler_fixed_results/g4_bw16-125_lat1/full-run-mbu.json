@@ -1,0 +1,17 @@
+{
+  "id": "g4_bw16-125_lat1",
+  "run": "run-nr6xhp41",
+  "execution_cycles": 96506,
+  "chiplets": 16,
+  "read_beats_by_bits": {
+    "32": 52,
+    "256": 1048125
+  },
+  "total_read_beats": 1048177,
+  "outside_execution_reads": 0,
+  "first_read": 2087,
+  "last_read": 96462,
+  "read_beats_per_cycle": 10.86126251217541,
+  "full_execution_read_utilization": 0.6788289070109631,
+  "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+}

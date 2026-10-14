@@ -212,7 +212,12 @@ fn run_pipeline(
     let (mut all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
     if let Ok(value) = std::env::var("HWSIM_IO_PREFETCH_TILES") {
         let budget = value.parse().expect("HWSIM_IO_PREFETCH_TILES must be 1..512");
-        let report = hwsim::hwsim::passes::io_prefetch::insert(&mut all_nodes, &mut safe_packed, budget);
+        let context_budgets: std::collections::HashMap<usize, usize> =
+            std::env::var("HWSIM_IO_PREFETCH_CONTEXT_TILES").ok()
+                .map(|s| serde_json::from_str(&s).expect("HWSIM_IO_PREFETCH_CONTEXT_TILES must map context IDs to tile budgets"))
+                .unwrap_or_default();
+        let report = hwsim::hwsim::passes::io_prefetch::insert_with_context_budgets(
+            &mut all_nodes, &mut safe_packed, budget, &context_budgets);
         println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
         std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
     }

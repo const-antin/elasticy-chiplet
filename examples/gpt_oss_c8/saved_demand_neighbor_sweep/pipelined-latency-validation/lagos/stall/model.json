@@ -1,0 +1,1 @@
+{"grid_n": 2, "protocol_version": 9, "boundary_pipeline_latency": 16, "lanes": 110, "data_words": 43, "config_words": 256, "width": 5, "height": 6, "transport_mode": 1, "data_bits": 1365, "control_bits": 473, "data_vcs": 5, "data_depth": 2, "control_depth": 2, "skid_slots": 170, "grid_x": 3, "grid_y": 1, "spill_width": 0, "spill_height": 0}

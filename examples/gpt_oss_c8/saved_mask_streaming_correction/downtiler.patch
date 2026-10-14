@@ -1,0 +1,180 @@
+diff --git a/hwsim/src/hwsim/passes/downtiler.rs b/hwsim/src/hwsim/passes/downtiler.rs
+index 18577e2a..3f44d3ea 100644
+--- a/hwsim/src/hwsim/passes/downtiler.rs
++++ b/hwsim/src/hwsim/passes/downtiler.rs
+@@ -47,6 +47,100 @@ pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID)
+ mod size_hint_tests {
+     use super::*;
+ 
++    #[test]
++    fn tiled_cache_walk_reads_each_physical_address_once() {
++        // Include asymmetric K/V tiles, multiple blocks and KV heads, and
++        // transposed walks. Checking only beat counts misses stride aliases.
++        for (rows, cols) in [(16,64), (64,16), (32,48), (8,64)] {
++            for transposed in [false, true] {
++                let output = ChannelID::new();
++                let reader = nodes::AddressReader::new_with_tile_size(output, 0,
++                    [Static(rows), Static(cols)], vec![Static(2), Static(16)],
++                    vec![Static(16), Static(1)], vec![Static(2), Static(16)],
++                    transposed, Scalar::FP32(0.0));
++                let lowered = Downtiler::downtile_heterogeneous(vec![Box::new(reader)],16);
++                let r = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReader>()).unwrap();
++                let shape = crate::hwsim::graph::tile::to_usize_vec(&r.out_shape_tiled).unwrap();
++                let stride = crate::hwsim::graph::tile::to_usize_vec(&r.stride_tiled).unwrap();
++                assert_eq!(shape.len(),stride.len());
++                let mut addresses=vec![0];
++                for (extent,step) in shape.into_iter().zip(stride) {
++                    addresses=addresses.into_iter().flat_map(|base| (0..extent).map(move |i| base+i*step)).collect();
++                }
++                addresses.sort_unstable();
++                let beats=2*16*((rows+15)/16)*((cols+15)/16);
++                assert_eq!(addresses,(0..beats).collect::<Vec<_>>(),"{rows}x{cols}, transpose={transposed}");
++            }
++        }
++    }
++
++    #[test]
++    fn single_physical_row_broadcast_does_not_materialize_mask_stream() {
++        for rows in [2, 8, 16] {
++            for cols in [16, 32] {
++                for mask_first in [false, true] {
++                    let mask = ChannelID::new();
++                    let scores = ChannelID::new();
++                    let output = ChannelID::new();
++                    let inputs = if mask_first { vec![mask, scores] } else { vec![scores, mask] };
++                    let mut map = nodes::Map::new_with_tile_size(inputs.clone(), output,
++                        TypelessFunction { operations: vec![(Operation::Add(
++                            BaseOp::Variable(0, ValueType::Float),
++                            BaseOp::Variable(1, ValueType::Float)), vec![0])],
++                            n_inputs: 2, n_outputs: 1 }, [Static(rows), Static(cols)]);
++                    map.st_from_input = Some(if mask_first { 1 } else { 0 });
++                    let graph: Vec<Box<dyn Node>> = vec![Box::new(map.clone())];
++                    let mut pass = Downtiler::new(16, &graph);
++                    pass.original_tile_sizes.insert(mask, [Static(1), Static(cols)]);
++                    pass.original_tile_sizes.insert(scores, [Static(rows), Static(cols)]);
++                    let lowered = pass.handle_implicit_broadcast_map_elementwise(&map);
++                    assert_eq!(lowered.len(), 1, "single-row physical broadcast must stream");
++                    let emitted = lowered[0].as_any().downcast_ref::<nodes::Map>().unwrap();
++                    assert_eq!(emitted.inputs, inputs);
++                    assert_eq!(emitted.output, output);
++                    assert_eq!(emitted.st_from_input, map.st_from_input);
++                    assert_eq!(emitted.tile_size, Some([Static(16), Static(16)]));
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn multiple_physical_rows_still_replay_complete_rows() {
++        let mask = ChannelID::new();
++        let scores = ChannelID::new();
++        let map = nodes::Map::new_with_tile_size(vec![mask, scores], ChannelID::new(),
++            TypelessFunction { operations: vec![], n_inputs: 2, n_outputs: 1 },
++            [Static(32), Static(32)]);
++        let graph: Vec<Box<dyn Node>> = vec![Box::new(map.clone())];
++        let mut pass = Downtiler::new(16, &graph);
++        pass.original_tile_sizes.insert(mask, [Static(1), Static(32)]);
++        pass.original_tile_sizes.insert(scores, [Static(32), Static(32)]);
++        let lowered = pass.handle_implicit_broadcast_map_elementwise(&map);
++        let buffer = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()).unwrap();
++        assert_eq!(buffer.rank, 1);
++        assert_eq!(buffer.size_hint, Some(2));
++        assert_eq!(lowered.iter().filter(|n| n.as_any().is::<nodes::RepeatStatic>()).count(), 1);
++    }
++
++    #[test]
++    fn gqa_query_replay_capacity_is_independent_of_sequence_length() {
++        for count in [16, 1024] {
++            let input = ChannelID::new();
++            let output = ChannelID::new();
++            let tile = [Static(8), Static(64)];
++            let reader = nodes::AddressReader::new_with_tile_size(input, 0, tile.clone(),
++                vec![Static(1)], vec![Static(1)], vec![Static(1)], false, Scalar::FP32(0.0));
++            let repeat = nodes::RepeatStatic::new_with_tile_size(input, count, output, tile);
++            let graph: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(repeat)];
++            let lowered = Downtiler::downtile_heterogeneous(graph, 16);
++            let buffers: Vec<_> = lowered.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()).collect();
++            assert_eq!(buffers.len(), 1);
++            assert_eq!(buffers[0].rank, 2);
++            assert_eq!(buffers[0].size_hint, Some(4));
++        }
++    }
++
+     #[test]
+     fn chunk_merge_max_stays_on_cu_with_restored_tile_axes() {
+         let input = ChannelID::new();
+@@ -160,7 +254,7 @@ mod kv_cache_metadata_tests {
+         let reader = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReaderRef>()).unwrap();
+         assert_eq!(reader.out_shape_tiled, vec![Static(0), Static(1), Static(2)]);
+         assert_eq!(reader.tensor_shape_tiled, vec![Static(0), Static(1), Static(2)]);
+-        assert_eq!(reader.stride_tiled, vec![Static(0), Static(1), Static(16)]);
++        assert_eq!(reader.stride_tiled, vec![Static(0), Static(1), Static(1)]);
+     }
+ 
+     #[test]
+@@ -1695,15 +1789,15 @@ impl<'a> Downtiler<'a> {
+         node.get_meta().parallel_factor.max(1) as usize
+     }
+ 
+-    /// Validate that tile size is a multiple of hardware tile size in both dimensions,
+-    /// or equals 1. Panics with a descriptive error if validation fails.
++    /// Accept full hardware tiles and subtiles that divide a hardware tile.
++    /// Subtile lanes are padded by scale_shape; retiling retains the logical extent. Panics with a descriptive error if validation fails.
+     fn validate_tile_size(&self, tile_size: &[SymTileDim; 2], transformation_name: &str, source: &str) {
+         for (dim_idx, dim) in tile_size.iter().enumerate() {
+             if let SymTileDim::Static(size) = dim {
+-                if *size != 1 && *size % self.hardware_tile_size != 0 {
++                if *size == 0 || (*size % self.hardware_tile_size != 0 && self.hardware_tile_size % *size != 0) {
+                     let dim_name = if dim_idx == 0 { "x" } else { "y" };
+                     panic!(
+-                        "downtiler does not support transformation {} for {} tile size {:?}: {} dimension {} is not a multiple of hardware tile size {}",
++                        "downtiler does not support transformation {} for {} tile size {:?}: {} dimension {} neither divides nor is a multiple of hardware tile size {}",
+                         transformation_name, source, tile_size, dim_name, size, self.hardware_tile_size
+                     );
+                 }
+@@ -2107,6 +2201,15 @@ impl<'a> Downtiler<'a> {
+                 SymTileDim::Dynamic(_) => todo!("dynamic row broadcast"),
+             };
+             let tile = Downtiler::crop_shape(&scaled);
++            if n == 1 {
++                // No physical row replay is needed when GQA fits in one tile.
++                // Scalar-generated masks lack tensor stop axes: buffering at
++                // rank 1 collects the whole mask sequence before its first
++                // reference. Forward tiles and retain the map's token source.
++                let mut map = node.clone();
++                map.tile_size = Some(tile);
++                return vec![Box::new(map)];
++            }
+             // Replay the entire row (all column tiles), not each tile n times.
+             // Buffer rank 1 preserves column boundaries. Repeating its reference
+             // adds the new row axis; flatten rank 2 removes the old singleton row.
+@@ -2265,7 +2368,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
+                 .map(|dim| dim.clone() * logical_physical_scale.clone())
+                 .collect();
+             my_reader.stride_tiled.extend(vec![
+-                physical_scaled[physical_scaled.len() - 1].clone(),
++                // Strides are in physical tiles, not scalar lanes.
++                physical_scaled[1].clone(),
+                 SymTileDim::Static(1),
+             ]);
+ 
+@@ -2327,7 +2431,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
+                 .map(|dim| dim.clone() * logical_physical_scale.clone())
+                 .collect();
+             my_reader.stride_tiled.extend(vec![
+-                physical_scaled[physical_scaled.len() - 1].clone(),
++                // Strides are in physical tiles, not scalar lanes.
++                physical_scaled[1].clone(),
+                 SymTileDim::Static(1),
+             ]);
+ 
+@@ -4487,7 +4592,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
+                 .map(|dim| dim.clone() * logical_physical_scale.clone())
+                 .collect();
+             r.stride_tiled.extend(vec![
+-                physical_scaled[physical_scaled.len() - 1].clone(),
++                // Strides are in physical tiles, not scalar lanes.
++                physical_scaled[1].clone(),
+                 SymTileDim::Static(1),
+             ]);
+ 

@@ -8,9 +8,9 @@ import HybridVCTypes::*;
 import HybridVCMesh::*;
 import HybridVCRegisteredBoundary::*;
 
-// Atomic-clock external edge. The host owns one forward/reverse transport
-// cycle; all readiness below depends only on this edge's registered credits.
-// No control payload storage is added to the unchanged receiving queues.
+// Atomic-clock external edge. Readiness depends on registered hop credits.
+// Optional boundary-only buffers cover the delayed forward/return pipeline;
+// interior receiving-bank depths and connection tables remain unchanged.
 interface HybridRegisteredEdge;
     interface Put#(HybridDataFlit) data_in;
     interface SendCommit#(HybridDataFlit) data_out;
@@ -27,7 +27,7 @@ module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
     HybridBoundaryCredits tx <- mkHybridBoundaryCredits;
     HybridRegisteredIngress rx <- mkHybridRegisteredIngress(physical.data_in);
     Vector#(3,Reg#(UInt#(32))) control_available <-
-        replicateM(mkReg(fromInteger(valueOf(HybridControlDepth))));
+        replicateM(mkReg(fromInteger(valueOf(HybridBoundaryControlWindow))));
     Vector#(3,PulseWire) control_sent <- replicateM(mkPulseWire);
     Vector#(3,PulseWire) control_received <- replicateM(mkPulseWire);
     Wire#(Bit#(TAdd#(HybridDataVCs,3))) feedback <- mkDWire(0);
@@ -52,18 +52,32 @@ module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
         rule account_control;
             Bool inc = feedback[valueOf(HybridDataVCs)+c] == 1;
             Bool dec = control_sent[c];
-            if ((inc && control_available[c] == fromInteger(valueOf(HybridControlDepth))) ||
+            if ((inc && control_available[c] == fromInteger(valueOf(HybridBoundaryControlWindow))) ||
                 (dec && control_available[c] == 0 && !inc)) begin
                 $display("FATAL registered control credit violation class=%0d",c); $finish(1);
             end
             control_available[c] <= control_available[c] + (inc ? 1 : 0) - (dec ? 1 : 0);
         endrule
-        ci[c] = interface Put;
-            method Action put(HybridControl value);
-                physical.control_in[c].enq(value);
-                control_received[c].send;
-            endmethod
-        endinterface;
+        if (valueOf(HybridBoundaryControlExtra) == 0) begin
+            ci[c] = interface Put;
+                method Action put(HybridControl value);
+                    physical.control_in[c].enq(value);
+                    control_received[c].send;
+                endmethod
+            endinterface;
+        end else begin
+            FIFOF#(HybridControl) buffer <- mkSizedFIFOF(valueOf(HybridBoundaryControlExtra));
+            rule drain_control;
+                physical.control_in[c].enq(buffer.first);
+                buffer.deq;
+            endrule
+            ci[c] = interface Put;
+                method Action put(HybridControl value);
+                    buffer.enq(value);
+                    control_received[c].send;
+                endmethod
+            endinterface;
+        end
         co[c] = interface SendCommit;
             method HybridControl dataout = physical.control_out[c].dataout;
             method Action ack;
@@ -93,7 +107,7 @@ module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
         Bool empty = tx.idle && rx.idle;
         for (Integer c=0; c<3; c=c+1)
             empty = empty && !control_sent[c] && !control_received[c] &&
-                control_available[c] == fromInteger(valueOf(HybridControlDepth));
+                control_available[c] == fromInteger(valueOf(HybridBoundaryControlWindow));
         return empty;
     endmethod
 endmodule

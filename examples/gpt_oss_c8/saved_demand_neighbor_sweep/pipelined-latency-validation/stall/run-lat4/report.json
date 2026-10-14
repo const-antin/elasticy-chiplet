@@ -1,0 +1,99 @@
+{
+  "grid": [
+    3,
+    1
+  ],
+  "grid_n": 2,
+  "offchip_read_grants": 0,
+  "offchip_write_grants": 0,
+  "offchip_pool_cycles": 0,
+  "offchip_read_refill": 0,
+  "offchip_write_refill": 0,
+  "design": null,
+  "design_mode": null,
+  "channel_depth": 4,
+  "fifo_latency_cycles": 4,
+  "feedback_channel_depth": 4,
+  "host_ticks_per_cycle": 2,
+  "transport_mode": 1,
+  "directed_channels": 120,
+  "instructions": 0,
+  "simulated_cycles": 416,
+  "global_done_cycle": 342,
+  "execution_cycles": 317,
+  "start_cycle": 25,
+  "observed_quiet_cycles": 74,
+  "wall_seconds": 0.962655458,
+  "boundary_transfers": 1852,
+  "spill_transfers": 0,
+  "cache_transfers": 0,
+  "credits": 1,
+  "period": 1,
+  "bypass": false,
+  "nodes": [
+    {
+      "index": 0,
+      "pid": 87715,
+      "x_offset": 0,
+      "y_offset": 0,
+      "configs_written": 0,
+      "start_cycle": 25,
+      "simulated_cycles": 416,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 640,
+      "received": 274,
+      "spill_sent": 0,
+      "cache_sent": 0,
+      "full_port_cycles": 1,
+      "pending_polls": 6170
+    },
+    {
+      "index": 1,
+      "pid": 87716,
+      "x_offset": 5,
+      "y_offset": 0,
+      "configs_written": 0,
+      "start_cycle": 25,
+      "simulated_cycles": 416,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 914,
+      "received": 938,
+      "spill_sent": 0,
+      "cache_sent": 0,
+      "full_port_cycles": 1,
+      "pending_polls": 12612
+    },
+    {
+      "index": 2,
+      "pid": 87717,
+      "x_offset": 10,
+      "y_offset": 0,
+      "configs_written": 0,
+      "start_cycle": 25,
+      "simulated_cycles": 416,
+      "location_acknowledged": true,
+      "status": [
+        32,
+        1
+      ],
+      "last_status": 3,
+      "sent": 298,
+      "received": 640,
+      "spill_sent": 0,
+      "cache_sent": 0,
+      "full_port_cycles": 0,
+      "pending_polls": 8322
+    }
+  ],
+  "completion_contract": "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix"
+}

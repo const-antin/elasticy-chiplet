@@ -42,7 +42,7 @@ def test_streaming_attention_oracle(tmp_path,monkeypatch,past,index,chunks,grid)
     check_attention_case(tmp_path,monkeypatch,past,index,chunks,grid,config())
 
 
-def check_attention_case(tmp_path,monkeypatch,past,index,chunks,grid,c,hp=1,with_sinks=True,feedback_buffer=False):
+def check_attention_case(tmp_path,monkeypatch,past,index,chunks,grid,c,hp=1,with_sinks=True,feedback_buffer=False,reduction_topology="tree"):
     monkeypatch.chdir(tmp_path)
     rng=torch.Generator().manual_seed(43)
     q=torch.randn(c.num_attention_heads,c.head_dim,generator=rng)*5
@@ -57,7 +57,7 @@ def check_attention_case(tmp_path,monkeypatch,past,index,chunks,grid,c,hp=1,with
         [load(t) for t in vn],k,v,SpatialAttentionConfig(c.num_attention_heads,c.num_key_value_heads,c.head_dim),
         sinks=sinks,window_size=c.sliding_window if index%2==0 else None,
         grid_shape=grid,local_chunks=chunks,tile_tokens=16,head_parallel_degree=hp,
-        feedback_buffer=feedback_buffer)
+        feedback_buffer=feedback_buffer,reduction_topology=reduction_topology)
     for h,node in enumerate(result.heads): OffChipStore(graph,node,1,store_file_name=f'h{h}')
     run_numeric(graph,tmp_path)
     keys=torch.cat((k,kn[None]),0);values=torch.cat((v,vn[None]),0)
@@ -75,7 +75,8 @@ def check_attention_case(tmp_path,monkeypatch,past,index,chunks,grid,c,hp=1,with
 
 
 @pytest.mark.parametrize('index,past,chunks',[(0,0,2),(0,9,3),(1,9,1),(1,33,4),(0,33,8),(1,33,8)])
-def test_full_layer_matches_gpt_oss_eager(tmp_path,monkeypatch,index,past,chunks):
+@pytest.mark.parametrize("reduction_topology", ["tree", "linear"])
+def test_full_layer_matches_gpt_oss_eager(tmp_path,monkeypatch,index,past,chunks,reduction_topology):
     monkeypatch.chdir(tmp_path)
     c=config(); w=synthetic_weights(c,seed=7,device='cpu')
     rng=torch.Generator().manual_seed(8)
@@ -85,7 +86,8 @@ def test_full_layer_matches_gpt_oss_eager(tmp_path,monkeypatch,index,past,chunks
     layer=build_layer(x,k,v,w,expected['selected_experts'],c,layer_index=index,position=past+100,
         attention_grid_shape=(2,2),attention_local_chunks=chunks,attention_tile_tokens=2,
         attention_feedback_buffer=chunks==8,
-        store_prefix='layer',tensor_parallel=4,expert_parallel=1)
+        store_prefix='layer',tensor_parallel=4,expert_parallel=1,reduction_topology=reduction_topology,
+        neighbor_collectives=reduction_topology=='linear')
     run_numeric(layer.graph,tmp_path)
     for name in ('output','router','routing'):
         key={'router':'router_logits','routing':'routing_weights'}.get(name,name)
@@ -112,7 +114,7 @@ def test_full_grid_structure_and_independent_chunk_parameter():
     assert not any('attn.h' in b['role'] for b in result.graph.graph['reconvergence_buffers'])
     roles=s['node_roles']
     divs=[n for n in result.graph if isinstance(n,BinaryMap) and isinstance(n.fn,map_fn.Div)
-          and n.instance_id in roles]
+          and n.instance_id in roles and roles[n.instance_id]['role']!='mask_generation']
     assert len(divs)==1 and roles[divs[0].instance_id]['role']=='normalize'
     for route in s['global_routes']:
         a,b=route['source'],route['destination']
@@ -223,7 +225,7 @@ def test_actual_kv_readers_visit_each_valid_element_once(hp, past, window):
         assert isinstance(node, LinearOffChipLoad)
         owned_heads, steps = node.out_shape_tiled
         # These strides visit the complete packed array once, with no external
-        # GQA replay. Reuse happens downstream in the local PMU.
+        # GQA replay. Grouped matrix operations reuse the bounded block locally.
         assert owned_heads == 8 // hp
         assert node.stride == (steps, 1) and node.par_dispatch == 1
         assert node.underlying.numel() == owned_heads * steps * node.tile_row * node.tile_col
@@ -314,3 +316,116 @@ def test_runtime_expert_indices_file_drives_complete_layer(tmp_path,monkeypatch,
     for name,key in [('output','output'),('routing','routing_weights')]:
         actual=torch.from_numpy(np.load(f'runtime_{name}.npy')).reshape_as(reference[key])
         torch.testing.assert_close(actual,reference[key],atol=4e-5,rtol=4e-4)
+
+@pytest.mark.parametrize('hp',[1,2,4,8])
+def test_attention_temporary_buffers_do_not_grow_with_context(hp):
+    """Compare actual STeP storage types, not an estimated KV traffic formula."""
+    from step_py.ops import Bufferize, RepeatStatic, Accum, BinaryMap, get_stream
+    from collections import Counter
+    footprints=[]
+    for context in (2048,131072):
+        graph=MultiDiGraph()
+        def load():
+            n=LinearOffChipLoad(torch.empty(1,64,device='meta'),(0,),(1,),1,64,1)
+            graph.add_node(n);return n
+        cache=torch.empty(context-1,8,64,device='meta')
+        result=build_spatial_attention(graph,[load() for _ in range(64)],
+            [load() for _ in range(8)],[load() for _ in range(8)],cache,cache,
+            SpatialAttentionConfig(64,8,64),sinks=torch.empty(64,device='meta'),
+            head_parallel_degree=hp,sequence_parallel_degree=64//hp,
+            local_chunks=8,tile_tokens=16,feedback_buffer=True)
+        storage=Counter()
+        for node in graph:
+            if isinstance(node,(Bufferize,RepeatStatic,Accum,Scan)):
+                size=node.on_chip_requirement(False)
+                assert not size.free_symbols, f'Unbounded storage: {node}: {size}'
+                storage[type(node).__name__,int(size)]+=1
+        footprints.append(storage)
+        readers={e['node_id'] for e in result.manifest if e['category']=='kv_read'}
+        for reader in (n for n in graph if n.instance_id in readers):
+            # Cache data feeds the grouped matmul/recurrence directly. No
+            # Bufferize or RepeatStatic can capture a sequence shard here.
+            assert all(not isinstance(n,(Bufferize,RepeatStatic)) for n in graph.successors(reader))
+        assert not any('mask' in e['name'] for e in result.manifest)
+        # Scalar mask metadata lacks the two physical tensor axes. Taking its
+        # stop markers collapses every score block into one native row-max.
+        roles=result.schedule['node_roles']
+        mask_joins=[n for n in graph if isinstance(n,BinaryMap)
+            and roles.get(n.instance_id,{}).get('role')=='local_attention'
+            and roles.get(n.input_list[0].instance_id if not isinstance(n.input_list[0],tuple)
+                          else n.input_list[0][0].instance_id,{}).get('role')=='mask_generation']
+        assert len(mask_joins)==64
+        assert all(n.st_from_input==1 for n in mask_joins)
+
+    assert footprints[0]==footprints[1]
+
+@pytest.mark.parametrize('hp,sp', [(1,64),(2,32),(4,16),(8,8)])
+def test_projection_ownership_follows_attention_grid_independently_of_expert_tp(hp,sp):
+    c=GPTOSSConfig(); weights=synthetic_weights(c)
+    x=torch.empty(1,c.hidden_size,device='meta')
+    kv=torch.empty(2047,c.num_key_value_heads,c.head_dim,device='meta')
+    layer=build_layer(x,kv,kv,weights,range(c.experts_per_token),c,layer_index=1,
+        attention_grid_shape=(8,8),head_parallel_degree=hp,sequence_parallel_degree=sp,
+        attention_local_chunks=8,tensor_parallel=8,expert_parallel=1)
+    nodes={n.instance_id:n for n in layer.graph}
+    entries={e['name']:e for e in layer.manifest}
+    heads_per_partition=c.num_attention_heads//hp
+    for head in range(c.num_attention_heads):
+        partition,local=divmod(head,heads_per_partition)
+        expected=partition*sp+local%sp
+        for name in (f'attn.q{head}.weight',f'attn.q{head}.bias',f'attn.out{head}.weight'):
+            owner=nodes[entries[name]['node_id']].chiplet_placement
+            assert (owner.domain,owner.shard,owner.grid_shape)==(1,expected,(8,8))
+    for name in ('input','attn.norm.scale','rope.rotation'):
+        assert nodes[entries[name]['node_id']].chiplet_placement.shard == 0
+    for name in ('attn.out.bias','mlp.norm.scale','mlp.gate.weight','mlp.gate.bias'):
+        owner=nodes[entries[name]['node_id']].chiplet_placement
+        assert (owner.domain,owner.shard)==(1,1)
+    for merge in layer.graph.graph['output_projection_reduction']['merges']:
+        assert nodes[merge['node_id']].chiplet_placement==nodes[merge['inputs'][0]].chiplet_placement
+
+
+@pytest.mark.parametrize("past,index,hp", [(0,1,1),(1,0,2),(33,1,1),(33,0,2)])
+def test_linear_attention_neighbors(tmp_path,monkeypatch,past,index,hp):
+    schedule=check_attention_case(tmp_path,monkeypatch,past,index,8,(2,2),config(),
+        hp=hp,feedback_buffer=True,reduction_topology="linear")
+    assert len(schedule['phase_groups']['merge_levels']) == 1
+    for route in schedule['global_routes']:
+        a,b=route['source'],route['destination']
+        assert abs(a//2-b//2)+abs(a%2-b%2)==1
+
+
+def test_linear_grid_reduction_depth_and_neighbors():
+    from step_py.kernels.reduction import linear_grid_reduce
+    links=[]
+    def combine(a,b,rank):
+        links.append((b[1],rank))
+        return (max(a[0],b[0])+1,rank)
+    result,root=linear_grid_reduce([((0,r),r) for r in range(64)],8,combine)
+    assert root==0 and result[0]==14 and len(links)==63
+    assert all(abs(a//8-b//8)+abs(a%8-b%8)==1 for a,b in links)
+
+
+def test_full_neighbor_collective_ownership_and_reductions():
+    """Full 64-chiplet source graph: no anonymous preprocessing or handoffs."""
+    c=GPTOSSConfig();w=synthetic_weights(c)
+    x=torch.empty(1,c.hidden_size,device='meta')
+    kv=torch.empty(131071,c.num_key_value_heads,c.head_dim,device='meta')
+    layer=build_layer(x,kv,kv,w,range(4),c,layer_index=1,
+        attention_grid_shape=(8,8),attention_local_chunks=8,
+        head_parallel_degree=8,sequence_parallel_degree=8,
+        tensor_parallel=64,expert_parallel=1,reduction_topology='linear',
+        neighbor_collectives=True,attention_feedback_buffer=True)
+    nodes={n.instance_id:n for n in layer.graph}
+    assert all(n.chiplet_placement is not None for n in nodes.values())
+    assert {n.chiplet_placement.domain for n in nodes.values()}=={1}
+    def distance(a,b):return abs(a//8-b//8)+abs(a%8-b%8)
+    for route in layer.graph.graph['flashdecode']['global_routes']:
+        assert route['source']//8==route['destination']//8
+        assert distance(route['source'],route['destination'])==1
+    reductions=[nodes[r['node_id']] for r in layer.graph.graph['output_projection_reduction']['merges']]
+    reductions += [nodes[int(i)] for i,r in layer.expert_kernel.schedule['node_roles'].items() if r['role']=='tp_reduce']
+    assert len(reductions)==126
+    for node in reductions:
+        for producer in layer.graph.predecessors(node):
+            assert distance(producer.chiplet_placement.shard,node.chiplet_placement.shard)<=1

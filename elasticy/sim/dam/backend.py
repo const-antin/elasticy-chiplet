@@ -174,6 +174,11 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
         identity['cache_pmu_trace'] = True
     if os.environ.get('CACHE_CFG'):
         identity['cache_cfg'] = os.environ['CACHE_CFG']
+    if 'DAM_LOCAL_MEMORY_READ_TILES' in os.environ:
+        rate = int(os.environ['DAM_LOCAL_MEMORY_READ_TILES'])
+        if not 1 <= rate <= 64:
+            raise ValueError('DAM_LOCAL_MEMORY_READ_TILES must be between 1 and 64')
+        identity['local_memory_read_tiles_per_cycle'] = rate
     # An L2 model and a fabric model must not hash alike, or the cache hands
     # one out for the other; nor may the banked and bypass L2 models.
     if l2_node:
@@ -300,7 +305,7 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
         raise ValueError('built model descriptor has invalid widths or lane count')
     if hybrid:
         if not (2 <= data_vcs <= 32 and data_depth > 0 and
-                control_depth >= 2 and skid_slots == data_vcs):
+                control_depth >= 2 and skid_slots >= data_vcs and skid_slots % data_vcs == 0):
             raise ValueError('built model descriptor has invalid hybrid capacities')
     elif any((data_vcs, data_depth, control_depth, skid_slots)):
         raise ValueError('built model descriptor has invalid legacy capacities')
@@ -310,6 +315,47 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
     # already stop an envelope from truncating the transport payloads.
     if hybrid and data_words != (maximum+31)//32:
         raise ValueError('built model descriptor has a nonminimal data envelope')
+
+
+def load_prebuilt_design_models(manifest_path: Path, design, grid_n: int,
+                               opt_level: int, scalar_bits: int, link_mode: str,
+                               transport_mode: str) -> dict[str, Path]:
+    """Validate explicitly supplied regular-PMU models without entering the cache.
+
+    The manifest is an explicit artifact selection, not a claim that these
+    binaries were built by the current compiler. Each model retains its own
+    compiler provenance, and normal post-run artifact checks still apply.
+    """
+    manifest_path = manifest_path.resolve()
+    manifest = json.loads(manifest_path.read_text())
+    classes = design.node_classes()
+    if (manifest.get('design_fingerprint') != design.fingerprint() or
+            not isinstance(manifest.get('models'), dict) or
+            set(manifest['models']) != set(classes)):
+        raise ValueError('prebuilt model manifest does not match all design classes')
+    models = {}
+    for key, value in manifest['models'].items():
+        if not isinstance(value, str):
+            raise ValueError('prebuilt model directory must be a path string')
+        directory = (manifest_path.parent / value).resolve()
+        metadata = json.loads((directory / 'model.json').read_text())
+        if metadata.get('cache_memory') is not False:
+            raise ValueError('prebuilt design model must use the regular PMU')
+        expected_rate = int(os.environ.get('DAM_LOCAL_MEMORY_READ_TILES', '2'))
+        if metadata.get('local_memory_read_tiles_per_cycle') != expected_rate:
+            raise ValueError('prebuilt model local memory read rate differs')
+        validate_model_metadata(metadata, grid_n, opt_level, scalar_bits,
+                                link_mode, transport_mode, design.grid_x,
+                                design.grid_y, design=design, node=classes[key][0])
+        expected_names = set(artifact_names()) - {'model.json'}
+        hashes = metadata.get('artifact_sha256', {})
+        if (set(hashes) != expected_names or
+                any(digest(directory / name) != hashes[name] for name in expected_names)):
+            raise ValueError('prebuilt model artifact integrity check failed')
+        if (directory / 'cache.json').exists() and not valid_cache(directory, directory.name):
+            raise ValueError('prebuilt cached model integrity check failed')
+        models[key] = directory
+    return models
 
 
 def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
@@ -513,7 +559,22 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         # concurrently. Bounded because each build already runs its own
         # parallel C++ link (--jobs); the per-build job count is part of the
         # model identity, so it is not reduced to compensate.
+        prebuilt_path = config.get('prebuilt_models') or os.environ.get('DAM_PREBUILT_MODELS')
+        prebuilt = None
+        if prebuilt_path:
+            if force_rebuild or config['cache_memory']:
+                raise ValueError('prebuilt design models require regular PMU and no force_rebuild')
+            selected = Path(prebuilt_path).expanduser()
+            if not selected.is_absolute():
+                selected = config_path.parent / selected
+            prebuilt = load_prebuilt_design_models(
+                selected, design, n, config.get('opt_level', 2),
+                config.get('scalar_bits', 1), config.get('link_mode', 'ordinary'), transport)
+            config['prebuilt_models'] = str(selected.resolve())
+
         def _build(key, **extra):
+            if prebuilt is not None:
+                return prebuilt[key]
             return ensure_model(root, n, config.get('opt_level', 2),
                                 config.get('scalar_bits', 1),
                                 config.get('link_mode', 'ordinary'),
