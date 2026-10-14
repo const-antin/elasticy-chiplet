@@ -24,6 +24,7 @@ def main():
  p.add_argument('--reduction-topology',choices=['tree','linear'],default='tree')
  p.add_argument('--neighbor-collectives',action='store_true',help='Own all layer operations and enforce row/column neighbor streams in the final native link audit')
  p.add_argument('--pack-iters',type=int,default=40000)
+ p.add_argument('--encoder-jobs',type=int,default=int(os.environ.get('DAM_BUILD_JOBS','3')),help='Parallel encoder chunks; defaults to DAM_BUILD_JOBS or 3')
  p.add_argument('--owner-reservations',default=ENV['HWSIM_PACK_OWNER_RESERVATIONS'])
  p.add_argument('--phase-owner-reservations',default='{}',help='Additional per-context, per-domain headroom, e.g. {"2":{"1":{"IO":1}}}')
  p.add_argument('--bounded-streaming',action='store_true',help='Audit the block-first KV stream with accepted address traces')
@@ -81,7 +82,7 @@ def main():
    (hw/'generated-address-audit.json').write_text(json.dumps(audit_generated(out),indent=2)+'\n')
   for spec in json.loads((step/'dfsim_reader_hex_plan.json').read_text()):
    if spec['reader_kind']in ('metadata_gen','select_gen'):emit_dfsim_reader_hex._emit_spec(step,spec,random_readers=False,random_seed=42)
-  command(sys.executable,ROOT/'scripts/encode_packed_chunks.py','--packed',hw/'graph/PackedConfigs.bsv','--out-dir',hw/'encoder','--bsc-defs',f'-D CHIPLET_SYSTEM -D CHIPLET_GRID_X={a.grid} -D CHIPLET_GRID_Y={a.grid} -D CHIPLET_GRID_N={a.grid_n} -D SIM_SCALAR_BITS=1','--jobs','3')
+  command(sys.executable,ROOT/'scripts/encode_packed_chunks.py','--packed',hw/'graph/PackedConfigs.bsv','--out-dir',hw/'encoder','--bsc-defs',f'-D CHIPLET_SYSTEM -D CHIPLET_GRID_X={a.grid} -D CHIPLET_GRID_Y={a.grid} -D CHIPLET_GRID_N={a.grid_n} -D SIM_SCALAR_BITS=1','--jobs',str(a.encoder_jobs))
   shutil.copy2(hw/'encoder/instructions.hex',step/'instructions.hex.encoded')
   image=(hw/'encoder/instructions.hex').read_bytes()
   (hw/'encoder-comparison.json').write_text(json.dumps(dict(instructions=int(image.splitlines()[0],16),sha256=hashlib.sha256(image).hexdigest(),packed_source_sha256=hashlib.sha256((hw/'graph/PackedConfigs.bsv').read_bytes()).hexdigest(),backend='BSC constant pack',bit_exact_match=None),indent=2)+'\n')
