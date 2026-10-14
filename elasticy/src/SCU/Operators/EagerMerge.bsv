@@ -118,8 +118,8 @@ module mkEagerMerge#(
                     Bool sel_ready = !rg_expect_selector[idx] || isValid(sel_in[idx]);
                     if (sel_ready) begin
                         w_emit_index <= True;
-                        UInt#(128) shift = zeroExtend(rg_input_offsets[idx]);
-                        UInt#(128) base = 1 << shift;
+                        UInt#(256) shift = zeroExtend(rg_input_offsets[idx]);
+                        UInt#(256) base = 1 << shift;
                         if (rg_expect_selector[idx]) begin
                             if (sel_in[idx] matches tagged Valid .sel_msg &&&
                                 sel_msg.body matches tagged Tag_Data .sel_inner &&&

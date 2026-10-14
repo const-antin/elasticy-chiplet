@@ -56,7 +56,7 @@ module mkAccum#(
             Tile new_acc = ?;
             if (retile_mode) begin
                 UInt#(32) shift_bits = fromInteger(valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE)) * zeroExtend(col_ptr);
-                new_acc = fromMaybe(0, acc) | (in_tile << shift_bits);
+                new_acc = fromMaybe(0, acc) | ((in_tile & ((1 << (valueOf(SizeOf#(Scalar))*valueOf(TILE_SIZE))) - 1)) << shift_bits);
             end else if (isValid(acc)) begin
                 new_acc = compute_binary(acc.Valid, in_tile, opc);
             end else begin

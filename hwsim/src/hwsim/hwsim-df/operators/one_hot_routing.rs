@@ -29,14 +29,15 @@ pub fn partition_multi_hot_ports(
     outputs_len: usize,
     active: &[bool],
 ) -> Vec<usize> {
-    if bits == 0 {
+    partition_multi_hot_ports_wide(crate::hwsim::hwsim_df::data::Tile {data:bits,..Default::default()},min_sel_idx,outputs_len,active)
+}
+pub fn partition_multi_hot_ports_wide(bits: crate::hwsim::hwsim_df::data::Tile,min_sel_idx:usize,outputs_len:usize,active:&[bool])->Vec<usize> {
+    if bits.data == 0 && bits.upper==0 {
         panic!("Partition: selector Tile.data must have at least one bit set");
     }
     let mut ports = Vec::new();
-    let mut remaining = bits;
-    while remaining != 0 {
-        let g = remaining.trailing_zeros() as usize;
-        remaining &= remaining - 1;
+    for g in 0..256 {
+        if !bits.selected(g) {continue;}
         let local = match g.checked_sub(min_sel_idx) {
             Some(l) => l,
             None => continue,

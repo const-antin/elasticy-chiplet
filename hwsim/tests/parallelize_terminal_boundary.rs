@@ -32,7 +32,7 @@ fn split_lanes_close_independently_without_changing_payload_or_end() {
                     let (o_s,o_r) = pb.unbounded::<Message>();
                     pb.add_child(Rotate::new(r,a_s,b_s));
                     pb.add_child(PromoteOuter::new(a_r,b_r,p_s));
-                    pb.add_child(TiledReshape::new(per_lane as _,1,physical_tiles as _,Tile{data:0},p_r,o_s));
+                    pb.add_child(TiledReshape::new(per_lane as _,1,physical_tiles as _,Tile{data:0, ..Default::default() },p_r,o_s));
                     let result = Arc::new(Mutex::new(Vec::new()));
                     pb.add_child(Collector::new(o_r,result.clone())); results.push(result);
                 }

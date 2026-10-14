@@ -218,7 +218,7 @@ mod tests {
                 data_then_end(
                     data.iter()
                         .map(|&(d, st, t_st)| {
-                            Message::Tile(TaggedTile { tile: Tile { data: d }, st, t_st })
+                            Message::Tile(TaggedTile { tile: Tile { data: d , ..Default::default() }, st, t_st })
                         })
                         .collect(),
                 )

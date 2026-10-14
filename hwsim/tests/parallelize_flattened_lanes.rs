@@ -24,7 +24,7 @@ fn run(lanes: usize, physical: usize, accumulate: bool) -> Vec<Vec<Message>> {
         let (tx, rx) = pb.bounded::<Message>(1); outputs.push(tx);
         let rx = if accumulate {
             let (tx, result) = pb.bounded::<Message>(1);
-            pb.add_child(Accum::new(3, |a,b| Tile{data:a.data+b.data}, rx, tx));
+            pb.add_child(Accum::new(3, |a,b| Tile{data:a.data+b.data, ..Default::default() }, rx, tx));
             result
         } else {rx};
         let values = Arc::new(Mutex::new(vec![]));

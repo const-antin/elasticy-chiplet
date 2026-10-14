@@ -61,7 +61,7 @@ fn shuffle_group(
             let mask = TaggedTile {
                 tile: Tile {
                     data: 1u128 << bucket,
-                },
+                 ..Default::default() },
                 st: if bucket == last_bucket {
                     group_stop - (rank - 1)
                 } else {
@@ -198,7 +198,7 @@ mod tests {
     use crate::hwsim::hwsim_df::data::{TaggedTile, Tile};
     fn tile(data: u128, st: u8, t_st: u8) -> TaggedTile {
         TaggedTile {
-            tile: Tile { data },
+            tile: Tile { data , ..Default::default() },
             st,
             t_st,
         }

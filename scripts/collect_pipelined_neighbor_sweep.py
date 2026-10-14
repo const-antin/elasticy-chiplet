@@ -13,7 +13,10 @@ def main():
  p.add_argument('--output',type=Path,required=True)
  p.add_argument('--context',type=int,default=131072)
  p.add_argument('--require-complete',action='store_true')
+ p.add_argument('--single-host',action='store_true',help='All points ran on one host; no cross-host validation is claimed')
+ p.add_argument('--live-topk',action='store_true')
  a=p.parse_args()
+ if a.single_host and a.crosscheck_root:p.error('--single-host and --crosscheck-root are mutually exclusive')
  bw=[dict(r,series='bandwidth',boundary_provisioning='original latency-1') for r in collect(a.bandwidth_root,a.context,True) if r['fifo_latency']==1]
  lat=[dict(r,series='pipelined_latency',boundary_provisioning='fixed for latency 16') for r in collect(a.latency_root,a.context,True) if r['grid']==8 and r['credits']==r['period']==1]
  assert len(bw)==12 and len(lat)==5
@@ -34,9 +37,16 @@ def main():
    if mpath.exists():
     m=json.loads(mpath.read_text());assert r['execution_cycles']==m['execution_cycles']
     r.update(total_external_read_beats=m['total_read_beats'],memory_roofline_utilization=m['full_execution_read_utilization'])
+ if a.live_topk:
+  for r in bw+lat:
+   if r['status']=='passed':
+    audit=json.loads((Path(r['run'])/'live-topk-audit.json').read_text())
+    assert audit['passed'] and audit['simulation_override'] and audit['k']==4
+    r['topk_result_cycle']=audit['result_cycle']
+    r['topk_selection_to_result_cycles']=audit['selection_to_result_cycles']
  rows=bw+lat;passed=sum(r['status']=='passed' for r in rows)
  baseline=next(r for r in lat if r['fifo_latency']==1)
- crosscheck={'status':'pending'}
+ crosscheck={'status':'not_requested_single_host' if a.single_host else 'pending'}
  if a.crosscheck_root:
   point=a.crosscheck_root/'g8_bw1-1_lat1'
   sp=point/'status.json'; mp=point/'full-run-mbu.json'
@@ -46,8 +56,9 @@ def main():
     match=(st.get('execution_cycles')==m['execution_cycles']==baseline['execution_cycles'] and m['total_read_beats']==baseline['total_external_read_beats'])
     crosscheck={'status':'passed' if match else 'mismatch','source':str(point),'execution_cycles':m['execution_cycles'],'total_read_beats':m['total_read_beats']}
  measured_points=sum('memory_roofline_utilization' in r for r in rows)
- summary=dict(context=a.context,passed=passed,required=17,measured_points=measured_points,cross_host_baseline=crosscheck,complete=passed==17 and measured_points==17 and crosscheck['status']=='passed',
+ summary=dict(context=a.context,passed=passed,required=17,measured_points=measured_points,cross_host_baseline=crosscheck,complete=passed==17 and measured_points==17 and (a.single_host or crosscheck['status']=='passed'),
               scope='Regular-PMU BSV control/address/timing with synthetic payloads; no numerical claim',
+              router_selection='live dependency with timed simulation mask override' if a.live_topk else 'host index files',
               comparison='Two separately controlled series. Do not substitute the latency-series baseline into the bandwidth series.',points=rows)
  a.output.mkdir(parents=True,exist_ok=True)
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')

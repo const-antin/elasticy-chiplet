@@ -12,13 +12,13 @@ typedef struct {
     StopToken st;
     TileSt tst;
     UInt#(32) low;
-    Bit#(128) selector;
+    Bit#(256) selector;
     GlobalPortID id;
 } MetaHeader deriving(Bits, Eq, FShow);
 
 typedef struct {
     Vector#(8, UInt#(32)) r;
-    Bit#(128) mask;
+    Bit#(256) mask;
     Bit#(256) contexts;
     Bit#(NUM_PORTS) ended;
     UInt#(3) phase;
@@ -35,7 +35,7 @@ typedef enum { MetaPreserveReference, MetaClearReference, MetaFreeReference }
 typedef struct {
     MetaPayloadSource payload;
     PortID input_port;
-    Bit#(128) value;
+    Bit#(256) value;
     StopToken st;
     TileSt tst;
     GlobalPortID id;

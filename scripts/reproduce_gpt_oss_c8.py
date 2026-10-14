@@ -18,6 +18,8 @@ def main():
  p.add_argument('--link-period',type=int,default=1)
  p.add_argument('--fifo-latency',type=int,choices=[1,2,4,8,16],default=1)
  p.add_argument('--batch-local-projections',action='store_true')
+ p.add_argument('--live-topk',action='store_true')
+ p.add_argument('--topk-simulation-override',action='store_true',help='Time real TopK dependency/selection cycles, then use a reference mask for synthetic payloads')
  p.add_argument('--head-parallel',type=int,choices=[1,2,4,8])
  p.add_argument('--reduction-topology',choices=['tree','linear'],default='tree')
  p.add_argument('--neighbor-collectives',action='store_true',help='Own all layer operations and enforce row/column neighbor streams in the final native link audit')
@@ -33,6 +35,9 @@ def main():
  if a.grid*a.grid%hp:p.error('head partitions must divide chiplet count')
  os.environ.update(HWSIM_CHIPLET_GRID_X=str(a.grid),HWSIM_CHIPLET_GRID_Y=str(a.grid),HWSIM_CHIPLET_GRID_N=str(a.grid_n),GPT_OSS_TP=str(a.grid*a.grid),GPT_OSS_HEAD_PARALLEL=str(hp),GPT_OSS_SEQUENCE_PARALLEL=str(a.grid*a.grid//hp))
  os.environ['GPT_OSS_BATCH_LOCAL_PROJECTIONS']=str(int(a.batch_local_projections))
+ if a.topk_simulation_override and not a.live_topk:p.error('top-k simulation override requires --live-topk')
+ os.environ['GPT_OSS_LIVE_TOPK']=str(int(a.live_topk))
+ os.environ['GPT_OSS_TOPK_SIM_OVERRIDE']=str(int(a.topk_simulation_override))
  os.environ['GPT_OSS_CONTEXT']=str(a.context)
  os.environ['GPT_OSS_REDUCTION_TOPOLOGY']=a.reduction_topology
  os.environ.update(GPT_OSS_NEIGHBOR_COLLECTIVES=str(int(a.neighbor_collectives)),HWSIM_NEIGHBOR_STREAMS=str(int(a.neighbor_collectives)))
@@ -62,7 +67,7 @@ def main():
    import build_and_simulate
    build_and_simulate.compile_program('gpt_oss_layer',out,42)
   hw.mkdir(parents=True,exist_ok=True)
-  (hw/'reproduction-config.json').write_text(json.dumps(dict(context=a.context,reduction_topology=a.reduction_topology,neighbor_collectives=a.neighbor_collectives,bounded_streaming=a.bounded_streaming,environment={k:os.environ[k] for k in [*ENV,'HWSIM_PACK_PHASE_OWNER_RESERVATIONS','GPT_OSS_REDUCTION_TOPOLOGY','GPT_OSS_NEIGHBOR_COLLECTIVES','HWSIM_NEIGHBOR_STREAMS','GPT_OSS_BATCH_LOCAL_PROJECTIONS']},pack_iters=a.pack_iters),indent=2)+'\n')
+  (hw/'reproduction-config.json').write_text(json.dumps(dict(context=a.context,reduction_topology=a.reduction_topology,neighbor_collectives=a.neighbor_collectives,bounded_streaming=a.bounded_streaming,environment={k:os.environ[k] for k in [*ENV,'GPT_OSS_LIVE_TOPK','GPT_OSS_TOPK_SIM_OVERRIDE','HWSIM_PACK_PHASE_OWNER_RESERVATIONS','GPT_OSS_REDUCTION_TOPOLOGY','GPT_OSS_NEIGHBOR_COLLECTIVES','HWSIM_NEIGHBOR_STREAMS','GPT_OSS_BATCH_LOCAL_PROJECTIONS']},pack_iters=a.pack_iters),indent=2)+'\n')
   if a.stage=='compile':return
   os.environ['HWSIM_PACK_SOURCE_PB']=str(step/'gpt_oss_layer.pb');os.environ['HWSIM_PACK_SNAPSHOT_OUT']=str(hw/'packing-snapshot.json')
   command(a.pnr.resolve(),'--pb',step/'gpt_oss_layer.pb','--out-dir',hw)

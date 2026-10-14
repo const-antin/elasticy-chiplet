@@ -89,7 +89,7 @@ fn tiled_reshape_supports_2048_tile_chunks() {
     let input = data_then_end((0..4096).map(|i|
         tile_msg(i, if i == 4095 { 3 } else { 2 }, 0, false)).collect());
     pb.add_child(GeneratorContext::new(move || Box::new(input.clone().into_iter()), send));
-    pb.add_child(TiledReshape::new(2048, 1, 1, Tile {data: 0}, recv, out));
+    pb.add_child(TiledReshape::new(2048, 1, 1, Tile {data: 0, ..Default::default() }, recv, out));
     let collected = Arc::new(Mutex::new(Vec::new()));
     pb.add_child(Collector::new(result, collected.clone()));
     assert!(pb.initialize(Default::default()).unwrap().run(RunOptions::default()).passed());

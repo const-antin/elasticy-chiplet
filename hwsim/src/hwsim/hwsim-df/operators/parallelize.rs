@@ -40,7 +40,7 @@ fn send_msg(
 ) {
     let msg = match data {
         Message::Tile(t) => Message::Tile(TaggedTile {
-            tile: Tile { data: t.tile.data },
+            tile: Tile { data: t.tile.data , ..Default::default() },
             st: offset,
             t_st: orig_t_st,
         }),
@@ -186,7 +186,7 @@ mod tests {
         Message::Tile(TaggedTile {
             tile: Tile {
                 data: u128::from(hi),
-            },
+             ..Default::default() },
             st,
             t_st: 0,
         })
@@ -205,7 +205,7 @@ mod tests {
 
     fn tile_full(st: u8, t_st: u8, _end: bool, data: u128) -> Message {
         Message::Tile(TaggedTile {
-            tile: Tile { data },
+            tile: Tile { data , ..Default::default() },
             st,
             t_st,
         })

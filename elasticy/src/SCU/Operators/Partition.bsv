@@ -18,7 +18,7 @@ import Connectable::*;
 
 typedef 4 PARTITION_NUM_INPUTS;
 typedef 4 PARTITION_NUM_OUTPUTS;
-typedef 128 PARTITION_SEL_WIDTH;
+typedef 256 PARTITION_SEL_WIDTH;
 
 // Partition
 interface Partition_IFC;

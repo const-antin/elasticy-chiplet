@@ -606,6 +606,27 @@ fn parse_to_nodes_graph_inner(
                         assert!((1..=128).contains(&m.width), "Routing mask width must be 1..=128");
                         TypelessFunction { operations: vec![(crate::hwsim::graph::function::Operation::U64ToMultihot(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
                     }
+                    (Type::F32(_), Type::MultiHot(mask)) => {
+                        let Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::TopkMultihot(topk)) =
+                            unary.func.as_ref().and_then(|f| f.elem_elem_fn.as_ref()) else {
+                                panic!("Unsupported F32-to-MultiHot unary operation");
+                            };
+                        let shape = to_symbolic(&unary.dtype_a);
+                        let [SymTileDim::Static(rows), SymTileDim::Static(cols)] = shape else {
+                            panic!("TopKMultihot hardware lowering requires a static 1xN input tile");
+                        };
+                        assert!(rows==1 || ((1..=16).contains(&rows) && cols==16), "TopK requires 1xN or dense Rx16");
+                        let columns=rows*cols;
+                        let width = if topk.width == 0 { columns } else { topk.width as usize };
+                        assert!((1..=256).contains(&columns) && width > 0 && width <= columns
+                            && topk.k as usize <= width && mask.width as usize == width,
+                            "TopKMultihot requires k <= width <= N <= 256 and a matching multihot width");
+                        TypelessFunction {
+                            operations: vec![(crate::hwsim::graph::function::Operation::TopKMultihot {
+                                k: topk.k as usize, width, columns, lanes: 0, mock_file: topk.mock_file.map(|id| { assert!(id < 512, "TopK mock file ID must be < 512"); id as usize }),
+                            }, vec![0])], n_inputs: 1, n_outputs: 1,
+                        }
+                    }
                     (Type::F32(_), Type::F32(_)) => {
                         let func_typed =
                             match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
@@ -7126,5 +7147,197 @@ mod shuffle_tests {
         let idx = nodes.iter().position(|n| n.get_id() == sh.id).unwrap();
         let cfgs = collect_pmu_cfg_for_group(&nodes, &[idx], &outputs, &inputs, 0);
         assert!(matches!(cfgs[&sh.id], PMUCfg::Shuffle { data_input_idx: 1, index_input_idx: 2, data_output_idx: 2, index_output_idx: 3, rank: 4, logical_rank: 2, num_buckets: 4 }));
+    }
+}
+
+#[cfg(test)]
+mod topk_tests {
+    use super::*;
+    use step_perf_ir_proto::{operation::OpType, elemto_elem_func::ElemElemFn, data_type::Type, *};
+    use crate::hwsim::passes::codegen_config::{collect_compute_cfg_for_group,ComputeCfg};
+    use crate::hwsim::passes::downtiler::compute_select_channels;
+    /// Cross-language entry point used by scripts/test_topk_step_lowering.py.
+    /// Require a real Python export; never substitute a hand-built graph here.
+    #[test]
+    #[ignore = "run through scripts/test_topk_step_lowering.py with exported STeP inputs"]
+    fn topk_exported_step_program_lowers_and_runs() {
+        use crate::hwsim::passes::prepack_df_sim::{attach_prepack_df_simulation, PrepackDfSimConfig};
+        let path = std::env::var("TOPK_EXPORTED_PROGRAM").expect("Python-exported program required");
+        let source = decode_program_graph(&path);
+        let expected = source.operators.iter().find_map(|op| match &op.op_type {
+            Some(OpType::Unarymap(m)) => match &m.func.as_ref()?.elem_elem_fn {
+                Some(ElemElemFn::TopkMultihot(f)) => Some(f.clone()),
+                _ => None,
+            },
+            _ => None,
+        }).expect("export must contain TopK");
+        let nodes = Downtiler::downtile_heterogeneous(load_graph_before_downtile(&path), 16);
+        let maps: Vec<_> = nodes.iter().enumerate().filter_map(|(i,n)|
+            n.as_any().downcast_ref::<Map>().map(|m| (i,m))).collect();
+        assert_eq!(maps.len(), 1, "one physical TopK, no replicated maps");
+        let (idx, map) = maps[0];
+        let cfg = collect_compute_cfg_for_group(&nodes, &[idx],
+            &[(map.output,0)].into_iter().collect(), &[(map.inputs[0],0)].into_iter().collect());
+        assert!(matches!(&cfg[&map.id], ComputeCfg::TopK {k,width,mock_file,..}
+            if *k == expected.k as usize && *width == expected.width as usize
+            && *mock_file == expected.mock_file.map(|id| id as usize)));
+        let gathers = nodes.iter().filter(|n| n.as_any().is::<crate::hwsim::graph::nodes::AccumRetile>()).count();
+        assert_eq!(gathers, std::env::var("TOPK_EXPECT_GATHERS").unwrap().parse::<usize>().unwrap());
+        let mut builder = dam::simulation::ProgramBuilder::default();
+        attach_prepack_df_simulation(&mut builder, &nodes, PrepackDfSimConfig {
+            reader_hex_base_dir: Some(std::path::Path::new(&path).parent().unwrap().into()),
+            channel_capacity: 1, ..Default::default()
+        }).unwrap();
+        assert!(builder.initialize(Default::default()).unwrap().run(Default::default()).passed());
+    }
+    #[test]
+    #[ignore = "requires QWEN_EXPORTED_PROGRAM from the Python Qwen reproduction"]
+    fn qwen_exported_topk_moe_lowers() {
+        use crate::hwsim::graph::function::Operation as FnOp;
+        use crate::hwsim::passes::{contract_kv_cache::{ContractKvReads, ContractKvWrites},
+            binarymap_to_append::BinaryMapToAppendPass, push_transpose::PushTranspose};
+        use crate::phased_pnr::{apply_protobuf_colors, push_straddling_broadcast_to_consumer, PhaseSpec};
+        let path = std::env::var("QWEN_EXPORTED_PROGRAM").expect("exported Qwen program required");
+        let source = decode_program_graph(&path);
+        assert_eq!(source.operators.iter().filter(|op| matches!(&op.op_type, Some(OpType::Shuffle(_)))).count(), 4);
+        assert!(!source.operators.iter().any(|op| matches!(&op.op_type, Some(OpType::SelectGen(_)))),
+            "expert dispatch must use the computed TopK, not a host SelectGen");
+        // Match pnr.rs preprocessing: ordinary matmuls must be transposed
+        // before physical tiling, and KV append/read patterns contracted.
+        let (mut nodes, groups) = load_graph_before_downtile_with_groups(&path);
+        apply_protobuf_colors(&mut nodes, &groups);
+        nodes = ContractKvReads::run(nodes);
+        nodes = ContractKvWrites::run(nodes);
+        nodes = BinaryMapToAppendPass::run(nodes);
+        nodes = PushTranspose::push_transpose(nodes);
+        let mut ids: Vec<_> = groups.values().copied().collect();
+        ids.sort_unstable(); ids.dedup();
+        let phases: Vec<_> = ids.into_iter().map(|id| PhaseSpec {
+            name: format!("color_{id}"), group_ids: vec![id]
+        }).collect();
+        push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        let nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        let topks: Vec<_> = nodes.iter().enumerate().filter_map(|(i,n)| {
+            let m = n.as_any().downcast_ref::<Map>()?;
+            matches!(m.func.operations[0].0, FnOp::TopKMultihot {..}).then_some((i,m))
+        }).collect();
+        assert_eq!(topks.len(), 1);
+        let (idx, map) = topks[0];
+        let cfg = collect_compute_cfg_for_group(&nodes, &[idx],
+            &[(map.output,0)].into_iter().collect(), &[(map.inputs[0],0)].into_iter().collect());
+        assert!(matches!(&cfg[&map.id], ComputeCfg::TopK {k:4,width:60,..}));
+        println!("QWEN_TOPK_LOWERING_PASS: {} lowered nodes", nodes.len());
+    }
+    fn graph(rows:u32,cols:u32,k:u32,width:u32,mask_width:u32)->ProgramGraph {
+        let dtype=Some(DataType {r#type:Some(Type::F32(F32 {
+            row_size:Some(f32::RowSize::RowStatic(rows)),col_size:Some(f32::ColSize::ColStatic(cols))}))});
+        let mask=Some(DataType {r#type:Some(Type::MultiHot(MultiHot {width:mask_width}))});
+        let op=|id,kind| step_perf_ir_proto::Operation {id,parallel_factor:1,op_type:Some(kind),..Default::default()};
+        ProgramGraph {operators:vec![
+            op(1,OpType::LinearOffChipLoad(LinearOffChipLoad {dtype:dtype.clone(),tile_row:rows,tile_col:cols,n_byte:4,
+                tensor_shape_tiled:vec![2],out_shape_tiled:vec![2],stride:vec![1],par_dispatch:1,..Default::default()})),
+            op(2,OpType::Unarymap(UnaryMap {input_id:1,dtype_a:dtype,dtype_b:mask.clone(),
+                func:Some(ElemtoElemFunc {elem_elem_fn:Some(ElemElemFn::TopkMultihot(TopKMultihot {k,width,..Default::default()}))}),..Default::default()})),
+            op(3,OpType::ConsumerContext(ConsumerContext {input_id:2,dtype:mask,..Default::default()}))],..Default::default()}
+    }
+    #[test]
+    fn topk_parser_lowering_and_configuration_preserve_single_unary_operator() {
+        use crate::hwsim::graph::function::Operation as FnOp;
+        for (cols,width,k) in [(60,60,4),(64,60,4),(128,128,128),(256,256,256),(256,256,1),(1,1,0)] {
+            let nodes=parse_to_nodes_graph(&graph(1,cols,k,width,width));
+            let map=nodes.iter().find_map(|n|n.as_any().downcast_ref::<Map>()).unwrap();
+            assert!(compute_select_channels(&nodes).contains(&map.output));
+            let nodes=Downtiler::downtile_heterogeneous(nodes,16);
+            let maps:Vec<_>=nodes.iter().enumerate().filter_map(|(i,n)|n.as_any().downcast_ref::<Map>().map(|m|(i,m))).collect();
+            assert_eq!(maps.len(),1,"top-k must remain one hardware operator");
+            let (idx,m)=maps[0];
+            assert_eq!(m.tile_size,Some([SymTileDim::Static(1),SymTileDim::Static(1)]));
+            assert!(matches!(m.func.operations[0].0,FnOp::TopKMultihot {k:kk,width:ww,columns:cc,lanes:256,..} if kk==k as usize&&ww==width as usize&&cc==cols as usize));
+            let cfg=collect_compute_cfg_for_group(&nodes,&[idx],&[(m.output,0)].into_iter().collect(),&[(m.inputs[0],0)].into_iter().collect());
+            assert!(matches!(&cfg[&m.id],ComputeCfg::TopK {k:kk,width:ww,..} if *kk==k as usize && *ww==width as usize));
+        }
+    }
+    #[test]
+    fn topk_rejects_unsupported_shapes_and_invalid_parameters() {
+        for (rows,cols,k,width,mask) in [(2,60,4,60,60),(1,257,4,60,60),(1,60,61,60,60),(1,60,4,61,61),(1,60,4,60,59)] {
+            assert!(std::panic::catch_unwind(||parse_to_nodes_graph(&graph(rows,cols,k,width,mask))).is_err());
+        }
+    }
+    #[test]
+    fn topk_lowered_graph_dfsim_child() {
+        let Ok(dir)=std::env::var("TOPK_TEST_HEX_DIR") else {return;};
+        use crate::hwsim::passes::prepack_df_sim::{attach_prepack_df_simulation,PrepackDfSimConfig};
+        let source=if std::env::var("TOPK_DENSE").is_ok() {graph(16,16,1,256,256)} else {graph(1,64,4,60,60)};
+        let mut nodes=Downtiler::downtile_heterogeneous(parse_to_nodes_graph(&source),16);
+        let mut adapters: Vec<Box<dyn crate::hwsim::graph::nodes::Node>>=vec![];
+        for n in &mut nodes {
+            if let Some(reader)=n.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::AddressReader>() {
+                reader.file_path_id=123;
+            }
+            // Emulate an explicit frontend RetileRow, without the compiler hint.
+            if let Some(gather)=n.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::AccumRetile>() {gather.bf16_rows=false;}
+            if let Some(map)=n.as_any_mut().downcast_mut::<Map>() {
+                let middle=ChannelID::new();
+                adapters.push(Box::new(crate::hwsim::graph::nodes::Flatten::new(map.inputs[0],middle,vec![4])));
+                map.inputs[0]=middle;
+            }
+        }
+        nodes.extend(adapters);
+        let mut builder=dam::simulation::ProgramBuilder::default();
+        attach_prepack_df_simulation(&mut builder,&nodes,PrepackDfSimConfig {
+            reader_hex_base_dir:Some(dir.into()),channel_capacity:1,..Default::default()
+        }).unwrap();
+        assert!(builder.initialize(Default::default()).unwrap().run(Default::default()).passed());
+    }
+    #[test]
+    fn topk_end_to_end_lowered_graph_reads_scores_and_prints_oracle_masks() {
+        let cases:serde_json::Value=serde_json::from_str(include_str!("../tests/data/topk_multihot.json")).unwrap();
+        let rows=cases[0]["rows"].as_array().unwrap();
+        let dir=std::env::temp_dir().join(format!("topk-pipeline-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex=rows.iter().flat_map(|r|r["tiles"].as_array().unwrap()).map(|s|s.as_str().unwrap()).collect::<Vec<_>>().join("\n");
+        std::fs::write(dir.join("123.hex"),hex).unwrap();
+        let output=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","simple_step_perf_parser::topk_tests::topk_lowered_graph_dfsim_child","--nocapture"])
+            .env("TOPK_TEST_HEX_DIR",&dir).output().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let stderr=String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(),"stdout={} stderr={stderr}",String::from_utf8_lossy(&output.stdout));
+        let printed:Vec<_>=stderr.lines().filter(|line|line.contains("[hwsim-df Printer]")).collect();
+        assert_eq!(printed.len(),3,"{stderr}");
+        for (i,row) in rows.iter().enumerate() {
+            let mask=u128::from_str_radix(row["mask"].as_str().unwrap(),16).unwrap();
+            assert!(printed[i].contains(&format!("data: {mask}, upper: 0")),"{}",printed[i]);
+            assert!(printed[i].contains(&format!("st: {i}, t_st: {i}")),"{}",printed[i]);
+        }
+        assert!(printed[2].ends_with("End"));
+    }
+    #[test]
+    fn topk_dense_input_skips_gather_and_preserves_high_selector_bits() {
+        let nodes=Downtiler::downtile_heterogeneous(parse_to_nodes_graph(&graph(16,16,1,256,256)),16);
+        assert!(!nodes.iter().any(|n|n.as_any().is::<crate::hwsim::graph::nodes::AccumRetile>()));
+        let cases:serde_json::Value=serde_json::from_str(include_str!("../tests/data/topk_multihot.json")).unwrap();
+        let rows=cases[12]["rows"].as_array().unwrap();
+        let dir=std::env::temp_dir().join(format!("topk-dense-pipeline-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex=rows.iter().map(|r|r["tiles"].as_array().unwrap().iter().rev().map(|s|s.as_str().unwrap()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        std::fs::write(dir.join("123.hex"),hex).unwrap();
+        let output=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","simple_step_perf_parser::topk_tests::topk_lowered_graph_dfsim_child","--nocapture"])
+            .env("TOPK_TEST_HEX_DIR",&dir).env("TOPK_DENSE","1").output().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let stderr=String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(),"stdout={} stderr={stderr}",String::from_utf8_lossy(&output.stdout));
+        let printed:Vec<_>=stderr.lines().filter(|line|line.contains("[hwsim-df Printer]")).collect();
+        assert_eq!(printed.len(),3,"{stderr}");
+        assert!(printed[0].contains(&format!("data: 0, upper: {}",1u128<<127)),"{stderr}");
+        assert!(printed[1].contains("data: 1, upper: 0"),"{stderr}");
+        for i in 0..2 {assert!(printed[i].contains(&format!("st: {i}, t_st: {i}")),"{stderr}");}
+    }
+    #[test]
+    fn topk_wire_tag_matches_step_tl() {
+        use prost::Message;
+        let f=ElemtoElemFunc {elem_elem_fn:Some(ElemElemFn::TopkMultihot(TopKMultihot {k:4,width:60,..Default::default()}))};
+        assert_eq!(f.encode_to_vec(),[0x92,0x02,0x04,0x08,0x04,0x10,0x3c]);
     }
 }

@@ -159,7 +159,12 @@ def check(out: Path, run: Path, expected_context: int = 2048, expected_grid: int
         require(tiles[fid] == writer['tiles'] and ends[fid] == 1,
                 f'writer {fid}: {tiles[fid]}/{writer["tiles"]} tiles, {ends[fid]} Ends')
         writer.update(file_path_id=fid, observed_tiles=tiles[fid], end_count=ends[fid], chiplet=owners[fid])
-    return dict(passed=True, scope='full-layer hardware control/transport completion; not numerical or HBM validation',
+    topk_audit = None
+    if manifest.get('live_topk'):
+        from audit_live_topk import audit as audit_topk
+        topk_audit = audit_topk(out, run)
+        (run/'live-topk-audit.json').write_text(json.dumps(topk_audit,indent=2)+'\n')
+    return dict(passed=True, live_topk=topk_audit, scope='full-layer hardware control/transport completion; not numerical or HBM validation',
                 run=str(run), grid=report['grid'], grid_n=report['grid_n'],
                 instructions=count, execution_cycles=report['execution_cycles'],
                 boundary_transfers=sent, output_tiles=sum(tiles.values()), sinks=list(writers.values()))

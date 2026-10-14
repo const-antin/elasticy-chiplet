@@ -22,7 +22,10 @@ attention capacity for buffers still live from projection. This is compiler
 headroom, not a reduction in physical resource counts.
 This retains four-port checks and pins each host through the buffer's last
 consumer phase; it does not remove buffering or enlarge local link tables.
-The host writes top-k expert IDs to MetadataGen_<id>.npy (see the manifest).
+GPT_OSS_LIVE_TOPK=1 selects experts from the live router.
+GPT_OSS_TOPK_SIM_OVERRIDE=1 preserves the router/selection dependency and k
+selection cycles, then substitutes a reference mask for compact-payload BSV.
+Without live top-k, the host writes expert IDs to MetadataGen_<id>.npy.
 The graph reads them at runtime for both weight selection and live logits.
 All-expert TP shards are serialized; selected experts are never prepacked.
 Bluesim currently uses trigger-only lowering and synthetic tensor data, so
@@ -76,6 +79,7 @@ def build_graph(seed=DEFAULT_SEED):
                          layer_index=index,store_prefix=OUTPUT_STEM,cache_tile_multiple=16,
                          store_routing_weights=False,tensor_parallel=tp,
                          expert_parallel=ep,shard_tile_multiple=16,runtime_expert_indices=True,
+                         live_topk=os.environ.get("GPT_OSS_LIVE_TOPK", "0") == "1",
                          batch_local_projections=os.environ.get('GPT_OSS_BATCH_LOCAL_PROJECTIONS','0')=='1',
                          neighbor_collectives=os.environ.get("GPT_OSS_NEIGHBOR_COLLECTIVES", "0") == "1",
                          reduction_topology=os.environ.get("GPT_OSS_REDUCTION_TOPOLOGY", "tree"),
@@ -86,6 +90,21 @@ def build_graph(seed=DEFAULT_SEED):
                          head_parallel_degree=int(os.environ.get("GPT_OSS_HEAD_PARALLEL", "1")),
                          sequence_parallel_degree=(int(os.environ.get("GPT_OSS_SEQUENCE_PARALLEL", str(64//int(os.environ.get("GPT_OSS_HEAD_PARALLEL", "1")))))
                              if os.environ.get("GPT_OSS_ATTENTION", "flashdecode") == "flashdecode" else None))
+    if result.graph.graph.get('live_topk'):
+        # Expert wave slots follow Shuffle's ascending-ID order, not score order.
+        order = torch.argsort(expected['selected_experts'])
+        expected['routing_weights'] = expected['routing_weights'][:, order]
+        if os.environ.get('GPT_OSS_TOPK_SIM_OVERRIDE', '0') == '1':
+            occupied = {entry['node_id'] for entry in result.manifest}
+            mock_id = next(i for i in range(511, -1, -1) if i not in occupied)
+            topk = next(n for n in result.graph if n.instance_id == result.graph.graph['live_topk']['topk_id'])
+            topk.fn.mock_file = mock_id
+            mask = sum(1 << int(e) for e in expected['selected_experts'])
+            with open(f'{mock_id}.hex', 'w') as sidecar:
+                sidecar.write(f'{mask:064x}\n')
+            result.graph.graph['live_topk'].update(mock_file=mock_id, selection='timed_simulation_override')
+    elif os.environ.get('GPT_OSS_TOPK_SIM_OVERRIDE', '0') == '1':
+        raise ValueError('top-k simulation override requires live top-k')
     phased = os.environ.get('GPT_OSS_PHASED', '0') == '1'
     global PHASE_NAMES
     PHASE_NAMES = None
@@ -114,7 +133,8 @@ def build_graph(seed=DEFAULT_SEED):
         json.dump(dict(config=c.__dict__, context=context, layer_index=index,
                        selected_experts=result.selected_experts,
                        full_model_dimensions=full, cache_tile_multiple=16, hardware_phased=phased,
-                       precision='FP32', routing='runtime host expert-index files; verify live logits',
+                       precision='FP32', routing=result.graph.graph.get('live_topk', {}).get('selection', 'runtime host expert-index files; verify live logits'),
+                       live_topk=result.graph.graph.get('live_topk'),
                        expert_kernel=result.expert_kernel.schedule,
                        flashdecode=result.graph.graph.get("flashdecode"),
                        traffic_bytes=result.traffic_bytes(), streams=result.manifest,

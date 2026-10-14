@@ -292,8 +292,13 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
             format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
                 bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
 
+        ComputeCfg::TopK {input_idx,output_idx,k,width,mock_file} => {
+            let mut bits=(*width as u32)<<9 | *k as u32;
+            if let Some(id)=mock_file {assert!(*id<512);bits |= (1<<27)|((*id as u32)<<18);}
+            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: TOPK_MULTIHOT, input_idx: {}, output_idx: {}, constant: 32'h{:08x} }})",bsv_i32(*input_idx),bsv_i32(*output_idx),bits)
+        },
         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} => {
-            if matches!(opc_tok.as_str(), "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "MUL_CONST_U64" | "TO_CONST_U64") {
+            if matches!(opc_tok.as_str(), "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "MUL_CONST_U64" | "TO_CONST_U64" | "TOPK_MULTIHOT") {
                 assert!(constant.is_finite() && *constant >= 0.0 && *constant <= 65535.0 && constant.fract() == 0.0,
                     "Scalar routing immediate must fit an unsigned 16-bit integer");
                 format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: 16'h{:04x} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), *constant as u16)
@@ -1032,6 +1037,14 @@ endpackage
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn topk_emits_real_unary_opcode_and_raw_width_k_immediate() {
+        let cfg=ComputeCfg::TopK {input_idx:0,output_idx:1,k:4,width:60,mock_file:Some(499)};
+        let emitted=emit_compute_union(&cfg);
+        assert!(emitted.contains("opc: TOPK_MULTIHOT"),"{emitted}");
+        assert!(emitted.contains("32'h0fcc7804"),"{emitted}");
+    }
+
     #[test]
     fn constant_accum_initializer_survives_parser_and_packed_codegen() {
         use crate::proto_driver::proto_headers::step_perf_ir_proto::{self, operation::OpType, accum_func::AccumFn, init_func::InitFn};

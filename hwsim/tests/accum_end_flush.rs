@@ -32,7 +32,7 @@ fn run(rank:u8,input:Vec<Message>,bounded:bool) -> Vec<Message> {
     let (tx,rx)=builder.unbounded::<Message>();
     let (out,recv)=if bounded {builder.bounded::<Message>(1)} else {builder.unbounded::<Message>()};
     builder.add_child(GeneratorContext::new(move || Box::new(data_then_end(input).into_iter()),tx));
-    builder.add_child(Accum::new(rank,|a,b|Tile{data:a.data+b.data},rx,out));
+    builder.add_child(Accum::new(rank,|a,b|Tile{data:a.data+b.data, ..Default::default() },rx,out));
     let values=Arc::new(Mutex::new(Vec::new()));
     builder.add_child(SlowCollector::new(recv,values.clone()));
     assert!(builder.initialize(Default::default()).unwrap().run(RunOptions::default()).passed());

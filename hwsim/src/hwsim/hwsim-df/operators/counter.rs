@@ -68,7 +68,7 @@ impl Counter {
         for i in 0..self.max {
             let last = i + 1 == self.max;
             let t = TaggedTile {
-                tile: Tile { data: i as u128 },
+                tile: Tile { data: i as u128 , ..Default::default() },
                 st: if last { 1 } else { 0 },
                 t_st: 0,
             };
@@ -140,7 +140,7 @@ mod tests {
     }
 
     fn tile_msg(data: u128) -> Message {
-        Message::Tile(TaggedTile { tile: Tile { data }, st: 0, t_st: 0 })
+        Message::Tile(TaggedTile { tile: Tile { data , ..Default::default() }, st: 0, t_st: 0 })
     }
 
     fn triggers_then_end(n: usize) -> Box<dyn Iterator<Item = Message>> {

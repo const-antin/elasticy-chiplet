@@ -47,7 +47,7 @@ typedef struct {
     StopToken rank;
 } FlattenConfig deriving (Bits, FShow, Eq);
 
-typedef 128 MAX_PARTITION;
+typedef 256 MAX_PARTITION;
 
 // Hardware bound on Select's independent scan control contexts (one per
 // hardware sub-tile of a Scan's carried state). Costs ONE BIT per context
@@ -676,6 +676,7 @@ typedef enum {
     MUL_CONST_U64,
     TO_CONST_U64,
     ADD_U64,
+    TOPK_MULTIHOT,
     UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
@@ -685,7 +686,8 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
     // bf16 immediate for tensor *_CONST_* opcodes; raw unsigned immediate
     // for MUL_CONST_U64 and TO_CONST_U64 metadata operations.
-    Bit#(16) constant;
+    // TOPK_MULTIHOT: [17:9]=width, [8:0]=k. Simulation: bit27 enables mock file ID [26:18].
+    Bit#(32) constant;
 } UnaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {

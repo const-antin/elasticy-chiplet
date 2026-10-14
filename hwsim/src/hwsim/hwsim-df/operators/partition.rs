@@ -15,7 +15,7 @@ use crate::hwsim::hwsim_df::{
     data::{Message, TaggedTile, Tile},
     operators::{
         helpers::{advance_on_nothing, enqueue_now, message_stop_rank, wait_until},
-        one_hot_routing::partition_multi_hot_ports,
+        one_hot_routing::partition_multi_hot_ports_wide,
     },
 };
 
@@ -128,8 +128,8 @@ impl Context for Partition {
                     };
                     let d = self.data.dequeue(&self.time).unwrap().data;
                     let ports = match selm {
-                        Message::Tile(t) => partition_multi_hot_ports(
-                            t.tile.data,
+                        Message::Tile(t) => partition_multi_hot_ports_wide(
+                            t.tile,
                             self.min_sel_idx as usize,
                             self.outputs.len(),
                             &self.active,

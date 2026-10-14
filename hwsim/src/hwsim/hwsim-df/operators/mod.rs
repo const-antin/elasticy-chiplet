@@ -105,3 +105,6 @@ pub use shuffle::Shuffle;
 
 mod flatmap_counter;
 pub use flatmap_counter::FlatmapCounter;
+
+pub mod topk_multihot;
+pub use topk_multihot::TopKMultihot;

@@ -157,7 +157,7 @@ impl Context for BigAccumRetile {
                         let novel = ta.tile.data << (shift * self.col as u32);
                         let newtile = tb.tile.data | novel;
                         Message::Tile(TaggedTile {
-                            tile: Tile { data: newtile },
+                            tile: Tile { data: newtile , ..Default::default() },
                             st: ta.st,
                             t_st: ta.t_st,
                         })

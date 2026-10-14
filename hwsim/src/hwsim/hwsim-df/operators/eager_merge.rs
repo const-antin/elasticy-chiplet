@@ -205,12 +205,13 @@ impl EagerMerge {
         }
     }
 
-    fn compute_base(&self, idx: u8, sel_msg: Option<Message>) -> u128 {
+    fn compute_base(&self, idx: u8, sel_msg: Option<Message>) -> Tile {
         let off = self.input_offsets[idx as usize] as u32;
-        let mut base = 1u128 << off;
+        let mut base=Tile::default();
+        if !self.expect_selector[idx as usize] {base.select(off as usize);}
         if self.expect_selector[idx as usize] {
             match sel_msg {
-                Some(Message::Tile(tt)) => base = tt.tile.data,
+                Some(Message::Tile(tt)) => base = tt.tile,
                 Some(_) => panic!("EagerMerge: selector message must be Tile when expect_selector is set"),
                 None => panic!("EagerMerge: missing selector token for index emission (expect_selector lane)"),
             }
@@ -253,7 +254,7 @@ impl EagerMerge {
                 &self.time,
                 &self.out_index,
                 Message::Tile(TaggedTile {
-                    tile: Tile { data: base },
+                    tile: base,
                     st: 0,
                     t_st: 0,
                 }),
@@ -282,7 +283,7 @@ impl EagerMerge {
                 &self.time,
                 &self.out_index,
                 Message::Tile(TaggedTile {
-                    tile: Tile { data: base },
+                    tile: base,
                     st: 0,
                     t_st: 0,
                 }),

@@ -111,7 +111,7 @@ mod tests {
 
     fn tile_msg(data: u128) -> Message {
         Message::Tile(TaggedTile {
-            tile: Tile { data },
+            tile: Tile { data , ..Default::default() },
             st: 0,
             t_st: 0,
         })

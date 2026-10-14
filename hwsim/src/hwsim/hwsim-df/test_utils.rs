@@ -6,7 +6,7 @@ use crate::hwsim::hwsim_df::data::{Message, TaggedTile, Tile};
     
     pub fn tile_msg(val: u128, st: u8, t_st: u8, _end: bool) -> Message {
         Message::Tile(TaggedTile {
-            tile: Tile { data: val },
+            tile: Tile { data: val , ..Default::default() },
             st,
             t_st,
         })

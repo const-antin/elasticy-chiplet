@@ -65,7 +65,7 @@ fn to_f32(t: Tile) -> f32 {
     f32::from_bits(t.data as u32)
 }
 fn from_f32(v: f32) -> Tile {
-    Tile { data: v.to_bits() as u128 }
+    Tile { data: v.to_bits() as u128 , ..Default::default() }
 }
 fn tile_f32(v: f32) -> Message {
     Message::Tile(TaggedTile { tile: from_f32(v), st: 0, t_st: 0 })
@@ -109,7 +109,7 @@ fn ctr_max_stream(counts: Vec<usize>) -> Box<dyn Iterator<Item = Message>> {
     Box::new(
         counts
             .into_iter()
-            .map(|c| Message::Tile(TaggedTile { tile: Tile { data: c as u128 }, st: 0, t_st: 0 }))
+            .map(|c| Message::Tile(TaggedTile { tile: Tile { data: c as u128 , ..Default::default() }, st: 0, t_st: 0 }))
             .chain(std::iter::once(Message::End)),
     )
 }
@@ -448,7 +448,7 @@ fn mul_big_fn(a: Tile) -> Tile { from_f32(to_f32(a) * MASK_BIG) }
 fn limit_stream(n_valid: usize, count: usize, sub_tiles: usize) -> Vec<Message> {
     let msgs: Vec<Message> = (0..count)
         .map(|_| Message::Tile(TaggedTile {
-            tile: Tile { data: n_valid as u128 }, st: 0, t_st: 0,
+            tile: Tile { data: n_valid as u128 , ..Default::default() }, st: 0, t_st: 0,
         }))
         .collect();
     close_last_logical(msgs, sub_tiles)
@@ -536,7 +536,7 @@ fn run_flash_decoding_masked(
         let ix_msgs = close_last_logical(
             (0..t_total)
                 .map(|i| Message::Tile(TaggedTile {
-                    tile: Tile { data: i as u128 }, st: 0, t_st: 0,
+                    tile: Tile { data: i as u128 , ..Default::default() }, st: 0, t_st: 0,
                 }))
                 .collect(),
             c,

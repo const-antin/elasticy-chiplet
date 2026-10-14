@@ -902,6 +902,7 @@ pub enum AccumRetileAxis {
 /// Single-stream retile accumulator (hardware `AccumRetile` / column gather), not a binary [`Accum`].
 #[derive(Debug, Clone)]
 pub struct AccumRetile {
+    pub bf16_rows: bool,
     pub input: EdgeID,
     pub output: EdgeID,
     pub rank: usize,
@@ -922,6 +923,7 @@ impl AccumRetile {
         axis: AccumRetileAxis,
     ) -> Self {
         Self {
+            bf16_rows: false,
             input,
             output,
             rank,
@@ -942,6 +944,7 @@ impl AccumRetile {
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {
+            bf16_rows: false,
             input,
             output,
             rank,

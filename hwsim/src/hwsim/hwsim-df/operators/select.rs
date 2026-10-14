@@ -206,7 +206,7 @@ impl Select {
                 &self.time,
                 ix,
                 Message::Tile(TaggedTile {
-                    tile: Tile { data: (step * self.num_contexts + ctx) as u128 },
+                    tile: Tile { data: (step * self.num_contexts + ctx) as u128 , ..Default::default() },
                     st: like.st,
                     t_st: like.t_st,
                 }),
@@ -485,7 +485,7 @@ mod tests {
 
     fn tile_msg(data: u128) -> Message {
         Message::Tile(TaggedTile {
-            tile: Tile { data },
+            tile: Tile { data , ..Default::default() },
             st: 0,
             t_st: 0,
         })
@@ -563,7 +563,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        let init = TaggedTile { tile: Tile { data: 100 }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: 100 , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
@@ -605,7 +605,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        let init = TaggedTile { tile: Tile { data: 42 }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: 42 , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
@@ -655,7 +655,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        let init = TaggedTile { tile: Tile { data: 100 }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: 100 , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
@@ -703,7 +703,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        let init = TaggedTile { tile: Tile { data: 100 }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: 100 , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
@@ -752,7 +752,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        let init = TaggedTile { tile: Tile { data: init_val }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: init_val , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new_with_contexts(r_ctr, init, r_trig, r_fb, s_out, num_contexts));
 
         let initialized = pb
@@ -869,7 +869,7 @@ mod tests {
         ));
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        let init = TaggedTile { tile: Tile { data: 0 }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: 0 , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new_with_contexts(r_ctr, init, r_trig, r_fb, s_out, 2));
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -919,7 +919,7 @@ mod tests {
         let got_ix = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
         pb.add_child(Collector::new(r_ix, got_ix.clone()));
-        let init = TaggedTile { tile: Tile { data: init_val }, st: 0, t_st: 0 };
+        let init = TaggedTile { tile: Tile { data: init_val , ..Default::default() }, st: 0, t_st: 0 };
         pb.add_child(Select::new_with_contexts_and_index(
             r_ctr, init, r_trig, r_fb, s_out, num_contexts, s_ix,
         ));

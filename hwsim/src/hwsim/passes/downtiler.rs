@@ -1228,6 +1228,11 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     let mut queue: Vec<ChannelID> = Vec::new();
 
     for n in nodes.iter() {
+        if let Some(map) = n.as_any().downcast_ref::<nodes::Map>() {
+            if matches!(map.func.operations.first().map(|(op, _)| op), Some(Operation::TopKMultihot { .. })) {
+                if sel_chs.insert(map.output) { queue.push(map.output); }
+            }
+        }
         if let Some(sh) = n.as_any().downcast_ref::<nodes::Shuffle>() {
             for ch in [sh.index, sh.index_output] { if sel_chs.insert(ch) { queue.push(ch); } }
         }
@@ -1544,7 +1549,9 @@ impl<'a> Downtiler<'a> {
             let orig_meta = n.get_meta();
             let downtiled_out_shape: Option<Vec<SymTileDim>> = orig_meta.out_shape.as_ref().map(|pre_shape| {
                 let is_accum = n.as_any().downcast_ref::<nodes::Accum>().is_some();
-                if is_accum {
+                let is_topk = n.as_any().downcast_ref::<nodes::Map>().is_some_and(|m|
+                    matches!(m.func.operations.first().map(|(op, _)| op), Some(Operation::TopKMultihot { .. })));
+                if is_accum || is_topk {
                     pre_shape.clone()
                 } else if let Some(ts) = n.get_tile_size() {
                     let new_dim = downtiler.scale_shape(&ts);
@@ -2585,6 +2592,40 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
         match &node.func.operations[0].0 {
+            Operation::TopKMultihot { k, width, columns, mock_file, .. } => {
+                assert_eq!(node.inputs.len(), 1, "TopKMultihot is unary");
+                assert!(self.hardware_tile_size == 16, "TopKMultihot currently targets 16-column hardware rows");
+                assert!(*width > 0 && *width <= *columns && *columns <= 256 && *k <= *width);
+                let input_shape = self.get_original_shape_of_input(node.inputs[0]).expect("TopKMultihot input shape");
+                assert!(mock_file.is_none() || ctx.pf==1, "Mock TopK currently requires parallel factor 1; use per-lane files for replicated operators");
+                let already_dense=input_shape[0]!=SymTileDim::Static(1);
+                if already_dense {assert_eq!(input_shape[1],SymTileDim::Static(16));}
+                for par_idx in 0..ctx.pf {
+                    let mut copy = node.clone();
+                    ctx.wire_copy(&mut copy, par_idx);
+                    copy.tile_size = Some([SymTileDim::Static(1), SymTileDim::Static(1)]);
+                    copy.func.operations[0].0 = Operation::TopKMultihot {
+                        k: *k, width: *width, columns: *columns, lanes: 256, mock_file: *mock_file,
+                    };
+                    // Pack low physical rows into one dense 16x16 tile. The
+                    // gather removes the two physical subdivision ranks.
+                    let packed = ChannelID::new();
+                    if already_dense {
+                        let middle=ChannelID::new();
+                        result.push(Box::new(nodes::Flatten::new_with_tile_size(copy.inputs[0],middle,vec![1],input_shape.clone())) as Box<dyn Node>);
+                        result.push(Box::new(nodes::Flatten::new_with_tile_size(middle,packed,vec![1],input_shape.clone())) as Box<dyn Node>);
+                    } else {
+                        let mut gather = nodes::AccumRetile::new_with_tile_size(
+                            copy.inputs[0], packed, 2, 16, nodes::AccumRetileAxis::Row,
+                            [SymTileDim::Static(16), SymTileDim::Static(16)]);
+                        gather.bf16_rows = true;
+                        result.push(Box::new(gather) as Box<dyn Node>);
+                    }
+                    copy.inputs[0] = packed;
+                    result.push(Box::new(copy) as Box<dyn Node>);
+                }
+                Box::new(result)
+            }
             Operation::Add(_, _)
             | Operation::Sub(_, _)
             | Operation::Mul(_, _)

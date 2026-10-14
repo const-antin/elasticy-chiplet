@@ -1434,7 +1434,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
     }
 
     fn tagged(data: u128, st: u8, t_st: u8) -> TaggedTile {
-        TaggedTile {tile: Tile {data}, st, t_st}
+        TaggedTile {tile: Tile {data, ..Default::default() }, st, t_st}
     }
 
     #[test]

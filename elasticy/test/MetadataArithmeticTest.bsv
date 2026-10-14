@@ -25,6 +25,9 @@ module mkMetadataArithmeticTest(Empty);
             5: return tuple4(TO_CONST_U64, 65535, 90, 65535);
             // Tensor stubs retain whole tiles and ignore tensor immediates.
             6: return tuple4(MUL_CONST_BF16, 4, (1 << 100) | 6, (1 << 100) | 6);
+            8: return tuple4(U64_TO_MULTIHOT,0,255,1<<255);
+            9: return tuple4(MULTIHOT_TO_U64,0,1<<255,255);
+            10: return tuple4(MULTIHOT_TO_U64,0,(1<<255)|(1<<128),128);
             default: return tuple4(ID, 0, (1 << 100) | 90, (1 << 100) | 90);
         endcase
     endfunction
@@ -36,7 +39,7 @@ module mkMetadataArithmeticTest(Empty);
     rule configure (!configured);
         match {.opc, .constant, .input_tile, .expected} = fixture(test_case);
         unary.set_new_config(tagged Valid tagged Tag_UnaryMap UnaryMapConfig {
-            opc: opc, input_idx: 0, output_idx: 0, constant: constant});
+            opc: opc, input_idx: 0, output_idx: 0, constant: zeroExtend(constant)});
         configured <= True;
     endrule
     rule send (configured);
@@ -60,8 +63,8 @@ module mkMetadataArithmeticTest(Empty);
         if (binary_alu.compute_binary(x, y, binary_op) != binary_expected)
             $fatal(1, "metadata binary case %0d failed", test_case);
         unary.send.ack;
-        if (test_case == 7) begin
-            $display("METADATA_ARITHMETIC_PASS 8 cases, wrapping u64 and preserved tensor stubs");
+        if (test_case == 10) begin
+            $display("METADATA_ARITHMETIC_PASS 11 cases, wrapping u64 and preserved tensor stubs");
             $finish(0);
         end
         test_case <= test_case + 1;

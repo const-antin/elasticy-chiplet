@@ -23,7 +23,7 @@ impl ScalarUnaryOp {
         Tile { data: match self {
             Self::ToConst(value) => value,
             Self::MulConstant(value) => (tile.data as u64).wrapping_mul(value),
-        } as u128 }
+        } as u128 , ..Default::default() }
     }
 }
 
@@ -99,13 +99,13 @@ mod scalar_routing_tests {
     fn scalar_metadata_unary_preserves_tokens_and_end() {
         let mut pb = ProgramBuilder::default();
         let (s0,r0) = pb.bounded(1); let (s1,r1) = pb.bounded(1); let (s2,r2) = pb.bounded(1);
-        let input = vec![Message::Tile(TaggedTile { tile: Tile { data: 99 }, st: 2, t_st: 3 }), Message::End];
+        let input = vec![Message::Tile(TaggedTile { tile: Tile { data: 99 , ..Default::default() }, st: 2, t_st: 3 }), Message::End];
         pb.add_child(GeneratorContext::new(move || Box::new(input.clone().into_iter()),s0));
         pb.add_child(UnaryMap::new_scalar(ScalarUnaryOp::ToConst(7),r0,s1));
         pb.add_child(UnaryMap::new_scalar(ScalarUnaryOp::MulConstant(4),r1,s2));
         let got = Arc::new(Mutex::new(Vec::new())); pb.add_child(Collector::new(r2,got.clone()));
         assert!(pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap().run(RunOptions::default()).passed());
-        assert_eq!(*got.lock().unwrap(),vec![Message::Tile(TaggedTile {tile:Tile {data:28},st:2,t_st:3}),Message::End]);
-        assert_eq!(ScalarUnaryOp::MulConstant(2).apply(Tile {data:u64::MAX as u128}).data,u64::MAX.wrapping_mul(2) as u128);
+        assert_eq!(*got.lock().unwrap(),vec![Message::Tile(TaggedTile {tile:Tile {data:28, ..Default::default() },st:2,t_st:3}),Message::End]);
+        assert_eq!(ScalarUnaryOp::MulConstant(2).apply(Tile {data:u64::MAX as u128, ..Default::default() }).data,u64::MAX.wrapping_mul(2) as u128);
     }
 }

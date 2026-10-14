@@ -341,7 +341,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn tile(value: u128, st: u8) -> Message {
-        Message::Tile(TaggedTile { tile: Tile { data: value }, st, t_st: 0 })
+        Message::Tile(TaggedTile { tile: Tile { data: value , ..Default::default() }, st, t_st: 0 })
     }
 
     #[test]
@@ -368,7 +368,7 @@ mod tests {
             data.push(Message::End);
             expected.push(Message::End);
             builder.add_child(GeneratorContext::new(move || Box::new(data.clone().into_iter()), send));
-            builder.add_child(TiledReshape::new(chunks, 1, 1, Tile { data: 0 }, input, output));
+            builder.add_child(TiledReshape::new(chunks, 1, 1, Tile { data: 0 , ..Default::default() }, input, output));
             let actual = Arc::new(Mutex::new(Vec::new()));
             builder.add_child(Collector::new(recv, actual.clone()));
             let result = builder.initialize(InitializationOptionsBuilder::default().build().unwrap())

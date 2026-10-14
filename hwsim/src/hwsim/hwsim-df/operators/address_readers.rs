@@ -95,6 +95,26 @@ pub fn linear_address_reader_tile_count(
     derive_meta(out_shape, dynamic_default).total_tiles
 }
 
+/// Low word first in memory; textual hex remains conventional most-significant first.
+/// Accept up to 256 bits so a full 16-lane BF16 row reaches TOPK_MULTIHOT.
+pub fn load_hex_tile_lines(path: &Path) -> Result<Vec<Tile>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    text.lines().filter_map(|line| {
+        let line = line.split("//").next().unwrap().split('#').next().unwrap().trim();
+        if line.is_empty() { return None; }
+        let hex = line.strip_prefix("0x").or_else(|| line.strip_prefix("0X")).unwrap_or(line);
+        Some((|| {
+            if hex.is_empty() { return Err("empty hex tile".to_string()); }
+            if hex.len() > 1024 { return Err("hex tile exceeds 4096 bits".to_string()); }
+            let mut tile=Tile::default();
+            for (i, chunk) in hex.as_bytes().rchunks(32).enumerate() {
+                tile.set_word(i,u128::from_str_radix(std::str::from_utf8(chunk).map_err(|e|e.to_string())?,16).map_err(|e|e.to_string())?);
+            }
+            Ok(tile)
+        })())
+    }).collect()
+}
+
 /// DF-sim out shape: when the last tiled axis has extent > 1, prepend a leading `1` so DAM
 /// `derive_meta` / stop-token walking matches BSV (same rule as [`LinearAddressReader::new`]).
 pub fn normalize_reader_out_shape(
@@ -247,7 +267,7 @@ pub struct LinearAddressReader {
     dynamic_default: usize,
     /// When set, `init` loads `{path}` and checks line count vs tile count.
     hex_path: Option<PathBuf>,
-    payloads: Vec<u128>,
+    payloads: Vec<Tile>,
     output: Sender<Message>,
 }
 
@@ -275,7 +295,7 @@ impl LinearAddressReader {
 impl Context for LinearAddressReader {
     fn init(&mut self) {
         if let Some(ref p) = self.hex_path {
-            self.payloads = load_hex_u128_lines(p).unwrap_or_else(|e| {
+            self.payloads = load_hex_tile_lines(p).unwrap_or_else(|e| {
                 panic!("LinearAddressReader: failed to load {}: {e}", p.display())
             });
             let meta = derive_meta(&self.out_shape, self.dynamic_default);
@@ -307,14 +327,14 @@ impl Context for LinearAddressReader {
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
             let will_done = at_fin;
 
-            let data = self.payloads.get(tile_i).copied().unwrap_or(0);
+            let tile = self.payloads.get(tile_i).copied().unwrap_or_default();
             tile_i += 1;
 
             enqueue_now(
                 &self.time,
                 &self.output,
                 Message::Tile(TaggedTile {
-                    tile: Tile { data },
+                    tile,
                     st,
                     t_st: lt_stop,
                 }),

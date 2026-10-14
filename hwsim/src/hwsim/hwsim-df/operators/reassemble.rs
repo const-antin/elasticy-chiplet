@@ -80,7 +80,7 @@ mod tests {
     use dam::utility_contexts::{CheckerContext, GeneratorContext};
 
     fn tile(data: u128, st: u8) -> Message {
-        Message::Tile(TaggedTile { tile: Tile { data }, st, t_st: 1 })
+        Message::Tile(TaggedTile { tile: Tile { data , ..Default::default() }, st, t_st: 1 })
     }
 
     #[test]
@@ -286,15 +286,13 @@ impl Context for Reassemble {
                     let st_add;
                     let ports = match &el_sel.data {
                         Message::Tile(t) => {
-                            let bits = t.tile.data;
-                            if bits == 0 {
+                            let bits = t.tile;
+                            if bits.data == 0 && bits.upper == 0 {
                                 panic!("Reassemble: selector Tile.data must have at least one bit set");
                             }
                             let mut ps = Vec::new();
-                            let mut remaining = bits;
-                            while remaining != 0 {
-                                let g = remaining.trailing_zeros() as usize;
-                                remaining &= remaining - 1;
+                            for g in 0..256 {
+                                if !bits.selected(g) {continue;}
                                 if let Some(p) = reassemble_port(
                                     g,
                                     self.inputs.len(),

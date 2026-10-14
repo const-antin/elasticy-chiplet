@@ -11,6 +11,8 @@ def main():
  p.add_argument('--seed-selection',type=Path)
  p.add_argument('--latencies',type=int,nargs='+',default=[1,2,4,8,16])
  p.add_argument('--jobs',type=int,default=12)
+ p.add_argument('--source',type=Path,default=Path('example/out/neighbor_sweep_128k_g8_streaming_masks'))
+ p.add_argument('--live-topk',action='store_true')
  a=p.parse_args(); out=a.results.resolve();out.mkdir(parents=True,exist_ok=True)
  assert len(set(a.latencies))==len(a.latencies) and set(a.latencies)<={1,2,4,8,16}
  gate=json.loads((a.validation_root/'validation.json').read_text())
@@ -57,7 +59,7 @@ def main():
   save(state='running',model_selection=str(selection),model_sha256=hashlib.sha256((build/'model.json').read_bytes()).hexdigest())
   for latency in a.latencies:
    point=f'g8_bw1-1_lat{latency}';save(current_point=point)
-   run([sys.executable,'-u','scripts/run_neighbor_decode_sweep.py','--extra-latencies','--point',point,'--source','example/out/neighbor_sweep_128k_g8_streaming_masks','--results',str(out)],out/f'{point}-launcher.log')
+   run([sys.executable,'-u','scripts/run_neighbor_decode_sweep.py','--extra-latencies','--point',point,'--source',str(a.source),'--results',str(out),*(['--live-topk'] if a.live_topk else [])],out/f'{point}-launcher.log')
   save(state='finished',finished=time.time())
  except BaseException as e:
   save(state='failed',error=repr(e),finished=time.time());raise

@@ -1,6 +1,7 @@
 
 import Types::*;
 import ALU::*;
+import Assert::*;
 import Vector::*;
 import Parameters::*;
 import FIFOF::*;
@@ -10,6 +11,9 @@ import StmtFSM::*;
 import FShow::*;
 import CommitIfc::*;
 import Connectable::*;
+`ifndef SYNTHESIS
+import PathForId::*;
+`endif
 
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
@@ -34,22 +38,56 @@ module mkUnaryMap#(
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
-    Reg#(Bit#(16)) constant <- mkReg(0);
+    Reg#(Bit#(32)) constant <- mkReg(0);
     
+    Vector#(4,TopKTree64) topk_trees <- replicateM(mkTopKTree64);
     PulseWire dequeued <- mkPulseWire;
+    Reg#(Bit#(256)) topk_mask <- mkReg(0);
+    Reg#(UInt#(9)) topk_remaining <- mkReg(0);
+    Reg#(Bool) topk_selecting <- mkReg(False);
+    // Polling send/ack must not preempt a start while no result is ready.
+    Reg#(Bool) topk_ready[2] <- mkCReg(2, False);
+`ifndef SYNTHESIS
+    Reg#(File) mock_file <- mkReg(InvalidFile);
+    Reg#(Bool) topk_trace_emitted <- mkReg(False);
+    Reg#(Bit#(256)) mock_mask <- mkReg(0);
+    function ActionValue#(Bit#(256)) readMock(File f, UInt#(9) width, UInt#(9) k);
+        actionvalue
+            Bit#(256) mask=0;
+            for (Integer i=0; i<64; i=i+1) begin
+                let c <- $fgetc(f);
+                Bool valid=(c>=48 && c<=57)||(c>=65 && c<=70)||(c>=97 && c<=102);
+                if (!valid) $fatal(1,"TopK mock: expected 64 hex digits, file exhausted or malformed");
+                Bit#(4) digit=truncate(pack(c>=97 ? c-87 : c>=65 ? c-55 : c-48));
+                mask=(mask<<4)|zeroExtend(digit);
+            end
+            let nl <- $fgetc(f);
+            if (nl != 10) $fatal(1,"TopK mock: expected newline after 64 digits");
+            UInt#(9) count=0;
+            for (Integer i=0;i<256;i=i+1) begin
+                if (mask[i]==1) begin
+                    count=count+1;
+                    if (fromInteger(i)>=width) $fatal(1,"TopK mock bit outside width");
+                end
+            end
+            if(count!=k) $fatal(1,"TopK mock cardinality differs from k");
+            return mask;
+        endactionvalue
+    endfunction
+`endif
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED);
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& opc != TOPK_MULTIHOT);
         if (input_message.body matches tagged Tag_Data .inner_tuple) begin
             let data = tpl_1(inner_tuple);
             let st = tpl_2(inner_tuple);
             let t_st = tpl_3(inner_tuple);
             if (data matches tagged Tag_Tile .in_tile) begin
                 let out = (opc == MUL_CONST_U64 || opc == TO_CONST_U64)
-                    ? compute_u64_unary(in_tile, opc, constant)
+                    ? compute_u64_unary(in_tile, opc, truncate(constant))
                     : compute_unary(in_tile, opc);
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile out, st, t_st),
@@ -65,9 +103,116 @@ module mkUnaryMap#(
     endrule
 
 
+    // The upstream commit interface holds the dense score tile stable until
+    // our output is acknowledged. Only the selected mask and counter are stored.
+    rule topk_start (!reconfiguring && configured == CONFIGURED && opc == TOPK_MULTIHOT
+                    && !topk_selecting && !topk_ready[0]
+                    &&& input_message.body matches tagged Tag_Data {.payload, .st, .t_st}
+                    &&& payload matches tagged Tag_Tile .in_tile);
+        UInt#(9) width=unpack(constant[17:9]);
+        UInt#(9) k=unpack(constant[8:0]);
+        Bool check_scores=True;
+`ifndef SYNTHESIS
+        // Compact timing payloads are not BF16 scores. File-overridden TopK
+        // still executes all k selection cycles, but only its file mask is used.
+        if(constant[27]==1 && valueOf(SizeOf#(Tile))<4096) check_scores=False;
+`endif
+        for(Integer i=0;i<256;i=i+1) begin
+            Bit#(16) score=truncate(in_tile>>(16*i));
+            if(check_scores && fromInteger(i)<width) dynamicAssert(!topk_bf16_nan(score),"TOPK NaN score");
+        end
+`ifndef SYNTHESIS
+        topk_trace_emitted <= False;
+        let ticks <- $time;
+        $display("[TOPK_TRACE CC:%0d event:start k:%0d width:%0d override:%0d]", ticks/10,k,width,constant[27]);
+`endif
+        topk_mask<=0;
+        topk_remaining<=k;
+        topk_selecting<=k!=0;
+        topk_ready[0]<=k==0;
+`ifndef SYNTHESIS
+        if (constant[27]==1) begin
+            let m <- readMock(mock_file,width,k);
+            mock_mask<=m;
+        end
+`endif
+    endrule
+
+    rule topk_end (!reconfiguring && configured == CONFIGURED && opc == TOPK_MULTIHOT
+                  && !topk_selecting && !topk_ready[0]
+                  &&& input_message.body matches tagged Tag_EndToken);
+        output_message<=tagged Valid input_message;
+    endrule
+
+    rule topk_select (!reconfiguring && configured == CONFIGURED && opc == TOPK_MULTIHOT
+                     && topk_selecting
+                     &&& input_message.body matches tagged Tag_Data {.payload, .st, .t_st}
+                     &&& payload matches tagged Tag_Tile .in_tile);
+        Vector#(4,TopKCandidate) winners=newVector;
+        UInt#(9) width=unpack(constant[17:9]);
+        for(Integer bank=0;bank<4;bank=bank+1) begin
+            Vector#(64,TopKCandidate) candidates=newVector;
+            for(Integer lane=0;lane<64;lane=lane+1) begin
+                Integer i=bank*64+lane;
+                candidates[lane]=TopKCandidate {valid:fromInteger(i)<width && topk_mask[i]==0,
+                    score:truncate(in_tile>>(16*i)),index:fromInteger(i)};
+            end
+            winners[bank]=topk_trees[bank].maximum(candidates);
+        end
+        let winner=topk_choose(topk_choose(winners[0],winners[1]),topk_choose(winners[2],winners[3]));
+        topk_mask<=winner.valid ? topk_mask | (256'b1<<winner.index) : topk_mask;
+        topk_remaining<=topk_remaining-1;
+        if(topk_remaining==1) begin
+            topk_selecting<=False;
+            topk_ready[0]<=True;
+        end
+    endrule
+
+    rule topk_output (!reconfiguring && configured == CONFIGURED && opc == TOPK_MULTIHOT
+                     && topk_ready[0]
+                     &&& input_message.body matches tagged Tag_Data {.payload, .st, .t_st});
+        Bit#(256) mask=topk_mask;
+`ifndef SYNTHESIS
+        if(constant[27]==1) mask=mock_mask;
+        if (!topk_trace_emitted) begin
+            let ticks <- $time;
+            $display("[TOPK_TRACE CC:%0d event:result mask:%h]",ticks/10,mask);
+            topk_trace_emitted <= True;
+        end
+`endif
+        output_message<=tagged Valid ChannelMessage {
+            body:tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(mask),st,t_st),id:input_message.id};
+    endrule
+
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
+`ifndef SYNTHESIS
+        if(mock_file!=InvalidFile) $fclose(mock_file);
+        File next_mock_file=InvalidFile;
+`endif
+        topk_mask <= 0;
+        topk_remaining <= 0;
+        topk_selecting <= False;
+        topk_ready[0] <= False;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
+            if (x.opc == TOPK_MULTIHOT) begin
+                UInt#(9) width = unpack(x.constant[17:9]);
+                UInt#(9) k = unpack(x.constant[8:0]);
+                dynamicAssert(width > 0 && width <= 256 && k <= width, "Invalid TOPK_MULTIHOT configuration");
+            end
+            Bool scores_available=valueOf(SizeOf#(Tile))>=4096;
+`ifndef SYNTHESIS
+            // Only an explicit simulation override permits compact payloads.
+            if(x.constant[27]==1) scores_available=True;
+`endif
+            if(x.opc==TOPK_MULTIHOT) dynamicAssert(scores_available,"Real dense TopK requires SIM_SCALAR_BITS=16");
+`ifndef SYNTHESIS
+                if(x.opc==TOPK_MULTIHOT && x.constant[27]==1) begin
+                    let f <- $fopen(pathForId(unpack(x.constant[26:18])),"r");
+                    if(f==InvalidFile) $fatal(1,"Cannot open TopK mock file");
+                    next_mock_file=f;
+                end
+`endif
             opc <= x.opc;
             constant <= x.constant;
             configured <= CONFIGURED;
@@ -75,7 +220,10 @@ module mkUnaryMap#(
         end else begin 
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
-        end 
+        end
+`ifndef SYNTHESIS
+        mock_file<=next_mock_file;
+`endif
     endmethod
     
     interface RecvCommit recv;
@@ -91,6 +239,15 @@ module mkUnaryMap#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
+`ifndef SYNTHESIS
+                if(opc==TOPK_MULTIHOT && constant[27]==1) begin
+                    let c <- $fgetc(mock_file);
+                    if(c != -1) $fatal(1,"Unused TopK mock masks");
+                end
+`endif
+            end
+            if (opc == TOPK_MULTIHOT && topk_ready[1]) begin
+                topk_ready[1] <= False;
             end
             dequeued.send();
         endmethod

@@ -43,7 +43,7 @@ module mkReassemble#(
     Reg#(StopToken) hold_rank <- mkReg(0);
 
     // Multi-hot sequential lock-and-drain state.
-    Reg#(Bit#(128)) rg_mask <- mkReg(0);
+    Reg#(Bit#(256)) rg_mask <- mkReg(0);
     Reg#(Maybe#(UInt#(TLog#(NUM_PORTS)))) rg_locked <- mkReg(tagged Invalid);
     Reg#(StopToken) rg_st_add <- mkReg(0);
 
@@ -119,12 +119,14 @@ module mkReassemble#(
     // hwsim-df/operators/reassemble.rs). At each halving step we prefer the
     // LOWER half when it has any bit set, only falling back to (and
     // offsetting into) the upper half when the lower half is entirely zero.
-    function Maybe#(UInt#(8)) firstOne128(Bit#(128) x);
+    function Maybe#(UInt#(8)) firstOne128(Bit#(256) x);
         let rv = tagged Invalid;
         if (x != 0) begin
             UInt#(8) pos = 0;
-            Bit#(64) w64 = (x[63:0] != 0) ? x[63:0] : x[127:64];
-            if (x[63:0] == 0) pos = pos + 64;
+            Bit#(128) w128=(x[127:0]!=0)?x[127:0]:x[255:128];
+            if(x[127:0]==0) pos=128;
+            Bit#(64) w64=(w128[63:0]!=0)?w128[63:0]:w128[127:64];
+            if(w128[63:0]==0) pos=pos+64;
             Bit#(32) w32 = (w64[31:0] != 0) ? w64[31:0] : w64[63:32];
             if (w64[31:0] == 0) pos = pos + 32;
             Bit#(16) w16 = (w32[15:0] != 0) ? w32[15:0] : w32[31:16];
@@ -170,7 +172,7 @@ module mkReassemble#(
                     if (b == 0) begin
                         bucket_lo = idx_lo_val;
                     end else begin
-                        UInt#(7) temp = partition_indices_val[b - 1];
+                        UInt#(8) temp = partition_indices_val[b - 1];
                         bucket_lo = unpack(zeroExtend(pack(temp)));
                     end
                     if (truncate(b) == unpack(pack(num_inputs_val)) - 1) begin
@@ -253,7 +255,7 @@ module mkReassemble#(
                     rg_locked <= tagged Valid np;
                     pick_bit_now.send();
                 end
-                rg_mask <= rg_mask & ~(128'b1 << pos);
+                rg_mask <= rg_mask & ~(256'b1 << pos);
             end
         end else if (!isValid(rg_locked) &&& rg_mask == 0 &&&
                      select_message matches tagged Valid .sel_msg &&&

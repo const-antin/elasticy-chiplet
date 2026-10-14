@@ -20,14 +20,14 @@
 //!   optional slice passed into the phased df-sim harness (`run_phased_hwsim_df_sim`).
 //!
 //! ## Limitations (v1)
-//! - **Tile payload**: [`crate::hwsim::hwsim_df::data::Tile`] carries a 128-bit `data` field. **Linear address
+//! - **Tile payload**: [`crate::hwsim::hwsim_df::data::Tile`] carries 256 bits (`data` low, `upper` high), enough for one BF16 row. **Linear address
 //!   readers** optionally load `{file_path_id}.hex` (one hex word per line) when `file_path_id != 0`.
 //!   Paths are resolved under [`PrepackDfSimConfig::reader_hex_base_dir`] when set; otherwise relative to the process cwd.
 //!   **Partition** uses **multi-hot** masks in `Tile.data` (each set bit selects an output).
 //!   **Reassemble** expects a **one-hot** selector (`Tile.data`).
 //!   Other ops often still use zero payloads where modeled as stubs ([`UnaryMap`], etc.).
 //! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`]. IR `Parallelize` attaches to DAM `Parallelize`; IR `Deparallelize` attaches to DAM `Serialize` (lockstep per-row merge, matching `parallelize_then_serialize` in `parallelize.rs` tests). STeP-level `StepParallelize`/`StepDeparallelize` attach to their own dedicated DAM ops (`StepParallelize`/`StepDeparallelize`), which hold/lock onto one lane at a time based on `st >= rank` instead of Parallelize's odometer or Serialize's lockstep rows.
-//! - **`Map`**: unary uses [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
+//! - **`Map`**: `TOPK_MULTIHOT` executes BF16 row selection numerically; other unary maps use [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
 //! - **`Accum`** (single input stream): [`crate::hwsim::hwsim_df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
 //! - **`Flatten`**: each [`crate::hwsim::hwsim_df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
 
@@ -197,7 +197,7 @@ fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
         Some(Scalar::FP32(f)) => f.to_bits() as u128,
         None => 0u128,
     };
-    Tile { data }
+    Tile { data , ..Default::default() }
 }
 
 /// When `Some(dir)`, linear readers look for `{dir}/{file_path_id}.hex` instead of `{file_path_id}.hex` from cwd.
@@ -432,11 +432,11 @@ impl std::fmt::Display for PrepackDfSimError {
 impl std::error::Error for PrepackDfSimError {}
 
 fn multihot_to_u64(t: Tile) -> Tile {
-    assert!(t.data.count_ones() <= 1, "Scalar routing conversion requires a one-hot mask");
-    Tile { data: if t.data == 0 { 0 } else { t.data.trailing_zeros() as u128 } }
+    assert!(t.data.count_ones()+t.upper.count_ones() <= 1, "Scalar routing conversion requires a one-hot mask");
+    Tile { data: if t.data != 0 {t.data.trailing_zeros() as u128} else if t.upper != 0 {128+t.upper.trailing_zeros() as u128} else {0} , ..Default::default() }
 }
 fn u64_to_multihot(t: Tile) -> Tile {
-    Tile { data: if t.data < 128 { 1u128 << t.data } else { 0 } }
+    let mut mask=Tile::default(); if t.data<256 {mask.select(t.data as usize);} mask
 }
 
 fn scalar_routing_map(m: &Map) -> bool {
@@ -454,7 +454,7 @@ fn scalar_unary_op(m: &Map) -> Option<ScalarUnaryOp> {
 }
 
 fn scalar_add_u64(a: Tile, b: Tile) -> Tile {
-    Tile { data: (a.data as u64).wrapping_add(b.data as u64) as u128 }
+    Tile { data: (a.data as u64).wrapping_add(b.data as u64) as u128 , ..Default::default() }
 }
 
 fn scalar_binary_add(m: &Map) -> bool {
@@ -495,6 +495,7 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::ToConstInt(_) => "ToConstInt",
         Operation::MultihotToU64(_) => "MultihotToU64",
         Operation::U64ToMultihot(_) => "U64ToMultihot",
+        Operation::TopKMultihot { .. } => "TopKMultihot",
         Operation::Identity(_) => "Identity",
         Operation::Modulo(_, _) => "Modulo",
         Operation::Matmul(_, _) => "Matmul",
@@ -675,6 +676,22 @@ pub fn attach_prepack_df_simulation<'a>(
     cfg: PrepackDfSimConfig,
 ) -> Result<(), PrepackDfSimError> {
     validate_single_producer(nodes)?;
+
+    // RetileRow explicitly written by the frontend also feeds dense numerical
+    // TopK. Follow rank-only adapters so it gets BF16 packing rather than the
+    // legacy opaque-word structural retile model.
+    let mut topk_score_edges: HashSet<ChannelID> = nodes.iter().filter_map(|n| n.as_any().downcast_ref::<Map>())
+        .filter(|m| matches!(m.func.operations.first().map(|(op,_)|op),Some(Operation::TopKMultihot {..})))
+        .flat_map(|m|m.inputs.iter().copied()).collect();
+    loop {
+        let before=topk_score_edges.len();
+        for n in nodes {
+            if let Some(f)=n.as_any().downcast_ref::<Flatten>() {
+                if topk_score_edges.contains(&f.output) {topk_score_edges.insert(f.input);}
+            }
+        }
+        if topk_score_edges.len()==before {break;}
+    }
 
     let mut edges = HashSet::new();
     for n in nodes {
@@ -1128,7 +1145,7 @@ pub fn attach_prepack_df_simulation<'a>(
             let retile_until = ar.retile_until as u8;
             let rcv = take_recv(&mut slots, ar.input)?;
             let snd = take_send(&mut slots, ar.output)?;
-            program_builder.add_child(DfAccumRetile::new(rank, retile_until, rcv, snd));
+            program_builder.add_child(DfAccumRetile::new(rank, retile_until, rcv, snd).with_bf16_rows(ar.bf16_rows || topk_score_edges.contains(&ar.output)));
             continue;
         }
 
@@ -1257,6 +1274,11 @@ pub fn attach_prepack_df_simulation<'a>(
                     }));
                     let rcv = take_recv(&mut slots, m.inputs[0])?;
                     let snd = take_send(&mut slots, m.output)?;
+                    if let Some(Operation::TopKMultihot { k, width, columns, lanes, mock_file }) = m.func.operations.first().map(|(op, _)| op) {
+                        program_builder.add_child(crate::hwsim::hwsim_df::operators::TopKMultihot::new(
+                            *k, *width, *columns, *lanes, rcv, snd).with_mock_file(mock_file.map(|id| cfg.reader_hex_base_dir.clone().unwrap_or_default().join(format!("{id}.hex")))));
+                        continue;
+                    }
                     let f = match m.func.operations.first().map(|(op, _)| op) {
                         // Structural simulation only: preserve one tile and both
                         // stop tags per input. Do not pretend to evaluate softplus.
@@ -1639,7 +1661,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 .init
                 .as_ref()
                 .map(|i| TaggedTile {
-                    tile: Tile { data: tiled_reshape_pad_tile(Some(i.value)).data },
+                    tile: Tile { data: tiled_reshape_pad_tile(Some(i.value)).data , ..Default::default() },
                     st: i.st,
                     t_st: i.t_st,
                 })
@@ -2595,7 +2617,7 @@ impl Context for SyntheticTileBurst {
                 Message::Tile(TaggedTile {
                     tile: Tile {
                         data: self.tile_data,
-                    },
+                     ..Default::default() },
                     st: 0,
                     t_st: 0,
                 }),
@@ -2833,7 +2855,7 @@ mod shuffle_selector_tests {
     #[test]
     fn shuffle_bucket_index_conversion_roundtrip_includes_high_bit() {
         for index in [0, 1, 7, 63, 64, 127] {
-            let mask = Tile { data: 1u128 << index };
+            let mask = Tile { data: 1u128 << index , ..Default::default() };
             let scalar = multihot_to_u64(mask);
             assert_eq!(scalar.data, index as u128);
             assert_eq!(u64_to_multihot(scalar), mask);
@@ -2862,7 +2884,7 @@ mod scalar_metadata_tests {
         let add = Operation::Add(BaseOp::Variable(0,ValueType::UInt),BaseOp::Variable(1,ValueType::UInt));
         assert!(scalar_binary_add(&map(add.clone(),1,2)));
         assert!(!scalar_binary_add(&map(add,16,2)));
-        assert_eq!(scalar_add_u64(Tile {data:28},Tile {data:7}).data,35);
-        assert_eq!(scalar_add_u64(Tile {data:u64::MAX as u128},Tile {data:1}).data,0);
+        assert_eq!(scalar_add_u64(Tile {data:28, ..Default::default() },Tile {data:7, ..Default::default() }).data,35);
+        assert_eq!(scalar_add_u64(Tile {data:u64::MAX as u128, ..Default::default() },Tile {data:1, ..Default::default() }).data,0);
     }
 }

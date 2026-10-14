@@ -25,7 +25,7 @@ fn run_pair(st0: u8, st1: u8) -> bool {
     pb.add_child(BinaryMap::new(
         |a, b| Tile {
             data: a.data + b.data,
-        },
+         ..Default::default() },
         Some(46),
         r0,
         r1,

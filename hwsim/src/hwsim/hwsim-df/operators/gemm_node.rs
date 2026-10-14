@@ -273,7 +273,7 @@ mod tests {
 
     fn tile(v: u128) -> Message {
         Message::Tile(TaggedTile {
-            tile: Tile { data: v },
+            tile: Tile { data: v , ..Default::default() },
             st: 0,
             t_st: 0,
         })
@@ -295,13 +295,13 @@ mod tests {
     fn product_fn(a: Tile, b: Tile) -> Tile {
         Tile {
             data: a.data.wrapping_mul(b.data),
-        }
+         ..Default::default() }
     }
 
     fn accumulate_fn(a: Tile, b: Tile) -> Tile {
         Tile {
             data: a.data.wrapping_add(b.data),
-        }
+         ..Default::default() }
     }
 
     /// Collect all messages from a Receiver until it closes.

@@ -4,10 +4,12 @@ import MetaInstructions::*;
 import MetaControlTypes::*;
 
 // Balanced priority encoder; callers check x != 0 first.
-function UInt#(7) metaComplexFirstBit(Bit#(128) x);
-    UInt#(7) pos = 0;
-    Bit#(64) a = x[63:0] != 0 ? x[63:0] : x[127:64];
-    if (x[63:0] == 0) pos = pos + 64;
+function UInt#(8) metaComplexFirstBit(Bit#(256) x);
+    UInt#(8) pos = 0;
+    Bit#(128) half=x[127:0]!=0?x[127:0]:x[255:128];
+    if(x[127:0]==0) pos=128;
+    Bit#(64) a=half[63:0]!=0?half[63:0]:half[127:64];
+    if(half[63:0]==0) pos=pos+64;
     Bit#(32) b = a[31:0] != 0 ? a[31:0] : a[63:32];
     if (a[31:0] == 0) pos = pos + 32;
     Bit#(16) c = b[15:0] != 0 ? b[15:0] : b[31:16];
@@ -148,8 +150,8 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             // Mask foreign/ended buckets in parallel, then priority-encode
             // with a balanced tree rather than a 128-deep recurrence.
             if (!w.locked) begin
-                Bit#(128) local_mask = 0;
-                for (Integer bit_idx = 0; bit_idx < 128; bit_idx = bit_idx + 1) begin
+                Bit#(256) local_mask = 0;
+                for (Integer bit_idx = 0; bit_idx < 256; bit_idx = bit_idx + 1) begin
                     Bool eligible = False;
                     for (Integer b = 0; b < valueOf(NUM_PORTS)-1; b = b + 1) begin
                         UInt#(32) lo = b == 0 ? c.parameters[0] : c.parameters[b+2];

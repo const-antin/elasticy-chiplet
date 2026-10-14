@@ -855,6 +855,7 @@ pub enum ComputeCfg {
     RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
     ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
 
+    TopK { input_idx: i32, output_idx: i32, k: usize, width: usize, mock_file: Option<usize> },
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     Accum    { opc_tok: String, rank: u32, init_value: u16, input_idx: i32, output_idx: i32 },
@@ -883,6 +884,7 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         },
 
         // other ops unchanged
+        TopKMultihot { .. } => "TOPK_MULTIHOT",
         MultihotToU64(..) => "MULTIHOT_TO_U64",
         U64ToMultihot(..) => "U64_TO_MULTIHOT",
         Exp(..) => "EXP_BF16",
@@ -1049,7 +1051,13 @@ pub fn collect_compute_cfg_for_group(
             if n.get_inputs().len() == 1 {
                 let ii = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
-                let constant = extract_constant_from_typeless(&u.func);
+                if let crate::hwsim::graph::function::Operation::TopKMultihot {k,width,lanes,mock_file,..}=&u.func.operations[0].0 {
+                    assert_eq!(*lanes,256,"TopK must be packed before codegen");
+                    assert!(*width>0 && *width<=256 && *k<=*width);
+                    m.insert(id,ComputeCfg::TopK {input_idx:ii,output_idx:oo,k:*k,width:*width,mock_file:*mock_file});
+                    continue;
+                }
+                let constant=extract_constant_from_typeless(&u.func);
                 m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant: constant });
                 continue;
             } else if n.get_inputs().len() == 2 {

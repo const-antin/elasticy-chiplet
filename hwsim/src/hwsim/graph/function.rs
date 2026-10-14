@@ -92,6 +92,8 @@ pub enum Operation {
     ToConstInt(BaseOp),
     MultihotToU64(BaseOp),
     U64ToMultihot(BaseOp),
+    /// Logical score row -> one selection. lanes=0 before physical lowering.
+    TopKMultihot { k: usize, width: usize, columns: usize, lanes: usize, mock_file: Option<usize> },
     Modulo(BaseOp, BaseOp),
     Matmul(BaseOp, BaseOp),
     MatmulT(BaseOp, BaseOp),

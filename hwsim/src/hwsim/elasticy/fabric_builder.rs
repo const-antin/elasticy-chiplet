@@ -118,7 +118,7 @@ struct GroupWithType {
 /// Maps opcode strings (e.g., "ADD_BF16") to Opcode enum variants.
 pub fn string_to_opcode(tok: &str) -> Opcode {
     match tok {
-        "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "TO_CONST_U64" | "MUL_CONST_U64" | "ADD_U64" => panic!("Routing conversions require the Bluespec backend; native Rust ALU support is unavailable"),
+        "TOPK_MULTIHOT" | "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "TO_CONST_U64" | "MUL_CONST_U64" | "ADD_U64" => panic!("Routing conversions require the Bluespec backend; native Rust ALU support is unavailable"),
         "ADD_BF16" | "ADD_CONST_BF16" => Opcode::AddBf16,
         "SUB_BF16" | "SUB_CONST_BF16" => Opcode::SubBf16,
         "MUL_BF16" | "MUL_CONST_BF16" => Opcode::MulBf16,
@@ -471,6 +471,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
 /// Converts a ComputeCfg enum to rustsim ReconfigurableComputeUnitConfig (Cu).
 pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitConfig {
     match cfg {
+        ComputeCfg::TopK {..}=>panic!("TOPK_MULTIHOT requires dfsim or Bluespec backend"),
         ComputeCfg::AccumRetile { rank, input_idx, output_idx } => {
             ReconfigurableComputeUnitConfig::AccumRetile(AccumRetileConfig {
                 input_idx: *input_idx as usize,

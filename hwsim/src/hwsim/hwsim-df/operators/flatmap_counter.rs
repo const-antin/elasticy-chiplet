@@ -26,7 +26,7 @@ impl Context for FlatmapCounter {
                     let stop = trigger.st.checked_add(1).expect("FlatmapCounter stop overflow");
                     for index in 0..count {
                         enqueue_now(&self.time, &self.output, Message::Tile(TaggedTile {
-                            tile: Tile { data: index as u128 },
+                            tile: Tile { data: index as u128 , ..Default::default() },
                             st: if index + 1 == count { stop } else { 0 },
                             t_st: trigger.t_st,
                         }));
@@ -45,7 +45,7 @@ mod tests {
     use dam::{simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions}, utility_contexts::GeneratorContext};
     use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
     use std::sync::{Arc, Mutex};
-    fn tile(data: u128, st: u8, t_st: u8) -> Message { Message::Tile(TaggedTile { tile: Tile { data }, st, t_st }) }
+    fn tile(data: u128, st: u8, t_st: u8) -> Message { Message::Tile(TaggedTile { tile: Tile { data , ..Default::default() }, st, t_st }) }
     fn run(input: Vec<Message>) -> Vec<Message> {
         let mut pb = ProgramBuilder::default();
         let (is, ir) = pb.bounded(1); let (os, or) = pb.bounded(1);

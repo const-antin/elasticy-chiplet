@@ -58,7 +58,7 @@ fn to_f32(t: Tile) -> f32 {
     f32::from_bits(t.data as u32)
 }
 fn from_f32(v: f32) -> Tile {
-    Tile { data: v.to_bits() as u128 }
+    Tile { data: v.to_bits() as u128 , ..Default::default() }
 }
 fn tile_f32(v: f32) -> Message {
     Message::Tile(TaggedTile { tile: from_f32(v), st: 0, t_st: 0 })
@@ -104,7 +104,7 @@ fn ctr_max_stream(counts: Vec<usize>) -> Box<dyn Iterator<Item = Message>> {
     Box::new(
         counts
             .into_iter()
-            .map(|c| Message::Tile(TaggedTile { tile: Tile { data: c as u128 }, st: 0, t_st: 0 }))
+            .map(|c| Message::Tile(TaggedTile { tile: Tile { data: c as u128 , ..Default::default() }, st: 0, t_st: 0 }))
             .chain(std::iter::once(Message::End)),
     )
 }
@@ -339,7 +339,7 @@ fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
     let (s_ctr_next, r_ctr_next) = pb.unbounded();
     let (s_ctr_s, r_ctr_s) = pb.unbounded();
     pb.add_child(GeneratorContext::new(
-        move || data_then_end((0..tc as u128).map(|i| Message::Tile(TaggedTile { tile: Tile { data: i }, st: 0, t_st: 0 })).collect()),
+        move || data_then_end((0..tc as u128).map(|i| Message::Tile(TaggedTile { tile: Tile { data: i , ..Default::default() }, st: 0, t_st: 0 })).collect()),
         s_ctr,
     ));
     pb.add_child(Broadcast::new(vec![true, true, true], r_ctr, vec![s_ctr_prior, s_ctr_next, s_ctr_s]));
@@ -847,7 +847,7 @@ fn scan_loop_supplies_its_own_logical_level_so_take_last_reduces() {
 // ===========================================================================
 
 /// Index streams carry **raw integers** (`Counter`/`Counter2D` emit
-/// `Tile { data: i as u128 }`), while the data path is f32-bit-encoded. A mask
+/// `Tile { data: i as u128 , ..Default::default() }`), while the data path is f32-bit-encoded. A mask
 /// therefore sits exactly on that boundary: it compares raw-int positions and
 /// produces an f32 0/1 multiplier for the data path. Same split the `ctr_max`
 /// helper above notes -- metadata is not f32-encoded.
@@ -905,7 +905,7 @@ fn padding_mask_excludes_garbage_from_both_max_and_denominator() {
         move || {
             Box::new(
                 (0..4)
-                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit }, st: 0, t_st: 0 }))
+                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit , ..Default::default() }, st: 0, t_st: 0 }))
                     .chain(std::iter::once(Message::End)),
             ) as Box<dyn Iterator<Item = Message>>
         },
@@ -1099,7 +1099,7 @@ fn run_fa_cascade_opt_mask(s_vals: Vec<f32>, v_vals: Vec<f32>, mask_limit: Optio
                 move || {
                     Box::new(
                         (0..n_pos)
-                            .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: lim }, st: 0, t_st: 0 }))
+                            .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: lim , ..Default::default() }, st: 0, t_st: 0 }))
                             .chain(std::iter::once(Message::End)),
                     ) as Box<dyn Iterator<Item = Message>>
                 },
@@ -1300,7 +1300,7 @@ fn decomposed_mask_chain_matches_the_fused_form() {
         move || {
             Box::new(
                 (0..4)
-                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit }, st: 0, t_st: 0 }))
+                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit , ..Default::default() }, st: 0, t_st: 0 }))
                     .chain(std::iter::once(Message::End)),
             ) as Box<dyn Iterator<Item = Message>>
         },
@@ -1408,7 +1408,7 @@ fn mask_chain_is_st_transparent_to_the_data_path() {
         move || {
             Box::new(
                 (0..4)
-                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit }, st: 0, t_st: 0 }))
+                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit , ..Default::default() }, st: 0, t_st: 0 }))
                     .chain(std::iter::once(Message::End)),
             ) as Box<dyn Iterator<Item = Message>>
         },

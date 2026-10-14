@@ -15,6 +15,7 @@ use crate::hwsim::hwsim_df::{
 
 #[context_macro]
 pub struct AccumRetile {
+    bf16_rows: bool,
     rank: u8,
     col_limit: u8,
     input: Receiver<Message>,
@@ -24,6 +25,7 @@ pub struct AccumRetile {
 }
 
 impl AccumRetile {
+    pub fn with_bf16_rows(mut self, enabled: bool) -> Self { self.bf16_rows=enabled; self }
     pub fn new(
         rank: u8,
         col_limit: u8,
@@ -31,6 +33,7 @@ impl AccumRetile {
         output: Sender<Message>,
     ) -> Self {
         let s = Self {
+            bf16_rows: false,
             rank,
             col_limit,
             input,
@@ -67,19 +70,25 @@ impl Context for AccumRetile {
                         return;
                     }
                     if let Message::Tile(tin) = data {
-                        let novel = tin.tile.data << (shift * self.col as u32);
-                        let newtile = self.acc_tile.data | novel;
+                        let mut packed = self.acc_tile;
+                        if self.bf16_rows {
+                            assert!(self.col < 16);
+                            packed.set_word(2*self.col as usize, tin.tile.data);
+                            packed.set_word(2*self.col as usize+1, tin.tile.upper);
+                        } else {
+                            packed.data |= tin.tile.data << (shift * self.col as u32);
+                        }
 
                         let is_last =
                             self.col + 1 >= self.col_limit || tin.st >= self.rank;
 
                         if is_last {
-                            let out_st = tin.st - self.rank;
+                            let out_st = tin.st.saturating_sub(self.rank);
                             enqueue_now(
                                 &self.time,
                                 &self.output,
                                 Message::Tile(TaggedTile {
-                                    tile: Tile { data: newtile },
+                                    tile: packed,
                                     st: out_st,
                                     t_st: tin.t_st,
                                 }),
@@ -88,7 +97,7 @@ impl Context for AccumRetile {
                             self.acc_tile = Tile::default();
                         } else {
                             self.col += 1;
-                            self.acc_tile = Tile { data: newtile };
+                            self.acc_tile = packed;
                         }
                     }
                     self.time.incr_cycles(1);

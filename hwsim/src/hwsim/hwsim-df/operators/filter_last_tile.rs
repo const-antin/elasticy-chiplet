@@ -104,7 +104,7 @@ impl Context for FilterLastTile {
                     let out = Message::Tile(TaggedTile {
                         tile: Tile {
                             data: encoded_value,
-                        },
+                         ..Default::default() },
                         st: if is_before_last || is_last { self.trigger_st + 1} else { 2 },
                         t_st: if is_before_last || is_last { self.trigger_t_st + 1 } else { 2 },
                     });

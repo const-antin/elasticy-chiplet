@@ -60,6 +60,7 @@ impl NodeTypeVisitor {
             | Operation::ToConstInt(_)
             | Operation::MultihotToU64(_)
             | Operation::U64ToMultihot(_)
+            | Operation::TopKMultihot { .. }
             | Operation::SignalReqAllRead(_) => NodeType::ElementWise,
 
             Operation::Matmul(..) | Operation::MatmulT(..) => NodeType::Matmul,

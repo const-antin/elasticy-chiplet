@@ -117,12 +117,12 @@ impl Counter2D {
                 enqueue_now(
                     &self.time,
                     &self.row_output,
-                    Message::Tile(TaggedTile { tile: Tile { data: i as u128 }, st, t_st: 0 }),
+                    Message::Tile(TaggedTile { tile: Tile { data: i as u128 , ..Default::default() }, st, t_st: 0 }),
                 );
                 enqueue_now(
                     &self.time,
                     &self.col_output,
-                    Message::Tile(TaggedTile { tile: Tile { data: j as u128 }, st, t_st: 0 }),
+                    Message::Tile(TaggedTile { tile: Tile { data: j as u128 , ..Default::default() }, st, t_st: 0 }),
                 );
                 self.time.incr_cycles(1);
             }
@@ -189,7 +189,7 @@ mod tests {
     }
 
     fn tile_msg(data: u128) -> Message {
-        Message::Tile(TaggedTile { tile: Tile { data }, st: 0, t_st: 0 })
+        Message::Tile(TaggedTile { tile: Tile { data , ..Default::default() }, st: 0, t_st: 0 })
     }
 
     fn triggers_then_end(n: usize) -> Box<dyn Iterator<Item = Message>> {
