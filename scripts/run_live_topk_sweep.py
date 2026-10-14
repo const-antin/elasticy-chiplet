@@ -80,12 +80,14 @@ def main():
         repro=json.loads((src/'hwsim/reproduction-config.json').read_text())
         assert repro['environment']['GPT_OSS_LIVE_TOPK']=='1'
         flags=['--out',src,'--context','131072','--grid',g,'--grid-n',4,'--bounded-streaming',
-               '--neighbor-collectives','--reduction-topology','linear','--batch-local-projections',
+               '--neighbor-collectives','--reduction-topology','linear',
                '--live-topk','--topk-simulation-override',
                '--head-parallel',repro['environment']['GPT_OSS_HEAD_PARALLEL'],
                '--pack-iters',repro['pack_iters'],
                '--owner-reservations',repro['environment']['HWSIM_PACK_OWNER_RESERVATIONS'],
                '--phase-owner-reservations',repro['environment']['HWSIM_PACK_PHASE_OWNER_RESERVATIONS']]
+        if repro['environment'].get('GPT_OSS_BATCH_LOCAL_PROJECTIONS')=='1':
+            flags.append('--batch-local-projections')
         for stage,marker in [('place','native-link-audit.json'),('encode','encoder-comparison.json')]:
             if not (src/'hwsim'/marker).exists():
                 run(f'g{g}-{stage}',[sys.executable,'scripts/reproduce_gpt_oss_c8.py',stage,*flags])
