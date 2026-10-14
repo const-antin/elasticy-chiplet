@@ -97,7 +97,9 @@ python3 scripts/run_live_topk_sweep.py \
 The queue serializes placement (Symbolica's unlicensed instance restriction),
 preserves each workload's recorded partition/reservation settings, freshly
 encodes instructions, builds models and the shared runtime, and dispatches all
-17 measurements with a 112-chiplet worker budget. It records commands, PIDs,
+17 measurements with a 144-chiplet worker budget. Each grid starts its
+measurements as soon as its artifacts are ready, while later grids prepare.
+A process lock prevents a second launcher from duplicating the sweep. It records commands, PIDs,
 return codes, and source hashes. Failed checks prevent publication. Each point
 checks completion, exact-once KV addresses, attention spill/reload, neighbor
 links, live selection dependency, and accepted memory reads. The collector

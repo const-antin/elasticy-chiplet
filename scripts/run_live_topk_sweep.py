@@ -6,6 +6,8 @@ fresh three-worker pipeline normal/stall gates. Commands and exit status are
 saved per stage. Failed stages stop publication; existing results are preserved.
 """
 import argparse
+import fcntl
+import time
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
@@ -26,9 +28,15 @@ def main():
     p.add_argument('--topk-log',type=Path,required=True)
     p.add_argument('--source-prefix',default='example/out/live_topk_128k_g')
     p.add_argument('--jobs',type=int,default=12)
-    p.add_argument('--chiplet-budget',type=int,default=112)
+    p.add_argument('--chiplet-budget',type=int,default=144)
+    p.add_argument('--external-preparation-pid',type=int,help='Existing 8x8 preparation owner; wait for its placement and encoding instead of duplicating it')
     a=p.parse_args()
-    out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
+    out=a.output.resolve();out.parent.mkdir(parents=True,exist_ok=True)
+    owner_lock=(out.parent/f'.{out.name}.lock').open('a')
+    try:fcntl.flock(owner_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f'Sweep already managed by a live launcher: {out}',flush=True);return
+    out.mkdir(parents=True,exist_ok=False)
     state={};lock=threading.Lock();capacity=threading.Condition();available=a.chiplet_budget
     assert available>=64
     env=dict(os.environ,DAM_LOCAL_MEMORY_READ_TILES='1',DAM_BUILD_JOBS=str(a.jobs),PYTHONDONTWRITEBYTECODE='1')
@@ -61,7 +69,15 @@ def main():
     (a.validation_root/'validation.json').write_text(json.dumps({'source_sha256':hashes,'topk_gate':str(a.topk_log)},indent=2)+'\n')
     def source(g):return ROOT/f'{a.source_prefix}{g}'
     def prepare(g):
-        src=source(g);repro=json.loads((src/'hwsim/reproduction-config.json').read_text())
+        src=source(g)
+        if g==8 and a.external_preparation_pid:
+            markers=[src/'hwsim'/n for n in ('native-link-audit.json','encoder-comparison.json')]
+            while not all(m.exists() for m in markers):
+                save('g8-external-preparation',state='waiting',pid=a.external_preparation_pid)
+                try:os.kill(a.external_preparation_pid,0)
+                except ProcessLookupError:raise RuntimeError('External 8x8 preparation exited without its required audits')
+                time.sleep(15)
+        repro=json.loads((src/'hwsim/reproduction-config.json').read_text())
         assert repro['environment']['GPT_OSS_LIVE_TOPK']=='1'
         flags=['--out',src,'--context','131072','--grid',g,'--grid-n',4,'--bounded-streaming',
                '--neighbor-collectives','--reduction-topology','linear','--batch-local-projections',
@@ -75,9 +91,6 @@ def main():
                 run(f'g{g}-{stage}',[sys.executable,'scripts/reproduce_gpt_oss_c8.py',stage,*flags])
             else:save(f'g{g}-{stage}',state='reused',marker=str(src/'hwsim'/marker))
         run(f'g{g}-model',[sys.executable,__file__,'--build-model',g,out/f'g{g}-model-selection.json'])
-    # Symbolica permits only one unlicensed placement process per host.
-    for grid in (2,4,8):
-        prepare(grid)
     # Build the shared driver once before concurrent simulations (including on NFS).
     run('runtime-driver',[sys.executable,__file__,'--build-driver'])
     def budgeted(cost,fn):
@@ -100,8 +113,13 @@ def main():
         for lat in (1,2,4,8,16):
             run(f'lat{lat}-mbu',[sys.executable,'scripts/extract_full_run_mbu.py','--point',out/'latency'/f'g8_bw1-1_lat{lat}'])
     with ThreadPoolExecutor(max_workers=13) as pool:
-        futures=[pool.submit(budgeted,g*g,lambda g=g,c=c,period=period:point(g,c,period))
-                 for g in [2,4,8] for c,period in [(1,1),(1,2),(1,4),(16,125)]]
+        futures=[]
+        # Serialize placement, but submit each grid's simulations as soon as it
+        # is ready. Other grids' preparation must not hold ready work idle.
+        for g in (2,4,8):
+            prepare(g)
+            for c,period in [(1,1),(1,2),(1,4),(16,125)]:
+                futures.append(pool.submit(budgeted,g*g,lambda g=g,c=c,period=period:point(g,c,period)))
         futures.append(pool.submit(budgeted,64,latency))
         for f in futures:f.result()
     run('collect',[sys.executable,'scripts/collect_pipelined_neighbor_sweep.py','--bandwidth-root',out/'bandwidth',
