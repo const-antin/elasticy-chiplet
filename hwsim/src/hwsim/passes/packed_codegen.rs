@@ -301,7 +301,7 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
             if matches!(opc_tok.as_str(), "MULTIHOT_TO_U64" | "U64_TO_MULTIHOT" | "MUL_CONST_U64" | "TO_CONST_U64" | "TOPK_MULTIHOT") {
                 assert!(constant.is_finite() && *constant >= 0.0 && *constant <= 65535.0 && constant.fract() == 0.0,
                     "Scalar routing immediate must fit an unsigned 16-bit integer");
-                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: 16'h{:04x} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), *constant as u16)
+                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: 32'h{:08x} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), *constant as u16)
             } else {
                 // Numerical ALUs intentionally remain stubs. Only routing
                 // metadata needs executable opcodes and integer immediates.
@@ -1080,10 +1080,10 @@ mod tests {
     #[test]
     fn routing_unary_codegen_emits_raw_integer_immediates_only() {
         for (opcode, constant, bits) in [
-            ("MULTIHOT_TO_U64", 0.0, "16'h0000"),
-            ("U64_TO_MULTIHOT", 0.0, "16'h0000"),
-            ("MUL_CONST_U64", 2.0, "16'h0002"),
-            ("TO_CONST_U64", 65535.0, "16'hffff"),
+            ("MULTIHOT_TO_U64", 0.0, "32'h00000000"),
+            ("U64_TO_MULTIHOT", 0.0, "32'h00000000"),
+            ("MUL_CONST_U64", 2.0, "32'h00000002"),
+            ("TO_CONST_U64", 65535.0, "32'h0000ffff"),
         ] {
             let rendered = super::emit_compute_union(&super::ComputeCfg::UnaryMap {
                 opc_tok: opcode.into(), input_idx: 1, output_idx: 3, constant,
