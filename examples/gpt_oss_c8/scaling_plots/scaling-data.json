@@ -1,0 +1,137 @@
+{
+  "source": "examples/gpt_oss_c8/saved_demand_neighbor_sweep/final_summary/roofline-data.json",
+  "points": [
+    {
+      "chiplets": 4,
+      "grid": 2,
+      "inter_chiplet_bandwidth": 1,
+      "cycles": 271278,
+      "speedup_vs_4_chiplets": 1.0,
+      "scaling_efficiency_vs_4_chiplets": 1.0,
+      "useful_bf16_roofline_attainment": 0.9385250093999513,
+      "incremental_speedup": null,
+      "incremental_scaling_efficiency": null
+    },
+    {
+      "chiplets": 16,
+      "grid": 4,
+      "inter_chiplet_bandwidth": 1,
+      "cycles": 91444,
+      "speedup_vs_4_chiplets": 2.966602510826298,
+      "scaling_efficiency_vs_4_chiplets": 0.7416506277065745,
+      "useful_bf16_roofline_attainment": 0.6960576623397927,
+      "incremental_speedup": 2.966602510826298,
+      "incremental_scaling_efficiency": 0.7416506277065745
+    },
+    {
+      "chiplets": 64,
+      "grid": 8,
+      "inter_chiplet_bandwidth": 1,
+      "cycles": 32698,
+      "speedup_vs_4_chiplets": 8.296470732154871,
+      "scaling_efficiency_vs_4_chiplets": 0.5185294207596794,
+      "useful_bf16_roofline_attainment": 0.4866528294926295,
+      "incremental_speedup": 2.7966236467062204,
+      "incremental_scaling_efficiency": 0.6991559116765551
+    },
+    {
+      "chiplets": 4,
+      "grid": 2,
+      "inter_chiplet_bandwidth": 0.5,
+      "cycles": 271279,
+      "speedup_vs_4_chiplets": 1.0,
+      "scaling_efficiency_vs_4_chiplets": 1.0,
+      "useful_bf16_roofline_attainment": 0.9385215497697942,
+      "incremental_speedup": null,
+      "incremental_scaling_efficiency": null
+    },
+    {
+      "chiplets": 16,
+      "grid": 4,
+      "inter_chiplet_bandwidth": 0.5,
+      "cycles": 91475,
+      "speedup_vs_4_chiplets": 2.9656080896419788,
+      "scaling_efficiency_vs_4_chiplets": 0.7414020224104947,
+      "useful_bf16_roofline_attainment": 0.6958217750751572,
+      "incremental_speedup": 2.9656080896419788,
+      "incremental_scaling_efficiency": 0.7414020224104947
+    },
+    {
+      "chiplets": 64,
+      "grid": 8,
+      "inter_chiplet_bandwidth": 0.5,
+      "cycles": 32933,
+      "speedup_vs_4_chiplets": 8.237299972671789,
+      "scaling_efficiency_vs_4_chiplets": 0.5148312482919868,
+      "useful_bf16_roofline_attainment": 0.4831802210169131,
+      "incremental_speedup": 2.7776090851121973,
+      "incremental_scaling_efficiency": 0.6944022712780493
+    },
+    {
+      "chiplets": 4,
+      "grid": 2,
+      "inter_chiplet_bandwidth": 0.25,
+      "cycles": 272305,
+      "speedup_vs_4_chiplets": 1.0,
+      "scaling_efficiency_vs_4_chiplets": 1.0,
+      "useful_bf16_roofline_attainment": 0.9349853564936377,
+      "incremental_speedup": null,
+      "incremental_scaling_efficiency": null
+    },
+    {
+      "chiplets": 16,
+      "grid": 4,
+      "inter_chiplet_bandwidth": 0.25,
+      "cycles": 92576,
+      "speedup_vs_4_chiplets": 2.941421102661597,
+      "scaling_efficiency_vs_4_chiplets": 0.7353552756653993,
+      "useful_bf16_roofline_attainment": 0.6875464145674905,
+      "incremental_speedup": 2.941421102661597,
+      "incremental_scaling_efficiency": 0.7353552756653993
+    },
+    {
+      "chiplets": 64,
+      "grid": 8,
+      "inter_chiplet_bandwidth": 0.25,
+      "cycles": 34675,
+      "speedup_vs_4_chiplets": 7.853064167267484,
+      "scaling_efficiency_vs_4_chiplets": 0.49081651045421776,
+      "useful_bf16_roofline_attainment": 0.45890625,
+      "incremental_speedup": 2.6698197548666185,
+      "incremental_scaling_efficiency": 0.6674549387166546
+    },
+    {
+      "chiplets": 4,
+      "grid": 2,
+      "inter_chiplet_bandwidth": 0.128,
+      "cycles": 274048,
+      "speedup_vs_4_chiplets": 1.0,
+      "scaling_efficiency_vs_4_chiplets": 1.0,
+      "useful_bf16_roofline_attainment": 0.9290386629349603,
+      "incremental_speedup": null,
+      "incremental_scaling_efficiency": null
+    },
+    {
+      "chiplets": 16,
+      "grid": 4,
+      "inter_chiplet_bandwidth": 0.128,
+      "cycles": 96506,
+      "speedup_vs_4_chiplets": 2.8396990860671876,
+      "scaling_efficiency_vs_4_chiplets": 0.7099247715167969,
+      "useful_bf16_roofline_attainment": 0.6595475605143721,
+      "incremental_speedup": 2.8396990860671876,
+      "incremental_scaling_efficiency": 0.7099247715167969
+    },
+    {
+      "chiplets": 64,
+      "grid": 8,
+      "inter_chiplet_bandwidth": 0.128,
+      "cycles": 41470,
+      "speedup_vs_4_chiplets": 6.608343380757174,
+      "scaling_efficiency_vs_4_chiplets": 0.41302146129732337,
+      "useful_bf16_roofline_attainment": 0.38371290616710874,
+      "incremental_speedup": 2.3271280443694238,
+      "incremental_scaling_efficiency": 0.5817820110923559
+    }
+  ]
+}
