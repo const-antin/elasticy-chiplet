@@ -1,0 +1,8 @@
+{
+  "passed": true,
+  "scope": "Generated BSV configuration enumeration; not runtime evidence",
+  "readers": 128,
+  "physical_tiles": 524288,
+  "duplicates": 0,
+  "missing": 0
+}

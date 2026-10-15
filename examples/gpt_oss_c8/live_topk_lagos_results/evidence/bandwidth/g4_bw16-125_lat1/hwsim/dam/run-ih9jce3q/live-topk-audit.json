@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "start_cycle": 65206,
+  "result_cycle": 65211,
+  "selection_to_result_cycles": 5,
+  "k": 4,
+  "width": 128,
+  "selected_experts": [
+    5,
+    47,
+    100,
+    123
+  ],
+  "simulation_override": true,
+  "first_expert_read": 65406,
+  "expert_reader_count": 81,
+  "scope": "Runtime selection dependency and latency, not numerical router validation"
+}

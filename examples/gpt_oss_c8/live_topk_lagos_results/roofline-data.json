@@ -1,0 +1,163 @@
+{
+  "scope": "Single full-attention GPT-OSS layer, BS1, ISL131072; synthetic-payload BSV timing",
+  "local_memory_bf16_equivalent_bytes_per_chiplet_cycle": 512,
+  "useful_read_bytes": 521423232,
+  "useful_read_definition": "Unpadded BF16 weights + historical KV + layer input, read once; excludes writes",
+  "port_definition": "All accepted external read requests / (cycles * chiplets); includes padding and metadata",
+  "bandwidth_axis": "Inter-chiplet bandwidth per directed side; local memory bandwidth is constant",
+  "points": [
+    {
+      "series": "bandwidth",
+      "grid": 2,
+      "bandwidth": 1.0,
+      "latency": 1,
+      "cycles": 281284,
+      "read_port_utilization": 0.9083141949062158,
+      "useful_bf16_read_efficiency": 0.9051392453890018
+    },
+    {
+      "series": "bandwidth",
+      "grid": 2,
+      "bandwidth": 0.5,
+      "latency": 1,
+      "cycles": 281293,
+      "read_port_utilization": 0.9082851332951762,
+      "useful_bf16_read_efficiency": 0.905110285360816
+    },
+    {
+      "series": "bandwidth",
+      "grid": 2,
+      "bandwidth": 0.25,
+      "latency": 1,
+      "cycles": 281829,
+      "read_port_utilization": 0.9065576998818432,
+      "useful_bf16_read_efficiency": 0.9033888900716391
+    },
+    {
+      "series": "bandwidth",
+      "grid": 2,
+      "bandwidth": 0.128,
+      "latency": 1,
+      "cycles": 283263,
+      "read_port_utilization": 0.9019683121339532,
+      "useful_bf16_read_efficiency": 0.8988155442115631
+    },
+    {
+      "series": "bandwidth",
+      "grid": 4,
+      "bandwidth": 1.0,
+      "latency": 1,
+      "cycles": 87948,
+      "read_port_utilization": 0.7448812082139447,
+      "useful_bf16_read_efficiency": 0.7237264846841315
+    },
+    {
+      "series": "bandwidth",
+      "grid": 4,
+      "bandwidth": 0.5,
+      "latency": 1,
+      "cycles": 88025,
+      "read_port_utilization": 0.7442296222664015,
+      "useful_bf16_read_efficiency": 0.7230934038625391
+    },
+    {
+      "series": "bandwidth",
+      "grid": 4,
+      "bandwidth": 0.25,
+      "latency": 1,
+      "cycles": 89535,
+      "read_port_utilization": 0.7316782543139554,
+      "useful_bf16_read_efficiency": 0.7108984963980566
+    },
+    {
+      "series": "bandwidth",
+      "grid": 4,
+      "bandwidth": 0.128,
+      "latency": 1,
+      "cycles": 93022,
+      "read_port_utilization": 0.7042507417600138,
+      "useful_bf16_read_efficiency": 0.6842499287802886
+    },
+    {
+      "series": "bandwidth",
+      "grid": 8,
+      "bandwidth": 1.0,
+      "latency": 1,
+      "cycles": 33730,
+      "read_port_utilization": 0.4858865438778535,
+      "useful_bf16_read_efficiency": 0.47176324395938335
+    },
+    {
+      "series": "bandwidth",
+      "grid": 8,
+      "bandwidth": 0.5,
+      "latency": 1,
+      "cycles": 34124,
+      "read_port_utilization": 0.48027643667213693,
+      "useful_bf16_read_efficiency": 0.46631620615256125
+    },
+    {
+      "series": "bandwidth",
+      "grid": 8,
+      "bandwidth": 0.25,
+      "latency": 1,
+      "cycles": 35422,
+      "read_port_utilization": 0.4626772380159223,
+      "useful_bf16_read_efficiency": 0.4492285646984925
+    },
+    {
+      "series": "bandwidth",
+      "grid": 8,
+      "bandwidth": 0.128,
+      "latency": 1,
+      "cycles": 42780,
+      "read_port_utilization": 0.3830984835203366,
+      "useful_bf16_read_efficiency": 0.3719629317145863
+    },
+    {
+      "series": "pipelined_latency",
+      "grid": 8,
+      "bandwidth": 1.0,
+      "latency": 1,
+      "cycles": 33795,
+      "read_port_utilization": 0.4849520084332002,
+      "useful_bf16_read_efficiency": 0.4708558727252552
+    },
+    {
+      "series": "pipelined_latency",
+      "grid": 8,
+      "bandwidth": 1.0,
+      "latency": 2,
+      "cycles": 33862,
+      "read_port_utilization": 0.4839924731262182,
+      "useful_bf16_read_efficiency": 0.46992422830163605
+    },
+    {
+      "series": "pipelined_latency",
+      "grid": 8,
+      "bandwidth": 1.0,
+      "latency": 4,
+      "cycles": 33995,
+      "read_port_utilization": 0.4820989299897044,
+      "useful_bf16_read_efficiency": 0.4680857249227828
+    },
+    {
+      "series": "pipelined_latency",
+      "grid": 8,
+      "bandwidth": 1.0,
+      "latency": 8,
+      "cycles": 34259,
+      "read_port_utilization": 0.4783838735806649,
+      "useful_bf16_read_efficiency": 0.46447865433170843
+    },
+    {
+      "series": "pipelined_latency",
+      "grid": 8,
+      "bandwidth": 1.0,
+      "latency": 16,
+      "cycles": 34787,
+      "read_port_utilization": 0.4711229230747118,
+      "useful_bf16_read_efficiency": 0.45742875840831343
+    }
+  ]
+}
