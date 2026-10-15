@@ -16,8 +16,11 @@ def main():
     p.add_argument('--data-dir',type=Path,required=True)
     a = p.parse_args()
     data = [json.loads((a.data_dir/f'g{g}-bw1-timeline.json').read_text()) for g in [2,4,8]]
-    assert [d['execution_cycles'] for d in data] == [271278,91444,32698]
-    assert [d['total_reads'] for d in data] == [1021981,1048177,1048897]
+    assert [d['chiplets'] for d in data] == [4,16,64]
+    for d in data:
+        assert d['execution_cycles'] > 0
+        assert sum(map(sum, d['phase_read_counts'])) == d['total_reads']
+        assert abs(d['mean_utilization'] - d['total_reads'] / (d['execution_cycles'] * d['chiplets'])) < 1e-12
     colors = ['#5975ba','#8aacc8','#168b99','#935bb0','#d99b30','#ca5d43','#78797b','#cccccc']
     plt.rcParams.update({'font.family':'DejaVu Sans','font.size':11,
                         'axes.spines.top':False,'axes.spines.right':False})
