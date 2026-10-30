@@ -1,0 +1,36 @@
+2026-10-30: streamed batch placement repair (in progress)
+
+The first BS=2 baseline failed during local_attention placement: owner 40
+needed 13 MMUs after carry-over reservations left 12 of 16 physical MMUs.
+Boundary reuse preferred MATMUL_2BUF_1BUF hosts and checked global capacity
+only. It could therefore reserve too many MMUs on a particular chiplet.
+
+The isolated Lagos source now has demand-aware-boundary.patch applied.
+HWSIM_BOUNDARY_DEMAND_AWARE=1 enables per-owner, per-phase live demand
+checks when extending a boundary-buffer host's lifetime. Physical capacity
+is divided by the physical chiplet count (homogeneous fabric required).
+Existing ownership, port, convexity and global capacity checks remain.
+Candidates that overcommit local MMUs are skipped; standalone PMU buffers
+remain or another compatible host is used. No hardware/link changes.
+Regression covers rejection at local MMU capacity and acceptance with room.
+
+Source root: /home/hossfeld/codex-runs/chiplet-batch-overlap-20261029
+Build log: validation/demand-aware-build.log
+Build command: cargo +1.92.0 test --release --lib boundary_ -- --test-threads=1
+               cargo +1.92.0 build --release --bin pnr
+Original verified compiler target was copied into isolated source first.
+
+run_demand_sweep.py queues BS 2,4,8,16 x overlap 0,1 at grid_n=4.
+It waits for compiler/test completion and the PMU-only placement trial,
+then runs final overlap numerical gates, placement/routing audits, encoding,
+and up to two native simulations concurrently. No grid_n auto escalation.
+Queue: example/out/demand_batch_sweep/queue.json
+The process IDs in this launch-specific script must be updated/removed for
+subsequent reproductions after prerequisite checks have completed.
+
+retry_pmu_groups_fresh.py is the independent no-boundary-sharing experiment.
+The snapshot replay trial was rejected by the identity guard; fresh packing
+was launched instead. No changed identity checks or bypasses were used.
+
+At note creation the fresh pack and compiler preparation are still running.
+No new placement pass or hardware timing is claimed yet.
