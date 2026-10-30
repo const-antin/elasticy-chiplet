@@ -268,7 +268,11 @@ def _build_head_partition(graph, queries, current_k, current_v, k_cache,
             result=merge(a,b)
             # Small final-state buffers preserve draining across the normalize
             # boundary. Every neighbor merge runs in this SAME phase.
-            result=tuple(drain(node,streaming_partials) for node in result)
+            # Concurrent merges have no phase boundary between them. Stream
+            # their partial states directly; the local FlashDecode drains and
+            # final root drain retain the phase-boundary storage.
+            if not streaming_partials:
+                result=tuple(drain(node,False) for node in result)
             routes.append(dict(source=source+rank_offset,destination=rank+rank_offset,axis=axis,
                 merge_level=0,phase_group=gid,partial_nodes=[n.instance_id for n in b],
                 output_nodes=[n.instance_id for n in result],elements=heads*(d+2)))

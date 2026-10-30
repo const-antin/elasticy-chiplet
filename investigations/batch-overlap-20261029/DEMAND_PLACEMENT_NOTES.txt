@@ -76,3 +76,40 @@ Last verified remote state before SSH became unreachable:
 - Subsequent SSH requests timed out. These failures do NOT establish remote
   job termination. Reconnect and inspect existing state before restarting.
 - No hardware simulation launch/completion was verified before connectivity loss.
+
+Connectivity restored; failed queue inspected, no blindly restarted jobs.
+- B2 baseline encode passed. Hardware launch failed before simulation because
+  prebuilt selection path used live_topk_sweep instead of live_topk_validation.
+  Correct verified g8 selection is live_topk_validation/g8-model-selection.json.
+- Next launch found DAM dependency .git missing from isolated rsync copy.
+  Restored .git from exact baseline dependency; git status clean and HEAD
+  73e2b10793e45921829f959a700e73cc8118b03e. Runtime built successfully.
+- Real BSV baseline B2 timing run now started under baseline_b2_retry_v4,
+  run-t5gufv8_, launcher3248400. Initial observed progress was configuration,
+  with start_cycle9401; hardware completion is not yet claimed.
+- Baseline B4/8/16 continue via run_baseline_sweep_v3.py, launcher3247940.
+  B2's first attempt in this queue failed at dependency setup; authoritative
+  B2 replacement is baseline_b2_retry_v4, not that failed entry.
+
+Original overlap packing failed with485 overflow. Snapshot analysis against
+actual physical capacity (ignoring reserved headroom) still had157 summed
+owner overflows; phase1 totals PMU2303/2304, IO765/768, CU1039/1024,
+MMU1024/1024. Reducing reserves alone is insufficient for that incumbent.
+
+Overlap optimization: intermediate stable merges run concurrently in one
+phase, so stream their output directly instead of buffering each result.
+Keep per-head local FlashDecode drains and the final root phase-boundary
+buffer. All four B2/4/8/16 real-data functional numerical tests passed with
+small channel depths; marker DIRECT_MERGE_NUMERICS_PASS.
+Canonical attention_request_streams.py and make_compact.py updated here.
+Baseline graph unchanged.
+
+run_direct_overlap_sweep_v1.py (launcher3253698) queues all four overlap
+batches with fresh direct_b{B}_overlap1 source outputs, grid_n4,320k packing
+proposals and domain headroom PMU1/MMU1. It stops on an invalid placement.
+Numerical qualification: example/out/direct_merge_qualification.
+Queue: example/out/direct_overlap_sweep_v1/queue.json.
+PNR jobs use a common flock to avoid Symbolica concurrent-instance conflicts.
+Native runs use two shared hardware slots across both queues. Existing B2
+run is represented in slot0 by reserve_existing_run.py, launcher3254195;
+this guard releases when the original B2 launcher exits.

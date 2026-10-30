@@ -27,7 +27,7 @@ s=s.replace('    def merge(a,b):', """    def drain(node, streaming):
         return own(Flatten(graph,replay,0,1,group_id=gid)) if streaming else replay
     def merge(a,b):""")
 s=s.replace('            held=own(Bufferize(graph,node,1,group_id=gid))\n            drained.append(own(Streamify(graph,held,[],1,group_id=gid)))','            drained.append(drain(node,streaming_partials))')
-s=s.replace('            result=tuple(own(Streamify(graph,own(Bufferize(graph,node,1,group_id=gid)),\n                                       [],1,group_id=gid)) for node in result)','            result=tuple(drain(node,streaming_partials) for node in result)')
+s=s.replace('            result=tuple(own(Streamify(graph,own(Bufferize(graph,node,1,group_id=gid)),\n                                       [],1,group_id=gid)) for node in result)','            if not streaming_partials:\n                result=tuple(drain(node,False) for node in result)')
 s=s.replace('        gid=merge_group+int(count>1)','        if streaming_partials:\n            global_state=tuple(drain(node,False) for node in global_state)\n        gid=merge_group+int(count>1)')
 (p/'attention_request_streams.py').write_text(s)
 s=(p/'gpt_oss_streamed.py').read_text()
