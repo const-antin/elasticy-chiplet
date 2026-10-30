@@ -62,3 +62,17 @@ The repaired PnR build passed. Additional packing-progress.patch logs every
 Final early-partial-drain numerical tests passed for all B2/B4/B8/B16 in
 example/out/demand_batch_sweep_v2. Demand-aware B2 baseline placement started.
 Its native compiler process at launch was3223633. No hardware run yet.
+
+Last verified remote state before SSH became unreachable:
+- Demand-aware BS2 baseline packing repaired overflow1->0 in17probes.
+- Reused310/318 boundary PMUs; retained8 standalone boundary PMU groups.
+- All7 phases placed successfully at grid_n4, including local_attention.
+- Spatial audit verified64engines,8query trees,56reduction routes.
+- Native connection audit:12815 connections,11630local,1185neighbor,0wide;
+  319phase handoffs. Place stage exited0.
+- Queue moved to b2_overlap0-encode. Parent3227503, chunk encoder3227508,
+  jobs12, CHIPLET_GRID_X/Y8, CHIPLET_GRID_N4, SIM_SCALAR_BITS1.
+- Queue launcher3219866, script run_demand_sweep_v2.py, remained active.
+- Subsequent SSH requests timed out. These failures do NOT establish remote
+  job termination. Reconnect and inspect existing state before restarting.
+- No hardware simulation launch/completion was verified before connectivity loss.
