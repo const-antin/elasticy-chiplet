@@ -41,6 +41,10 @@ for b in (2,4,8,16):
     if not s:continue
     row.update(state=f'{stage}_{s["state"]}',live=alive(s.get('pid')))
     if s['state']=='running' and not row['live']:row['state']=f'{stage}_needs_inspection'
+    if stage=='place' and row['live']:
+     try:
+      if 'locks_lock_inode_wait' in Path(f'/proc/{s["pid"]}/wchan').read_text():row['state']='waiting_placement_slot'
+     except FileNotFoundError:pass
     log=tail(qdir/f'{key}-{stage}.log')
     progress=re.findall(r'Packing progress: (\d+)/(\d+) proposals.*?overflow: (\d+)',log)
     if progress:row['packing']=dict(zip(('proposals','budget','overflow'),map(int,progress[-1])))
