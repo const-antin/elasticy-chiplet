@@ -50,3 +50,15 @@ while waiting, before any workload step ran.
 Failed-layout analysis confirms owner 40 has 13 attention MMUs plus 4
 carried MMU groups, exceeding physical capacity 16. This is actual local
 oversubscription despite global free tiles. Attention PMU count there is29.
+
+PMU-only trial finished: placement failed at local_attention owner8 needing
+34 native PMUs with32 available after carry-over. Disabling sharing globally
+also retains local phase-boundary buffers: native PMUs2088 vs1896 in the
+first failed mixed placement. Counts from that first layout alone therefore
+underestimated the PMU-only trial. Mixed hosting is necessary.
+
+The repaired PnR build passed. Additional packing-progress.patch logs every
+10000 packing proposals; rebuild passed, without algorithm or hardware changes.
+Final early-partial-drain numerical tests passed for all B2/B4/B8/B16 in
+example/out/demand_batch_sweep_v2. Demand-aware B2 baseline placement started.
+Its native compiler process at launch was3223633. No hardware run yet.

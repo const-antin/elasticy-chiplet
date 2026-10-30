@@ -1,0 +1,14 @@
+--- a/hwsim/src/hwsim/passes/packing_annealer.rs
++++ b/hwsim/src/hwsim/passes/packing_annealer.rs
+@@ -816,7 +816,11 @@
+             + s.external_connections as f64
+             + s.unused_slots as f64 / ((nodes.len() * max_slots + 1) as f64)
+     };
++    let search_started = std::time::Instant::now();
+     for iteration in 0..iterations {
++        if iteration % 10_000 == 0 {
++            eprintln!("Packing progress: {iteration}/{iterations} proposals, elapsed={:.1}s, best={best_score:?}", search_started.elapsed().as_secs_f64());
++        }
+         if groups.is_empty() {
+             break;
+         }
