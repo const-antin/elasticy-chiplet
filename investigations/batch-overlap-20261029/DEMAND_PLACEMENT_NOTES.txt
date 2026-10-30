@@ -113,3 +113,18 @@ PNR jobs use a common flock to avoid Symbolica concurrent-instance conflicts.
 Native runs use two shared hardware slots across both queues. Existing B2
 run is represented in slot0 by reserve_existing_run.py, launcher3254195;
 this guard releases when the original B2 launcher exits.
+
+Packing reuse optimization while waiting for remaining batches:
+validated-packing-hint.patch adds HWSIM_PACK_VALIDATED_HINT, separate from
+strict exact replay. It imports only a proposed partition of current vector
+indices, never old operators/edges/configurations. Every group is validated
+using current template/convexity/ports/ownership checks, exact node coverage,
+current atomic GEMM preservation, and zero current capacity/co-location
+overflow. Invalid hints fall back to full search. Exact snapshot identity
+and PB hash checks are unchanged. Actual proposal count now reflects skip.
+Targeted hint and exact-snapshot tests each passed; release PnR build passed.
+Log: validation/packing-hint-build.log.
+select-batch-packing-hint.patch selects the same-mode BS2 snapshot for later
+batch placements, preferring repaired snapshot; records hint path in config.
+No current running packer was interrupted. Full-placement reuse has not yet
+been observed; only regression checks are confirmed at this point.

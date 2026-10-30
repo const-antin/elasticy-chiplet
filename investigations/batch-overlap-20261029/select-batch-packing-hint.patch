@@ -1,0 +1,27 @@
+--- a/scripts/reproduce_gpt_oss_c8.py
++++ b/scripts/reproduce_gpt_oss_c8.py
+@@ -49,6 +49,15 @@
+  os.environ['HWSIM_PACK_OWNER_RESERVATIONS']=a.owner_reservations
+  os.environ['HWSIM_PACK_PHASE_OWNER_RESERVATIONS']=a.phase_owner_reservations
+  if a.bounded_streaming:os.environ['DAM_TRACE_MEMORY_ADDRESSES']='1'
++ # Reuse only a candidate grouping. The compiler validates all groups
++ # against this batch and falls back to fresh search if it is incompatible.
++ if a.stage=='place' and int(os.environ.get('GPT_OSS_BATCH_SIZE','1'))>2:
++  overlap=os.environ.get('GPT_OSS_OVERLAP_MERGE','0')=='1'
++  seed=ROOT/'example/out'/('direct_b2_overlap1' if overlap else 'demand_b2_overlap0')/'hwsim'
++  for filename in ('packing-snapshot.json.repaired.json','packing-snapshot.json'):
++   candidate=seed/filename
++   if candidate.is_file():
++    os.environ.setdefault('HWSIM_PACK_VALIDATED_HINT',str(candidate));break
+  paths=[ROOT/'step_tl/src/proto',ROOT/'step_tl/src',ROOT/'step_tl']
+  sys.path[:0]=list(map(str,paths));os.environ['PYTHONPATH']=os.pathsep.join(map(str,paths))+os.pathsep+os.environ.get('PYTHONPATH','')
+  if a.stage=='prepare':
+@@ -69,7 +78,7 @@
+    import build_and_simulate
+    build_and_simulate.compile_program('gpt_oss_layer',out,42)
+   hw.mkdir(parents=True,exist_ok=True)
+-  (hw/'reproduction-config.json').write_text(json.dumps(dict(pnr_binary_sha256=hashlib.sha256(a.pnr.read_bytes()).hexdigest() if a.pnr.is_file() else None,context=a.context,reduction_topology=a.reduction_topology,neighbor_collectives=a.neighbor_collectives,bounded_streaming=a.bounded_streaming,environment={k:os.environ[k] for k in [*ENV,'GPT_OSS_LIVE_TOPK','GPT_OSS_TOPK_SIM_OVERRIDE','HWSIM_PACK_PHASE_OWNER_RESERVATIONS','GPT_OSS_REDUCTION_TOPOLOGY','GPT_OSS_NEIGHBOR_COLLECTIVES','HWSIM_NEIGHBOR_STREAMS','GPT_OSS_BATCH_LOCAL_PROJECTIONS']},pack_iters=a.pack_iters),indent=2)+'\n')
++  (hw/'reproduction-config.json').write_text(json.dumps(dict(pnr_binary_sha256=hashlib.sha256(a.pnr.read_bytes()).hexdigest() if a.pnr.is_file() else None,context=a.context,reduction_topology=a.reduction_topology,neighbor_collectives=a.neighbor_collectives,bounded_streaming=a.bounded_streaming,environment={k:os.environ[k] for k in [*ENV,'GPT_OSS_LIVE_TOPK','GPT_OSS_TOPK_SIM_OVERRIDE','HWSIM_PACK_PHASE_OWNER_RESERVATIONS','GPT_OSS_REDUCTION_TOPOLOGY','GPT_OSS_NEIGHBOR_COLLECTIVES','HWSIM_NEIGHBOR_STREAMS','GPT_OSS_BATCH_LOCAL_PROJECTIONS','HWSIM_PACK_VALIDATED_HINT'] if k in os.environ},pack_iters=a.pack_iters),indent=2)+'\n')
+   if a.stage=='compile':return
+   os.environ['HWSIM_PACK_SOURCE_PB']=str(step/'gpt_oss_layer.pb');os.environ['HWSIM_PACK_SNAPSHOT_OUT']=str(hw/'packing-snapshot.json')
+   import fcntl
