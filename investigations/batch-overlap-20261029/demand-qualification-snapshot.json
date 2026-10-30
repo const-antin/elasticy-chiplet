@@ -1,0 +1,124 @@
+{
+  "state": "qualifying",
+  "points": {
+    "b2_overlap0": {
+      "state": "preparing"
+    },
+    "b2_overlap1": {
+      "state": "planned"
+    },
+    "b4_overlap0": {
+      "state": "planned"
+    },
+    "b4_overlap1": {
+      "state": "planned"
+    },
+    "b8_overlap0": {
+      "state": "planned"
+    },
+    "b8_overlap1": {
+      "state": "planned"
+    },
+    "b16_overlap0": {
+      "state": "planned"
+    },
+    "b16_overlap1": {
+      "state": "planned"
+    }
+  },
+  "steps": {
+    "b2-streaming-partials-numeric": {
+      "state": "passed",
+      "command": [
+        "python3",
+        "scripts/check_compact.py",
+        "--batch",
+        "2",
+        "--overlap",
+        "--numeric",
+        "--out",
+        "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/demand_batch_sweep_v2/b2-numeric"
+      ],
+      "pid": 3222669,
+      "returncode": 0
+    },
+    "b4-streaming-partials-numeric": {
+      "state": "passed",
+      "command": [
+        "python3",
+        "scripts/check_compact.py",
+        "--batch",
+        "4",
+        "--overlap",
+        "--numeric",
+        "--out",
+        "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/demand_batch_sweep_v2/b4-numeric"
+      ],
+      "pid": 3222872,
+      "returncode": 0
+    },
+    "b8-streaming-partials-numeric": {
+      "state": "passed",
+      "command": [
+        "python3",
+        "scripts/check_compact.py",
+        "--batch",
+        "8",
+        "--overlap",
+        "--numeric",
+        "--out",
+        "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/demand_batch_sweep_v2/b8-numeric"
+      ],
+      "pid": 3223112,
+      "returncode": 0
+    },
+    "b16-streaming-partials-numeric": {
+      "state": "passed",
+      "command": [
+        "python3",
+        "scripts/check_compact.py",
+        "--batch",
+        "16",
+        "--overlap",
+        "--numeric",
+        "--out",
+        "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/demand_batch_sweep_v2/b16-numeric"
+      ],
+      "pid": 3223346,
+      "returncode": 0
+    },
+    "b2_overlap0-place": {
+      "state": "running",
+      "command": [
+        "python3",
+        "scripts/reproduce_gpt_oss_c8.py",
+        "place",
+        "--out",
+        "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/demand_b2_overlap0",
+        "--context",
+        "131072",
+        "--grid",
+        "8",
+        "--grid-n",
+        "4",
+        "--bounded-streaming",
+        "--neighbor-collectives",
+        "--reduction-topology",
+        "linear",
+        "--live-topk",
+        "--topk-simulation-override",
+        "--head-parallel",
+        "8",
+        "--pack-iters",
+        "160000",
+        "--owner-reservations",
+        "{\"1\":{\"PMU\":3,\"IO\":2,\"MMU\":2}}",
+        "--phase-owner-reservations",
+        "{}",
+        "--pnr",
+        "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/hwsim/target/release/pnr"
+      ],
+      "pid": 3223629
+    }
+  }
+}
