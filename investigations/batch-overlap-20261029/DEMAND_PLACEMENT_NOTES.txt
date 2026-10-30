@@ -34,3 +34,19 @@ was launched instead. No changed identity checks or bypasses were used.
 
 At note creation the fresh pack and compiler preparation are still running.
 No new placement pass or hardware timing is claimed yet.
+
+Validation update:
+The broad `boundary_` test filter selected an unrelated existing interconnect
+jammed-receiver test, which failed (in-flight observed 0, expected 14).
+Its source is byte-identical to the measured baseline. The failure log is
+preserved as validation/demand-aware-broad-tests.log; no interconnect edit
+or claim of a full test-suite pass is made.
+The targeted filter `phased_pnr::tests::boundary_` passed all 5 tests,
+including the new per-chiplet MMU-demand regression. The PnR build follows.
+Current launcher is run_demand_sweep_v2.py (new build process ID); its queue
+is example/out/demand_batch_sweep_v2/queue.json. Earlier queue was stopped
+while waiting, before any workload step ran.
+
+Failed-layout analysis confirms owner 40 has 13 attention MMUs plus 4
+carried MMU groups, exceeding physical capacity 16. This is actual local
+oversubscription despite global free tiles. Attention PMU count there is29.
