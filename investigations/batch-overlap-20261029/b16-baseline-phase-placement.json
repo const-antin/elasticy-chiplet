@@ -1,0 +1,23 @@
+{
+  "scope": "All seven phase placements completed; configuration emission and final audits pending",
+  "batch": 16,
+  "overlap": false,
+  "grid_n": 4,
+  "chiplet_grid": [
+    8,
+    8
+  ],
+  "placed_phases": [
+    "projection",
+    "local_attention",
+    "attention_merge",
+    "attention_normalize",
+    "output_projection_router",
+    "streamed_experts",
+    "residual"
+  ],
+  "packing_summary": "Packing: seed=42, proposals=160000, groups=9240, overflow=0, external connections=12429",
+  "boundary_reuse": "[boundary-reuse] reused 309/318 boundary PMUs in existing tiles",
+  "packing_snapshot_sha256": "dfe1e1c7e3cc9b4abce582e5aaf35df9285ce710d95b2467d645799a4b8c0ac5",
+  "source_log": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/baseline_batch_sweep_v3/b16_overlap0-place.log"
+}
