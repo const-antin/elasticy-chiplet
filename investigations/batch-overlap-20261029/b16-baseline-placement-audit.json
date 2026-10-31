@@ -1,0 +1,101 @@
+{
+  "out": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/demand_b16_overlap0",
+  "definition": "Audit every native target, including adapters, stores and phase handoffs.\n\nCounts are configured directed target entries, not distinct physical wires or\nsimultaneously live reservations. A target belongs to its source configuration's\ncontext; cross-context handoffs are counted explicitly. Chiplet distance is\nManhattan endpoint distance, not a claim about the runtime packet route.\n",
+  "per_phase": [
+    {
+      "context": 0,
+      "name": "QKV preparation/projection",
+      "total": 1221,
+      "local": 886,
+      "neighbor": 335,
+      "wide": 0,
+      "phase_handoffs": 33,
+      "cross_chiplet": 335
+    },
+    {
+      "context": 2,
+      "name": "Local attention",
+      "total": 5676,
+      "local": 5620,
+      "neighbor": 56,
+      "wide": 0,
+      "phase_handoffs": 192,
+      "cross_chiplet": 56
+    },
+    {
+      "context": 3,
+      "name": "Attention merge 1",
+      "total": 2104,
+      "local": 1792,
+      "neighbor": 312,
+      "wide": 0,
+      "phase_handoffs": 24,
+      "cross_chiplet": 312
+    },
+    {
+      "context": 4,
+      "name": "Attention normalization",
+      "total": 769,
+      "local": 545,
+      "neighbor": 224,
+      "wide": 0,
+      "phase_handoffs": 64,
+      "cross_chiplet": 224
+    },
+    {
+      "context": 5,
+      "name": "Output projection/router",
+      "total": 271,
+      "local": 205,
+      "neighbor": 66,
+      "wide": 0,
+      "phase_handoffs": 5,
+      "cross_chiplet": 66
+    },
+    {
+      "context": 20,
+      "name": "Expert FFN/mixture",
+      "total": 2682,
+      "local": 2490,
+      "neighbor": 192,
+      "wide": 0,
+      "phase_handoffs": 1,
+      "cross_chiplet": 192
+    },
+    {
+      "context": 21,
+      "name": "Residual/output",
+      "total": 1,
+      "local": 1,
+      "neighbor": 0,
+      "wide": 0,
+      "phase_handoffs": 0,
+      "cross_chiplet": 0
+    }
+  ],
+  "totals": {
+    "total": 12724,
+    "local": 11539,
+    "neighbor": 1185,
+    "wide": 0,
+    "cross_chiplet": 1185,
+    "phase_handoffs": 319
+  },
+  "all_cross_chiplet_neighbors": true,
+  "generated_addresses": {
+    "passed": true,
+    "scope": "Generated BSV configuration enumeration; not runtime evidence",
+    "readers": 128,
+    "physical_tiles": 8388608,
+    "duplicates": 0,
+    "missing": 0
+  },
+  "spatial_validation": {
+    "ownership": true,
+    "query_forwarding": true,
+    "reduction_edges": true,
+    "reduction_buffer_locality": true,
+    "kv_reader_ownership": true
+  },
+  "full_link_audit_sha256": "a6b73ead92c51cc038f2607305ce3d3343768c8349829a51c32a5bf17148853c"
+}
