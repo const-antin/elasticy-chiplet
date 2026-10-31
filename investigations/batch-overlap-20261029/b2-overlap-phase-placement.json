@@ -1,0 +1,26 @@
+{
+  "scope": "Phase placement evidence; configuration emission and final audits still pending",
+  "source_log": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/direct_overlap_sweep_v5/b2_overlap1-place.log",
+  "grid_n": 4,
+  "chiplet_grid": [
+    8,
+    8
+  ],
+  "batch": 2,
+  "overlap": true,
+  "placed_phases": [
+    "projection",
+    "local_attention_and_merge",
+    "attention_normalize",
+    "output_projection_router",
+    "streamed_experts",
+    "residual"
+  ],
+  "live_group_merges": [
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 24, grid_rows: 8, grid_cols: 8 } groups=854,1881 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 0, grid_rows: 8, grid_cols: 8 } groups=949,3519 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 48, grid_rows: 8, grid_cols: 8 } groups=1053,1957 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 16, grid_rows: 8, grid_cols: 8 } groups=1128,1929 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0"
+  ],
+  "binary_sha256": "1b0675deb35999477961739885c870d3ad039849e68dca3ad79652bc690b56e1"
+}
