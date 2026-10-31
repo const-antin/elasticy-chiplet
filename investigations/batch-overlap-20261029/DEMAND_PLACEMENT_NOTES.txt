@@ -184,3 +184,7 @@ run_direct_overlap_sweep_v7.py is a continuation controller requiring the saved 
 
 Preparation pipeline checkpoint (2026-10-30):
 Baseline BS16 and overlap BS4 both compiled successfully. Baseline BS16 acquired the shared placer; overlap BS4 waits behind it. Adopted overlap BS2encoder reached12/70 completed chunks. Monitor now counts distinct completed chunk numbers, not the maximum out-of-order chunk ID. Both baseline BS4/BS8 hardware processes continued advancing. No new dispatch yet for these pending cases.
+
+BS2 overlap encoding completed (2026-10-30):
+All70chunks encoded8837instructions. V7 adopted-process completion gate verified image SHA/count, packed-source SHA, and exact equality of the copied step instruction image. Saved b2-overlap-encoder-report.json: image9ca6239c965865e63b4e2bd6f2900d5cabd4fc6704ac3385bdbd33bd8af9545b, packed source0061b805b657370c65333cac498847873a14631393f34d83f8739220bad98573. BSC constant pack; no separate encoder bit-exact comparison claimed.
+Hardware wrapper3378682 is alive and waiting on the existing two-slot limit, with results destination direct_overlap_sweep_v7/b2_overlap1. Actual overlap simulator launch remains pending. Measured Lagos CPU utilization over available144logicalCPUs was97.03%busy/2.97%idle, so retained current heavy-stage concurrency. BS16 native packer reached40k/160kproposals, overflow292; BS4overlap waits for placement. Both baseline simulations continue executing.
