@@ -22,6 +22,16 @@ for b in (2,4,8,16):
   qdir=ROOT/'example/out'/(overlap_queue if overlap else 'baseline_batch_sweep_v3')
   q=read(qdir/'queue.json');steps=q.get('steps',{})
   point=(ROOT/'example/out/baseline_b2_retry_v4/g8_bw1-1_lat1') if (b,overlap)==(2,0) else qdir/key/'g8_bw1-1_lat1'
+  # A separately launched recovery supersedes the original failed BS8 step.
+  retry_dir=ROOT/'example/out/b8_overlap_retry_v8'
+  retry=read(retry_dir/'status.json') if (b,overlap)==(8,1) else {}
+  if retry:
+   point=retry_dir/'measurement/g8_bw1-1_lat1'
+   steps={k:v for k,v in steps.items() if not k.startswith(key+'-')}
+   retry_stage=retry.get('state','starting')
+   stage='place' if retry_stage.startswith('place-') else retry_stage
+   if stage in ('place','encode','hardware'):
+    steps[key+'-'+stage]=dict(state='running',pid=retry.get('child_pid'),log=str(retry_dir/(retry_stage+'.log')))
   p=read(point/'status.json')
   row=dict(batch=b,overlap=bool(overlap),grid_n=4,state='planned',cycles=None)
   if p:
@@ -57,5 +67,9 @@ for b in (2,4,8,16):
     if progress:row['packing']=dict(zip(('proposals','budget','overflow'),map(int,progress[-1])))
     if 'Waiting for a hardware slot' in log:row['state']='waiting_hardware_slot'
     break
+  if retry:
+   row['recovery']=str(retry_dir)
+   if retry.get('state')=='failed':
+    row.update(state='recovery_failed',live=alive(retry.get('child_pid')),error=retry.get('error'))
   rows.append(row)
 print(json.dumps(rows,indent=2))
