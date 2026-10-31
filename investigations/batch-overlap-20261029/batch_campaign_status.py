@@ -15,7 +15,7 @@ def tail(p,n=12000):
    f.seek(0,2);f.seek(max(0,f.tell()-n));return f.read().decode(errors='replace')
  except FileNotFoundError:return ''
 rows=[]
-overlap_queue = next((f'direct_overlap_sweep_v{v}' for v in (6,5,4,3,2,1) if (ROOT/f'example/out/direct_overlap_sweep_v{v}/queue.json').is_file()), 'direct_overlap_sweep_v1')
+overlap_queue = next((f'direct_overlap_sweep_v{v}' for v in (7,6,5,4,3,2,1) if (ROOT/f'example/out/direct_overlap_sweep_v{v}/queue.json').is_file()), 'direct_overlap_sweep_v1')
 for b in (2,4,8,16):
  for overlap in (0,1):
   key=f'b{b}_overlap{overlap}'
@@ -50,7 +50,7 @@ for b in (2,4,8,16):
      try:
       if 'locks_lock_inode_wait' in Path(f'/proc/{s["pid"]}/wchan').read_text():row['state']='waiting_placement_slot'
      except FileNotFoundError:pass
-    log=tail(qdir/f'{key}-{stage}.log')
+    log=tail(Path(s.get('log',str(qdir/f'{key}-{stage}.log'))))
     progress=re.findall(r'Packing progress: (\d+)/(\d+) proposals.*?overflow: (\d+)',log)
     if progress:row['packing']=dict(zip(('proposals','budget','overflow'),map(int,progress[-1])))
     if 'Waiting for a hardware slot' in log:row['state']='waiting_hardware_slot'
