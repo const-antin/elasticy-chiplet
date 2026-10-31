@@ -1,0 +1,7 @@
+{
+  "instructions": 8776,
+  "sha256": "ddb3c64ce392c0cb66004a7b204f5ba260eac2f0265770e77415364adc5b400b",
+  "packed_source_sha256": "caa672796148f42350b1fc9cfaea60e62eb5222426d527cced93d4fb0d26f36d",
+  "backend": "BSC constant pack",
+  "bit_exact_match": null
+}
