@@ -1,0 +1,66 @@
+--- a/hwsim/src/phased_pnr.rs
++++ b/hwsim/src/phased_pnr.rs
+@@ -999,6 +999,17 @@
+ /// chiplet. No nodes or wires move between groups: the normal fixed-stage
+ /// port checker must accept the alternate hardware template. This also
+ /// covers original buffered groups held across phases, not just new splices.
++fn live_group_template_fits(nodes: &[Box<dyn Node>], ids: &[usize], types: &[NodeType]) -> bool {
++    let mut available = HashMap::<NodeType, usize>::new();
++    for &ty in types { *available.entry(ty).or_default() += 1; }
++    for &id in ids {
++        let count = available.entry(node_to_nodetype(&nodes[id])).or_default();
++        if *count == 0 { return false; }
++        *count -= 1;
++    }
++    true
++}
++
+ fn rebalance_phase_live_group_types(
+     packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
+     reservations: &mut [ReservedGroup], capacity: &HashMap<TileType, usize>, chips: usize,
+@@ -1055,7 +1066,8 @@
+                     && demand[p].get(&new).copied().unwrap_or(0) < capacity.get(&new).copied().unwrap_or(0)) {
+                     continue;
+                 }
+-                if !checker.fits(&packed.safe_packed[g].1, &template.types, 4) { continue; }
++                if !live_group_template_fits(&packed.all_nodes, &packed.safe_packed[g].1, &template.types)
++                    || !checker.fits(&packed.safe_packed[g].1, &template.types, 4) { continue; }
+                 for p in spans[g].0..=spans[g].1 {
+                     *owned[p].get_mut(&(owner, old)).unwrap() -= 1;
+                     *owned[p].entry((owner, new)).or_default() += 1;
+@@ -1158,7 +1170,9 @@
+                         if after>before.max(cap) || total_after>total_before.max(capacity.get(&ty).copied().unwrap_or(0)) {fits=false;}
+                         old_excess+=before.saturating_sub(cap);new_excess+=after.saturating_sub(cap);
+                     }}
+-                    if !fits || new_excess>=old_excess || !checker.fits(&ids,&template.types,4) || !convex(&ids) {continue;}
++                    if !fits || new_excess>=old_excess
++                        || !live_group_template_fits(&packed.all_nodes,&ids,&template.types)
++                        || !checker.fits(&ids,&template.types,4) || !convex(&ids) {continue;}
+                     for p in spans[host].0..=end { for &ty in &affected {
+                         let removed=usize::from(p<=spans[host].1 && types[host]==ty)
+                             +usize::from(p<=spans[source].1 && types[source]==ty);
+@@ -3172,6 +3186,24 @@
+     }
+ 
+     #[test]
++    fn live_group_repair_rejects_templates_with_insufficient_roles() {
++        use crate::hwsim::graph::nodes::{Bufferize,ChipletPlacement};
++        let owner=ChipletPlacement {domain:1,shard:0,grid_rows:1,grid_cols:1};
++        let mut nodes:NodeVec=(0..4).map(|_|Box::new(Bufferize::new(ChannelID::new(),ChannelID::new(),15)) as Box<dyn Node>).collect();
++        for n in &mut nodes {n.get_meta_mut().chiplet_placement=Some(owner);}
++        attach_test_endpoints(&mut nodes);
++        let mmu=hardware_groups().into_iter().find(|t|t.name=="MATMUL_2BUF_1BUF").unwrap();
++        let pmu=hardware_groups().into_iter().find(|t|t.name=="PMU_3META_COMPUTE").unwrap();
++        let mut packed=PackedPhaseGraph {all_nodes:nodes,group_ctxs:vec![0,0],
++            safe_packed:vec![(mmu.name,vec![0,1,2],mmu.types),(pmu.name,vec![3],pmu.types)]};
++        let phases=vec![bundle("attention",&[0])];let mut holds=vec![];
++        let cap=HashMap::from([(TileType::MMU,0),(TileType::PMU,1),(TileType::IO,1),(TileType::CU,1)]);
++        assert_eq!(rebalance_phase_live_group_types(&mut packed,&phases,&mut holds,&cap,1),0);
++        assert_eq!(merge_overfull_phase_live_groups(&mut packed,&phases,&mut holds,&cap,1),0);
++        assert_eq!(packed.safe_packed.len(),2);
++    }
++
++    #[test]
+     fn live_group_merge_relieves_capacity_without_moving_ownership() {
+         use crate::hwsim::graph::nodes::{Bufferize, ChipletPlacement};
+         for separate in [false, true] {

@@ -15,7 +15,7 @@ def tail(p,n=12000):
    f.seek(0,2);f.seek(max(0,f.tell()-n));return f.read().decode(errors='replace')
  except FileNotFoundError:return ''
 rows=[]
-overlap_queue = next((f'direct_overlap_sweep_v{v}' for v in (3,2,1) if (ROOT/f'example/out/direct_overlap_sweep_v{v}/queue.json').is_file()), 'direct_overlap_sweep_v1')
+overlap_queue = next((f'direct_overlap_sweep_v{v}' for v in (4,3,2,1) if (ROOT/f'example/out/direct_overlap_sweep_v{v}/queue.json').is_file()), 'direct_overlap_sweep_v1')
 for b in (2,4,8,16):
  for overlap in (0,1):
   key=f'b{b}_overlap{overlap}'
