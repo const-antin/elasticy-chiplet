@@ -51,6 +51,8 @@ for b in (2,4,8,16):
       if 'locks_lock_inode_wait' in Path(f'/proc/{s["pid"]}/wchan').read_text():row['state']='waiting_placement_slot'
      except FileNotFoundError:pass
     log=tail(Path(s.get('log',str(qdir/f'{key}-{stage}.log'))))
+    chunks=re.findall(r'encoded chunk (\d+)/(\d+)',log)
+    if stage=='encode' and chunks:row['encoding']=dict(completed=len({int(n) for n,total in chunks}),total=int(chunks[-1][1]))
     progress=re.findall(r'Packing progress: (\d+)/(\d+) proposals.*?overflow: (\d+)',log)
     if progress:row['packing']=dict(zip(('proposals','budget','overflow'),map(int,progress[-1])))
     if 'Waiting for a hardware slot' in log:row['state']='waiting_hardware_slot'
