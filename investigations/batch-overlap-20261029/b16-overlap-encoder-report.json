@@ -1,0 +1,13 @@
+{
+  "instructions": 8776,
+  "sha256": "7ec65870becd4fd71bf502a5fc092ac2db0360ab6fcd42cde29eadd45e4b9be9",
+  "packed_source_sha256": "333bacc1e09c238794866c280dab15ea7e68c41b214082305a2e930be6b952cb",
+  "backend": "BSC constant pack",
+  "bit_exact_match": null,
+  "verification": {
+    "image_sha256": true,
+    "instruction_count": true,
+    "packed_source_sha256": true,
+    "step_copy": true
+  }
+}
