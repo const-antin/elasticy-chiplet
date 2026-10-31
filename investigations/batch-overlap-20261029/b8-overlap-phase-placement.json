@@ -1,0 +1,28 @@
+{
+  "scope": "Six phase placements completed; configuration emission and final audits pending",
+  "batch": 8,
+  "overlap": true,
+  "grid_n": 4,
+  "chiplet_grid": [
+    8,
+    8
+  ],
+  "placed_phases": [
+    "projection",
+    "local_attention_and_merge",
+    "attention_normalize",
+    "output_projection_router",
+    "streamed_experts",
+    "residual"
+  ],
+  "packing_summary": "Packing: seed=42, proposals=0, groups=8824, overflow=0, external connections=12043",
+  "validated_hint": "Validated packing hint against current graph: /home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/b8_overlap_retry_v8/repaired-packing.json; 8824 groups, zero overflow; exact replay identity checks unchanged",
+  "adjustments": [
+    "[boundary-reuse] reused 109/126 boundary PMUs in existing tiles",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 24, grid_rows: 8, grid_cols: 8 } groups=854,1881 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 0, grid_rows: 8, grid_cols: 8 } groups=949,3519 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 48, grid_rows: 8, grid_cols: 8 } groups=1053,1957 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0",
+    "[live-group-merge] owner=ChipletPlacement { domain: 1, shard: 16, grid_rows: 8, grid_cols: 8 } groups=1128,1929 -> PMU_3META_COMPUTE phases=(1, 1) excess=1->0"
+  ],
+  "source_log": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/b8_overlap_retry_v8/place-1.log"
+}
