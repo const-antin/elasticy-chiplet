@@ -1,0 +1,145 @@
+--- a/hwsim/src/phased_pnr.rs
++++ b/hwsim/src/phased_pnr.rs
+@@ -847,7 +847,11 @@
+         assert!(x > 0 && y > 0);
+         Some(x * y)
+     } else { None };
+-    reuse_boundary_pmu_slots_with_demand(packed, phases, reservations, boundary_groups, capacity, chips)
++    let reused = reuse_boundary_pmu_slots_with_demand(packed, phases, reservations, boundary_groups, capacity, chips);
++    if let Some(chips) = chips {
++        rebalance_phase_live_group_types(packed, phases, reservations, capacity, chips);
++    }
++    reused
+ }
+ 
+ fn reuse_boundary_pmu_slots_with_demand(
+@@ -988,6 +992,88 @@
+     *reservations = holds.into_values().collect();
+     eprintln!("[boundary-reuse] reused {reused}/{} boundary PMUs in existing tiles", boundary_groups.len());
+     reused
++}
++
++/// Retarget intact groups when their complete live intervals overfill one
++/// chiplet. No nodes or wires move between groups: the normal fixed-stage
++/// port checker must accept the alternate hardware template. This also
++/// covers original buffered groups held across phases, not just new splices.
++fn rebalance_phase_live_group_types(
++    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
++    reservations: &mut [ReservedGroup], capacity: &HashMap<TileType, usize>, chips: usize,
++) -> usize {
++    use crate::hwsim::passes::port_assignment::CandidatePortChecker;
++    assert!(chips > 0);
++    let phase_of_ctx: HashMap<_, _> = phases.iter().enumerate()
++        .flat_map(|(p, spec)| spec.group_ids.iter().map(move |&ctx| (ctx as usize, p))).collect();
++    let mut spans: Vec<_> = packed.group_ctxs.iter().map(|ctx| {
++        let p = phase_of_ctx[ctx]; (p, p)
++    }).collect();
++    for r in reservations.iter() {
++        spans[r.gid].0 = spans[r.gid].0.min(r.anneal_phase);
++        spans[r.gid].1 = spans[r.gid].1.max(r.hold_through_phase);
++    }
++    let mut types: Vec<_> = packed.safe_packed.iter()
++        .map(|(_, _, ts)| placer::node_type_to_tile_type(ts)).collect();
++    let owners: Vec<_> = packed.safe_packed.iter().map(|(_, ids, _)|
++        crate::hwsim::graph::nodes::merged_chiplet_placement(
++            ids.iter().map(|&n| packed.all_nodes[n].get_meta())).expect("valid packed ownership")).collect();
++    let mut demand = vec![HashMap::<TileType, usize>::new(); phases.len()];
++    let mut owned = vec![HashMap::new(); phases.len()];
++    for g in 0..types.len() {
++        for p in spans[g].0..=spans[g].1 {
++            *demand[p].entry(types[g]).or_default() += 1;
++            if let Some(owner) = owners[g] {
++                *owned[p].entry((owner, types[g])).or_insert(0usize) += 1;
++            }
++        }
++    }
++    let local_cap = |ty| {
++        let total = capacity.get(&ty).copied().unwrap_or(0);
++        assert_eq!(total % chips, 0, "live-group retargeting requires homogeneous chiplets");
++        total / chips
++    };
++    let mut templates = hardware_groups();
++    templates.sort_by_key(|t| {
++        let ty = placer::node_type_to_tile_type(&t.types);
++        (match ty { TileType::MMU => 0, TileType::PMU => 1, TileType::IO => 2, _ => 3 }, t.name.clone())
++    });
++    let mut checker = CandidatePortChecker::new(&packed.all_nodes);
++    let mut changed = 0;
++    loop {
++        let mut moved = false;
++        for g in 0..types.len() {
++            let Some(owner) = owners[g] else { continue };
++            let old = types[g];
++            if !(spans[g].0..=spans[g].1).any(|p|
++                owned[p].get(&(owner, old)).copied().unwrap_or(0) > local_cap(old)) { continue; }
++            for template in &templates {
++                let new = placer::node_type_to_tile_type(&template.types);
++                if new == old || !(spans[g].0..=spans[g].1).all(|p|
++                    owned[p].get(&(owner, new)).copied().unwrap_or(0) < local_cap(new)
++                    && demand[p].get(&new).copied().unwrap_or(0) < capacity.get(&new).copied().unwrap_or(0)) {
++                    continue;
++                }
++                if !checker.fits(&packed.safe_packed[g].1, &template.types, 4) { continue; }
++                for p in spans[g].0..=spans[g].1 {
++                    *owned[p].get_mut(&(owner, old)).unwrap() -= 1;
++                    *owned[p].entry((owner, new)).or_default() += 1;
++                    *demand[p].get_mut(&old).unwrap() -= 1;
++                    *demand[p].entry(new).or_default() += 1;
++                }
++                eprintln!("[live-group-retarget] group={g} owner={owner:?} phases={:?} {} -> {}",
++                    spans[g], packed.safe_packed[g].0, template.name);
++                packed.safe_packed[g].0 = template.name.clone();
++                packed.safe_packed[g].2 = template.types.clone();
++                types[g] = new;
++                for r in reservations.iter_mut().filter(|r| r.gid == g) { r.tile_type = new; }
++                moved = true; changed += 1; break;
++            }
++        }
++        // Every change strictly reduces local overflow and introduces none.
++        if !moved { break; }
++    }
++    changed
+ }
+ 
+ /// [T1] PRE-PACK pass: buffer the fast branch of every reduce-and-re-expand
+@@ -2971,6 +3057,40 @@
+     }
+ 
+     #[test]
++    fn live_group_retarget_checks_owner_and_entire_lifetime() {
++        use crate::hwsim::graph::nodes::{Bufferize, ChipletPlacement};
++        for occupied in 0..3 {
++            let owner = ChipletPlacement { domain: 1, shard: 0, grid_rows: 1, grid_cols: 2 };
++            let mut nodes: NodeVec = (0..5).map(|_| Box::new(Bufferize::new(
++                ChannelID::new(), ChannelID::new(), 15)) as Box<dyn Node>).collect();
++            for n in &mut nodes { n.get_meta_mut().chiplet_placement = Some(owner); }
++            if occupied == 0 { nodes[1].get_meta_mut().chiplet_placement = Some(ChipletPlacement { shard: 1, ..owner }); }
++            attach_test_endpoints(&mut nodes);
++            let before: Vec<_> = nodes.iter().map(|n| (n.get_inputs(), n.get_outputs(), n.get_meta().chiplet_placement)).collect();
++            let mmu = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
++            let pmu = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
++            let mut groups = vec![(pmu.name.clone(), vec![0], pmu.types.clone()),
++                (mmu.name.clone(), vec![1], mmu.types.clone()),
++                (pmu.name.clone(), vec![2], pmu.types.clone()),
++                (pmu.name, vec![3], pmu.types)];
++            let mut contexts = vec![0,0,1,1];
++            if occupied == 2 { groups.push((mmu.name, vec![4], mmu.types)); contexts.push(1); }
++            let mut packed = PackedPhaseGraph { all_nodes: nodes, safe_packed: groups, group_ctxs: contexts.clone() };
++            let mut holds = vec![ReservedGroup { gid:0, tile_type:TileType::PMU,
++                anneal_phase:0, hold_through_phase:1 }];
++            let phases = vec![bundle("projection", &[0]), bundle("attention", &[1])];
++            let cap = HashMap::from([(TileType::PMU,4), (TileType::MMU,2)]);
++            let changed = rebalance_phase_live_group_types(&mut packed, &phases, &mut holds, &cap, 2);
++            assert_eq!(changed, usize::from(occupied != 2));
++            assert_eq!(holds[0].tile_type, if occupied == 0 { TileType::MMU } else { TileType::PMU });
++            if occupied == 1 { assert_eq!(placer::node_type_to_tile_type(&packed.safe_packed[2].2), TileType::MMU); }
++            assert_eq!(packed.group_ctxs, contexts);
++            assert_eq!(holds[0].anneal_phase, 0); assert_eq!(holds[0].hold_through_phase, 1);
++            assert_eq!(before, packed.all_nodes.iter().map(|n| (n.get_inputs(), n.get_outputs(), n.get_meta().chiplet_placement)).collect::<Vec<_>>());
++        }
++    }
++
++    #[test]
+     fn boundary_reuse_respects_chiplet_mmu_demand() {
+         use crate::hwsim::graph::nodes::{Bufferize, ChipletPlacement};
+         let owner = ChipletPlacement { domain: 1, shard: 0, grid_rows: 1, grid_cols: 2 };

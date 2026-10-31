@@ -15,10 +15,11 @@ def tail(p,n=12000):
    f.seek(0,2);f.seek(max(0,f.tell()-n));return f.read().decode(errors='replace')
  except FileNotFoundError:return ''
 rows=[]
+overlap_queue = 'direct_overlap_sweep_v2' if (ROOT/'example/out/direct_overlap_sweep_v2/queue.json').is_file() else 'direct_overlap_sweep_v1'
 for b in (2,4,8,16):
  for overlap in (0,1):
   key=f'b{b}_overlap{overlap}'
-  qdir=ROOT/'example/out'/('direct_overlap_sweep_v1' if overlap else 'baseline_batch_sweep_v3')
+  qdir=ROOT/'example/out'/(overlap_queue if overlap else 'baseline_batch_sweep_v3')
   q=read(qdir/'queue.json');steps=q.get('steps',{})
   point=(ROOT/'example/out/baseline_b2_retry_v4/g8_bw1-1_lat1') if (b,overlap)==(2,0) else qdir/key/'g8_bw1-1_lat1'
   p=read(point/'status.json')
