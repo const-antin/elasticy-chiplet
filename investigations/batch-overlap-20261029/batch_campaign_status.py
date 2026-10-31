@@ -36,6 +36,10 @@ for b in (2,4,8,16):
     if progress:
      cycle,start,execution,wall=progress[-1]
      row.update(last_cycle=int(cycle),execution_cycles_observed=int(execution),wall_seconds=float(wall),phase='configuration' if int(cycle)<int(start) else 'executing')
+    done=re.search(r'CHIPLET_EXECUTION_CYCLES=(\d+)',log)
+    if done and 'Chiplet test complete' in log:
+     row.update(hardware_completed=True,hardware_execution_cycles=int(done[1]))
+     if state=='running' and row['live']:row.update(state='postprocessing',phase='trace_audits')
   else:
    for stage in ('hardware','encode','place','compile'):
     s=steps.get(key+'-'+stage)
