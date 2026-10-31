@@ -1,0 +1,73 @@
+{
+  "scope": "Four accepted native group merges; source graph before boundary insertion",
+  "passed": true,
+  "merges": [
+    {
+      "premerge_groups": [
+        854,
+        1881
+      ],
+      "node_indices": [
+        [
+          912,
+          1088,
+          1195
+        ],
+        [
+          3146
+        ]
+      ],
+      "shared_channels": []
+    },
+    {
+      "premerge_groups": [
+        949,
+        3519
+      ],
+      "node_indices": [
+        [
+          1236,
+          1301,
+          1366
+        ],
+        [
+          6720
+        ]
+      ],
+      "shared_channels": []
+    },
+    {
+      "premerge_groups": [
+        1053,
+        1957
+      ],
+      "node_indices": [
+        [
+          1546,
+          1674
+        ],
+        [
+          3240,
+          3450
+        ]
+      ],
+      "shared_channels": []
+    },
+    {
+      "premerge_groups": [
+        1128,
+        1929
+      ],
+      "node_indices": [
+        [
+          1642
+        ],
+        [
+          3204,
+          3322
+        ]
+      ],
+      "shared_channels": []
+    }
+  ]
+}

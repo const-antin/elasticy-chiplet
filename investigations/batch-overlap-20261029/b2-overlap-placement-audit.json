@@ -1,0 +1,91 @@
+{
+  "out": "example/out/direct_v5_b2_overlap1",
+  "definition": "Audit every native target, including adapters, stores and phase handoffs.\n\nCounts are configured directed target entries, not distinct physical wires or\nsimultaneously live reservations. A target belongs to its source configuration's\ncontext; cross-context handoffs are counted explicitly. Chiplet distance is\nManhattan endpoint distance, not a claim about the runtime packet route.\n",
+  "per_phase": [
+    {
+      "context": 0,
+      "name": "QKV preparation/projection",
+      "total": 1248,
+      "local": 913,
+      "neighbor": 335,
+      "wide": 0,
+      "phase_handoffs": 33,
+      "cross_chiplet": 335
+    },
+    {
+      "context": 2,
+      "name": "Attention merge 1",
+      "total": 7132,
+      "local": 6764,
+      "neighbor": 368,
+      "wide": 0,
+      "phase_handoffs": 24,
+      "cross_chiplet": 368
+    },
+    {
+      "context": 4,
+      "name": "Attention normalization",
+      "total": 771,
+      "local": 547,
+      "neighbor": 224,
+      "wide": 0,
+      "phase_handoffs": 64,
+      "cross_chiplet": 224
+    },
+    {
+      "context": 5,
+      "name": "Output projection/router",
+      "total": 275,
+      "local": 209,
+      "neighbor": 66,
+      "wide": 0,
+      "phase_handoffs": 5,
+      "cross_chiplet": 66
+    },
+    {
+      "context": 20,
+      "name": "Expert FFN/mixture",
+      "total": 2738,
+      "local": 2546,
+      "neighbor": 192,
+      "wide": 0,
+      "phase_handoffs": 1,
+      "cross_chiplet": 192
+    },
+    {
+      "context": 21,
+      "name": "Residual/output",
+      "total": 1,
+      "local": 1,
+      "neighbor": 0,
+      "wide": 0,
+      "phase_handoffs": 0,
+      "cross_chiplet": 0
+    }
+  ],
+  "totals": {
+    "total": 12165,
+    "local": 10980,
+    "neighbor": 1185,
+    "wide": 0,
+    "cross_chiplet": 1185,
+    "phase_handoffs": 127
+  },
+  "all_cross_chiplet_neighbors": true,
+  "full_link_audit_sha256": "71aebe46b9092f30c001da5de091d492ccba53f0eb038bb20255c68beed2cac0",
+  "spatial_validation": {
+    "ownership": true,
+    "query_forwarding": true,
+    "reduction_edges": true,
+    "reduction_buffer_locality": true,
+    "kv_reader_ownership": true
+  },
+  "generated_addresses": {
+    "passed": true,
+    "scope": "Generated BSV configuration enumeration; not runtime evidence",
+    "readers": 128,
+    "physical_tiles": 1048576,
+    "duplicates": 0,
+    "missing": 0
+  }
+}
