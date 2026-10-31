@@ -128,3 +128,8 @@ select-batch-packing-hint.patch selects the same-mode BS2 snapshot for later
 batch placements, preferring repaired snapshot; records hint path in config.
 No current running packer was interrupted. Full-placement reuse has not yet
 been observed; only regression checks are confirmed at this point.
+
+BS4 baseline dispatch verified (2026-10-30):
+All seven phases placed at grid_n=4. Static address audit passed (128 KV readers, 2097152 physical tiles, zero duplicates or missing addresses); runtime read coverage remains pending. Native link audit: 12853 targets, 11668 local, 1185 neighbor, zero wide.
+Encoder emitted 9405 instructions in 1914.834 seconds with BSC constant packing. Instruction SHA256: 3efcd0e61988de6975ab7554534446d89b7797078ca992cf6b37667c09a22835.
+Hardware dispatched at example/out/baseline_batch_sweep_v3/b4_overlap0/g8_bw1-1_lat1; parent PID 3285622, child 3285630. Observed real DAM configuration progress at cycle 256. This is launch evidence, not completion. BS8 baseline compile then started automatically.

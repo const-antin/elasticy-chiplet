@@ -1,0 +1,380 @@
+{
+  "instructions": 9405,
+  "hex_digits": 1102,
+  "seconds": 1914.8339591696858,
+  "bsc_defs": "-D CHIPLET_SYSTEM -D CHIPLET_GRID_X=8 -D CHIPLET_GRID_Y=8 -D CHIPLET_GRID_N=4 -D SIM_SCALAR_BITS=1",
+  "padding": 0,
+  "backend": "constants",
+  "chunks": [
+    {
+      "instructions": 128,
+      "seconds": 234.8323709219694,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 283.9115323536098,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 194.12862897664309,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 245.6698542535305,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 249.02058599889278,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 246.70512450486422,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 248.98463203012943,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 179.31172673404217,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 298.9803434610367,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 294.031373064965,
+      "generated_bytes": 154717
+    },
+    {
+      "instructions": 128,
+      "seconds": 278.6167664900422,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 189.53506780043244,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 246.70849735289812,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 252.2037212923169,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 254.52553481981158,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 267.06076715141535,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 259.46749920770526,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 268.4557916931808,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 267.0984411351383,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 258.63087337836623,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 257.52299781516194,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 260.470805041492,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 260.7429816015065,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 264.4224558211863,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 258.72723737359047,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 262.3478298448026,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 254.6689497716725,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 264.0074509754777,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 200.4280735887587,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 254.64538894593716,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 251.55999916419387,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 255.39131269976497,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 250.82431755959988,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 266.4871312044561,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 256.5087673701346,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 258.79985712096095,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 257.4837872199714,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 255.1250719241798,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 268.2753768339753,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 274.2481778636575,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 270.0185248106718,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 262.99950352311134,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 266.37008794024587,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 262.710614554584,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 261.6270155981183,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 255.33356066048145,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 265.6212352439761,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 252.3834650143981,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 251.5105043426156,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 255.46077702194452,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 256.20562625303864,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 275.3454798795283,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 264.4796139970422,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 264.28409196063876,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 262.7453499250114,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 289.19018707051873,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 266.5148109421134,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 282.4899327494204,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 313.9913435578346,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 279.39329632744193,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 291.07920863106847,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 316.4467578455806,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 296.8787148296833,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 258.64361176639795,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 248.11630733683705,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 240.89575605094433,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 244.76674747094512,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 250.05689991638064,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 238.73158449307084,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 239.59930869564414,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 179.41065810248256,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 226.91051572933793,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 128,
+      "seconds": 220.53516443446279,
+      "generated_bytes": 154720
+    },
+    {
+      "instructions": 61,
+      "seconds": 90.1577438376844,
+      "generated_bytes": 74453
+    }
+  ]
+}
