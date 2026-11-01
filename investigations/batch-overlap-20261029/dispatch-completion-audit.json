@@ -1,0 +1,286 @@
+{
+  "observed_utc": "2026-11-01T01:34:47.369025+00:00",
+  "scope": "Placement and actual dispatch of all eight requested runs; two overlap simulations remain running. Scalar-1 BSV timing is separate from numerical correctness.",
+  "runs": [
+    {
+      "batch": 2,
+      "overlap": false,
+      "state": "passed",
+      "cycles": 54558,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/baseline_b2_retry_v4/g8_bw1-1_lat1",
+      "run": "run-t5gufv8_",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "969d03f5e4e526cffc7b7948c622e3b0444cd48c0ac2004a489b32eae3f73a72",
+      "neighbor_links": {
+        "total": 12815,
+        "local": 11630,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 319
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 1048576,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 2,
+      "overlap": true,
+      "state": "passed",
+      "cycles": 61232,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/direct_overlap_sweep_v7/b2_overlap1/g8_bw1-1_lat1",
+      "run": "run-v0y5e6a7",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "9ca6239c965865e63b4e2bd6f2900d5cabd4fc6704ac3385bdbd33bd8af9545b",
+      "neighbor_links": {
+        "total": 12165,
+        "local": 10980,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 127
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 1048576,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 4,
+      "overlap": false,
+      "state": "passed",
+      "cycles": 94601,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/baseline_batch_sweep_v3/b4_overlap0/g8_bw1-1_lat1",
+      "run": "run-mkkrhyb9",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "3efcd0e61988de6975ab7554534446d89b7797078ca992cf6b37667c09a22835",
+      "neighbor_links": {
+        "total": 12853,
+        "local": 11668,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 319
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 2097152,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 4,
+      "overlap": true,
+      "state": "passed",
+      "cycles": 100093,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/direct_overlap_sweep_v7/b4_overlap1/g8_bw1-1_lat1",
+      "run": "run-6ze62if0",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "ddb3c64ce392c0cb66004a7b204f5ba260eac2f0265770e77415364adc5b400b",
+      "neighbor_links": {
+        "total": 12073,
+        "local": 10888,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 127
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 2097152,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 8,
+      "overlap": false,
+      "state": "passed",
+      "cycles": 203324,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/baseline_batch_sweep_v3/b8_overlap0/g8_bw1-1_lat1",
+      "run": "run-apw53t7c",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "55f54a15696c9fb013862eba426e226f77d3488d8fd13809f1052bfe89fd4c97",
+      "neighbor_links": {
+        "total": 12724,
+        "local": 11539,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 319
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 4194304,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 8,
+      "overlap": true,
+      "state": "running",
+      "cycles": null,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/b8_overlap_retry_v8/measurement/g8_bw1-1_lat1",
+      "run": "run-pncik2pb",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "054a48d5461d4e072c359c129c5c1f1ac56f61e8a72e1ac91913d23d7d321a37",
+      "neighbor_links": {
+        "total": 12164,
+        "local": 10979,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 127
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 4194304,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 16,
+      "overlap": false,
+      "state": "passed",
+      "cycles": 397862,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/baseline_batch_sweep_v3/b16_overlap0/g8_bw1-1_lat1",
+      "run": "run-bbdubzgh",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "3015e8e43ba28cb40cd3e1a68121436c142246b3d1fce60a8c68a7c7c59f87b0",
+      "neighbor_links": {
+        "total": 12724,
+        "local": 11539,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 319
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 8388608,
+        "duplicates": 0,
+        "missing": 0
+      }
+    },
+    {
+      "batch": 16,
+      "overlap": true,
+      "state": "running",
+      "cycles": null,
+      "point": "/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/direct_overlap_sweep_v7/b16_overlap1/g8_bw1-1_lat1",
+      "run": "run-86rrdzvk",
+      "runtime": {
+        "grid_x": 8,
+        "grid_y": 8,
+        "grid_n": 4,
+        "memory_backend": "pmu",
+        "scalar_bits": 1,
+        "credits": 1,
+        "period": 1,
+        "fifo_latency_cycles": 1
+      },
+      "instruction_sha256": "7ec65870becd4fd71bf502a5fc092ac2db0360ab6fcd42cde29eadd45e4b9be9",
+      "neighbor_links": {
+        "total": 12074,
+        "local": 10889,
+        "neighbor": 1185,
+        "wide": 0,
+        "cross_chiplet": 1185,
+        "phase_handoffs": 127
+      },
+      "generated_addresses": {
+        "passed": true,
+        "scope": "Generated BSV configuration enumeration; not runtime evidence",
+        "readers": 128,
+        "physical_tiles": 8388608,
+        "duplicates": 0,
+        "missing": 0
+      }
+    }
+  ]
+}

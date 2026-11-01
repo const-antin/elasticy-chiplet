@@ -196,3 +196,27 @@ BS2 overlap acquired hardware slot1 and real DAM configuration progress was obse
 BS4 overlap audits and nearer-batch hint selection (2026-10-30):
 All six BS4 overlap phases placed at grid_n4. Static audits passed:12073targets,10888local,1185neighbor,zero wide,127handoffs;128KVreaders,2097152physicaltiles,zero duplicate/missing generated addresses. Encoding started while BS8 overlap compiles. Saved b4-overlap-placement-audit.json.
 Added batch_packing_hint.py and nearest-batch-hint.patch to prefer the nearest smaller audited same-family overlap batch when replacing the campaign legacy BS2 hint. Requires passed native-neighbor, spatial ownership/forwarding/reduction/locality, and generated-address audits plus zero-overflow snapshot; explicit custom hints preserved. Current PNR still revalidates every group, atomic core, coverage and capacity; incompatible candidates still fall back to fresh search. No active job restarted. Selector checks passed locally and on Lagos. Pending BS8/BS16 placements can use this improvement; actual whole-graph hint acceptance remains unproven. Reproduction config records the selected path.
+
+All eight requested runs dispatched (2026-11-01 UTC):
+Demand-based PMU/MMU placement fits BS2/4/8/16 baseline and concurrent-merge
+variants on 8x8 chiplets, grid_n4. No grid_n increase was needed.
+Current authoritative launch audit: dispatch-completion-audit.json. It checks
+all eight runtime configurations: regular PMU, scalar1, BW1, latency1, grid_n4,
+and each emitted neighbor-link and generated-address audit. Actual final
+BS8 overlap simulator PID3901452 (parent3901414), run-pncik2pb, has emitted
+DAM_PROGRESS during configuration. See b8-overlap-dispatch.json.
+The successful BS8 retry supersedes the historical V7 Symbolica prepare failure.
+Reproduction launchers remain run_baseline_sweep_v3.py,
+run_direct_overlap_sweep_v7.py, and retry_b8_overlap_v8.py; shared slots prevent
+duplicate or excessive simultaneous runs. Earlier queue snapshots above are
+historical, not current launch state. No hardware architecture changed.
+
+BS16 baseline passed output completion, bounded attention, and live TopK audits:
+397862 execution cycles; 15186648 external read credits; 59.641628% full-run
+read-credit utilization at 64 credits/cycle. See results/b16-baseline/.
+This is scalar1 synthetic-payload BSV control/address/timing validation, not
+byte-accurate BF16 HBM utilization or a new numerical correctness claim.
+Six cases passed: B2 baseline54558/overlap61232; B4 baseline94601/overlap100093;
+B8 baseline203324; B16 baseline397862. B8 and B16 overlap are still running.
+The placement-and-dispatch objective is complete; remaining runtime results
+must not be represented as completed or passing until their audits finish.
