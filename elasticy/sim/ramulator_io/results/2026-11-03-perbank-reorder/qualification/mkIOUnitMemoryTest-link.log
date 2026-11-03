@@ -1,0 +1,34 @@
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-perbank-qualified/wrapper/ramio_send.ba
+  Ignoring:
+    ./ramio_send.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-perbank-qualified/wrapper/ramio_tick.ba
+  Ignoring:
+    ./ramio_tick.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-perbank-qualified/wrapper/ramio_pop.ba
+  Ignoring:
+    ./ramio_pop.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-perbank-qualified/wrapper/ramio_create.ba
+  Ignoring:
+    ./ramio_create.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-perbank-qualified/wrapper/ramio_stat.ba
+  Ignoring:
+    ./ramio_stat.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-perbank-qualified/wrapper/ramio_destroy.ba
+  Ignoring:
+    ./ramio_destroy.ba
+Bluesim object created: /private/tmp/ramulator-perbank-qualified/wrapper/mkIOUnitMemoryTest.{h,o}
+Bluesim object created: /private/tmp/ramulator-perbank-qualified/wrapper/model_mkIOUnitMemoryTest.{h,o}
+Simulation shared library created: /private/tmp/ramulator-perbank-qualified/wrapper/sim.so
+Simulation executable created: /private/tmp/ramulator-perbank-qualified/wrapper/sim

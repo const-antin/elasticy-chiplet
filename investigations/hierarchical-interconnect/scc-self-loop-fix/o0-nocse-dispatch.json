@@ -1,0 +1,25 @@
+{
+  "pid": 19736,
+  "started": 1792219726.008172,
+  "command": [
+    "/usr/bin/clang++",
+    "-fbracket-depth=4096",
+    "-fno-strict-aliasing",
+    "-O0",
+    "-mllvm",
+    "-enable-cse-in-irtranslator=false",
+    "-mllvm",
+    "-enable-cse-in-legalizer=false",
+    "-Wall",
+    "-Wno-unused",
+    "-D_FILE_OFFSET_BITS=64",
+    "-I/Users/hossfeld/.local/opt/bsc/lib/Bluesim",
+    "-Wno-uninitialized",
+    "-fPIC",
+    "-c",
+    "-I/tmp/gpt-oss-psg-tiles-128k/patched-link-v2/cxx",
+    "-o",
+    "/tmp/gpt-oss-psg-tiles-128k/patched-link-v2/cxx/schedule_part_38.nocse.o",
+    "/tmp/gpt-oss-psg-tiles-128k/patched-link-v2/cxx/schedule_part_38.cxx"
+  ]
+}

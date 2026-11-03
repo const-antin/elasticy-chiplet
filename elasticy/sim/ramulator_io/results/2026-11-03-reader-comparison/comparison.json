@@ -1,0 +1,27 @@
+{
+  "total_tiles": 16384,
+  "total_bytes": 8388608,
+  "fabric_period_fs": 1000000,
+  "initialization_cycles_excluded": 256,
+  "rows": [
+    {
+      "readers": 2,
+      "cycles": 12868,
+      "gbps": 651.8967982592477,
+      "no_offer_lane_cycles": 116976,
+      "ramulator_rejected_lane_cycles": 32688,
+      "completion_reservation_rejections": 0,
+      "split_issue_tiles": 0
+    },
+    {
+      "readers": 4,
+      "cycles": 11648,
+      "gbps": 720.1758241758242,
+      "no_offer_lane_cycles": 86112,
+      "ramulator_rejected_lane_cycles": 24512,
+      "completion_reservation_rejections": 0,
+      "split_issue_tiles": 0
+    }
+  ],
+  "interpretation": "Raw injection bandwidth is sufficient with two readers. Four readers reduce both absent frontend offers and DRAM admission rejections. These counters do not isolate the root cause of absent offers; no causal claim about per-bank timings or retirement scheduling is established."
+}

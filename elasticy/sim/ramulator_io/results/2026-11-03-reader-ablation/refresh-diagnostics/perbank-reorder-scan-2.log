@@ -1,0 +1,2 @@
+RAMIO_REFERENCE readers=2 tiles=131072 cycles=90373 GBps=742.576
+REORDER max_inflight=200 max_completed_waiting=498 per_reader_capacity=256

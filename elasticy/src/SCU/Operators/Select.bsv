@@ -729,7 +729,7 @@ module mkSelect#(
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Select .x) begin
             output_idx <= x.output_idx;
-            my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
+            my_id <= tagged Valid GlobalPortID { sid: sid, pid: zeroExtend(x.output_idx) };
             rg_dbg_sid <= sid.id;
             rg_mx[0] <= 0;
             rg_step[0] <= 0;

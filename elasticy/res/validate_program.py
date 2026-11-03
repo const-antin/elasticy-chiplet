@@ -21,8 +21,8 @@ import os
 import shlex
 from collections import defaultdict
 
-def hardware_geometry(build_definitions):
-    """Read the same -D values passed to BSC, preserving legacy defaults."""
+def hardware_defines(build_definitions):
+    """Read the same -D values passed to BSC."""
     tokens = iter(shlex.split(build_definitions))
     defines = {}
     for token in tokens:
@@ -34,12 +34,18 @@ def hardware_geometry(build_definitions):
             continue
         name, _, value = definition.partition("=")
         defines[name] = value or "1"
+    return defines
+
+
+def hardware_geometry(build_definitions):
+    """Read fabric dimensions while preserving legacy return values."""
+    defines = hardware_defines(build_definitions)
     if "CHIPLET_SYSTEM" not in defines:
         return 4, 1, 1, False
     n = int(defines.get("CHIPLET_GRID_N", "1"))
     x = int(defines.get("CHIPLET_GRID_X", "2"))
     y = int(defines.get("CHIPLET_GRID_Y", "2"))
-    if min(n, x, y) <= 0 or x * (2*n+1) > 128 or y * (2*n+2) > 128:
+    if min(n, x, y) <= 0 or x * (2*n+1+int("HYBRID_HIERARCHICAL" in defines)) > 128 or y * (2*n+2) > 128:
         raise ValueError("invalid chiplet grid or global coordinate overflow")
     return n, x, y, True
 
@@ -47,6 +53,7 @@ def hardware_geometry(build_definitions):
 # grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
 # (cx * per-chip-width, cy * per-chip-height).
 GRID_N, CHIPS_X, CHIPS_Y, CHIPLET_MODE = hardware_geometry(os.environ.get("BSC_DEFS", ""))
+HIERARCHICAL = CHIPLET_MODE and "HYBRID_HIERARCHICAL" in hardware_defines(os.environ.get("BSC_DEFS", ""))
 
 # A design file states the fabric outright instead of deriving it from GRID_N, which
 # cannot express a chip whose nodes are not all copies of one tile. When one is
@@ -70,7 +77,7 @@ def design_tile_coords(path):
 # ---------------------------------------------------------------------------
 
 def per_chip_width(n):
-    return 2 * n + 1
+    return 2 * n + 1 + int(HIERARCHICAL)
 
 
 def per_chip_height(n):
@@ -136,6 +143,7 @@ TAG_TO_TILE = {
     "PMU_3META_COMPUTE":   "PMU",
     "MATMUL_2BUF_1BUF":   "MMU",
     "COMPUTE_DIRECT":      "CU",
+    "COMM":                "COMM",
     "META_CHAIN_3":        "MU",
 }
 
@@ -144,6 +152,7 @@ CT_MAP = {
     "ComputeType_PMU": "PMU",
     "ComputeType_MMU": "MMU",
     "ComputeType_CU":  "CU",
+    "ComputeType_COMM": "COMM",
     "ComputeType_MU":  "MU",
 }
 
@@ -369,13 +378,14 @@ def check_placements(configs, n):
     errors = []
     if DESIGN_PATH:
         found = design_tile_coords(DESIGN_PATH)
-        valid = {kind: found.get(kind, set()) for kind in ("IO", "PMU", "MMU", "CU")}
+        valid = {kind: found.get(kind, set()) for kind in ("IO", "PMU", "MMU", "CU", "COMM")}
     else:
         valid = {
             "IO":  expand_multichip(gen_io_coords(n), n),
             "PMU": expand_multichip(gen_pmu_coords(n), n),
             "MMU": expand_multichip(gen_mmu_coords(n), n),
             "CU":  expand_multichip(gen_cu_coords(n), n),
+            "COMM": expand_multichip({(2*n+1,0)}, n) if HIERARCHICAL else set(),
         }
     coord_types = {}
     for tile_type, coords in valid.items():

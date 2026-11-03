@@ -44,9 +44,15 @@ def resolve_design(config: dict):
     selects the historical layout where every node is a separate chip with its
     own IO ring. An explicit `"design"` (name or path) overrides both.
     """
-    return design_modules().resolve(
+    design, path = design_modules().resolve(
         grid_n=config['grid_n'], grid_x=config['grid_x'], grid_y=config['grid_y'],
-        chiplet=bool(config.get('chiplet')), name=config.get('design'))
+        chiplet=bool(config.get('chiplet')), name=config.get('design'),
+        hierarchical=bool(config.get('hierarchical')))
+    if bool((design.generator or {}).get('hierarchical')) != bool(config.get('hierarchical')):
+        raise ValueError('hierarchical configuration must match the selected design')
+    if config.get('hierarchical') and config.get('transport_mode') != 'hybrid':
+        raise ValueError('hierarchical routing requires hybrid transport')
+    return design, path
 
 
 def source_files(repo: Path, design_build: bool = False):
@@ -163,11 +169,29 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
                 'transport_mode': transport_mode, 'grid_x': grid_x, 'grid_y': grid_y,
                 'tools': tool_identity(),
                 'sources': {source_key(p, repo): digest(p) for p in source_files(repo, node_class is not None)}}
+    if os.environ.get('DAM_IO_RAMULATOR') == '1':
+        import importlib.util
+        source=Path(__file__).resolve().parents[1]/'ramulator_io/contract.py'
+        spec=importlib.util.spec_from_file_location('io_hbm_contract',source)
+        contract=importlib.util.module_from_spec(spec);spec.loader.exec_module(contract)
+        identity['io_ramulator']={'sources':contract.fingerprint(source.parents[2]),
+            'fabric_period_fs':int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000'))}
     # Only present when set, so that adding the cache backend does not change
     # the identity of every PMU model ever cached. Cache limits and DLSM
     # variants are run-time settings (DAM_RUNTIME_KNOBS), not identity.
     if cache_memory:
         identity['cache_memory'] = True
+    if os.environ.get('DAM_PSG_TILES') == '1':
+        identity['psg_tile_boundaries'] = True
+    streaming_setup = os.environ.get('DAM_HYBRID_STREAMING_SETUP', '0')
+    if streaming_setup not in ('0', '1'):
+        raise ValueError('DAM_HYBRID_STREAMING_SETUP must be 0 or 1')
+    if streaming_setup == '1':
+        if (transport_mode != 'hybrid' or design is None or
+                not (design.generator or {}).get('hierarchical') or l2_node):
+            raise ValueError('Streaming setup requires hierarchical hybrid transport')
+        identity['streaming_setup'] = True
+
     # Same reason as in build_node.py: only present when set, so enabling the
     # trace does not rehash every model ever cached.
     if os.environ.get('CACHE_PMU_TRACE'):
@@ -247,12 +271,34 @@ def design_links(design, transport_mode):
             for src, sl, dst, dl in physical for plane in range(5)] + spill
 
 
+def validate_io_memory_metadata(metadata):
+    """Also applied to explicitly supplied models, before launching a worker."""
+    requested_ramulator = os.environ.get('DAM_IO_RAMULATOR') == '1'
+    compiled_ramulator = metadata.get('io_ramulator')
+    if requested_ramulator != bool(compiled_ramulator):
+        raise ValueError('Model IO memory backend differs from requested backend')
+    if requested_ramulator:
+        memory_root = Path(__file__).resolve().parents[2] / 'sim/ramulator_io'
+        pinned = (memory_root / 'UPSTREAM_REVISION').read_text().strip()
+        expected = {'revision': pinned,
+                    'fabric_period_fs': int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS', '1000000')),
+                    'bridge_sha256': digest(memory_root / 'ramulator_io.cpp')}
+        if compiled_ramulator != expected:
+            raise ValueError('Model IO Ramulator build parameters differ from requested backend')
+
+
 def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,
                             link_mode: str, transport_mode: str, grid_x: int, grid_y: int,
                             *, design=None, node=None, cache_memory: bool = False):
     """Reject a compiled descriptor that cannot describe the requested v8 worker."""
     if not isinstance(metadata, dict):
         raise ValueError('built model descriptor must be an object')
+    validate_io_memory_metadata(metadata)
+    streaming_setup = os.environ.get('DAM_HYBRID_STREAMING_SETUP', '0')
+    if streaming_setup not in ('0', '1'):
+        raise ValueError('DAM_HYBRID_STREAMING_SETUP must be 0 or 1')
+    if bool(metadata.get('streaming_setup', False)) != (streaming_setup == '1'):
+        raise ValueError('Model streaming setup mode differs from requested transport')
     hybrid = transport_mode == 'hybrid'
     # The L2 node declares a nominal 1x1 with no spill slice: it has no tiles,
     # so nothing derives its geometry, and the grid_n formula would describe a
@@ -341,6 +387,8 @@ def load_prebuilt_design_models(manifest_path: Path, design, grid_n: int,
         metadata = json.loads((directory / 'model.json').read_text())
         if metadata.get('cache_memory') is not False:
             raise ValueError('prebuilt design model must use the regular PMU')
+        if os.environ.get('DAM_PSG_TILES') == '1' and metadata.get('psg_tile_boundaries') is not True:
+            raise ValueError('prebuilt model lacks requested router-plus-PSG tile boundaries')
         expected_rate = int(os.environ.get('DAM_LOCAL_MEMORY_READ_TILES', '2'))
         if metadata.get('local_memory_read_tiles_per_cycle') != expected_rate:
             raise ValueError('prebuilt model local memory read rate differs')
@@ -521,6 +569,17 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     if not math.isfinite(timeout_secs) or timeout_secs <= 0:
         raise ValueError('DAM wall-clock limit must be positive')
     root = elasticy_root or Path(__file__).resolve().parents[2]
+    if os.environ.get('DAM_IO_RAMULATOR') == '1':
+        import importlib.util
+        source=root/'sim/ramulator_io/contract.py'
+        spec=importlib.util.spec_from_file_location('io_hbm_contract',source)
+        contract=importlib.util.module_from_spec(spec);spec.loader.exec_module(contract)
+        gate=os.environ.get('ELASTICY_RAMULATOR_GATE')
+        if not gate:raise ValueError('Pass IO Ramulator multi-reader tests and set ELASTICY_RAMULATOR_GATE before running a layer')
+        for name in ('ELASTICY_RAMULATOR_CONFIG','ELASTICY_IO_LAYOUT','RAMULATOR_ROOT'):
+            if name not in os.environ:raise ValueError(f'{name} is required for IO Ramulator')
+        contract.require_pass(gate,root,os.environ['ELASTICY_RAMULATOR_CONFIG'],
+                              int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000')))
     config_path = config_path.resolve()
     config = json.loads(config_path.read_text())
     n, nx, ny = (config[key] for key in ('grid_n', 'grid_x', 'grid_y'))
@@ -535,6 +594,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     if force_rebuild and 'model' in config:
         raise ValueError('force_rebuild requires an automatically built model')
     if 'model' in config:
+        if config.get('hierarchical'):
+            raise ValueError('hierarchical models require the explicit design/node plan')
         # A precompiled single model can only describe a fabric of identical
         # nodes; that is the GRID_N layout, which is the chiplet design.
         design, design_path = None, None
@@ -641,6 +702,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
                                      + (' >= 1' if key.endswith('period') else ''))
                 config[key] = int(value)
         model_dirs = sorted({Path(entry['model']).parent for entry in config['nodes']})
+    for directory in model_dirs:
+        validate_io_memory_metadata(json.loads((directory / 'model.json').read_text()))
     driver = ensure_driver(root)
     run_dir = Path(config['run_dir'])
     run_dir.mkdir(parents=True, exist_ok=True)

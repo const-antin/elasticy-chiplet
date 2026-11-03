@@ -1,0 +1,4 @@
+Bluesim object reused: /tmp/ramulator-final/mkReadFabricTest.{h,o}
+Bluesim object created: /tmp/ramulator-final/model_mkReadFabricTest.{h,o}
+Simulation shared library created: /tmp/ramulator-ablation/ideal-sim.so
+Simulation executable created: /tmp/ramulator-ablation/ideal-sim

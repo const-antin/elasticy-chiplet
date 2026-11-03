@@ -18,9 +18,10 @@ typedef LAYOUT_NUM_MMU NUM_MMU;
 typedef LAYOUT_NUM_PMU NUM_PMU;
 `else
 typedef TMul#(3, GRID_N) NUM_IO;
-typedef TMul#(GRID_N, GRID_N) NUM_CU;
+typedef TMul#(GRID_N, GRID_N) NUM_LOCAL_CU;
+typedef NUM_LOCAL_CU NUM_CU;
 typedef 0 NUM_MU;
-typedef NUM_CU NUM_MMU;
+typedef NUM_LOCAL_CU NUM_MMU;
 typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
 `endif
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
@@ -66,7 +67,11 @@ typedef 1 OFFCHIP_WRITE_OC_TILE_CREDITS;
 typedef LAYOUT_IC_WIDTH  HETERO_IC_WIDTH;
 typedef LAYOUT_IC_HEIGHT HETERO_IC_HEIGHT;
 `else
+`ifdef HYBRID_HIERARCHICAL
+typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_WIDTH;
+`else
 typedef TAdd#(TMul#(2, GRID_N), 1) HETERO_IC_WIDTH;
+`endif
 typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_HEIGHT;
 `endif
 
@@ -74,10 +79,15 @@ typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_HEIGHT;
 typedef TMul#(CHIPS_X, HETERO_IC_WIDTH)  TOTAL_IC_WIDTH;
 typedef TMul#(CHIPS_Y, HETERO_IC_HEIGHT) TOTAL_IC_HEIGHT;
 
-typedef TAdd#(NUM_IO, TAdd#(NUM_CU, TAdd#(NUM_MMU, NUM_PMU))) NUM_RESOURCES;
+typedef TAdd#(NUM_IO, TAdd#(NUM_CU, TAdd#(NUM_MMU, NUM_PMU))) NUM_LOCAL_RESOURCES;
+`ifdef HYBRID_HIERARCHICAL
+typedef TAdd#(NUM_LOCAL_RESOURCES,1) NUM_RESOURCES;
+`else
+typedef NUM_LOCAL_RESOURCES NUM_RESOURCES;
+`endif
 typedef 4  NUM_PAGE_SIZE;
 typedef 800 NUM_TOTAL_PAGES;
-typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
+typedef 6 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU, COMM
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
 
@@ -115,8 +125,22 @@ function YLoc pmu_gy(UInt#(TLog#(NUM_PMU)) i);
     return truncate(q + 1);
 endfunction
 
-function XLoc cu_x(UInt#(TLog#(NUM_CU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 2; endfunction
-function YLoc cu_y(UInt#(TLog#(NUM_CU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 2; endfunction
+function XLoc cu_x(UInt#(TLog#(NUM_CU)) i);
+    XLoc r = extend(i) % fromInteger(n);
+`ifdef HYBRID_HIERARCHICAL
+    return i==fromInteger(n*n) ? fromInteger(2*n+1) : r + r + 2;
+`else
+    return r + r + 2;
+`endif
+endfunction
+function YLoc cu_y(UInt#(TLog#(NUM_CU)) i);
+    YLoc q = extend(i) / fromInteger(n);
+`ifdef HYBRID_HIERARCHICAL
+    return i==fromInteger(n*n) ? 0 : q + q + 2;
+`else
+    return q + q + 2;
+`endif
+endfunction
 
 // locationToLinear: map (x,y) to linear index across all types.
 // Layout for NxN grid: (2N+1) columns x (2N+2) rows.
@@ -136,6 +160,10 @@ function UInt#(32) locationToLinear(XLoc x, YLoc y);
     UInt#(32) base_mmu = 3 * n;
     UInt#(32) base_pmu = base_mmu + n2;
     UInt#(32) base_cu  = base_pmu + n_pmu;
+`ifdef HYBRID_HIERARCHICAL
+    if (yv == 0 && xv == 2*n+1) return base_cu+n2;
+    else
+`endif
     if      (yv == 0)                              return (xv - 1) >> 1;
     else if (xv == 0)                              return n + ((yv - 1) >> 1);
     else if (yv == max_y && xb[0] == 1)            return 2 * n + ((xv - 1) >> 1);
@@ -157,6 +185,7 @@ function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
         ComputeType_MU: return 2 * max_per_type;
         ComputeType_MMU: return 3 * max_per_type;
         ComputeType_PMU: return 4 * max_per_type;
+        ComputeType_COMM: return 5 * max_per_type;
         default: return 0;
     endcase;
     return truncate(base_offset + extend(x.sid.id));
@@ -169,10 +198,12 @@ function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
     ComputeType ct = (loc < max_per_type) ? ComputeType_IO :
                      (loc < 2 * max_per_type) ? ComputeType_CU :
                      (loc < 3 * max_per_type) ? ComputeType_MU :
-                     (loc < 4 * max_per_type) ? ComputeType_MMU : ComputeType_PMU;
+                     (loc < 4 * max_per_type) ? ComputeType_MMU :
+                     (loc < 5 * max_per_type) ? ComputeType_PMU : ComputeType_COMM;
     UInt#(32) base_offset = (loc < max_per_type) ? 0 :
                             (loc < 2 * max_per_type) ? max_per_type :
                             (loc < 3 * max_per_type) ? 2 * max_per_type :
-                            (loc < 4 * max_per_type) ? 3 * max_per_type : 4 * max_per_type;
+                            (loc < 4 * max_per_type) ? 3 * max_per_type :
+                            (loc < 5 * max_per_type) ? 4 * max_per_type : 5 * max_per_type;
     return GlobalPortID {sid: StreamID {id: truncate(loc - base_offset), compute_type: ct}, pid: 0};
 endfunction

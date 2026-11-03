@@ -36,7 +36,7 @@ module mkAR_Const#(Bit#(4) stage_position)(AR_Const);
   reconfiguring.send;
   if (cfg matches tagged Valid .c &&& c matches tagged Tag_AR_Const .x) begin
    value <= x.value; left <= x.count == 0 ? 1 : x.count; ended <= False;
-   id <= GlobalPortID {sid: sid, pid: x.output_idx};
+   id <= GlobalPortID {sid: sid, pid: zeroExtend(x.output_idx)};
   end else begin left <= 0; ended <= True; end
  endmethod
  method Bool all_outputs_end_token_dequeued = ended;
@@ -242,8 +242,8 @@ module mkReconfigurableIOUnitRDA#(
  Reg#(Bool) reading <- mkReg(False);
  Reg#(Bool) writing <- mkReg(False);
  Reg#(Bool) literalSelected <- mkReg(False);
- Reg#(Vector#(NUM_PORTS, Maybe#(PortID))) inputSelector <- mkReg(replicate(tagged Invalid));
- Reg#(Maybe#(PortID)) outputSelector <- mkReg(tagged Invalid);
+ Reg#(Vector#(NUM_PORTS, Maybe#(LocalPortID))) inputSelector <- mkReg(replicate(tagged Invalid));
+ Reg#(Maybe#(LocalPortID)) outputSelector <- mkReg(tagged Invalid);
  Wire#(Bool) readGrant <- mkDWire(False);
  Wire#(Bool) writeGrant <- mkDWire(False);
  Reg#(UInt#(32)) readCredits <- mkReg(0);
@@ -325,18 +325,36 @@ module mkReconfigurableIOUnitRDA#(
 
  interface Get request;
   // Credit is charged on requests, never a second time on their responses.
-  method ActionValue#(AddressRequest) get if ((reading && readCredits != 0) || (writing && writeCredits != 0));
+  method ActionValue#(AddressRequest) get if ((reading &&
+`ifdef RAMULATOR_IO
+      True
+`else
+      readCredits != 0
+`endif
+     ) || (writing && writeCredits != 0));
    let r <- engine.request.get;
-   if (r.write) writeSpent.send; else readSpent.send;
+   if (r.write) writeSpent.send;
+`ifndef RAMULATOR_IO
+   else readSpent.send;
+`endif
    return r;
   endmethod
  endinterface
  interface response = engine.response;
  interface ReconfigurableIOUnit_IFC control;
   interface Get request;
-   method ActionValue#(AddressRequest) get if ((reading && readCredits != 0) || (writing && writeCredits != 0));
+   method ActionValue#(AddressRequest) get if ((reading &&
+`ifdef RAMULATOR_IO
+      True
+`else
+      readCredits != 0
+`endif
+     ) || (writing && writeCredits != 0));
     let r <- engine.request.get;
-    if (r.write) writeSpent.send; else readSpent.send;
+    if (r.write) writeSpent.send;
+`ifndef RAMULATOR_IO
+   else readSpent.send;
+`endif
     return r;
    endmethod
   endinterface
@@ -345,8 +363,8 @@ module mkReconfigurableIOUnitRDA#(
    reconfiguring.send;
    Maybe#(AddressStreamCfg) normalized = tagged Invalid;
    Bool isLiteral = False;
-   Vector#(NUM_PORTS, Maybe#(PortID)) ins = replicate(tagged Invalid);
-   Maybe#(PortID) out = tagged Invalid;
+   Vector#(NUM_PORTS, Maybe#(LocalPortID)) ins = replicate(tagged Invalid);
+   Maybe#(LocalPortID) out = tagged Invalid;
    if (cfg matches tagged Valid .c) begin
     normalized = normalizeAddressStreamCfg(c);
     case (c) matches
@@ -369,7 +387,12 @@ module mkReconfigurableIOUnitRDA#(
    literalSelected <= isLiteral;
   endmethod
   method Bool all_outputs_end_token_dequeued = engine.done && literal.all_outputs_end_token_dequeued;
-  method Bool offchip_read_credit_wanted = reading && !engine.done && readCredits < creditLowWatermark;
+  method Bool offchip_read_credit_wanted =
+`ifdef RAMULATOR_IO
+      False;
+`else
+      reading && !engine.done && readCredits < creditLowWatermark;
+`endif
   method Bool offchip_write_credit_wanted = writing && !engine.done && writeCredits < creditLowWatermark;
   method Action offchip_read_credit_grant(Bool g); readGrant <= g; endmethod
   method Action offchip_write_credit_grant(Bool g); writeGrant <= g; endmethod
@@ -385,21 +408,42 @@ module mkReconfigurableIOUnit#(
  `ifdef SYNTHESIS
  `define ADDRESS_STREAM_EXTERNAL_MEMORY
  `endif
+ `ifdef RAMULATOR_IO
+ // Only reads leave the chiplet IO tile. Existing file writes are unchanged.
+ Reg#(Bool) readMode <- mkReg(False);
+ Get#(AddressRequest) writeOnly = interface Get;
+   method ActionValue#(AddressRequest) get if(!readMode);
+     let r <- unit.request.get; return r;
+   endmethod
+ endinterface;
+ let memory <- mkAddressStreamFile(writeOnly,unit.response);
+ interface Get request;
+   method ActionValue#(AddressRequest) get if(readMode);
+     let r <- unit.request.get; return r;
+   endmethod
+ endinterface
+ `else
  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
  let memory <- mkAddressStreamFile(unit.request, unit.response);
  `endif
  interface request = unit.request;
+ `endif
  interface response = unit.response;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
   Maybe#(AddressStreamCfg) normalized = tagged Invalid;
-  `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
+  `ifdef RAMULATOR_IO
+  if (cfg matches tagged Valid .c) normalized <- resolveAddressStreamConfig(c);
+  Bool rd=isValid(normalized) && addressStreamReads(fromMaybe(?,normalized));
+  readMode <= rd; memory.configure(rd ? tagged Invalid : normalized);
+  unit.control.set_new_config(cfg,sid);
+  `elsif ADDRESS_STREAM_EXTERNAL_MEMORY
+  unit.control.set_new_config(cfg,sid);
+  `else
   if (cfg matches tagged Valid .c) normalized <- resolveAddressStreamConfig(c);
   memory.configure(normalized);
   Maybe#(ReconfigurableIOUnitConfig) resolved = cfg;
   if (normalized matches tagged Valid .n) resolved = tagged Valid tagged Tag_AddressStream n;
   unit.control.set_new_config(resolved, sid);
-  `else
-  unit.control.set_new_config(cfg, sid);
   `endif
  endmethod
  method Bool all_outputs_end_token_dequeued();

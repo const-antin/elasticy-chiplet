@@ -12,6 +12,9 @@ import ModernHeteroSystemImports::*;
 import Reconfigurable_Any::*;
 import DamNodeProtocol::*;
 import PMUTypes::*;
+`ifdef RAMULATOR_IO
+import IOReadMemory::*;
+`endif
 import NeighborInterconnect::*;
 `ifdef USE_CACHE_MEMORY
 `ifndef CACHE_LOCAL_L2
@@ -60,6 +63,10 @@ module mkDamNode(Empty);
     // Every instance uses the same static constructor. Runtime location is an
     // explicit hardware transaction before instruction loading and start.
     ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
+`ifdef RAMULATOR_IO
+    IOReadMemory ioMemory <- mkIOReadMemory(sys.memory_requests,sys.memory_responses);
+    Reg#(Bool) memoryStarted <- mkReg(False);
+`endif
     RWire#(Bit#(2112)) frame <- mkRWire;
     RWire#(Bit#(32)) status_snapshot <- mkRWire;
     Reg#(Bit#(64)) cycle <- mkReg(0);
@@ -134,12 +141,23 @@ module mkDamNode(Empty);
         configured.send;
     endrule
     rule start (isValid(frame.wget) && opcode == 2);
+`ifdef RAMULATOR_IO
+        if(!memoryStarted)begin
+            let loc=sys.location;
+            Bit#(32) chiplet=(zeroExtend(pack(loc.y))/fromInteger(valueOf(HETERO_IC_HEIGHT)))*fromInteger(valueOf(CHIPS_X))+
+                             zeroExtend(pack(loc.x))/fromInteger(valueOf(HETERO_IC_WIDTH));
+            ioMemory.configure(chiplet,`RAMULATOR_FABRIC_PERIOD_FS);memoryStarted<=True;
+        end
+`endif
         sys.start;
         started.send;
     endrule
     // The driver asks once, after collective completion, so the counters are final.
     rule print_final_stats (isValid(frame.wget) && opcode == 5);
         sys.print_all_pmu_stats;
+`ifdef RAMULATOR_IO
+        ioMemory.finish;
+`endif
         statistics_printed.send;
     endrule
 
@@ -230,6 +248,10 @@ module mkDamNode(Empty);
         status[0] = pack(sys.is_initialized);
         status[1] = pack(sys.is_finished);
         status[2] = pack(sys.is_any_active);
+`ifdef RAMULATOR_IO
+        status[1] = status[1] & pack(ioMemory.idle);
+        status[2] = status[2] | pack(!ioMemory.idle);
+`endif
 `ifdef HYBRID_VC
         for (Integer i=0; i<credits; i=i+1)
             status[2] = status[2] | pack(edges[i].active);

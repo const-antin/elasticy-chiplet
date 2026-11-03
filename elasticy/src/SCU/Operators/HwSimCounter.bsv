@@ -181,7 +181,7 @@ module mkCounter#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= tagged Valid x.max;
             rg_dynamic_max <= False;
-            my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
+            my_id <= tagged Valid GlobalPortID { sid: sid, pid: zeroExtend(x.output_idx) };
             if (x.input_idx matches tagged Valid .input_idx) begin
                 triggered <= True;
                 cur_idx[0] <= tagged Invalid;
@@ -202,7 +202,7 @@ module mkCounter#(
             output_idx <= x.output_idx;
             max_idx <= tagged Valid 0;
             rg_dynamic_max <= True;
-            my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
+            my_id <= tagged Valid GlobalPortID { sid: sid, pid: zeroExtend(x.output_idx) };
             triggered <= True;
             cur_idx[0] <= tagged Invalid;
             rg_count_complete <= False;

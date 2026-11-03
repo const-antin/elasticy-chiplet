@@ -21,8 +21,8 @@ from pathlib import Path
 
 # Tile codes shared with hwsim/fabrics/*.json. 'Rsv' is switch-only: the router
 # exists and forwards traffic, but no compute/memory unit is attached.
-TILE_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'Rsv')
-UNIT_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU')
+TILE_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'COMM', 'Rsv')
+UNIT_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'COMM')
 MODES = ('non-chiplet', 'chiplet')
 # Absolute router coordinates are carried in fixed-width hardware fields.
 MAX_COORD = 128
@@ -415,7 +415,8 @@ class Design:
     def fingerprint(self) -> str:
         """Stable hash of everything that changes compiled hardware."""
         body = json.dumps({'mode': self.mode, 'grid': [list(r) for r in self.grid],
-                           'col_widths': self.col_widths, 'row_heights': self.row_heights},
+                           'col_widths': self.col_widths, 'row_heights': self.row_heights,
+                           **({'hierarchical': True} if (self.generator or {}).get('hierarchical') else {})},
                           separators=(',', ':'), sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()
 
@@ -424,7 +425,7 @@ class Design:
         xs, ys = self.origins()
         cuts_x = set(xs[1:]) if node_boundaries else set()
         cuts_y = set(ys[1:]) if node_boundaries else set()
-        short = {'Rsv': '..', 'MMU': 'MM', 'PMU': 'PM', 'IO': 'IO', 'CU': 'CU', 'MU': 'MU'}
+        short = {'Rsv': '..', 'MMU': 'MM', 'PMU': 'PM', 'IO': 'IO', 'CU': 'CU', 'MU': 'MU', 'COMM': 'CM'}
         header = '    ' + ''.join(('| ' if x in cuts_x else '') + f'{x:>3}' for x in range(self.width))
         lines = [header]
         for y, row in enumerate(self.grid):

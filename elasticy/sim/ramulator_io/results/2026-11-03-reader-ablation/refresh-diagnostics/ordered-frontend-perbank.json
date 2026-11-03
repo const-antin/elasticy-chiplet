@@ -1,0 +1,46 @@
+[
+  {
+    "mib": 64,
+    "readers": 2,
+    "tiles": 131072,
+    "cycles": 146186,
+    "initialization_cycles": 256,
+    "bursts": 2097152,
+    "returns": 2097152,
+    "gbps": 459.064917297142,
+    "log": "64MiB-2readers.log"
+  },
+  {
+    "mib": 64,
+    "readers": 4,
+    "tiles": 131072,
+    "cycles": 110412,
+    "initialization_cycles": 256,
+    "bursts": 2097152,
+    "returns": 2097152,
+    "gbps": 607.8040792667464,
+    "log": "64MiB-4readers.log"
+  },
+  {
+    "mib": 256,
+    "readers": 2,
+    "tiles": 524288,
+    "cycles": 583847,
+    "initialization_cycles": 256,
+    "bursts": 8388608,
+    "returns": 8388608,
+    "gbps": 459.7702069206487,
+    "log": "256MiB-2readers.log"
+  },
+  {
+    "mib": 256,
+    "readers": 4,
+    "tiles": 524288,
+    "cycles": 439920,
+    "initialization_cycles": 256,
+    "bursts": 8388608,
+    "returns": 8388608,
+    "gbps": 610.1915257319513,
+    "log": "256MiB-4readers.log"
+  }
+]

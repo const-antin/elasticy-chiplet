@@ -20,8 +20,8 @@ function MetaDecision metaTransferControl(MetaInstruction c, MetaState s,
     MetaDecision d = emptyMetaDecision(s);
     Bit#(NUM_PORTS) active = metaEnabled(c.outputs);
     Bit#(NUM_PORTS) inputs = metaEnabled(c.inputs);
-    PortID lane = truncate(s.r[2]);
-    PortID src = 0;
+    LocalPortID lane = truncate(s.r[2]);
+    LocalPortID src = 0;
     Bit#(NUM_PORTS) recipients = 1 & active;
     Bit#(NUM_PORTS) consume = 1;
     Bool available = h[0].valid;
@@ -42,7 +42,7 @@ function MetaDecision metaTransferControl(MetaInstruction c, MetaState s,
             if (end_now) consume = 3;
             else available = available && h[src].data_token;
             st = h[src].st; tst = h[src].tst;
-            PortID other = 1 - src;
+            LocalPortID other = 1 - src;
             if (h[other].end_token && !end_now) begin st = st + 1; tst = tst + 1; end
         end
         MetaPair: begin
@@ -125,7 +125,7 @@ function MetaDecision metaTransferControl(MetaInstruction c, MetaState s,
         end
         st = metaStop(c.stop_op, st, c.rank);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            PortID p = c.route == MetaPair ? fromInteger(i) : src;
+            LocalPortID p = c.route == MetaPair ? fromInteger(i) : src;
             d.results[i] = metaForward(h[p], p);
             d.results[i].st = st;
             d.results[i].tst = c.route == MetaPair ? h[p].tst : tst;

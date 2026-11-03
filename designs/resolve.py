@@ -24,7 +24,7 @@ def by_name(name: str) -> tuple[Design, Path]:
 
 
 def resolve(*, grid_n: int, grid_x: int, grid_y: int, chiplet: bool = False,
-            name: str | None = None) -> tuple[Design, Path]:
+            name: str | None = None, hierarchical: bool = False) -> tuple[Design, Path]:
     """The design for this fabric request, plus the file it lives in.
 
     A checked-in file wins when one matches, so runs stay traceable to a
@@ -34,7 +34,7 @@ def resolve(*, grid_n: int, grid_x: int, grid_y: int, chiplet: bool = False,
     """
     if name:
         return by_name(name)
-    wanted = generate.build('chiplet' if chiplet else 'non-chiplet', grid_n, grid_x, grid_y)
+    wanted = generate.build('chiplet' if chiplet else 'non-chiplet', grid_n, grid_x, grid_y, hierarchical=hierarchical)
     for candidate in sorted(HERE.glob('*.json')):
         existing = Design.load(candidate)
         if existing.fingerprint() == wanted.fingerprint():

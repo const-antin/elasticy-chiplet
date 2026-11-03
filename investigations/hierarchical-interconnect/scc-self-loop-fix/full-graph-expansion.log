@@ -1,0 +1,122 @@
+Bluespec Compiler, version 2026.07.1 (build 63665af)
+This is free software; for source code and copying conditions, see
+https://github.com/B-Lang-org/bsc
+
+Invoking command line:
+bsc-patched -trace-sched-summary -sim -bdir /private/tmp/gpt-oss-psg-tiles-128k/model/bsv -simdir /tmp/gpt-oss-psg-tiles-128k/patched-link-v2/cxx -steps 20000000 -steps-warn-interval 5000000 -info-dir /tmp/gpt-oss-psg-tiles-128k/patched-link-v2/info -cpp -Xcpp -Wno-invalid-pp-token -D LOCAL_MEMORY_READ_TILES_PER_CYCLE=2 -D SIM_SCALAR_BITS=1 -D DAM_CONFIG_BITS=8192 -D CHIPLET_SYSTEM -D CHIPLET_GRID_N=1 -D CHIPLET_GRID_X=8 -D CHIPLET_GRID_Y=8 -D NODE_LAYOUT -D CHIPLET_IO_PMU -p +:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/sim/dam/node:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_Fabrics/AXI4:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Stream:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_Fabrics/Adapters:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_Fabrics/Utils:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM2/AHB:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM2/Axi:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM2/TLM:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM3/Ahb:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM3/Apb:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM3/Axi:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM3/Axi4:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/AMBA_TLM3/TLM3:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/Bus:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/FPGA/Altera:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/FPGA/DDR2:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/FPGA/Misc:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/FPGA/Xilinx:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/bsc-contrib/Libraries/Misc:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Cache:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Handshake:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Interconnect:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Misc:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/OffChip:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Groups:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Operators:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SMU:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Scheduler:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Scheduler/Synth:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/System:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/System/Synth:/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/System/Tiles:/private/tmp/gpt-oss-psg-tiles-128k/model/layout -D DAM_RUNTIME_KNOBS -D HYBRID_HIERARCHICAL -D HYBRID_LOCAL_WIDTH=9 -D HYBRID_LOCAL_HEIGHT=10 -D HYBRID_VC -D HYBRID_BOUNDARY_EXTRA_SLOTS=1 -D HYBRID_PSG_TILES -verbose -show-stats -e mkDamNode -o /tmp/gpt-oss-psg-tiles-128k/patched-link-v2/node -parallel-sim-link 3 -Xc++ -O2 /private/tmp/gpt-oss-psg-tiles-128k/model/node_bridge.o
+
+confirm C files exist
+ elapsed time: CPU 0.00s, real 0.00s
+
+starting readelab
+readelab done
+ elapsed time: CPU 0.00s, real 0.00s
+
+starting simExpand
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkDamNode.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_begin_v9.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_location.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_corner.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_config.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_input.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_output.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/node_end.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkModernHeteroSystem.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkNeighborMesh_PMUGrid.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkNeighborArbiter.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryIOTile.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryTransport.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinarySetup.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridSystemPending.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridPendingLeaf.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryHybridVCRouterCore.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryHybridControlPlane.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridSystemSource.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridSystemDestination.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkReconfigurableIO_3META_PMU.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/dam_file_open.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkIOPMUScheduler.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkFIFOFToRecvCommitChannelMessageBits.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOutputHandshake.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkSynthBSV_PMU.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/dam_memory_variant.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkPMUOnChipFreeList.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/dam_pmu_sets_limit.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkPMUOffChipFreeList.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkPMUVPFreeList.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/module_firstShuffleBucket.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/module_routingDirection.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/module_metaRender.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryTile.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkReconfigurableCOMPUTE_DIRECT.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkCUScheduler.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkALU.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkRowWiseAppend.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkColWiseAppend.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkTiledRetileStreamify.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkTopKTree64.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkCollectiveTile.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridSystemUpperSetup.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridUpperVCRouterCore.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridUpperControlPlane.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkReconfigurableCOMM.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkCOMMScheduler.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryMatmulTile.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkMMUScheduler.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkOrdinaryPMUTile.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkReconfigurablePMU_3META_COMPUTE.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkPMUScheduler.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkGatewayTile.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridSystemTransport.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridSystemSetup.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridVCRouterCore.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkHybridControlPlane.ba
+read /private/tmp/gpt-oss-psg-tiles-128k/model/bsv/mkBlankTile.ba
+[SCHED_SUMMARY] graph vertices=255466 edges=4192072
+[SCHED_SUMMARY] cyclic components=1 sizes=[18771] sample=[[Sched RL_edges_0_send_control,
+  Exec RL_edges_0_send_control,
+  Exec sys.comm_unit.router_management_networks_0.RL_dequeue_4,
+  Exec RL_edges_30_send_feedback,
+  Exec RL_edges_9_send_feedback,
+  Exec RL_edges_39_send_data,
+  Exec sys.pmu_units_35.transport.router_router.RL_dequeue_bank_19,
+  Exec RL_edges_19_send_feedback,
+  Exec RL_edges_39_link_tx_account_4,
+  Exec RL_edges_39_link_rx_ingress_transfer,
+  Sched sys.pmu_units_35.transport.router_router.RL_enqueue_bank_5,
+  Sched sys.pmu_units_35.transport.router_router.RL_enqueue_bank_6,
+  Sched sys.pmu_units_35.transport.router_router.RL_enqueue_bank_7,
+  Sched sys.pmu_units_35.transport.router_router.RL_enqueue_bank_8,
+  Sched sys.pmu_units_35.transport.router_router.RL_enqueue_bank_9,
+  Sched sys.pmu_units_35.transport.router_router.RL_validate_input_1]]
+
+[SCHED_SUMMARY] removable foreign-order edges=480114 sample=[(Exec RL_edges_0_send_control, Exec RL_edges_9_send_feedback),
+ (Exec RL_edges_0_send_control, Exec RL_edges_39_send_data),
+ (Exec RL_edges_0_send_control, Exec RL_edges_19_send_feedback),
+ (Exec RL_edges_0_send_control, Exec RL_edges_39_link_tx_account_4),
+ (Exec RL_edges_0_send_control, Exec RL_edges_39_link_rx_ingress_transfer),
+ (Exec RL_edges_19_send_data, Exec RL_edges_0_send_control),
+ (Exec RL_edges_0_send_control, Exec RL_edges_9_send_control_2),
+ (Exec RL_edges_0_send_control, Exec RL_edges_31_send_feedback),
+ (Exec RL_edges_0_send_control, Exec RL_edges_39_receive_feedback),
+ (Exec RL_edges_0_send_control, Exec RL_edges_19_send_control_2),
+ (Exec RL_edges_0_send_control, Exec RL_edges_19_link_tx_account_4),
+ (Exec RL_edges_0_send_control, Exec RL_edges_19_link_rx_ingress_transfer),
+ (Exec RL_edges_0_send_control, Exec RL_edges_38_send_feedback),
+ (Exec RL_edges_0_send_control, Exec RL_edges_38_link_rx_ingress_account_receive_4),
+ (Exec RL_edges_0_send_control, Exec RL_edges_29_send_data),
+ (Exec RL_edges_0_send_control, Exec RL_edges_29_send_control_2)]
+
+simExpand done
+ elapsed time: CPU 116.84s, real 117.02s
+
+starting simDepend
+simDepend done
+ elapsed time: CPU 0.01s, real 0.01s
+
+starting simPackageOpt
+simPackageOpt done
+ elapsed time: CPU 2.96s, real 2.96s
+
+starting simMakeCBlocks

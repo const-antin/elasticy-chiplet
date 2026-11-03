@@ -1,6 +1,7 @@
 package HybridVCSetup;
 import Vector::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 import RWire::*;
 import ConfigReg::*;
 import CommitIfc::*;
@@ -22,15 +23,7 @@ interface HybridSetupNode#(numeric type pending_capacity);
 endinterface
 
 function Location hybridStep(Location here, Location target, Bool reverse_path);
-    Location next = here;
-    case (hybridRoute(here, target, reverse_path))
-        HNorth: next.y = here.y - 1;
-        HSouth: next.y = here.y + 1;
-        HWest: next.x = here.x - 1;
-        HEast: next.x = here.x + 1;
-        default: next = here;
-    endcase
-    return next;
+    return hybridNextHop(here,target,reverse_path);
 endfunction
 
 function HybridControl setupReverse(HybridControl c, Location here, HybridControlTag tag);
@@ -55,11 +48,14 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     provisos (Add#(1, spare, pending_capacity));
     Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
     Location here=fromMaybe(initial_location,relocated);
+    // Keep ingress registered to break control/allocator scheduling loops.
+    // An empty outgoing queue may forward a newly generated continuation in
+    // this cycle. Capacity and the binding-ACK barrier remain unchanged.
     Vector#(3, FIFOF#(HybridControl)) inputs <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
-    Vector#(3, FIFOF#(HybridControl)) outputs <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
+    Vector#(3, FIFOF#(HybridControl)) outputs <- replicateM(mkSizedBypassFIFOF(valueOf(HybridControlDepth)));
     Vector#(4, FIFOF#(HybridControl)) commands <- replicateM(mkSizedFIFOF(2));
     Vector#(4, FIFOF#(HybridControl)) events <- replicateM(mkSizedFIFOF(2));
-    Vector#(4, HybridAllocationBank#(HybridPrivateVCs)) banks <- replicateM(mkHybridAllocationBank);
+    Vector#(HybridMeshPorts, HybridAllocationBank#(HybridPrivateVCs)) banks <- replicateM(mkHybridAllocationBank);
     Vector#(2, FIFOF#(HybridSetupUpdate)) updates <- replicateM(mkSizedFIFOF(1));
     Vector#(2, Reg#(Bool)) applied <- replicateM(mkReg(False));
     Vector#(2, RWire#(HybridSetupUpdate)) update_heads <- replicateM(mkRWire);
@@ -82,7 +78,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     rule acknowledge_binding (binding_acked.wget matches tagged Valid .reverse_class);
         if (reverse_class) begin
             let op = fromMaybe(?, update_heads[1].wget);
-            for (Integer d = 0; d < 4; d = d + 1)
+            for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
                 if (op.update.incoming == unpack(fromInteger(d))) begin
                     if (op.update.binding matches tagged Valid .binding)
                         banks[d].commit(op.continuation.key, op.continuation.setup_id,
@@ -92,7 +88,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
             applied[1] <= True;
         end else begin
             let op = fromMaybe(?, update_heads[0].wget);
-            for (Integer d = 0; d < 4; d = d + 1)
+            for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
                 if (op.update.incoming == unpack(fromInteger(d)))
                     banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
             applied[0] <= True;
@@ -136,7 +132,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
         endrule
     end
 
-    for (Integer d = 0; d < 4; d = d + 1) begin
+    for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1) begin
         rule setup (inputs[0].first.tag == HSetup &&
                     hybridRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
             let c = inputs[0].first;
@@ -225,8 +221,8 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
         pending.arm(c.key, c.setup_id);
         inputs[2].deq;
     endrule
-    Bit#(4) available = 0;
-    for (Integer d = 0; d < 4; d = d + 1)
+    Bit#(HybridMeshPorts) available = 0;
+    for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
         available[d] = pack(banks[d].available);
     let eligible = pending.eligible(available);
     rule retry (isValid(eligible));

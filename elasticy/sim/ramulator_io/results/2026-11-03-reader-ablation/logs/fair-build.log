@@ -1,0 +1,18 @@
+checking package dependencies
+compiling /tmp/ramulator-ablation/fair/ChipletReadFabric.bsv
+Warning: "/tmp/ramulator-ablation/fair/ChipletReadFabric.bsv", line 5, column 8: (T0157)
+  Package `RWire' is imported but not used
+compiling /tmp/ramulator-ablation/fair/RamulatorEndpoint.bsv
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_create.ba
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_send.ba
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_tick.ba
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_pop.ba
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_stat.ba
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_destroy.ba
+Warning: "/tmp/ramulator-ablation/fair/RamulatorEndpoint.bsv", line 4, column 8: (T0157)
+  Package `RWire' is imported but not used
+compiling /tmp/ramulator-ablation/fair/ReadFabricTest.bsv
+Foreign import file created: /tmp/ramulator-ablation/fair/build/ramio_test_param.ba
+code generation for mkReadFabricTest starts
+Elaborated module file created: /tmp/ramulator-ablation/fair/build/mkReadFabricTest.ba
+All packages are up to date.

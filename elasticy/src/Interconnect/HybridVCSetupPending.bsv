@@ -9,7 +9,7 @@ import HybridVCAllocation::*;
 interface HybridSetupPending#(numeric type capacity);
     method Bool can_enq(HybridConnectionKey key);
     method Action enq(HybridPending request);
-    method Maybe#(HybridPending) eligible(Bit#(4) available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id);
     method Action remove(HybridConnectionKey key, HybridCounter setup_id);
     method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id);
@@ -20,24 +20,34 @@ interface HybridPendingLeaf;
     method Bool contains(HybridConnectionKey key);
     method Bool has_room;
     method Action enq(HybridPending request);
-    method Maybe#(HybridPending) eligible(Bit#(4) available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id);
     method Action remove(HybridConnectionKey key, HybridCounter setup_id);
     method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id);
 endinterface
 
-(* synthesize *)
-module mkHybridPendingLeaf(HybridPendingLeaf);
-    HybridPendingQueue#(16) queue <- mkHybridPendingQueue;
+module mkHybridPendingLeafSized#(Bit#(capacity) shape)(HybridPendingLeaf)
+    provisos (Add#(1, spare, capacity));
+    HybridPendingQueue#(capacity) queue <- mkHybridPendingQueue;
     method Bool can_enq(HybridConnectionKey key) = queue.can_enq(key);
     method Bool contains(HybridConnectionKey key) = queue.contains(key);
-    method Bool has_room = queue.count < 16;
+    method Bool has_room = queue.count < fromInteger(valueOf(capacity));
     method Action enq(HybridPending request) = queue.enq(request);
-    method Maybe#(HybridPending) eligible(Bit#(4) available) = queue.eligible(available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available) = queue.eligible(available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id) = queue.arm(key, setup_id);
     method Action remove(HybridConnectionKey key, HybridCounter setup_id) = queue.remove(key, setup_id);
     method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id) =
         queue.cancel_through(key, setup_id);
+endmodule
+
+// Full banks retain a synthesis boundary. A final partial bank contains only
+// the remaining records, so non-multiple capacities do not fall back to one
+// capacity-wide table or silently allocate extra waiting records.
+(* synthesize *)
+module mkHybridPendingLeaf(HybridPendingLeaf);
+    Bit#(16) shape = 0;
+    let leaf <- mkHybridPendingLeafSized(shape);
+    return leaf;
 endmodule
 
 typedef struct {
@@ -46,7 +56,13 @@ typedef struct {
 } HybridBankChoice#(numeric type banks) deriving (Bits);
 
 module mkHybridSetupPendingBanked(HybridSetupPending#(capacity));
-    Vector#(TMax#(1, TDiv#(capacity, 16)), HybridPendingLeaf) leaves <- replicateM(mkHybridPendingLeaf);
+    Vector#(TMax#(1, TDiv#(capacity, 16)), HybridPendingLeaf) leaves = newVector;
+    for (Integer i = 0; i < valueOf(TMax#(1, TDiv#(capacity, 16))); i = i + 1) begin
+        if (i == valueOf(TDiv#(capacity, 16)) - 1 && valueOf(capacity) % 16 != 0) begin
+            Bit#(TMax#(1, TSub#(capacity, TMul#(TSub#(TDiv#(capacity, 16), 1), 16)))) shape = 0;
+            leaves[i] <- mkHybridPendingLeafSized(shape);
+        end else leaves[i] <- mkHybridPendingLeaf;
+    end
     function Maybe#(HybridBankChoice#(TMax#(1, TDiv#(capacity, 16)))) pickOlder(
         Maybe#(HybridBankChoice#(TMax#(1, TDiv#(capacity, 16)))) left,
         Maybe#(HybridBankChoice#(TMax#(1, TDiv#(capacity, 16)))) right);
@@ -89,7 +105,7 @@ module mkHybridSetupPendingBanked(HybridSetupPending#(capacity));
             $display("FATAL hybrid pending queue overflow: admission contract violated"); $finish(1);
         end
     endmethod
-    method Maybe#(HybridPending) eligible(Bit#(4) available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
         Vector#(TMax#(1, TDiv#(capacity, 16)), Maybe#(HybridBankChoice#(TMax#(1, TDiv#(capacity, 16))))) choices = newVector;
         for (Integer i = 0; i < valueOf(TMax#(1, TDiv#(capacity, 16))); i = i + 1) begin
             choices[i] = tagged Invalid;
@@ -120,7 +136,7 @@ module mkHybridSetupPendingFlat(HybridSetupPending#(capacity))
     HybridPendingQueue#(capacity) queue <- mkHybridPendingQueue;
     method Bool can_enq(HybridConnectionKey key) = queue.can_enq(key);
     method Action enq(HybridPending request) = queue.enq(request);
-    method Maybe#(HybridPending) eligible(Bit#(4) available) = queue.eligible(available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available) = queue.eligible(available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id) = queue.arm(key, setup_id);
     method Action remove(HybridConnectionKey key, HybridCounter setup_id) = queue.remove(key, setup_id);
     method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id) =
@@ -130,7 +146,7 @@ endmodule
 module mkHybridSetupPending(HybridSetupPending#(capacity))
     provisos (Add#(1, spare, capacity));
     HybridSetupPending#(capacity) queue;
-    if (valueOf(capacity) >= 16 && valueOf(capacity) % 16 == 0)
+    if (valueOf(capacity) >= 16)
         queue <- mkHybridSetupPendingBanked;
     else
         queue <- mkHybridSetupPendingFlat;

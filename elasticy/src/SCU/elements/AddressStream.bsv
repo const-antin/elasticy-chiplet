@@ -5,6 +5,9 @@ import Types::*;
 import Vector::*;
 import GetPut::*;
 import FIFOF::*;
+`ifdef RAMULATOR_IO
+import RegFile::*;
+`endif
 import CommitIfc::*;
 import Transpose_tile::*;
 
@@ -13,6 +16,10 @@ typedef struct {
     UInt#(32) bits;
     Tile data;
     Bool write;
+`ifdef RAMULATOR_IO
+    Int#(32) file_id;
+    Bool scalar_metadata;
+`endif
 } AddressRequest deriving (Bits, Eq, FShow);
 
 interface AddressStream;
@@ -149,6 +156,30 @@ module mkAddressStreamQueue(FIFOF#(t)) provisos (Bits#(t, width));
     endmethod
 endmodule
 
+`ifdef RAMULATOR_IO
+// SRAM-backed output reservations with the same dequeue-before-enqueue
+// contract as mkAddressStreamQueue. A conventional FIFOF creates a scheduling
+// cycle through SendCommit.dataout/ack and can starve response delivery.
+module mkAddressStreamHBMQueue(FIFOF#(t)) provisos (Bits#(t, width));
+    RegFile#(Bit#(8),t) slots <- mkRegFileFull;
+    Reg#(Bit#(8)) head <- mkReg(0);
+    Reg#(Bit#(8)) tail <- mkReg(0);
+    Reg#(UInt#(9)) count[2] <- mkCReg(2,0);
+    method Bool notEmpty = count[0] != 0;
+    method t first if(count[0] != 0) = slots.sub(head);
+    method Action deq if(count[0] != 0);
+        head <= head+1; count[0] <= count[0]-1;
+    endmethod
+    method Bool notFull = count[1] < 256;
+    method Action enq(t value) if(count[1] < 256);
+        slots.upd(tail,value); tail <= tail+1; count[1] <= count[1]+1;
+    endmethod
+    method Action clear;
+        head <= 0; tail <= 0; count[1] <= 0;
+    endmethod
+endmodule
+`endif
+
 module mkAddressStream(AddressStream);
     `ifndef SYNTHESIS
     Reg#(Bool) traceReads <- mkReg(False);
@@ -159,11 +190,21 @@ module mkAddressStream(AddressStream);
     // Port 0 advances the current beat; port 1 can launch the next command
     // in that same cycle, without a bubble between short invocations.
     Reg#(Bool) active[2] <- mkCReg(2, False);
+`ifdef RAMULATOR_IO
+    FIFOF#(Tuple2#(StopToken, TileSt)) readMetadata <- mkSizedFIFOF(256);
+`else
     FIFOF#(Tuple2#(StopToken, TileSt)) readMetadata <- mkAddressStreamQueue;
+`endif
     // Reserve an output slot at issue, releasing it only at downstream ack.
     // Thus every pending response can drain even if output is stalled, and
     // reconfiguration can cancel buffered data without a circular wait.
+`ifdef RAMULATOR_IO
+    Reg#(UInt#(9)) occupied[2] <- mkCReg(2, 0);
+    Integer readWindow=256;
+`else
     Reg#(UInt#(4)) occupied[2] <- mkCReg(2, 0);
+    Integer readWindow=8;
+`endif
     Reg#(Bool) controlEnded <- mkReg(True);
     Reg#(Bool) dataEnded <- mkReg(True);
     Reg#(Bool) finished <- mkReg(True);
@@ -177,7 +218,13 @@ module mkAddressStream(AddressStream);
     Reg#(UInt#(64)) remaining[2] <- mkCReg(2, 1);
     Reg#(StopToken) inputSt <- mkReg(0);
     Reg#(TileSt) inputLt <- mkReg(0);
+`ifdef RAMULATOR_IO
+    // Every accepted read reserves its eventual output slot. Even a stopped
+    // consumer cannot prevent all outstanding responses draining for reconfig.
+    FIFOF#(ChannelMessageBits) outputQueue <- mkAddressStreamHBMQueue;
+`else
     FIFOF#(ChannelMessageBits) outputQueue <- mkAddressStreamQueue;
+`endif
     Wire#(Maybe#(ChannelMessage)) c0 <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) c1 <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) wd <- mkDWire(tagged Invalid);
@@ -191,7 +238,7 @@ module mkAddressStream(AddressStream);
     endfunction
 
     function Bool requestReady();
-        return enabled && metadataReady && active[0] && (!addressStreamReads(cfg) || occupied[1] < 8) && !reconfiguring &&
+        return enabled && metadataReady && active[0] && (!addressStreamReads(cfg) || occupied[1] < fromInteger(readWindow)) && !reconfiguring &&
             !addressStreamEmpty(cfg,idx[0],suffixes) && (addressStreamReads(cfg) || isValid(wd));
     endfunction
 
@@ -411,7 +458,11 @@ module mkAddressStream(AddressStream);
                     else begin beatOffset[0] <= 0; advance(); end
                 end else $fatal(1, "AddressStream writes require Tag_Tile");
             end
-            return AddressRequest {address: truncate(address), bits: cfg.bits_per_beat, data: data, write: !addressStreamReads(cfg)};
+            return AddressRequest {address: truncate(address), bits: cfg.bits_per_beat, data: data, write: !addressStreamReads(cfg)
+`ifdef RAMULATOR_IO
+                ,file_id: cfg.file_path_id, scalar_metadata: cfg.scalar_metadata
+`endif
+            };
         endmethod
     endinterface
 
@@ -475,7 +526,7 @@ module mkAddressStream(AddressStream);
             active[1] <= selfStart; controlEnded <= selfStart; dataEnded <= addressStreamReads(c);
             runBase[1] <= c.base; inputSt <= 0; inputLt <= 0;
             PortID port = 0;
-            if (c.direction matches tagged Read .r) port = r.output_idx;
+            if (c.direction matches tagged Read .r) port = zeroExtend(r.output_idx);
             id <= GlobalPortID {sid: sid, pid: port};
         end else begin
             enabled <= False; active[1] <= False; finished <= True;

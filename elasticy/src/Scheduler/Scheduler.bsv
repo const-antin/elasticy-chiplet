@@ -47,7 +47,7 @@ interface Scheduler#(numeric type num_slots, type config_type);
     method ActionValue#(Tuple2#(PortID, RequestType)) get_delivery();
 endinterface
 
-module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) provisos (
+module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port_shape)(Scheduler#(num_slots, config_type)) provisos (
     Add#(a__, TLog#(num_slots), 16),
     FShow#(config_type),
     Bits#(config_type, c__),
@@ -76,12 +76,12 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
 
     FIFOF#(SchedulerReadyEntry) ready_fifo <- mkSizedFIFOF(valueOf(5));
 
-    Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
+    Vector#(num_ports, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
         <- replicateM(mkRegFileFull);
 
-    // Sized for the worst case: one flush burst (at most NUM_PORTS entries)
+    // Sized for the worst case: one flush burst (at most num_ports entries)
     // plus immediate-forward traffic from handle_request in flight at once.
-    FIFOF#(Tuple2#(PortID, RequestType)) delivery_fifo <- mkSizedFIFOF(2 * valueOf(NUM_PORTS));
+    FIFOF#(Tuple2#(PortID, RequestType)) delivery_fifo <- mkSizedFIFOF(2 * valueOf(num_ports));
 
     // State machine for flushing pending requests one port at a time after
     // a slot is dispatched. Stores (sid_slot, next_port_to_check).
@@ -143,7 +143,7 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
         SchedulerReadyEntry entry = ready_fifo.first;
         GlobalPortID next_node = tpl_1(entry);
         ready_fifo.deq;
-        `DEBUG_SCHEDULER_DISPLAY(("drop_stale_ready: node already allocated, dropping stale ready entry ", fshow(next_node)));
+        `DEBUG_SCHEDULER_DISPLAY(("drop_stale_ready: [SCHED_DROP_STALE] loc=(%0d,%0d) type=%0d sid=%0d port=%0d", active_location.x, active_location.y, pack(next_node.sid.compute_type), next_node.sid.id, next_node.pid));
     endrule
 
     rule flush_pending_requests if (flush_state matches tagged Valid .fs);
@@ -153,7 +153,7 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
             delivery_fifo.enq(tuple2(port, rq));
             pending_request[port].upd(slot, tagged Invalid);
         end
-        if (port == fromInteger(valueOf(NUM_PORTS) - 1))
+        if (port == fromInteger(valueOf(num_ports) - 1))
             flush_state <= tagged Invalid;
         else
             flush_state <= tagged Valid tuple2(slot, port + 1);
@@ -246,12 +246,12 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
                 $finish(1);
             end else begin
             UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
-            `DEBUG_SCHEDULER_DISPLAY(("write_config id ", id, " ", fshow(cfg)));
+            `DEBUG_SCHEDULER_DISPLAY(("write_config id %0d [SCHED_CONFIG] loc=(%0d,%0d) type=%0d sid=%0d slot=%0d order=%0d ready=%0d bits=%h", id, active_location.x, active_location.y, pack(getStreamID(cfg).compute_type), getStreamID(cfg).id, id, getOrderIndex(cfg), is_ready, pack(cfg)));
             configs.upd(id, tagged Valid cfg);
             marked_as_ready.upd(id, is_ready);
             let z = getOrderIndex(cfg);
             sid_order_index.upd(id, z);
-            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+            for (Integer i = 0; i < valueOf(num_ports); i = i + 1)
                 pending_request[i].upd(id, tagged Invalid);
             if (is_ready) begin
                 let gpid = GlobalPortID { sid: getStreamID(cfg), pid: 0 };
@@ -338,4 +338,15 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
         return delivery_fifo.first;
     endmethod
 
+endmodule
+
+// Legacy groups retain exactly four pending-request banks and flush steps.
+module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) provisos (
+    Add#(a__, TLog#(num_slots), 16), FShow#(config_type),
+    Bits#(config_type,c__), Bits#(Maybe#(config_type),mb__), Eq#(StreamID),
+    HasStreamID#(config_type), HasPlacement#(config_type),
+    HasOrderIndex#(config_type), Add#(1,e__,num_slots));
+    Vector#(NUM_PORTS,Bool) shape=replicate(False);
+    let sc <- mkSchedulerCoreForPorts(location,shape);
+    return sc;
 endmodule

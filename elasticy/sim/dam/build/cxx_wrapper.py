@@ -2,6 +2,7 @@
 """Compile Bluesim schedules in parallel using the selected C++ compiler."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import sys
 def main():
     args = sys.argv[1:]
     compiler = os.environ['DAM_CXX']
-    if os.environ.get('DAM_LINK_MODE', 'ordinary') == 'ordinary':
+    if os.environ.get('DAM_LINK_MODE', 'ordinary') in ('ordinary', 'shared'):
         args = [x for x in args if x not in ('-Wl,-Bsymbolic', '-Bsymbolic')]
     if 'clang' in Path(compiler).name:
         # Generated schedules access enormous nested hardware-state records.
@@ -30,9 +31,24 @@ def main():
     output = args[output_index + 1]
     flags = [x for i, x in enumerate(args) if i not in (output_index, output_index + 1) and x != str(source)]
     sources = sorted(source.parent.glob('schedule_part_*.cxx')) + [source]
+    tail_o0 = os.environ.get('DAM_CXX_TAIL_O0') == '1'
+    tail = max((p for p in sources if p != source),
+               key=lambda p: int(p.stem.rsplit('_', 1)[1]), default=None)
+    overrides = {}
+    if tail_o0:
+        if 'clang' not in Path(compiler).name:
+            raise RuntimeError('DAM_CXX_TAIL_O0 requires Clang with GlobalISel CSE flags')
+        for path in (source, tail):
+            if path is not None:
+                overrides[path.name] = ['-O0', '-mllvm', '-enable-cse-in-irtranslator=false',
+                                        '-mllvm', '-enable-cse-in-legalizer=false']
+        source.with_suffix('.native-overrides.json').write_text(json.dumps(overrides, indent=2)+'\n')
     def compile_part(path):
+        part_flags = flags
+        if path.name in overrides:
+            part_flags = [x for x in flags if not x.startswith('-O')] + overrides[path.name]
         obj = path.with_suffix('.part.o')
-        subprocess.run([compiler, *flags, '-I', str(source.parent), '-o', str(obj), str(path)], check=True)
+        subprocess.run([compiler, *part_flags, '-I', str(source.parent), '-o', str(obj), str(path)], check=True)
         return obj
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         objects = list(pool.map(compile_part, sources))

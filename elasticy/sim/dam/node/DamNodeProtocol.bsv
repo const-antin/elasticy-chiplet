@@ -21,8 +21,14 @@ import NodeLayout::*;
 // a VC flit at scalar width 4.
 `define DAM_SPILL_WIRE_1 352
 `define DAM_SPILL_WIRE_4 1120
+// Hierarchical endpoints have 12 ports, widening the global port identifiers.
+`ifdef HYBRID_HIERARCHICAL
+`define DAM_HYBRID_WIRE_1 640
+`define DAM_HYBRID_WIRE_4 1408
+`else
 `define DAM_HYBRID_WIRE_1 608
 `define DAM_HYBRID_WIRE_4 1376
+`endif
 `define DAM_SELECT_LEGACY(bits) `DAM_LEGACY_WIRE_``bits
 `define DAM_SELECT_HYBRID(bits) `DAM_HYBRID_WIRE_``bits
 `define DAM_SELECT_SPILL(bits) `DAM_SPILL_WIRE_``bits

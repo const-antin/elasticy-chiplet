@@ -34,6 +34,7 @@ interface HybridTransportNode#(numeric type source_slots);
     method Bool endpoints_idle;
     // Cumulative committed destination arrivals, including ordered end tokens.
     // Eight counters/node add512 metadata bits, never payload capacity.
+    method Vector#(4,HybridDeliveryStats) delivery_stats;
     method HybridDeliveryStats delivered(PortID port);
 endinterface
 
@@ -126,6 +127,7 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
         for(Integer p=0;p<4;p=p+1) result=result && source[p].idle && destination[p].idle;
         return result;
     endmethod
+    method Vector#(4,HybridDeliveryStats) delivery_stats = readVReg(counts);
     method HybridDeliveryStats delivered(PortID port);
         Vector#(4,HybridDeliveryStats) values=readVReg(counts);
         return values[port];

@@ -1,9 +1,34 @@
+`ifdef HYBRID_PSG_TILES
+`define PSG_mkReconfigurablePMU_3META_COMPUTE mkOrdinaryPMUTile
+`else
+`define PSG_mkReconfigurablePMU_3META_COMPUTE mkReconfigurablePMU_3META_COMPUTE
+`endif
+`ifdef HYBRID_PSG_TILES
+`define PSG_mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors mkOrdinaryMatmulTile
+`else
+`define PSG_mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors
+`endif
+`ifdef HYBRID_PSG_TILES
+`define PSG_mkReconfigurableCOMPUTE_DIRECT mkOrdinaryTile
+`else
+`define PSG_mkReconfigurableCOMPUTE_DIRECT mkReconfigurableCOMPUTE_DIRECT
+`endif
+`ifdef HYBRID_PSG_TILES
+`define PSG_mkReconfigurableIO_3META_PMU mkOrdinaryIOTile
+`else
+`define PSG_mkReconfigurableIO_3META_PMU mkReconfigurableIO_3META_PMU
+`endif
 `include "ChipletIO.bsvh"
 import Interconnect::*;
 `ifndef HYBRID_VC
 import VCInterconnect::*;
 `endif
 import NeighborInterconnect::*;
+`ifdef HYBRID_PSG_TILES
+import OrdinaryTile::*;
+import OrdinaryMemoryTiles::*;
+import PackedTileSupport::*;
+`endif
 import PMUSpillPort::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -66,6 +91,10 @@ import OffChipCredit::*;
 import AddressStream::*;
 `ifdef HYBRID_VC
 import HybridSystemFabric::*;
+`ifdef HYBRID_HIERARCHICAL
+import Reconfigurable_COMM::*;
+import HybridUpperVCTransportNode::*;
+`endif
 import HybridVCMesh::*;
 import HybridVCTransportNode::*;
 import HybridHandshakeFabricBridge::*;
@@ -143,7 +172,11 @@ interface ModernHeteroSystem;
 endinterface
 
 `ifdef CHIPLET_IO_PMU
+`ifdef HYBRID_PSG_TILES
+typedef OrdinaryIOTile IOGroup;
+`else
 typedef ReconfigurableIO_3META_PMU IOGroup;
+`endif
 `else
 typedef ReconfigurableIO_3META IOGroup;
 `endif
@@ -181,7 +214,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Integer n_oci = valueOf(OFFCHIP_CREDIT_CLIENTS);
 
 `ifdef HYBRID_VC
+`ifndef HYBRID_PSG_TILES
     HybridSystemFabric hybrid_interconnect <- mkHybridSystemFabric(Location{x:truncate(x_off),y:truncate(y_off)});
+`endif
 `else
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
 `endif
@@ -348,10 +383,14 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     // IO units (off-chip credit client ids 0 .. n_io-1)
 `ifdef CHIPLET_IO_PMU
+`ifdef HYBRID_PSG_TILES
+    Vector#(NUM_IO, OrdinaryIOTile) io_units = newVector;
+`else
     Vector#(NUM_IO, ReconfigurableIO_3META_PMU) io_units = newVector;
+`endif
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
         Integer e = valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i;
-        io_units[i] <- mkReconfigurableIO_3META_PMU(
+        io_units[i] <- `PSG_mkReconfigurableIO_3META_PMU (
             Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) },
             Location { x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e)) }, spill_flags(e));
     end
@@ -363,13 +402,32 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
 
     // CU (Compute) units
+`ifdef HYBRID_PSG_TILES
+    Vector#(NUM_CU, OrdinaryTile) compute_units = newVector;
+`else
     Vector#(NUM_CU, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
+`endif
     for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) begin
-        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
+        compute_units[i] <- `PSG_mkReconfigurableCOMPUTE_DIRECT (Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
     end
 
+`ifdef HYBRID_HIERARCHICAL
+    // Logical chiplet site (0,0); the reserved-column address distinguishes
+    // the upper PSG endpoint from the local mesh gateway in route headers.
+    Location comm_location=Location{x:abs_x(fromInteger(valueOf(HETERO_IC_WIDTH)-1)),y:abs_y(0)};
+`ifdef HYBRID_PSG_TILES
+    let comm_unit <- mkCollectiveTile(comm_location);
+`else
+    let comm_unit <- mkReconfigurableCOMM(comm_location);
+`endif
+`endif
+
     // MMU (Matmul) units
+`ifdef HYBRID_PSG_TILES
+    Vector#(NUM_MMU, OrdinaryMatmulTile) matmul_units = newVector;
+`else
     Vector#(NUM_MMU, ReconfigurableMATMUL_2BUF_1BUF) matmul_units = newVector;
+`endif
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
         Vector#(3, Location) memory_locations = newVector;
         Vector#(3, Bit#(4)) memory_flags = newVector;
@@ -378,11 +436,19 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             memory_locations[b] = Location {x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e))};
             memory_flags[b] = spill_flags(e);
         end
-        matmul_units[i] <- mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors(
+        matmul_units[i] <- `PSG_mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors (
             Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) },
             memory_locations, memory_flags);
     end
 
+`ifdef HYBRID_PSG_TILES
+    Vector#(NUM_MMU,Vector#(3,PMUSpillEndpoint)) matmul_spill=newVector;
+    for(Integer i=0;i<valueOf(NUM_MMU);i=i+1)
+        matmul_spill[i]=cons(matmul_units[i].memory0,cons(matmul_units[i].memory1,cons(matmul_units[i].memory2,nil)));
+`else
+    Vector#(NUM_MMU,Vector#(3,PMUSpillEndpoint)) matmul_spill=newVector;
+    for(Integer i=0;i<valueOf(NUM_MMU);i=i+1) matmul_spill[i]=matmul_units[i].spill_ports;
+`endif
     // PMU units
 `ifdef USE_CACHE_MEMORY
 `ifndef CACHE_LOCAL_L2
@@ -423,9 +489,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endfunction
 `endif
 `endif
+`ifdef HYBRID_PSG_TILES
+    Vector#(NUM_PMU, OrdinaryPMUTile) pmu_units = newVector;
+`else
     Vector#(NUM_PMU, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
+`endif
     for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
+        pmu_units[i] <- `PSG_mkReconfigurablePMU_3META_COMPUTE (
             Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
             Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) },
             spill_flags(i));
@@ -435,7 +505,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         spill_units[i] = pmu_units[i].spill_port;
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
         for (Integer b = 0; b < 3; b = b + 1)
-            spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_units[i].spill_ports[b];
+            spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_spill[i][b];
 `ifdef CHIPLET_IO_PMU
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1)
         spill_units[valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i] = io_units[i].spill_port;
@@ -492,8 +562,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         rule oc_sample_mmu_offchip_want;
             Bool rd = False; Bool wr = False;
             for (Integer b = 0; b < 3; b = b + 1) begin
-                rd = rd || matmul_units[m].spill_ports[b].offchip_read_credit_wanted();
-                wr = wr || matmul_units[m].spill_ports[b].offchip_write_credit_wanted();
+                rd = rd || matmul_spill[m][b].offchip_read_credit_wanted();
+                wr = wr || matmul_spill[m][b].offchip_write_credit_wanted();
             end
             oc_rd_want[n_io+n_pmu+m] <= rd;
             oc_wr_want[n_io+n_pmu+m] <= wr;
@@ -507,10 +577,10 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 if (ri >= 3) ri = ri - 3;
                 if (wi >= 3) wi = wi - 3;
                 for (Integer b = 0; b < 3; b = b + 1) begin
-                    if (!rd_found && ri == fromInteger(b) && matmul_units[m].spill_ports[b].offchip_read_credit_wanted()) begin
+                    if (!rd_found && ri == fromInteger(b) && matmul_spill[m][b].offchip_read_credit_wanted()) begin
                         rd_found = True; rd_choice = fromInteger(b);
                     end
-                    if (!wr_found && wi == fromInteger(b) && matmul_units[m].spill_ports[b].offchip_write_credit_wanted()) begin
+                    if (!wr_found && wi == fromInteger(b) && matmul_spill[m][b].offchip_write_credit_wanted()) begin
                         wr_found = True; wr_choice = fromInteger(b);
                     end
                 end
@@ -518,8 +588,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             Bool rg = ocReadGranted(n_io+n_pmu+m) && rd_found;
             Bool wg = ocWriteGranted(n_io+n_pmu+m) && wr_found;
             for (Integer b = 0; b < 3; b = b + 1) begin
-                matmul_units[m].spill_ports[b].offchip_read_credit_grant(rg && rd_choice == fromInteger(b));
-                matmul_units[m].spill_ports[b].offchip_write_credit_grant(wg && wr_choice == fromInteger(b));
+                matmul_spill[m][b].offchip_read_credit_grant(rg && rd_choice == fromInteger(b));
+                matmul_spill[m][b].offchip_write_credit_grant(wg && wr_choice == fromInteger(b));
             end
             if (rg) read_rr <= rd_choice == 2 ? 0 : rd_choice + 1;
             if (wg) write_rr <= wr_choice == 2 ? 0 : wr_choice + 1;
@@ -595,6 +665,104 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // Each bridge carries data transparently and additionally injects/intercepts the
     // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
 `ifdef HYBRID_VC
+`ifdef HYBRID_PSG_TILES
+    Vector#(HETERO_IC_HEIGHT,Vector#(HybridLocalWidth,TileEdges)) physical=newVector;
+    Vector#(HETERO_IC_HEIGHT,Vector#(HybridLocalWidth,BlankTile)) blanks=newVector;
+    let gateway <- mkGatewayTile(Location{x:truncate(x_off),y:truncate(y_off)});
+    function Bool occupied(Integer x,Integer y);
+        Bool found=False;
+        for(Integer i=0;i<valueOf(NUM_IO);i=i+1) found=found || (io_x(i)==fromInteger(x) && io_y(i)==fromInteger(y));
+        for(Integer i=0;i<valueOf(NUM_CU);i=i+1) found=found || (cu_x(i)==fromInteger(x) && cu_y(i)==fromInteger(y));
+        for(Integer i=0;i<valueOf(NUM_MMU);i=i+1) found=found || (mmu_x(i)==fromInteger(x) && mmu_y(i)==fromInteger(y));
+        for(Integer i=0;i<valueOf(NUM_PMU);i=i+1) found=found || (pmu_gx(i)==fromInteger(x) && pmu_gy(i)==fromInteger(y));
+        return found;
+    endfunction
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        physical[y]=newVector;blanks[y]=newVector;
+        for(Integer x=0;x<valueOf(HybridLocalWidth);x=x+1) begin
+            blanks[y][x]=interface BlankTile;
+                interface links=gateway.links;
+                method set_location=gateway.set_location;
+            endinterface;
+            physical[y][x]=gateway.links;
+            if(!occupied(x,y) && !(x==0 && y==0)) begin
+                let blank <- mkBlankTile(Location{x:abs_x(fromInteger(x)),y:abs_y(fromInteger(y))});
+                blanks[y][x]=blank;physical[y][x]=blank.links;
+            end
+        end
+    end
+    for(Integer i=0;i<valueOf(NUM_IO);i=i+1) begin
+        physical[io_y(i)][io_x(i)]=interface TileEdges;
+            interface north=io_units[i].north;
+            interface south=io_units[i].south;
+            interface west=io_units[i].west;
+            interface east=io_units[i].east;
+        endinterface;
+    end
+    for(Integer i=0;i<valueOf(NUM_CU);i=i+1) begin
+        physical[cu_y(i)][cu_x(i)]=interface TileEdges;
+            interface north=compute_units[i].north;
+            interface south=compute_units[i].south;
+            interface west=compute_units[i].west;
+            interface east=compute_units[i].east;
+        endinterface;
+    end
+    for(Integer i=0;i<valueOf(NUM_MMU);i=i+1) begin
+        physical[mmu_y(i)][mmu_x(i)]=interface TileEdges;
+            interface north=matmul_units[i].north;
+            interface south=matmul_units[i].south;
+            interface west=matmul_units[i].west;
+            interface east=matmul_units[i].east;
+        endinterface;
+    end
+    for(Integer i=0;i<valueOf(NUM_PMU);i=i+1) begin
+        physical[pmu_gy(i)][pmu_gx(i)]=interface TileEdges;
+            interface north=pmu_units[i].north;
+            interface south=pmu_units[i].south;
+            interface west=pmu_units[i].west;
+            interface east=pmu_units[i].east;
+        endinterface;
+    end
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
+        for(Integer x=0;x<valueOf(HybridLocalWidth);x=x+1) begin
+            if(x+1<valueOf(HybridLocalWidth)) mkPhysicalPair(physical[y][x].east,physical[y][x+1].west);
+            if(y+1<valueOf(HETERO_IC_HEIGHT)) mkPhysicalPair(physical[y][x].south,physical[y+1][x].north);
+        end
+    mkPhysicalPair(gateway.upper,comm_unit.local_mesh);
+    Vector#(HETERO_IC_HEIGHT,HybridMeshEdge) packed_left=newVector;
+    Vector#(HETERO_IC_HEIGHT,HybridMeshEdge) packed_right=newVector;
+    Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_top=newVector;
+    Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_bottom=newVector;
+    packed_left[0]=comm_unit.links.west;packed_right[0]=comm_unit.links.east;
+    packed_top[0]=comm_unit.links.north;packed_bottom[0]=comm_unit.links.south;
+    for(Integer y=1;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        packed_left[y]=physical[y][0].west;packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
+    end
+    for(Integer x=1;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+        packed_top[x]=physical[0][x-1].north;packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x-1].south;
+    end
+    rule packed_progress;
+        Bool changed=comm_unit.traffic_active;
+        for(Integer i=0;i<valueOf(NUM_IO);i=i+1) changed=changed || io_units[i].traffic_active;
+        for(Integer i=0;i<valueOf(NUM_CU);i=i+1) changed=changed || compute_units[i].traffic_active;
+        for(Integer i=0;i<valueOf(NUM_MMU);i=i+1) changed=changed || matmul_units[i].traffic_active;
+        for(Integer i=0;i<valueOf(NUM_PMU);i=i+1) changed=changed || pmu_units[i].traffic_active;
+        if(changed) rg_act_inject<=True;
+    endrule
+`else
+`ifdef HYBRID_HIERARCHICAL
+    Vector#(COMM_PORTS,HybridHandshakeBridge) comm_bridges=newVector;
+    for(Integer p=0;p<valueOf(COMM_PORTS);p=p+1)
+        comm_bridges[p] <- mkHybridHandshakeFabricBridge(comm_location,p,
+            comm_unit.sends[p],comm_unit.recvs[p],comm_unit.public_output_handshakes[p],
+            comm_unit.get_port_responses[p],comm_unit.scheduler_requests[p],
+            hybrid_interconnect.collective.sources[p],hybrid_interconnect.collective.destinations[p]);
+    rule collective_transport_idle;
+        Bool idle=True;
+        for(Integer p=0;p<valueOf(COMM_PORTS);p=p+1) idle=idle && comm_bridges[p].idle;
+        comm_unit.transport_idle(idle);
+    endrule
+`endif
     Vector#(NUM_IO, Vector#(NUM_PORTS, HybridHandshakeBridge)) io_bridges = newVector;
     Vector#(NUM_CU, Vector#(NUM_PORTS, HybridHandshakeBridge)) cu_bridges = newVector;
     Vector#(NUM_MMU, Vector#(NUM_PORTS, HybridHandshakeBridge)) mmu_bridges = newVector;
@@ -664,20 +832,37 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             rule detect_hybrid_progress;
                 Bool changed=False;
                 for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) begin
-                    let now=hybrid_interconnect.nodes[y][x].delivered(fromInteger(p));
+                    let now=hybrid_interconnect.nodes[y][x].delivery_stats[p];
                     previous[p]<=now;
                     changed=changed || now!=previous[p];
                 end
                 if(changed) hybrid_progress[y][x].send;
             endrule
         end
+`ifdef HYBRID_HIERARCHICAL
+    Vector#(COMM_PORTS,Reg#(HybridUpperDeliveryStats)) previous_comm <- replicateM(mkReg(unpack(0)));
+    PulseWire comm_progress <- mkPulseWire;
+    rule detect_comm_progress;
+        Bool changed=False;
+        for(Integer p=0;p<valueOf(COMM_PORTS);p=p+1) begin
+            let now=hybrid_interconnect.collective.delivery_stats[p];
+            previous_comm[p]<=now;
+            changed=changed || now!=previous_comm[p];
+        end
+        if(changed) comm_progress.send;
+    endrule
+`endif
     rule collect_hybrid_progress;
         Bool changed=False;
+`ifdef HYBRID_HIERARCHICAL
+        changed=comm_progress;
+`endif
         for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
             for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1)
                 changed=changed || hybrid_progress[y][x];
         if(changed) rg_act_inject<=True;
     endrule
+`endif
 `else
     Vector#(NUM_IO, Vector#(NUM_PORTS, HandshakeFabricBridge)) io_bridges = newVector;
     for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
@@ -906,33 +1091,56 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         runtime_location <= tagged Valid Location { x: truncate(x), y: truncate(y) };
         location_set <= True;
 `ifdef HYBRID_VC
+`ifdef HYBRID_PSG_TILES
+        gateway.set_location(Location{x:truncate(x),y:truncate(y)});
+        for(Integer by=0;by<valueOf(HETERO_IC_HEIGHT);by=by+1)
+            for(Integer bx=0;bx<valueOf(HybridLocalWidth);bx=bx+1)
+                if(!occupied(bx,by) && !(bx==0 && by==0))
+                    blanks[by][bx].set_location(Location{x:truncate(x)+fromInteger(bx),y:truncate(y)+fromInteger(by)});
+`else
         hybrid_interconnect.set_location(Location{x:truncate(x),y:truncate(y)});
+`endif
 `else
         vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
+`endif
+`ifdef HYBRID_HIERARCHICAL
+        Location relocated_comm=Location{x:truncate(x)+fromInteger(valueOf(HETERO_IC_WIDTH)-1),y:truncate(y)};
+        comm_unit.set_location(relocated_comm);
+`ifndef HYBRID_PSG_TILES
+        for(Integer p=0;p<valueOf(COMM_PORTS);p=p+1) comm_bridges[p].set_location(relocated_comm);
+`endif
 `endif
         for (Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(io_x(i)), y: truncate(y) + to_yloc(io_y(i)) };
             io_units[i].set_location(loc);
+`ifndef HYBRID_PSG_TILES
             for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
                 io_bridges[i][p].set_location(loc);
+`endif
         end
         for (Integer i=0; i<valueOf(NUM_CU); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(cu_x(i)), y: truncate(y) + to_yloc(cu_y(i)) };
             compute_units[i].set_location(loc);
+`ifndef HYBRID_PSG_TILES
             for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
                 cu_bridges[i][p].set_location(loc);
+`endif
         end
         for (Integer i=0; i<valueOf(NUM_MMU); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(mmu_x(i)), y: truncate(y) + to_yloc(mmu_y(i)) };
             matmul_units[i].set_location(loc);
+`ifndef HYBRID_PSG_TILES
             for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
                 mmu_bridges[i][p].set_location(loc);
+`endif
         end
         for (Integer i=0; i<valueOf(NUM_PMU); i=i+1) begin
             Location loc = Location { x: truncate(x) + to_xloc(pmu_gx(fromInteger(i))), y: truncate(y) + to_yloc(pmu_gy(fromInteger(i))) };
             pmu_units[i].set_location(loc);
+`ifndef HYBRID_PSG_TILES
             for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
                 pmu_bridges[i][p].set_location(loc);
+`endif
         end
       endaction
     endfunction
@@ -959,6 +1167,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             tagged Tag_IO_3META_PMU .c:
                 $fatal(1, "IO_3META_PMU requires a chiplet build");
 `endif
+            tagged Tag_COMM .c:
+`ifdef HYBRID_HIERARCHICAL
+                comm_unit.write_config(c,c.ready);
+`else
+                $fatal(1,"COMM requires hierarchical interconnect");
+`endif
             tagged Tag_COMPUTE_DIRECT .c:
                 for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].write_config(c, c.ready);
             tagged Tag_MATMUL_2BUF_1BUF .c:
@@ -971,6 +1185,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endmethod
 
     method Action start() if (location_set);
+`ifdef HYBRID_HIERARCHICAL
+        comm_unit.start();
+`endif
         for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].start();
         for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].start();
         for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].start();
@@ -979,6 +1196,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     method Bool is_finished();
         Bool b = True;
+`ifdef HYBRID_HIERARCHICAL
+        b=b && comm_unit.is_finished();
+`endif
         for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) b = b && io_units[i].is_finished();
         for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) b = b && compute_units[i].is_finished();
         for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) b = b && matmul_units[i].is_finished();
@@ -990,10 +1210,26 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     interface memory_responses = map(io_memory_responses, io_units);
 
 `ifdef HYBRID_VC
+`ifdef HYBRID_PSG_TILES
+    interface hybrid_edge_left = packed_left;
+`else
     interface hybrid_edge_left = hybrid_interconnect.edges.left;
+`endif
+`ifdef HYBRID_PSG_TILES
+    interface hybrid_edge_right = packed_right;
+`else
     interface hybrid_edge_right = hybrid_interconnect.edges.right;
+`endif
+`ifdef HYBRID_PSG_TILES
+    interface hybrid_edge_top = packed_top;
+`else
     interface hybrid_edge_top = hybrid_interconnect.edges.top;
+`endif
+`ifdef HYBRID_PSG_TILES
+    interface hybrid_edge_bottom = packed_bottom;
+`else
     interface hybrid_edge_bottom = hybrid_interconnect.edges.bottom;
+`endif
 `else
     interface data_edge_left   = vc_interconnect.data_edge_left;
     interface data_edge_right  = vc_interconnect.data_edge_right;

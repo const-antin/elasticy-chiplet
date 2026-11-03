@@ -144,7 +144,7 @@ interface HybridPendingQueue#(numeric type capacity);
     method ActionValue#(HybridPending) oldest;
     method Action cancel(HybridConnectionKey key);
     method UInt#(TLog#(TAdd#(capacity, 1))) count;
-    method Maybe#(HybridPending) eligible(Bit#(4) available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
     method Action arm(HybridConnectionKey key, HybridCounter setup_id);
     method Action remove(HybridConnectionKey key, HybridCounter setup_id);
     method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id);
@@ -231,14 +231,14 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
                 entries[i] <= tagged Invalid;
     endmethod
     method UInt#(TLog#(TAdd#(capacity, 1))) count = occupancy;
-    method Maybe#(HybridPending) eligible(Bit#(4) available);
+    method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
         Vector#(capacity, Maybe#(HybridPendingChoice#(capacity))) eligible_choices = newVector;
         Maybe#(HybridPending) result = tagged Invalid;
         for (Integer i = 0; i < valueOf(capacity); i = i + 1) begin
             eligible_choices[i] = tagged Invalid;
             if (entries[i] matches tagged Valid .e &&& e.armed) begin
                 Bool free = False;
-                for (Integer d = 0; d < 4; d = d + 1)
+                for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
                     free = free || (e.incoming == unpack(fromInteger(d)) && available[d] == 1);
                 if (free)
                     eligible_choices[i] = tagged Valid HybridPendingChoice {

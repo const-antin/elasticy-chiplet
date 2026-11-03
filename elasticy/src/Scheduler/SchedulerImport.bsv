@@ -1,6 +1,7 @@
 package SchedulerImport;
 
 import Types::*;
+import Vector::*;
 import Parameters::*;
 import Scheduler::*;
 import Reconfigurable_Any::*;
@@ -35,4 +36,12 @@ module mkPMUScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, Re
     return sc;
 endmodule
 
+`ifdef HYBRID_HIERARCHICAL
+(* synthesize *)
+module mkCOMMScheduler#(Location location)(Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMM_Config));
+    Vector#(COMM_PORTS,Bool) shape=replicate(False);
+    let sc <- mkSchedulerCoreForPorts(location,shape);
+    return sc;
+endmodule
+`endif
 endpackage

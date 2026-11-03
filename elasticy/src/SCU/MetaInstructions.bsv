@@ -30,8 +30,8 @@ typedef struct {
     StopToken initial_st;
     TileSt initial_tst;
     Vector#(8, UInt#(32)) parameters;
-    Vector#(NUM_PORTS, Maybe#(PortID)) inputs;
-    Vector#(NUM_PORTS, Maybe#(PortID)) outputs;
+    Vector#(NUM_PORTS, Maybe#(LocalPortID)) inputs;
+    Vector#(NUM_PORTS, Maybe#(LocalPortID)) outputs;
 } MetaInstruction deriving(Bits, Eq, FShow);
 
 function MetaInstruction defaultMetaInstruction();
@@ -43,7 +43,7 @@ function MetaInstruction defaultMetaInstruction();
         inputs: replicate(tagged Invalid), outputs: replicate(tagged Invalid) };
 endfunction
 
-function Bit#(NUM_PORTS) metaEnabled(Vector#(NUM_PORTS, Maybe#(PortID)) ports);
+function Bit#(NUM_PORTS) metaEnabled(Vector#(NUM_PORTS, Maybe#(LocalPortID)) ports);
     Bit#(NUM_PORTS) result = 0;
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
         result[i] = pack(isValid(ports[i]));

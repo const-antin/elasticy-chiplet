@@ -99,6 +99,16 @@ module mkALU(ALU);
             Bit#(64) left = truncate(x);
             Bit#(64) right = truncate(y);
             return zeroExtend(left + right);
+        end else if (opc == SUB_U64) begin
+            Bit#(64) left = truncate(x);
+            Bit#(64) right = truncate(y);
+            return zeroExtend(left - right);
+        end else if (opc == ISEQUAL_U64) begin
+            // STeP IsEqual returns a two-lane selection mask: equal selects
+            // lane 0, unequal lane 1. Scalar metadata occupies the low 64 bits.
+            Bit#(64) left = truncate(x);
+            Bit#(64) right = truncate(y);
+            return left == right ? 1 : 2;
         end else
             return x + y;
     endmethod

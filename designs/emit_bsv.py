@@ -23,7 +23,7 @@ from neighbor_topology import closed_form_rows, cross_flags, topology
 CHIP_BEGIN = '// BEGIN chip-wide spill geometry'
 CHIP_END = '// END chip-wide spill geometry'
 
-SHORT = {'Rsv': '..', 'MMU': 'MM', 'PMU': 'PM', 'IO': 'IO', 'CU': 'CU', 'MU': 'MU'}
+SHORT = {'Rsv': '..', 'MMU': 'MM', 'PMU': 'PM', 'IO': 'IO', 'CU': 'CU', 'MU': 'MU', 'COMM': 'CM'}
 
 
 def _table(name: str, values: list[int]) -> str:
@@ -42,7 +42,7 @@ def _table(name: str, values: list[int]) -> str:
 
 def emit(design: Design, node: Node) -> str:
     """The NodeLayout package for the class this node belongs to."""
-    kinds = {kind: node.units(kind) for kind in ('IO', 'CU', 'MMU', 'MU', 'PMU')}
+    kinds = {kind: node.units(kind) for kind in ('IO', 'CU', 'MMU', 'MU', 'PMU', 'COMM')}
     pmus = kinds['PMU']
     neighbors = topology(design, node)
 

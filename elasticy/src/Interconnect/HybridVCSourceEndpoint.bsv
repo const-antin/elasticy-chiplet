@@ -1,3 +1,115 @@
+`ifdef HYBRID_STREAMING_SETUP
+package HybridVCSourceEndpoint;
+import FIFOF::*;
+import SpecialFIFOs::*;
+import RWire::*;
+import ConfigReg::*;
+import CommitIfc::*;
+import Types::*;
+import Parameters::*;
+import HybridVCProtocol::*;
+import HybridVCTypes::*;
+
+interface HybridSourceEndpoint;
+    // Optional once, before any control or data traffic; otherwise constructor identity.
+    method Action set_location(Location location);
+    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age);
+    // Preserve legacy raw scheduler forwarding; Terminate does not acquire,
+    // cancel or otherwise mutate a transport connection.
+    method Action forward_termination(Location target, GlobalPortID target_port, UInt#(8) request_ctr);
+    method Bool idle;
+    method Bool can_put;
+    method Action put(ChannelMessageBits payload);
+    interface SendCommit#(HybridDataFlit) data_out;
+    // True only when this source's existing router injection FIFO is empty.
+    method Action injection_drained(Bool empty);
+    interface FIFOF#(HybridControl) setup_commands;
+    interface FIFOF#(HybridControl) setup_events;
+    interface FIFOF#(HybridControl) network_in;
+    interface FIFOF#(HybridControl) network_out;
+    interface SendCommit#(ChannelMessageBits) response;
+endinterface
+
+module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(HybridSourceEndpoint);
+    Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
+    Location here=fromMaybe(initial_location,relocated);
+    FIFOF#(HybridDataFlit) stage <- mkPipelineFIFOF;
+    FIFOF#(HybridControl) incoming <- mkSizedFIFOF(2);
+    FIFOF#(HybridControl) outgoing <- mkSizedFIFOF(2);
+    FIFOF#(HybridControl) unused_commands <- mkSizedFIFOF(2);
+    FIFOF#(HybridControl) unused_events <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) responses <- mkSizedFIFOF(2);
+    Reg#(HybridConnectionKey) key <- mkRegU;
+    Reg#(HybridCounter) generation <- mkReg(0);
+    Reg#(HybridCounter) admitted <- mkReg(0);
+    Reg#(UInt#(8)) ctr <- mkReg(0);
+    Reg#(Bool) active <- mkReg(False);
+    Reg#(Bool) ended <- mkReg(False);
+    Reg#(Bool) close_sent <- mkReg(False);
+    Wire#(Bool) drained <- mkDWire(False);
+    rule close_request(active && ended && !close_sent && !stage.notEmpty && drained);
+        outgoing.enq(HybridControl {tag:HCloseRequest,key:key,setup_id:0,
+            mode_epoch:0,count:admitted,age:0,allocation_epoch:0,vc:0,target:key.target,
+            waiter:here,request_ctr:ctr,private_possible:False,upgrade:False,reverse_path:False});
+        close_sent<=True;
+    endrule
+    rule receive;
+        let c=incoming.first; incoming.deq;
+        if(active && c.key==key && c.tag==HCloseResponse) begin
+            if(!ended || !close_sent || c.count!=admitted || c.mode_epoch!=0) begin
+                $display("FATAL streaming source premature completion");$finish(1);
+            end else active<=False;
+        end
+    endrule
+    method Action set_location(Location location) if(!isValid(relocated) && !active && generation==0);
+        relocated<=tagged Valid location;
+    endmethod
+    method Action open(Location target,GlobalPortID target_port,UInt#(8) request_ctr,HybridCounter age)
+        if(!active && !stage.notEmpty && !responses.notEmpty);
+        if(generation==maxBound) begin $display("FATAL streaming generation overflow");$finish(1);end
+        let k=HybridConnectionKey {source:here,source_port:source_port,target:target,
+            target_port:target_port,generation:generation+1};
+        key<=k; generation<=generation+1; admitted<=0; ctr<=request_ctr;
+        active<=True; ended<=False; close_sent<=False;
+        // Admission acknowledgement, not target activation. All payload remains
+        // protected by hop credits until the frontier obtains target readiness.
+        responses.enq(pack(ChannelMessage {id:target_port,body:tagged Tag_Response
+            ChannelMessageResponseType {responder_location:target,requester_port:source_port}}));
+    endmethod
+    method Action forward_termination(Location target,GlobalPortID target_port,UInt#(8) request_ctr);
+        let k=HybridConnectionKey {source:here,source_port:source_port,target:target,
+            target_port:target_port,generation:generation};
+        outgoing.enq(HybridControl {tag:HEndpointTerminate,key:k,setup_id:0,mode_epoch:0,count:0,
+            age:0,allocation_epoch:0,vc:0,target:target,waiter:here,request_ctr:request_ctr,
+            private_possible:False,upgrade:False,reverse_path:False});
+    endmethod
+    method Bool idle=!active;
+    method Bool can_put=active && !ended && stage.notFull;
+    method Action put(ChannelMessageBits payload) if(active && !ended && stage.notFull);
+        if(admitted==maxBound) begin $display("FATAL streaming sequence overflow");$finish(1);end
+        stage.enq(HybridDataFlit {key:key,mode_epoch:0,sequence_number:admitted,
+            allocation_epoch:0,vc:0,private_mode:True,request_ctr:ctr,payload:payload});
+        admitted<=admitted+1;
+        ChannelMessage cm=unpack(payload);
+        case(cm.body) matches tagged Tag_EndToken: ended<=True; default:noAction; endcase
+    endmethod
+    interface SendCommit data_out;
+        method HybridDataFlit dataout=stage.first;
+        method Action ack; if(stage.notEmpty) stage.deq; endmethod
+    endinterface
+    method Action injection_drained(Bool empty);drained<=empty;endmethod
+    interface setup_commands=unused_commands;
+    interface setup_events=unused_events;
+    interface network_in=incoming;
+    interface network_out=outgoing;
+    interface SendCommit response;
+        method ChannelMessageBits dataout=responses.first;
+        method Action ack; if(responses.notEmpty) responses.deq; endmethod
+    endinterface
+endmodule
+endpackage
+
+`else
 package HybridVCSourceEndpoint;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -228,3 +340,5 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     endinterface
 endmodule
 endpackage
+
+`endif

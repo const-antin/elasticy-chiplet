@@ -1,0 +1,18 @@
+[
+  {
+    "readers": 2,
+    "bytes": 8388608,
+    "unique_bursts": 262144,
+    "duplicates": 0,
+    "missing": 0,
+    "sha256": "0d0ebc45400b93f86a60c7f8309d2496b65fa26d8681914651b27c892d94108b"
+  },
+  {
+    "readers": 4,
+    "bytes": 8388608,
+    "unique_bursts": 262144,
+    "duplicates": 0,
+    "missing": 0,
+    "sha256": "e100470575ec6086ecf760ed6bc04a284654334aec03dff514c25927c0e045dc"
+  }
+]

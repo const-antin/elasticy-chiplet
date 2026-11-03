@@ -34,7 +34,7 @@ typedef enum { MetaPreserveReference, MetaClearReference, MetaFreeReference }
     MetaReferenceOp deriving(Bits, Eq, FShow);
 typedef struct {
     MetaPayloadSource payload;
-    PortID input_port;
+    LocalPortID input_port;
     Bit#(256) value;
     StopToken st;
     TileSt tst;
@@ -58,7 +58,7 @@ function MetaState initialMetaState(GlobalPortID id);
     return MetaState {r: replicate(0), mask: 0, contexts: 0, ended: 0,
         phase: 0, locked: False, saved_id: id, saved_st: 0, saved_tst: 0};
 endfunction
-function MetaResult metaForward(MetaHeader h, PortID port);
+function MetaResult metaForward(MetaHeader h, LocalPortID port);
     return MetaResult {payload: h.end_token ? MetaEndPayload : MetaForwardPayload,
         input_port: port, value: 0, st: h.st, tst: h.tst, id: h.id,
         reference_op: MetaPreserveReference};
@@ -78,7 +78,7 @@ function MetaDecision metaEndDecision(MetaState s, Bit#(NUM_PORTS) outputs, Glob
     end
     return d;
 endfunction
-function Bit#(NUM_PORTS) metaLane(PortID port);
+function Bit#(NUM_PORTS) metaLane(LocalPortID port);
     return 1 << port;
 endfunction
 function UInt#(32) metaWrap(UInt#(32) value, UInt#(32) limit);

@@ -78,7 +78,23 @@ typedef struct {
 } ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);
 
 
+// Source/sink numbering: external lanes 0..11; slot k lane p = 12+4*k+p.
+// Ten metadata slots followed by two arithmetic slots. Routes are point-to-point;
+// multicast is explicit in a configured Broadcast operator, never implicit copies.
+typedef UInt#(6) CommRouteIndex;
+typedef struct {
+    Vector#(10,Maybe#(ReconfigurableMetaUnitConfig)) metadata;
+    Vector#(2,Maybe#(ReconfigurableComputeUnitConfig)) arithmetic;
+    Vector#(60,Maybe#(CommRouteIndex)) routes;
+    StreamID id;
+    Bool ready;
+    Vector#(COMM_PORTS,Maybe#(TargetLoc)) targets;
+    Maybe#(Location) placement;
+    OrderIndex order_index;
+} ReconfigurableCOMM_Config deriving(Bits,FShow,Eq);
+
 typedef union tagged {
+  ReconfigurableCOMM_Config Tag_COMM;
   ReconfigurableIO_3META_Config Tag_IO_3META;
   ReconfigurableMETA_CHAIN_3_Config Tag_META_CHAIN_3;
   ReconfigurablePMU_3META_COMPUTE_Config Tag_PMU_3META_COMPUTE;
@@ -102,6 +118,7 @@ instance HasStreamID#(AnyGroupConfig);
             tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.id;
             tagged Tag_MATMUL_2BUF_1BUF .cfg: return cfg.id;
             tagged Tag_COMPUTE_DIRECT .cfg: return cfg.id;
+            tagged Tag_COMM .cfg: return cfg.id;
         endcase
     endfunction
 endinstance
@@ -115,6 +132,7 @@ instance HasPlacement#(AnyGroupConfig);
             tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.placement;
             tagged Tag_MATMUL_2BUF_1BUF .cfg: return cfg.placement;
             tagged Tag_COMPUTE_DIRECT .cfg: return cfg.placement;
+            tagged Tag_COMM .cfg: return cfg.placement;
         endcase
     endfunction
 endinstance
@@ -196,6 +214,7 @@ instance HasOrderIndex#(AnyGroupConfig);
             tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.order_index;
             tagged Tag_MATMUL_2BUF_1BUF .cfg: return cfg.order_index;
             tagged Tag_COMPUTE_DIRECT .cfg: return cfg.order_index;
+            tagged Tag_COMM .cfg: return cfg.order_index;
         endcase
     endfunction
 endinstance
@@ -249,4 +268,18 @@ function ReconfigurableIO_3META_PMU_Config withIOPMU(ReconfigurableIO_3META_Conf
         order_index: c.order_index };
 endfunction
 
+instance HasStreamID#(ReconfigurableCOMM_Config);
+    function StreamID getStreamID(ReconfigurableCOMM_Config x)=x.id;
+endinstance
+instance HasPlacement#(ReconfigurableCOMM_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableCOMM_Config x)=x.placement;
+endinstance
+instance HasOrderIndex#(ReconfigurableCOMM_Config);
+    function OrderIndex getOrderIndex(ReconfigurableCOMM_Config x)=x.order_index;
+endinstance
+instance ToReconfigurableAnyConfig#(ReconfigurableCOMM_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableCOMM_Config x);
+        return tagged Tag_COMM x;
+    endfunction
+endinstance
 endpackage

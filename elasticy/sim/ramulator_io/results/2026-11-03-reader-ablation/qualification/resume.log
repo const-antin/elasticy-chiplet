@@ -1,0 +1,34 @@
+Running config
+Running bridge-build
+Running backend-build
+Running backend-test
+Running reference-build
+Running support-build
+Running admission-model-build
+Running mkEndpointAdmissionTest-build
+Running mkEndpointAdmissionTest-link
+Running admission-fairness
+Reusing verified BSV build mkReadFabricTest
+Running reference-1
+Running bsv-1
+{'readers': 1, 'tiles': 1024, 'bsv_cycles': 1112, 'reference_cycles': 1108, 'ratio': 0.9964028776978417, 'gbps': 471.48201438848923}
+Running reference-2
+Running bsv-2
+{'readers': 2, 'tiles': 2048, 'bsv_cycles': 1367, 'reference_cycles': 1360, 'ratio': 0.9948792977322605, 'gbps': 767.0636430138991}
+Running reference-4
+Running bsv-4
+{'readers': 4, 'tiles': 4096, 'bsv_cycles': 2701, 'reference_cycles': 2700, 'ratio': 0.9996297667530544, 'gbps': 776.435394298408}
+Running reference-8
+Running bsv-8
+{'readers': 8, 'tiles': 8192, 'bsv_cycles': 5701, 'reference_cycles': 5692, 'ratio': 0.9984213295912998, 'gbps': 735.7137344325557}
+Running reference-16
+Running bsv-16
+{'readers': 16, 'tiles': 16384, 'bsv_cycles': 11414, 'reference_cycles': 11404, 'ratio': 0.9991238829507623, 'gbps': 734.940248817242}
+Running bsv-backpressure
+Running mkIOReadMemoryTest-build
+Running mkIOReadMemoryTest-link
+Running io-adapter
+Running mkIOUnitMemoryTest-build
+Running mkIOUnitMemoryTest-link
+Running io-wrapper
+IO_RAMULATOR_GATE_PASS /private/tmp/ramulator-rr-qualified/gate.json

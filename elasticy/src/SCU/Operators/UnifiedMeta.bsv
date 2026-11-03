@@ -166,7 +166,7 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
                 $finish(1);
             end
             instruction <= c;
-            GlobalPortID id = GlobalPortID {sid: sid, pid: fromMaybe(0, c.outputs[0])};
+            GlobalPortID id = GlobalPortID {sid: sid, pid: zeroExtend(fromMaybe(0, c.outputs[0]))};
             state <= initialMetaState(id);
             configured <= isValid(new_instruction);
             completed <= !isValid(new_instruction);

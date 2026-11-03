@@ -178,7 +178,7 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             end
             d.idle_state = w; d.next_state = w;
             if (w.locked) begin
-                PortID p = truncate(w.r[0]);
+                LocalPortID p = truncate(w.r[0]);
                 if (h[p].valid && h[p].data_token) begin
                     d.valid = True; d.offers = 1; d.consume = metaLane(p);
                     d.results[0] = metaForward(h[p], p);
@@ -223,8 +223,8 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
         // r0: round-robin priority; r1: selected data lane; locked: block
         // in progress; phase1: frozen arbitration for a stalled first flit.
         MetaMerge: begin
-            PortID preferred = truncate(s.r[0]);
-            PortID p = truncate(s.r[1]);
+            LocalPortID preferred = truncate(s.r[0]);
+            LocalPortID p = truncate(s.r[1]);
             Bool chosen = s.locked || s.phase == 1;
             if (!chosen) begin
                 if (h[preferred].valid && s.ended[preferred] == 0) begin p = preferred; chosen = True; end
@@ -248,7 +248,7 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     Bool first = !s.locked;
                     Bit#(32) selector_ports = pack(c.parameters[2]);
                     Bool needs_selector = first && selector_ports[p] == 1;
-                    PortID sel = p + 2;
+                    LocalPortID sel = p + 2;
                     if (!needs_selector || h[sel].valid) begin
                         d.valid = True; d.offers = first ? outputs : (outputs & 1);
                         d.consume = metaLane(p) | (needs_selector ? metaLane(sel) : 0);

@@ -155,20 +155,17 @@ typedef 1 PRINT_ENQUEUE; // 0: dont print every enqueue, 1: print every enqueue 
 
 typedef 1 USE_RAMULATOR;
 
-// PORTID 
-typedef UInt#(
-    TLog#(
-        TMax#(
-            TMax#(
-                TMax#(NUM_INPUTS_PER_PCU, NUM_OUTPUTS_PER_PCU), 
-                TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU)
-            ),
-            TMax#(
-                NUM_SYSTEM_OUTPUTS, 
-                NUM_SYSTEM_INPUTS)
-        )
-    )
-) PortID;
+// Endpoint addressing is wider for the dedicated 12-stream communication PSG.
+// Operator-local selectors and ordinary PSG interfaces remain four lanes.
+typedef 12 COMM_PORTS;
+typedef UInt#(TLog#(NUM_PORTS)) LocalPortID;
+`ifdef HYBRID_HIERARCHICAL
+typedef UInt#(4) PortID;
+typedef 12 MaxEndpointPorts;
+`else
+typedef UInt#(TLog#(NUM_PORTS)) PortID;
+typedef NUM_PORTS MaxEndpointPorts;
+`endif
 
 typedef enum {
     ComputeType_IO, 
@@ -176,7 +173,8 @@ typedef enum {
     ComputeType_MMU, 
     ComputeType_CU,
     ComputeType_MU,
-    ComputeType_Stats
+    ComputeType_Stats,
+    ComputeType_COMM
 } ComputeType deriving (Bits, Eq, FShow);
 
 // StreamID 

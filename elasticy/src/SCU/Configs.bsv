@@ -677,6 +677,8 @@ typedef enum {
     TO_CONST_U64,
     ADD_U64,
     TOPK_MULTIHOT,
+    ISEQUAL_U64,
+    SUB_U64,
     UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
@@ -764,7 +766,7 @@ typedef union tagged {
 
 
 // Per-mode cfgs
-typedef struct { PortID output_idx;
+typedef struct { LocalPortID output_idx;
 Vector#(8, UInt#(32)) tensor_shape;
 Vector#(8, UInt#(32)) out_shape;
 Vector#(8, UInt#(32)) stride;
@@ -776,19 +778,19 @@ Int#(32) ragged_file_path_id;
 // Emits `count` copies of a config-literal Tile, followed by an end token.
 // Used for compile-time metadata such as a Scan trip count without memory
 // requests. Select needs one copy per invocation per control context.
-typedef struct { PortID output_idx; Tile value; UInt#(16) count; } AR_ConstCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID output_idx; Tile value; UInt#(16) count; } AR_ConstCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID output_idx; LocalPortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
-typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AW_RandCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID output_idx; LocalPortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID input_data_idx; LocalPortID input_addr_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AW_RandCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow, Eq);
+typedef struct { LocalPortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
 
 typedef struct {
-    PortID output_idx;
-    PortID idx_in_idx;
-    PortID seq_len_in_idx;
+    LocalPortID output_idx;
+    LocalPortID idx_in_idx;
+    LocalPortID seq_len_in_idx;
     Vector#(8, UInt#(32)) tensor_shape;
     Vector#(8, UInt#(32)) out_shape;
     Vector#(8, UInt#(32)) stride;
@@ -799,9 +801,9 @@ typedef struct {
 } KVReadCfg deriving (Bits, FShow, Eq);
 
 typedef struct {
-    PortID idx_in_idx;
-    PortID seq_len_in_idx;
-    PortID wdata_in_idx;
+    LocalPortID idx_in_idx;
+    LocalPortID seq_len_in_idx;
+    LocalPortID wdata_in_idx;
     UInt#(64) row_offset;
     UInt#(8) repeat_count;
     Int#(32) file_path_id;
@@ -813,20 +815,20 @@ typedef struct {
 // Addresses and strides are bytes. Zero shape entries are inactive, including
 // an all-zero shape (one scalar beat). Dimension 7 advances fastest.
 typedef union tagged {
-    struct { PortID output_idx; } Read;
-    struct { PortID input_idx; } Write;
+    struct { LocalPortID output_idx; } Read;
+    struct { LocalPortID input_idx; } Write;
 } AddressStreamDirection deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     void Self;
-    struct { PortID input_idx; StopToken trigger_rank; } Pulse;
-    struct { PortID input_idx; UInt#(64) scale; } Address;
+    struct { LocalPortID input_idx; StopToken trigger_rank; } Pulse;
+    struct { LocalPortID input_idx; UInt#(64) scale; } Address;
     // Indexed invocation: scale the trigger payload into an address while
     // preserving its physical/logical stream boundary like Pulse.
-    struct { PortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
+    struct { LocalPortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
     // Read: seq_len walks at position_stride spacing. last_only selects just
     // max(seq_len-1,0), for cache append writes. Zero seq_len emits no reads.
-    struct { PortID idx_in_idx; PortID seq_len_in_idx;
+    struct { LocalPortID idx_in_idx; LocalPortID seq_len_in_idx;
              UInt#(64) row_stride; UInt#(64) position_stride;
              Bool last_only; StopToken trigger_rank; } KV;
 } AddressStreamStart deriving (Bits, FShow, Eq);

@@ -1,0 +1,111 @@
+diff --git a/src/comp/FlagsDecode.hs b/src/comp/FlagsDecode.hs
+index 31b928d..2b954a1 100644
+--- a/src/comp/FlagsDecode.hs
++++ b/src/comp/FlagsDecode.hs
+@@ -465,6 +465,7 @@ traceflags = [
+           "trace-kind-inference",
+           "trace-lift",
+           "trace-mergesched",
++          "trace-sched-summary",
+           "trace-mutatormap",
+           "trace-ncsets",
+           "trace-no-urgency-edge",
+diff --git a/src/comp/SCC.hs b/src/comp/SCC.hs
+index d58a129..bea14ea 100644
+--- a/src/comp/SCC.hs
++++ b/src/comp/SCC.hs
+@@ -76,14 +76,12 @@ getCycles xs =
+ 
+ otsort :: (Ord node) => [Node node] -> Either [[node]] [node]
+ otsort ns =
+-        let es = [(x,y) | (x, ys) <- ns, y <- ys]
++        let selfLoops = S.fromList [x | (x, ys) <- ns, x `elem` ys]
+             vs = map fst ns
+             sccs = sccEdge (mFromList ns) (rev ns) vs
+             isCyclic [] = internalError "otsort isCyclic []"
+-            isCyclic [v] = isElem v es
++            isCyclic [v] = S.member v selfLoops
+             isCyclic _ = True
+-            isElem v [] = False
+-            isElem v ((x,y):xys) = v == x && v == y  ||  isElem v xys
+         in  case partition isCyclic sccs of
+                 ([], noncycs) -> Right (concat noncycs)
+                 (cycs, _) -> Left cycs
+diff --git a/src/comp/SimExpand.hs b/src/comp/SimExpand.hs
+index 61de11f..cae7723 100644
+--- a/src/comp/SimExpand.hs
++++ b/src/comp/SimExpand.hs
+@@ -47,7 +47,8 @@ import GraphUtil(extractOneCycle_map, reverseMap)
+ -- ===============
+ -- Traces
+ 
+-trace_mergesched, trace_bs_mcd :: Bool
++trace_mergesched, trace_bs_mcd, trace_sched_summary :: Bool
++trace_sched_summary = "-trace-sched-summary" `elem` progArgs
+ trace_mergesched = "-trace-mergesched" `elem` progArgs
+ trace_bs_mcd = "-trace-bs-mcd" `elem` progArgs
+ 
+@@ -315,6 +316,7 @@ flattenCombSchedGraph :: CombSchedInfo ->
+                          ([(SchedNode, [SchedNode])], [SchedNode])
+ flattenCombSchedGraph csi =
+   let
++      summary msg x = if trace_sched_summary then trace ("[SCHED_SUMMARY] " ++ msg) x else x
+       sched_map = csi_sched_map csi
+       rrmap = csi_rule_rel_map csi
+ 
+@@ -335,29 +337,28 @@ flattenCombSchedGraph csi =
+                                      intToNodes
+       sched_graph_int = M.toList $ M.mapKeys getInt $ M.map (map getInt) sched_map
+ 
+-      -- whether the ordering of two nodes is only because of
+-      -- foreign func uses (and therefore the edge can be dropped)
+-      isFFuncEdge (Exec r1, Exec r2) =
+-          case (M.lookup (r1,r2) rrmap) of
+-            Just (RuleRelationInfo
+-                      Nothing Nothing Nothing Nothing Nothing
+-                      (Just CFFuncArbitraryChoice)) -> True
+-            _ -> False
+-      isFFuncEdge _ = False
+-
+       findFFuncEdges scc =
+-          let -- XXX we could go through the trouble of finding
+-              -- XXX just the edges on the cycles, and even of finding
+-              -- XXX some minimal set of edges to break the cycles,
+-              -- XXX but it didn't seem worth the effort.
+-              pairs = allPairs $ map getNode scc
+-          in  filter isFFuncEdge pairs
++          let
++              -- Preserve allPairs order, but enumerate only recorded foreign
++              -- ordering relations instead of O(component_size^2) candidates.
++              ranks = M.fromList [(r, i) | (i, Exec r) <- zip [0 :: Int ..] (map getNode scc)]
++              candidates =
++                  [ ((min i j, max i j, if i < j then (0 :: Int) else 1),
++                     (Exec r1, Exec r2))
++                  | ((r1,r2), RuleRelationInfo Nothing Nothing Nothing Nothing Nothing
++                                            (Just CFFuncArbitraryChoice)) <- M.toList rrmap
++                  , Just i <- [M.lookup r1 ranks]
++                  , Just j <- [M.lookup r2 ranks]
++                  , i /= j
++                  ]
++          in map snd (sortBy (\a b -> compare (fst a) (fst b)) candidates)
++
+   in
+-      case (tsort sched_graph_int) of
++      case (summary ("graph vertices=" ++ show (length sched_graph_int) ++ " edges=" ++ show (sum (map (length . snd) sched_graph_int))) (tsort sched_graph_int)) of
+         Right order -> (sched_graph, map getNode order)
+         Left sccs ->
+           let
+-              edges_to_remove = concatMap findFFuncEdges sccs
++              edges_to_remove = summary ("cyclic components=" ++ show (length sccs) ++ " sizes=" ++ show (map length sccs) ++ " sample=" ++ ppReadable (map (map getNode . take 16) (take 8 sccs))) (concatMap findFFuncEdges sccs)
+               new_sched_map =
+                   let updateFn n priors = case (delete n priors) of
+                                              [] -> Nothing
+@@ -369,7 +370,7 @@ flattenCombSchedGraph csi =
+               new_sched_graph_int = M.toList $ M.mapKeys getInt $ M.map (map getInt) $ new_sched_map
+           in
+               -- try once more, with the bias edges removed
+-              case (tsort new_sched_graph_int) of
++              case (summary ("removable foreign-order edges=" ++ show (length edges_to_remove) ++ " sample=" ++ ppReadable (take 16 edges_to_remove)) (tsort new_sched_graph_int)) of
+                 Right order -> (new_sched_graph, map getNode order)
+                 Left [] -> internalError "empty scc"
+                 Left (scc:_) ->

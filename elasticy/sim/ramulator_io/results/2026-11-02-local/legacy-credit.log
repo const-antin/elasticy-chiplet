@@ -1,0 +1,206 @@
+checking package dependencies
+In file included from 14248.c:1:
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:96:63: warning: missing terminating ' character [-Winvalid-pp-token]
+   96 |             ext[d] = min(c.shape[d], c.ragged_extents[UInt#(6)'(truncate(idx[d-1]))]);
+      |                                                               ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:99:49: warning: missing terminating ' character [-Winvalid-pp-token]
+   99 |             UInt#(7) last = suffixes[d][UInt#(6)'(truncate(min(ext[d],64)-1))];
+      |                                                 ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:138:76: warning: missing terminating ' character [-Winvalid-pp-token]
+  138 | // The ordered occupancy ports avoid a scheduler cycle between the producer's
+      |                                                                            ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:139:34: warning: missing terminating ' character [-Winvalid-pp-token]
+  139 | // notFull check and the consumer's notEmpty check.
+      |                                  ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:350:52: warning: missing terminating ' character [-Winvalid-pp-token]
+  350 |                     if (base > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
+      |                                                    ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:361:66: warning: missing terminating ' character [-Winvalid-pp-token]
+  361 |     // with request.get and can otherwise starve the file adapter's start rule.
+      |                                                                  ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:387:47: warning: missing terminating ' character [-Winvalid-pp-token]
+  387 |             if (address > zeroExtend(UInt#(64)'(maxBound))) $fatal(1, "AddressStream address overflow");
+      |                                               ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:425:108: warning: missing terminating ' character [-Winvalid-pp-token]
+  425 |                         if (sumSt < zeroExtend(trigger) || sumSt-zeroExtend(trigger) > zeroExtend(StopToken'(maxBound)))
+      |                                                                                                            ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:430:109: warning: missing terminating ' character [-Winvalid-pp-token]
+  430 |                         if (sumLt < zeroExtend(ltTrigger) || sumLt-zeroExtend(ltTrigger) > zeroExtend(TileSt'(maxBound)))
+      |                                                                                                             ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:446:33: warning: missing terminating ' character [-Winvalid-pp-token]
+  446 |                     Tile mask = '1;
+      |                                 ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv:474:25: warning: missing terminating ' character [-Winvalid-pp-token]
+  474 |             Tile mask = '1;
+      |                         ^
+11 warnings generated.
+In file included from 14248.c:1:
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:52:28: warning: missing terminating ' character [-Winvalid-pp-token]
+   52 | // Hardware bound on Select's independent scan control contexts (one per
+      |                            ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:53:31: warning: missing terminating ' character [-Winvalid-pp-token]
+   53 | // hardware sub-tile of a Scan's carried state). Costs ONE BIT per context
+      |                               ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:58:69: warning: missing terminating ' character [-Winvalid-pp-token]
+   58 | // cheaper than the old 64. Mirrored by `MAX_SCAN_CONTEXTS` in hwsim's
+      |                                                                     ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:183:22: warning: missing terminating ' character [-Winvalid-pp-token]
+  183 | // Only the LAST lane's stop/end tokens are forwarded (the lanes are aligned
+      |                      ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:185:27: warning: missing terminating ' character [-Winvalid-pp-token]
+  185 | // lane); every other lane's tile is emitted with st=0/et=0.
+      |                           ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:230:42: warning: missing terminating ' character [-Winvalid-pp-token]
+  230 | // counted by row boundaries where tensor's own st >= row_rank), forwarding
+      |                                          ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:256:66: warning: missing terminating ' character [-Winvalid-pp-token]
+  256 | // its end_token is captured and later applied to this invocation's real
+      |                                                                  ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:259:14: warning: missing terminating ' character [-Winvalid-pp-token]
+  259 | // invocation's real trip count (real per-invocation metadata, e.g. a
+      |              ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:260:11: warning: missing terminating ' character [-Winvalid-pp-token]
+  260 | // request's sequence length -- NOT a per-step index stream, and not
+      |           ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:261:32: warning: missing terminating ' character [-Winvalid-pp-token]
+  261 | // derived from `recv_feedback`'s own payload), so different invocations
+      |                                ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:263:14: warning: missing terminating ' character [-Winvalid-pp-token]
+  263 | // Select.bsv's module doc for why this needs no lookahead or holding
+      |              ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:264:39: warning: missing terminating ' character [-Winvalid-pp-token]
+  264 | // data back. Forwards `recv_feedback`'s real tiles verbatim for steps
+      |                                       ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:271:62: warning: missing terminating ' character [-Winvalid-pp-token]
+  271 |     // Every real Scan init is a single uniform value (a fold's seed --
+      |                                                              ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:288:41: warning: missing terminating ' character [-Winvalid-pp-token]
+  288 |     // OPTIONAL second output: this step's index along the scanned axis
+      |                                         ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:305:66: warning: missing terminating ' character [-Winvalid-pp-token]
+  305 | // own end_token from (inclusive, tc) rather than forwarding data's, since
+      |                                                                  ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:320:40: warning: missing terminating ' character [-Winvalid-pp-token]
+  320 | // `rank` is compared against a message's `t_st`, NOT its `st`, so it lives
+      |                                        ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:322:30: warning: missing terminating ' character [-Winvalid-pp-token]
+  322 | // st-space rank (see Promote's), but leaves this one alone.
+      |                              ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:435:33: warning: missing terminating ' character [-Winvalid-pp-token]
+  435 |             // each trigger tile's payload, so the input index has to be routed
+      |                                 ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:699:76: warning: missing terminating ' character [-Winvalid-pp-token]
+  699 |     // When set, skip the st/end_token agreement checks and take the output's
+      |                                                                            ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:702:25: warning: missing terminating ' character [-Winvalid-pp-token]
+  702 |     // (e.g. a Scan loop's Select feedback).
+      |                         ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:704:62: warning: missing terminating ' character [-Winvalid-pp-token]
+  704 |     // Skip the agreement check while still taking the output's tokens from
+      |                                                              ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:707:40: warning: missing terminating ' character [-Winvalid-pp-token]
+  707 |     // whose tokens carry only the loop's per-step structure, not the level
+      |                                        ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:883:59: warning: missing terminating ' character [-Winvalid-pp-token]
+  883 |         overflow = overflow || next > zeroExtend(UInt#(64)'(maxBound));
+      |                                                           ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:954:48: warning: missing terminating ' character [-Winvalid-pp-token]
+  954 |             // independently of the input shape's rank. Generic AddressStream
+      |                                                ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:960:67: warning: missing terminating ' character [-Winvalid-pp-token]
+  960 |                 overflow = overflow || next > zeroExtend(UInt#(32)'(maxBound));
+      |                                                                   ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:978:97: warning: missing terminating ' character [-Winvalid-pp-token]
+  978 |             supported = x.scale_row > 0 && x.scale_col > 0 && blockBytes <= zeroExtend(UInt#(64)'(maxBound));
+      |                                                                                                 ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:988:97: warning: missing terminating ' character [-Winvalid-pp-token]
+  988 |             supported = x.scale_row > 0 && x.scale_col > 0 && blockBytes <= zeroExtend(UInt#(64)'(maxBound));
+      |                                                                                                 ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv:1012:80: warning: missing terminating ' character [-Winvalid-pp-token]
+ 1012 |             supported = x.repeat_count != 0 && rowBytes <= zeroExtend(UInt#(64)'(maxBound));
+      |                                                                                ^
+28 warnings generated.
+In file included from 14248.c:1:
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Types.bsv:146:83: warning: missing terminating ' character [-Winvalid-pp-token]
+  146 |   Location target_location; // physical location of the target (from the requester's config target)
+      |                                                                                   ^
+1 warning generated.
+In file included from 14248.c:1:
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Parameters.bsv:17:12: warning: missing terminating ' character [-Winvalid-pp-token]
+   17 | // A design's tile map, compiled per node class (see designs/README.md).
+      |            ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Parameters.bsv:41:13: warning: missing terminating ' character [-Winvalid-pp-token]
+   41 | // This node's slice of the chip-wide PMU neighbour mesh. An interior node owns
+      |             ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Parameters.bsv:51:28: warning: missing terminating ' character [-Winvalid-pp-token]
+   51 | // NEIGHBOR_* is this build's grid; CHIP_NEIGHBOR_* the chip-wide grid that
+      |                            ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Parameters.bsv:95:14: warning: missing terminating ' character [-Winvalid-pp-token]
+   95 | // single PMU's 128 buckets can cover one slice of a larger global expert count.
+      |              ^
+4 warnings generated.
+In file included from 14248.c:1:
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStreamFile.bsv:54:31: warning: missing terminating ' character [-Winvalid-pp-token]
+   54 |             // Keep each entry's EOF predicate independent. Accumulating an
+      |                               ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStreamFile.bsv:86:17: warning: missing terminating ' character [-Winvalid-pp-token]
+   86 | // A mocked read's payload: zero, or its byte address in every 64-bit lane so
+      |                 ^
+2 warnings generated.
+In file included from 14248.c:1:
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SMU/PMUTypes.bsv:135:45: warning: missing terminating ' character [-Winvalid-pp-token]
+  135 |     // Coordinates are chip-wide: a DAM node's layout checks at generation
+      |                                             ^
+///Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SMU/PMUTypes.bsv:241:49: warning: missing terminating ' character [-Winvalid-pp-token]
+  241 |     // The issue stage already queued this entry's successor. Retirement must
+      |                                                 ^
+2 warnings generated.
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/OffChip/OffChipCredit.bsv
+code generation for mkOffChipCreditClientBypass starts
+Elaborated module file created: /private/tmp/ramulator-legacy-credit/bsv/mkOffChipCreditClientBypass.ba
+code generation for mkOffChipCreditTryBypass starts
+Elaborated module file created: /private/tmp/ramulator-legacy-credit/bsv/mkOffChipCreditTryBypass.ba
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Parameters.bsv
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/MetaInstructions.bsv
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SMU/PMUTypes.bsv
+code generation for module_routingDirection starts
+Elaborated module file created: /private/tmp/ramulator-legacy-credit/bsv/module_routingDirection.ba
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SMU/PMUTypes.bsv", line 13, column 8: (T0157)
+  Package `Vector' is imported but not used
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Configs.bsv", line 4, column 8: (T0157)
+  Package `PMUTypes' is imported but not used
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/Groups/Reconfigurable_Any.bsv
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Types.bsv
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Types.bsv", line 3, column 8: (T0157)
+  Package `FloatingPoint' is imported but not used
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Misc/Transpose_tile.bsv
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/Misc/Transpose_tile.bsv", line 3, column 8: (T0157)
+  Package `Types' is imported but not used
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStream.bsv
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/PathForId.bsv
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStreamFile.bsv
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/AddressStreamFile.bsv", line 5, column 8: (T0157)
+  Package `Types' is imported but not used
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/src/SCU/elements/ReconfigurableIOUnit.bsv
+compiling /Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/sim/dam/tests/io_credit/IOReadCreditAccounting.bsv
+code generation for mkIOReadCreditAccounting starts
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/sim/dam/tests/io_credit/IOReadCreditAccounting.bsv", line 5, column 25: (G0010)
+  Rule "dut_engine_start_control" was treated as more urgent than
+  "dut_engine_write_end". Conflicts:
+    "dut_engine_start_control" cannot fire before "dut_engine_write_end":
+      calls to
+	dut_engine_active.port1__write vs. dut_engine_active.port0__read
+	dut_engine_active.port1__read vs. dut_engine_active.port0__read
+	dut_engine_idx.port1__write vs. dut_engine_idx.port0__read
+    "dut_engine_write_end" cannot fire before "dut_engine_start_control":
+      calls to dut_engine_dataEnded.write vs. dut_engine_dataEnded.read
+Elaborated module file created: /private/tmp/ramulator-legacy-credit/bsv/mkIOReadCreditAccounting.ba
+Warning: "/Users/hossfeld/git/kunle/elasticy-chiplet/elasticy/sim/dam/tests/io_credit/IOReadCreditAccounting.bsv", line 4, column 43: (T0157)
+  Package `CommitIfc' is imported but not used
+All packages are up to date.
+Bluesim object created: /private/tmp/ramulator-legacy-credit/mkIOReadCreditAccounting.{h,o}
+Bluesim object created: /private/tmp/ramulator-legacy-credit/model_mkIOReadCreditAccounting.{h,o}
+Simulation shared library created: /private/tmp/ramulator-legacy-credit/probe.so
+Simulation executable created: /private/tmp/ramulator-legacy-credit/probe
+PASS delayed response, output backpressure, bounded late grants and reconfiguration: requests=128 responses=128 tiles=128 grants=134 balance=6

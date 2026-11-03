@@ -58,10 +58,18 @@ module mkMetadataArithmeticTest(Empty);
             $fatal(1, "metadata unary lost data");
         Tile x = test_case == 0 ? 'hffffffffffffffff : ((1 << 100) | 5);
         Tile y = test_case == 0 ? 2 : 7;
-        Opcode binary_op = test_case <= 1 ? ADD_U64 : ADD_BF16;
-        Tile binary_expected = test_case == 0 ? 1 : (test_case == 1 ? 12 : ((1 << 100) | 12));
+        Opcode binary_op = test_case <= 1 ? ADD_U64 : (test_case <= 3 ? SUB_U64 : ADD_BF16);
+        if (test_case == 3) begin x = (1 << 100) | 17; y = 7; end
+        Tile binary_expected = test_case == 0 ? 1 : (test_case == 1 ? 12 :
+            (test_case == 2 ? 'hfffffffffffffffe : (test_case == 3 ? 10 : ((1 << 100) | 12))));
         if (binary_alu.compute_binary(x, y, binary_op) != binary_expected)
             $fatal(1, "metadata binary case %0d failed", test_case);
+        // Test owner comparison with upper tensor bits set. Each result is
+        // a one-hot selector, not a boolean and not a tensor arithmetic stub.
+        Tile owner = (1 << 100) | zeroExtend(pack(test_case));
+        Tile expected_mask = test_case == 7 ? 1 : 2;
+        if (unary_alu.compute_binary(owner, 7, ISEQUAL_U64) != expected_mask)
+            $fatal(1, "metadata equality owner=%0d lane=7 failed", test_case);
         unary.send.ack;
         if (test_case == 10) begin
             $display("METADATA_ARITHMETIC_PASS 11 cases, wrapping u64 and preserved tensor stubs");

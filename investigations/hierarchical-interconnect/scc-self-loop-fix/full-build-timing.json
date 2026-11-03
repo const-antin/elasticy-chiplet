@@ -1,0 +1,8 @@
+{
+  "original_started": 1792213896.690513,
+  "finished": 1792219802.108882,
+  "total_wall_seconds_including_restarts_and_compiler_fix": 5905.418369054794,
+  "patched_simExpand_seconds": 117.02,
+  "unpatched_simExpand_lower_bound_seconds": 1620,
+  "scope": "Full grid_n4-equivalent chiplet model for 8x8 package, before simulation"
+}

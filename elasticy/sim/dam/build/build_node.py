@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import platform
 import shutil
+import shlex
 import socket
 import struct
 import subprocess
@@ -195,6 +196,9 @@ def main():
         width, height = node.width, node.height
     else:
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
+    hierarchical=bool(design and (design.generator or {}).get('hierarchical'))
+    if hierarchical and (args.transport_mode != 'hybrid' or design.mode != 'chiplet' or args.l2_node):
+        parser.error('hierarchical routing requires a hybrid chiplet fabric')
     # Spill lanes join one chip's node slices, after either transport's planes.
     spill = design.spill_size(node) if design and node else (0, 0)
     lane_total = (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 14*sum(spill)
@@ -221,6 +225,8 @@ def main():
     inputs = {'boundary_pipeline_latency': args.boundary_pipeline_latency, 'local_memory_read_tiles_per_cycle': local_read_tiles, 'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
               'architecture': platform.machine(),
+              'psg_tile_boundaries': os.environ.get('DAM_PSG_TILES') == '1',
+              'native_tail_o0': os.environ.get('DAM_CXX_TAIL_O0') == '1',
               'transport_mode': int(args.transport_mode == 'hybrid'),
               'grid_x': args.grid_x, 'grid_y': args.grid_y,
               'cache_memory': bool(args.cache_memory),
@@ -236,6 +242,27 @@ def main():
               # class against the one the config names, and the config has to
               # name something for the L2 node.
               'node_class': 'l2' if args.l2_node else (node.class_key() if node else None)}
+    streaming_setup = os.environ.get('DAM_HYBRID_STREAMING_SETUP', '0')
+    if streaming_setup not in ('0', '1'):
+        parser.error('DAM_HYBRID_STREAMING_SETUP must be 0 or 1')
+    if streaming_setup == '1':
+        if args.transport_mode != 'hybrid' or not hierarchical:
+            parser.error('Streaming setup currently requires hierarchical hybrid transport')
+        inputs['streaming_setup'] = True
+    ramulator_root = None
+    if os.environ.get('DAM_IO_RAMULATOR') == '1':
+        if args.cache_memory or args.l2_node or (design and design.mode != 'chiplet'):
+            parser.error('IO Ramulator currently requires whole-chiplet regular-PMU nodes')
+        if design and len({(n.width,n.height) for n in design.nodes()}) != 1:
+            parser.error('IO Ramulator requires uniform whole-chiplet geometry')
+        ramulator_root = Path(os.environ['RAMULATOR_ROOT']).resolve()
+        pinned = (ELASTICY/'sim/ramulator_io/UPSTREAM_REVISION').read_text().strip()
+        actual = subprocess.check_output(['git','-C',str(ramulator_root),'rev-parse','HEAD'],text=True).strip()
+        if actual != pinned: parser.error('Ramulator revision does not match the pinned HBM3 backend')
+        period = int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000'))
+        if period <= 0: parser.error('fabric period must be positive')
+        inputs['io_ramulator'] = {'revision': pinned, 'fabric_period_fs':period,
+            'bridge_sha256':hashlib.sha256((ELASTICY/'sim/ramulator_io/ramulator_io.cpp').read_bytes()).hexdigest()}
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:
         parser.error('build directory belongs to a different hardware/compiler configuration')
@@ -263,7 +290,10 @@ def main():
         import emit_bsv
         layout_dir = build / 'layout'
         layout_dir.mkdir(exist_ok=True)
-        (layout_dir / 'NodeLayout.bsv').write_text(emit_bsv.emit(design, node))
+        layout_file = layout_dir / 'NodeLayout.bsv'
+        layout_source = emit_bsv.emit(design, node)
+        if not layout_file.exists() or layout_file.read_text() != layout_source:
+            layout_file.write_text(layout_source)
         source_roots.append(layout_dir)
         layout_flags = ['-D', 'NODE_LAYOUT']
         if design.mode == 'chiplet':
@@ -353,6 +383,8 @@ def main():
                      if name for flag in ('-D', name)],
               '-p', ':'.join(['+', str(ROOT), *paths])]
     # PMUs read DAM_MEMORY_VARIANT and DAM_PMU_SETS at reset, and caches the
+    if ramulator_root:
+        common += ['-D','RAMULATOR_IO','-D',f'RAMULATOR_FABRIC_PERIOD_FS={period}']
     # DAM_CACHE_* limits (node_bridge.cpp), so one model covers every setting.
     common += ['-D', 'DAM_RUNTIME_KNOBS']
     if (args.cache_memory or args.l2_node) and design is not None and not os.environ.get('CACHE_CFG'):
@@ -363,6 +395,11 @@ def main():
         # elaborates mkL2Subsystem, a synthesis boundary, whether or not the
         # node instantiates it. The last occurrence of each flag wins.
         common += ['-steps', '400000000', '-steps-max-intervals', '80']
+    if hierarchical:
+        common += ['-D','HYBRID_HIERARCHICAL','-D',f'HYBRID_LOCAL_WIDTH={width-1}',
+                   '-D',f'HYBRID_LOCAL_HEIGHT={height}']
+    if streaming_setup == '1':
+        common += ['-D', 'HYBRID_STREAMING_SETUP']
     if args.transport_mode == 'hybrid':
         common += ['-D', 'HYBRID_VC', '-D',
                    f'HYBRID_BOUNDARY_EXTRA_SLOTS={1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency}']
@@ -386,17 +423,45 @@ def main():
     else:
         source = ROOT / 'NodeWorker.bsv'
         top = 'mkDamNode'
-    # Let BSC follow preprocessed imports. The regex dependency generator also
-    # follows inactive HYBRID_VC branches and compiles unnecessary modules.
+    if os.environ.get('DAM_PSG_TILES') == '1':
+        common += ['-D', 'HYBRID_PSG_TILES']
+    if os.environ.get('DAM_BSC_PROFILE'):
+        common += ['-verbose', '-show-stats']
+    if os.environ.get('DAM_PARALLEL_BSV') == '1':
+        # Reuse make lightning's preprocessor-aware package dependency graph.
+        # Each package owns its .bo and synthesized .ba outputs; dependencies
+        # finish before consumers start. Keep the DAM hardware/compiler flags.
+        dep_env = dict(os.environ,
+                       PATH=str(Path(bsc).parent) + os.pathsep + os.environ.get('PATH', ''),
+                       BSC_DEFS=shlex.join(common),
+                       BSC_PATHS=shlex.join(['-p', common[common.index('-p') + 1]]))
+        graph = build / 'bsv_deps.mk'
+        with graph.open('w') as output:
+            subprocess.run([sys.executable, str(ELASTICY / 'res/gen_bsv_deps.py'),
+                            str(bsv), str(source), str(ROOT),
+                            *map(str, source_roots), '--top', top],
+                           cwd=build, env=dep_env, stdout=output, check=True)
+        subprocess.run(['make', f'-j{args.jobs}', '-f', str(graph),
+                        'BSC_CMD=' + shlex.join([bsc, *common, '-aggressive-conditions']),
+                        'all'], cwd=build, env=dep_env, check=True)
+    # Final freshness pass also repairs a missing synthesis artifact after an
+    # interrupted package compile before entering simExpand/link.
     subprocess.run([bsc, *common, '-u', '-aggressive-conditions', '-g', top, str(source)],
                    cwd=build, check=True)
     obj = build / 'node_bridge.o'
     subprocess.run([compiler, '-std=c++17', '-O2', '-fPIC', '-DDAM_BLUESIM_FILE_PATHS', '-c',
                     str(ROOT / 'native/node_bridge.cpp'), '-o', str(obj)], check=True)
+    memory_link = []
+    if ramulator_root:
+        memory_obj=build/'ramulator_io.o'
+        subprocess.run([compiler,'-std=c++20','-O2','-fPIC','-DFMT_CONSTEVAL=',f'-DRAMIO_PAYLOAD_BITS={256*args.scalar_bits}',
+            '-I'+str(ramulator_root/'src'),'-I'+str(ramulator_root/'ext/fmt/include'),
+            '-c',str(ELASTICY/'sim/ramulator_io/ramulator_io.cpp'),'-o',str(memory_obj)],check=True)
+        memory_link=['-L',str(ramulator_root),'-l','ramulator','-Xl','-Wl,-rpath,'+str(ramulator_root),str(memory_obj)]
     env = dict(os.environ, CXX=str(ELASTICY / 'sim/dam/build/cxx_wrapper.py'),
                DAM_CXX=compiler, DAM_BUILD_JOBS=str(args.jobs), DAM_LINK_MODE=args.link_mode)
     subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
-                    '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', str(obj)],
+                    '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, str(obj)],
                    cwd=build, env=env, check=True)
     # Verify selection against compiled packages, before accepting the model.
     # A misspelled/ignored flag must never qualify a PMU as a cache model.
@@ -419,6 +484,8 @@ def main():
             raise SystemExit(f'build did not produce {artifact}')
     model = {**inputs, **compiled, 'config_bits': config_bits,
              'artifact_sha256': {p.name: sha256(p) for p in artifacts}}
+    model['native_optimization_overrides'] = {p.name: json.loads(p.read_text())
+        for p in build.rglob('*.native-overrides.json')}
     (build / 'model.json').write_text(json.dumps(model, indent=2) + '\n')
     print(json.dumps(model, indent=2))
 

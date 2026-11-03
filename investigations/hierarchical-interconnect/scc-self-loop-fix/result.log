@@ -1,0 +1,2 @@
+PASS: exact old/new fallback and public sorter outputs on all 65,536 four-node graphs plus missing-vertex and duplicate-edge cases
+("seconds old/new",1.269797,2.4689e-2)

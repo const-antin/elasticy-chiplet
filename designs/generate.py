@@ -63,17 +63,22 @@ def monolithic_partition(n: int, chips_x: int, chips_y: int) -> dict:
     return {'col_widths': cols, 'row_heights': rows}
 
 
-def chiplet_grid(n: int, chips_x: int, chips_y: int) -> list[list[str]]:
+def chiplet_grid(n: int, chips_x: int, chips_y: int, hierarchical: bool = False) -> list[list[str]]:
     """Replicate the local (2n+1)x(2n+2) tile, IO ring and all."""
     local = monolithic_grid(n, n)
-    w, h = 2 * n + 1, 2 * n + 2
+    if hierarchical:
+        for row in local: row.append('Rsv')
+        local[0][-1]='COMM'  # Dedicated collective PSG, logical (0,0).
+    w, h = len(local[0]), len(local)
     return [[local[r % h][c % w] for c in range(chips_x * w)] for r in range(chips_y * h)]
 
 
 def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
-          name: str | None = None) -> Design:
+          name: str | None = None, hierarchical: bool = False) -> Design:
     if grid_n < 1 or chips_x < 1 or chips_y < 1:
         raise SystemExit('grid_n and chip counts must be positive')
+    if hierarchical and mode != 'chiplet':
+        raise ValueError('hierarchical routing requires a chiplet design')
     if mode == 'non-chiplet':
         grid = monolithic_grid(grid_n * chips_x, grid_n * chips_y, io_edges)
         partition = monolithic_partition(grid_n, chips_x, chips_y)
@@ -81,16 +86,16 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
         note = (f'One chip, simulated by {chips_x}x{chips_y} DAM nodes. Composite is the '
                 f'monolithic GRID_N={grid_n * chips_x} fabric; local motif n={grid_n}.')
     else:
-        grid = chiplet_grid(grid_n, chips_x, chips_y)
-        w, h = 2 * grid_n + 1, 2 * grid_n + 2
+        grid = chiplet_grid(grid_n, chips_x, chips_y, hierarchical)
+        w, h = 2 * grid_n + 1 + int(hierarchical), 2 * grid_n + 2
         partition = {'col_widths': [w] * chips_x, 'row_heights': [h] * chips_y}
-        default_name = f'chiplet-{chips_x}x{chips_y}-n{grid_n}'
+        default_name = f'chiplet-{chips_x}x{chips_y}-n{grid_n}' + ('-hierarchical' if hierarchical else '')
         note = (f'{chips_x}x{chips_y} separate chiplets, each a local GRID_N={grid_n} '
                 f'({w}x{h}) tile with its own IO ring.')
     design = Design({'name': name or default_name, 'description': note, 'mode': mode,
                      'grid': grid, 'partition': partition,
                      'generator': {'tool': 'designs/generate.py', 'grid_n': grid_n,
-                                   'chips': [chips_x, chips_y], 'io_edges': list(io_edges)}})
+                                   'chips': [chips_x, chips_y], 'io_edges': list(io_edges), **({'hierarchical': True} if hierarchical else {})}})
     return design
 
 
@@ -103,6 +108,7 @@ def main() -> None:
     parser.add_argument('--io-edges', default=','.join(EDGES),
                         help='chip edges carrying IO units (default top,left,bottom)')
     parser.add_argument('--name')
+    parser.add_argument('--hierarchical', action='store_true', help='Add an upper router and dedicated collective PSG per chiplet')
     parser.add_argument('-o', '--output', type=Path, help='write here instead of stdout')
     parser.add_argument('--render', action='store_true', help='also print the tile map')
     args = parser.parse_args()
@@ -111,7 +117,7 @@ def main() -> None:
     except ValueError:
         parser.error('--chips must look like 4x4')
     edges = tuple(e.strip() for e in args.io_edges.split(',') if e.strip())
-    design = build(args.mode, args.grid_n, chips_x, chips_y, edges, args.name)
+    design = build(args.mode, args.grid_n, chips_x, chips_y, edges, args.name, args.hierarchical)
     if args.output:
         args.output.write_text(design.to_json())
         print(f'wrote {args.output}')
