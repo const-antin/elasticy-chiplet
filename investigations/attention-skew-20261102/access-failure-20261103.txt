@@ -1,0 +1,24 @@
+Lagos monitoring, 2026-11-03 17:13 UTC
+
+SSH access recovered, but the exact experiment launcher (179455), analyzer
+(179495), and hardware wrappers (190055, 193035) are no longer present.
+Queue status and both measurement status files still say running/preparing;
+these labels are stale and must not be interpreted as successful completion.
+
+Authenticated identity: uid=450300(hossfeld), gid=905000(eeusers).
+Experiment directory owner: numeric uid=51673, gid=51673, mode=0775.
+Both hardware wrappers failed saving their measurement status.json with
+PermissionError errno 13. The queue then also failed saving its failure status.
+Private DAM run directories deny traversal, preventing inspection of driver
+logs or establishing whether simulation itself reached completion.
+Feedback run: run-yqvefufl. Congestion run: run-s1vp4njr.
+
+The evidence establishes an identity/ownership mismatch and failed status
+persistence, not a hardware deadlock or numerical failure. No valid new cycle,
+utilization, or measured-skew result has been recovered. The remote analyzer
+is not currently active. No jobs were restarted, permissions changed, or
+privilege escalation attempted on Lagos. Restore authorized ownership/access
+before inspecting retained attempts and scheduling any necessary rerun.
+
+Authoritative retained queue:
+/home/hossfeld/codex-runs/chiplet-batch-overlap-20261029/example/out/skew_ablation_20261102_v6
