@@ -1,0 +1,3311 @@
+{
+  "batch": 4,
+  "overlap": true,
+  "scope": "Physical unit INPUT arrivals: first/last data and last End. Not compute issue/retirement. Carried buffers are attributed to their configured placement phase. Unequal phase ownership/work means skew is descriptive, not necessarily imbalance.",
+  "start_cycle": 8785,
+  "cycles": 100093,
+  "chiplets": [
+    {
+      "phase": "projection",
+      "chiplet": 0,
+      "first_data": 30,
+      "last_data": 3590,
+      "last_end": 3592,
+      "input_tiles": 6902,
+      "ports": 55,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 0,
+      "first_data": 485,
+      "last_data": 58032,
+      "last_end": 58034,
+      "input_tiles": 347220,
+      "ports": 116,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 0,
+      "first_data": 57982,
+      "last_data": 99633,
+      "last_end": 99634,
+      "input_tiles": 89432,
+      "ports": 65,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 0,
+      "first_data": 53080,
+      "last_data": 58416,
+      "last_end": 58417,
+      "input_tiles": 2072,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 8,
+      "first_data": 222,
+      "last_data": 58771,
+      "last_end": 58773,
+      "input_tiles": 289828,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 8,
+      "first_data": 44431,
+      "last_data": 59434,
+      "last_end": 59435,
+      "input_tiles": 1912,
+      "ports": 44,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 8,
+      "first_data": 59412,
+      "last_data": 99032,
+      "last_end": 99035,
+      "input_tiles": 67408,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 8,
+      "first_data": 30,
+      "last_data": 2949,
+      "last_end": 2951,
+      "input_tiles": 6328,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 16,
+      "first_data": 36374,
+      "last_data": 58125,
+      "last_end": 58126,
+      "input_tiles": 1912,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 16,
+      "first_data": 70,
+      "last_data": 3652,
+      "last_end": 3654,
+      "input_tiles": 4956,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 16,
+      "first_data": 225,
+      "last_data": 57757,
+      "last_end": 57759,
+      "input_tiles": 294032,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 16,
+      "first_data": 36586,
+      "last_data": 98900,
+      "last_end": 98903,
+      "input_tiles": 76192,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 24,
+      "first_data": 264,
+      "last_data": 64636,
+      "last_end": 64638,
+      "input_tiles": 314425,
+      "ports": 115,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 24,
+      "first_data": 39008,
+      "last_data": 65045,
+      "last_end": 65046,
+      "input_tiles": 2168,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 24,
+      "first_data": 70,
+      "last_data": 3600,
+      "last_end": 3602,
+      "input_tiles": 5640,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 24,
+      "first_data": 65233,
+      "last_data": 98709,
+      "last_end": 98712,
+      "input_tiles": 58736,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 32,
+      "first_data": 107,
+      "last_data": 49695,
+      "last_end": 49697,
+      "input_tiles": 326762,
+      "ports": 114,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 32,
+      "first_data": 46096,
+      "last_data": 50170,
+      "last_end": 50171,
+      "input_tiles": 1988,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 32,
+      "first_data": 49710,
+      "last_data": 98547,
+      "last_end": 98550,
+      "input_tiles": 52960,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 32,
+      "first_data": 37,
+      "last_data": 3691,
+      "last_end": 3693,
+      "input_tiles": 7624,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 40,
+      "first_data": 53693,
+      "last_data": 98365,
+      "last_end": 98368,
+      "input_tiles": 67408,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 40,
+      "first_data": 30,
+      "last_data": 3339,
+      "last_end": 3341,
+      "input_tiles": 6312,
+      "ports": 44,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 40,
+      "first_data": 63,
+      "last_data": 53412,
+      "last_end": 53414,
+      "input_tiles": 318537,
+      "ports": 117,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 40,
+      "first_data": 41388,
+      "last_data": 53799,
+      "last_end": 53800,
+      "input_tiles": 2012,
+      "ports": 44,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 48,
+      "first_data": 3537,
+      "last_data": 58378,
+      "last_end": 58380,
+      "input_tiles": 326708,
+      "ports": 113,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 48,
+      "first_data": 53969,
+      "last_data": 58705,
+      "last_end": 58706,
+      "input_tiles": 2168,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 48,
+      "first_data": 71,
+      "last_data": 3914,
+      "last_end": 3916,
+      "input_tiles": 5648,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 48,
+      "first_data": 58748,
+      "last_data": 97895,
+      "last_end": 97907,
+      "input_tiles": 78944,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 56,
+      "first_data": 32,
+      "last_data": 3887,
+      "last_end": 3889,
+      "input_tiles": 5512,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 56,
+      "first_data": 216,
+      "last_data": 62439,
+      "last_end": 62441,
+      "input_tiles": 306133,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 56,
+      "first_data": 62742,
+      "last_data": 97473,
+      "last_end": 97474,
+      "input_tiles": 50240,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 56,
+      "first_data": 36638,
+      "last_data": 62851,
+      "last_end": 62852,
+      "input_tiles": 2084,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 16,
+      "first_data": 58149,
+      "last_data": 66199,
+      "last_end": 66201,
+      "input_tiles": 1264,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 24,
+      "first_data": 64650,
+      "last_data": 66175,
+      "last_end": 66177,
+      "input_tiles": 1264,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 40,
+      "first_data": 53517,
+      "last_data": 65763,
+      "last_end": 65768,
+      "input_tiles": 1264,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 0,
+      "first_data": 58442,
+      "last_data": 66247,
+      "last_end": 66249,
+      "input_tiles": 2704,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 8,
+      "first_data": 59454,
+      "last_data": 66221,
+      "last_end": 66223,
+      "input_tiles": 1264,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 32,
+      "first_data": 49310,
+      "last_data": 65985,
+      "last_end": 65988,
+      "input_tiles": 1264,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 48,
+      "first_data": 58501,
+      "last_data": 65543,
+      "last_end": 65546,
+      "input_tiles": 1444,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 56,
+      "first_data": 62877,
+      "last_data": 64074,
+      "last_end": 64075,
+      "input_tiles": 2344,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 1,
+      "first_data": 60,
+      "last_data": 57797,
+      "last_end": 57800,
+      "input_tiles": 318597,
+      "ports": 115,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 1,
+      "first_data": 70016,
+      "last_data": 99185,
+      "last_end": 99187,
+      "input_tiles": 41636,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 1,
+      "first_data": 58149,
+      "last_data": 58430,
+      "last_end": 58431,
+      "input_tiles": 120,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 1,
+      "first_data": 70,
+      "last_data": 3164,
+      "last_end": 3246,
+      "input_tiles": 1492,
+      "ports": 20,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 1,
+      "first_data": 2080,
+      "last_data": 70177,
+      "last_end": 70180,
+      "input_tiles": 9308,
+      "ports": 61,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "residual",
+      "chiplet": 1,
+      "first_data": 66524,
+      "last_data": 99999,
+      "last_end": 100000,
+      "input_tiles": 548,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 9,
+      "first_data": 71,
+      "last_data": 2501,
+      "last_end": 2503,
+      "input_tiles": 1360,
+      "ports": 20,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 9,
+      "first_data": 59018,
+      "last_data": 59408,
+      "last_end": 59409,
+      "input_tiles": 132,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 9,
+      "first_data": 39186,
+      "last_data": 98869,
+      "last_end": 98872,
+      "input_tiles": 90480,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 9,
+      "first_data": 153,
+      "last_data": 58566,
+      "last_end": 58567,
+      "input_tiles": 306352,
+      "ports": 108,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 17,
+      "first_data": 60,
+      "last_data": 57535,
+      "last_end": 57536,
+      "input_tiles": 335072,
+      "ports": 114,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 17,
+      "first_data": 57948,
+      "last_data": 58172,
+      "last_end": 58173,
+      "input_tiles": 128,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 17,
+      "first_data": 58275,
+      "last_data": 98763,
+      "last_end": 98766,
+      "input_tiles": 58720,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 17,
+      "first_data": 48,
+      "last_data": 3173,
+      "last_end": 3258,
+      "input_tiles": 2680,
+      "ports": 21,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 25,
+      "first_data": 70,
+      "last_data": 3305,
+      "last_end": 3307,
+      "input_tiles": 2632,
+      "ports": 22,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 25,
+      "first_data": 36297,
+      "last_data": 98557,
+      "last_end": 98560,
+      "input_tiles": 64640,
+      "ports": 44,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 25,
+      "first_data": 76,
+      "last_data": 64438,
+      "last_end": 64439,
+      "input_tiles": 310356,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 33,
+      "first_data": 117,
+      "last_data": 3228,
+      "last_end": 3316,
+      "input_tiles": 2552,
+      "ports": 18,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 33,
+      "first_data": 49837,
+      "last_data": 50186,
+      "last_end": 50187,
+      "input_tiles": 132,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 33,
+      "first_data": 31,
+      "last_data": 49479,
+      "last_end": 49481,
+      "input_tiles": 301993,
+      "ports": 111,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 33,
+      "first_data": 37924,
+      "last_data": 98261,
+      "last_end": 98270,
+      "input_tiles": 64528,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 41,
+      "first_data": 40616,
+      "last_data": 97511,
+      "last_end": 97523,
+      "input_tiles": 64528,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 41,
+      "first_data": 70,
+      "last_data": 3147,
+      "last_end": 3149,
+      "input_tiles": 2064,
+      "ports": 20,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 41,
+      "first_data": 39,
+      "last_data": 53219,
+      "last_end": 53220,
+      "input_tiles": 281717,
+      "ports": 108,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 41,
+      "first_data": 53567,
+      "last_data": 53787,
+      "last_end": 53788,
+      "input_tiles": 120,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 49,
+      "first_data": 93,
+      "last_data": 58042,
+      "last_end": 58044,
+      "input_tiles": 343025,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 49,
+      "first_data": 48987,
+      "last_data": 97269,
+      "last_end": 97273,
+      "input_tiles": 47344,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 49,
+      "first_data": 30,
+      "last_data": 3522,
+      "last_end": 3524,
+      "input_tiles": 1360,
+      "ports": 21,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 49,
+      "first_data": 51520,
+      "last_data": 63717,
+      "last_end": 63718,
+      "input_tiles": 2344,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 49,
+      "first_data": 58522,
+      "last_data": 58698,
+      "last_end": 58699,
+      "input_tiles": 132,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 57,
+      "first_data": 71,
+      "last_data": 3543,
+      "last_end": 3545,
+      "input_tiles": 1196,
+      "ports": 20,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 57,
+      "first_data": 140,
+      "last_data": 62240,
+      "last_end": 62241,
+      "input_tiles": 297890,
+      "ports": 105,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 57,
+      "first_data": 45393,
+      "last_data": 97452,
+      "last_end": 97453,
+      "input_tiles": 41520,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 57,
+      "first_data": 62568,
+      "last_data": 62840,
+      "last_end": 62841,
+      "input_tiles": 132,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 9,
+      "first_data": 39235,
+      "last_data": 66022,
+      "last_end": 66023,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 25,
+      "first_data": 64781,
+      "last_data": 65067,
+      "last_end": 65068,
+      "input_tiles": 132,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 33,
+      "first_data": 41054,
+      "last_data": 65748,
+      "last_end": 65753,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 57,
+      "first_data": 44020,
+      "last_data": 64049,
+      "last_end": 64051,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 17,
+      "first_data": 58192,
+      "last_data": 66026,
+      "last_end": 66027,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 25,
+      "first_data": 62923,
+      "last_data": 66152,
+      "last_end": 66154,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 41,
+      "first_data": 40692,
+      "last_data": 65564,
+      "last_end": 65567,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 2,
+      "first_data": 44490,
+      "last_data": 99042,
+      "last_end": 99045,
+      "input_tiles": 47280,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 2,
+      "first_data": 81,
+      "last_data": 57682,
+      "last_end": 57683,
+      "input_tiles": 318344,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 2,
+      "first_data": 30,
+      "last_data": 2393,
+      "last_end": 2395,
+      "input_tiles": 1272,
+      "ports": 17,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 10,
+      "first_data": 37,
+      "last_data": 58516,
+      "last_end": 58518,
+      "input_tiles": 306390,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 10,
+      "first_data": 59059,
+      "last_data": 59449,
+      "last_end": 59450,
+      "input_tiles": 116,
+      "ports": 8,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 10,
+      "first_data": 44167,
+      "last_data": 98696,
+      "last_end": 98699,
+      "input_tiles": 50160,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 10,
+      "first_data": 70,
+      "last_data": 2407,
+      "last_end": 2412,
+      "input_tiles": 1956,
+      "ports": 15,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 18,
+      "first_data": 38,
+      "last_data": 57453,
+      "last_end": 57454,
+      "input_tiles": 310132,
+      "ports": 109,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 18,
+      "first_data": 57974,
+      "last_data": 58166,
+      "last_end": 58167,
+      "input_tiles": 104,
+      "ports": 8,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 18,
+      "first_data": 44610,
+      "last_data": 98551,
+      "last_end": 98554,
+      "input_tiles": 50048,
+      "ports": 39,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 18,
+      "first_data": 48,
+      "last_data": 2489,
+      "last_end": 2494,
+      "input_tiles": 2512,
+      "ports": 16,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 26,
+      "first_data": 92,
+      "last_data": 64397,
+      "last_end": 64400,
+      "input_tiles": 326561,
+      "ports": 105,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 26,
+      "first_data": 64802,
+      "last_data": 65074,
+      "last_end": 65075,
+      "input_tiles": 108,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 26,
+      "first_data": 43426,
+      "last_data": 98405,
+      "last_end": 98408,
+      "input_tiles": 58768,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 34,
+      "first_data": 49,
+      "last_data": 2523,
+      "last_end": 2525,
+      "input_tiles": 2004,
+      "ports": 17,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 34,
+      "first_data": 48,
+      "last_data": 49447,
+      "last_end": 49449,
+      "input_tiles": 285913,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 34,
+      "first_data": 36616,
+      "last_data": 97696,
+      "last_end": 97697,
+      "input_tiles": 96224,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 34,
+      "first_data": 49877,
+      "last_data": 50225,
+      "last_end": 50226,
+      "input_tiles": 108,
+      "ports": 10,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 42,
+      "first_data": 36546,
+      "last_data": 97254,
+      "last_end": 97256,
+      "input_tiles": 47248,
+      "ports": 39,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 42,
+      "first_data": 92,
+      "last_data": 2535,
+      "last_end": 2536,
+      "input_tiles": 2500,
+      "ports": 16,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 42,
+      "first_data": 52,
+      "last_data": 53184,
+      "last_end": 53185,
+      "input_tiles": 298528,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 42,
+      "first_data": 53594,
+      "last_data": 53827,
+      "last_end": 53828,
+      "input_tiles": 108,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 42,
+      "first_data": 51124,
+      "last_data": 64719,
+      "last_end": 64720,
+      "input_tiles": 3064,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 50,
+      "first_data": 70,
+      "last_data": 2590,
+      "last_end": 2591,
+      "input_tiles": 2496,
+      "ports": 15,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 50,
+      "first_data": 48,
+      "last_data": 53600,
+      "last_end": 53602,
+      "input_tiles": 281385,
+      "ports": 105,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 50,
+      "first_data": 41113,
+      "last_data": 97238,
+      "last_end": 97240,
+      "input_tiles": 67456,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 50,
+      "first_data": 58542,
+      "last_data": 58708,
+      "last_end": 58709,
+      "input_tiles": 104,
+      "ports": 8,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 58,
+      "first_data": 30,
+      "last_data": 2574,
+      "last_end": 2575,
+      "input_tiles": 1792,
+      "ports": 15,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 58,
+      "first_data": 48,
+      "last_data": 62205,
+      "last_end": 62206,
+      "input_tiles": 347336,
+      "ports": 117,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 58,
+      "first_data": 62605,
+      "last_data": 62889,
+      "last_end": 62890,
+      "input_tiles": 120,
+      "ports": 10,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 58,
+      "first_data": 57435,
+      "last_data": 97425,
+      "last_end": 97426,
+      "input_tiles": 70304,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 26,
+      "first_data": 37,
+      "last_data": 3154,
+      "last_end": 3155,
+      "input_tiles": 2560,
+      "ports": 19,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 34,
+      "first_data": 50245,
+      "last_data": 65563,
+      "last_end": 65566,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 50,
+      "first_data": 41064,
+      "last_data": 63518,
+      "last_end": 63522,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 58,
+      "first_data": 62175,
+      "last_data": 64034,
+      "last_end": 64036,
+      "input_tiles": 2524,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 2,
+      "first_data": 58169,
+      "last_data": 58449,
+      "last_end": 58450,
+      "input_tiles": 120,
+      "ports": 10,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 2,
+      "first_data": 44788,
+      "last_data": 65622,
+      "last_end": 65626,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 26,
+      "first_data": 43426,
+      "last_data": 66133,
+      "last_end": 66135,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 18,
+      "first_data": 44661,
+      "last_data": 65784,
+      "last_end": 65785,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 10,
+      "first_data": 44404,
+      "last_data": 65767,
+      "last_end": 65772,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 3,
+      "first_data": 30,
+      "last_data": 57633,
+      "last_end": 57634,
+      "input_tiles": 293793,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 3,
+      "first_data": 57656,
+      "last_data": 98870,
+      "last_end": 98873,
+      "input_tiles": 55936,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 3,
+      "first_data": 71,
+      "last_data": 2352,
+      "last_end": 2355,
+      "input_tiles": 1988,
+      "ports": 18,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 3,
+      "first_data": 58199,
+      "last_data": 58463,
+      "last_end": 58464,
+      "input_tiles": 88,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 11,
+      "first_data": 72,
+      "last_data": 58455,
+      "last_end": 58457,
+      "input_tiles": 338952,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 11,
+      "first_data": 53629,
+      "last_data": 98547,
+      "last_end": 98548,
+      "input_tiles": 55888,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 11,
+      "first_data": 59091,
+      "last_data": 59461,
+      "last_end": 59462,
+      "input_tiles": 88,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 19,
+      "first_data": 92,
+      "last_data": 57383,
+      "last_end": 57384,
+      "input_tiles": 363317,
+      "ports": 109,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 19,
+      "first_data": 46503,
+      "last_data": 98400,
+      "last_end": 98403,
+      "input_tiles": 58976,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 19,
+      "first_data": 57999,
+      "last_data": 58186,
+      "last_end": 58187,
+      "input_tiles": 100,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 19,
+      "first_data": 89,
+      "last_data": 2455,
+      "last_end": 2456,
+      "input_tiles": 1844,
+      "ports": 19,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 27,
+      "first_data": 95,
+      "last_data": 3122,
+      "last_end": 3124,
+      "input_tiles": 2708,
+      "ports": 18,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 27,
+      "first_data": 51144,
+      "last_data": 98126,
+      "last_end": 98128,
+      "input_tiles": 67376,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 27,
+      "first_data": 60,
+      "last_data": 64280,
+      "last_end": 64282,
+      "input_tiles": 285730,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 27,
+      "first_data": 64855,
+      "last_data": 65107,
+      "last_end": 65110,
+      "input_tiles": 100,
+      "ports": 8,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 35,
+      "first_data": 81,
+      "last_data": 49407,
+      "last_end": 49409,
+      "input_tiles": 306036,
+      "ports": 108,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 35,
+      "first_data": 49257,
+      "last_data": 97339,
+      "last_end": 97341,
+      "input_tiles": 50176,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 43,
+      "first_data": 70,
+      "last_data": 2490,
+      "last_end": 2493,
+      "input_tiles": 2544,
+      "ports": 18,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 43,
+      "first_data": 29,
+      "last_data": 53052,
+      "last_end": 53053,
+      "input_tiles": 326704,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 43,
+      "first_data": 53636,
+      "last_data": 53863,
+      "last_end": 53864,
+      "input_tiles": 88,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 43,
+      "first_data": 52727,
+      "last_data": 97233,
+      "last_end": 97235,
+      "input_tiles": 58736,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 51,
+      "first_data": 48,
+      "last_data": 2567,
+      "last_end": 2568,
+      "input_tiles": 1256,
+      "ports": 17,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 51,
+      "first_data": 81,
+      "last_data": 47470,
+      "last_end": 47471,
+      "input_tiles": 302196,
+      "ports": 109,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 51,
+      "first_data": 41383,
+      "last_data": 97221,
+      "last_end": 97223,
+      "input_tiles": 58864,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 59,
+      "first_data": 81,
+      "last_data": 62167,
+      "last_end": 62168,
+      "input_tiles": 318360,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 59,
+      "first_data": 38586,
+      "last_data": 97406,
+      "last_end": 97407,
+      "input_tiles": 81824,
+      "ports": 44,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 59,
+      "first_data": 30,
+      "last_data": 2545,
+      "last_end": 2549,
+      "input_tiles": 1796,
+      "ports": 17,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 59,
+      "first_data": 62637,
+      "last_data": 62902,
+      "last_end": 62903,
+      "input_tiles": 116,
+      "ports": 8,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 3,
+      "first_data": 44973,
+      "last_data": 59519,
+      "last_end": 59521,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 11,
+      "first_data": 37,
+      "last_data": 2372,
+      "last_end": 2373,
+      "input_tiles": 1224,
+      "ports": 15,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 19,
+      "first_data": 57112,
+      "last_data": 65594,
+      "last_end": 65597,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 27,
+      "first_data": 65129,
+      "last_data": 66112,
+      "last_end": 66114,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 35,
+      "first_data": 72,
+      "last_data": 2463,
+      "last_end": 2464,
+      "input_tiles": 1940,
+      "ports": 15,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 51,
+      "first_data": 58584,
+      "last_data": 58748,
+      "last_end": 58749,
+      "input_tiles": 100,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 59,
+      "first_data": 42089,
+      "last_data": 64012,
+      "last_end": 64014,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 51,
+      "first_data": 45518,
+      "last_data": 59815,
+      "last_end": 59817,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 35,
+      "first_data": 49923,
+      "last_data": 50231,
+      "last_end": 50232,
+      "input_tiles": 88,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 11,
+      "first_data": 58370,
+      "last_data": 65561,
+      "last_end": 65564,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 35,
+      "first_data": 48909,
+      "last_data": 64681,
+      "last_end": 64683,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 43,
+      "first_data": 52686,
+      "last_data": 63506,
+      "last_end": 63507,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 4,
+      "first_data": 38,
+      "last_data": 57609,
+      "last_end": 57610,
+      "input_tiles": 302232,
+      "ports": 108,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 4,
+      "first_data": 40602,
+      "last_data": 98693,
+      "last_end": 98696,
+      "input_tiles": 76080,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 4,
+      "first_data": 37,
+      "last_data": 2299,
+      "last_end": 2300,
+      "input_tiles": 2448,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 12,
+      "first_data": 38268,
+      "last_data": 98377,
+      "last_end": 98380,
+      "input_tiles": 50352,
+      "ports": 46,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 12,
+      "first_data": 37,
+      "last_data": 58374,
+      "last_end": 58376,
+      "input_tiles": 322636,
+      "ports": 111,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 12,
+      "first_data": 59112,
+      "last_data": 59488,
+      "last_end": 59489,
+      "input_tiles": 76,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 20,
+      "first_data": 48,
+      "last_data": 57335,
+      "last_end": 57336,
+      "input_tiles": 318597,
+      "ports": 111,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 20,
+      "first_data": 57397,
+      "last_data": 97987,
+      "last_end": 97999,
+      "input_tiles": 55936,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 20,
+      "first_data": 58023,
+      "last_data": 58199,
+      "last_end": 58200,
+      "input_tiles": 72,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 20,
+      "first_data": 70,
+      "last_data": 2440,
+      "last_end": 2441,
+      "input_tiles": 1924,
+      "ports": 14,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 28,
+      "first_data": 48,
+      "last_data": 64242,
+      "last_end": 64244,
+      "input_tiles": 314272,
+      "ports": 108,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 28,
+      "first_data": 63612,
+      "last_data": 98095,
+      "last_end": 98097,
+      "input_tiles": 58816,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 36,
+      "first_data": 30,
+      "last_data": 49334,
+      "last_end": 49336,
+      "input_tiles": 285689,
+      "ports": 109,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 36,
+      "first_data": 37488,
+      "last_data": 97320,
+      "last_end": 97322,
+      "input_tiles": 47280,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 44,
+      "first_data": 53660,
+      "last_data": 53857,
+      "last_end": 53858,
+      "input_tiles": 72,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 44,
+      "first_data": 50987,
+      "last_data": 97206,
+      "last_end": 97208,
+      "input_tiles": 41600,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 44,
+      "first_data": 39,
+      "last_data": 53015,
+      "last_end": 53016,
+      "input_tiles": 326680,
+      "ports": 113,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 52,
+      "first_data": 41061,
+      "last_data": 97201,
+      "last_end": 97203,
+      "input_tiles": 58784,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 52,
+      "first_data": 48,
+      "last_data": 47435,
+      "last_end": 47436,
+      "input_tiles": 289704,
+      "ports": 107,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 52,
+      "first_data": 30,
+      "last_data": 2542,
+      "last_end": 2543,
+      "input_tiles": 1924,
+      "ports": 14,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 52,
+      "first_data": 58600,
+      "last_data": 58769,
+      "last_end": 58772,
+      "input_tiles": 84,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 60,
+      "first_data": 30,
+      "last_data": 62128,
+      "last_end": 62129,
+      "input_tiles": 302176,
+      "ports": 111,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 60,
+      "first_data": 36909,
+      "last_data": 97385,
+      "last_end": 97386,
+      "input_tiles": 56000,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 60,
+      "first_data": 62672,
+      "last_data": 62933,
+      "last_end": 62934,
+      "input_tiles": 84,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 4,
+      "first_data": 58234,
+      "last_data": 58498,
+      "last_end": 58499,
+      "input_tiles": 76,
+      "ports": 7,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 12,
+      "first_data": 48,
+      "last_data": 2352,
+      "last_end": 2353,
+      "input_tiles": 1192,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 28,
+      "first_data": 95,
+      "last_data": 3058,
+      "last_end": 3059,
+      "input_tiles": 2644,
+      "ports": 15,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 28,
+      "first_data": 64878,
+      "last_data": 65130,
+      "last_end": 65131,
+      "input_tiles": 84,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 36,
+      "first_data": 49941,
+      "last_data": 50251,
+      "last_end": 50252,
+      "input_tiles": 84,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 44,
+      "first_data": 71,
+      "last_data": 2459,
+      "last_end": 2460,
+      "input_tiles": 1208,
+      "ports": 14,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 44,
+      "first_data": 52672,
+      "last_data": 54763,
+      "last_end": 54765,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 60,
+      "first_data": 59,
+      "last_data": 2490,
+      "last_end": 2491,
+      "input_tiles": 1012,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 4,
+      "first_data": 39886,
+      "last_data": 59490,
+      "last_end": 59492,
+      "input_tiles": 2524,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 28,
+      "first_data": 64186,
+      "last_data": 66037,
+      "last_end": 66039,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 36,
+      "first_data": 94,
+      "last_data": 2436,
+      "last_end": 2437,
+      "input_tiles": 1192,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 60,
+      "first_data": 53597,
+      "last_data": 63990,
+      "last_end": 63992,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 12,
+      "first_data": 58568,
+      "last_data": 60423,
+      "last_end": 60425,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 36,
+      "first_data": 39562,
+      "last_data": 51148,
+      "last_end": 51150,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 52,
+      "first_data": 58797,
+      "last_data": 59794,
+      "last_end": 59796,
+      "input_tiles": 2344,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 20,
+      "first_data": 57133,
+      "last_data": 59150,
+      "last_end": 59152,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 5,
+      "first_data": 219,
+      "last_data": 57564,
+      "last_end": 57565,
+      "input_tiles": 322537,
+      "ports": 114,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 5,
+      "first_data": 57470,
+      "last_data": 59471,
+      "last_end": 59473,
+      "input_tiles": 2344,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 5,
+      "first_data": 35080,
+      "last_data": 98511,
+      "last_end": 98514,
+      "input_tiles": 64656,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 5,
+      "first_data": 58270,
+      "last_data": 58515,
+      "last_end": 58516,
+      "input_tiles": 56,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 5,
+      "first_data": 30,
+      "last_data": 2267,
+      "last_end": 2268,
+      "input_tiles": 1208,
+      "ports": 14,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 13,
+      "first_data": 48795,
+      "last_data": 98065,
+      "last_end": 98066,
+      "input_tiles": 55936,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 13,
+      "first_data": 70,
+      "last_data": 2334,
+      "last_end": 2335,
+      "input_tiles": 1912,
+      "ports": 14,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 13,
+      "first_data": 44,
+      "last_data": 50458,
+      "last_end": 50459,
+      "input_tiles": 302101,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 13,
+      "first_data": 59152,
+      "last_data": 59511,
+      "last_end": 59512,
+      "input_tiles": 56,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 21,
+      "first_data": 60,
+      "last_data": 2413,
+      "last_end": 2414,
+      "input_tiles": 3152,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 21,
+      "first_data": 40977,
+      "last_data": 97431,
+      "last_end": 97443,
+      "input_tiles": 41536,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 21,
+      "first_data": 59,
+      "last_data": 57253,
+      "last_end": 57254,
+      "input_tiles": 302069,
+      "ports": 109,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 21,
+      "first_data": 58060,
+      "last_data": 58259,
+      "last_end": 58260,
+      "input_tiles": 68,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 29,
+      "first_data": 37225,
+      "last_data": 98073,
+      "last_end": 98075,
+      "input_tiles": 73232,
+      "ports": 44,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 29,
+      "first_data": 68,
+      "last_data": 64093,
+      "last_end": 64095,
+      "input_tiles": 326676,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 29,
+      "first_data": 64904,
+      "last_data": 65154,
+      "last_end": 65155,
+      "input_tiles": 56,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 29,
+      "first_data": 70,
+      "last_data": 3037,
+      "last_end": 3038,
+      "input_tiles": 2612,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 37,
+      "first_data": 31,
+      "last_data": 45724,
+      "last_end": 45725,
+      "input_tiles": 302084,
+      "ports": 109,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 37,
+      "first_data": 44793,
+      "last_data": 97299,
+      "last_end": 97301,
+      "input_tiles": 78880,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 37,
+      "first_data": 30,
+      "last_data": 2423,
+      "last_end": 2424,
+      "input_tiles": 1176,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 45,
+      "first_data": 51027,
+      "last_data": 97187,
+      "last_end": 97189,
+      "input_tiles": 61680,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 45,
+      "first_data": 30,
+      "last_data": 52833,
+      "last_end": 52835,
+      "input_tiles": 310112,
+      "ports": 111,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 53,
+      "first_data": 73,
+      "last_data": 47387,
+      "last_end": 47389,
+      "input_tiles": 318480,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 53,
+      "first_data": 41149,
+      "last_data": 97173,
+      "last_end": 97175,
+      "input_tiles": 64528,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 53,
+      "first_data": 30,
+      "last_data": 2522,
+      "last_end": 2523,
+      "input_tiles": 2432,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 61,
+      "first_data": 57429,
+      "last_data": 97203,
+      "last_end": 97205,
+      "input_tiles": 58832,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 61,
+      "first_data": 61,
+      "last_data": 62014,
+      "last_end": 62015,
+      "input_tiles": 338965,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 21,
+      "first_data": 57380,
+      "last_data": 59133,
+      "last_end": 59135,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 29,
+      "first_data": 65180,
+      "last_data": 66018,
+      "last_end": 66020,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 37,
+      "first_data": 49979,
+      "last_data": 50267,
+      "last_end": 50268,
+      "input_tiles": 56,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 45,
+      "first_data": 39,
+      "last_data": 2437,
+      "last_end": 2438,
+      "input_tiles": 1896,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 45,
+      "first_data": 53685,
+      "last_data": 53875,
+      "last_end": 53876,
+      "input_tiles": 56,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 37,
+      "first_data": 50287,
+      "last_data": 51135,
+      "last_end": 51137,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 53,
+      "first_data": 58626,
+      "last_data": 58792,
+      "last_end": 58793,
+      "input_tiles": 68,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 61,
+      "first_data": 70,
+      "last_data": 2462,
+      "last_end": 2463,
+      "input_tiles": 1732,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 61,
+      "first_data": 62695,
+      "last_data": 62930,
+      "last_end": 62932,
+      "input_tiles": 68,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 45,
+      "first_data": 40853,
+      "last_data": 54738,
+      "last_end": 54740,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 53,
+      "first_data": 45516,
+      "last_data": 59775,
+      "last_end": 59777,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 13,
+      "first_data": 48793,
+      "last_data": 60402,
+      "last_end": 60404,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 61,
+      "first_data": 62077,
+      "last_data": 63963,
+      "last_end": 63965,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 6,
+      "first_data": 36323,
+      "last_data": 98361,
+      "last_end": 98364,
+      "input_tiles": 58784,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 6,
+      "first_data": 30,
+      "last_data": 57523,
+      "last_end": 57524,
+      "input_tiles": 286074,
+      "ports": 113,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 6,
+      "first_data": 58312,
+      "last_data": 58567,
+      "last_end": 58568,
+      "input_tiles": 56,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 14,
+      "first_data": 48514,
+      "last_data": 97406,
+      "last_end": 97407,
+      "input_tiles": 53072,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 14,
+      "first_data": 30,
+      "last_data": 50422,
+      "last_end": 50423,
+      "input_tiles": 286041,
+      "ports": 117,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 22,
+      "first_data": 49,
+      "last_data": 45351,
+      "last_end": 45352,
+      "input_tiles": 286244,
+      "ports": 113,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 22,
+      "first_data": 43863,
+      "last_data": 97194,
+      "last_end": 97195,
+      "input_tiles": 73280,
+      "ports": 45,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 30,
+      "first_data": 30,
+      "last_data": 53515,
+      "last_end": 53517,
+      "input_tiles": 306276,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 30,
+      "first_data": 40896,
+      "last_data": 97916,
+      "last_end": 97919,
+      "input_tiles": 67392,
+      "ports": 43,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 30,
+      "first_data": 64930,
+      "last_data": 65165,
+      "last_end": 65166,
+      "input_tiles": 52,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 38,
+      "first_data": 49,
+      "last_data": 45631,
+      "last_end": 45633,
+      "input_tiles": 293893,
+      "ports": 114,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 38,
+      "first_data": 36724,
+      "last_data": 97280,
+      "last_end": 97282,
+      "input_tiles": 64496,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 46,
+      "first_data": 40264,
+      "last_data": 97172,
+      "last_end": 97174,
+      "input_tiles": 64544,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 46,
+      "first_data": 30,
+      "last_data": 49296,
+      "last_end": 49297,
+      "input_tiles": 338900,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 46,
+      "first_data": 60,
+      "last_data": 2420,
+      "last_end": 2421,
+      "input_tiles": 1176,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 54,
+      "first_data": 30,
+      "last_data": 2469,
+      "last_end": 2471,
+      "input_tiles": 1908,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 54,
+      "first_data": 48,
+      "last_data": 47348,
+      "last_end": 47350,
+      "input_tiles": 318344,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 54,
+      "first_data": 45310,
+      "last_data": 97148,
+      "last_end": 97150,
+      "input_tiles": 64576,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 62,
+      "first_data": 30,
+      "last_data": 2441,
+      "last_end": 2442,
+      "input_tiles": 1696,
+      "ports": 10,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 62,
+      "first_data": 53401,
+      "last_data": 97183,
+      "last_end": 97185,
+      "input_tiles": 47328,
+      "ports": 42,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 62,
+      "first_data": 60,
+      "last_data": 61975,
+      "last_end": 61977,
+      "input_tiles": 347196,
+      "ports": 117,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 62,
+      "first_data": 62734,
+      "last_data": 62991,
+      "last_end": 62992,
+      "input_tiles": 40,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 6,
+      "first_data": 72,
+      "last_data": 2245,
+      "last_end": 2246,
+      "input_tiles": 1732,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 14,
+      "first_data": 90,
+      "last_data": 2308,
+      "last_end": 2310,
+      "input_tiles": 1896,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 14,
+      "first_data": 59196,
+      "last_data": 59514,
+      "last_end": 59516,
+      "input_tiles": 36,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 22,
+      "first_data": 30,
+      "last_data": 2390,
+      "last_end": 2391,
+      "input_tiles": 2628,
+      "ports": 14,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 30,
+      "first_data": 48,
+      "last_data": 3002,
+      "last_end": 3003,
+      "input_tiles": 1160,
+      "ports": 11,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 30,
+      "first_data": 40841,
+      "last_data": 65995,
+      "last_end": 65997,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 46,
+      "first_data": 53730,
+      "last_data": 53910,
+      "last_end": 53911,
+      "input_tiles": 52,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 54,
+      "first_data": 47147,
+      "last_data": 59749,
+      "last_end": 59751,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 14,
+      "first_data": 50249,
+      "last_data": 60380,
+      "last_end": 60382,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 38,
+      "first_data": 48,
+      "last_data": 2395,
+      "last_end": 2397,
+      "input_tiles": 3140,
+      "ports": 13,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 22,
+      "first_data": 58094,
+      "last_data": 58270,
+      "last_end": 58271,
+      "input_tiles": 52,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 38,
+      "first_data": 50011,
+      "last_data": 50312,
+      "last_end": 50313,
+      "input_tiles": 56,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 6,
+      "first_data": 57514,
+      "last_data": 59454,
+      "last_end": 59456,
+      "input_tiles": 1624,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 46,
+      "first_data": 49140,
+      "last_data": 54723,
+      "last_end": 54725,
+      "input_tiles": 1084,
+      "ports": 4,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 54,
+      "first_data": 58653,
+      "last_data": 58810,
+      "last_end": 58811,
+      "input_tiles": 68,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 62,
+      "first_data": 63014,
+      "last_data": 63947,
+      "last_end": 63949,
+      "input_tiles": 2344,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 22,
+      "first_data": 14854,
+      "last_data": 59107,
+      "last_end": 59109,
+      "input_tiles": 1804,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 38,
+      "first_data": 36734,
+      "last_data": 51112,
+      "last_end": 51114,
+      "input_tiles": 2524,
+      "ports": 6,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 7,
+      "first_data": 82,
+      "last_data": 57489,
+      "last_end": 57490,
+      "input_tiles": 322904,
+      "ports": 116,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 7,
+      "first_data": 56020,
+      "last_data": 98128,
+      "last_end": 98129,
+      "input_tiles": 41648,
+      "ports": 41,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 15,
+      "first_data": 95,
+      "last_data": 2221,
+      "last_end": 2223,
+      "input_tiles": 2400,
+      "ports": 10,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 15,
+      "first_data": 60,
+      "last_data": 50294,
+      "last_end": 50297,
+      "input_tiles": 339140,
+      "ports": 114,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 15,
+      "first_data": 35807,
+      "last_data": 97031,
+      "last_end": 97032,
+      "input_tiles": 35840,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 15,
+      "first_data": 59248,
+      "last_data": 59592,
+      "last_end": 59593,
+      "input_tiles": 40,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 23,
+      "first_data": 38,
+      "last_data": 45262,
+      "last_end": 45264,
+      "input_tiles": 302276,
+      "ports": 111,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 23,
+      "first_data": 45318,
+      "last_data": 97013,
+      "last_end": 97014,
+      "input_tiles": 50144,
+      "ports": 39,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 23,
+      "first_data": 41038,
+      "last_data": 59083,
+      "last_end": 59085,
+      "input_tiles": 1444,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 23,
+      "first_data": 115,
+      "last_data": 2290,
+      "last_end": 2291,
+      "input_tiles": 2432,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 31,
+      "first_data": 62,
+      "last_data": 53481,
+      "last_end": 53483,
+      "input_tiles": 314597,
+      "ports": 110,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 31,
+      "first_data": 4356,
+      "last_data": 97761,
+      "last_end": 97762,
+      "input_tiles": 35744,
+      "ports": 38,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 39,
+      "first_data": 45280,
+      "last_data": 97097,
+      "last_end": 97098,
+      "input_tiles": 35808,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 39,
+      "first_data": 48,
+      "last_data": 45599,
+      "last_end": 45601,
+      "input_tiles": 302468,
+      "ports": 114,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 47,
+      "first_data": 38,
+      "last_data": 49183,
+      "last_end": 49185,
+      "input_tiles": 297972,
+      "ports": 107,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 47,
+      "first_data": 48797,
+      "last_data": 97147,
+      "last_end": 97148,
+      "input_tiles": 35744,
+      "ports": 38,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 47,
+      "first_data": 60,
+      "last_data": 2334,
+      "last_end": 2335,
+      "input_tiles": 2400,
+      "ports": 10,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 55,
+      "first_data": 41129,
+      "last_data": 97129,
+      "last_end": 97130,
+      "input_tiles": 61616,
+      "ports": 40,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 55,
+      "first_data": 30,
+      "last_data": 2352,
+      "last_end": 2353,
+      "input_tiles": 1700,
+      "ports": 11,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 55,
+      "first_data": 58715,
+      "last_data": 58864,
+      "last_end": 58865,
+      "input_tiles": 36,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 63,
+      "first_data": 44,
+      "last_data": 61937,
+      "last_end": 61939,
+      "input_tiles": 290041,
+      "ports": 112,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "streamed_experts",
+      "chiplet": 63,
+      "first_data": 61796,
+      "last_data": 97162,
+      "last_end": 97163,
+      "input_tiles": 50144,
+      "ports": 39,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 63,
+      "first_data": 49,
+      "last_data": 2360,
+      "last_end": 2362,
+      "input_tiles": 964,
+      "ports": 9,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 7,
+      "first_data": 71,
+      "last_data": 2227,
+      "last_end": 2228,
+      "input_tiles": 2432,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 7,
+      "first_data": 58333,
+      "last_data": 58548,
+      "last_end": 58550,
+      "input_tiles": 20,
+      "ports": 2,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 31,
+      "first_data": 64984,
+      "last_data": 65206,
+      "last_end": 65207,
+      "input_tiles": 24,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 31,
+      "first_data": 48,
+      "last_data": 2981,
+      "last_end": 2983,
+      "input_tiles": 2432,
+      "ports": 12,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "projection",
+      "chiplet": 39,
+      "first_data": 92,
+      "last_data": 2312,
+      "last_end": 2314,
+      "input_tiles": 1876,
+      "ports": 11,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 47,
+      "first_data": 53788,
+      "last_data": 53944,
+      "last_end": 53946,
+      "input_tiles": 20,
+      "ports": 2,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "chiplet": 55,
+      "first_data": 32,
+      "last_data": 47256,
+      "last_end": 47258,
+      "input_tiles": 273670,
+      "ports": 108,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 55,
+      "first_data": 41351,
+      "last_data": 59733,
+      "last_end": 59735,
+      "input_tiles": 1444,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 63,
+      "first_data": 62757,
+      "last_data": 63021,
+      "last_end": 63022,
+      "input_tiles": 44,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 31,
+      "first_data": 53452,
+      "last_data": 65968,
+      "last_end": 65970,
+      "input_tiles": 1444,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 39,
+      "first_data": 43962,
+      "last_data": 51069,
+      "last_end": 51070,
+      "input_tiles": 724,
+      "ports": 2,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 39,
+      "first_data": 50046,
+      "last_data": 50322,
+      "last_end": 50323,
+      "input_tiles": 36,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 47,
+      "first_data": 48933,
+      "last_data": 54700,
+      "last_end": 54701,
+      "input_tiles": 724,
+      "ports": 2,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "attention_normalize",
+      "chiplet": 23,
+      "first_data": 58223,
+      "last_data": 58313,
+      "last_end": 58314,
+      "input_tiles": 40,
+      "ports": 5,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 7,
+      "first_data": 58569,
+      "last_data": 59429,
+      "last_end": 59431,
+      "input_tiles": 1444,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 15,
+      "first_data": 45324,
+      "last_data": 60352,
+      "last_end": 60354,
+      "input_tiles": 1444,
+      "ports": 3,
+      "ports_missing_end": 0
+    },
+    {
+      "phase": "output_projection_router",
+      "chiplet": 63,
+      "first_data": 61930,
+      "last_data": 63768,
+      "last_end": 63769,
+      "input_tiles": 724,
+      "ports": 2,
+      "ports_missing_end": 0
+    }
+  ],
+  "summary": [
+    {
+      "phase": "projection",
+      "active_chiplets": 64,
+      "first_min": 30,
+      "first_max": 117,
+      "last_min": 2221,
+      "last_max": 3914,
+      "start_skew": 87,
+      "end_skew": 1693,
+      "duration_skew": 1729,
+      "median_duration": 2431.5,
+      "duration_skew_pct": 71.10836931935019,
+      "end_skew_pct_of_span": 43.577863577863575,
+      "last_end": 3916
+    },
+    {
+      "phase": "local_attention_and_merge",
+      "active_chiplets": 64,
+      "first_min": 29,
+      "first_max": 3537,
+      "last_min": 45262,
+      "last_max": 64636,
+      "start_skew": 3508,
+      "end_skew": 19374,
+      "duration_skew": 19148,
+      "median_duration": 57290.0,
+      "duration_skew_pct": 33.42293593995462,
+      "end_skew_pct_of_span": 29.9869985141159,
+      "last_end": 64638
+    },
+    {
+      "phase": "streamed_experts",
+      "active_chiplets": 64,
+      "first_min": 4356,
+      "first_max": 70016,
+      "last_min": 97013,
+      "last_max": 99633,
+      "start_skew": 65660,
+      "end_skew": 2620,
+      "duration_skew": 64236,
+      "median_duration": 52283.5,
+      "duration_skew_pct": 122.86094083219372,
+      "end_skew_pct_of_span": 2.749847813766032,
+      "last_end": 99634
+    },
+    {
+      "phase": "attention_normalize",
+      "active_chiplets": 64,
+      "first_min": 36374,
+      "first_max": 64984,
+      "last_min": 50170,
+      "last_max": 65206,
+      "start_skew": 28610,
+      "end_skew": 15036,
+      "duration_skew": 26123,
+      "median_duration": 263.5,
+      "duration_skew_pct": 9913.851992409867,
+      "end_skew_pct_of_span": 52.14857975236708,
+      "last_end": 65207
+    },
+    {
+      "phase": "output_projection_router",
+      "active_chiplets": 64,
+      "first_min": 2080,
+      "first_max": 65180,
+      "last_min": 51069,
+      "last_max": 70177,
+      "start_skew": 63100,
+      "end_skew": 19108,
+      "duration_skew": 67259,
+      "median_duration": 11204.0,
+      "duration_skew_pct": 600.3123884327026,
+      "end_skew_pct_of_span": 28.05956122059385,
+      "last_end": 70180
+    },
+    {
+      "phase": "residual",
+      "active_chiplets": 1,
+      "first_min": 66524,
+      "first_max": 66524,
+      "last_min": 99999,
+      "last_max": 99999,
+      "start_skew": 0,
+      "end_skew": 0,
+      "duration_skew": 0,
+      "median_duration": 33476,
+      "duration_skew_pct": 0.0,
+      "end_skew_pct_of_span": 0.0,
+      "last_end": 100000
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "state": "preparing",
+  "scope": "BS16 baseline, ISL128K, unchanged graph/packing/hardware; exact replay control then local feedback and congestion ablations",
+  "cases": {
+    "replay-control": {
+      "stage": "links",
+      "pid": 179457
+    },
+    "feedback": {
+      "stage": "place",
+      "pid": 179467
+    }
+  },
+  "graph_sha256": "6f47bb626fc9a867665f303c12f1ffd986d7ce701fa77686e179ab4a85bc8f79",
+  "compiler_sha256": "ea1e843f81806164d6a280aa89a8c46cef3e8cb883fe068def6294a6eef31c42",
+  "control_packed_bit_exact": true
+}
