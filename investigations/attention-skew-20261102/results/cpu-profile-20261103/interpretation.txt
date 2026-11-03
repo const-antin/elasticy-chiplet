@@ -1,0 +1,25 @@
+User collected 20-second cpu-clock:u profile at 99 Hz, PIDs 241256 (one
+feedback Bluesim worker), 240954 and 240955 (both DAM coordinators).
+1679 samples, no lost samples. This is sampled active user CPU time,
+not wall time, hardware PMU counters, or an all-workers profile.
+
+Self samples (rounded report percentages summed by disjoint symbol classes):
+WideData helpers 36.71% (operator= alone 27.46%).
+Generated schedule_part_* 33.68%.
+Hybrid destination metadata rule 5.24%.
+Metadata rendering 1.49%.
+Other worker functions 21.89%.
+DAM coordinator threads 0.84%.
+libc or explicitly named print/write symbols 0.30%.
+Totals differ slightly from 100 due to summing rounded per-symbol entries.
+The command-level report attributes 99.17% to bluetcl and 0.83% to DAM threads.
+
+WideData is Bluesim host representation of wide hardware values. Copy and
+bit extraction plus generated scheduler execution dominate this sample.
+This does not establish that all copies are redundant or identify their callers.
+Frame-pointer call stacks contain zero/invalid addresses; do not use inclusive
+caller attribution. Need DWARF unwinding or frame-pointer build for that.
+No basis to attribute the slowdown mainly to trace printing or DAM arbitration.
+Kernel CPU, waiting, and blocked I/O are excluded from cpu-clock:u samples.
+Model metadata advertises opt_level=2; that does not prove every generated file
+has the same optimization flags. No model source/binary changed in this analysis.
