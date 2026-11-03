@@ -12,3 +12,9 @@ Analyzer restart exited on needs_attention; restart after repairing model access
 Next retry must retain the startup-failed measurement directories in a distinct
 archive and skip the original TopK-failure archival checks in the saved launcher.
 Do not rerun retry_skew_20261103.py unchanged (its archive deliberately already exists).
+
+After user repaired shared model ownership, v2 retry launched (PID240885),
+feedback wrapper240889 slot1 and congestion wrapper240888 slot0.
+Prior startup failures retained in failed-startup-20261103; original incomplete
+simulations remain in failed-attempts-20261103. Same authoritative v6 queue.
+Analyzer restarted as PID243012. Hardware/graph/packing/instruction images unchanged.
