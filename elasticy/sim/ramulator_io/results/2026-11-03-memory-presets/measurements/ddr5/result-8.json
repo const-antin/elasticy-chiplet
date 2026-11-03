@@ -1,0 +1,16 @@
+{
+  "preset": "ddr5",
+  "readers": 8,
+  "mib": 256,
+  "cycles": 5716915,
+  "initialization_cycles": 256,
+  "gbps": 46.954599814760236,
+  "attainment": 0.9170820276320358,
+  "raw_attainment": 0.9170820276320358,
+  "physical_transactions": 4194304,
+  "physical_bytes": 268435456,
+  "useful_bytes": 268435456,
+  "padding_bytes": 0,
+  "native_transaction_bytes": 64,
+  "wall_seconds": 239.90723004098982
+}

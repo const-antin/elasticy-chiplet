@@ -1,0 +1,42 @@
+[
+  {
+    "readers": 1,
+    "tiles": 16384,
+    "bsv_cycles": 682518,
+    "reference_cycles": 682515,
+    "ratio": 0.9999956045115294,
+    "gbps": 12.290676582888656
+  },
+  {
+    "readers": 2,
+    "tiles": 16384,
+    "bsv_cycles": 684980,
+    "reference_cycles": 684977,
+    "ratio": 0.999995620310082,
+    "gbps": 12.246500627755555
+  },
+  {
+    "readers": 4,
+    "tiles": 16384,
+    "bsv_cycles": 681583,
+    "reference_cycles": 681580,
+    "ratio": 0.9999955984817697,
+    "gbps": 12.307537013100383
+  },
+  {
+    "readers": 8,
+    "tiles": 16384,
+    "bsv_cycles": 682213,
+    "reference_cycles": 682210,
+    "ratio": 0.9999956025464188,
+    "gbps": 12.29617143033041
+  },
+  {
+    "readers": 16,
+    "tiles": 16384,
+    "bsv_cycles": 682825,
+    "reference_cycles": 682822,
+    "ratio": 0.9999956064877531,
+    "gbps": 12.285150660857466
+  }
+]

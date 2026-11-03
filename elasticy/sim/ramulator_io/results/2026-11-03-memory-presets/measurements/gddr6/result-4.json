@@ -1,0 +1,16 @@
+{
+  "preset": "gddr6",
+  "readers": 4,
+  "mib": 256,
+  "cycles": 5014642,
+  "initialization_cycles": 256,
+  "gbps": 53.530332972922096,
+  "attainment": 0.9558988030878945,
+  "raw_attainment": 0.9558988030878945,
+  "physical_transactions": 8388608,
+  "physical_bytes": 268435456,
+  "useful_bytes": 268435456,
+  "padding_bytes": 0,
+  "native_transaction_bytes": 32,
+  "wall_seconds": 181.1385040830355
+}

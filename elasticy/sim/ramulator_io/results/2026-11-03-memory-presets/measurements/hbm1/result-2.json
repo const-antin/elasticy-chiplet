@@ -1,0 +1,16 @@
+{
+  "preset": "hbm1",
+  "readers": 2,
+  "mib": 256,
+  "cycles": 2143978,
+  "initialization_cycles": 256,
+  "gbps": 125.20438922414316,
+  "attainment": 0.9781592908136184,
+  "raw_attainment": 0.9781592908136184,
+  "physical_transactions": 8388608,
+  "physical_bytes": 268435456,
+  "useful_bytes": 268435456,
+  "padding_bytes": 0,
+  "native_transaction_bytes": 32,
+  "wall_seconds": 82.92493787501007
+}

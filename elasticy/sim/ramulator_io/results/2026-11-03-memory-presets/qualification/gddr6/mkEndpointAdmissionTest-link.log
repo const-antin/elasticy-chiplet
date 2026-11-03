@@ -1,0 +1,34 @@
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-all-presets-qualification/gddr6/admission/ramio_send.ba
+  Ignoring:
+    ./ramio_send.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-all-presets-qualification/gddr6/admission/ramio_tick.ba
+  Ignoring:
+    ./ramio_tick.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-all-presets-qualification/gddr6/admission/ramio_pop.ba
+  Ignoring:
+    ./ramio_pop.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-all-presets-qualification/gddr6/admission/ramio_create.ba
+  Ignoring:
+    ./ramio_create.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-all-presets-qualification/gddr6/admission/ramio_stat.ba
+  Ignoring:
+    ./ramio_stat.ba
+Warning: Unknown position: (S0089)
+  Multiple copies of a file were found in the path. Using:
+    /private/tmp/ramulator-all-presets-qualification/gddr6/admission/ramio_destroy.ba
+  Ignoring:
+    ./ramio_destroy.ba
+Bluesim object reused: /private/tmp/ramulator-all-presets-qualification/gddr6/admission/mkEndpointAdmissionTest.{h,o}
+Bluesim object created: /private/tmp/ramulator-all-presets-qualification/gddr6/admission/model_mkEndpointAdmissionTest.{h,o}
+Simulation shared library created: /private/tmp/ramulator-all-presets-qualification/gddr6/admission/sim.so
+Simulation executable created: /private/tmp/ramulator-all-presets-qualification/gddr6/admission/sim

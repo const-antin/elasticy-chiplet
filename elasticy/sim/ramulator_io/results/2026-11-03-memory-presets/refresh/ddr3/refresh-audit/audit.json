@@ -1,0 +1,24 @@
+{
+  "mode": "AllBank",
+  "channels": 1,
+  "bytes": 67108864,
+  "issued_reads": 1048576,
+  "rows": [
+    {
+      "channel": 0,
+      "targets": 1,
+      "min_refreshes": 699,
+      "max_refreshes": 699,
+      "max_gap_ticks": 6264,
+      "commands": {
+        "ACT": 99007,
+        "RD": 1048576,
+        "PREpb": 93700,
+        "PREab": 699,
+        "REFab": 699
+      },
+      "trace_sha256": "1ef5c1fb669936b5837d0f8a46ec72889c2b5bb1ca1881a4b26dc55b4dc72ff5"
+    }
+  ],
+  "pass_": true
+}

@@ -1,0 +1,3 @@
+RAMIO_REFERENCE readers=8 tiles=16384 cycles=10511 GBps=798.079
+REORDER max_inflight=210 max_completed_waiting=813 per_reader_capacity=256
+RAMIO_PHYSICAL transactions=262144 bytes=8388608 native_bytes=32 joined_bursts=0

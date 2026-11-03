@@ -1,0 +1,4 @@
+RAMIO_STATS cycles=56061 bursts=5644 returns=5644
+RAMIO_CHIPLET id=0 logical_reads=664 logical_bytes=171312 physical_bytes=180608 memory_tick_fs=375000
+RAMIO_PHYSICAL transactions=5644 bytes=180608 native_bytes=32 joined_bursts=0
+RAMIO_IO_ADAPTER_PASS real_payload=1 metadata=1 backpressure_isolation=1 reconfiguration=1

@@ -1,0 +1,16 @@
+{
+  "preset": "lpddr6",
+  "readers": 8,
+  "mib": 256,
+  "cycles": 21424246,
+  "initialization_cycles": 256,
+  "gbps": 12.529517071452597,
+  "attainment": 0.8809541392696586,
+  "raw_attainment": 0.7830703460174743,
+  "physical_transactions": 8388608,
+  "physical_bytes": 268435456,
+  "useful_bytes": 268435456,
+  "padding_bytes": 0,
+  "native_transaction_bytes": 32,
+  "wall_seconds": 602.7262130409945
+}

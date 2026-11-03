@@ -1,0 +1,65 @@
+{
+  "mode": "PerBank",
+  "channels": 4,
+  "bytes": 67108864,
+  "issued_reads": 2097152,
+  "rows": [
+    {
+      "channel": 0,
+      "targets": 16,
+      "min_refreshes": 317,
+      "max_refreshes": 318,
+      "max_gap_ticks": 3386,
+      "commands": {
+        "ACT": 30938,
+        "RD": 524288,
+        "PREpb": 30922,
+        "REFpb": 5083
+      },
+      "trace_sha256": "6998509e9df5f6c4f7554c7a05069ec93c52eb080674c77bc098bd701e5cf58e"
+    },
+    {
+      "channel": 1,
+      "targets": 16,
+      "min_refreshes": 317,
+      "max_refreshes": 318,
+      "max_gap_ticks": 3386,
+      "commands": {
+        "ACT": 30938,
+        "RD": 524288,
+        "PREpb": 30922,
+        "REFpb": 5083
+      },
+      "trace_sha256": "a84ba6e008948ace967e5eca8464ca5559e272970af91c19c7824c001cf3d2b9"
+    },
+    {
+      "channel": 2,
+      "targets": 16,
+      "min_refreshes": 317,
+      "max_refreshes": 318,
+      "max_gap_ticks": 3386,
+      "commands": {
+        "ACT": 30938,
+        "RD": 524288,
+        "PREpb": 30922,
+        "REFpb": 5083
+      },
+      "trace_sha256": "4741f9bcc7b86b77146edb4dab99a8be43c0da2e341c1db63e013c88cb083562"
+    },
+    {
+      "channel": 3,
+      "targets": 16,
+      "min_refreshes": 317,
+      "max_refreshes": 318,
+      "max_gap_ticks": 3386,
+      "commands": {
+        "ACT": 30938,
+        "RD": 524288,
+        "PREpb": 30922,
+        "REFpb": 5083
+      },
+      "trace_sha256": "9d9b922efd41a7fb4c06ca58a1fe1eed373410b385445ed9a007b666263be8f3"
+    }
+  ],
+  "pass_": true
+}

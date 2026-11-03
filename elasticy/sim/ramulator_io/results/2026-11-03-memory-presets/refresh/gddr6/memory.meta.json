@@ -1,0 +1,27 @@
+{
+  "preset": "gddr6",
+  "model": "GDDR6",
+  "organization": "GDDR6_8Gb_x16",
+  "timing": "GDDR6_14000_1350mV_double",
+  "channels": 2,
+  "channel_width_bits": 16,
+  "transaction_bytes": 32,
+  "raw_peak_gbps": 56.0,
+  "payload_peak_gbps": 56.0,
+  "payload_fraction": 1,
+  "refresh": "PerBank",
+  "address_order": "bank-column-sid",
+  "controller": "GenericDDR",
+  "controller_queue": 128,
+  "fabric_issue_peak_bytes_per_cycle": 1024,
+  "refresh_audit": {
+    "fields": [
+      "BankGroup",
+      "Bank"
+    ],
+    "targets_per_controller": 16,
+    "interval_ticks": 3321,
+    "command": "REFpb",
+    "pair_rules": []
+  }
+}

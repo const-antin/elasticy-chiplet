@@ -1,0 +1,3 @@
+RAMIO_BACKEND_PASS tick_fs=571000 isolation=1 bounded_completion=256 clock_ticks=350
+RAMIO_PHYSICAL transactions=288 bytes=9216 native_bytes=32 joined_bursts=0
+RAMIO_PHYSICAL transactions=0 bytes=0 native_bytes=32 joined_bursts=0

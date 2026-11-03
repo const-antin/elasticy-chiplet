@@ -1,0 +1,1371 @@
+{
+  "scope": "real 16-reader BSV fabric + isolated Ramulator; IO read microbenchmark, not full-layer or synthesized adapter",
+  "fabric_period_fs": 1000000,
+  "configurations": {
+    "hbm1": {
+      "preset": "hbm1",
+      "model": "HBM1",
+      "organization": "HBM1_2Gb",
+      "timing": "HBM1_1Gbps",
+      "channels": 8,
+      "channel_width_bits": 128,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 128.0,
+      "payload_peak_gbps": 128.0,
+      "payload_fraction": 1,
+      "refresh": "HBMPerBankRefresh",
+      "address_order": "bank-column-sid",
+      "controller": "HBM12",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "BankGroup",
+          "Bank"
+        ],
+        "targets_per_controller": 8,
+        "interval_ticks": 1950,
+        "command": "REFpb",
+        "pair_rules": []
+      }
+    },
+    "hbm2": {
+      "preset": "hbm2",
+      "model": "HBM2",
+      "organization": "HBM2_8Gb",
+      "timing": "HBM2_2400Mbps",
+      "channels": 8,
+      "channel_width_bits": 128,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 307.2,
+      "payload_peak_gbps": 307.2,
+      "payload_fraction": 1,
+      "refresh": "HBMPerBankRefresh",
+      "address_order": "bank-column-sid",
+      "controller": "HBM12",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "PseudoChannel",
+          "Sid",
+          "BankGroup",
+          "Bank"
+        ],
+        "targets_per_controller": 64,
+        "interval_ticks": 4681,
+        "command": "REFpb",
+        "pair_rules": []
+      }
+    },
+    "hbm3": {
+      "preset": "hbm3",
+      "model": "HBM3",
+      "organization": "HBM3_16Gb_8hi",
+      "timing": "HBM3_6400Mbps",
+      "channels": 16,
+      "channel_width_bits": 64,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 819.2,
+      "payload_peak_gbps": 819.2,
+      "payload_fraction": 1,
+      "refresh": "HBM34PerBankRefresh",
+      "address_order": "bank-column-sid",
+      "controller": "HBM34",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "PseudoChannel",
+          "Sid",
+          "BankGroup",
+          "Bank"
+        ],
+        "targets_per_controller": 64,
+        "interval_ticks": 12480,
+        "command": "REFpb",
+        "pair_rules": []
+      }
+    },
+    "hbm4": {
+      "preset": "hbm4",
+      "model": "HBM4",
+      "organization": "HBM4_32Gb_8Hi",
+      "timing": "HBM4_8000Mbps",
+      "channels": 32,
+      "channel_width_bits": 64,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 2048.0,
+      "payload_peak_gbps": 2048.0,
+      "payload_fraction": 1,
+      "refresh": "HBM34PerBankRefresh",
+      "address_order": "bank-column-sid",
+      "controller": "HBM34",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "PseudoChannel",
+          "Sid",
+          "BankGroup",
+          "Bank"
+        ],
+        "targets_per_controller": 64,
+        "interval_ticks": 15600,
+        "command": "REFpb",
+        "pair_rules": []
+      }
+    },
+    "ddr3": {
+      "preset": "ddr3",
+      "model": "DDR3",
+      "organization": "DDR3_4Gb_x8",
+      "timing": "DDR3_1600K",
+      "channels": 1,
+      "channel_width_bits": 64,
+      "transaction_bytes": 64,
+      "raw_peak_gbps": 12.8,
+      "payload_peak_gbps": 12.8,
+      "payload_fraction": 1,
+      "refresh": "AllBank",
+      "address_order": "bank-column-sid",
+      "controller": "GenericDDR",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "Rank"
+        ],
+        "targets_per_controller": 1,
+        "interval_ticks": 6240,
+        "command": "REFab",
+        "pair_rules": []
+      }
+    },
+    "ddr4": {
+      "preset": "ddr4",
+      "model": "DDR4",
+      "organization": "DDR4_8Gb_x8",
+      "timing": "DDR4_3200AA",
+      "channels": 1,
+      "channel_width_bits": 64,
+      "transaction_bytes": 64,
+      "raw_peak_gbps": 25.6,
+      "payload_peak_gbps": 25.6,
+      "payload_fraction": 1,
+      "refresh": "AllBank",
+      "address_order": "bank-column-sid",
+      "controller": "GenericDDR",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "Rank"
+        ],
+        "targets_per_controller": 1,
+        "interval_ticks": 12480,
+        "command": "REFab",
+        "pair_rules": []
+      }
+    },
+    "ddr5": {
+      "preset": "ddr5",
+      "model": "DDR5",
+      "organization": "DDR5_16Gb_x8",
+      "timing": "DDR5_6400AN",
+      "channels": 2,
+      "channel_width_bits": 32,
+      "transaction_bytes": 64,
+      "raw_peak_gbps": 51.2,
+      "payload_peak_gbps": 51.2,
+      "payload_fraction": 1,
+      "refresh": "AllBank",
+      "address_order": "bank-column-sid",
+      "controller": "GenericDDR",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "Rank"
+        ],
+        "targets_per_controller": 1,
+        "interval_ticks": 12500,
+        "command": "REFab",
+        "pair_rules": []
+      }
+    },
+    "gddr6": {
+      "preset": "gddr6",
+      "model": "GDDR6",
+      "organization": "GDDR6_8Gb_x16",
+      "timing": "GDDR6_14000_1350mV_double",
+      "channels": 2,
+      "channel_width_bits": 16,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 56.0,
+      "payload_peak_gbps": 56.0,
+      "payload_fraction": 1,
+      "refresh": "PerBank",
+      "address_order": "bank-column-sid",
+      "controller": "GenericDDR",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "BankGroup",
+          "Bank"
+        ],
+        "targets_per_controller": 16,
+        "interval_ticks": 3321,
+        "command": "REFpb",
+        "pair_rules": []
+      }
+    },
+    "gddr7": {
+      "preset": "gddr7",
+      "model": "GDDR7",
+      "organization": "GDDR7_16Gb_x8",
+      "timing": "GDDR7_28000_PAM3",
+      "channels": 4,
+      "channel_width_bits": 8,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 112.0,
+      "payload_peak_gbps": 112.0,
+      "payload_fraction": 1,
+      "refresh": "PerBank",
+      "address_order": "bank-column-sid",
+      "controller": "GDDR7",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "Bank"
+        ],
+        "targets_per_controller": 16,
+        "interval_ticks": 3327,
+        "command": "REFpb",
+        "pair_rules": []
+      }
+    },
+    "lpddr5": {
+      "preset": "lpddr5",
+      "model": "LPDDR5",
+      "organization": "LPDDR5_16Gb_x16",
+      "timing": "LPDDR5_6400",
+      "channels": 1,
+      "channel_width_bits": 16,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 12.8,
+      "payload_peak_gbps": 12.8,
+      "payload_fraction": 1,
+      "refresh": "PerBank",
+      "address_order": "bank-column-sid",
+      "controller": "LPDDR5",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "Rank",
+          "BankGroup",
+          "Bank"
+        ],
+        "targets_per_controller": 8,
+        "interval_ticks": 3124,
+        "command": "REFpb",
+        "pair_rules": [
+          {
+            "field": "BankGroup",
+            "xor": 2
+          }
+        ]
+      }
+    },
+    "lpddr6": {
+      "preset": "lpddr6",
+      "model": "LPDDR6",
+      "organization": "LPDDR6_16Gb_x12",
+      "timing": "LPDDR6_10667_BL24",
+      "channels": 1,
+      "channel_width_bits": 12,
+      "transaction_bytes": 32,
+      "raw_peak_gbps": 16.0005,
+      "payload_peak_gbps": 14.222666666666665,
+      "payload_fraction": 0.8888888888888888,
+      "refresh": "AllBank",
+      "address_order": "bank-column-sid",
+      "controller": "LPDDR6",
+      "controller_queue": 128,
+      "fabric_issue_peak_bytes_per_cycle": 1024,
+      "refresh_audit": {
+        "fields": [
+          "Rank"
+        ],
+        "targets_per_controller": 1,
+        "interval_ticks": 10416,
+        "command": "REFab",
+        "pair_rules": []
+      }
+    }
+  },
+  "measurements": [
+    {
+      "preset": "hbm1",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 2139215,
+      "initialization_cycles": 256,
+      "gbps": 125.48315900926275,
+      "attainment": 0.9803371797598652,
+      "raw_attainment": 0.9803371797598652,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 80.49241958296625
+    },
+    {
+      "preset": "hbm1",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 2143978,
+      "initialization_cycles": 256,
+      "gbps": 125.20438922414316,
+      "attainment": 0.9781592908136184,
+      "raw_attainment": 0.9781592908136184,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 82.92493787501007
+    },
+    {
+      "preset": "hbm1",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 2134309,
+      "initialization_cycles": 256,
+      "gbps": 125.77159914520344,
+      "attainment": 0.9825906183219019,
+      "raw_attainment": 0.9825906183219019,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 83.58675020904047
+    },
+    {
+      "preset": "hbm1",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 2123369,
+      "initialization_cycles": 256,
+      "gbps": 126.4195982893223,
+      "attainment": 0.9876531116353304,
+      "raw_attainment": 0.9876531116353304,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 83.67533662501955
+    },
+    {
+      "preset": "hbm1",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 2107805,
+      "initialization_cycles": 256,
+      "gbps": 127.3530786766328,
+      "attainment": 0.9949459271611938,
+      "raw_attainment": 0.9949459271611938,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 84.53782725002384
+    },
+    {
+      "preset": "hbm2",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 873504,
+      "initialization_cycles": 256,
+      "gbps": 307.308788511558,
+      "attainment": 1.0003541292693947,
+      "raw_attainment": 1.0003541292693947,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 59.52643958298722
+    },
+    {
+      "preset": "hbm2",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 873502,
+      "initialization_cycles": 256,
+      "gbps": 307.30949213625155,
+      "attainment": 1.0003564197143606,
+      "raw_attainment": 1.0003564197143606,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 62.22182537498884
+    },
+    {
+      "preset": "hbm2",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 873502,
+      "initialization_cycles": 256,
+      "gbps": 307.30949213625155,
+      "attainment": 1.0003564197143606,
+      "raw_attainment": 1.0003564197143606,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 62.825463582994416
+    },
+    {
+      "preset": "hbm2",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 873502,
+      "initialization_cycles": 256,
+      "gbps": 307.30949213625155,
+      "attainment": 1.0003564197143606,
+      "raw_attainment": 1.0003564197143606,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 62.8540641249856
+    },
+    {
+      "preset": "hbm2",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 873502,
+      "initialization_cycles": 256,
+      "gbps": 307.30949213625155,
+      "attainment": 1.0003564197143606,
+      "raw_attainment": 1.0003564197143606,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 63.68498650001129
+    },
+    {
+      "preset": "hbm3",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 546466,
+      "initialization_cycles": 256,
+      "gbps": 491.22078226275744,
+      "attainment": 0.5996347439730926,
+      "raw_attainment": 0.5996347439730926,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 23.999262957950123
+    },
+    {
+      "preset": "hbm3",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 333237,
+      "initialization_cycles": 256,
+      "gbps": 805.5391688197889,
+      "attainment": 0.9833241806882188,
+      "raw_attainment": 0.9833241806882188,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 65.02987324999413
+    },
+    {
+      "preset": "hbm3",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 333170,
+      "initialization_cycles": 256,
+      "gbps": 805.7011615691689,
+      "attainment": 0.9835219257436143,
+      "raw_attainment": 0.9835219257436143,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 77.58464216603898
+    },
+    {
+      "preset": "hbm3",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 330885,
+      "initialization_cycles": 256,
+      "gbps": 811.2651102346737,
+      "attainment": 0.9903138552669356,
+      "raw_attainment": 0.9903138552669356,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 77.74616124999011
+    },
+    {
+      "preset": "hbm3",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 330880,
+      "initialization_cycles": 256,
+      "gbps": 811.2773694390715,
+      "attainment": 0.990328820116054,
+      "raw_attainment": 0.990328820116054,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 77.97721716598608
+    },
+    {
+      "preset": "hbm4",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 574228,
+      "initialization_cycles": 256,
+      "gbps": 467.4719031464854,
+      "attainment": 0.2282577652082448,
+      "raw_attainment": 0.2282577652082448,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 31.727613999973983
+    },
+    {
+      "preset": "hbm4",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 299521,
+      "initialization_cycles": 256,
+      "gbps": 896.2158112452884,
+      "attainment": 0.43760537658461346,
+      "raw_attainment": 0.43760537658461346,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 29.79218812502222
+    },
+    {
+      "preset": "hbm4",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 262634,
+      "initialization_cycles": 256,
+      "gbps": 1022.0895085937084,
+      "attainment": 0.4990671428680217,
+      "raw_attainment": 0.4990671428680217,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 31.268980833003297
+    },
+    {
+      "preset": "hbm4",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 262514,
+      "initialization_cycles": 256,
+      "gbps": 1022.5567245937359,
+      "attainment": 0.4992952756805351,
+      "raw_attainment": 0.4992952756805351,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 31.537607625010423
+    },
+    {
+      "preset": "hbm4",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 262408,
+      "initialization_cycles": 256,
+      "gbps": 1022.9697875064785,
+      "attainment": 0.4994969665558977,
+      "raw_attainment": 0.4994969665558977,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 31.681170624971855
+    },
+    {
+      "preset": "ddr3",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 21842492,
+      "initialization_cycles": 256,
+      "gbps": 12.289598457904894,
+      "attainment": 0.9601248795238199,
+      "raw_attainment": 0.9601248795238199,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 579.2356636250042
+    },
+    {
+      "preset": "ddr3",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 21925406,
+      "initialization_cycles": 256,
+      "gbps": 12.243123616502244,
+      "attainment": 0.9564940325392377,
+      "raw_attainment": 0.9564940325392377,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 579.15548437502
+    },
+    {
+      "preset": "ddr3",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 21811246,
+      "initialization_cycles": 256,
+      "gbps": 12.307204090953814,
+      "attainment": 0.9615003196057667,
+      "raw_attainment": 0.9615003196057667,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 584.2822064170032
+    },
+    {
+      "preset": "ddr3",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 21831506,
+      "initialization_cycles": 256,
+      "gbps": 12.295782801241472,
+      "attainment": 0.96060803134699,
+      "raw_attainment": 0.96060803134699,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 583.654716250021
+    },
+    {
+      "preset": "ddr3",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 21853333,
+      "initialization_cycles": 256,
+      "gbps": 12.283501834708693,
+      "attainment": 0.9596485808366165,
+      "raw_attainment": 0.9596485808366165,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 606.8665954170283
+    },
+    {
+      "preset": "ddr4",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 11087863,
+      "initialization_cycles": 256,
+      "gbps": 24.20984602713796,
+      "attainment": 0.9456971104350765,
+      "raw_attainment": 0.9456971104350765,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 305.243037541979
+    },
+    {
+      "preset": "ddr4",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 11074004,
+      "initialization_cycles": 256,
+      "gbps": 24.24014439583009,
+      "attainment": 0.9468806404621128,
+      "raw_attainment": 0.9468806404621128,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 304.233016416023
+    },
+    {
+      "preset": "ddr4",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 11058880,
+      "initialization_cycles": 256,
+      "gbps": 24.273294944876877,
+      "attainment": 0.9481755837842529,
+      "raw_attainment": 0.9481755837842529,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 306.0346344159916
+    },
+    {
+      "preset": "ddr4",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 11058918,
+      "initialization_cycles": 256,
+      "gbps": 24.273211538416327,
+      "attainment": 0.9481723257193877,
+      "raw_attainment": 0.9481723257193877,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 309.4687185419607
+    },
+    {
+      "preset": "ddr4",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 11046138,
+      "initialization_cycles": 256,
+      "gbps": 24.30129480547862,
+      "attainment": 0.9492693283390086,
+      "raw_attainment": 0.9492693283390086,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 315.048433207965
+    },
+    {
+      "preset": "ddr5",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 5716490,
+      "initialization_cycles": 256,
+      "gbps": 46.958090716506106,
+      "attainment": 0.9171502093067598,
+      "raw_attainment": 0.9171502093067598,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 214.26663604198257
+    },
+    {
+      "preset": "ddr5",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 5716489,
+      "initialization_cycles": 256,
+      "gbps": 46.95809893100468,
+      "attainment": 0.917150369746185,
+      "raw_attainment": 0.917150369746185,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 217.90672875003656
+    },
+    {
+      "preset": "ddr5",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 5716553,
+      "initialization_cycles": 256,
+      "gbps": 46.95757320889005,
+      "attainment": 0.9171401017361337,
+      "raw_attainment": 0.9171401017361337,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 236.20452916697832
+    },
+    {
+      "preset": "ddr5",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 5716915,
+      "initialization_cycles": 256,
+      "gbps": 46.954599814760236,
+      "attainment": 0.9170820276320358,
+      "raw_attainment": 0.9170820276320358,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 239.90723004098982
+    },
+    {
+      "preset": "ddr5",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 5718537,
+      "initialization_cycles": 256,
+      "gbps": 46.941281659977015,
+      "attainment": 0.916821907421426,
+      "raw_attainment": 0.916821907421426,
+      "physical_transactions": 4194304,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 64,
+      "wall_seconds": 241.58662250003545
+    },
+    {
+      "preset": "gddr6",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 5025658,
+      "initialization_cycles": 256,
+      "gbps": 53.41299706426502,
+      "attainment": 0.9538035190047325,
+      "raw_attainment": 0.9538035190047325,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 174.6794135000091
+    },
+    {
+      "preset": "gddr6",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 5021891,
+      "initialization_cycles": 256,
+      "gbps": 53.45306299957526,
+      "attainment": 0.9545189821352725,
+      "raw_attainment": 0.9545189821352725,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 178.19881608395372
+    },
+    {
+      "preset": "gddr6",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 5014642,
+      "initialization_cycles": 256,
+      "gbps": 53.530332972922096,
+      "attainment": 0.9558988030878945,
+      "raw_attainment": 0.9558988030878945,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 181.1385040830355
+    },
+    {
+      "preset": "gddr6",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 5008485,
+      "initialization_cycles": 256,
+      "gbps": 53.59613855287577,
+      "attainment": 0.9570739027299245,
+      "raw_attainment": 0.9570739027299245,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 185.09771258401452
+    },
+    {
+      "preset": "gddr6",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 4985103,
+      "initialization_cycles": 256,
+      "gbps": 53.84752451453861,
+      "attainment": 0.9615629377596181,
+      "raw_attainment": 0.9615629377596181,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 170.2564961250173
+    },
+    {
+      "preset": "gddr7",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 2420673,
+      "initialization_cycles": 256,
+      "gbps": 110.89290292410416,
+      "attainment": 0.9901152046795014,
+      "raw_attainment": 0.9901152046795014,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 127.56429529201705
+    },
+    {
+      "preset": "gddr7",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 2420671,
+      "initialization_cycles": 256,
+      "gbps": 110.89299454572719,
+      "attainment": 0.9901160227297071,
+      "raw_attainment": 0.9901160227297071,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 129.70101058401633
+    },
+    {
+      "preset": "gddr7",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 2402709,
+      "initialization_cycles": 256,
+      "gbps": 111.72200045864896,
+      "attainment": 0.9975178612379372,
+      "raw_attainment": 0.9975178612379372,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 129.49459341703914
+    },
+    {
+      "preset": "gddr7",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 2420676,
+      "initialization_cycles": 256,
+      "gbps": 110.89276549195348,
+      "attainment": 0.9901139776067275,
+      "raw_attainment": 0.9901139776067275,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 130.1782480420079
+    },
+    {
+      "preset": "gddr7",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 2417600,
+      "initialization_cycles": 256,
+      "gbps": 111.03385837193912,
+      "attainment": 0.9913737354637421,
+      "raw_attainment": 0.9913737354637421,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 129.6127165830112
+    },
+    {
+      "preset": "lpddr5",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 21642780,
+      "initialization_cycles": 256,
+      "gbps": 12.403002571758341,
+      "attainment": 0.9689845759186203,
+      "raw_attainment": 0.9689845759186203,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 601.195419583004
+    },
+    {
+      "preset": "lpddr5",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 21612335,
+      "initialization_cycles": 256,
+      "gbps": 12.420474511430625,
+      "attainment": 0.9703495712055175,
+      "raw_attainment": 0.9703495712055175,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 602.1770064160228
+    },
+    {
+      "preset": "lpddr5",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 21587028,
+      "initialization_cycles": 256,
+      "gbps": 12.43503533696255,
+      "attainment": 0.9714871357001992,
+      "raw_attainment": 0.9714871357001992,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 605.1143929999671
+    },
+    {
+      "preset": "lpddr5",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 21555812,
+      "initialization_cycles": 256,
+      "gbps": 12.453043105033576,
+      "attainment": 0.972893992580748,
+      "raw_attainment": 0.972893992580748,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 605.0000483750482
+    },
+    {
+      "preset": "lpddr5",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 21546967,
+      "initialization_cycles": 256,
+      "gbps": 12.458155061916603,
+      "attainment": 0.9732933642122346,
+      "raw_attainment": 0.9732933642122346,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 612.2340252919821
+    },
+    {
+      "preset": "lpddr6",
+      "readers": 1,
+      "mib": 256,
+      "cycles": 21439390,
+      "initialization_cycles": 256,
+      "gbps": 12.520666679415786,
+      "attainment": 0.8803318655256249,
+      "raw_attainment": 0.7825172138005554,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 603.3835990829975
+    },
+    {
+      "preset": "lpddr6",
+      "readers": 2,
+      "mib": 256,
+      "cycles": 21435204,
+      "initialization_cycles": 256,
+      "gbps": 12.523111793104466,
+      "attainment": 0.8805037822094638,
+      "raw_attainment": 0.7826700286306345,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 606.4539389170241
+    },
+    {
+      "preset": "lpddr6",
+      "readers": 4,
+      "mib": 256,
+      "cycles": 21451155,
+      "initialization_cycles": 256,
+      "gbps": 12.513799653212146,
+      "attainment": 0.8798490428338905,
+      "raw_attainment": 0.7820880380745694,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 604.8456435829867
+    },
+    {
+      "preset": "lpddr6",
+      "readers": 8,
+      "mib": 256,
+      "cycles": 21424246,
+      "initialization_cycles": 256,
+      "gbps": 12.529517071452597,
+      "attainment": 0.8809541392696586,
+      "raw_attainment": 0.7830703460174743,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 602.7262130409945
+    },
+    {
+      "preset": "lpddr6",
+      "readers": 16,
+      "mib": 256,
+      "cycles": 21461803,
+      "initialization_cycles": 256,
+      "gbps": 12.507591091018774,
+      "attainment": 0.8794125169461031,
+      "raw_attainment": 0.7817000150632027,
+      "physical_transactions": 8388608,
+      "physical_bytes": 268435456,
+      "useful_bytes": 268435456,
+      "padding_bytes": 0,
+      "native_transaction_bytes": 32,
+      "wall_seconds": 606.6200100000133
+    }
+  ],
+  "validation": {
+    "hbm1": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "90f0ae4103ad09b0fee716ee909c71de1ef3208825193bcdecaceea11c800f46"
+    },
+    "hbm2": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "747b48bd07919fe6eb512f644c32db88b79069dc551634705e5e96f08943b3cd"
+    },
+    "hbm3": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "9f380a8361e2ff0091846b5c4fd093b6af65601654ea559aa7ce48fe8e7d21fc"
+    },
+    "hbm4": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "4123af463bcf9a7a22cc89efa9243edd3aca13d4adbcc85ca0632f7d7c0f8e42"
+    },
+    "ddr3": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 16384,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "2e26a068d28c2b83862a709769f6bf2091711d4a3ba81f6e90a93704c4e87315"
+    },
+    "ddr4": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 16384,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "225b408b4d087961c16c0ad6e5fb34f8623c8e570b4c35703987f812dfa715a7"
+    },
+    "ddr5": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 16384,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "590aa1f885c4ecad1aa93953fd5579e8d477aff6968ba9281e889c823024a7ba"
+    },
+    "gddr6": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "823abb59dc1ce5774abb6339c3f0b87400cb8836e5c2b1315178798957f7cdc2"
+    },
+    "gddr7": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "2888eb9273bc05db3d7ea2ec9c7b1bf4452922d91da7a2475a5c9eb5bd00265c"
+    },
+    "lpddr5": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "4249a5d9180cf0a4e19d5e7af7bf6da46b61c19350b8bf36e2e963d8295b836f"
+    },
+    "lpddr6": {
+      "backpressure_pass": true,
+      "address_coverage": {
+        "burst": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        },
+        "native": {
+          "unique": 32768,
+          "duplicates": 0,
+          "missing": 0
+        }
+      },
+      "trace_sha256": "a1d04bdb4437b37e360be134835276b49b0256002e829d9804d93351200fd584"
+    }
+  },
+  "errors": []
+}

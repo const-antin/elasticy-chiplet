@@ -1,0 +1,10 @@
+Warning: Command line: (S0073)
+  Duplicate directories were found in the path specified with the -p flag.
+  Only the first occurrence will be used. The duplicates are:
+    /private/tmp/ramulator-technology-io
+  Note that when the -bdir flag is used, that directory is automatically added
+  to the head of the path.
+Bluesim object created: /private/tmp/ramulator-technology-io/mkTechnologyIOReadMemoryTest.{h,o}
+Bluesim object created: /private/tmp/ramulator-technology-io/model_mkTechnologyIOReadMemoryTest.{h,o}
+Simulation shared library created: /private/tmp/ramulator-technology-io/sim.so
+Simulation executable created: /private/tmp/ramulator-technology-io/sim

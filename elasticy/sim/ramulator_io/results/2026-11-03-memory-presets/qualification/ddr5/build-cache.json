@@ -1,0 +1,41 @@
+{
+  "top": "mkReadFabricTest",
+  "sources": {
+    "src/OffChip/ChipletReadFabric.bsv": "709e0ffdfb48ab048ce4999b06e34c45075dc624cf99cce0e4034bb6cbe9a4be",
+    "src/OffChip/RamulatorEndpoint.bsv": "e8ae0df128c4805a65c60be8b66c24c0723aa145af61da60a6439beaedac5d0f",
+    "src/OffChip/IOReadMemory.bsv": "360d7dd0b365e257098059d8a59e985ca5d1ce92a5d22e394f57a3de339165fd",
+    "sim/ramulator_io/ramulator_io.cpp": "11961fc0e681ed2236755411d0a039680f94df4dc594bac50b2748654faf690f",
+    "sim/ramulator_io/ramulator_io.h": "824c1bd3b7501631ef7f50ccf316c3853c7a88d6e3948deed3996fbc432448e6",
+    "sim/ramulator_io/memory_config.py": "1a3cf1e7ec6cd33f2f7f46c0f2aaa4bd89064683a044d74641c4df02d2484e55",
+    "sim/ramulator_io/hbm3_config.py": "923ba301955834c27fbff945ba69352fc7be51952dae9d35bbabccdb910f7062",
+    "sim/ramulator_io/UPSTREAM_REVISION": "438763b6441a0598a63ab4959bd0d61ceeb08735461f90e814ae80badb1984d7",
+    "sim/ramulator_io/ReadFabricTest.bsv": "7485aa18a0f08040caf666c10db7fd5e3bd07ceb9bf2c2fb317d5564bde7cc08",
+    "sim/ramulator_io/TechnologyIOReadMemoryTest.bsv": "8e4536899b91d3b346a0fb000f9f9fcf5b5ab0cb6f48ea36bb941b890fcb1570",
+    "sim/ramulator_io/IOReadMemoryTest.bsv": "dae65bd43b9754135242a7c735b6ee3b277f491a1104304e2f55accf9424f928",
+    "sim/ramulator_io/IOUnitMemoryTest.bsv": "18f19ed985d26c1084c421f8ffd69f305fdc2d7aed9a6b1fcecd42f077aff4b8",
+    "sim/ramulator_io/backend_test.cpp": "321dd3bf5127d4d8b2a785a24b66ea5064662a649ae8e2953ce034540955b731",
+    "sim/ramulator_io/throughput_reference.cpp": "c2593bf33dbccf830650d9eab46b55590faf354d172aa88648d53ccc6d258fa8",
+    "sim/ramulator_io/run_tests.py": "545269a8c167eeb0cc215c530e1f5781bf885582c54f8353f4b0947cd2957656",
+    "sim/ramulator_io/contract.py": "599f0349f7e137641efa265700cdcab13361a9c0944fd477cd387c101186ac24",
+    "sim/ramulator_io/native_transaction_test.cpp": "a57833100ba7d023f88cea5103a03483653e2da31a21850231c1eae9ed7f64f3",
+    "sim/ramulator_io/EndpointAdmissionTest.bsv": "d515b564cc7968647dd5af417a196476668ec511db9275d527d32de4533566f8",
+    "sim/ramulator_io/admission_model.cpp": "0080c8b3d0cb3ef33afa2306df8a62d6481897f86563a540bd669768f7d5c683",
+    "sim/ramulator_io/audit_refresh.py": "2638cae52affc7fcd16c87032928760a4ced174e9072e4bc52dc79ff5f117aa3",
+    "src/SCU/elements/AddressStream.bsv": "21dccf3804adccbf6fdb92e4f7747c92ce71ab67c4fa2eade43ae02328171687",
+    "src/SCU/elements/ReconfigurableIOUnit.bsv": "d73625fee859cff397844ed2c7d27c054e3e76a8737355540988a5b28ebd4e7a",
+    "src/Types.bsv": "fdfa65701f29318660286a40a578035eb9d6db56aeb024c53a795dadb592de06",
+    "src/Parameters.bsv": "c941aea60fd64caa65d163f1f68b03a2b7762685584011c78459e91da10c5747",
+    "src/PathForId.bsv": "fdd367aaf28185528386e3b20270ca84a98898c15041ab435ccb1b1e6f99bb9e",
+    "src/SCU/Configs.bsv": "b8fa9096063bf9d46df3eb25bd5bfa37f8a92a356ab64936ea0874d7bbc29375",
+    "src/SCU/MetaInstructions.bsv": "d8cfd3719f169f2d4c50b0a8dbb43b77b6dbd7a2a883e61a885ae72039151c8c",
+    "src/SCU/Groups/Reconfigurable_Any.bsv": "9567b6da78b048b1dbdd6832e8428b4602c0a7b84085e769b08c3428c741b098",
+    "src/SMU/PMUTypes.bsv": "3cf4cfc59d854f34b64c937fa979e17b07ded7bbb6b722d9ee65346f7fd4978e",
+    "src/Misc/Transpose_tile.bsv": "1e54b2f0776c5f11684d4addda0d737b0a8d7e6a261e38a7d9a328101a183964",
+    "src/SCU/elements/AddressStreamFile.bsv": "b1410a0869ddd8ef419975e8ce52550a9937cf8c16e7272975944a113c206516"
+  },
+  "ramulator_revision": "1bb52ceed30cc607a2d328589815eaea976c0224",
+  "binaries": {
+    "sim": "cf6fe76db3c007f7855d53e9d0c5d3b1ff83eba47bbe2f43dc42e816b1d15f02",
+    "sim.so": "ed6ad1f16268079adb79fffa65eb4d6be2a2938281bf86e565d5288eba2f95db"
+  }
+}

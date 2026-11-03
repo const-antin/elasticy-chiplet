@@ -1,0 +1,121 @@
+{
+  "mode": "HBMPerBankRefresh",
+  "channels": 8,
+  "bytes": 67108864,
+  "issued_reads": 2097152,
+  "rows": [
+    {
+      "channel": 0,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "fb8e6ce23a124437f8ddb06cf54c287b6e5dea2dbf3b761247445665038abeaf"
+    },
+    {
+      "channel": 1,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "db4100794beb551d29702580f778b2870694e4bd0700542bdf5b9ee91b60a0f6"
+    },
+    {
+      "channel": 2,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "75e4af482ee9df6e913ca9d94326496ba661212f15e7e9a845036c6f752ac6dd"
+    },
+    {
+      "channel": 3,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "648cd9c49ccec986957387914bdf3218dc197ab918bf94a20c6cd7cb453f27f4"
+    },
+    {
+      "channel": 4,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "421350e80a8e9e20e1705ae191a9887bd0a687e6585e7149013effcb6c9b2ab0"
+    },
+    {
+      "channel": 5,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "cff518e471f6225f6ad9117dd3edcc0810f5c33145a8b41d7b762aad97fd0f3d"
+    },
+    {
+      "channel": 6,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "fad4f90d4929a77e39fb74537a5b5032d078178e9a0e3b49e25a1d83ba52ae24"
+    },
+    {
+      "channel": 7,
+      "targets": 64,
+      "min_refreshes": 56,
+      "max_refreshes": 57,
+      "max_gap_ticks": 4802,
+      "commands": {
+        "ACT": 10123,
+        "RD": 262144,
+        "PREpb": 10065,
+        "REFpb": 3590
+      },
+      "trace_sha256": "6391af18926adbfbc120715f72ac08b3caaedd39c3dc08b9958fb83c8d8bc927"
+    }
+  ],
+  "pass_": true
+}

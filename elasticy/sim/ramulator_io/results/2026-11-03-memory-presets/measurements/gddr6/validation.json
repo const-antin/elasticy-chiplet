@@ -1,0 +1,16 @@
+{
+  "backpressure_pass": true,
+  "address_coverage": {
+    "burst": {
+      "unique": 32768,
+      "duplicates": 0,
+      "missing": 0
+    },
+    "native": {
+      "unique": 32768,
+      "duplicates": 0,
+      "missing": 0
+    }
+  },
+  "trace_sha256": "823abb59dc1ce5774abb6339c3f0b87400cb8836e5c2b1315178798957f7cdc2"
+}

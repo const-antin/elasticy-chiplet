@@ -1,0 +1,25 @@
+{
+  "mode": "PerBank",
+  "channels": 1,
+  "bytes": 67108864,
+  "issued_reads": 2097152,
+  "rows": [
+    {
+      "channel": 0,
+      "targets": 8,
+      "min_refreshes": 1383,
+      "max_refreshes": 1384,
+      "max_gap_ticks": 3197,
+      "commands": {
+        "ACT1": 145970,
+        "ACT2": 145970,
+        "CAS_RD": 2,
+        "RD": 2097152,
+        "PREpb": 145954,
+        "REFpb": 11070
+      },
+      "trace_sha256": "f86131546851123e6556e2bd743499bdab5b267005d8728151b30d88e36cf438"
+    }
+  ],
+  "pass_": true
+}
