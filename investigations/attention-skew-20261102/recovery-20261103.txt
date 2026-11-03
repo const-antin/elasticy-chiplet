@@ -1,0 +1,14 @@
+Ownership repair restored private run-log access. Neither original attempt completed.
+Feedback stopped at fabric cycle 217379; congestion at 154719. Both chip_1 logs
+end with Cannot open TopK mock file, and neither has report.json. Original worker
+node-data views now successfully read 511.hex and match their staged inputs.
+Retained both original measurement trees in failed-attempts-20261103 under v6.
+Recovery reused unchanged encoded programs, verifying instruction hashes and BS16
+TopK masks before launch. Both retries failed before simulation because the shared
+prebuilt model.json is inaccessible under chiplet-live-topk-20261014. The model
+cache directory remains uid51673 mode0700. Sudo requires an interactive password.
+Current v6 queue correctly says needs_attention. No hardware simulations active.
+Analyzer restart exited on needs_attention; restart after repairing model access.
+Next retry must retain the startup-failed measurement directories in a distinct
+archive and skip the original TopK-failure archival checks in the saved launcher.
+Do not rerun retry_skew_20261103.py unchanged (its archive deliberately already exists).
