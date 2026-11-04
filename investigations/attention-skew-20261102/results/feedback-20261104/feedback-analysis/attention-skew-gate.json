@@ -1,0 +1,521 @@
+{
+  "scope": "Equal-work accepted KV-read windows; does not prove compute retirement or an unconditional placement-time guarantee.",
+  "cycles": 400613,
+  "threshold_pct": 5.0,
+  "attention_window_skew_pct": 88.57832783929781,
+  "meets_measured_skew_target": false,
+  "engines": [
+    {
+      "rank": 0,
+      "first": 14,
+      "last": 200775,
+      "reads": 131072,
+      "duration": 200762,
+      "rate": 0.6528725555633038
+    },
+    {
+      "rank": 1,
+      "first": 10,
+      "last": 134923,
+      "reads": 131072,
+      "duration": 134914,
+      "rate": 0.9715225995819559
+    },
+    {
+      "rank": 2,
+      "first": 8,
+      "last": 135060,
+      "reads": 131072,
+      "duration": 135053,
+      "rate": 0.970522683687145
+    },
+    {
+      "rank": 3,
+      "first": 8,
+      "last": 167667,
+      "reads": 131072,
+      "duration": 167660,
+      "rate": 0.7817726350948347
+    },
+    {
+      "rank": 4,
+      "first": 8,
+      "last": 200406,
+      "reads": 131072,
+      "duration": 200399,
+      "rate": 0.654055159955888
+    },
+    {
+      "rank": 5,
+      "first": 7,
+      "last": 200475,
+      "reads": 131072,
+      "duration": 200469,
+      "rate": 0.653826776209788
+    },
+    {
+      "rank": 6,
+      "first": 8,
+      "last": 135478,
+      "reads": 131072,
+      "duration": 135471,
+      "rate": 0.9675281056462268
+    },
+    {
+      "rank": 7,
+      "first": 10,
+      "last": 151458,
+      "reads": 131072,
+      "duration": 151449,
+      "rate": 0.8654530568046009
+    },
+    {
+      "rank": 8,
+      "first": 166,
+      "last": 201170,
+      "reads": 131072,
+      "duration": 201005,
+      "rate": 0.6520832815104102
+    },
+    {
+      "rank": 9,
+      "first": 9,
+      "last": 217131,
+      "reads": 131072,
+      "duration": 217123,
+      "rate": 0.6036762572366815
+    },
+    {
+      "rank": 10,
+      "first": 9,
+      "last": 201117,
+      "reads": 131072,
+      "duration": 201109,
+      "rate": 0.6517460680526481
+    },
+    {
+      "rank": 11,
+      "first": 9,
+      "last": 135797,
+      "reads": 131072,
+      "duration": 135789,
+      "rate": 0.9652622819226889
+    },
+    {
+      "rank": 12,
+      "first": 545,
+      "last": 152200,
+      "reads": 131072,
+      "duration": 151656,
+      "rate": 0.8642717729598565
+    },
+    {
+      "rank": 13,
+      "first": 8,
+      "last": 201329,
+      "reads": 131072,
+      "duration": 201322,
+      "rate": 0.6510565164264214
+    },
+    {
+      "rank": 14,
+      "first": 654,
+      "last": 200751,
+      "reads": 131072,
+      "duration": 200098,
+      "rate": 0.6550390308748714
+    },
+    {
+      "rank": 15,
+      "first": 8,
+      "last": 151737,
+      "reads": 131072,
+      "duration": 151730,
+      "rate": 0.8638502603308509
+    },
+    {
+      "rank": 16,
+      "first": 165,
+      "last": 152332,
+      "reads": 131072,
+      "duration": 152168,
+      "rate": 0.8613637558487987
+    },
+    {
+      "rank": 17,
+      "first": 3430,
+      "last": 152134,
+      "reads": 131072,
+      "duration": 148705,
+      "rate": 0.8814229514811204
+    },
+    {
+      "rank": 18,
+      "first": 7,
+      "last": 152306,
+      "reads": 131072,
+      "duration": 152300,
+      "rate": 0.8606172028890348
+    },
+    {
+      "rank": 19,
+      "first": 62,
+      "last": 135812,
+      "reads": 131072,
+      "duration": 135751,
+      "rate": 0.9655324822653241
+    },
+    {
+      "rank": 20,
+      "first": 9,
+      "last": 152244,
+      "reads": 131072,
+      "duration": 152236,
+      "rate": 0.8609790062797236
+    },
+    {
+      "rank": 21,
+      "first": 10,
+      "last": 201401,
+      "reads": 131072,
+      "duration": 201392,
+      "rate": 0.6508302216572655
+    },
+    {
+      "rank": 22,
+      "first": 12,
+      "last": 168539,
+      "reads": 131072,
+      "duration": 168528,
+      "rate": 0.7777461312066838
+    },
+    {
+      "rank": 23,
+      "first": 9,
+      "last": 168704,
+      "reads": 131072,
+      "duration": 168696,
+      "rate": 0.7769715938730023
+    },
+    {
+      "rank": 24,
+      "first": 2658,
+      "last": 134892,
+      "reads": 131072,
+      "duration": 132235,
+      "rate": 0.9912050516126593
+    },
+    {
+      "rank": 25,
+      "first": 232,
+      "last": 134799,
+      "reads": 131072,
+      "duration": 134568,
+      "rate": 0.9740205695261875
+    },
+    {
+      "rank": 26,
+      "first": 10,
+      "last": 153689,
+      "reads": 131072,
+      "duration": 153680,
+      "rate": 0.8528891202498698
+    },
+    {
+      "rank": 27,
+      "first": 232,
+      "last": 142411,
+      "reads": 131072,
+      "duration": 142180,
+      "rate": 0.9218736812491208
+    },
+    {
+      "rank": 28,
+      "first": 8,
+      "last": 135133,
+      "reads": 131072,
+      "duration": 135126,
+      "rate": 0.9699983718899398
+    },
+    {
+      "rank": 29,
+      "first": 12,
+      "last": 134963,
+      "reads": 131072,
+      "duration": 134952,
+      "rate": 0.9712490366945284
+    },
+    {
+      "rank": 30,
+      "first": 7,
+      "last": 134978,
+      "reads": 131072,
+      "duration": 134972,
+      "rate": 0.9711051180985686
+    },
+    {
+      "rank": 31,
+      "first": 7,
+      "last": 135011,
+      "reads": 131072,
+      "duration": 135005,
+      "rate": 0.9708677456390504
+    },
+    {
+      "rank": 32,
+      "first": 516,
+      "last": 152523,
+      "reads": 131072,
+      "duration": 152008,
+      "rate": 0.8622704068206937
+    },
+    {
+      "rank": 33,
+      "first": 10,
+      "last": 185007,
+      "reads": 131072,
+      "duration": 184998,
+      "rate": 0.7085049568103439
+    },
+    {
+      "rank": 34,
+      "first": 8,
+      "last": 152383,
+      "reads": 131072,
+      "duration": 152376,
+      "rate": 0.8601879561085736
+    },
+    {
+      "rank": 35,
+      "first": 7,
+      "last": 266865,
+      "reads": 131072,
+      "duration": 266859,
+      "rate": 0.49116574670518887
+    },
+    {
+      "rank": 36,
+      "first": 7,
+      "last": 266822,
+      "reads": 131072,
+      "duration": 266816,
+      "rate": 0.49124490285440153
+    },
+    {
+      "rank": 37,
+      "first": 7,
+      "last": 201402,
+      "reads": 131072,
+      "duration": 201396,
+      "rate": 0.6508172952789529
+    },
+    {
+      "rank": 38,
+      "first": 10,
+      "last": 152441,
+      "reads": 131072,
+      "duration": 152432,
+      "rate": 0.8598719428991288
+    },
+    {
+      "rank": 39,
+      "first": 7,
+      "last": 168680,
+      "reads": 131072,
+      "duration": 168674,
+      "rate": 0.7770729335878678
+    },
+    {
+      "rank": 40,
+      "first": 3578,
+      "last": 136344,
+      "reads": 131072,
+      "duration": 132767,
+      "rate": 0.9872332733284627
+    },
+    {
+      "rank": 41,
+      "first": 9,
+      "last": 217266,
+      "reads": 131072,
+      "duration": 217258,
+      "rate": 0.6033011442616613
+    },
+    {
+      "rank": 42,
+      "first": 10,
+      "last": 151972,
+      "reads": 131072,
+      "duration": 151963,
+      "rate": 0.8625257463987944
+    },
+    {
+      "rank": 43,
+      "first": 8,
+      "last": 151967,
+      "reads": 131072,
+      "duration": 151960,
+      "rate": 0.8625427744143196
+    },
+    {
+      "rank": 44,
+      "first": 7,
+      "last": 135764,
+      "reads": 131072,
+      "duration": 135758,
+      "rate": 0.9654826971522856
+    },
+    {
+      "rank": 45,
+      "first": 9,
+      "last": 147760,
+      "reads": 131072,
+      "duration": 147752,
+      "rate": 0.8871081271319509
+    },
+    {
+      "rank": 46,
+      "first": 11,
+      "last": 135835,
+      "reads": 131072,
+      "duration": 135825,
+      "rate": 0.9650064421130131
+    },
+    {
+      "rank": 47,
+      "first": 10,
+      "last": 141098,
+      "reads": 131072,
+      "duration": 141089,
+      "rate": 0.9290022609842015
+    },
+    {
+      "rank": 48,
+      "first": 13,
+      "last": 136009,
+      "reads": 131072,
+      "duration": 135997,
+      "rate": 0.9637859658668941
+    },
+    {
+      "rank": 49,
+      "first": 647,
+      "last": 200943,
+      "reads": 131072,
+      "duration": 200297,
+      "rate": 0.6543882334732921
+    },
+    {
+      "rank": 50,
+      "first": 7,
+      "last": 135576,
+      "reads": 131072,
+      "duration": 135570,
+      "rate": 0.9668215681935531
+    },
+    {
+      "rank": 51,
+      "first": 10,
+      "last": 152012,
+      "reads": 131072,
+      "duration": 152003,
+      "rate": 0.8622987704190049
+    },
+    {
+      "rank": 52,
+      "first": 7,
+      "last": 152050,
+      "reads": 131072,
+      "duration": 152044,
+      "rate": 0.8620662439820052
+    },
+    {
+      "rank": 53,
+      "first": 104,
+      "last": 152527,
+      "reads": 131072,
+      "duration": 152424,
+      "rate": 0.8599170734267569
+    },
+    {
+      "rank": 54,
+      "first": 11,
+      "last": 201027,
+      "reads": 131072,
+      "duration": 201017,
+      "rate": 0.6520443544575832
+    },
+    {
+      "rank": 55,
+      "first": 9,
+      "last": 135745,
+      "reads": 131072,
+      "duration": 135737,
+      "rate": 0.9656320678960048
+    },
+    {
+      "rank": 56,
+      "first": 7,
+      "last": 149668,
+      "reads": 131072,
+      "duration": 149662,
+      "rate": 0.8757867728615146
+    },
+    {
+      "rank": 57,
+      "first": 8,
+      "last": 200868,
+      "reads": 131072,
+      "duration": 200861,
+      "rate": 0.6525507689397145
+    },
+    {
+      "rank": 58,
+      "first": 7,
+      "last": 135604,
+      "reads": 131072,
+      "duration": 135598,
+      "rate": 0.9666219265770881
+    },
+    {
+      "rank": 59,
+      "first": 7,
+      "last": 135682,
+      "reads": 131072,
+      "duration": 135676,
+      "rate": 0.9660662165747811
+    },
+    {
+      "rank": 60,
+      "first": 11,
+      "last": 156423,
+      "reads": 131072,
+      "duration": 156413,
+      "rate": 0.8379866123659798
+    },
+    {
+      "rank": 61,
+      "first": 9,
+      "last": 151859,
+      "reads": 131072,
+      "duration": 151851,
+      "rate": 0.8631619152985492
+    },
+    {
+      "rank": 62,
+      "first": 9,
+      "last": 135717,
+      "reads": 131072,
+      "duration": 135709,
+      "rate": 0.965831300798031
+    },
+    {
+      "rank": 63,
+      "first": 9,
+      "last": 135835,
+      "reads": 131072,
+      "duration": 135827,
+      "rate": 0.9649922327666811
+    }
+  ]
+}

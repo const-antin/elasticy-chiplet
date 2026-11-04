@@ -1,0 +1,72 @@
+[
+  {
+    "placement": "Original",
+    "cycles": 397862,
+    "kv_window_skew_pct": 85.08283779056826,
+    "min_window": 132803,
+    "max_window": 266583,
+    "median_window": 157235.0,
+    "kv_reads": 8388608,
+    "slow_ranks_over_180k": [
+      8,
+      9,
+      16,
+      25,
+      35,
+      40,
+      41,
+      47,
+      49,
+      52,
+      53,
+      54,
+      57,
+      58,
+      60
+    ]
+  },
+  {
+    "placement": "Feedback-only",
+    "cycles": 400613,
+    "kv_window_skew_pct": 88.57832783929781,
+    "min_window": 132235,
+    "max_window": 266859,
+    "median_window": 151983.0,
+    "kv_reads": 8388608,
+    "slow_ranks_over_180k": [
+      0,
+      4,
+      5,
+      8,
+      9,
+      10,
+      13,
+      14,
+      21,
+      33,
+      35,
+      36,
+      37,
+      41,
+      49,
+      54,
+      57
+    ]
+  },
+  {
+    "placement": "Congestion-aware",
+    "cycles": 334431,
+    "kv_window_skew_pct": 51.24661396428769,
+    "min_window": 132198,
+    "max_window": 201723,
+    "median_window": 135667.5,
+    "kv_reads": 8388608,
+    "slow_ranks_over_180k": [
+      8,
+      41,
+      49,
+      54,
+      57
+    ]
+  }
+]
