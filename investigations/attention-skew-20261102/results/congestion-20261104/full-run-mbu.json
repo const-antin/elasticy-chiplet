@@ -1,0 +1,17 @@
+{
+  "id": "g8_bw1-1_lat1",
+  "run": "run-ma4utixc",
+  "execution_cycles": 334431,
+  "chiplets": 64,
+  "read_beats_by_bits": {
+    "256": 15186456,
+    "32": 192
+  },
+  "total_read_beats": 15186648,
+  "outside_execution_reads": 0,
+  "first_read": 9265,
+  "last_read": 342697,
+  "read_beats_per_cycle": 45.41040752801026,
+  "full_execution_read_utilization": 0.7095376176251603,
+  "definition": "External read credits / (execution cycles * chiplets * 1 credit/cycle/chiplet); includes metadata/padding and execution gaps; excludes configuration and quiet tail. Synthetic-payload timing, not byte-accurate HBM utilization."
+}
