@@ -13,3 +13,10 @@
 # Bluesim build performance memory
 
 - Before changing or restarting a large Bluesim build, read [FAST_BUILD_NOTES.txt](investigations/hierarchical-interconnect/FAST_BUILD_NOTES.txt). It records the compact traces, tile boundaries, parallel BSV compilation, two BSC algorithm fixes, and targeted `-O0`/CSE workaround that produced the full model. Preserve completed artifacts and record per-source optimization overrides.
+
+# IO PMU default
+
+- Eligible FIFO/passthrough IO configurations double-buffer inside the existing PMU SRAM by default. Keep total data capacity approximately unchanged; do not add large pre-PMU prefetch FIFOs.
+- Retain separate input/output contexts, frame ownership and backpressure. A ready successor may start after input End and input transport close; old output ownership lasts through output End and transport retirement.
+- Preserve explicit bounded FIFO limits and the serial fallback for replay, accumulation, shuffle, mixed programs and the cache backend. Do not claim the shared FIFO path supports those configurations.
+- See `docs/io-pmu-shared-storage.md` and the `run_io_pmu_shared_*` runners for capacity, timing and folded-GEMV checks.

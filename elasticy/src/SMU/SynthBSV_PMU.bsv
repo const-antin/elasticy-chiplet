@@ -69,6 +69,7 @@ typedef struct {
 } SynthPMUConfig deriving (Bits, Eq, FShow);
 
 interface SynthBSV_PMU_IFC;
+    interface PMUSharedStreamIfc shared_stream;
     interface RecvCommit#(ChannelMessageBits) data_in;
     interface RecvCommit#(ChannelMessageBits) token_in;
     interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
@@ -369,6 +370,7 @@ module mkSynthBSV_PMU#(
         method Maybe#(ChannelMessageBits) dataout() = w_token_out;
         method Action ack() = pw_token_ack.send();
     endinterface
+    interface shared_stream = pmu.shared_stream;
     interface out_req_space = pmu.out_req_space;
     interface out_rsp_space = pmu.out_rsp_space;
     interface out_dealloc = pmu.out_dealloc;

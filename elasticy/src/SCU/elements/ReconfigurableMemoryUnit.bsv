@@ -76,6 +76,7 @@ function Bool useSmallPool(BufferizeConfig b);
 endfunction
 
 interface MemoryUnit;
+    interface PMUSharedStreamIfc shared_stream;
     method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
     // True from set_new_config until the synthesized PMU has applied it. Every
     // lane is held meanwhile; fixtures that time their inputs wait on this.
@@ -83,6 +84,11 @@ interface MemoryUnit;
     method Bool configuration_pending();
     (* always_ready *)
     method Bool all_outputs_end_token_dequeued();
+    // Input ownership only. Internal reference replay still belongs to this
+    // PMU's output context and may continue after the group's IO front end
+    // changes SID. This does NOT authorize reconfiguring the PMU itself.
+    (* always_ready *)
+    method Bool external_inputs_closed();
 
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) pmu_out_req_space;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) pmu_out_rsp_space;
@@ -379,7 +385,13 @@ module mkMemoryUnit#(
                 && (isMyTile(unpack(input_fifos[i].first))
                     || isMyEndToken(unpack(input_fifos[i].first)))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
-                if (isMyEndToken(cm)) rg_data_input_ended[1] <= True;
+                if (isMyEndToken(cm)) begin
+                    rg_data_input_ended[1] <= True;
+`ifdef IO_PMU_TRACE
+                    let ticks <- $time;
+                    $display("DB_CORE_INPUT_END cycle=%0d config=%0d", ticks/10, cm.id.sid.id);
+`endif
+                end
                 if (rg_pt_tile_limit != 0 && isMyTile(cm)) pt_tile_stored.send;
                 // One beat in the spill path is enough to forbid the bypass for
                 // the rest of the stream: see rg_pt_bypass_armed.
@@ -532,6 +544,10 @@ module mkMemoryUnit#(
                 if (channel_message_inner_stream_end(out_cm)) begin
                     rg_data_end_token_acked[1] <= True;
                     rg_data_input_ended[1] <= True;
+`ifdef IO_PMU_TRACE
+                    let ticks <- $time;
+                    $display("DB_CORE_INPUT_END cycle=%0d config=%0d", ticks/10, out_cm.id.sid.id);
+`endif
                 end
                 if (`DEBUG_RMU != 0)
                     $display("[%0t] RMU[%0d,%0d] PT_BYPASS: forwarded %0d -> %0d (end=%0d)",
@@ -787,6 +803,7 @@ module mkMemoryUnit#(
         });
     endmethod
 
+    interface shared_stream = pmu.shared_stream;
     interface pmu_out_req_space = pmu.out_req_space;
     interface pmu_out_rsp_space = pmu.out_rsp_space;
     interface pmu_out_dealloc   = pmu.out_dealloc;
@@ -814,6 +831,11 @@ module mkMemoryUnit#(
         return !rg_pmu_config_pending && pmu.streams_empty()
             && rg_data_end_token_acked[1] && rg_ref_end_token_acked[1]
             && rg_data_input_ended[1] && rg_token_input_ended[1];
+    endmethod
+
+    method Bool external_inputs_closed();
+        return !rg_pmu_config_pending && rg_data_input_ended[1]
+            && (rg_token_input_ended[1] || rg_self_loop_repeat > 0);
     endmethod
 
     method Action print_stats();

@@ -26,6 +26,10 @@ interface HybridHandshakeBridge;
     // Pending original readiness/termination control is deliberately excluded:
     // it must remain deliverable while the scheduler activates its first group.
     method Bool idle;
+    // Independent lifetimes for groups whose input and output contexts can
+    // advance separately. Keep idle unchanged for all existing users.
+    method Bool input_idle;
+    method Bool output_idle;
 endinterface
 
 // Compiler and public handshake types are unchanged. Requests reach the same
@@ -140,5 +144,7 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
         relocated<=tagged Valid location; location_set<=True;
     endmethod
     method Bool idle = source.idle && destination.idle && !buffered;
+    method Bool input_idle = destination.idle;
+    method Bool output_idle = source.idle && !buffered;
 endmodule
 endpackage

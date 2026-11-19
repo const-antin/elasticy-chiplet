@@ -111,6 +111,16 @@ module mkHybridHandshakeBridgeProbe(Empty);
     Reg#(UInt#(32)) received <- mkReg(0);
     Reg#(UInt#(32)) first <- mkReg(0);
     Reg#(Bool) retired <- mkConfigReg(False);
+    Reg#(Bool) saw_input_only <- mkReg(False);
+    Reg#(Bool) saw_output_only <- mkReg(False);
+    rule check_context_lifetimes;
+        for (Integer p=0; p<4; p=p+1)
+            if (bridges[p].idle != (bridges[p].input_idle && bridges[p].output_idle)) begin
+                $display("FAIL split bridge idle disagrees with aggregate"); $finish(1);
+            end
+        if (!bridges[2].input_idle && bridges[2].output_idle) saw_input_only <= True;
+        if (bridges[3].input_idle && !bridges[3].output_idle) saw_output_only <= True;
+    endrule
     rule relocate(!relocated);
         Location moved=Location{x:8,y:12};
         for(Integer p=0;p<4;p=p+1) begin
@@ -188,6 +198,9 @@ module mkHybridHandshakeBridgeProbe(Empty);
         phase<=3;
     endrule
     rule finish(phase==3 && terminations==3 && node.endpoints_idle && bridges[2].idle && bridges[3].idle);
+        if (!saw_input_only || !saw_output_only) begin
+            $display("FAIL independent input/output lifetime not exercised"); $finish(1);
+        end
         $display("BRIDGE original request=1 terminations=3 (before/during/after) payload count=33 span=32");
         $display("PASS hybrid original handshake bridge"); $finish(0);
     endrule

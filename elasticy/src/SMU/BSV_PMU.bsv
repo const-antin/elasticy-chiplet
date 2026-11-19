@@ -57,6 +57,7 @@ typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
 
 typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
 typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
+typedef UInt#(TAdd#(ON_ADDR_W, 1)) SharedSeq;
 // Includes the page-count sentinel after filling every on-chip set.
 // A performance preference only: allow two page times plus pipeline startup
 // for a prior result to reclaim SRAM, then permit off-chip allocation anyway.
@@ -537,6 +538,43 @@ module mkBSV_PMU#(
     bram_cfg.memorySize = valueOf(ON_TOTAL_ENTRIES);
     bram_cfg.latency    = 1;
     BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
+
+    // IO double buffering uses this SAME mem_bram, never a second payload RAM.
+    // A and B occupy consecutive intervals of a circular frame space. The
+    // extra wrap bit distinguishes full from empty. Only get_tile returns a
+    // frame: a stalled response cannot be overwritten by the new producer.
+    Reg#(Bool) shared_mode <- mkReg(False);
+    Reg#(Bool) legacy_used <- mkReg(False);
+    PulseWire legacy_ingress <- mkPulseWireOR;
+    rule pin_legacy_mode (legacy_ingress);
+        legacy_used <= True;
+    endrule
+    Reg#(Bool) shared_closed <- mkReg(True);
+    Reg#(SharedSeq) shared_write <- mkReg(0);
+    Reg#(SharedSeq) shared_issue <- mkReg(0);
+    Reg#(SharedSeq) shared_release[2] <- mkCReg(2, 0);
+    FIFOF#(SharedSeq) shared_ends <- mkUGSizedFIFOF(2);
+    // These are read pipeline registers, independent of SRAM capacity.
+    FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(2);
+    Reg#(SharedSeq) shared_captured <- mkReg(0);
+    Reg#(UInt#(32)) shared_live <- mkReg(0);
+    PulseWire shared_allocated <- mkPulseWire;
+    PulseWire shared_freed <- mkPulseWire;
+    rule shared_account;
+        shared_live <= shared_live + (shared_allocated ? 1 : 0) - (shared_freed ? 1 : 0);
+    endrule
+
+    rule shared_read (shared_mode && shared_issue != shared_write
+        && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
+        mem_bram.portB.request.put(BRAMRequest {write: False,
+            responseOnWrite: False, address: truncate(pack(shared_issue)), datain: ?});
+        shared_issue <= shared_issue + 1;
+    endrule
+    rule shared_capture (shared_mode && shared_captured != shared_issue);
+        let raw <- mem_bram.portB.response.get;
+        shared_response.enq(unpack(raw));
+        shared_captured <= shared_captured + 1;
+    endrule
 
     // On-chip metadata: RegFile (combinational reads)
     // Freeing a page clears its first link. Keep first-frame links in a
@@ -5822,6 +5860,17 @@ module mkBSV_PMU#(
     // ================================================================
     // CommitIFC interfaces
     // ================================================================
+    // A shared IO SRAM is private to its two stream contexts. Remote hosting
+    // cannot allocate frames behind the circular allocator. Conversely, any
+    // accepted legacy traffic pins this instance to linked-storage mode.
+    function Put#(t) legacyIngress(FIFOF#(t) q);
+        return interface Put;
+            method Action put(t value) if (!shared_mode);
+                q.enq(value);
+                legacy_ingress.send();
+            endmethod
+        endinterface;
+    endfunction
     interface RecvCommit data_in;
         method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
             ChannelMessage cm_din = unpack(bits);
@@ -5915,12 +5964,12 @@ module mkBSV_PMU#(
     interface out_accum_ack       = map(toGet, fifo_out_accum_ack);
     interface out_req_data  = map(toGet, fifo_out_req_data);
 
-    interface in_req_space = map(toPut, fifo_in_req_space);
-    interface in_rsp_space = map(toPut, fifo_in_rsp_space);
-    interface in_dealloc   = map(toPut, fifo_in_dealloc);
-    interface in_upd       = map(toPut, fifo_in_upd);
-    interface in_accum_ack       = map(toPut, fifo_in_accum_ack);
-    interface in_req_data  = map(toPut, fifo_in_req_data);
+    interface in_req_space = map(legacyIngress, fifo_in_req_space);
+    interface in_rsp_space = map(legacyIngress, fifo_in_rsp_space);
+    interface in_dealloc   = map(legacyIngress, fifo_in_dealloc);
+    interface in_upd       = map(legacyIngress, fifo_in_upd);
+    interface in_accum_ack       = map(legacyIngress, fifo_in_accum_ack);
+    interface in_req_data  = map(legacyIngress, fifo_in_req_data);
 
     method Bool has_remote_output();
         Bool pending = noc_out_fifo.notEmpty;
@@ -5933,7 +5982,7 @@ module mkBSV_PMU#(
     endmethod
 
     interface noc_out = toGet(noc_out_fifo);
-    interface noc_in  = toPut(noc_in_fifo);
+    interface noc_in  = legacyIngress(noc_in_fifo);
 
     method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
         rg_spill_origin_x <= x;
@@ -5941,7 +5990,48 @@ module mkBSV_PMU#(
         rg_cross_neighbors <= cross_dirs;
     endmethod
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    interface PMUSharedStreamIfc shared_stream;
+        method Action begin_stream() if (shared_closed && shared_ends.notFull && !legacy_used && !legacy_ingress);
+            if (valueOf(ON_TOTAL_ENTRIES) != 2 ** valueOf(ON_ADDR_W))
+                $fatal(1, "Shared IO PMU requires a power-of-two physical frame count");
+            shared_mode <= True;
+            shared_closed <= False;
+        endmethod
+        interface Put put_tile;
+            method Action put(PMUTaggedTile tile) if (shared_mode && !shared_closed
+                && shared_write - shared_release[1] < fromInteger(valueOf(ON_TOTAL_ENTRIES)));
+                if (tile.et != 0) $fatal(1, "Shared PMU End must use close_stream");
+                mem_bram.portA.request.put(BRAMRequest {write: True, responseOnWrite: False,
+                    address: truncate(pack(shared_write)), datain: pack(tile)});
+                shared_write <= shared_write + 1;
+                shared_allocated.send();
+            endmethod
+        endinterface
+        method Action close_stream() if (shared_mode && !shared_closed && shared_ends.notFull);
+            shared_ends.enq(shared_write);
+            shared_closed <= True;
+        endmethod
+        interface Get get_tile;
+            method ActionValue#(PMUTaggedTile) get();
+                let result = shared_response.first;
+                shared_response.deq;
+                shared_release[0] <= shared_release[0] + 1;
+                shared_freed.send();
+                return result;
+            endmethod
+        endinterface
+        // Keep End retirement separate from the data path. Otherwise the
+        // conditional boundary pop orders every data get against read issue.
+        method Bool end_ready = shared_ends.notEmpty && shared_release[0] == shared_ends.first;
+        method Action retire_end() if (shared_ends.notEmpty && shared_release[0] == shared_ends.first);
+            shared_ends.deq;
+        endmethod
+        method Bool input_closed = shared_closed;
+        method UInt#(32) occupied = shared_live;
+    endinterface
+
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (!shared_mode && rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+        legacy_ingress.send();
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;

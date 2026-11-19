@@ -776,9 +776,19 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 hybrid_interconnect.nodes[io_y(i)][io_x(i)].sources[p],
                 hybrid_interconnect.nodes[io_y(i)][io_x(i)].destinations[p]);
         rule transport_idle;
+`ifdef CHIPLET_IO_PMU
+            Bool input_idle=True;
+            Bool output_idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) begin
+                input_idle=input_idle && io_bridges[i][p].input_idle;
+                output_idle=output_idle && io_bridges[i][p].output_idle;
+            end
+            io_units[i].context_transport_idle(input_idle,output_idle);
+`else
             Bool idle=True;
             for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && io_bridges[i][p].idle;
             io_units[i].transport_idle(idle);
+`endif
         endrule
     end
     for(Integer i=0; i<valueOf(NUM_CU); i=i+1) begin

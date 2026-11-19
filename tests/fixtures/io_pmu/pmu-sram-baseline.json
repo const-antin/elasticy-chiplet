@@ -1,0 +1,11 @@
+{
+  "description": "Existing PMU SRAM geometry before shared IO contexts, native 16-bit scalar build. Fixed reference avoids requiring an untracked prototype build.",
+  "base_commit": "1976f12d1c19b445830d693fbf37fa1f0ef36456",
+  "definitions": "-D ADDRESS_STREAM_EXTERNAL_MEMORY -D SIM_SCALAR_BITS=16 -D IO_PMU_TRACE",
+  "address_bits": 10,
+  "word_bits": 4105,
+  "frames": 1024,
+  "ports": 2,
+  "original_pmu_source_sha256": "cae8c2ce511cc65eb8bf703128fed2a2f8330d418304fce273c228132eaccf78",
+  "measured_prototype_pmu_cxx_sha256": "2aed33047effe2bf4e0034349b1fe77d02278017f720e26f5c3a59f6eec5c0ac"
+}

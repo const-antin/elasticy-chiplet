@@ -11,10 +11,11 @@ import ReconfigurableMemoryUnit::*;
 // after acknowledging the output Ends, as a routed loop can do. Completion
 // must wait for that input to be consumed before admitting the next SID.
 module mkPMUInputCompletionTest(Empty);
-    // Registered testbench boundaries model the routed loop without creating
-    // a same-cycle ready path from output consumption to input injection.
+    // Registered inputs and loopback model the routed return delay. Bypass
+    // outputs preserve the PMU's static accept-before-output schedule; a third
+    // registered boundary here creates an unsupported Bluesim scheduling cycle.
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs <- replicateM(mkFIFOF);
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs <- replicateM(mkBypassFIFOF);
     FIFOF#(ChannelMessageBits) loopback <- mkSizedFIFOF(4);
     GlobalPortID gid = GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_PMU}, pid: 0};
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Valid gid);
@@ -95,10 +96,18 @@ module mkPMUInputCompletionTest(Empty);
     endrule
     rule observe_completion (configured && !completion_reported && got_data_end && got_ref_end
                                    && unit.all_outputs_end_token_dequeued);
+        if (!unit.external_inputs_closed) begin
+            $display("FAIL: PMU completion without external input closure"); $finish(1);
+        end
         if (!returned_end || inputs[0].notEmpty || inputs[1].notEmpty) begin
             $display("FAIL: prior accumulator reports done before consuming its reference End");
             $finish(1);
         end else completion_reported <= True;
+    endrule
+    rule check_external_input_ownership (configured && !transitioned && !returned_end);
+        if (unit.external_inputs_closed) begin
+            $display("FAIL: external reference End did not retain input ownership"); $finish(1);
+        end
     endrule
     // The scheduler records done before applying the next configuration.
     (* preempts = "admit_next_configuration, (observe_completion, consume, capture_ref)" *)

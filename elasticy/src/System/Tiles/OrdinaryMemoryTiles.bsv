@@ -50,9 +50,13 @@ module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)
  for(Integer p=0;p<4;p=p+1)
   bridges[p] <- mkHybridHandshakeFabricBridge(here,p,unit.sends[p],unit.recvs[p],unit.public_output_handshakes[p],unit.get_port_responses[p],unit.scheduler_requests[p],transport.sources[p],transport.destinations[p]);
  rule transport_idle;
-  Bool idle=True;
-  for(Integer p=0;p<4;p=p+1) idle=idle && bridges[p].idle;
-  unit.transport_idle(idle);
+  Bool input_idle=True;
+  Bool output_idle=True;
+  for(Integer p=0;p<4;p=p+1) begin
+   input_idle=input_idle && bridges[p].input_idle;
+   output_idle=output_idle && bridges[p].output_idle;
+  end
+  unit.context_transport_idle(input_idle,output_idle);
  endrule
  Vector#(4,Wire#(Bit#(3))) permissions <- replicateM(mkDWire(0));
  for(Integer c=0;c<3;c=c+1) begin

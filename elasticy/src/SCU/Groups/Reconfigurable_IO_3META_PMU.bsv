@@ -15,6 +15,7 @@ import CacheImports::*;
 import Configs::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
+import MemoryBackendIfc::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
@@ -57,6 +58,7 @@ interface ReconfigurableIO_3META_PMU;
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     interface Vector#(NUM_PORTS, Put#(RequestChannel)) scheduler_requests;
     method Action transport_idle(Bool idle);
+    method Action context_transport_idle(Bool input_idle, Bool output_idle);
 
     method Action write_config(ReconfigurableIO_3META_PMU_Config cfg, Bool ready);
     method Action start();
@@ -121,6 +123,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     // Default True keeps legacy callers unchanged. Hybrid wrappers include
     // bridge staging, remote arrival-close, and allocation cleanup here.
     Wire#(Bool) transport_idle_wire <- mkDWire(True);
+    Wire#(Bool) input_transport_idle_wire <- mkDWire(True);
     rule drive_output_transport_idle;
         for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1)
             output_handshakes[p].transport_idle(transport_idle_wire);
@@ -129,6 +132,11 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     /****** Configuration State ******/
     Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+    Reg#(Maybe#(GlobalPortID)) output_id <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ReconfigurableIO_3META_PMU_Config)) pending_config <- mkReg(tagged Invalid);
+    Reg#(Bool) output_active <- mkReg(False);
+    Reg#(Bool) backend_input_closed <- mkReg(False);
+    PulseWire output_reconfiguring <- mkPulseWire;
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
     Reg#(Bool) done_sent <- mkReg(True);
@@ -136,13 +144,88 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 
     /****** Internal Units ******/
     let io1 <- mkReconfigurableIOUnit(internal_fifos[0], internal_fifos[1], id, 0);
+    // A two-entry request pipeline breaks the synthesized method scheduling
+    // dependency between memory request retirement and fabric output ack.
+    // Read entries carry addresses, not prefetched data. Write entries retain
+    // one ordinary transfer payload; this is fixed pipeline storage, not SRAM.
+    FIFOF#(AddressRequest) memory_request_queue <- mkSizedFIFOF(2);
+    rule queue_memory_request;
+        let req <- io1.request.get;
+        memory_request_queue.enq(req);
+    endrule
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
 
-    let pmu1 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id,
+    // IO FIFO contexts share the existing PMU SRAM. Non-FIFO programs keep
+    // the original linked PMU and serialize reconfiguration. An instance's
+    // storage discipline is fixed by its first configuration (until reset).
+    Reg#(Bool) storage_selected <- mkReg(False);
+    Reg#(Bool) all_preloaded_fifo <- mkReg(True);
+    Reg#(Bool) shared_storage <- mkReg(False);
+    Reg#(Bool) shared_input_started <- mkReg(False);
+    Reg#(PortID) shared_input_port <- mkReg(0);
+    Reg#(PortID) shared_output_port <- mkReg(0);
+    Reg#(Bool) shared_output_closed <- mkReg(True);
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) pmu_inputs
+        <- replicateM(mkPipelineFIFOF);
+    let pmu1 <- mkMemoryUnit(pmu_inputs, internal_fifos[5], output_id,
         unpack(zeroExtend(pack(memory_location.x))),
         unpack(zeroExtend(pack(memory_location.y))), 4, unpack(neighbor_flags_bits));
+
+    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+        rule shared_store (configured && shared_storage && shared_input_started && !done_sent
+                           && shared_input_port == fromInteger(p));
+            ChannelMessage cm = unpack(internal_fifos[4][p].first);
+            if (cm.id.sid != fromMaybe(?, id).sid)
+                $fatal(1, "Shared PMU received a tile from the wrong input context");
+            case (cm.body) matches
+                tagged Tag_Data {.data, .st, .tst}: begin
+                    case (data) matches
+                        tagged Tag_Tile .tile: pmu1.shared_stream.put_tile.put(
+                            PMUTaggedTile {t: tile, st: st, t_st: tst, et: 0});
+                        default: $fatal(1, "Shared IO PMU requires tile input");
+                    endcase
+                end
+                tagged Tag_EndToken: pmu1.shared_stream.close_stream;
+                default: $fatal(1, "Unexpected shared PMU input");
+            endcase
+`ifdef IO_PMU_TRACE
+            let ticks <- $time;
+            $display("DB_STORE cycle=%0d config=%0d port=%0d end=%0d occupied=%0d", ticks/10,
+                cm.id.sid.id, p, pack(channel_message_inner_stream_end(cm)), pmu1.shared_stream.occupied);
+`endif
+            internal_fifos[4][p].deq;
+        endrule
+        // Ordinary configurations have no lookahead payload storage.
+        rule feed_pmu (configured && !shared_storage && !output_reconfiguring
+                       && !isValid(pending_config) && id == output_id);
+            pmu_inputs[p].enq(internal_fifos[4][p].first);
+            internal_fifos[4][p].deq;
+        endrule
+        rule shared_drain (shared_storage && output_active && !output_reconfiguring
+                           && !shared_output_closed && shared_output_port == fromInteger(p));
+            let tile <- pmu1.shared_stream.get_tile.get;
+            internal_fifos[5][p].enq(pack(ChannelMessage {
+                body: tagged Tag_Data tuple3(tagged Tag_Tile tile.t, tile.st, tile.t_st),
+                id: fromMaybe(?, output_id)}));
+        endrule
+        rule shared_end (shared_storage && output_active && !output_reconfiguring
+                         && !shared_output_closed && shared_output_port == fromInteger(p)
+                         && pmu1.shared_stream.end_ready);
+            pmu1.shared_stream.retire_end;
+            internal_fifos[5][p].enq(pack(ChannelMessage {
+                body: tagged Tag_EndToken, id: fromMaybe(?, output_id)}));
+            shared_output_closed <= True;
+        endrule
+        // Unselected lanes retain ordinary pass-through semantics, but cannot
+        // cross the output context boundary. They carry no lookahead storage.
+        rule shared_other_lane (shared_storage && configured && !done_sent
+            && shared_input_port != fromInteger(p) && id == output_id && !isValid(pending_config));
+            internal_fifos[5][p].enq(internal_fifos[4][p].first);
+            internal_fifos[4][p].deq;
+        endrule
+    end
     Reg#(Bool) spill_completion <- mkReg(True);
     Reg#(Bool) rd_prefer_pmu <- mkReg(False);
     Reg#(Bool) wr_prefer_pmu <- mkReg(False);
@@ -189,27 +272,62 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endrule
 `endif
 
-    // An operator acknowledges End when it enqueues into the next stage.
-    // Keep the current SID and targets until those messages leave the entire
-    // pipeline, including the output FIFO. Otherwise reconfiguration can drop
-    // old-SID data or send its End to the next configuration's destination.
-    function Bool pipeline_drained();
+    // Separate input ownership from output retirement. The PMU has accepted
+    // every external End before the scheduler is allowed to reuse the front
+    // end. Its SID/targets/replay state remain live on output_id meanwhile.
+    function Bool input_pipeline_drained();
         Bool empty = True;
-        for (Integer stage = 0; stage < valueOf(TAdd#(NUM_STAGES, 1)); stage = stage + 1)
+        for (Integer stage = 0; stage < valueOf(NUM_STAGES); stage = stage + 1)
             for (Integer port = 0; port < valueOf(NUM_PORTS); port = port + 1)
                 empty = empty && !internal_fifos[stage][port].notEmpty;
+        for (Integer port = 0; port < valueOf(NUM_PORTS); port = port + 1)
+            empty = empty && !pmu_inputs[port].notEmpty && !input_fifos[port].notEmpty
+                && input_handshakes[port].ready_for_new_data()
+                && !input_handshakes[port].has_response();
         return empty;
     endfunction
 
-    rule detect_done if (transport_idle_wire && configured && !done_sent
-        && pipeline_drained()
+    function Bool output_pipeline_drained();
+        Bool empty = True;
+        for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1)
+            empty = empty && !output_fifo[p].notEmpty;
+        return empty;
+    endfunction
+
+    rule detect_input_done if (configured && !done_sent && output_active
+        && input_transport_idle_wire
+        && !isValid(pending_config) && id == output_id
+        && input_pipeline_drained()
         && io1.all_outputs_end_token_dequeued()
         && mu1.all_outputs_end_token_dequeued()
         && mu2.all_outputs_end_token_dequeued()
         && mu3.all_outputs_end_token_dequeued()
-        && pmu1.all_outputs_end_token_dequeued());
+        && (shared_storage ? pmu1.shared_stream.input_closed : pmu1.external_inputs_closed())
+        && (shared_storage || spill_completion)
+`ifdef IO_PMU_SERIAL_RECONFIG
+        && transport_idle_wire && output_pipeline_drained()
+        && spill_completion
+`endif
+        );
         scheduler.put_done();
+`ifdef IO_PMU_TRACE
+        let ticks <- $time;
+        $display("DB_STATE cycle=%0d config=%0d event=input_closed", ticks/10, fromMaybe(?, id).sid.id);
+`endif
         done_sent <= True;
+        backend_input_closed <= True;
+        `DEBUG_RECONFIGURABLE_IO_3META_PMU_DISPLAY(("IO_CONTEXT input_closed sid=%0d", fromMaybe(?, id).sid.id));
+    endrule
+
+    rule retire_output (output_active && backend_input_closed
+                       && transport_idle_wire && output_pipeline_drained()
+                       && spill_completion);
+        output_active <= False;
+`ifdef IO_PMU_TRACE
+        let ticks <- $time;
+        $display("DB_STATE cycle=%0d config=%0d event=output_retired", ticks/10, fromMaybe(?, output_id).sid.id);
+`endif
+        `DEBUG_RECONFIGURABLE_IO_3META_PMU_DISPLAY(("IO_CONTEXT output_retired sid=%0d", fromMaybe(?, output_id).sid.id));
     endrule
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
@@ -425,11 +543,11 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endrule
 
     // Ensure block tokens have priority over regular data messages
-    rule attach_out if (!reconfiguring && isValid(id));
+    rule attach_out if (!output_reconfiguring && output_active && isValid(output_id));
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
-                if (out_cm.body matches tagged Tag_Data .data &&& out_cm.id.sid == id.Valid.sid) begin
+                if (out_cm.body matches tagged Tag_Data .data &&& out_cm.id.sid == output_id.Valid.sid) begin
                     let element = pack(ChannelMessage { body: tagged Tag_Data data, id: tgt.gpid });
                     output_handshakes[i].rcv.datain(element);
                 end else if (out_cm.body matches tagged Tag_EndToken) begin
@@ -454,11 +572,11 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
                 output_fifo[i].deq;
-            end else if (output_fifo[i].notEmpty &&& isValid(id)) begin
+            end else if (output_fifo[i].notEmpty &&& isValid(output_id)) begin
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 case (out_cm.body) matches
                     tagged Tag_Data .data:
-                        if (out_cm.id.sid != id.Valid.sid)
+                        if (out_cm.id.sid != output_id.Valid.sid)
                             output_fifo[i].deq;
                     // attach_out always processes Tag_EndToken (no sid gate,
                     // unlike Tag_Data) -- it is never "stale/unprocessable",
@@ -485,20 +603,36 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     (* descending_urgency = "apply_scheduler_config, dbg_done_status" *)
     // The always-enabled credit snapshot reads the address engine's config.
     // Configuration must win their conflict or the snapshot starves it forever.
-    (* preempts = "apply_scheduler_config, (snapshot_credit_wants, attach_out, accept_deq)" *)
-    rule apply_scheduler_config if (transport_idle_wire);
+    (* preempts = "apply_scheduler_config, snapshot_credit_wants" *)
+    rule apply_scheduler_config if (!isValid(pending_config) && done_sent);
         let cfg <- scheduler.next_config.get();
-        targets <= cfg.targets;
+        Bool fifo_mode = False;
+        PortID in_port = 0;
+        if (cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b) begin
+            fifo_mode = b.passthrough && (b.storage_limit >> 16) != 32'h8000;
+            in_port = b.data_input_idx;
+        end
+`ifdef USE_CACHE_MEMORY
+        fifo_mode = False;
+`endif
+        fifo_mode = fifo_mode && all_preloaded_fifo;
+        if (storage_selected && shared_storage != fifo_mode)
+            $fatal(1, "IO PMU cannot mix shared FIFO and linked configurations within one reset lifetime");
+        storage_selected <= True;
+        shared_storage <= fifo_mode;
+        shared_input_port <= in_port;
+        shared_input_started <= False;
+        pending_config <= tagged Valid cfg;
+`ifdef IO_PMU_TRACE
+        let ticks <- $time;
+        $display("DB_STATE cycle=%0d config=%0d event=input_config", ticks/10, cfg.id.id);
+`endif
         let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
         id <= tagged Valid new_id;
         io1.set_new_config(cfg.io1, new_id.sid);
-        pmu1.set_new_config(cfg.pmu1);
-        spill_completion <= False;
         mu1.set_new_config(cfg.mu1, new_id.sid);
         mu2.set_new_config(cfg.mu2, new_id.sid);
         mu3.set_new_config(cfg.mu3, new_id.sid);
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-            output_handshakes[i].reconfigure(cfg.targets[i]);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
             input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
         reconfiguring.send();
@@ -507,11 +641,44 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         rg_oc_rd_want[0] <= False;
         rg_oc_wr_want[0] <= False;
         reconfig_applied_pulse.send();
+        `DEBUG_RECONFIGURABLE_IO_3META_PMU_DISPLAY(("IO_CONTEXT input_config sid=%0d", new_id.sid.id));
     endrule
 
-    (* preempts = "apply_scheduler_config, sample_spill_completion" *)
+    // Keep begin_stream readiness out of the scheduler's ActionValue rule.
+    // Its returned config cannot condition an implicit ready guard reliably;
+    // legacy configurations must never wait for shared-stream admission.
+    rule start_shared_input (isValid(pending_config) && shared_storage && !shared_input_started);
+        pmu1.shared_stream.begin_stream;
+        shared_input_started <= True;
+    endrule
+
+    (* preempts = "activate_output_context, (sample_spill_completion, snapshot_credit_wants, attach_out, accept_deq)" *)
+    rule activate_output_context (!output_active && transport_idle_wire
+                                 && (!shared_storage || shared_input_started)
+                                 &&& pending_config matches tagged Valid .cfg);
+        output_id <= tagged Valid GlobalPortID { sid: cfg.id, pid: 0 };
+`ifdef IO_PMU_TRACE
+        let ticks <- $time;
+        $display("DB_STATE cycle=%0d config=%0d event=output_config", ticks/10, cfg.id.id);
+`endif
+        targets <= cfg.targets;
+        if (shared_storage) begin
+            if (cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b)
+                shared_output_port <= b.data_output_idx;
+            shared_output_closed <= False;
+        end else pmu1.set_new_config(cfg.pmu1);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+            output_handshakes[i].reconfigure(cfg.targets[i]);
+        pending_config <= tagged Invalid;
+        output_active <= True;
+        backend_input_closed <= False;
+        spill_completion <= False;
+        output_reconfiguring.send();
+        `DEBUG_RECONFIGURABLE_IO_3META_PMU_DISPLAY(("IO_CONTEXT output_config sid=%0d", cfg.id.id));
+    endrule
+
     rule sample_spill_completion;
-        spill_completion <= pmu1.all_outputs_end_token_dequeued();
+        spill_completion <= shared_storage ? shared_output_closed : pmu1.all_outputs_end_token_dequeued();
     endrule
 
     method Action set_location(Location new_location)
@@ -527,16 +694,30 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 
     method Action write_config(ReconfigurableIO_3META_PMU_Config cfg, Bool ready);
         location_locked <= True;
+        Bool eligible = False;
+        if (cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b)
+            eligible = b.passthrough && (b.storage_limit >> 16) != 32'h8000;
+        if (storage_selected && shared_storage && !eligible)
+            $fatal(1, "Non-FIFO configuration appended to an active shared IO PMU");
+        all_preloaded_fifo <= all_preloaded_fifo && eligible;
         scheduler.write_config(cfg, ready);
     endmethod
     method Action start();
         location_locked <= True;
         scheduler.start();
     endmethod
-    method Bool is_finished() = transport_idle_wire && scheduler.is_finished();
+    method Bool is_finished() = transport_idle_wire && scheduler.is_finished()
+        && input_transport_idle_wire && done_sent && !output_active && !isValid(pending_config)
+        && !memory_request_queue.notEmpty;
 
     method Action transport_idle(Bool idle);
         transport_idle_wire <= idle;
+        input_transport_idle_wire <= idle;
+    endmethod
+
+    method Action context_transport_idle(Bool input_idle, Bool output_idle);
+        input_transport_idle_wire <= input_idle;
+        transport_idle_wire <= output_idle;
     endmethod
 
     interface scheduler_requests = genWith(scheduler_request_port);
@@ -585,7 +766,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
             method Bool all_outputs_end_token_dequeued() = spill_completion;
     endinterface
 
-    interface memory_requests = io1.request;
+    interface memory_requests = toGet(memory_request_queue);
     interface memory_responses = io1.response;
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
