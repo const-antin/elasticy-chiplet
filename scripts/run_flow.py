@@ -519,6 +519,8 @@ def stage_dfsim(
     if skip_fabric_capacity_check:
         cmd += ["--skip-fabric-capacity-check"]
 
+    from parallel_kernel_contract import compiler_environment
+    dfsim_env.update(compiler_environment(pb_path, dfsim_env))
     rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=dfsim_env)
     if rc == 0:
         for f in (trace_file, graph_file):
@@ -560,9 +562,13 @@ def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
     if skip_fabric_capacity_check:
         cmd.append("--skip-fabric-capacity-check")
 
-    rc = run(cmd, cwd=REPO_ROOT / "hwsim",
-             env={**pnr_python_env(), **(chiplets.environment() if chiplets else {})})
+    from parallel_kernel_contract import compiler_environment
+    pnr_env = {**pnr_python_env(), **(chiplets.environment() if chiplets else {})}
+    pnr_env.update(compiler_environment(pb_path, pnr_env))
+    rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=pnr_env)
     if rc == 0:
+        from parallel_kernel_contract import verify_fifo_report
+        verify_fifo_report(pb_path, hwsim_out / "io-prefetch.json")
         from placement_svg import render_directory
         viewer = render_directory(hwsim_out)
         if viewer:

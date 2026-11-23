@@ -97,6 +97,8 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
                     f"got {phase_names!r}"
                 )
         serialize(graph, str(pb_path), True, phases=phase_names)
+        if hasattr(mod, "finalize_compile"):
+            mod.finalize_compile(pb_path)
         print(
             f"[compile] wrote {pb_path}"
             + (f"  (phases: {list(phase_names.values())})" if phase_names else "")

@@ -1,0 +1,118 @@
+{
+  "grid": [
+    4,
+    4
+  ],
+  "center": 5,
+  "q": {
+    "output_partitions": 8,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": [
+      0,
+      2,
+      4,
+      6,
+      8,
+      10,
+      12,
+      14
+    ]
+  },
+  "k": {
+    "output_partitions": 8,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": [
+      0,
+      2,
+      4,
+      6,
+      8,
+      10,
+      12,
+      14
+    ]
+  },
+  "v": {
+    "output_partitions": 8,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": [
+      0,
+      2,
+      4,
+      6,
+      8,
+      10,
+      12,
+      14
+    ]
+  },
+  "attention": {
+    "head_partitions": 8,
+    "query_partitions": 2,
+    "sequence_partitions": 1,
+    "local_query_partitions": 2,
+    "local_sequence_partitions": 1,
+    "scan_contexts": 8,
+    "block_tokens": 16,
+    "share_kv_reads": true
+  },
+  "output": {
+    "output_partitions": 16,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": []
+  },
+  "router": {
+    "output_partitions": 4,
+    "input_partitions": 4,
+    "local_tp": 2,
+    "ranks": []
+  },
+  "gate": {
+    "output_partitions": 16,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": []
+  },
+  "up": {
+    "output_partitions": 16,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": []
+  },
+  "down": {
+    "output_partitions": 16,
+    "input_partitions": 1,
+    "local_tp": 2,
+    "ranks": []
+  },
+  "norm1_ranks": [
+    5
+  ],
+  "norm1_local_tp": 2,
+  "norm2_ranks": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "norm2_local_tp": 2,
+  "ep": 1,
+  "tile": 16,
+  "io_capacity_tiles": 1024
+}

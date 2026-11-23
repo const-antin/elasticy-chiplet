@@ -637,8 +637,8 @@ module mkMemoryUnit#(
                 tagged Tag_Bufferize .buff: begin
                     if (buff.passthrough && (buff.storage_limit >> 16) == 32'h8000) begin
                         UInt#(16) limit = truncate(buff.storage_limit);
-                        if (limit == 0 || limit > 512)
-                            $fatal(1, "Bounded passthrough tile limit must be 1..512");
+                        if (limit == 0 || limit > fromInteger(valueOf(MAX_ENTRIES)))
+                            $fatal(1, "Bounded passthrough tile limit exceeds physical PMU capacity %0d", valueOf(MAX_ENTRIES));
                         new_pt_tile_limit = limit;
                     end
                     rg_data_in_idx   <= buff.data_input_idx;

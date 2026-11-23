@@ -1244,15 +1244,21 @@ pub fn collect_pmu_cfg_for_group(
             // (`elasticy/src/SCU/Configs.bsv`, `BufferizeConfig.passthrough`)
             // to spill instead of ever backpressuring its producer.
             if b.passthrough {
-                storage_limit = STOP_TOKEN_MAX_STORAGE_LIMIT;
+                let explicit_fifo_limit = b.storage_limit.filter(|limit| limit & 0x8000_0000 != 0);
+                if let Some(encoded) = explicit_fifo_limit {
+                    assert!((1..=crate::hwsim::elasticy::params::MAX_ENTRIES as u32).contains(&(encoded & 0x7fff_ffff)), "bounded passthrough tile limit exceeds physical PMU capacity");
+                    storage_limit = encoded;
+                } else {
+                    storage_limit = STOP_TOKEN_MAX_STORAGE_LIMIT;
+                }
                 // Opt-in bounded cut-through FIFO: retain legacy instructions'
                 // semantics, but limit attention's stored tiles independently
                 // of stream length. The RMU refunds on data drain, not tokens.
-                if let Ok(value) = std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES") {
+                if let (None, Ok(value)) = (explicit_fifo_limit, std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES")) {
                     let limits: std::collections::HashMap<usize, u32> = serde_json::from_str(&value)
                         .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits");
                     if let Some(limit) = b.meta.context.and_then(|c| limits.get(&c)).copied() {
-                        assert!((1..=512).contains(&limit), "bounded passthrough tile limit must be 1..512");
+                        assert!((1..=crate::hwsim::elasticy::params::MAX_ENTRIES as u32).contains(&limit), "bounded passthrough tile limit exceeds physical PMU capacity");
                         storage_limit = 0x8000_0000 | limit;
                     }
                 }

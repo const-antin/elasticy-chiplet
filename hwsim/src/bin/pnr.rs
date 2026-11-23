@@ -216,8 +216,24 @@ fn run_pipeline(
             std::env::var("HWSIM_IO_PREFETCH_CONTEXT_TILES").ok()
                 .map(|s| serde_json::from_str(&s).expect("HWSIM_IO_PREFETCH_CONTEXT_TILES must map context IDs to tile budgets"))
                 .unwrap_or_default();
-        let report = hwsim::hwsim::passes::io_prefetch::insert_with_context_budgets(
-            &mut all_nodes, &mut safe_packed, budget, &context_budgets);
+        let fifo_contexts: std::collections::HashSet<usize> =
+            std::env::var("HWSIM_IO_PREFETCH_SINGLETON_FIFO_CONTEXTS").ok()
+                .map(|s| serde_json::from_str(&s).expect("HWSIM_IO_PREFETCH_SINGLETON_FIFO_CONTEXTS must be a list of context IDs"))
+                .unwrap_or_default();
+        let all_fifo_contexts: std::collections::HashSet<usize> =
+            std::env::var("HWSIM_IO_PREFETCH_FIFO_CONTEXTS").ok()
+                .map(|s| serde_json::from_str(&s).expect("HWSIM_IO_PREFETCH_FIFO_CONTEXTS must be a list of context IDs"))
+                .unwrap_or_default();
+        let required: std::collections::HashSet<usize> = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_READERS")
+            .ok().map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("required reader manifest"))
+                .expect("required readers must be an array of file IDs")).unwrap_or_default();
+        let required_budget = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_TILES").ok()
+            .map(|s| s.parse().expect("required FIFO capacity must be an integer"))
+            .unwrap_or(512);
+        let mut report = hwsim::hwsim::passes::io_prefetch::insert_required_fifos(
+            &mut all_nodes, &mut safe_packed, &required, required_budget);
+        report.extend(hwsim::hwsim::passes::io_prefetch::insert_with_fifo_modes(
+            &mut all_nodes, &mut safe_packed, budget, &context_budgets, &fifo_contexts, &all_fifo_contexts));
         println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
         std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
     }
