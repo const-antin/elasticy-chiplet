@@ -18,7 +18,6 @@ import HandshakeTypes::*;
 
 typedef Tuple3#(GlobalPortID, UInt#(16), OrderIndex) SchedulerReadyEntry;
 
-typedef 8 MAX_ORDER_WAITING;
 
 // A single-resource, embedded scheduler: one instance lives inside each
 // reconfigurable group and schedules only that group's own physical
@@ -74,7 +73,8 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
 
-    FIFOF#(SchedulerReadyEntry) ready_fifo <- mkSizedFIFOF(valueOf(5));
+    // One pending ready entry per local configuration slot.
+    FIFOF#(SchedulerReadyEntry) ready_fifo <- mkSizedFIFOF(valueOf(num_slots));
 
     Vector#(num_ports, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
         <- replicateM(mkRegFileFull);
@@ -94,12 +94,12 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
     Reg#(OrderIndex) resource_order_level <- mkReg(0);
 
     // Ready entries waiting on an ordering constraint.
-    Vector#(MAX_ORDER_WAITING, Reg#(Maybe#(SchedulerReadyEntry))) order_waiting
+    Vector#(num_slots, Reg#(Maybe#(SchedulerReadyEntry))) order_waiting
         <- replicateM(mkReg(tagged Invalid));
 
     // State machine for promoting entries from order_waiting after the
     // order level advances. Stores the next scan index.
-    Reg#(Maybe#(UInt#(TLog#(MAX_ORDER_WAITING)))) promote_state <- mkReg(tagged Invalid);
+    Reg#(Maybe#(UInt#(TLog#(num_slots)))) promote_state <- mkReg(tagged Invalid);
 
     Reg#(UInt#(16)) order_waiting_count <- mkReg(0);
 
@@ -108,7 +108,7 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
     // Select from current occupancy in the allocating transaction. A cached
     // index can name an occupied slot on consecutive requests, overwriting
     // the earlier entry and permanently blocking ordered configurations.
-    function Maybe#(UInt#(TLog#(MAX_ORDER_WAITING))) free_order_slot();
+    function Maybe#(UInt#(TLog#(num_slots))) free_order_slot();
         return findIndex(is_free_slot, readVReg(order_waiting));
     endfunction
 
@@ -169,7 +169,7 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
                 `DEBUG_SCHEDULER_DISPLAY(("promote_order_waiting: promoted SID ", tpl_1(sre).sid.id));
             end
         end
-        if (scan_idx == fromInteger(valueOf(MAX_ORDER_WAITING) - 1))
+        if (scan_idx == fromInteger(valueOf(num_slots) - 1))
             promote_state <= tagged Invalid;
         else
             promote_state <= tagged Valid (scan_idx + 1);
@@ -304,10 +304,13 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
             presently_mapped <= tagged Valid next_node.sid;
             resource_busy <= True;
             flush_state <= tagged Valid tuple2(sid_slot, 0);
-            if (z >= resource_order_level) begin
-                resource_order_level <= z + 1;
+            // The highest representable order must not wrap back to zero:
+            // other ready configurations may still share that final level.
+            OrderIndex next_level = z == maxBound ? z : z + 1;
+            if (next_level > resource_order_level) begin
+                resource_order_level <= next_level;
                 promote_state <= tagged Valid 0;
-                `DEBUG_SCHEDULER_DISPLAY(("next_config.get: advancing order level to ", z + 1));
+                `DEBUG_SCHEDULER_DISPLAY(("next_config.get: advancing order level to ", next_level));
             end
             return cfg;
         endmethod

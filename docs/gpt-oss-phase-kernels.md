@@ -99,12 +99,21 @@ Hardware lowering of both full model shapes has passed. That is not a physical
 placement or timing result. A small 2×2 smoke graph exceeded one chiplet's IO
 capacity with GRID_N=4 (13 slots needed versus 12 available); the capacity check
 correctly rejected it. The same smoke graph with GRID_N=5 passed packing and inserted all 122 required
-FIFO PMUs at 1024 frames each. Final code generation then rejected a physical
-unit requiring more than the existing 10 scheduler stream IDs. This is an open
-physical scheduling/placement limitation; no slot limit was enlarged or bypassed.
-No complete hardware binary, full-size routed run, bandwidth result, or prefetch
-speedup is claimed for these new kernels yet. Link connection limits remain 20.
+FIFO PMUs at 1024 frames each. The busiest physical unit uses 13 stream IDs.
+The chiplet scheduler default has now been raised from 10 to 16 in hardware
+and compiler, including per-resource ready and order-waiting metadata queues.
+The bounds checks remain active. Explicit FIFO codegen and RMU admission bounds
+now use the physical PMU capacity rather than the old hard-coded 512 limit.
 
-Explicit FIFO code generation and RMU admission use the existing physical
-capacity of 1024 frames. Admission at 1024 and rejection at 1025 were checked
-with `elasticy/test/SCU/elements/run_bounded_capacity.py`.
+The repeated compiler run passes both former limits. It next rejects a
+physical `RetileGather` because hardware layout-aware gather is not implemented;
+this remains open. No complete hardware binary, full-size routed run, bandwidth
+result, or prefetch speedup is claimed for these new kernels yet. Link connection
+limits remain 20 and payload SRAM capacity is unchanged.
+
+Scheduler boundary and preloading regressions can be reproduced with
+`python elasticy/test/Scheduler/run_capacity.py`; the RMU capacity guard checks
+use `python elasticy/test/SCU/elements/run_bounded_capacity.py`. Existing cached
+DAM models are keyed by hardware source hashes, including `Parameters.bsv`, so
+the changed scheduler requires a fresh matching model rather than a cached
+10-slot binary.

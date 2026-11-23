@@ -240,7 +240,8 @@ typedef struct {
 
 `ifdef CHIPLET_SYSTEM
 `ifndef CHIPLET_STREAM_SLOTS
-`define CHIPLET_STREAM_SLOTS 10
+// Per-resource configuration slots for temporally folded phases.
+`define CHIPLET_STREAM_SLOTS 16
 `endif
 typedef `CHIPLET_STREAM_SLOTS MAX_STREAM_IDS_PER_TYPE;
 `else

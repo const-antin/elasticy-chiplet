@@ -32,6 +32,18 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn chiplet_default_matches_hardware_and_accepts_folded_phases() {
+        let capacity=crate::hwsim::elasticy::params::MAX_STREAM_IDS_PER_TYPE as u32;
+        let hardware=include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../elasticy/src/Parameters.bsv"));
+        assert!(hardware.lines().any(|line|line.trim()==format!("`define CHIPLET_STREAM_SLOTS {capacity}")));
+        assert_eq!(capacity,16);
+        let placement=(0..16).map(|id|(id,(23,5))).collect();
+        assert_eq!(allocate_local_stream_ids(16,&placement,capacity).unwrap(),(0..16).collect::<Vec<_>>());
+        let overloaded=(0..17).map(|id|(id,(23,5))).collect();
+        assert!(allocate_local_stream_ids(17,&overloaded,capacity).unwrap_err().contains("capacity 16"));
+    }
+
+    #[test]
     fn local_stream_ids_restart_at_each_location() {
         let placement = HashMap::from([(0, (1, 1)), (1, (1, 4)), (2, (1, 1))]);
         assert_eq!(allocate_local_stream_ids(3, &placement, 10).unwrap(), vec![0, 0, 1]);

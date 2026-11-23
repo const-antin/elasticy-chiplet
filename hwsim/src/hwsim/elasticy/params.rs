@@ -182,7 +182,8 @@ pub const SELECTGEN_ENTRIES: usize = 128;
 pub const SELECTGEN_CHUNK_BITS: usize = 8;
 
 /// `MAX_STREAM_IDS_PER_TYPE`.
-pub const MAX_STREAM_IDS_PER_TYPE: usize = 80;
+// Default CHIPLET_SYSTEM scheduler capacity; payload SRAM is independent.
+pub const MAX_STREAM_IDS_PER_TYPE: usize = 16;
 
 /// `MAX_SCAN_CONTEXTS` — hardware bound on `Select`'s independent control
 /// contexts (one per hardware sub-tile of a `Scan`'s carried state; see
