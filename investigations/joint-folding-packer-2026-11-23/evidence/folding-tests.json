@@ -1,0 +1,41 @@
+{
+  "pid": 2025404,
+  "tests": {
+    "folding_search::tests::": {
+      "returncode": 0,
+      "log": "/home/hossfeld/gptoss-batch16-20261123/folding-window-tests-v3/test-folding_search-tests-.log"
+    },
+    "folding_graph::tests::": {
+      "returncode": 0,
+      "log": "/home/hossfeld/gptoss-batch16-20261123/folding-window-tests-v3/test-folding_graph-tests-.log"
+    },
+    "folding_backend::tests::": {
+      "returncode": 0,
+      "log": "/home/hossfeld/gptoss-batch16-20261123/folding-window-tests-v3/test-folding_backend-tests-.log"
+    },
+    "hwsim::passes::packed_packing::annealer::tests::folding_window_": {
+      "returncode": 0,
+      "log": "/home/hossfeld/gptoss-batch16-20261123/folding-window-tests-v3/test-hwsim-passes-packed_packing-annealer-tests-folding_window_.log"
+    },
+    "hwsim::passes::packed_packing::annealer::tests::singleton_seed_ranking_matches_full_score_with_owners_and_colocation": {
+      "returncode": 0,
+      "log": "/home/hossfeld/gptoss-batch16-20261123/folding-window-tests-v3/test-hwsim-passes-packed_packing-annealer-tests-singleton_seed_ranking_matches_full_score_with_owners_and_colocation.log"
+    }
+  },
+  "scope": "Build an isolated compiler candidate and test concrete window packing.",
+  "stage": "passed",
+  "updated": 1795488496.166148,
+  "child_pid": null,
+  "cpus": [
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47
+  ],
+  "binary_sha256": "c30503805ece3c9801438bea250d1e52ce14315eb5c4d817ec678a33e2e5cbd7",
+  "test": "hwsim::passes::packed_packing::annealer::tests::singleton_seed_ranking_matches_full_score_with_owners_and_colocation"
+}

@@ -1,0 +1,8 @@
+Original complete log SHA256: 291eb4237f203e0c8697e6b2002212c800234cd5e9f22ce12a20e9eb929a3c4c
+    Finished `release` profile [optimized] target(s) in 1m 32s
+     Running unittests src/lib.rs (/home/hossfeld/gptoss-batch16-20261123/df-coroutine-build/target/release/deps/hwsim-84250746c8448964)
+
+running 1 test
+test folding_probe::tests::preserve_actual_io_fifo_but_release_opportunistic_io_host ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 738 filtered out; finished in 0.02s
