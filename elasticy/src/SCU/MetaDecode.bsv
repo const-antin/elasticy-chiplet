@@ -85,6 +85,11 @@ function MetaInstruction decodeMetaInstruction(ReconfigurableMetaUnitConfig cfg)
         end
         tagged Tag_Select .x: begin
             c.flow = MetaContexts; c.parameters[0] = x.num_contexts == 0 ? 1 : extend(x.num_contexts);
+`ifdef PMU_SCAN
+            c.parameters[1] = x.autonomous ? 1 : 0;
+            c.parameters[2] = x.invocation_count;
+            c.parameters[3] = zeroExtend(x.trip_count);
+`endif
             c.fill = x.init_data; c.initial_st = x.init_st; c.initial_tst = x.init_t_st;
         end
         tagged Tag_Printer .x: begin end

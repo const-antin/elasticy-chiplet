@@ -53,7 +53,11 @@ endfunction
 
 // GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
 
+`ifdef PMU_SCAN
+typedef 15 NUM_STAGES;
+`else
 typedef 5 NUM_STAGES;
+`endif
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
@@ -167,7 +171,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
     // Data into output: output_fifo -> output_handshakes
-    let output_fifo = internal_fifos[5];
+    let output_fifo = internal_fifos[valueOf(NUM_STAGES)];
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
     // Default True keeps legacy callers unchanged. Hybrid wrappers include
@@ -195,6 +199,27 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
+`ifdef PMU_SCAN
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighbor_flags);
+    rule drive_pmu1_credit_grants;
+        pmu1.offchip_read_credit_grant(oc_rd_grant_w);
+        pmu1.offchip_write_credit_grant(oc_wr_grant_w);
+    endrule
+    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1],internal_fifos[2],id,1);
+    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2],internal_fifos[3],id,2);
+    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[4],internal_fifos[5],id,4);
+    let mu4 <- mkReconfigurableMetaUnit(internal_fifos[6],internal_fifos[7],id,6);
+    let mu5 <- mkReconfigurableMetaUnit(internal_fifos[8],internal_fifos[9],id,8);
+    let mu6 <- mkReconfigurableMetaUnit(internal_fifos[10],internal_fifos[11],id,10);
+    let mu7 <- mkReconfigurableMetaUnit(internal_fifos[13],internal_fifos[14],id,13);
+    let mu8 <- mkReconfigurableMetaUnit(internal_fifos[14],internal_fifos[15],id,14);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3],internal_fifos[4],id,3);
+    let cu2 <- mkReconfigurableComputeUnit(internal_fifos[5],internal_fifos[6],id,5);
+    let cu3 <- mkReconfigurableComputeUnit(internal_fifos[7],internal_fifos[8],id,7);
+    let cu4 <- mkReconfigurableComputeUnit(internal_fifos[9],internal_fifos[10],id,9);
+    let cu5 <- mkReconfigurableComputeUnit(internal_fifos[11],internal_fifos[12],id,11);
+    let cu6 <- mkReconfigurableComputeUnit(internal_fifos[12],internal_fifos[13],id,12);
+`else
     let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighbor_flags);
 
     rule drive_pmu1_credit_grants;
@@ -207,6 +232,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
 
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
 
+`endif
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
     function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
@@ -259,6 +285,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         && mu1.all_outputs_end_token_dequeued()
         && mu2.all_outputs_end_token_dequeued()
         && mu3.all_outputs_end_token_dequeued()
+`ifdef PMU_SCAN
+        && mu4.all_outputs_end_token_dequeued()
+        && mu5.all_outputs_end_token_dequeued()
+        && mu6.all_outputs_end_token_dequeued()
+        && mu7.all_outputs_end_token_dequeued()
+        && mu8.all_outputs_end_token_dequeued()
+        && cu2.all_outputs_end_token_dequeued()
+        && cu3.all_outputs_end_token_dequeued()
+        && cu4.all_outputs_end_token_dequeued()
+        && cu5.all_outputs_end_token_dequeued()
+        && cu6.all_outputs_end_token_dequeued()
+
+`endif
         && cu1.all_outputs_end_token_dequeued());
         scheduler.put_done();
         done_sent <= True;
@@ -507,7 +546,36 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         mu1.set_new_config(cfg.mu1, new_id.sid);
         mu2.set_new_config(cfg.mu2, new_id.sid);
         mu3.set_new_config(cfg.mu3, new_id.sid);
+`ifndef PMU_SCAN
         cu1.set_new_config(cfg.cu1);
+`endif
+`ifdef PMU_SCAN
+        if (cfg.scan matches tagged Valid .sc) begin
+            cu1.set_new_config(cfg.cu1);
+            mu4.set_new_config(sc.mu4,new_id.sid);
+            mu5.set_new_config(sc.mu5,new_id.sid);
+            mu6.set_new_config(sc.mu6,new_id.sid);
+            mu7.set_new_config(sc.mu7,new_id.sid);
+            mu8.set_new_config(sc.mu8,new_id.sid);
+            cu2.set_new_config(sc.cu2);
+            cu3.set_new_config(sc.cu3);
+            cu4.set_new_config(sc.cu4);
+            cu5.set_new_config(sc.cu5);
+            cu6.set_new_config(sc.cu6);
+        end else begin
+            cu1.set_new_config(tagged Invalid);
+            cu2.set_new_config(cfg.cu1);
+            mu4.set_new_config(tagged Invalid,new_id.sid);
+            mu5.set_new_config(tagged Invalid,new_id.sid);
+            mu6.set_new_config(tagged Invalid,new_id.sid);
+            mu7.set_new_config(tagged Invalid,new_id.sid);
+            mu8.set_new_config(tagged Invalid,new_id.sid);
+            cu3.set_new_config(tagged Invalid);
+            cu4.set_new_config(tagged Invalid);
+            cu5.set_new_config(tagged Invalid);
+            cu6.set_new_config(tagged Invalid);
+        end
+`endif
         // A passthrough bufferize is a fixed "ingress" absorber for a
         // credit-less cross-chip stream: its producer (the source-side egress)
         // forwards data to this static location with no request/response, so the

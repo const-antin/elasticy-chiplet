@@ -106,7 +106,12 @@ function Bool validMetaInstruction(MetaInstruction c);
                 Bit#(NUM_PORTS) selectors = truncate(pack(c.parameters[2]));
                 ok = ok && c.parameters[2] <= 3 && ins == (3 | (selectors << 2));
             end
-            MetaContexts: ok = ok && ins == 7;
+            MetaContexts: begin
+                if (c.parameters[1] == 1) ok = ok && ins == 2 &&
+                    lanes > 0 && lanes <= 256 && c.parameters[2] > 0 &&
+                    c.parameters[2] % lanes == 0 && c.parameters[3] > 0 && c.parameters[3] <= 65535;
+                else ok = ok && c.parameters[1] == 0 && ins == 7;
+            end
             default: ok = False;
         endcase
         if (c.flow == MetaMerge || c.flow == MetaContexts)

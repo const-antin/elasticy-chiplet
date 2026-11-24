@@ -77,7 +77,26 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
 
     rule evaluate(!reconfiguring && configured);
         let headers = map(metaHeader, readVReg(input_bits));
+        // Internal Select controls contain no tile storage. r5 counts only
+        // jointly committed init emissions; output stalls cannot advance it.
+        Bool autonomous = instruction.flow == MetaContexts && instruction.parameters[1] == 1;
+        if (autonomous) begin
+            MetaHeader control = headers[0];
+            control.valid = True; control.tile_payload = True;
+            control.data_token = state.r[5] < instruction.parameters[2];
+            control.end_token = !control.data_token;
+            control.low = instruction.parameters[3];
+            control.id = state.saved_id; control.st = 0; control.tst = 0;
+            headers[0] = control; headers[2] = control;
+        end
         MetaDecision d = metaControl(instruction, state, headers);
+        if (autonomous) begin
+            if (d.valid && !d.terminal && d.consume[0] == 1)
+                d.next_state.r[5] = state.r[5] + 1;
+            // Virtual controls never acknowledge a physical input lane.
+            d.consume = d.consume & 2;
+            d.idle_consume = d.idle_consume & 2;
+        end
         // Select requires a positive trip count shared by the contexts of
         // an interleaved round. Reject malformed input before any recipient
         // can observe an initial value or acknowledge the trigger.
