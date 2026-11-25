@@ -87,7 +87,7 @@ module mkSchedulerLastSlotTest(Empty);
 endmodule
 // Load every slot before running: an undersized index/table would alias
 // earlier configurations and is caught when those configurations dispatch.
-module mkSchedulerAllSlotsCase#(Bool readyAtLoad, Bool ordered)(Empty);
+module mkSchedulerAllSlotsCase#(Bool readyAtLoad, Bool ordered, Bool distinctLevels)(Empty);
     Location loc = Location { x: 1, y: 0 };
     Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) sched <- mkSchedulerCore(loc);
     Reg#(UInt#(16)) sid <- mkReg(0);
@@ -97,7 +97,7 @@ module mkSchedulerAllSlotsCase#(Bool readyAtLoad, Bool ordered)(Empty);
             io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
             id: StreamID { id: id, compute_type: ComputeType_IO },
             ready: False, targets: replicate(tagged Invalid),
-            placement: tagged Valid loc, order_index: ordered ? truncate(id >> 1) : 0 };
+            placement: tagged Valid loc, order_index: ordered ? (distinctLevels ? truncate(id) : truncate(id >> 1)) : 0 };
     endfunction
     function RequestChannel request(UInt#(16) id);
         return tagged Tag_Request RequestType {
@@ -116,7 +116,8 @@ module mkSchedulerAllSlotsCase#(Bool readyAtLoad, Bool ordered)(Empty);
             if (!readyAtLoad) sched.put_request(request(sid));
             action
                 let actual <- sched.next_config.get();
-                if (actual.id != cfg(sid).id) begin
+                if (actual.id != cfg(sid).id || actual.order_index != cfg(sid).order_index
+                    || (distinctLevels && zeroExtend(actual.order_index) != sid)) begin
                     $display("FAIL: aliased scheduler config expected=%0d actual=%0d",sid,actual.id.id);
                     $finish(1);
                 end
@@ -137,14 +138,18 @@ module mkSchedulerAllSlotsCase#(Bool readyAtLoad, Bool ordered)(Empty);
 endmodule
 (* synthesize *)
 module mkSchedulerAllSlotsTest(Empty);
-    mkSchedulerAllSlotsCase(False, False);
+    mkSchedulerAllSlotsCase(False, False, False);
 endmodule
 (* synthesize *)
 module mkSchedulerAllReadySlotsTest(Empty);
-    mkSchedulerAllSlotsCase(True, False);
+    mkSchedulerAllSlotsCase(True, False, False);
 endmodule
 (* synthesize *)
 module mkSchedulerAllOrderedSlotsTest(Empty);
-    mkSchedulerAllSlotsCase(True, True);
+    mkSchedulerAllSlotsCase(True, True, False);
+endmodule
+(* synthesize *)
+module mkSchedulerSixteenOrderLevelsTest(Empty);
+    mkSchedulerAllSlotsCase(True, True, True);
 endmodule
 endpackage

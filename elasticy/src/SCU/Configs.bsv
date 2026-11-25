@@ -13,7 +13,13 @@ typeclass HasPlacement#(type t);
     function Maybe#(Location) getPlacement(t x);
 endtypeclass
 
+// One ordered configuration per existing chiplet scheduler slot.
+// Keep the legacy non-chiplet encoding unchanged.
+`ifdef CHIPLET_SYSTEM
+typedef TSub#(MAX_STREAM_IDS_PER_TYPE, 1) MAX_ORDER_LEVEL;
+`else
 typedef 4 MAX_ORDER_LEVEL;
+`endif
 typedef UInt#(TLog#(TAdd#(MAX_ORDER_LEVEL, 1))) OrderIndex;
 
 typeclass HasOrderIndex#(type t);

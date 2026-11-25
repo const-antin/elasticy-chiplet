@@ -1,5 +1,49 @@
 # Chiplet annealer experiment — 2026-09-08
 
+## 2026-11-24: hardware-aware hierarchy and parallel local placement
+
+With `HWSIM_HIERARCHICAL=1`, the topology records two distinct locations:
+`comm_offset=(0,local_width-1)` is the reserved-column **transport address**;
+`gateway_offset=(0,0)` is the **physical local-mesh attachment**. These match
+`hybridRoute`/`hybridNextHop` in `HybridVCTypes.bsv` and `gatewayAt` in
+`ModernHeteroSystem.bsv`. Local endpoints route XY to the gateway, traverse one
+attachment to COMM, follow upper XY links, then use the destination attachment
+and local mesh. A local COMM endpoint also uses the attachment; it is not a
+router on the right edge of the local mesh. Intermediate chiplets consume only
+upper links. Same-chiplet ordinary endpoints retain direct local XY routing.
+
+Use `HWSIM_CHIPLET_ANNEAL_MODE=two_stage`, `HWSIM_ANNEAL_ITERS=100000`,
+`HWSIM_CHIPLET_COARSE_PERCENT=10`, and `HWSIM_CHIPLET_LOCAL_WORKERS=16`.
+The coarse stage gets 10,000 proposals. Each chiplet containing movable phase
+groups then gets **90,000 proposals of its own**, concurrently. Empty chiplets
+need no search. Thus a phase active on all 16 chiplets makes 1,450,000 proposals,
+not 100,000 total. Calibration proposals are additional and are not accepted
+search steps. Both stages retain three cooling epochs (two reheats).
+
+The coarse score uses upper links, including fixed-endpoint connections. The
+local stage freezes every chiplet assignment and COMM location. Remote endpoints
+become fixed COMM aliases; local meshes and gateway attachments are disjoint
+between workers. Each worker has a seed allocated in sorted chiplet order, so
+changing thread count does not change its random sequence. All fixed carried
+buffers participate in routing costs throughout the search. Type, occupancy,
+ownership and co-location constraints remain enforced.
+
+Workers minimize `(peak excess over one, total excess over one, weighted hops)`.
+Because the global peak is not additive, candidate local results are merged in
+deterministic order only when the full global tuple does not worsen. This is a
+heuristic and can reject locally useful tradeoffs; it is not a global optimum
+claim. Upper link usage is checked unchanged after the local stage.
+
+`HWSIM_PLACER_TRACE_PROGRESS=1` emits coarse `CHIPLET_PROGRESS`, per-chiplet
+`CHIPLET_LOCAL_PROGRESS`, merge decisions and actual per-chiplet budgets.
+Per-chiplet records include measured timestamps, seeds, temperatures and best
+scores; parallel curves must not be presented as one sequential global history.
+Placement JSON exports separate `local`, `gateway`, and `upper` link classes for
+initial and final states. Counts are static logical connections, not tile/cycle
+throughput or DRAM utilization. Audit the 20-connections-per-link limit before
+hardware execution; optimization does not silently enlarge that limit.
+
+
 ## Follow-up: shard-only coarse graph and floating shared outputs
 
 `Linear_Spatial(..., chiplet_float_output=True)` leaves shared reassembly and

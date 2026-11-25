@@ -320,7 +320,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 rank: *rank as u8,
             })
         }
-        MetaCfg::SelectMeta {
+        MetaCfg::SelectMeta { static_scan,
             trigger_input_idx,
             ctr_max_input_idx,
             feedback_input_idx,
@@ -331,6 +331,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
             num_contexts,
             index_output_idx,
         } => {
+            assert!(static_scan.is_none(), "autonomous Scan PMU requires the BSV/DAM hardware backend");
             ReconfigurableMetaUnitConfig::Select(SelectConfig {
                 trigger_input_idx: *trigger_input_idx as usize,
                 ctr_max_input_idx: *ctr_max_input_idx as usize,

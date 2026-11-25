@@ -1,3 +1,5 @@
+#[path = "chiplet_placer/parallel_local.rs"]
+mod parallel_local;
 use super::*;
 use crate::hwsim::graph::nodes::ChipletPlacement;
 use rand::seq::SliceRandom;
@@ -26,7 +28,7 @@ pub(super) fn traffic_cost(problem: &PlacementProblem, state: &PlacementState) -
 
 /// Used for partial initialization and every proposal; complete validation additionally
 /// requires all groups to be present. Chiplet ownership is independent of contexts.
-fn legal(problem: &PlacementProblem, state: &PlacementState, complete: bool) -> bool {
+pub(super) fn legal(problem: &PlacementProblem, state: &PlacementState, complete: bool) -> bool {
     let mut owners = problem
         .fabric
         .chiplets
@@ -459,7 +461,7 @@ fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> Placement
 }
 
 /// Swap complete position occupancies, preserving context co-location partners.
-fn swap_positions(state: &mut PlacementState, a: (usize, usize), b: (usize, usize)) {
+pub(super) fn swap_positions(state: &mut PlacementState, a: (usize, usize), b: (usize, usize)) {
     let aa = state.groups_at(a.0, a.1).to_vec();
     let bb = state.groups_at(b.0, b.1).to_vec();
     for &g in aa.iter().chain(&bb) {
@@ -758,7 +760,7 @@ impl IncrementalCost {
             incident.entry(e.dst).or_default().push(i);
         }
         let mut result = Self {
-            maps: vec![CongestionMap::new(); p.num_clusters().max(1)],
+            maps: vec![CongestionMap::for_fabric(&p.fabric); p.num_clusters().max(1)],
             wl: vec![0; p.num_clusters().max(1)],
             clusters,
             incident,
@@ -864,7 +866,8 @@ struct PhysicalObjective {
 }
 impl PhysicalObjective {
     fn new(p: &PlacementProblem) -> Self {
-        let diameter = (p.fabric.rows() - 1 + p.fabric.cols() - 1) as u64;
+        let mut diameter = (p.fabric.rows() - 1 + p.fabric.cols() - 1) as u64;
+        if let Some(t)=&p.fabric.chiplets { if t.comm_offset.is_some() { diameter=diameter.max((2*(t.local_height+t.local_width-2)+t.grid_x+t.grid_y) as u64); } }
         let channels = p.connections.iter().map(|e| e.weight as u64).sum::<u64>();
         Self {
             bound: channels * diameter * p.num_clusters().max(1) as u64,
@@ -924,7 +927,7 @@ fn coarse_score(p: &PlacementProblem, s: &PlacementState) -> (u64, u64, u64) {
     for edges in p.connections_per_cluster() {
         let mut map = CongestionMap::new();
         for e in edges {
-            if !owned.contains(&e.src) || !owned.contains(&e.dst) {
+            if p.fabric.chiplets.as_ref().is_none_or(|t|t.comm_offset.is_none()) && (!owned.contains(&e.src) || !owned.contains(&e.dst)) {
                 continue;
             }
             let a = p.fabric.chiplet_at(s.pos[&e.src]);
@@ -938,7 +941,7 @@ fn coarse_score(p: &PlacementProblem, s: &PlacementState) -> (u64, u64, u64) {
     (peak, overlap, wire)
 }
 
-/// Half the search budget for macro placement, half for internal refinement.
+/// Chiplet assignment followed by local macro placement with a configurable budget split.
 /// Reset best-state tracking at the boundary: the two objectives are different.
 /// No joint moves follow, so stage-two results retain stage-one assignments.
 fn stage_energy(score: (u64, u64, u64), coarse: bool, physical_energy: f64) -> f64 {
@@ -951,6 +954,19 @@ fn stage_energy(score: (u64, u64, u64), coarse: bool, physical_energy: f64) -> f
     }
 }
 
+/// Integer allocation conserves the requested proposal budget, including small
+/// budgets and usize::MAX. The local stage receives the rounding remainder.
+fn split_stage_budget(iterations: usize, coarse_percent: usize) -> [usize; 2] {
+    assert!(coarse_percent <= 100, "HWSIM_CHIPLET_COARSE_PERCENT must be in 0..=100");
+    let coarse = (iterations / 100) * coarse_percent
+        + ((iterations % 100) * coarse_percent) / 100;
+    [coarse, iterations - coarse]
+}
+
+fn anchors_unchanged(config: &AnnealConfig, s: &PlacementState)->bool {
+    config.fixed_positions.iter().all(|(g,p)|s.pos.get(g)==Some(p))
+}
+
 fn two_stage(
     p: &PlacementProblem,
     config: &AnnealConfig,
@@ -959,6 +975,14 @@ fn two_stage(
 ) -> PlacementResult {
     let start = std::time::Instant::now();
     let iterations = super::iteration_budget(config);
+    let coarse_percent = std::env::var("HWSIM_CHIPLET_COARSE_PERCENT")
+        .map(|v| v.parse::<usize>().expect("HWSIM_CHIPLET_COARSE_PERCENT must be an integer in 0..=100"))
+        .unwrap_or(50);
+    let stage_budgets = split_stage_budget(iterations, coarse_percent);
+    println!("CHIPLET_BUDGET {}", serde_json::json!({
+        "total":iterations,"coarse_percent":coarse_percent,
+        "coarse":stage_budgets[0],"internal":stage_budgets[1],"internal_budget_scope":"per_chiplet for hierarchical parallel stage"}));
+    let trace_progress = std::env::var("HWSIM_PLACER_TRACE_PROGRESS").as_deref() == Ok("1");
     let moves = MoveSpace::new(p);
     let objective = PhysicalObjective::new(p);
     let physical_score = |s: &PlacementState| objective.evaluate(&IncrementalCost::new(p, s));
@@ -967,6 +991,14 @@ fn two_stage(
     let mut iter = 0;
     let mut history = vec![(0, initial_cost)];
     for stage in 0..2 {
+        if stage==1 && p.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) {
+            let workers=std::env::var("HWSIM_CHIPLET_LOCAL_WORKERS").map(|v|v.parse::<usize>().expect("invalid local worker count"))
+                .unwrap_or_else(|_|std::thread::available_parallelism().map_or(1,|n|n.get()));
+            state=parallel_local::run(p,&state,stage_budgets[1],rng,config,start,workers,trace_progress);
+            iter+=stage_budgets[1];let final_score=physical_score(&state);history.push((iter,objective.score(final_score)));
+            println!("CHIPLET_STAGE {}",serde_json::json!({"stage":"internal","objective":final_score,"proposals":stage_budgets[1],"elapsed_seconds":start.elapsed().as_secs_f64(),"parallel":true,"budget_scope":"per_chiplet"}));
+            continue;
+        }
         let coarse = stage == 0;
         let score = |s: &PlacementState| {
             if coarse {
@@ -980,7 +1012,7 @@ fn two_stage(
         let mut best = current;
         let mut best_state = state.clone();
         let stage_start = iter;
-        let stage_limit = if coarse { iterations / 2 } else { iterations };
+        let stage_limit = stage_start + stage_budgets[stage];
         let frozen: HashMap<_, _> = state
             .pos
             .iter()
@@ -992,11 +1024,11 @@ fn two_stage(
             .map(|(&g, &pos)| (g, p.fabric.chiplet_at(pos)))
             .collect();
         let mut deltas = Vec::new();
-        if iterations > 0 && !p.groups.is_empty() {
+        if stage_budgets[stage] > 0 && !p.groups.is_empty() {
             for _ in 0..64 {
                 let mut trial = state.clone();
                 moves.stage_propose(p, &mut trial, rng, coarse);
-                if legal(p, &trial, true) {
+                if legal(p, &trial, true) && anchors_unchanged(config, &trial) {
                     let trial_score = score(&trial);
                     let delta = stage_energy(trial_score, coarse, objective.score(trial_score))
                         - stage_energy(current, coarse, objective.score(current));
@@ -1011,15 +1043,36 @@ fn two_stage(
         } else {
             deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln()
         };
+        // Diagnostic only: no RNG draws, score recomputation or proposal changes.
+        let trace = |event: &str, iteration: usize, epoch: usize, temperature: f64,
+                     current: (u64,u64,u64), best: (u64,u64,u64)| {
+            if trace_progress {
+                println!("CHIPLET_PROGRESS {}", serde_json::json!({
+                    "event":event,"stage":if coarse {"coarse"} else {"internal"},
+                    "iteration":iteration,"stage_iteration":iteration-stage_start,
+                    "stage_budget":stage_limit-stage_start,"epoch":epoch,
+                    "temperature":temperature,"initial_temperature":hot,"minimum_temperature":config.t_min,
+                    "elapsed_seconds":start.elapsed().as_secs_f64(),"current":current,"best":best,
+                    "objective":"peak_excess_over_one,total_excess_over_one,channel_hops",
+                    "scope":"all search edges including fixed anchors"}));
+            }
+        };
         let mut epoch = 0;
+        let mut last_temperature = hot;
+        trace("stage_start", iter, epoch, hot, current, best);
         while !p.groups.is_empty() && iter < stage_limit {
             let fraction = (iter - stage_start) as f64 / (stage_limit - stage_start) as f64;
             let (next_epoch, temperature) = reheat_schedule(fraction, hot, config.t_min);
-            if next_epoch != epoch {
+            last_temperature = temperature;
+            let reheated = next_epoch != epoch;
+            if reheated {
                 state = best_state.clone();
                 current = best;
                 cache = IncrementalCost::new(p, &state);
                 epoch = next_epoch;
+            }
+            if reheated || (iter-stage_start) % 100 == 0 {
+                trace(if reheated {"reheat"} else {"sample"}, iter, epoch, temperature, current, best);
             }
             let mut candidate = state.clone();
             moves.stage_propose(p, &mut candidate, rng, coarse);
@@ -1031,7 +1084,7 @@ fn two_stage(
             {
                 continue;
             }
-            if candidate.pos == state.pos || !legal(p, &candidate, true) {
+            if candidate.pos == state.pos || !legal(p, &candidate, true) || !anchors_unchanged(config, &candidate) {
                 continue;
             }
             let trial = if coarse {
@@ -1048,11 +1101,13 @@ fn two_stage(
                 if trial < best {
                     best = trial;
                     best_state = state.clone();
+                    trace("improvement", iter, epoch, temperature, current, best);
                 }
             } else if !coarse {
                 cache.transition(p, &candidate, &state);
             }
         }
+        trace("stage_end", iter, epoch, last_temperature, current, best);
         state = best_state;
         assert!(legal(p, &state, true));
         if !coarse {
@@ -1088,6 +1143,7 @@ fn two_stage(
 pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
     let mut rng = placer_rng();
     let mut state = initial(problem, &mut *rng);
+    if problem.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) { place_fixed_endpoints(problem, config, &mut state); }
     assert!(legal(problem, &state, true));
     if std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").as_deref() == Ok("two_stage") {
         return two_stage(problem, config, state, &mut *rng);
@@ -1203,7 +1259,7 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             if !moves.guided(problem, &mut candidate, &mut *rng) {
                 moves.propose(problem, &mut candidate, &mut *rng);
             }
-            if legal(problem, &candidate, true) {
+            if legal(problem, &candidate, true) && anchors_unchanged(config,&candidate) {
                 let mut touched: Vec<_> = problem
                     .groups
                     .iter()
@@ -1275,7 +1331,7 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         if candidate.pos == state.pos {
             noops += 1;
         }
-        if !legal(problem, &candidate, true) {
+        if !legal(problem, &candidate, true) || !anchors_unchanged(config,&candidate) {
             continue;
         }
         valid += 1;
@@ -1431,7 +1487,7 @@ mod tests {
         std::fs::write(out, serde_json::to_string_pretty(&output).unwrap()).unwrap();
     }
 
-    fn problem(shards: u32) -> PlacementProblem {
+    pub(super) fn problem(shards: u32) -> PlacementProblem {
         let groups: Vec<_> = (0..shards)
             .flat_map(|shard| {
                 [TileType::IO, TileType::MMU]
@@ -1845,6 +1901,28 @@ mod tests {
         let a = p.fabric.chiplet_at(s.pos[&0]);
         let b = p.fabric.chiplet_at(s.pos[&6]);
         assert_eq!(a.0.abs_diff(b.0) + a.1.abs_diff(b.1), 1);
+    }
+
+    #[test]
+    fn stage_budget_split_conserves_proposals_and_handles_boundaries() {
+        assert_eq!(split_stage_budget(100_000, 10), [10_000, 90_000]);
+        assert_eq!(split_stage_budget(100_000, 50), [50_000, 50_000]);
+        assert_eq!(split_stage_budget(3, 10), [0, 3]);
+        assert_eq!(split_stage_budget(3, 50), [1, 2]);
+        for n in [0, 1, 99, 100, 100_001, usize::MAX] {
+            assert_eq!(split_stage_budget(n, 0), [0, n]);
+            assert_eq!(split_stage_budget(n, 100), [n, 0]);
+            for percent in 0..=100 {
+                let [a,b] = split_stage_budget(n, percent);
+                assert_eq!(a.checked_add(b), Some(n));
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "HWSIM_CHIPLET_COARSE_PERCENT must be in 0..=100")]
+    fn stage_budget_split_rejects_out_of_range_percentage() {
+        split_stage_budget(100_000, 101);
     }
 
     #[test]

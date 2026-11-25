@@ -63,6 +63,8 @@ pub struct PackingResult {
 
 struct Problem<'a> {
     ctx: GraphPackingCtx<'a>,
+    scan_hot_channels: HashSet<ChannelID>,
+    scan_contexts: HashSet<usize>,
     port_checker: port_assignment::CandidatePortChecker<'a>,
     templates: Vec<GroupTemplate>,
     edges: Vec<(usize, usize)>,
@@ -174,6 +176,10 @@ impl<'a> Problem<'a> {
             }
         }
         Self {
+            scan_contexts: crate::hwsim::passes::placer::scan_traffic::contexts(),
+            scan_hot_channels: crate::hwsim::passes::placer::scan_traffic::volumes(nodes,true).unwrap_or_default().into_iter()
+                .filter(|(_,v)| *v>=std::env::var("HWSIM_SCAN_TARGET_CYCLES").unwrap_or_else(|_|"4096".into()).parse::<u64>().expect("scan target cycles"))
+                .map(|(c,_)|c).collect(),
             port_checker: port_assignment::CandidatePortChecker::new(nodes),
             ctx,
             templates: hardware_groups(),
@@ -404,6 +410,14 @@ impl<'a> Problem<'a> {
         {
             let topo = internal_topo_order(&self.ctx, &ids);
             for (template, tpl) in self.templates.iter().enumerate() {
+                // Reserve the single dedicated PSG for its assigned collective.
+                // Otherwise spare arithmetic slots can seed several PSG groups
+                // and consume the broadcast's only physical location.
+                if tpl.types.contains(&NodeType::Collective)
+                    && !ids.iter().any(|&i| self.ctx.node_types[i] == NodeType::Collective) {
+                    continue;
+                }
+                if tpl.name=="PMU_SCAN" && !ids.iter().any(|&i|self.ctx.graph[i].as_any().is::<crate::hwsim::graph::nodes::Select>()) {continue;}
                 if anchors==1 && tpl.name!="MATMUL_2BUF_1BUF" {continue;}
                 if self
                     .capacity
@@ -435,7 +449,7 @@ impl<'a> Problem<'a> {
                                     .is_none_or(|consumer| consumer >= stage)
                         })
                     });
-                    if !forward {
+                    if !forward && tpl.name != "COMM" && tpl.name != "PMU_SCAN" {
                         continue;
                     }
                     if self.port_checker.fits(
@@ -482,6 +496,55 @@ impl<'a> Problem<'a> {
             }
         }
         true
+    }
+
+    /// Two saturated logical streams between the same physical PSG pair
+    /// inevitably share the first and last directed network links.
+    fn scan_collisions(&self, groups:&[Group])->Vec<(usize,usize)> {
+        if self.scan_hot_channels.is_empty(){return Vec::new();}
+        let mut owner=vec![usize::MAX;self.ctx.graph.len()];
+        for (g,group) in groups.iter().enumerate(){for &n in &group.nodes{owner[n]=g;}}
+        let mut pairs=BTreeMap::<_,usize>::new();
+        for &ch in &self.scan_hot_channels {
+            let (Some(&a),Some(&b))=(self.ctx.channel_producers.get(&ch),self.ctx.channel_consumers.get(&ch))else{continue};
+            if !self.ctx.graph[a].get_meta().context.is_some_and(|c| self.scan_contexts.contains(&c)){continue;}
+            if owner[a]!=owner[b] {*pairs.entry((owner[a],owner[b])).or_default()+=1;}
+        }
+        pairs.into_iter().filter(|(_,n)|*n>1).map(|(p,_)|p).collect()
+    }
+
+    fn repair_scan_contention(&mut self, groups:&mut Vec<Group>, reserved:&HashSet<usize>)->Result<(),String>{
+        for _ in 0..256 {
+            let bad=self.scan_collisions(groups);if bad.is_empty(){return Ok(());}
+            let capacity=self.score(groups).overflow;
+            let (a,b)=bad[0];let mut replacement=None;
+            'search: for src in [a,b] {
+                if groups[src].nodes.len()<2 || groups[src].nodes.iter().any(|n|reserved.contains(n)){continue;}
+                for n in groups[src].nodes.clone() {
+                    if !self.can_extract_node(n){continue;}
+                    let left:Vec<_>=groups[src].nodes.iter().copied().filter(|i|*i!=n).collect();
+                    let lefts=self.layouts(left);
+                    let candidates:Vec<_>=groups.iter().enumerate().filter(|(g,v)|*g!=src
+                        && !v.nodes.iter().any(|i|reserved.contains(i))
+                        && self.phase[v.nodes[0]]==self.phase[n]
+                        && self.ctx.graph[v.nodes[0]].get_meta().chiplet_placement==self.ctx.graph[n].get_meta().chiplet_placement)
+                        .map(|(g,_)|g).collect();
+                    for dst in candidates {
+                        let mut right=groups[dst].nodes.clone();right.push(n);
+                        let rights=self.layouts(right);
+                        for l in &lefts { for r in &rights {
+                            let mut trial=groups.clone();trial[src]=l.clone();trial[dst]=r.clone();
+                            if self.scan_collisions(&trial).len()>=bad.len(){continue;}
+                            if self.score(&trial).overflow>capacity {continue;}
+                            eprintln!("SCAN_PACK_REPAIR move node {} group {} -> {}; duplicate full-rate pairs {} -> {}",n,src,dst,bad.len(),self.scan_collisions(&trial).len());
+                            replacement=Some(trial);break 'search;
+                        }}
+                    }
+                }
+            }
+            *groups=replacement.ok_or_else(||format!("cannot eliminate full-rate scan pair {a}->{b} without capacity/port violation"))?;
+        }
+        Err("scan packing repair exceeded bounded budget".into())
     }
 
     fn score(&self, groups: &[Group]) -> Score {
@@ -541,7 +604,7 @@ impl<'a> Problem<'a> {
                         !internal_tokens.contains(ch)
                             && self.ctx.channel_consumers.get(ch).is_some_and(|&dst| {
                                 node_group[src] != node_group[dst]
-                                    || node_stage[src] >= node_stage[dst]
+                                    || (groups.get(node_group[src]).is_none_or(|g| !port_assignment::is_comm(&self.templates[g.template].types)) && node_stage[src] >= node_stage[dst])
                             })
                     })
                     .count()
@@ -629,7 +692,14 @@ fn load_snapshot(p: &mut Problem, atomic: &[Group], value: &serde_json::Value) -
     if value["version"].as_u64()!=Some(1) {return Err("unsupported packing snapshot version".into());}
     let expected=snapshot_identity(p,atomic);
     let actual=value["identity"].clone();
-    if actual!=expected {return Err("packing snapshot graph/phase/reservation/core identity mismatch".into());}
+    if actual!=expected {
+        if let Some(path)=std::env::var_os("HWSIM_PACK_IDENTITY_DIAGNOSTIC") {
+            std::fs::write(path,serde_json::to_vec_pretty(&expected).unwrap()).map_err(|e|e.to_string())?;
+        }
+        let fields: Vec<_> = expected.as_object().unwrap().iter()
+            .filter(|(key,v)| actual.get(*key) != Some(*v)).map(|(key,_)| key.as_str()).collect();
+        return Err(format!("packing snapshot graph/phase/reservation/core identity mismatch in {}", fields.join(", ")));
+    }
     let mut groups=Vec::new();
     for entry in value["groups"].as_array().ok_or("missing groups")? {
         let ids:Vec<usize>=serde_json::from_value(entry["nodes"].clone()).map_err(|e|e.to_string())?;
@@ -643,6 +713,43 @@ fn load_snapshot(p: &mut Problem, atomic: &[Group], value: &serde_json::Value) -
     if ids!=(0..p.ctx.graph.len()).collect::<Vec<_>>() {return Err("snapshot nodes must occur exactly once".into());}
     if atomic.iter().any(|a|!groups.contains(a)) {return Err("snapshot changed an atomic GEMM core".into());}
     Ok(groups)
+}
+
+/// Validate an explicitly requested post-boundary regrouping with normal
+/// template, convexity, ownership and physical lane checks. Unchanged groups
+/// retain phase-boundary legality established by phase_concat.
+pub fn scan_template_layout_options(nodes: &NodeVec, original: &PackedGroups,
+    requested: &[(String, Vec<usize>)]) -> Vec<serde_json::Value> {
+    let mut p=Problem::new(nodes,&crate::hwsim::passes::fabric::default_fabric(),&[]);
+    requested.iter().map(|(name,ids)| {
+        let mut layouts=p.layouts(ids.clone());
+        if original.iter().any(|(t,old,_)|t==name&&old==ids) {
+            let template=p.templates.iter().position(|t|t.name==*name).unwrap();
+            if !layouts.iter().any(|g|g.template==template) {layouts.push(Group{nodes:ids.clone(),template});}
+        }
+        serde_json::json!(layouts.iter().map(|g|serde_json::json!({"template":p.templates[g.template].name,"nodes":g.nodes})).collect::<Vec<_>>())
+    }).collect()
+}
+
+pub fn validate_scan_template_groups(nodes: &NodeVec, original: &PackedGroups,
+    requested: &[(String, Vec<usize>)]) -> Result<PackedGroups,String> {
+    let mut p=Problem::new(nodes,&crate::hwsim::passes::fabric::default_fabric(),&[]);
+    let mut seen=vec![false;nodes.len()]; let mut checked=Vec::new();
+    for (name,ids) in requested {
+        if ids.is_empty() || ids.iter().any(|&n|n>=nodes.len()) {return Err("empty/out-of-range template group".into());}
+        for &n in ids {if seen[n] {return Err(format!("template duplicates node {n}"));} seen[n]=true;}
+        let same=original.iter().any(|(t,old,_)|t==name&&old==ids);
+        let template=p.templates.iter().position(|t|t.name==*name).ok_or("unknown template")?;
+        let g=if same {Group{nodes:ids.clone(),template}} else {
+            p.layouts(ids.clone()).into_iter().find(|g|g.template==template)
+                .ok_or_else(||format!("illegal template {name}: {ids:?}"))?
+        };
+        checked.push(g);
+    }
+    if seen.iter().any(|v|!*v) {return Err("template omits nodes".into());}
+    let collisions=p.scan_collisions(&checked);
+    if !collisions.is_empty(){return Err(format!("template duplicates full-rate pairs: {collisions:?}"));}
+    Ok(checked.into_iter().map(|g|(p.templates[g.template].name.clone(),g.nodes,p.templates[g.template].types.clone())).collect())
 }
 
 /// Bounded evacuation of one small non-atomic group. Every intermediate
@@ -760,6 +867,51 @@ pub fn pack(
     }
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
     let mut groups = p.gemm_cores();
+    // Independent broadcasts can share the communication PSG without a graph
+    // edge between them. Seed those sets explicitly: neighbor-only annealing
+    // cannot discover disconnected operators that belong to the same PSG.
+    let mut comm_used:HashSet<_>=groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
+    if super::super::scan_pmu::enabled() {
+        for ids in super::super::scan_pmu::recurrences(nodes) {
+            if ids.iter().any(|n|comm_used.contains(n)) {continue;}
+            let Some(mut group)=p.layouts(ids.clone()).into_iter().find(|g|p.templates[g.template].name=="PMU_SCAN") else {
+                eprintln!("Scan PMU: recurrence does not fit: {ids:?}"); continue;
+            };
+            // Absorb adjacent metadata only after the whole recurrence fits.
+            // The normal convexity, ownership, phase and lane oracle remains authoritative.
+            loop {
+                let next=(0..nodes.len()).filter(|n|!group.nodes.contains(n)&&!comm_used.contains(n))
+                    .filter(|&n|node_to_nodetype(&nodes[n])==NodeType::ElementWise ||
+                        nodes[n].as_any().is::<crate::hwsim::graph::nodes::TakeLast>() ||
+                        nodes[n].as_any().is::<crate::hwsim::graph::nodes::RepeatStatic>() ||
+                        nodes[n].as_any().is::<crate::hwsim::graph::nodes::Flatten>() ||
+                        nodes[n].as_any().is::<crate::hwsim::graph::nodes::Broadcast>())
+                    .find_map(|n| {
+                        let adjacent=nodes[n].get_inputs().iter().chain(nodes[n].get_outputs().iter()).any(|ch|
+                            group.nodes.iter().any(|&i|nodes[i].get_inputs().contains(ch)||nodes[i].get_outputs().contains(ch)));
+                        if !adjacent {return None;}
+                        let mut ids=group.nodes.clone();ids.push(n);
+                        p.layouts(ids).into_iter().find(|g|p.templates[g.template].name=="PMU_SCAN")
+                    });
+                match next {Some(g)=>group=g,None=>break}
+            }
+            comm_used.extend(group.nodes.iter().copied()); groups.push(group);
+        }
+        eprintln!("Scan PMU: {} complete recurrences reserved",groups.iter().filter(|g|p.templates[g.template].name=="PMU_SCAN").count());
+    }
+    for anchor in 0..nodes.len() {
+        if p.ctx.node_types[anchor]!=NodeType::Collective || comm_used.contains(&anchor) {continue;}
+        let mut group=p.layouts(vec![anchor]).into_iter().find(|g|p.templates[g.template].name=="COMM")
+            .ok_or_else(||format!("collective {anchor} has no COMM layout"))?;
+        for n in 0..nodes.len() {
+            if n==anchor || comm_used.contains(&n) || !nodes[n].as_any().is::<crate::hwsim::graph::nodes::Broadcast>() {continue;}
+            if nodes[n].get_meta().chiplet_placement!=nodes[anchor].get_meta().chiplet_placement
+                || nodes[n].get_meta().context!=nodes[anchor].get_meta().context {continue;}
+            let mut ids=group.nodes.clone(); ids.push(n);
+            if let Some(candidate)=p.layouts(ids).into_iter().find(|g|p.templates[g.template].name=="COMM") {group=candidate;}
+        }
+        comm_used.extend(group.nodes.iter().copied()); groups.push(group);
+    }
     let atomic = groups.clone();
     let reserved: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
     if let Ok(value)=std::env::var("HWSIM_REPLAY_MMU_CONTEXT") {
@@ -911,7 +1063,12 @@ pub fn pack(
         eprintln!("Saved packing incumbent {path}: {best_score:?}");
     }
     if std::env::var("HWSIM_PACK_REPAIR_INCUMBENT").as_deref()==Ok("1") && best_score.overflow>0 {
-        for _ in 0..best_score.overflow.min(64) {
+        let repair_passes = std::env::var("HWSIM_PACK_REPAIR_PASSES")
+            .unwrap_or_else(|_| "64".into()).parse::<usize>()
+            .map_err(|_| "HWSIM_PACK_REPAIR_PASSES must be an integer from 0 to 1024")?;
+        if repair_passes > 1024 { return Err("HWSIM_PACK_REPAIR_PASSES exceeds 1024".into()); }
+        eprintln!("Packing legal repair budget: {repair_passes} passes");
+        for _ in 0..best_score.overflow.min(repair_passes) {
             let Some(repaired)=repair_incumbent(&mut p,&best,&reserved) else {break;};
             best=repaired; best_score=p.score(&best);
             if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
@@ -919,6 +1076,12 @@ pub fn pack(
             }
             if best_score.overflow==0 {break;}
         }
+    }
+    p.repair_scan_contention(&mut best,&reserved)?;
+    best_score=p.score(&best);
+    assert!(p.scan_collisions(&best).is_empty(),"packing may not emit duplicated full-rate scan streams");
+    if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
+        if std::env::var_os("HWSIM_SCAN_TRAFFIC").is_some(){save_snapshot(&p,&atomic,&best,&format!("{path}.traffic-repaired.json"),config)?;}
     }
     best.sort_by_key(|g| *g.nodes.iter().min().unwrap());
     let groups: PackedGroups = best
@@ -990,6 +1153,96 @@ mod tests {
     use super::*;
     use crate::hwsim::graph::nodes::{Flatten, StepDeparallelize};
 
+    #[test]
+    fn scan_pmu_anchors_all_three_shapes_and_emits_native_configs() {
+        use crate::hwsim::passes::scan_pmu::scan_fixture;
+        let previous=std::env::var_os("HWSIM_PMU_SCAN");
+        std::env::set_var("HWSIM_PMU_SCAN","1");
+        for kind in 0..3 {
+            let nodes=scan_fixture(kind);
+            let fabric=CgraFabric::new(vec![vec![TileType::PMU]]);
+            let result=pack(&nodes,&fabric,&[],&PackingConfig{seed:42,iterations:1000}).unwrap();
+            assert_eq!(result.score.overflow,0);
+            assert_eq!(result.groups.len(),1,"shape {kind}: {:?}",result.groups);
+            let (name,ids,types)=&result.groups[0];
+            assert_eq!(name,"PMU_SCAN");assert_eq!(ids.len(),nodes.len());
+            let layout=port_assignment::scan_layout(&nodes,ids,&[]).unwrap();
+            assert_eq!(layout.input_lanes.len(),if kind==0 {2} else {3});
+            assert_eq!(layout.output_lanes.len(),if kind==0 {4} else {2});
+            assert!(port_assignment::group_fits_ports(&nodes,ids,types,4));
+            // Select feedback remains local; the state return uses the external link.
+            for n in &nodes {if n.as_any().is::<crate::hwsim::graph::nodes::Select>() {
+                for ch in n.get_inputs() {assert!(!layout.input_lanes.contains_key(&ch));}
+            }}
+            let dir=std::env::var("HWSIM_SCAN_TEST_OUT").map(|root|format!("{root}/config-{kind}"))
+                .unwrap_or_else(|_|format!("/tmp/scan-pmu-codegen-{}-{kind}",std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let input0=nodes[if kind==2 {5} else if kind==0 {3} else {2}].get_inputs()[if kind==2 {0}else{1}];
+            let input1=if kind==0 {None}else{Some(nodes[3].get_inputs()[1])};
+            let feedback=nodes[0].get_inputs()[0];
+            let final_ch=nodes.last().unwrap().get_outputs()[0];
+            let meta=serde_json::json!({"slots":layout.slots,"input0":layout.input_lanes[&input0],
+                "input1":input1.map(|c|layout.input_lanes[&c]),"feedback_in":layout.input_lanes[&feedback],
+                "feedback_out":layout.output_lanes[&feedback],"final_out":layout.output_lanes[&final_ch],
+                "outputs":layout.output_lanes.values().collect::<Vec<_>>()});
+            std::fs::write(format!("{dir}/layout.json"),serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+            let mut codegen=crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass::new(16,dir.clone());
+            codegen.convert_to_bluespec(&nodes,&result.groups,&HashMap::from([(0,(0,0))]));
+            let emitted=std::fs::read_to_string(format!("{dir}/PackedConfigs.bsv")).unwrap();
+            assert!(emitted.contains("scan: tagged Valid ScanPMUConfig"));
+            assert!(emitted.contains("autonomous: True"));
+            assert!(!emitted.contains("tagged Tag_Counter"));
+            assert!(emitted.contains("Tag_PMU_3META_COMPUTE"));
+            // Ownership and phase rules still reject an indivisible crossing.
+            let mut mixed=scan_fixture(kind);mixed[1].get_meta_mut().context=Some(1);
+            let mut p=Problem::new(&mixed,&fabric,&[]);
+            assert!(p.layouts((0..mixed.len()).collect()).is_empty());
+        }
+        if let Some(value)=previous {std::env::set_var("HWSIM_PMU_SCAN",value)} else {std::env::remove_var("HWSIM_PMU_SCAN")}
+    }
+
+    #[test]
+    fn scan_pmu_two_cell_resource_fixture_keeps_three_scans_and_two_mmu_cores() {
+        use crate::hwsim::{graph::{nodes::{Bufferize,Map,Accum},tile::SymTileDim::Static,
+            function::{BaseOp,Operation,TypelessFunction,ValueType}},scalar::Scalar};
+        let previous=std::env::var_os("HWSIM_PMU_SCAN");std::env::set_var("HWSIM_PMU_SCAN","1");
+        let mut nodes:NodeVec=(0..3).flat_map(super::super::super::scan_pmu::expanded_scan_fixture).collect();
+        for _ in 0..2 {
+            let ch:Vec<_>=(0..8).map(|_|ChannelID::new()).collect();let tile=[Static(16),Static(16)];
+            let v=|i|BaseOp::Variable(i,ValueType::Float);
+            let f=|op|TypelessFunction{operations:vec![(op,vec![0])],n_inputs:2,n_outputs:1};
+            let mut core:NodeVec=vec![
+                Box::new(Bufferize::new_with_tile_size(ch[0],ch[2],0,tile.clone())),
+                Box::new(Bufferize::new_with_tile_size(ch[1],ch[3],0,tile.clone())),
+                Box::new(Map::new_with_tile_size(vec![ch[2],ch[3]],ch[4],f(Operation::MatmulT(v(0),v(1))),tile.clone())),
+                Box::new(Accum::new_with_tile_size(vec![ch[4]],ch[5],f(Operation::Add(v(0),v(1))),1,Scalar::FP32(0.0),tile.clone())),
+                Box::new(Bufferize::new_with_tile_size(ch[5],ch[6],0,tile)),
+            ];
+            for n in &mut core{n.get_meta_mut().context=Some(0);}nodes.extend(core);
+        }
+        // The fourth PMU and both regular CUs are part of the same budget.
+        let mut score=Bufferize::new_with_tile_size(ChannelID::new(),ChannelID::new(),0,[Static(16),Static(16)]);
+        score.meta.context=Some(0);nodes.push(Box::new(score));
+        for alpha in [false,true] {
+            let a=ChannelID::new();let b=ChannelID::new();let mid=ChannelID::new();let out=ChannelID::new();
+            let v=|i|BaseOp::Variable(i,ValueType::Float);
+            let f=|op,n|TypelessFunction{operations:vec![(op,vec![0])],n_inputs:n,n_outputs:1};
+            let mut first=Map::new_with_tile_size(vec![a,b],mid,f(if alpha{Operation::Sub(v(0),v(1))}else{Operation::Mul(v(0),v(1))},2),[Static(16),Static(16)]);
+            let mut last=Map::new_with_tile_size(if alpha{vec![mid]}else{vec![mid,ChannelID::new()]},out,f(if alpha{Operation::Exp(v(0))}else{Operation::Add(v(0),v(1))},if alpha{1}else{2}),[Static(16),Static(16)]);
+            first.meta.context=Some(0);last.meta.context=Some(0);nodes.extend([Box::new(first) as Box<dyn Node>,Box::new(last)]);
+        }
+        let fabric=CgraFabric::new(vec![vec![TileType::MMU,TileType::PMU,TileType::MMU,TileType::PMU],vec![TileType::PMU,TileType::CU,TileType::PMU,TileType::CU]]);
+        let result=pack(&nodes,&fabric,&[],&PackingConfig{seed:42,iterations:2000}).unwrap();
+        assert_eq!(result.score.overflow,0,"{:?}",result.groups);
+        assert_eq!(result.groups.iter().filter(|g|g.0=="PMU_SCAN").count(),3);
+        assert_eq!(result.groups.iter().filter(|g|g.0=="MATMUL_2BUF_1BUF" && g.1.len()==5).count(),2);
+        // Resource/packing fixture only: these streams are not a connected full attention program.
+        let out=std::env::var("HWSIM_SCAN_TEST_OUT").unwrap_or("/tmp/scan-lanes-tests".into());
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(format!("{out}/two-cell-packing.json"),serde_json::to_string_pretty(&result.groups.iter().map(|(name,ids,types)|serde_json::json!({"name":name,"nodes":ids,"types":format!("{types:?}")})).collect::<Vec<_>>()).unwrap()).unwrap();
+        if let Some(v)=previous{std::env::set_var("HWSIM_PMU_SCAN",v)}else{std::env::remove_var("HWSIM_PMU_SCAN")}
+    }
+
     fn chain(contexts: &[usize]) -> NodeVec {
         let channels: Vec<_> = (0..=contexts.len()).map(|_| ChannelID::new()).collect();
         contexts
@@ -1001,6 +1254,29 @@ mod tests {
                 Box::new(n) as Box<dyn Node>
             })
             .collect()
+    }
+
+    #[test]
+    fn dedicated_collective_template_requires_its_collective_node() {
+        use crate::hwsim::graph::nodes::Broadcast;
+        use crate::hwsim::passes::nodetype::NodeType;
+        let mut nodes = chain(&[0]);
+        let input = nodes[0].get_outputs()[0];
+        let mut branch = Broadcast::new(input, vec![ChannelID::new(), ChannelID::new()]);
+        branch.meta.context = Some(0);
+        branch.meta.collective = true;
+        nodes.push(Box::new(branch));
+        let fabric = CgraFabric::new(vec![vec![TileType::PMU, TileType::Collective]]);
+        let mut p = Problem::new(&nodes, &fabric, &[]);
+        // Synthetic spare metadata stage exercises the same reservation rule
+        // as the real PSG's spare arithmetic stages without a compute fixture.
+        p.templates.push(GroupTemplate {
+            name: "TEST_PSG".into(), types: vec![NodeType::Meta, NodeType::Collective],
+            connections: vec![(-1,0,4),(0,1,4),(1,2,4)],
+        });
+        assert!(p.layouts(vec![0]).iter().all(|g| p.templates[g.template].name != "TEST_PSG"));
+        assert!(p.layouts(vec![1]).iter().any(|g| p.templates[g.template].name == "TEST_PSG"));
+        assert!(p.layouts(vec![0,1]).iter().any(|g| p.templates[g.template].name == "TEST_PSG"));
     }
 
     #[test]
@@ -1337,4 +1613,23 @@ mod tests {
             &[ch[4]]
         ));
     }
+    #[test]
+    fn scan_packing_separates_two_saturated_streams_without_capacity_growth(){
+        for context in [2,4] { scan_packing_fixture(context); }
+    }
+    fn scan_packing_fixture(context: usize){
+        let c:Vec<_>=(0..9).map(|_|ChannelID::new()).collect();
+        let mut nodes:NodeVec=vec![Box::new(Flatten::new(c[0],c[1],vec![0])),Box::new(Flatten::new(c[2],c[3],vec![0])),
+            Box::new(Flatten::new(c[1],c[4],vec![0])),Box::new(Flatten::new(c[3],c[5],vec![0])),Box::new(Flatten::new(c[6],c[7],vec![0]))];
+        for n in &mut nodes {n.get_meta_mut().context=Some(context);}
+        let fabric=CgraFabric::new(vec![vec![TileType::IO;5]]);
+        let mut p=Problem::new(&nodes,&fabric,&[]);p.scan_contexts=HashSet::from([context]);p.scan_hot_channels=HashSet::from([c[1],c[3]]);
+        let mut groups=vec![];
+        for ids in [vec![0,1],vec![2,3],vec![4]] {groups.push(p.layouts(ids).into_iter().find(|g|node_type_to_tile_type(&p.templates[g.template].types)==TileType::IO).unwrap());}
+        assert_eq!(p.scan_collisions(&groups),vec![(0,1)]);
+        let count=groups.len();p.repair_scan_contention(&mut groups,&HashSet::new()).unwrap();
+        assert!(p.scan_collisions(&groups).is_empty());assert_eq!(p.score(&groups).overflow,0);assert_eq!(groups.len(),count);
+        for g in groups {assert!(p.layouts(g.nodes.clone()).contains(&g));}
+    }
+
 }

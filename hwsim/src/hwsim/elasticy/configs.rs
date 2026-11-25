@@ -721,7 +721,7 @@ pub struct SelectConfig {
     /// `Scan`'s carried state (`1` = original single-loop behaviour).
     /// Bounded by `params::MAX_SCAN_CONTEXTS`; set by the downtiler's
     /// `visit_scan`. See `docs/scan-multi-subtile-state-design.md` §6.
-    pub num_contexts: u8,
+    pub num_contexts: u16,
     /// OPTIONAL per-step index port (GH#3 ragged-padding mask). `None`
     /// routes no second output. Encoded as BSV `Maybe#(UInt#(TLog#(NUM_PORTS)))`,
     /// same shape as `CounterConfig.input_idx`.

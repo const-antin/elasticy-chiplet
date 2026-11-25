@@ -283,6 +283,43 @@ fn route_neighbor_streams(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
     nodes
 }
 
+/// Select one mandatory COMM anchor per owner/context. The packer co-packs
+/// additional independent broadcasts into its ten metadata slots under the
+/// twelve-input/output limit. Remaining nodes keep ordinary metadata eligibility.
+/// Prefer an anchor with remote receivers; all package transport uses upper routers.
+fn allocate_collective_slots(nodes: &mut [Box<dyn Node>]) -> (usize, usize) {
+    let owners: HashMap<_, _> = nodes.iter().flat_map(|n| {
+        n.get_inputs().into_iter().map(move |e| (e, n.get_meta().chiplet_placement))
+    }).collect();
+    let mut candidates = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let meta = n.get_meta();
+        if !meta.collective { continue; }
+        if let Some(owner) = meta.chiplet_placement {
+            let remote = n.get_outputs().iter().filter(|e| {
+                owners.get(e).copied().flatten().is_some_and(|dst| dst != owner)
+            }).count();
+            candidates.push((std::cmp::Reverse(remote), n.get_id(), i, owner, meta.context));
+        }
+    }
+    candidates.sort_by_key(|c| (c.0, c.1));
+    let mut used = HashSet::new();
+    let mut kept = 0;
+    let mut spilled = 0;
+    for (_, _, i, owner, context) in candidates {
+        let meta = nodes[i].get_meta_mut();
+        if used.insert((owner, context)) {
+            // A local fanout sibling must not inherit a same-tile pin onto PSG.
+            meta.placement_group = None;
+            kept += 1;
+        } else {
+            meta.collective = false;
+            spilled += 1;
+        }
+    }
+    (kept, spilled)
+}
+
 pub struct BroadcastToTreePass {}
 
 impl BroadcastToTreePass {
@@ -337,7 +374,15 @@ impl BroadcastToTreePass {
         if distributed_roots != 0 {
             eprintln!("Distributed chiplet broadcasts: {distributed_roots} roots, {receiver_sites} receiving sites");
         }
-        if std::env::var("HWSIM_NEIGHBOR_STREAMS").as_deref() == Ok("1") {
+        if std::env::var("HWSIM_HIERARCHICAL").as_deref() == Ok("1") {
+            // Hierarchy changes the physical transport, not the logical hop
+            // contract. Keep existing anchors and add relays for every other
+            // owned long stream before assigning scarce dedicated PSG slots.
+            new_nodes = route_neighbor_streams(new_nodes);
+            let (kept, spilled) = allocate_collective_slots(&mut new_nodes);
+            eprintln!("Hierarchical broadcast placement: {kept} mandatory PSG anchors, {spilled} additional metadata candidates");
+            new_nodes
+        } else if std::env::var("HWSIM_NEIGHBOR_STREAMS").as_deref() == Ok("1") {
             route_neighbor_streams(new_nodes)
         } else {
             new_nodes
@@ -474,6 +519,9 @@ impl BroadcastToTreePass {
                     });
                     // An original root's cross-context tile pin is not a pin on newly created relays.
                     meta.placement_group = None;
+                }
+                if std::env::var("HWSIM_HIERARCHICAL").as_deref() == Ok("1") {
+                    meta.collective=outputs.get(&shard).is_some_and(|out| out.len()>1);
                 }
                 let relay = Broadcast {
                     // A transit-only singleton must remain in the graph;
@@ -670,6 +718,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hierarchical_slot_assignment_preserves_neighbor_relays() {
+        let (nodes, input, _) = grid_fixture(8, 8, 1, true);
+        let mut nodes = route_neighbor_streams(nodes);
+        let anchors: HashSet<_> = nodes.iter().filter_map(|n|
+            n.as_any().downcast_ref::<Broadcast>()
+                .filter(|b| b.routing_anchor).map(|b| b.id)).collect();
+        assert!(!anchors.is_empty());
+        allocate_collective_slots(&mut nodes);
+        let nodes = EliminateSingletonBroadcastPass::run(nodes);
+        assert_delivery(&nodes, input, 64);
+        assert_neighbor_edges(&nodes);
+        let remaining: HashSet<_> = nodes.iter().map(|n| n.get_id()).collect();
+        assert!(anchors.is_subset(&remaining));
     }
 
     #[test]
@@ -1194,6 +1258,7 @@ mod tests {
         singleton_source.id = 11;
 
         let wide_meta = NodeMeta {
+            collective: false,
             chiplet_placement: Some(ChipletPlacement {
                 domain: 7,
                 shard: 3,

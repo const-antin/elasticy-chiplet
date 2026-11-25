@@ -2189,7 +2189,7 @@ mod tests {
         /// trailing discards, and asserts full quiescence.
         #[allow(clippy::too_many_arguments)]
         fn run_select_contexts(
-            num_contexts: u8,
+            num_contexts: u16,
             triggers: Vec<ChannelMessage>,
             ctr_maxes: Vec<ChannelMessage>,
             feedback: Vec<ChannelMessage>,

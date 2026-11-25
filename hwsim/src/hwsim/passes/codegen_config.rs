@@ -82,7 +82,7 @@ pub enum MetaCfg {
     /// `None` -- the overwhelmingly common case -- emits `tagged Invalid`,
     /// so the meta unit routes no second output and the scan costs what it
     /// costs today.
-    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u8, index_output_idx: Option<i32> },
+    SelectMeta  { static_scan: Option<(u32,u16)>, trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u16, index_output_idx: Option<i32> },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -435,8 +435,8 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {
-            let ti = *in_lane.get(&sel.trigger).expect("port missing") as i32;
-            let ci = *in_lane.get(&sel.ctr_max).expect("port missing") as i32;
+            let ti = if sel.static_scan.is_some() {0} else {*in_lane.get(&sel.trigger).expect("port missing") as i32};
+            let ci = if sel.static_scan.is_some() {0} else {*in_lane.get(&sel.ctr_max).expect("port missing") as i32};
             let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
             let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
             let (init_value, init_st, init_t_st) = match &sel.init {
@@ -452,10 +452,10 @@ pub fn collect_meta_cfg_for_group(
             // unexplained deadlock rather than a wrong number.
             let xo = sel.index_output.map(|e| *ch_k.get(&e).unwrap_or_else(||
                 panic!("port missing for Select node {id} index_output {:?} in group", e)) as i32);
-            m.insert(id, MetaCfg::SelectMeta{
+            m.insert(id, MetaCfg::SelectMeta{ static_scan: sel.static_scan,
                 trigger_input_idx: ti, ctr_max_input_idx: ci, feedback_input_idx: fi, output_idx: oo,
                 init_value, init_st, init_t_st,
-                num_contexts: sel.num_contexts as u8,
+                num_contexts: checked_select_contexts(sel.num_contexts),
                 index_output_idx: xo,
             });
             continue;
@@ -1744,4 +1744,17 @@ mod tests {
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
         collect_compute_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
     }
+}
+
+/// BSV uses log2(MAX_SCAN_CONTEXTS + 1) bits for the count, not the index.
+fn checked_select_contexts(count:usize)->u16 {
+    assert!(count<=crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,"Select context count exceeds hardware capacity");
+    u16::try_from(count).expect("Select context count exceeds Rust representation")
+}
+#[cfg(test)]
+mod select_context_count_tests {
+    use super::*;
+    #[test]fn full_select_context_count_does_not_wrap(){assert_eq!(checked_select_contexts(256),256);assert_eq!(checked_select_contexts(1),1);}
+    #[test]#[should_panic(expected="exceeds hardware capacity")]
+    fn select_context_count_rejects_over_capacity(){checked_select_contexts(257);}
 }

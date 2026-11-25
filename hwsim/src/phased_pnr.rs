@@ -63,6 +63,9 @@ use crate::hwsim::passes::{
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
 use crate::simple_step_perf_parser::{NodeVec, PackedGroups};
 
+#[path = "scan_template_replay.rs"]
+mod scan_template_replay;
+
 // ============================== Phase specs ==============================
 
 /// One execution phase, parsed from `ProgramGraph.phases`. `group_ids`
@@ -73,6 +76,27 @@ use crate::simple_step_perf_parser::{NodeVec, PackedGroups};
 pub struct PhaseSpec {
     pub name: String,
     pub group_ids: Vec<u32>,
+}
+
+fn scan_refinement_enabled_for_phase(phase: &PhaseSpec, contexts: Option<&str>) -> bool {
+    let selected = placer::scan_traffic::parse_contexts(contexts)
+        .expect("invalid HWSIM_SCAN_CONTEXTS");
+    phase.name.contains("local_attention") ||
+        (contexts.is_some() && phase.group_ids.iter().any(|c| selected.contains(&(*c as usize))))
+}
+
+#[test]
+fn scan_refinement_selects_new_attention_context_without_legacy_name() {
+    for name in ["attention_scan", "color_4", "merged_colors"] {
+        let phase = PhaseSpec { name: name.into(), group_ids: vec![3,4] };
+        assert!(scan_refinement_enabled_for_phase(&phase, Some("4")));
+        assert!(!scan_refinement_enabled_for_phase(&phase, None));
+        assert!(!scan_refinement_enabled_for_phase(&phase, Some("2")));
+    }
+    let legacy = PhaseSpec { name: "local_attention".into(), group_ids: vec![2] };
+    assert!(scan_refinement_enabled_for_phase(&legacy, None));
+    let rope = PhaseSpec { name: "rope".into(), group_ids: vec![2] };
+    assert!(!scan_refinement_enabled_for_phase(&rope, Some("4")));
 }
 
 /// Decode `pb_file` and return its phases in declaration order. Returns
@@ -194,6 +218,13 @@ pub fn separate_heavy_meta_streams(
         eprintln!("Meta separation: context={context} source_group={gid} new_group={new_gid} node_index={i} node_id={} tiles={}",nodes[i].get_id(),volumes[&nodes[i].get_outputs()[0]]);
     }
     Ok(selected)
+}
+
+// Pinned prefetch readers remain live while later-phase consumers execute.
+// Omitting their edges makes the scan congestion objective blind to KV traffic.
+// Keep the old omission only as an explicit reproduction ablation.
+fn carry_traffic_enabled(setting: Option<&str>) -> bool {
+    setting != Some("0")
 }
 
 // Whole-trace attribution convention, not a proof of cycle-level overlap.
@@ -840,6 +871,7 @@ fn reuse_boundary_pmu_slots(
     packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
     reservations: &mut Vec<ReservedGroup>, boundary_groups: &[usize],
     capacity: &HashMap<TileType, usize>,
+    fabric: Option<&crate::hwsim::passes::fabric::CgraFabric>,
 ) -> usize {
     use crate::hwsim::graph::nodes::{Bufferize, Select};
     use crate::hwsim::passes::port_assignment::CandidatePortChecker;
@@ -861,6 +893,25 @@ fn reuse_boundary_pmu_slots(
     let mut demand = vec![HashMap::<TileType, usize>::new(); phases.len()];
     for g in 0..count {
         for p in spans[g].0..=spans[g].1 { *demand[p].entry(types[g]).or_default() += 1; }
+    }
+    // A host extended into another phase consumes a site on its OWN chiplet.
+    // Global spare MMUs cannot compensate for a full owner shard.
+    let mut owned_demand=HashMap::new();
+    let mut owned_capacity=HashMap::new();
+    for g in 0..count {
+        if let Some(owner)=owners[g] {
+            for p in spans[g].0..=spans[g].1 { *owned_demand.entry((p,owner,types[g])).or_insert(0usize)+=1; }
+            if let Some(fabric)=fabric {
+                for &ty in capacity.keys() {
+                    if owned_capacity.contains_key(&(owner,ty)) {continue;}
+                    let mut chips=HashMap::new();
+                    for pos in fabric.tiles_of_type(ty) { *chips.entry(fabric.chiplet_at(pos)).or_insert(0usize)+=1; }
+                    let bound=fabric.chiplets.as_ref().and_then(|t|t.bindings.get(&owner));
+                    let cap=bound.map_or_else(||chips.values().copied().min().unwrap_or(0),|chip|chips.get(chip).copied().unwrap_or(0));
+                    owned_capacity.insert((owner,ty),cap);
+                }
+            }
+        }
     }
     let feedback: HashSet<_> = packed.all_nodes.iter().filter_map(|n|
         n.as_any().downcast_ref::<Select>().map(|s| s.feedback_input)).collect();
@@ -891,11 +942,13 @@ fn reuse_boundary_pmu_slots(
         // Never consume a different owner's stage or a differently timed host.
         let mut hosts: Vec<_> = (0..count).filter(|&g| !boundary_set.contains(&g)
             && packed.group_ctxs[g] == packed.group_ctxs[source] && owners[g] == owners[source]
+            && !(packed.group_ctxs[source]==999 && std::env::var_os("HWSIM_EARLY_CONSTANT_READERS").is_some() && types[g]==TileType::IO)
             && spans[g].0 == spans[source].0
             && packed.safe_packed[g].2.iter().filter(|&&t| t == NodeType::PMU).count()
                 > packed.safe_packed[g].1.iter().filter(|&&n|
                     node_to_nodetype(&packed.all_nodes[n]) == NodeType::PMU).count()).collect();
-        hosts.sort_by_key(|&g| (types[g] != TileType::MMU, packed.safe_packed[g].1.len(), g));
+        // Prefer a host already retained for this lifetime, then a spare MMU.
+        hosts.sort_by_key(|&g| (spans[g].1 < spans[source].1, types[g] != TileType::MMU, packed.safe_packed[g].1.len(), g));
         for host in hosts {
             let mut candidate = packed.safe_packed[host].1.clone();
             candidate.push(buffer);
@@ -907,7 +960,18 @@ fn reuse_boundary_pmu_slots(
                 demand[p].get(&types[host]).copied().unwrap_or(0) + 1 - removal
                     <= capacity.get(&types[host]).copied().unwrap_or(0)
             });
-            if !fits { continue; }
+            let local_fits=owners[host].is_none_or(|owner| {
+                let Some(&cap)=owned_capacity.get(&(owner,types[host])) else {return true;};
+                (spans[host].1+1..=end).all(|p| {
+                    let removal=usize::from(p>=spans[source].0 && p<=spans[source].1 && types[source]==types[host]);
+                    owned_demand.get(&(p,owner,types[host])).copied().unwrap_or(0)+1-removal<=cap
+                })
+            });
+            if !fits || !local_fits { continue; }
+            if let Some(owner)=owners[host] {
+                for p in spans[source].0..=spans[source].1 { *owned_demand.get_mut(&(p,owner,types[source])).unwrap()-=1; }
+                for p in spans[host].1+1..=end { *owned_demand.entry((p,owner,types[host])).or_insert(0)+=1; }
+            }
             for p in spans[source].0..=spans[source].1 {
                 *demand[p].get_mut(&types[source]).unwrap() -= 1;
             }
@@ -2418,7 +2482,7 @@ fn phase_concat_with_policy(
 
     if std::env::var("HWSIM_REUSE_BOUNDARY_PMU_SLOTS").as_deref() == Ok("1") {
         reuse_boundary_pmu_slots(packed, &final_phases, &mut reservations,
-            &boundary_groups, fabric_capacity);
+            &boundary_groups, fabric_capacity, Some(&placer::default_fabric()));
     }
     (final_phases, reservations)
 }
@@ -2593,9 +2657,66 @@ pub fn place_packed_phases(
     let output_name = format!("{out_dir}/graph");
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
+    let (packed, replay_reservations, replay_positions) = scan_template_replay::apply(packed, reservations);
+    let reservations = replay_reservations.as_slice();
     let PackedPhaseGraph { mut all_nodes, safe_packed, group_ctxs } = packed;
 
+    // Template replay can regroup nodes after phase-boundary insertion. Export
+    // the same final group IDs that placement and native codegen consume.
+    if std::env::var_os("HWSIM_DUMP_PACKING_DETAILS").is_some() {
+        let details: Vec<_> = safe_packed.iter().enumerate().map(|(gid,(name,ids,types))|
+            serde_json::json!({"group":gid,"context":group_ctxs[gid],"template":name,
+                "types":format!("{:?}",types),"nodes":ids.iter().map(|&i|
+                    serde_json::json!({"index":i,"id":all_nodes[i].get_id(),
+                        "operator":format!("{:?}",all_nodes[i])})).collect::<Vec<_>>()})).collect();
+        std::fs::write(format!("{out_dir}/packing-final-details.json"),
+            serde_json::to_string_pretty(&details).unwrap()).unwrap();
+    }
+
+    if let Some(path)=std::env::var_os("HWSIM_EXPORT_CHANNEL_PORTS") {
+        use crate::hwsim::passes::port_assignment;
+        let ports=port_assignment::assign_ports(&all_nodes,&safe_packed,4);
+        let mut owner=HashMap::new(); let mut stage=HashMap::new();
+        for (g,(_,ids,nts)) in safe_packed.iter().enumerate() {
+            for (i,n) in port_assignment::canonical_stage_order(&all_nodes,ids,nts).into_iter().enumerate() {
+                owner.insert(n,g);stage.insert(n,i);
+            }
+        }
+        let consumers:HashMap<_,_>=all_nodes.iter().enumerate().flat_map(|(n,v)|v.get_inputs().into_iter().map(move |c|(c,n))).collect();
+        let mut rows=Vec::new();
+        for (n,node) in all_nodes.iter().enumerate() { for ch in node.get_outputs() {
+            if let (Some(&dst),Some(&(dg,port)))=(consumers.get(&ch),ports.ch_to_dst.get(&ch)) {
+                let sg=owner[&n];
+                if sg!=dg || (stage[&n]>=stage[&dst] && !crate::hwsim::passes::port_assignment::is_comm(&safe_packed[sg].2)) {
+                    rows.push(serde_json::json!({"channel":format!("{ch:?}"),"producer_id":node.get_id(),"consumer_id":all_nodes[dst].get_id(),"src":sg,"dst":dg,"port":port,"context":node.get_meta().context}));
+                }
+            }
+        } }
+        std::fs::write(path,serde_json::to_vec_pretty(&rows).unwrap()).expect("channel-port export");
+        // Optional diagnostic graph uses compiler port identities, including
+        // internal packed edges; textual Debug parsing cannot infer these safely.
+        if let Some(path) = std::env::var_os("HWSIM_EXPORT_SCAN_GRAPH") {
+            let nodes: Vec<_> = all_nodes.iter().enumerate().map(|(n,node)| {
+                serde_json::json!({"index":n,"id":node.get_id(),"group":owner[&n],
+                    "stage":stage[&n],"context":node.get_meta().context,
+                    "operator":format!("{node:?}"),
+                    "inputs":node.get_inputs().iter().map(|c|format!("{c:?}")).collect::<Vec<_>>(),
+                    "outputs":node.get_outputs().iter().map(|c|format!("{c:?}")).collect::<Vec<_>>()})
+            }).collect();
+            let holds: Vec<_> = reservations.iter().map(|r|serde_json::json!({
+                "group":r.gid,"anneal_phase":r.anneal_phase,"hold_through_phase":r.hold_through_phase,
+                "tile_type":format!("{:?}",r.tile_type)})).collect();
+            let packed: Vec<_> = safe_packed.iter().enumerate().map(|(g,(template,ids,_))|
+                serde_json::json!({"group":g,"template":template,"nodes":ids})).collect();
+            std::fs::write(path,serde_json::to_vec_pretty(&serde_json::json!({
+                "nodes":nodes,"groups":packed,"reservations":holds})).unwrap()).expect("scan graph export");
+        }
+        if std::env::var_os("HWSIM_EXPORT_CHANNEL_PORTS_ONLY").is_some() { return; }
+    }
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
+    let scan_recurrences = if std::env::var("HWSIM_SCAN_PLACEMENT").as_deref() == Ok("1") {
+        placer::extract_scan_recurrences(&all_nodes, &safe_packed)
+    } else { Vec::new() };
 
     let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -2614,6 +2735,31 @@ pub fn place_packed_phases(
                 *h = (*h).max(r.hold_through_phase);
             })
             .or_insert((r.anneal_phase, r.hold_through_phase, r.tile_type));
+    }
+
+    // Mandatory read-ahead sites are placed in phase zero and kept through
+    // their consumer phase. Earlier QKV programs cannot occupy these IO tiles.
+    if let Ok(path)=std::env::var("HWSIM_IO_PREFETCH_EARLY_READERS") {
+        let required:HashSet<usize>=serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut found=HashSet::new();let mut early=Vec::new();
+        for (gid,(_,ids,types)) in safe_packed.iter().enumerate() {
+            for &n in ids {
+                if let Some(reader)=all_nodes[n].as_any().downcast_ref::<crate::hwsim::graph::nodes::AddressReader>() {
+                    if !required.contains(&reader.file_path_id) {continue;}
+                    assert!(found.insert(reader.file_path_id));
+                    let end=ctx_to_phase[&group_ctxs[gid]];
+                    let ty=placer::node_type_to_tile_type(types);
+                    assert_eq!(ty,TileType::IO);
+                    hold.entry(gid).and_modify(|(a,h,_)|{*a=0;*h=(*h).max(end);})
+                        .or_insert((0,end,ty));
+                    early.push(serde_json::json!({"file_path_id":reader.file_path_id,"group":gid,
+                        "anneal_phase":0,"hold_through_phase":end}));
+                }
+            }
+        }
+        assert_eq!(found,required,"missing early prefetch reservations");
+        std::fs::write(format!("{out_dir}/early-prefetch-reservations.json"),
+            serde_json::to_string_pretty(&early).unwrap()).unwrap();
     }
 
     let group_phase: Vec<usize> = group_ctxs
@@ -2714,7 +2860,7 @@ pub fn place_packed_phases(
             .map(|(new_id, &old_id)| (old_id, new_id))
             .collect();
 
-        let include_carry = std::env::var_os("HWSIM_PLACER_CARRY_TRAFFIC").is_some();
+        let include_carry = carry_traffic_enabled(std::env::var("HWSIM_PLACER_CARRY_TRAFFIC").ok().as_deref());
         let mut fixed_positions = HashMap::new();
         if include_carry {
             let mut fixed: Vec<_> = reserved_only.iter().copied().collect();
@@ -2807,7 +2953,45 @@ pub fn place_packed_phases(
             max_seconds: placer::anneal_seconds(30.0),
             ..Default::default()
         };
-        let result = placer::anneal_with_config(&problem, &config);
+        let mut result = placer::anneal_with_config(&problem, &config);
+        if let Some(seed) = &replay_positions {
+            let mut state=placer::PlacementState::new(); let mut occupied=HashSet::new();
+            for (&global,&local) in &old_to_new {
+                let &(r,c)=seed.get(&global).expect("template missing position");
+                assert!(occupied.insert((r,c)),"template overlapping phase positions");
+                if let Some(p)=config.fixed_positions.get(&local) {assert_eq!(*p,(r,c),"template moved carried anchor");}
+                else {
+                    assert_eq!(phase_fabric.tile_type_at(r,c),groups[global].tile_type,"template tile mismatch");
+                    if let Some(owner)=groups[global].chiplet_placement {
+                        let chip=phase_fabric.chiplet_at((r,c));
+                        assert_eq!(chip,(owner.shard as usize / owner.grid_cols as usize,owner.shard as usize % owner.grid_cols as usize),"template changed owner");
+                    }
+                }
+                state.place(local,r,c);
+            }
+            result.state=state.clone(); result.initial_state=state;
+        }
+
+        // These endpoints are not movable native groups, but their routed
+        // traffic must remain visible to audits and placement visualizations.
+        let fixed_anchor_export = serde_json::json!(config.fixed_positions.iter().map(|(&local,&(row,col))| {
+            let global = *old_to_new.iter().find(|(_, &new)| new == local).unwrap().0;
+            serde_json::json!({"id":local,"global_id":global,"row":row,"col":col})
+        }).collect::<Vec<_>>());
+
+        // Scan selection follows explicit context IDs too, including auto-derived
+        // color phases. A presentation name must not silently disable refinement.
+        if scan_refinement_enabled_for_phase(ph, std::env::var("HWSIM_SCAN_CONTEXTS").ok().as_deref()) {
+            let mut scan_config=config;
+            for &g in hold.keys() { if let Some(&local)=old_to_new.get(&g) {
+                scan_config.fixed_positions.insert(local,result.state.pos[&local]);
+            } }
+            // Held groups are fixed anchors, not missing recurrence vertices.
+            // Include them in the objective; fixed_positions prevents moves.
+            let scans: Vec<_> = scan_recurrences.iter().filter_map(|r|r.remap(&old_to_new)).collect();
+            eprintln!("Scan recurrence coverage: {} mapped of {} extracted", scans.len(), scan_recurrences.len());
+            placer::apply_scan_refinement(&problem,&scans,&mut result,&scan_config);
+        }
 
         result.write_dot_files(&format!("{output_name_phase}_placement"), &problem);
         // Per-phase annealing IDs are dense local IDs; codegen uses global IDs.
@@ -2819,8 +3003,14 @@ pub fn place_packed_phases(
                 let local = g["id"].as_u64().unwrap() as usize;
                 let global = old_to_new.iter().find(|(_, &new)| new == local).unwrap().0;
                 g["global_id"] = serde_json::json!(global);
+                if g["fixed"] == serde_json::json!(true) {
+                    g["owner"] = serde_json::json!(groups[*global].chiplet_placement.map(|o|
+                        serde_json::json!({"domain":o.domain,"shard":o.shard,
+                            "grid_rows":o.grid_rows,"grid_cols":o.grid_cols})));
+                }
             }
         }
+        placement_json["fixed_anchors"] = fixed_anchor_export;
         std::fs::write(&identity_file, serde_json::to_string_pretty(&placement_json).unwrap())
             .expect("write placement group identities");
         placement_files.push(format!("graph_phase_{phase_name}_placement.json"));
@@ -2915,7 +3105,7 @@ mod tests {
                 anneal_phase: 0, hold_through_phase: 2 }];
             let phases = vec![bundle("scan", &[0]), bundle("local", &[1]), bundle("global", &[2])];
             let cap = HashMap::from([(TileType::PMU, 8), (TileType::MMU, 8)]);
-            assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap), 1);
+            assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap, None), 1);
             assert_eq!(packed.safe_packed.len(), 2);
             assert_eq!(packed.safe_packed[1].1, vec![1, 2]);
             assert_eq!(holds.len(), 1);
@@ -2943,11 +3133,11 @@ mod tests {
             anneal_phase: 1, hold_through_phase: 2 }];
         let phases = vec![bundle("first", &[0]), bundle("scan", &[1]), bundle("merge", &[2])];
         let cap = HashMap::from([(TileType::PMU, 8)]);
-        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 0);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0);
         packed.group_ctxs[0] = 1;
         assert!(!crate::hwsim::passes::port_assignment::group_fits_ports(
             &packed.all_nodes, &[0, 1, 2, 3], &packed.safe_packed[0].2, 4));
-        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 0);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0);
         assert_eq!(packed.safe_packed.len(), 2);
     }
 
@@ -2973,7 +3163,7 @@ mod tests {
             anneal_phase: 0, hold_through_phase: 1 }];
         let phases = vec![bundle("scan", &[0]), bundle("merge", &[1])];
         let cap = HashMap::from([(TileType::PMU, 8), (TileType::CU, 8)]);
-        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap), 0);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap, None), 0);
         assert_eq!(holds[0].gid, 2);
     }
 
@@ -2992,13 +3182,33 @@ mod tests {
         let mut holds = vec![ReservedGroup { gid: 1, tile_type: TileType::PMU,
             anneal_phase: 0, hold_through_phase: 1 }];
         let mut cap = HashMap::from([(TileType::PMU, 1), (TileType::MMU, 1)]);
-        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 0,
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0,
             "pinning the host would consume the next phase's only matmul site");
         cap.insert(TileType::MMU, 2);
-        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap), 1);
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 1);
         assert_eq!(holds[0].tile_type, TileType::MMU);
         assert_eq!(holds[0].hold_through_phase, 1);
         assert_eq!(packed.safe_packed.len(), 2);
+    }
+
+    #[test]
+    fn boundary_reuse_cannot_borrow_another_chiplets_spare_mmu() {
+        use crate::hwsim::graph::nodes::{Bufferize,ChipletPlacement};
+        use crate::hwsim::passes::fabric::{CgraFabric,ChipletTopology};
+        let owner=ChipletPlacement{domain:1,shard:0,grid_rows:1,grid_cols:2};
+        let mut nodes:NodeVec=(0..3).map(|_|Box::new(Bufferize::new(ChannelID::new(),ChannelID::new(),15)) as Box<dyn Node>).collect();
+        for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
+        attach_test_endpoints(&mut nodes);
+        let pmu=hardware_groups().into_iter().find(|t|t.name=="PMU_3META_COMPUTE").unwrap();
+        let mmu=hardware_groups().into_iter().find(|t|t.name=="MATMUL_2BUF_1BUF").unwrap();
+        let mut packed=PackedPhaseGraph{all_nodes:nodes,group_ctxs:vec![0,0,1],safe_packed:vec![
+            (mmu.name.clone(),vec![0],mmu.types.clone()),(pmu.name,vec![1],pmu.types),(mmu.name,vec![2],mmu.types)]};
+        let phases=vec![bundle("producer",&[0]),bundle("consumer",&[1])];
+        let mut holds=vec![ReservedGroup{gid:1,tile_type:TileType::PMU,anneal_phase:0,hold_through_phase:1}];
+        let fabric=CgraFabric{grid:vec![vec![TileType::MMU,TileType::PMU,TileType::MMU,TileType::PMU]],
+            chiplets:Some(ChipletTopology{comm_offset:None,gateway_offset:(0,0),grid_x:2,grid_y:1,local_width:2,local_height:1,traffic_cost:1.,bindings:HashMap::new()})};
+        assert_eq!(reuse_boundary_pmu_slots(&mut packed,&phases,&mut holds,&[1],&fabric.type_counts(),Some(&fabric)),0);
+        assert_eq!(packed.safe_packed.len(),3);
     }
 
     #[test]
@@ -3045,6 +3255,19 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn early_kv_reader_traffic_is_enabled_and_attributed_to_its_consumer() {
+        assert!(carry_traffic_enabled(None));
+        assert!(carry_traffic_enabled(Some("1")));
+        assert!(!carry_traffic_enabled(Some("0")));
+        // K and V are native to attention but reserved at phase zero.
+        // Their 4096-tile outputs feed attention, not the programming phase.
+        let native = vec![2, 2, 2, 2];
+        let hold = HashMap::from([(0, (0, 2, TileType::IO)), (1, (0, 2, TileType::IO))]);
+        assert_eq!(connection_first_active_phase(0, 2, &native, &hold), 2);
+        assert_eq!(connection_first_active_phase(1, 3, &native, &hold), 2);
+    }
 
     #[test]
     fn carried_connection_attribution_does_not_repeat_old_traffic() {

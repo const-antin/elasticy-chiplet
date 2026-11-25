@@ -27,8 +27,13 @@ Select can supply its own private constant trigger/trip-count controls under
 this flag. Only committed initial-value emissions advance its invocation counter;
 stalls, final feedback drainage and output End retain their normal semantics.
 The compiler must retain physical inputs for dynamic/shared controls. Encoding
-uses the same `PMU_SCAN` flag as hardware. Compiler integration and whole-program
-packing are separate from the standalone hardware checks in this commit.
+uses the same `PMU_SCAN` flag as hardware. Set `HWSIM_PMU_SCAN=1` when running `pnr` and build the DAM node with
+`--pmu-scan`. The packer anchors eligible m/l/O recurrences, checks
+four-lane routing and emits a native configuration for each fitted group.
+For parallel placement across a 4×4 array, set `HWSIM_CHIPLET_MODE=1`,
+`HWSIM_CHIPLET_GRID_X=4`, `HWSIM_CHIPLET_GRID_Y=4` and
+`HWSIM_CHIPLET_GRID_N=5`, then use the hierarchical annealing settings in
+[the placement guide](chiplet-annealer-experiment.md).
 
 ## Reproduce the standalone tests
 

@@ -14,6 +14,8 @@ pub enum TileType {
     PMU,
     MU,
     CU,
+    #[serde(alias = "COMM")]
+    Collective,
     MMU,
     // Accept short codes when loading fabric JSON files (see hwsim/fabrics/).
     // Canonical (serialised) form stays "Reserved" for backwards compatibility.
@@ -28,6 +30,7 @@ impl TileType {
             TileType::PMU => "PM",
             TileType::MU => "MU",
             TileType::CU => "CU",
+            TileType::Collective => "PSG",
             TileType::MMU => "MM",
             TileType::Reserved => "--",
         }
@@ -42,7 +45,9 @@ impl fmt::Display for TileType {
 
 /// Map from packing NodeType to placement TileType.
 pub fn node_type_to_tile_type(nts: &[NodeType]) -> TileType {
-    if nts.iter().any(|n| matches!(n, NodeType::IO)) {
+    if nts.contains(&NodeType::Collective) {
+        TileType::Collective
+    } else if nts.iter().any(|n| matches!(n, NodeType::IO)) {
         TileType::IO
     } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
         TileType::MMU
@@ -70,6 +75,12 @@ pub struct ChipletTopology {
     pub local_width: usize,
     pub local_height: usize,
     pub traffic_cost: f64,
+    /// Fixed local gateway used by hierarchical package traffic.
+    #[serde(default)]
+    pub comm_offset: Option<(usize, usize)>,
+    /// Physical mesh attachment; COMM itself has a separate address.
+    #[serde(default)]
+    pub gateway_offset: (usize, usize),
     /// Earlier phases fix the logical-to-physical mapping for later phases.
     #[serde(skip)]
     pub bindings: HashMap<crate::hwsim::graph::nodes::ChipletPlacement, (usize, usize)>,
@@ -95,7 +106,8 @@ pub fn chiplet_fabric(grid_x: usize, grid_y: usize, n: usize, traffic_cost: f64)
     assert!(grid_x > 0 && grid_y > 0 && n > 0, "chiplet dimensions must be positive");
     assert!(traffic_cost.is_finite() && traffic_cost >= 0.0, "interchip traffic cost must be finite and nonnegative");
     use TileType::*;
-    let (w, h) = (2 * n + 1, 2 * n + 2);
+    let hierarchical = std::env::var("HWSIM_HIERARCHICAL").is_ok_and(|v| v == "1");
+    let (w, h) = (2 * n + 1 + usize::from(hierarchical), 2 * n + 2);
     let mut local = vec![vec![Reserved; w]; h];
     for i in 0..n {
         local[0][2 * i + 1] = IO;
@@ -109,9 +121,11 @@ pub fn chiplet_fabric(grid_x: usize, grid_y: usize, n: usize, traffic_cost: f64)
             local[j + 1][2 * i + if j % 2 == 0 { 2 } else { 1 }] = PMU;
         }
     }
+    if hierarchical { local[0][w-1] = Collective; }
     let grid = (0..grid_y * h).map(|r| (0..grid_x * w).map(|c| local[r % h][c % w]).collect()).collect();
     let mut fabric = CgraFabric::new(grid);
     fabric.chiplets = Some(ChipletTopology { grid_x, grid_y, local_width: w, local_height: h,
+        comm_offset: hierarchical.then_some((0, w-1)), gateway_offset: (0,0),
         traffic_cost, bindings: HashMap::new() });
     fabric
 }

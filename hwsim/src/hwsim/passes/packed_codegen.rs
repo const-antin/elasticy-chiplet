@@ -179,8 +179,9 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         // Preserve BF16 bits on the 16-bit datapath; the narrow integer timing
         // model intentionally keeps only the low Scalar-width bits. A sized
         // literal directly assigned to Scalar rejects the 4-bit timing build.
-        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts, index_output_idx} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: unpack(truncate(16'h{:04x})), init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {} }})",
+        MetaCfg::SelectMeta{static_scan, trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts, index_output_idx} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{\n`ifdef PMU_SCAN\n autonomous: {}, invocation_count: {}, trip_count: {},\n`endif\n trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: unpack(truncate(16'h{:04x})), init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {} }})",
+                bsv_bool(static_scan.is_some()), static_scan.map_or(0, |s|s.0), static_scan.map_or(0, |s|s.1),
                 bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
                 init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32), bsv_u32((*num_contexts).max(1) as u32),
                 bsv_maybe_u32(index_output_idx.map(|v| v as u32)))
@@ -412,6 +413,7 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
 }
 
 fn typename_from_template(t: &str) -> String {
+    let t=if t=="PMU_SCAN" {"PMU_3META_COMPUTE"} else {t};
     let mut s = t.replace('-', "_");
     if s.is_empty() || !s.chars().next().unwrap().is_ascii_alphabetic() { s.insert(0, 'T'); }
     s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
@@ -544,7 +546,7 @@ impl ConvertPackedToDynamicBluespecPass {
         let mut seen = HashSet::new();
         let mut to_import: Vec<String> = Vec::new();
         for (gname, _, _) in groups.iter() {
-            let ident = gname.replace('-', "_");
+            let ident = typename_from_template(gname);
             if seen.insert(ident.clone()) { to_import.push(ident); }
         }
         self.ensure_templates_exist(&to_import);
@@ -594,8 +596,8 @@ impl ConvertPackedToDynamicBluespecPass {
         }
 
         // Compute primary compute type token for each group (for InstructionIdx.compute_type)
-        let group_ctoks: Vec<String> = groups.iter().map(|(_, _, nts)| {
-            if nts.iter().any(|n| matches!(n, NodeType::IO)) {
+        let group_ctoks: Vec<String> = groups.iter().map(|(name, _, nts)| {
+            if name=="COMM" { "ComputeType_COMM" } else if nts.iter().any(|n| matches!(n, NodeType::IO)) {
                 "ComputeType_IO"
             } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
                 "ComputeType_MMU"
@@ -676,6 +678,10 @@ impl ConvertPackedToDynamicBluespecPass {
                             rank += 1;
                         }
                     }
+                    if chiplet_mode {
+                        assert!(rank < stream_capacity as usize,
+                            "scheduler order index {} exceeds {} configuration slots", rank, stream_capacity);
+                    }
                     map.insert(sid, rank);
                     last_key = Some(key);
                 }
@@ -708,16 +714,55 @@ impl ConvertPackedToDynamicBluespecPass {
         // GlobalPortID (sid, compute_type, pid) back to its cross-simulator
         // correlation tag. Written to bluesim_channel_map.json below.
         let mut channel_map_entries: Vec<serde_json::Value> = Vec::new();
+        // Layout each fixed pipeline once. Re-solving every scan for every
+        // emitted group makes whole-layer codegen needlessly quadratic.
+        let local_layouts:Vec<_>=groups.iter().map(|(_,ids,types)| {
+            if port_assignment::is_routed(types) {Some(port_assignment::routed_layout(nodes,ids,types,&[]).expect("invalid local layout"))}else{None}
+        }).collect();
+            // node index -> group id
+            let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+            for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
+                for &nid in node_ids {
+                    node_to_group.insert(nid, gid);
+                }
+            }
+
+            // node index -> position within its group. MUST use the same
+            // canonical hardware-stage order as port_assignment::assign_ports
+            // (raw node_ids reflects packing-time insertion order, not the
+            // template's fixed role sequence -- see canonical_stage_order),
+            // or a same-group self-loop/backedge can be misclassified as a
+            // purely-internal edge and silently dropped from `targets`.
+            let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
+            for (gid, (_, node_ids, group_nts)) in groups.iter().enumerate() {
+                for (pos, &nid) in if port_assignment::is_scan(group_nts) {local_layouts[gid].as_ref().unwrap().slots.iter().flatten().copied().collect()} else {port_assignment::canonical_stage_order(nodes,node_ids,group_nts)}.iter().enumerate() {
+                    node_to_pos.insert(nid, pos);
+                }
+            }
+
+            // channel -> consumer node index (single-consumer)
+            let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+            for (i, n) in nodes.iter().enumerate() {
+                for ch in n.get_inputs() {
+                    if ch_consumer.insert(ch.clone(), i).is_some() {
+                        panic!("Channel {:?} has multiple consumers", ch);
+                    }
+                }
+            }
         for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
             let mut ready_signal = false;
-            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
-            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
+            let scan=gname=="PMU_SCAN";
+            let comm=&local_layouts[sid];
+            let op_out=comm.as_ref().map(|c| &c.local_outputs).unwrap_or(&ch_k);
+            let op_in=comm.as_ref().map(|c| &c.local_inputs).unwrap_or(&in_lane);
+            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, op_out, op_in);
+            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, op_out, op_in);
             let mut io_by = super::bsv_address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
             super::bsv_address_stream::embed_ragged_extents(&mut io_by, &self.ragged_files);
             if std::env::var("HWSIM_BSV_MOCK_TENSOR_READERS").as_deref() == Ok("1") {
                 for io in io_by.values_mut() { super::bsv_address_stream::mock_tensor_reader(io); }
             }
-            let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, &in_lane, sid);
+            let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, op_out, op_in, sid);
             let mmu_by  = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
 
             // queues by type
@@ -733,12 +778,13 @@ impl ConvertPackedToDynamicBluespecPass {
             let (mut cu_ctr, mut mu_ctr, mut io_ctr, mut pmu_ctr, mut mmu_ctr) = (1, 1, 1, 1, 1);
 
             // Emit fields IN THE ORDER of the template's NodeType list
-            for nt in nts {
+            for (stage,nt) in nts.iter().enumerate() {
+                let scan_node=if scan {comm.as_ref().unwrap().slots[stage]} else {None};
                 match nt {
-                    NodeType::Meta => {
+                    NodeType::Meta | NodeType::Collective => {
                         let name = format!("mu{}", mu_ctr); mu_ctr += 1;
-                        if i_meta < q_meta.len() {
-                            let idx = q_meta[i_meta]; i_meta += 1;
+                        if (scan && scan_node.is_some()) || (!scan && i_meta < q_meta.len()) {
+                            let idx = if scan {scan_node.unwrap()} else {let n=q_meta[i_meta]; i_meta += 1;n};
                             let id  = nodes[idx].get_id();
                             
                             let cfg = if let Some(meta) = meta_by.get(&id) {
@@ -747,7 +793,7 @@ impl ConvertPackedToDynamicBluespecPass {
                                 (format!("tagged Invalid /* missing meta cfg id {} */", id), false)
                             };
                             fields.push(format!("    {}: {},", name, cfg.0));
-                            ready_signal = ready_signal || cfg.1;
+                            ready_signal = ready_signal || cfg.1 || nodes[idx].as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>().is_some_and(|s|s.static_scan.is_some());
                             // if i_io == 0 && i_pmu == 0 && i_mmu == 0 && i_cu == 0 && i_meta == 1 {
                             //     fields.push(format!("    ready: {},", bsv_bool(cfg.1)));
                             // }
@@ -757,8 +803,8 @@ impl ConvertPackedToDynamicBluespecPass {
                     }
                     NodeType::ElementWise => {
                         let name = format!("cu{}", cu_ctr); cu_ctr += 1;
-                        if i_cu < q_cu.len() {
-                            let idx = q_cu[i_cu]; i_cu += 1;
+                        if (scan && scan_node.is_some()) || (!scan && i_cu < q_cu.len()) {
+                            let idx = if scan {scan_node.unwrap()} else {let n=q_cu[i_cu]; i_cu += 1;n};
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = comp_by.get(&id) {
                                 emit_compute_union(cc)
@@ -775,8 +821,8 @@ impl ConvertPackedToDynamicBluespecPass {
                     }
                     NodeType::PMU => {
                         let name = format!("pmu{}", pmu_ctr); pmu_ctr += 1;
-                        if i_pmu < q_pmu.len() {
-                            let idx = q_pmu[i_pmu]; i_pmu += 1;
+                        if (scan && scan_node.is_some()) || (!scan && i_pmu < q_pmu.len()) {
+                            let idx = if scan {scan_node.unwrap()} else {let n=q_pmu[i_pmu]; i_pmu += 1;n};
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = pmu_by.get(&id) {
                                 emit_pmu_union(cc)
@@ -845,37 +891,32 @@ impl ConvertPackedToDynamicBluespecPass {
             // Include: (1) edges to other groups (dg != sid)
             //          (2) back-edges: edges where dg == sid BUT the edge crosses group boundary
             // Exclude: purely internal edges (both nodes in same group, edge stays internal)
-            // node index -> group id
-            let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-            for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
-                for &nid in node_ids {
-                    node_to_group.insert(nid, gid);
+            if let Some(c)=comm.as_ref().filter(|_|!scan) {
+                let mut metadata=Vec::new(); let mut arithmetic=Vec::new();
+                for field in &fields {
+                    let (name,value)=field.trim().split_once(": ").expect("COMM slot field");
+                    let value=value.strip_suffix(',').unwrap_or(value).to_string();
+                    if name.starts_with("mu") {metadata.push(value);} else if name.starts_with("cu") {arithmetic.push(value);}
+                    else {panic!("unexpected COMM field {name}");}
                 }
+                assert_eq!(metadata.len(),10); assert_eq!(arithmetic.len(),2);
+                let routes:Vec<String>=c.routes.iter().map(|s|s.map(|s|format!("tagged Valid {s}")).unwrap_or("tagged Invalid".into())).collect();
+                fields=vec![format!("    metadata: vecFromListPad({}, tagged Invalid),",bsv_list(&metadata)),
+                    format!("    arithmetic: vecFromListPad({}, tagged Invalid),",bsv_list(&arithmetic)),
+                    format!("    routes: vecFromListPad({}, tagged Invalid),",bsv_list(&routes))];
             }
-
-            // node index -> position within its group. MUST use the same
-            // canonical hardware-stage order as port_assignment::assign_ports
-            // (raw node_ids reflects packing-time insertion order, not the
-            // template's fixed role sequence -- see canonical_stage_order),
-            // or a same-group self-loop/backedge can be misclassified as a
-            // purely-internal edge and silently dropped from `targets`.
-            let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
-            for (_gid, (_, node_ids, group_nts)) in groups.iter().enumerate() {
-                for (pos, &nid) in port_assignment::canonical_stage_order(nodes, node_ids, group_nts).iter().enumerate() {
-                    node_to_pos.insert(nid, pos);
-                }
+            if scan {
+                let mut extension=Vec::new();
+                fields.retain(|field| {
+                    if ["mu4:","mu5:","mu6:","mu7:","mu8:","cu2:","cu3:","cu4:","cu5:","cu6:"].iter().any(|p|field.trim_start().starts_with(p)) {extension.push(field.clone());false} else {true}
+                });
+                fields.push(format!("scan: tagged Valid ScanPMUConfig {{ {} }},",extension.join("\n").trim_end().trim_end_matches(',')));
+            } else if gname=="PMU_3META_COMPUTE" {
+                fields.push("`ifdef PMU_SCAN\nscan: tagged Invalid,\n`endif".into());
             }
-
-            // channel -> consumer node index (single-consumer)
-            let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
-            for (i, n) in nodes.iter().enumerate() {
-                for ch in n.get_inputs() {
-                    if ch_consumer.insert(ch.clone(), i).is_some() {
-                        panic!("Channel {:?} has multiple consumers", ch);
-                    }
-                }
-            }
-            let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); MAX_PORTS as usize];
+            let group_ports=if gname=="COMM" {12} else {MAX_PORTS};
+            let gname=if scan {"PMU_3META_COMPUTE"} else {gname.as_str()};
+            let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); group_ports as usize];
             let internal_tokens = internal_pmu_token_channels(nodes, node_ids);
 
             for &pidx in node_ids {
@@ -893,14 +934,14 @@ impl ConvertPackedToDynamicBluespecPass {
                         // same group: backedge iff producer pos >= consumer pos
                         let ppos = *node_to_pos.get(&pidx).expect("missing producer pos");
                         let cpos = *node_to_pos.get(&cidx).expect("missing consumer pos");
-                        ppos >= cpos
+                        (comm.is_none() || scan) && ppos >= cpos
                     };
 
                     if !include { continue; }
 
                     // group-port edges MUST have a port/color from port_assignment
                     let k = *ch_k.get(&ch).expect("missing port for group edge");
-                    assert!(k < MAX_PORTS, "port_assignment produced out-of-range port {}", k);
+                    assert!(k < group_ports, "port_assignment produced out-of-range port {}", k);
 
                     let &(dst_gid, dst_pid) = ch_to_dst.get(&ch).expect("missing dst for group edge");
                     debug_assert_eq!(dst_gid, dg);
@@ -1296,7 +1337,7 @@ mod tests {
     /// the meta unit routes no second output.
     #[test]
     fn emit_select_meta_without_index_port_is_invalid() {
-        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta {
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None,
             trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
             output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
             num_contexts: 2, index_output_idx: None,
@@ -1308,8 +1349,18 @@ mod tests {
     }
 
     #[test]
+    fn emit_select_meta_full_256_contexts() {
+        let (cfg,_) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None,
+            trigger_input_idx:2, ctr_max_input_idx:1, feedback_input_idx:0,
+            output_idx:0, init_value:0, init_st:1, init_t_st:0,
+            num_contexts:256, index_output_idx:None,
+        });
+        assert!(cfg.contains("num_contexts: 256"),"{cfg}");
+    }
+
+    #[test]
     fn emit_select_meta_with_index_port_emits_valid_lane() {
-        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta {
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None,
             trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
             output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
             num_contexts: 2, index_output_idx: Some(3),

@@ -70,7 +70,7 @@ fn run_pipeline(
     std::env::set_var("HWSIM_PACK_SOURCE_PB",pb_file);
     placer::validate_trace_volume_graph(pb_file);
     let hardware_tile_size = 16;
-    let declared_phases = read_phases_from_pb(pb_file);
+    let mut declared_phases = read_phases_from_pb(pb_file);
 
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
@@ -205,7 +205,31 @@ fn run_pipeline(
     // packing (must happen after propagate_contexts so phase tags carry
     // through) -- mirrors derive_phases_from_color_dag's own ordering
     // requirement, now moot since packing happens exactly once, here.
-    let graph = ExpandSystolicArrayPass::run(nodes);
+    let mut graph = ExpandSystolicArrayPass::run(nodes);
+
+    // Small immutable inputs can be loaded before QKV into bounded handoff
+    // buffers, freeing their IO sites while the KV FIFOs remain reserved.
+    if let Ok(path)=std::env::var("HWSIM_EARLY_CONSTANT_READERS") {
+        use hwsim::hwsim::graph::{nodes::AddressReader,tile::SymTileDim};
+        let required:std::collections::HashSet<usize>=serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(!declared_phases.is_empty());
+        assert!(!graph.iter().any(|n|n.get_meta().context==Some(999)));
+        let mut found=std::collections::HashSet::new();
+        for n in &mut graph {
+            let Some(r)=n.as_any().downcast_ref::<AddressReader>() else {continue;};
+            if !required.contains(&r.file_path_id) {continue;}
+            let tiles=r.out_shape_tiled.iter().try_fold(1usize,|a,d|match d {
+                SymTileDim::Static(v)=>a.checked_mul(*v),_=>None}).expect("static prelude extent");
+            assert!(tiles<=16,"prelude must remain a small constant stream");
+            assert_eq!(n.get_meta().context,Some(0));
+            assert!(found.insert(r.file_path_id));
+            n.get_meta_mut().context=Some(999);
+        }
+        assert_eq!(found,required);
+        declared_phases.insert(0,PhaseSpec{name:"constant_prefetch".into(),group_ids:vec![999]});
+    }
+
+    if hwsim::hwsim::passes::scan_pmu::enabled() { graph=hwsim::hwsim::passes::scan_pmu::fold_controls(graph); }
 
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();

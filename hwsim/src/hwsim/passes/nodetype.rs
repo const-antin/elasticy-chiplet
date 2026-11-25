@@ -6,6 +6,7 @@ use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes}
 pub enum NodeType {
     IO,
     Meta,
+    Collective,
     Matmul,
     ElementWise,
     PMU,
@@ -16,6 +17,7 @@ impl NodeType {
         match self {
             NodeType::IO => "IO",
             NodeType::Meta => "Meta",
+            NodeType::Collective => "Collective",
             NodeType::Matmul => "Matmul",
             NodeType::ElementWise => "ElementWise",
             NodeType::PMU => "PMU",
@@ -129,8 +131,8 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::ElementWise)
     }
 
-    fn visit_broadcast(&mut self, _node: &nodes::Broadcast) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
+    fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn Any> {
+        Box::new(if node.meta.collective { NodeType::Collective } else { NodeType::Meta })
     }
 
     fn visit_shuffle(&mut self, _node: &nodes::Shuffle) -> Box<dyn Any> { Box::new(NodeType::PMU) }

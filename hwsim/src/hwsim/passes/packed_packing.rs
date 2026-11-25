@@ -96,6 +96,14 @@ pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
             connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
         },
     ];
+    if std::env::var("HWSIM_HIERARCHICAL").as_deref() == Ok("1") {
+        groups.push(GroupTemplate {
+            name: "COMM".to_string(),
+            types: [vec![NodeType::Collective;10],vec![NodeType::ElementWise;2]].concat(),
+            connections: vec![], // explicit sink-to-source routes, not a pipeline
+        });
+    }
+    if super::scan_pmu::enabled() { groups.push(GroupTemplate {name:"PMU_SCAN".into(), types: super::scan_pmu::pipeline_types(), connections:(-1..15).map(|i|(i,i+1,cap)).collect()}); }
     if chiplets {
         groups[0].name = "IO_3META_PMU".to_string();
         groups[0].types.push(NodeType::PMU);
@@ -211,13 +219,17 @@ fn layout_on_template(
     topo: &[usize],
     template: &GroupTemplate,
 ) -> Option<Vec<usize>> {
+    if template.name=="PMU_SCAN" {
+        return super::port_assignment::scan_layout(ctx.graph,topo,&[])
+            .map(|l|l.slots.into_iter().flatten().collect());
+    }
     let mut slots = vec![None; template.types.len()];
     for &node in topo {
         let slot = template
             .types
             .iter()
             .enumerate()
-            .position(|(i, &ty)| ty == ctx.node_types[node] && slots[i].is_none())?;
+            .position(|(i, &ty)| (ty == ctx.node_types[node] || (template.name=="COMM" && ty==NodeType::Collective && ctx.node_types[node]==NodeType::Meta)) && slots[i].is_none())?;
         slots[slot] = Some(node);
     }
     Some(slots.into_iter().flatten().collect())

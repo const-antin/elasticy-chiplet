@@ -21,7 +21,8 @@ def main():
     env = dict(os.environ, LC_ALL='C', LANG='C')
     common = [bsc, '-sim', '-cpp', '-D', 'CHIPLET_SYSTEM', '-p', search,
               '-bdir', str(out), '-simdir', str(out), '-info-dir', str(out)]
-    cases = [('mkSchedulerAllOrderedSlotsTest', 'PASS: all 16 scheduler slots distinct and completed'),
+    cases = [('mkSchedulerSixteenOrderLevelsTest', 'PASS: all 16 scheduler slots distinct and completed'),
+             ('mkSchedulerAllOrderedSlotsTest', 'PASS: all 16 scheduler slots distinct and completed'),
              ('mkSchedulerAllReadySlotsTest', 'PASS: all 16 scheduler slots distinct and completed'),
              ('mkSchedulerAllSlotsTest', 'PASS: all 16 scheduler slots distinct and completed'),
              ('mkSchedulerLastSlotTest', 'PASS: scheduler slot15 configured, requested and completed'),

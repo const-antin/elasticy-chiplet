@@ -25,6 +25,7 @@ pub mod packed_packing;
 pub mod partition_to_tree;
 pub mod parallelism_adapters;
 pub mod port_assignment;
+pub mod scan_pmu;
 mod prepack_reader_plan;
 pub mod prepack_df_sim;
 pub mod push_concat;

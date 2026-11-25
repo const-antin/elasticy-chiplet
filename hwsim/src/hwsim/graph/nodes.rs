@@ -41,6 +41,8 @@ use crate::hwsim::graph::tile::SymTileDim;
 /// placement_group MUST be placed at the same physical tile.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeMeta {
+    /// Receiver-side collective operator pinned to the upper-router PSG.
+    pub collective: bool,
     pub chiplet_placement: Option<ChipletPlacement>,
     pub context: Option<usize>,
     pub placement_group: Option<usize>,
@@ -55,6 +57,7 @@ pub struct NodeMeta {
 impl Default for NodeMeta {
     fn default() -> Self {
         Self {
+            collective: false,
             chiplet_placement: None,
             context: None,
             placement_group: None,
@@ -231,6 +234,7 @@ impl Clone for Box<dyn Node> {
 }
 
 static DEFAULT_META: NodeMeta = NodeMeta {
+    collective: false,
     chiplet_placement: None,
     context: None,
     placement_group: None,
@@ -4489,6 +4493,8 @@ pub struct SelectInit {
 
 #[derive(Debug, Clone)]
 pub struct Select {
+    /// Compiler-folded autonomous controls: invocation count and trip count.
+    pub static_scan: Option<(u32, u16)>,
     /// Step-0 payload: a parameter, not an input edge — `Select` has no
     /// upstream producer to ask for this, it's fixed when the node is built.
     pub init: Option<SelectInit>,
@@ -4544,6 +4550,7 @@ impl Select {
         ctr_max: EdgeID,
     ) -> Self {
         Self {
+            static_scan: None,
             init,
             trigger,
             feedback_input,
@@ -4566,6 +4573,7 @@ impl Select {
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {
+            static_scan: None,
             init,
             trigger,
             feedback_input,
@@ -4583,7 +4591,7 @@ impl Select {
 impl Node for Select {
     impl_default_functions!(visit_select);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.trigger, self.ctr_max, self.feedback_input]
+        if self.static_scan.is_some() { vec![self.feedback_input] } else { vec![self.trigger, self.ctr_max, self.feedback_input] }
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         let mut outputs = vec![self.output];

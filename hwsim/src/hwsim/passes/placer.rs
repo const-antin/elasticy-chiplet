@@ -11,6 +11,11 @@ use crate::hwsim::passes::nodetype::NodeType;
 
 #[path = "chiplet_placer.rs"]
 mod chiplet_placer;
+#[path = "scan_placement.rs"]
+mod scan_placement;
+pub use scan_placement::{extract_scan_recurrences, apply_scan_refinement, ScanRecurrence};
+#[path = "scan_traffic.rs"]
+pub mod scan_traffic;
 
 // Re-export fabric types and functions for backward compatibility
 pub use crate::hwsim::passes::fabric::{CgraFabric, TileType, node_type_to_tile_type, default_fabric, default_fabric_hardcoded, mini_fabric, build_fabric_for_demand};
@@ -33,6 +38,7 @@ fn read_trace_volumes() -> Option<TraceVolumeFile> {
 
 pub fn validate_trace_volume_graph(pb_file: &str) {
     use sha2::{Digest, Sha256};
+    if let Some(t)=scan_traffic::load() {assert_eq!(format!("{:x}",Sha256::digest(std::fs::read(pb_file).unwrap())),t.graph_sha256,"scan traffic belongs to another graph");}
     if let Some(volumes) = read_trace_volumes() {
         let actual = format!("{:x}", Sha256::digest(std::fs::read(pb_file).expect("read graph pin")));
         assert_eq!(actual, volumes.graph_sha256, "placer trace volumes belong to a different graph");
@@ -586,6 +592,8 @@ pub fn extract_problem(
         }
     }
 
+    let scan_volumes = scan_traffic::volumes(nodes,true);
+    let scan_contexts = scan_traffic::contexts();
     let trace_volumes = read_trace_volumes();
     // Count inter-group edges
     let mut edge_weights: HashMap<(usize, usize), u32> = HashMap::new();
@@ -597,7 +605,9 @@ pub fn extract_problem(
             if let (Some(&pg), Some(&cg)) = (prod_group, cons_group) {
                 if pg != cg {
                     *edge_weights.entry((pg, cg)).or_insert(0) += 1;
-                    let volume = if let Some(trace) = &trace_volumes {
+                    let volume = if nodes[prod_node].get_meta().context.is_some_and(|c| scan_contexts.contains(&c)) && scan_volumes.is_some() {
+                        *scan_volumes.as_ref().unwrap().get(ch).unwrap_or_else(||panic!("missing measured/inferred scan volume {ch:?} producer {}",nodes[prod_node].get_id())) + 1
+                    } else if let Some(trace) = &trace_volumes {
                         traced_channel_volume(*ch, &channel_producer, nodes, trace, &mut HashSet::new())
                             .unwrap_or_else(|e| panic!("{e}"))
                     } else { nodes[prod_node].get_meta().out_shape.as_ref().and_then(|shape| {
@@ -642,6 +652,7 @@ fn tile_fill_hex(ty: TileType) -> &'static str {
         TileType::PMU => "#FFFFB3",
         TileType::MU => "#B3FFB3",
         TileType::CU => "#FFB380",
+        TileType::Collective => "#C080FF",
         TileType::MMU => "#E0B3FF",
         TileType::Reserved => "#CCCCCC",
     }
@@ -901,56 +912,64 @@ struct Link {
 #[derive(Clone)]
 struct CongestionMap {
     usage: HashMap<Link, u32>,
+    // (local height, local width, COMM row, COMM column). Upper links connect
+    // adjacent COMM nodes; they never consume the intermediate local mesh.
+    hierarchy: Option<(usize, usize, usize, usize, usize, usize)>,
 }
 
 impl CongestionMap {
-    fn new() -> Self {
-        Self { usage: HashMap::new() }
+    fn new() -> Self { Self { usage: HashMap::new(), hierarchy: None } }
+    fn for_fabric(fabric: &CgraFabric) -> Self {
+        Self { usage: HashMap::new(), hierarchy: fabric.chiplets.as_ref().and_then(|t|
+            t.comm_offset.map(|(r,c)| (t.local_height,t.local_width,r,c,t.gateway_offset.0,t.gateway_offset.1))) }
     }
-
-    /// Route a connection using horizontal-first L-shaped Manhattan routing.
-    fn route(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
-        if r1 == r2 && c1 == c2 {
-            return;
+    fn path(&self, a: (usize,usize), b: (usize,usize)) -> Vec<Link> {
+        fn xy(out: &mut Vec<Link>, mut a: (usize,usize), b: (usize,usize), stride: (usize,usize)) {
+            while a.1 != b.1 {
+                let c = if b.1 > a.1 { a.1+stride.1 } else { a.1-stride.1 };
+                out.push(Link { r1:a.0,c1:a.1,r2:a.0,c2:c }); a.1=c;
+            }
+            while a.0 != b.0 {
+                let r = if b.0 > a.0 { a.0+stride.0 } else { a.0-stride.0 };
+                out.push(Link { r1:a.0,c1:a.1,r2:r,c2:a.1 }); a.0=r;
+            }
         }
-        let (mut r, mut c) = (r1, c1);
-        while c != c2 {
-            let nc = if c2 > c { c + 1 } else { c - 1 };
-            let link = Link { r1: r, c1: c, r2: r, c2: nc };
-            *self.usage.entry(link).or_insert(0) += weight;
-            c = nc;
+        let mut out=Vec::new();
+        if let Some((h,w,r,c,gr,gc))=self.hierarchy {
+            let ca=(a.0/h,a.1/w); let cb=(b.0/h,b.1/w);
+            let ua=(ca.0*h+r,ca.1*w+c);let ub=(cb.0*h+r,cb.1*w+c);
+            let ga=(ca.0*h+gr,ca.1*w+gc);let gb=(cb.0*h+gr,cb.1*w+gc);
+            if a==b {return out;}
+            if ca!=cb || a==ua || b==ub {
+                if a!=ua {xy(&mut out,a,ga,(1,1));if ga!=ua {out.push(Link{r1:ga.0,c1:ga.1,r2:ua.0,c2:ua.1});}}
+                xy(&mut out,ua,ub,(h,w));
+                if b!=ub {if ub!=gb {out.push(Link{r1:ub.0,c1:ub.1,r2:gb.0,c2:gb.1});}xy(&mut out,gb,b,(1,1));}
+                return out;
+            }
         }
-        while r != r2 {
-            let nr = if r2 > r { r + 1 } else { r - 1 };
-            let link = Link { r1: r, c1: c, r2: nr, c2: c };
-            *self.usage.entry(link).or_insert(0) += weight;
-            r = nr;
-        }
+        xy(&mut out,a,b,(1,1));out
     }
-
-    /// Reverse of route: subtract weight from links along the same Manhattan path.
-    fn unroute(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
-        if r1 == r2 && c1 == c2 {
-            return;
-        }
-        let (mut r, mut c) = (r1, c1);
-        while c != c2 {
-            let nc = if c2 > c { c + 1 } else { c - 1 };
-            let link = Link { r1: r, c1: c, r2: r, c2: nc };
-            if let Some(u) = self.usage.get_mut(&link) {
-                *u = u.saturating_sub(weight);
-                if *u == 0 { self.usage.remove(&link); }
+    fn distance(&self,r1:usize,c1:usize,r2:usize,c2:usize)->u32 {
+        if let Some((h,w,r,c,gr,gc))=self.hierarchy {
+            let a=(r1/h,c1/w);let b=(r2/h,c2/w);
+            let ua=(a.0*h+r,a.1*w+c);let ub=(b.0*h+r,b.1*w+c);
+            if (r1,c1)==(r2,c2) {return 0;}
+            if a!=b || (r1,c1)==ua || (r2,c2)==ub {
+                let da=if (r1,c1)==ua {0}else{manhattan(r1,c1,a.0*h+gr,a.1*w+gc)+u32::from((gr,gc)!=(r,c))};
+                let db=if (r2,c2)==ub {0}else{manhattan(b.0*h+gr,b.1*w+gc,r2,c2)+u32::from((gr,gc)!=(r,c))};
+                return da+manhattan(a.0,a.1,b.0,b.1)+db;
             }
-            c = nc;
         }
-        while r != r2 {
-            let nr = if r2 > r { r + 1 } else { r - 1 };
-            let link = Link { r1: r, c1: c, r2: nr, c2: c };
-            if let Some(u) = self.usage.get_mut(&link) {
-                *u = u.saturating_sub(weight);
-                if *u == 0 { self.usage.remove(&link); }
-            }
-            r = nr;
+        manhattan(r1,c1,r2,c2)
+    }
+    fn route(&mut self,r1:usize,c1:usize,r2:usize,c2:usize,weight:u32) {
+        for link in self.path((r1,c1),(r2,c2)) { *self.usage.entry(link).or_default()+=weight; }
+    }
+    fn unroute(&mut self,r1:usize,c1:usize,r2:usize,c2:usize,weight:u32) {
+        for link in self.path((r1,c1),(r2,c2)) {
+            let u=self.usage.get_mut(&link).expect("unroute of absent link");
+            *u=u.checked_sub(weight).expect("unroute underflow");
+            if *u==0 { self.usage.remove(&link); }
         }
     }
 
@@ -986,14 +1005,14 @@ pub struct PlacementState {
 }
 
 impl PlacementState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             pos: HashMap::new(),
             occupied: HashMap::new(),
         }
     }
 
-    fn place(&mut self, group_id: usize, r: usize, c: usize) {
+    pub(crate) fn place(&mut self, group_id: usize, r: usize, c: usize) {
         if let Some(old_pos) = self.pos.insert(group_id, (r, c)) {
             if let Some(v) = self.occupied.get_mut(&old_pos) {
                 v.retain(|&x| x != group_id);
@@ -1091,15 +1110,14 @@ fn compute_cost(problem: &PlacementProblem, state: &PlacementState) -> (f64, Cos
     let mut cluster_congestion_maps: Vec<CongestionMap> = Vec::with_capacity(nc);
 
     for cluster_conns in &conns_per_cluster {
-        let mut cmap = CongestionMap::new();
+        let mut cmap = CongestionMap::for_fabric(&problem.fabric);
         let mut wl: u32 = 0;
         for conn in cluster_conns {
             if let (Some(&(r1, c1)), Some(&(r2, c2))) =
                 (state.pos.get(&conn.src), state.pos.get(&conn.dst))
             {
                 cmap.route(r1, c1, r2, c2, conn.weight);
-                let dist = (r1 as i32 - r2 as i32).unsigned_abs()
-                    + (c1 as i32 - c2 as i32).unsigned_abs();
+                let dist = cmap.distance(r1,c1,r2,c2);
                 wl += dist * conn.weight;
             }
         }
@@ -1171,7 +1189,7 @@ fn initial_placement(problem: &PlacementProblem) -> PlacementState {
     let multi_ctx = !problem.group_context.is_empty();
 
     let tiles_per_type: HashMap<TileType, Vec<(usize, usize)>> = [
-        TileType::IO, TileType::PMU, TileType::MU, TileType::CU, TileType::MMU,
+        TileType::IO, TileType::PMU, TileType::MU, TileType::CU, TileType::MMU, TileType::Collective,
     ].iter().map(|&ty| (ty, problem.fabric.tiles_of_type(ty))).collect();
 
     if !multi_ctx {
@@ -1286,8 +1304,6 @@ pub fn anneal_seconds(default_secs: f64) -> f64 {
 fn place_fixed_endpoints(problem: &PlacementProblem, config: &AnnealConfig, state: &mut PlacementState) {
     if config.fixed_positions.is_empty() { return; }
     assert!(config.fixed_fabric, "fixed endpoints require fixed-fabric placement");
-    assert!(problem.fabric.chiplets.is_none() && problem.groups.iter().all(|g| g.chiplet_placement.is_none()),
-        "fixed endpoints currently support monolithic placement only");
     for (&gid, &(row, col)) in &config.fixed_positions {
         assert!(!problem.groups.iter().any(|g| g.id == gid), "fixed endpoint must not be a movable group");
         assert!(problem.cluster_membership.get(&gid).is_some_and(|c| !c.is_empty()),
@@ -1344,7 +1360,7 @@ fn unroute_conns(
         let conn = &connections[ci];
         if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
             cmap.unroute(r1, c1, r2, c2, conn.weight);
-            wl += manhattan(r1, c1, r2, c2) * conn.weight;
+            wl += cmap.distance(r1, c1, r2, c2) * conn.weight;
         }
     }
     wl
@@ -1363,7 +1379,7 @@ fn route_conns(
         let conn = &connections[ci];
         if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
             cmap.route(r1, c1, r2, c2, conn.weight);
-            wl += manhattan(r1, c1, r2, c2) * conn.weight;
+            wl += cmap.distance(r1, c1, r2, c2) * conn.weight;
         }
     }
     wl
@@ -1381,7 +1397,7 @@ fn unroute_conns_clustered(
     for &ci in conn_indices {
         let conn = &connections[ci];
         if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-            let wl = manhattan(r1, c1, r2, c2) * conn.weight;
+            let wl = cmaps[0].distance(r1, c1, r2, c2) * conn.weight;
             for &cluster in &conn_to_clusters[ci] {
                 cmaps[cluster].unroute(r1, c1, r2, c2, conn.weight);
                 per_cluster_wl[cluster] = per_cluster_wl[cluster].saturating_sub(wl);
@@ -1402,7 +1418,7 @@ fn route_conns_clustered(
     for &ci in conn_indices {
         let conn = &connections[ci];
         if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-            let wl = manhattan(r1, c1, r2, c2) * conn.weight;
+            let wl = cmaps[0].distance(r1, c1, r2, c2) * conn.weight;
             for &cluster in &conn_to_clusters[ci] {
                 cmaps[cluster].route(r1, c1, r2, c2, conn.weight);
                 per_cluster_wl[cluster] += wl;
@@ -1457,8 +1473,28 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         &weighted
     } else { problem };
     if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
-        assert!(config.fixed_positions.is_empty(), "fixed endpoints are unsupported for chiplet placement");
-        return chiplet_placer::anneal(problem, config);
+        if config.fixed_positions.is_empty() || problem.fabric.chiplets.as_ref().is_some_and(|t| t.comm_offset.is_some()) {
+            return chiplet_placer::anneal(problem, config);
+        }
+        // Coarse chiplet assignment places only native resources. Carried IO
+        // and handoff sites are already Reserved in the fabric: retain their
+        // exact locations and add their routed demand before scan refinement.
+        // They must not become movable groups or participate in chiplet swaps.
+        let mut native = problem.clone();
+        native.connections.retain(|e| !config.fixed_positions.contains_key(&e.src)
+            && !config.fixed_positions.contains_key(&e.dst));
+        let mut result = chiplet_placer::anneal(&native, config);
+        place_fixed_endpoints(problem, config, &mut result.initial_state);
+        place_fixed_endpoints(problem, config, &mut result.state);
+        result.initial_cost = compute_cost(problem, &result.initial_state).0
+            + chiplet_placer::traffic_cost(problem, &result.initial_state);
+        let (cost, metrics) = compute_cost(problem, &result.state);
+        result.cost = cost + chiplet_placer::traffic_cost(problem, &result.state);
+        result.total_wirelength = metrics.total_wirelength;
+        result.total_congestion = metrics.total_congestion;
+        result.max_congestion = metrics.max_congestion;
+        result.congested_links = metrics.congested_links;
+        return result;
     }
     let start_time = std::time::Instant::now();
     let mut rng = placer_rng();
@@ -1488,11 +1524,11 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         }
     }).collect();
 
-    let mut cmaps: Vec<CongestionMap> = vec![CongestionMap::new(); nc];
+    let mut cmaps: Vec<CongestionMap> = vec![CongestionMap::for_fabric(&problem.fabric); nc];
     let mut per_cluster_wl: Vec<u32> = vec![0; nc];
     for (ci, conn) in problem.connections.iter().enumerate() {
         if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-            let wl = manhattan(r1, c1, r2, c2) * conn.weight;
+            let wl = cmaps[0].distance(r1, c1, r2, c2) * conn.weight;
             for &cluster in &conn_to_clusters[ci] {
                 cmaps[cluster].route(r1, c1, r2, c2, conn.weight);
                 per_cluster_wl[cluster] += wl;
@@ -2522,7 +2558,7 @@ impl PlacementResult {
 
         for cluster_idx in 0..nc {
             println!("\n=== Congestion Heatmap (Cluster {}) ===", cluster_idx);
-            let mut cmap = CongestionMap::new();
+            let mut cmap = CongestionMap::for_fabric(&problem.fabric);
             for conn in &conns_per_cluster[cluster_idx] {
                 if let (Some(&(r1, c1)), Some(&(r2, c2))) =
                     (self.state.pos.get(&conn.src), self.state.pos.get(&conn.dst))
@@ -2646,13 +2682,25 @@ impl PlacementResult {
             "rows": problem.fabric.rows(), "cols": problem.fabric.cols(), "tiles": tiles,
             "chiplets": problem.fabric.chiplets.as_ref().map(|t| serde_json::json!({
                 "grid_x": t.grid_x, "grid_y": t.grid_y,
-                "local_height": t.local_height, "local_width": t.local_width})),
+                "local_height": t.local_height, "local_width": t.local_width, "comm_offset": t.comm_offset, "gateway_offset":t.gateway_offset})),
             "initial": {"cost": self.initial_cost, "groups": positions(&self.initial_state)},
             "final": {"cost": self.cost, "groups": positions(&self.state)},
             "connections": problem.connections.iter().map(|e|
                 serde_json::json!({"src": e.src, "dst": e.dst, "weight": e.weight,
                     "traffic_volume": e.traffic_volume})).collect::<Vec<_>>()
         });
+        data["routing"] = serde_json::json!(if problem.fabric.chiplets.as_ref().is_some_and(|t| t.comm_offset.is_some()) {"local_XY_gateway_COMM_upper_XY_COMM_gateway_local_XY"} else {"flat_XY"});
+        for (name,state) in [("initial",&self.initial_state),("final",&self.state)] {
+            let (_,metrics)=compute_cost(problem,state);
+            let mut links=Vec::new();
+            for (cluster,map) in metrics.cluster_maps.iter().enumerate() {
+                for (l,count) in &map.usage { links.push(serde_json::json!({
+                    "cluster":cluster,"from":[l.r1,l.c1],"to":[l.r2,l.c2],"usage":count,
+                    "network":if problem.fabric.chiplet_at((l.r1,l.c1))!=problem.fabric.chiplet_at((l.r2,l.c2)) {"upper"} else if l.r1.abs_diff(l.r2)+l.c1.abs_diff(l.c2)>1 {"gateway"} else {"local"}})); }
+            }
+            links.sort_by_key(|v| (v["cluster"].as_u64(),v["from"][0].as_u64(),v["from"][1].as_u64(),v["to"][0].as_u64(),v["to"][1].as_u64()));
+            data[name]["links"]=serde_json::json!(links);
+        }
         if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
             data["objective_units"] = serde_json::json!("whole-trace tile load, control floor 1; not rates or measured VC use");
             data["rendered_link_units"] = serde_json::json!("logical channel count");
@@ -2680,6 +2728,11 @@ impl PlacementResult {
     }
 
     fn render_dot_to_pdf(dot_path: &str) {
+        // Large placement runs can render these optional PDFs afterward. Keep
+        // DOT/JSON generation independent of spawning an external renderer.
+        if std::env::var("HWSIM_RENDER_PLACEMENT_PDF").as_deref() == Ok("0") {
+            return;
+        }
         let pdf_path = dot_path.replace(".dot", ".pdf");
         match std::process::Command::new("neato")
             .args(["-n", "-Tpdf", dot_path, "-o", &pdf_path])
@@ -2704,6 +2757,7 @@ impl PlacementResult {
             TileType::PMU => "#FFFFB3",
             TileType::MU  => "#B3FFB3",
             TileType::CU  => "#FFB380",
+            TileType::Collective => "#C080FF",
             TileType::MMU => "#E0B3FF",
             TileType::Reserved => "#CCCCCC",
         }
@@ -2788,17 +2842,8 @@ impl PlacementResult {
                 if let (Some(&(r1, c1)), Some(&(r2, c2))) =
                     (state.pos.get(&conn.src), state.pos.get(&conn.dst))
                 {
-                    if r1 == r2 && c1 == c2 { continue; }
-                    let (mut r, mut c) = (r1, c1);
-                    while c != c2 {
-                        let nc = if c2 > c { c + 1 } else { c - 1 };
-                        *link_usage.entry(Link { r1: r, c1: c, r2: r, c2: nc }).or_insert(0) += conn.weight;
-                        c = nc;
-                    }
-                    while r != r2 {
-                        let nr = if r2 > r { r + 1 } else { r - 1 };
-                        *link_usage.entry(Link { r1: r, c1: c, r2: nr, c2: c }).or_insert(0) += conn.weight;
-                        r = nr;
+                    for link in CongestionMap::for_fabric(&problem.fabric).path((r1,c1),(r2,c2)) {
+                        *link_usage.entry(link).or_insert(0)+=conn.weight;
                     }
                 }
             }
@@ -2814,8 +2859,7 @@ impl PlacementResult {
                 (state.pos.get(&conn.src), state.pos.get(&conn.dst))
             {
                 if r1 == r2 && c1 == c2 { continue; }
-                let dist = (r1 as i32 - r2 as i32).unsigned_abs()
-                    + (c1 as i32 - c2 as i32).unsigned_abs();
+                let dist = CongestionMap::for_fabric(&problem.fabric).distance(r1,c1,r2,c2);
                 let color = if dist <= 1 { "#4488CC" } else if dist <= 3 { "#CC8844" } else { "#CC4444" };
                 let penwidth = 0.5 + conn.weight as f64 * 0.5;
                 dot.push_str(&format!(
@@ -3025,6 +3069,28 @@ pub fn write_group_phase_dot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chiplet_initial_placement_retains_carried_kv_endpoints_and_traffic() {
+        let mut fabric = crate::hwsim::passes::fabric::chiplet_fabric(2, 2, 2, 5.0);
+        let anchor = fabric.tiles_of_type(TileType::IO)[0];
+        fabric.grid[anchor.0][anchor.1] = TileType::Reserved;
+        let groups = vec![GroupInfo { id: 0, tile_type: TileType::CU, chiplet_placement: None }];
+        let problem = PlacementProblem {
+            fabric, groups, connections: vec![Connection { src: 10, dst: 0, weight: 1, traffic_volume: 4097 }],
+            cluster_membership: HashMap::from([(0, vec![0]), (10, vec![0])]),
+            co_location_sets: vec![], group_context: HashMap::new(), blocked_contexts: HashMap::new(),
+        };
+        let config = AnnealConfig { fixed_fabric: true, fixed_positions: HashMap::from([(10, anchor)]),
+            max_seconds: 0.0, max_iterations: 0, ..Default::default() };
+        let result = anneal_with_config(&problem, &config);
+        assert_eq!(result.state.pos[&10], anchor);
+        assert_eq!(result.initial_state.pos[&10], anchor);
+        assert_ne!(result.state.pos[&0], anchor);
+        assert_eq!(result.state.pos.len(), 2);
+        assert!(result.total_wirelength > 0);
+        assert!(chiplet_placer::legal(&problem, &result.state, true));
+    }
 
     #[test]
     fn fixed_anchor_traffic_guides_movable_group_without_moving_reservations() {

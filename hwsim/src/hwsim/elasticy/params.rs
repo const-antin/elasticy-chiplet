@@ -202,7 +202,7 @@ pub const MAX_PARTITION: usize = 128;
 pub const MAX_FANIN: usize = 4;
 pub const REASSEMBLE_MAX_NUM_INPUTS: usize = 4;
 pub const REASSEMBLE_MAX_NUM_OUTPUTS: usize = 4;
-pub const MAX_ORDER_LEVEL: usize = 4;
+pub const MAX_ORDER_LEVEL: usize = MAX_STREAM_IDS_PER_TYPE - 1;
 
 /// Interconnect coordinate bounds.
 pub const IC_MAX_WIDTH: usize = 15;
