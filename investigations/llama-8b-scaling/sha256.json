@@ -1,0 +1,17 @@
+{
+  "inputs/128.json.gz": "ed832f3336bd5b5f7f11b7f3ebb29fd5a7cb482112e02dfba8a99a2e5fcb6eff",
+  "inputs/16.json.gz": "4b3c59c463f6e041fed7b27769b6c807bbf43557422517ffcfbed74776771b57",
+  "inputs/256.json.gz": "2c2f0d69943e51762d88a81f16f90d6421f052181f42901e3ef1a35c72b0be1f",
+  "inputs/32.json.gz": "f9e9b1f1ffc0f2b1b381c376504da2b7a3048ef3018f4e37bc4644d5d6c984db",
+  "inputs/512.json.gz": "fb2bf0901e309a5c4882be32d5d3200d1e4ff3599d4e5fc527da4e5b8df01b6e",
+  "inputs/64.json.gz": "85babb95592689a888cb89578395abfb8ca5d752c8ba35fa6e1de8c335c6e968",
+  "inputs/model-sources.tar.gz": "ca7c0d4518a19c65cc73090dc2319b3cdd1f2a1a86a5977cef5e70afe7e785d0",
+  "reference/128.npz": "a22ada8266c849cc9f1ca1290dda0eca68d00841a5b5cddd628b698b1c044cc8",
+  "reference/16.npz": "0764541065e020213b761aeb1572af16dc8fe8b71c2cb7d223752893fc0740b2",
+  "reference/256.npz": "59dbf696ead0fb627f60ad427993929fda9e8046aedc61a91fc8655b45b4b17a",
+  "reference/32.npz": "9b89b7ccf59656254195d3799be953e5bf5205d628897b362f0d97dce1a335a5",
+  "reference/512.npz": "c27a63cfbe6708158a8b2b127958ca8837a13156ef9e01ddfd86919a7ad7a10d",
+  "reference/64.npz": "0419d229e9f6cf5ae81c5b3cdd2b04932eb81be94fcd332a7c23082fc6fabd91",
+  "reference/results.json": "12c7993fe8d144687a804b12fed591871e4072b180bb0d203f427dc98824f958",
+  "model-map.json": "fa249192652569a1a76e2e27a3fd08d977f6180c6615fb57aec5455eee063a4c"
+}
