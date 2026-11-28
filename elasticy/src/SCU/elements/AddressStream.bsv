@@ -30,6 +30,9 @@ interface AddressStream;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
     method Bool done();
     method Bool request_ready();
+`ifdef IO_ASYNC_DIAGNOSTICS
+    method Int#(32) diagnostic_file_id();
+`endif
     interface Get#(AddressRequest) request;
     interface Put#(Tile) response;
 endinterface
@@ -180,7 +183,7 @@ module mkAddressStreamHBMQueue(FIFOF#(t)) provisos (Bits#(t, width));
 endmodule
 `endif
 
-module mkAddressStream(AddressStream);
+module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
     `ifndef SYNTHESIS
     Reg#(Bool) traceReads <- mkReg(False);
     `endif
@@ -191,7 +194,7 @@ module mkAddressStream(AddressStream);
     // in that same cycle, without a bubble between short invocations.
     Reg#(Bool) active[2] <- mkCReg(2, False);
 `ifdef RAMULATOR_IO
-    FIFOF#(Tuple2#(StopToken, TileSt)) readMetadata <- mkSizedFIFOF(256);
+    FIFOF#(Tuple2#(StopToken, TileSt)) readMetadata <- mkSizedFIFOF(compact ? 8 : 256);
 `else
     FIFOF#(Tuple2#(StopToken, TileSt)) readMetadata <- mkAddressStreamQueue;
 `endif
@@ -200,7 +203,7 @@ module mkAddressStream(AddressStream);
     // reconfiguration can cancel buffered data without a circular wait.
 `ifdef RAMULATOR_IO
     Reg#(UInt#(9)) occupied[2] <- mkCReg(2, 0);
-    Integer readWindow=256;
+    Integer readWindow=compact ? 8 : 256;
 `else
     Reg#(UInt#(4)) occupied[2] <- mkCReg(2, 0);
     Integer readWindow=8;
@@ -221,7 +224,7 @@ module mkAddressStream(AddressStream);
 `ifdef RAMULATOR_IO
     // Every accepted read reserves its eventual output slot. Even a stopped
     // consumer cannot prevent all outstanding responses draining for reconfig.
-    FIFOF#(ChannelMessageBits) outputQueue <- mkAddressStreamHBMQueue;
+    FIFOF#(ChannelMessageBits) outputQueue <- compact ? mkAddressStreamQueue : mkAddressStreamHBMQueue;
 `else
     FIFOF#(ChannelMessageBits) outputQueue <- mkAddressStreamQueue;
 `endif
@@ -242,6 +245,29 @@ module mkAddressStream(AddressStream);
             !addressStreamEmpty(cfg,idx[0],suffixes) && (addressStreamReads(cfg) || isValid(wd));
     endfunction
 
+`ifdef IO_ASYNC_DIAGNOSTICS
+    Reg#(Maybe#(Bit#(256))) diag_previous_reader <- mkReg(tagged Invalid);
+    // Only beginning-of-cycle registers/queue ports are sampled. Reading
+    // requestReady() here would mix occupied port1 with output port0 and
+    // make this observer conflict with output acknowledgement.
+    rule diagnostic_reader_state (enabled);
+        Bool preReady = metadataReady && active[0]
+            && (!addressStreamReads(cfg) || occupied[0] < fromInteger(readWindow))
+            && !addressStreamEmpty(cfg,idx[0],suffixes);
+        // Dynamic write-data availability and reconfiguration are deliberately
+        // excluded: this field is pre-state, not the actual request firing guard.
+        Bit#(256) state=zeroExtend(pack(tuple8(cfg.file_path_id,id,active[0],finished,metadataReady,
+            occupied[0],remaining[0],tuple4(preReady,readMetadata.notEmpty,outputQueue.notEmpty,eofQueued))));
+        if(diag_previous_reader != tagged Valid state) begin
+            let t <- $time;
+            $display("ASYNC_READER cc=%0d file=%0d sid=%0d active=%0d done=%0d metadata=%0d occupied=%0d window=%0d remaining=%0d pre_request_ready=%0d outstanding=%0d queued=%0d eof=%0d compact=%0d",
+                t/10,cfg.file_path_id,id.sid.id,pack(active[0]),pack(finished),pack(metadataReady),
+                occupied[0],readWindow,remaining[0],pack(preReady),pack(readMetadata.notEmpty),
+                pack(outputQueue.notEmpty),pack(eofQueued),pack(compact));
+            diag_previous_reader <= tagged Valid state;
+        end
+    endrule
+`endif
     // Eight setup cycles for ragged configurations; rectangular walks need
     // no table. Build bottom-up through registers instead of a recursively
     // expanded combinational network in every memory-request guard.
@@ -535,5 +561,12 @@ module mkAddressStream(AddressStream);
     endmethod
     method Bool done = finished;
     method Bool request_ready = requestReady();
+`ifdef IO_ASYNC_DIAGNOSTICS
+    method Int#(32) diagnostic_file_id = cfg.file_path_id;
+`endif
+endmodule
+module mkAddressStream(AddressStream);
+    let engine <- mkAddressStreamWithWindow(False);
+    return engine;
 endmodule
 endpackage

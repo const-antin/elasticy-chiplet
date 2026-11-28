@@ -1,4 +1,9 @@
 package NodeWorker;
+`ifdef RAMULATOR_IO
+`ifndef DAM_SPLIT_LOWER
+`define DAM_LOCAL_RAMULATOR
+`endif
+`endif
 import Vector::*;
 import RWire::*;
 import ConfigReg::*;
@@ -12,7 +17,14 @@ import ModernHeteroSystemImports::*;
 import Reconfigurable_Any::*;
 import DamNodeProtocol::*;
 import PMUTypes::*;
-`ifdef RAMULATOR_IO
+`ifdef DAM_SPLIT_LOWER
+import NodeLayout::*;
+import DamValueLane::*;
+import AddressStream::*;
+import GetPut::*;
+import Connectable::*;
+`endif
+`ifdef DAM_LOCAL_RAMULATOR
 import IOReadMemory::*;
 `endif
 import NeighborInterconnect::*;
@@ -62,12 +74,16 @@ endmodule
 module mkDamNode(Empty);
     // Every instance uses the same static constructor. Runtime location is an
     // explicit hardware transaction before instruction loading and start.
+    RWire#(Bit#(2112)) frame <- mkRWire;
+`ifdef DAM_SPLIT_LOWER
+    ModernHeteroSystem sys <- mkModernHeteroSystemWithSeams(0,0,frame);
+`else
     ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
-`ifdef RAMULATOR_IO
+`endif
+`ifdef DAM_LOCAL_RAMULATOR
     IOReadMemory ioMemory <- mkIOReadMemory(sys.memory_requests,sys.memory_responses);
     Reg#(Bool) memoryStarted <- mkReg(False);
 `endif
-    RWire#(Bit#(2112)) frame <- mkRWire;
     RWire#(Bit#(32)) status_snapshot <- mkRWire;
     Reg#(Bit#(64)) cycle <- mkReg(0);
     PulseWire configured <- mkPulseWire;
@@ -96,8 +112,16 @@ module mkDamNode(Empty);
 `ifdef OFFCHIP_EXTERNAL_POOL
     // Wants and grants ride 8 spare bits each way; a node with more off-chip
     // clients than that would silently lose them.
+`ifndef DAM_SPLIT_LOWER
     if (valueOf(OFFCHIP_CREDIT_CLIENTS) > 8)
         error("OFFCHIP_EXTERNAL_POOL carries at most 8 off-chip clients per node");
+`else
+    if(valueOf(OFFCHIP_CREDIT_CLIENTS)>256 || valueOf(WireBits)<512)
+        error("split node exceeds wide-credit ABI");
+`ifdef DAM_PHASED_READS
+    if (544 + 8*valueOf(NUM_IO) > valueOf(WireBits)) error("phase tags exceed credit lane width");
+`endif
+`endif
 `endif
     if (valueOf(SizeOf#(VCDataFlit)) > valueOf(WireBits) ||
         valueOf(SizeOf#(AnyGroupConfig)) > valueOf(ConfigBits))
@@ -121,7 +145,19 @@ module mkDamNode(Empty);
     // extra round trip and no new BDPI entry points.
     rule offchip_apply_grants (isValid(frame.wget));
         Bit#(2112) cmd = fromMaybe(0, frame.wget);
+`ifdef DAM_SPLIT_LOWER
+        if(cmd[64+valueOf(DamCreditLane)]==1) begin
+            let grants <- node_input(fromInteger(valueOf(DamCreditLane)));
+            sys.offchip_grants(truncate(grants),truncate(grants>>256));
+`ifdef DAM_PHASED_READS
+            Vector#(NUM_IO, Bit#(8)) phases = newVector;
+            for (Integer i=0; i<valueOf(NUM_IO); i=i+1) phases[i] = truncate(grants >> (544+8*i));
+            sys.offchip_grant_phases(phases);
+`endif
+        end
+`else
         sys.offchip_grants(extend(damOffchipReadGrants(cmd)), extend(damOffchipWriteGrants(cmd)));
+`endif
     endrule
 `endif
     rule set_location (isValid(frame.wget) && opcode == 4);
@@ -141,7 +177,7 @@ module mkDamNode(Empty);
         configured.send;
     endrule
     rule start (isValid(frame.wget) && opcode == 2);
-`ifdef RAMULATOR_IO
+`ifdef DAM_LOCAL_RAMULATOR
         if(!memoryStarted)begin
             let loc=sys.location;
             Bit#(32) chiplet=(zeroExtend(pack(loc.y))/fromInteger(valueOf(HETERO_IC_HEIGHT)))*fromInteger(valueOf(CHIPS_X))+
@@ -155,7 +191,7 @@ module mkDamNode(Empty);
     // The driver asks once, after collective completion, so the counters are final.
     rule print_final_stats (isValid(frame.wget) && opcode == 5);
         sys.print_all_pmu_stats;
-`ifdef RAMULATOR_IO
+`ifdef DAM_LOCAL_RAMULATOR
         ioMemory.finish;
 `endif
         statistics_printed.send;
@@ -240,6 +276,19 @@ module mkDamNode(Empty);
 `endif
 `endif
 
+`ifdef DAM_SPLIT_LOWER
+    Vector#(NUM_IO,DamValueOutput#(AddressRequest)) memory_requests=newVector;
+    Vector#(NUM_IO,DamValueInput#(Tile)) memory_responses=newVector;
+    for(Integer r=0;r<valueOf(NUM_IO);r=r+1) begin
+        memory_requests[r] <- mkDamValueOutput(valueOf(DamMemoryLaneBase)+2*r,frame);
+        memory_responses[r] <- mkDamValueInput(valueOf(DamMemoryLaneBase)+2*r+1,frame);
+        mkConnection(sys.memory_requests[r],memory_requests[r].value);
+        mkConnection(memory_responses[r].value,sys.memory_responses[r]);
+    end
+`ifdef DAM_SPLIT_GATEWAY
+    let gateway <- mkDamHybridEdgeAt(0,1,valueOf(DamCacheLaneBase),sys.upper_gateway,frame);
+`endif
+`endif
     // Read pre-cycle status independently of command acceptance PulseWires.
     // Otherwise start/set_location -> pulse -> end -> old-state read creates
     // a scheduling cycle through the ordinary registers changed by the command.
@@ -248,7 +297,7 @@ module mkDamNode(Empty);
         status[0] = pack(sys.is_initialized);
         status[1] = pack(sys.is_finished);
         status[2] = pack(sys.is_any_active);
-`ifdef RAMULATOR_IO
+`ifdef DAM_LOCAL_RAMULATOR
         status[1] = status[1] & pack(ioMemory.idle);
         status[2] = status[2] | pack(!ioMemory.idle);
 `endif
@@ -278,17 +327,51 @@ module mkDamNode(Empty);
             rx[count+i] = pack(spill_lanes[i].received);
             tx[count+i] = pack(spill_lanes[i].sent);
         end
+`ifndef DAM_SPLIT_LOWER
         for (Integer i=0; i<valueOf(DamExtraLanes); i=i+1) begin
             rx[valueOf(DamCacheLaneBase)+i] = pack(cache_lanes[i].received);
             tx[valueOf(DamCacheLaneBase)+i] = pack(cache_lanes[i].sent);
         end
+`else
+        rx=rx | sys.seam_received;tx=tx | sys.seam_sent;
+        for(Integer r=0;r<valueOf(NUM_IO);r=r+1) begin
+            tx[valueOf(DamMemoryLaneBase)+2*r]=pack(memory_requests[r].sent);
+            rx[valueOf(DamMemoryLaneBase)+2*r+1]=pack(memory_responses[r].accepted);
+        end
+`ifdef DAM_SPLIT_GATEWAY
+        for(Integer p=0;p<5;p=p+1) begin
+            rx[valueOf(DamCacheLaneBase)+p]=gateway.received[p];
+            tx[valueOf(DamCacheLaneBase)+p]=gateway.sent[p];
+        end
+`endif
+`endif
         Bit#(32) status = fromMaybe(0, status_snapshot.wget);
         if (rx != 0 || tx != 0) status[2] = 1;
 `ifdef OFFCHIP_EXTERNAL_POOL
         // Same want registers the local hub sampled, so the driver arbitrates
         // on exactly the signal the in-node arbiter used to see.
+`ifdef DAM_SPLIT_LOWER
+        Bit#(2112) cmd=fromMaybe(0,frame.wget);
+        rx[valueOf(DamCreditLane)]=cmd[64+valueOf(DamCreditLane)];
+        if(cmd[1088+valueOf(DamCreditLane)]==1) begin
+            Bit#(256) readWants = zeroExtend(sys.offchip_read_wants);
+            Bit#(256) writeWants = zeroExtend(sys.offchip_write_wants);
+            Bit#(512) wants = {writeWants, readWants};
+            Bit#(WireBits) packet = zeroExtend(wants);
+`ifdef DAM_PHASED_READS
+            Bit#(32) header = 32'h52500000 | fromInteger(valueOf(NUM_IO));
+            packet = packet | (zeroExtend(header) << 512);
+            let phases = sys.offchip_read_phases;
+            for (Integer i=0; i<valueOf(NUM_IO); i=i+1)
+                packet = packet | (zeroExtend(phases[i]) << (544+8*i));
+`endif
+            node_output(fromInteger(valueOf(DamCreditLane)),packet);
+            tx[valueOf(DamCreditLane)]=1;
+        end
+`else
         status[15:8]  = truncate(sys.offchip_read_wants);
         status[23:16] = truncate(sys.offchip_write_wants);
+`endif
 `endif
         status[3] = pack(configured);
         status[4] = pack(started);

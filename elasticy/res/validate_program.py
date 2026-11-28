@@ -600,8 +600,8 @@ _SLOT_NAMES = ["io1", "pmu1", "mmu1", "mu1", "mu2", "mu3", "cu1", "cu2"]
 # ("scalar"|"maybe"|"vec", field_name). Mirrors decode*Indices in Configs.bsv.
 UNIT_PORTS = {
     # Memory
-    "Bufferize":   ([("scalar", "data_input_idx"), ("scalar", "token_input_idx")],
-                    [("scalar", "data_output_idx"), ("scalar", "token_output_idx")]),
+    "Bufferize":   ([("scalar", "data_input_idx"), ("token", "token_input_idx")],
+                    [("scalar", "data_output_idx"), ("token", "token_output_idx")]),
     # Meta
     "AccumRetile": ([("scalar", "input_idx")], [("scalar", "output_idx")]),
     "Broadcast":   ([("scalar", "input_idx")], [("vec", "output_idx")]),
@@ -743,6 +743,13 @@ def _collect_ports(seg, specs, full_text=""):
     for kind, name in specs:
         if kind == "scalar":
             v = _scalar_field(seg, name)
+            if v is not None:
+                ports.append((name, v))
+        elif kind == "token":
+            # Numeric token lanes occur in older generated programs.
+            v = _maybe_field(seg, name)
+            if v is None:
+                v = _scalar_field(seg, name)
             if v is not None:
                 ports.append((name, v))
         elif kind == "maybe":

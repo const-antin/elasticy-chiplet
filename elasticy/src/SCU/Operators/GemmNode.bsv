@@ -45,15 +45,11 @@ module mkGemmNode#(
 
     Reg#(UInt#(8)) phase <- mkConfigReg(0);
 
-    Reg#(Maybe#(Tile)) stored_weight <- mkConfigReg(tagged Invalid);
-
-    // Weight prefetch buffer: circular buffer of depth 8.
-    // Covers cascade latency so the node never stalls waiting for weight rotation.
-    Integer weight_buf_depth = 8;
-    Vector#(8, Reg#(Maybe#(Tile))) weight_buf <- replicateM(mkConfigReg(tagged Invalid));
-    Reg#(UInt#(3)) wb_wr <- mkConfigReg(0);
-    Reg#(UInt#(3)) wb_rd <- mkConfigReg(0);
-    Reg#(UInt#(4)) wb_count[2] <- mkCReg(2, 0);
+    // Nine slots replace the previous current weight + eight queued weights.
+    // Keep the current weight at the FIFO head until all size_reg products
+    // are acknowledged. An empty queue cannot accidentally reuse a retired
+    // weight when a same-cycle enqueue is not yet visible in ConfigRegs.
+    FIFOF#(Tile) weight_fifo <- mkSizedFIFOF(9);
 
     // Activation input (DWire, presented by IC each cycle)
     Wire#(Maybe#(ChannelMessage)) input_a <- mkDWire(tagged Invalid);
@@ -117,14 +113,8 @@ module mkGemmNode#(
                         body: tagged Tag_Data tuple3(data, st, t_st),
                         id: b_msg.id
                     };
-                end else if (!isValid(stored_weight)) begin
-                    stored_weight <= tagged Valid b_tile;
-                    dequeue_b.send();
-                    load_weights_ctr[0] <= 0;
-                end else if (wb_count[0] < fromInteger(weight_buf_depth)) begin
-                    weight_buf[wb_wr] <= tagged Valid b_tile;
-                    wb_wr <= wb_wr + 1;
-                    wb_count[0] <= wb_count[0] + 1;
+                end else if (weight_fifo.notFull) begin
+                    weight_fifo.enq(b_tile);
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
                 end else if (rg_end_c[0]) begin
@@ -140,7 +130,7 @@ module mkGemmNode#(
         !reconfiguring &&&
         configured == CONFIGURED &&&
         !rg_a_ended &&&
-        stored_weight matches tagged Valid .sw_tile &&&
+        weight_fifo.notEmpty &&&
         isValid(input_a) &&&
         (is_left_reg || isValid(input_c))
     );
@@ -148,7 +138,7 @@ module mkGemmNode#(
         if (cur_a.body matches tagged Tag_Data .inner_tuple_a) begin
             let a_data = tpl_1(inner_tuple_a); let a_st = tpl_2(inner_tuple_a); let a_t_st = tpl_3(inner_tuple_a);
             if (a_data matches tagged Tag_Tile .a_tile) begin
-                let pres = compute_product(a_tile, sw_tile);
+                let pres = compute_product(a_tile, weight_fifo.first);
 
                 if (is_left_reg) begin
                     if (!c_has_been_dequeued[0]) begin
@@ -197,15 +187,7 @@ module mkGemmNode#(
                 if (!is_left_reg) accept_c_wire <= True;
 
                 if (phase + 1 >= size_reg) begin
-                    if (wb_count[1] > 0 &&& weight_buf[wb_rd] matches tagged Valid .wb_tile) begin
-                        stored_weight <= tagged Valid wb_tile;
-                        weight_buf[wb_rd] <= tagged Invalid;
-                        wb_rd <= wb_rd + 1;
-                        wb_count[1] <= wb_count[1] - 1;
-                    end else if (wb_count[1] == 0) begin
-                        stored_weight <= tagged Invalid;
-                    end
-                    // else: count > 0 but entry not yet visible (ConfigReg race) — wait 1 cycle
+                    weight_fifo.deq;
                     phase <= 0;
                 end else begin
                     phase <= phase + 1;
@@ -275,12 +257,7 @@ module mkGemmNode#(
             is_left_reg <= x.is_left;
             is_top_reg <= x.is_top;
             phase <= 0;
-            stored_weight <= tagged Invalid;
-            for (Integer i = 0; i < 8; i = i + 1)
-                weight_buf[i] <= tagged Invalid;
-            wb_wr <= 0;
-            wb_rd <= 0;
-            wb_count[0] <= 0;
+            weight_fifo.clear;
             load_weights_ctr[0] <= 0;
             a_has_been_dequeued[0] <= False;
             c_has_been_dequeued[0] <= False;

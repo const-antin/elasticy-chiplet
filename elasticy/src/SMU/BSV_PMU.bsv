@@ -543,19 +543,20 @@ module mkBSV_PMU#(
     // A and B occupy consecutive intervals of a circular frame space. The
     // extra wrap bit distinguishes full from empty. Only get_tile returns a
     // frame: a stalled response cannot be overwritten by the new producer.
-    Reg#(Bool) shared_mode <- mkReg(False);
-    Reg#(Bool) legacy_used <- mkReg(False);
-    PulseWire legacy_ingress <- mkPulseWireOR;
-    rule pin_legacy_mode (legacy_ingress);
-        legacy_used <= True;
-    endrule
     Reg#(Bool) shared_closed <- mkReg(True);
     Reg#(SharedSeq) shared_write <- mkReg(0);
     Reg#(SharedSeq) shared_issue <- mkReg(0);
     Reg#(SharedSeq) shared_release[2] <- mkCReg(2, 0);
-    FIFOF#(SharedSeq) shared_ends <- mkUGSizedFIFOF(2);
-    // These are read pipeline registers, independent of SRAM capacity.
-    FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(2);
+    FIFOF#(SharedSeq) shared_ends <- mkUGSizedFIFOF(valueOf(MAX_STREAM_IDS_PER_TYPE));
+    // Reserve a response slot BEFORE issuing a ring read. A full BRAM
+    // response adapter also blocks legacy writes on port A; allowing more
+    // requests than response slots deadlocks ring -> linked replay when its
+    // consumer is waiting to write the next tile through that same port.
+    // Four shallow pipeline registers cover the read/capture/get latency.
+    // They do not increase admitted SRAM capacity: get_tile alone releases
+    // a frame, and the physical shared_write/shared_release bound is unchanged.
+    Integer sharedReadSlots = 4;
+    FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(sharedReadSlots);
     Reg#(SharedSeq) shared_captured <- mkReg(0);
     Reg#(UInt#(32)) shared_live <- mkReg(0);
     PulseWire shared_allocated <- mkPulseWire;
@@ -564,18 +565,108 @@ module mkBSV_PMU#(
         shared_live <= shared_live + (shared_allocated ? 1 : 0) - (shared_freed ? 1 : 0);
     endrule
 
-    rule shared_read (shared_mode && shared_issue != shared_write
+    PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
+    // Logical ring pages lease physical sets from the same allocator as linked
+    // data and remote spill. Never assume an address is free across modes.
+    RegFile#(Bit#(SETS_LOG), PMUSetId) shared_pages <- mkRegFileFull;
+    Reg#(Bit#(SETS)) shared_mapped <- mkReg(0);
+    Reg#(Bit#(SETS_LOG)) shared_sweep <- mkReg(0);
+    function Bit#(SETS_LOG) pageOf(SharedSeq cursor);
+        return truncate(pack(cursor / fromInteger(valueOf(FRAMES_PER_SET))));
+    endfunction
+    function Bit#(ON_ADDR_W) sharedAddress(SharedSeq cursor);
+        PMUFrameId offset = truncate(cursor % fromInteger(valueOf(FRAMES_PER_SET)));
+        return onAddr(shared_pages.sub(pageOf(cursor)), offset);
+    endfunction
+    Bit#(SETS_LOG) write_page = pageOf(shared_write);
+    Bit#(SETS_LOG) ahead_page = write_page + 1;
+    Bit#(SETS_LOG) reserve_page = shared_mapped[write_page] == 0 ? write_page : ahead_page;
+    // A linked small-pool setup has checked capacity for its whole reservation.
+    // Wait until that bounded transaction has finished before leasing FIFO sets.
+    rule reserve_shared_page (!shared_closed && !rg_small_setup
+                              && shared_mapped[reserve_page] == 0 && !freelist.is_empty);
+        let phys <- freelist.alloc;
+        if (phys matches tagged Valid .set_id) begin
+            shared_pages.upd(reserve_page,set_id);
+            Bit#(SETS) mapping = shared_mapped;
+            mapping[reserve_page] = 1;
+            shared_mapped <= mapping;
+        end
+    endrule
+    rule advance_shared_sweep (shared_mapped != 0);
+        shared_sweep <= shared_sweep + 1;
+    endrule
+    // Check circular interval [release,write), including a partially consumed
+    // head page and a wrapped tail. Same-cycle writes target write_page.
+    Bit#(ON_ADDR_W) sweep_start = zeroExtend(shared_sweep) * fromInteger(valueOf(FRAMES_PER_SET));
+    Bit#(ON_ADDR_W) sweep_distance = sweep_start - truncate(pack(shared_release[0]));
+    Bool sweep_live = shared_write != shared_release[0] &&
+        (shared_sweep == pageOf(shared_release[0]) ||
+         zeroExtend(unpack(sweep_distance)) < shared_write - shared_release[0]);
+    // A successful return clears the current mapping. Advance on a later
+    // edge so the continuous scan cannot starve the return rule.
+    (* descending_urgency = "return_shared_page, advance_shared_sweep" *)
+    rule return_shared_page (shared_mapped[shared_sweep] == 1 && !sweep_live &&
+                             (shared_closed || (shared_sweep != write_page &&
+                              (shared_sweep != ahead_page || (shared_mapped[write_page] == 0 && freelist.is_empty)))));
+        freelist.free_safe(shared_pages.sub(shared_sweep));
+        Bit#(SETS) mapping = shared_mapped;
+        mapping[shared_sweep] = 0;
+        shared_mapped <= mapping;
+    endrule
+
+    rule shared_read (shared_issue != shared_write
+        && shared_issue - shared_release[1] < fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
-        mem_bram.portB.request.put(BRAMRequest {write: False,
-            responseOnWrite: False, address: truncate(pack(shared_issue)), datain: ?});
+        // Legacy reads return on B. Use A for ring reads and B for ring writes
+        // so neither client can consume the other's synchronous response.
+        mem_bram.portA.request.put(BRAMRequest {write: False,
+            responseOnWrite: False, address: sharedAddress(shared_issue), datain: ?});
         shared_issue <= shared_issue + 1;
     endrule
-    rule shared_capture (shared_mode && shared_captured != shared_issue);
-        let raw <- mem_bram.portB.response.get;
+    rule shared_capture (shared_captured != shared_issue);
+        let raw <- mem_bram.portA.response.get;
         shared_response.enq(unpack(raw));
         shared_captured <= shared_captured + 1;
     endrule
 
+`ifdef IO_ASYNC_DIAGNOSTICS
+    Reg#(Maybe#(Bit#(256))) diag_previous_sram <- mkReg(tagged Invalid);
+    rule diagnostic_sram_state (freelist.initialized);
+        Bit#(256) state=zeroExtend(pack(tuple8(shared_write,shared_issue,shared_release[0],shared_mapped,
+            freelist.num_free,freelist.capacity,rg_small_setup,shared_closed)));
+        if(diag_previous_sram != tagged Valid state) begin
+            let t <- $time;
+            $display("ASYNC_SRAM cc=%0d x=%0d y=%0d write=%0d issue=%0d released=%0d mapped=%h free_sets=%0d sets=%0d setup=%0d closed=%0d",
+                t/10,px,py,shared_write,shared_issue,shared_release[0],shared_mapped,
+                freelist.num_free,freelist.capacity,pack(rg_small_setup),pack(shared_closed));
+            diag_previous_sram <= tagged Valid state;
+        end
+    endrule
+`endif
+`ifdef IO_ASYNC_DIAGNOSTICS
+    // Report page ownership separately from FIFO payload occupancy. In
+    // particular, an active linked/accumulation context may reserve pages
+    // while a later FIFO descriptor uses the remaining SRAM. No reserved
+    // page is asserted to contain live payload merely because it is leased.
+    Reg#(Maybe#(Bit#(256))) diag_previous_alloc <- mkReg(tagged Invalid);
+    rule diagnostic_allocator_state (freelist.initialized);
+        UInt#(16) nextIndex=0;
+        if(rg_next_free matches tagged Valid .nf) nextIndex=zeroExtend(nf.idx);
+        Bit#(256) state=zeroExtend(pack(tuple2(
+            tuple8(configured,rg_small_requested,rg_small_ready,rg_small_releasing,
+                rg_small_count,rg_small_slots,rg_small_length,rg_small_store_idx),
+            tuple3(isValid(rg_next_free),nextIndex,isValid(rg_prefetch_free)))));
+        if(diag_previous_alloc != tagged Valid state) begin
+            let t <- $time;
+            $display("ASYNC_ALLOC cc=%0d x=%0d y=%0d configured=%0d small_requested=%0d small_ready=%0d small_releasing=%0d small_reserved_sets=%0d small_target_sets=%0d small_length=%0d small_store_index=%0d next_reserved=%0d next_index=%0d prefetch_reserved=%0d",
+                t/10,px,py,pack(configured),pack(rg_small_requested),pack(rg_small_ready),pack(rg_small_releasing),
+                rg_small_count,rg_small_slots,rg_small_length,rg_small_store_idx,
+                pack(isValid(rg_next_free)),nextIndex,pack(isValid(rg_prefetch_free)));
+            diag_previous_alloc <= tagged Valid state;
+        end
+    endrule
+`endif
     // On-chip metadata: RegFile (combinational reads)
     // Freeing a page clears its first link. Keep first-frame links in a
     // separate bank so that clear can overlap stores to other frame links.
@@ -632,7 +723,7 @@ module mkBSV_PMU#(
     // Clear every OC allocation; publish a hosted frontier with the OC mapping.
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), Maybe#(PMUFrameId))
         offchip_hosted_last_committed <- mkRegFileFull;
-    PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
+
 
     // Off-chip storage: all BRAM
     BRAM_Configure oc_bram_cfg = defaultValue;
@@ -1519,6 +1610,20 @@ module mkBSV_PMU#(
     // rule display_vp_free (fifo_pending_vp_free.notEmpty);
     //     $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
     // endrule
+
+    // A linked PMU can reserve an empty page even before first configuration.
+    // Reclaim its unused local spare when it is the last space needed by
+    // the FIFO. Hosted pages and pages with stored frames remain leased.
+    rule yield_unused_local_spare (!shared_closed && configured == NOT_SELECTED
+            && !w_reconfiguring && !rg_evicting && freelist.is_empty
+            && shared_mapped[write_page] == 0
+            &&& rg_next_free matches tagged Valid .spare
+            &&& spare.idx == 0 && vpLocIsLocal(spare,px,py) && w_nf_vp_map.kind == LOC_ONCHIP);
+        freelist.free_safe(w_nf_vp_map.set);
+        fifo_pending_vp_free.enq(spare.vp);
+        rg_next_free <= tagged Invalid;
+        rg_current_vp_ref <= tagged Invalid;
+    endrule
 
     // The first reclaimed SRAM page may already be reserved by prefetch.
     // Promote it rather than filling an unused slow-tier spare first.
@@ -4839,7 +4944,9 @@ module mkBSV_PMU#(
     (* preempts = "phase6_alloc, phase6c_space_req" *)
     // An unsuccessful attempt must not starve the VP-free rule it preempts.
     // Remote allocation can still proceed without a free local VP.
-    rule phase6_alloc ((!rg_small_requested || (rg_small_ready
+    // Yield speculative allocations to an open FIFO only when the linked
+    // engine is unselected. Ordinary PMUs retain their existing warm-up.
+    rule phase6_alloc ((configured == CONFIGURED || shared_closed) &&& (!rg_small_requested || (rg_small_ready
                             && !freelist.is_empty() && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                       &&& !isValid(rg_next_free) &&& !rg_space_req_in_flight
                       &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
@@ -5860,17 +5967,6 @@ module mkBSV_PMU#(
     // ================================================================
     // CommitIFC interfaces
     // ================================================================
-    // A shared IO SRAM is private to its two stream contexts. Remote hosting
-    // cannot allocate frames behind the circular allocator. Conversely, any
-    // accepted legacy traffic pins this instance to linked-storage mode.
-    function Put#(t) legacyIngress(FIFOF#(t) q);
-        return interface Put;
-            method Action put(t value) if (!shared_mode);
-                q.enq(value);
-                legacy_ingress.send();
-            endmethod
-        endinterface;
-    endfunction
     interface RecvCommit data_in;
         method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
             ChannelMessage cm_din = unpack(bits);
@@ -5964,12 +6060,12 @@ module mkBSV_PMU#(
     interface out_accum_ack       = map(toGet, fifo_out_accum_ack);
     interface out_req_data  = map(toGet, fifo_out_req_data);
 
-    interface in_req_space = map(legacyIngress, fifo_in_req_space);
-    interface in_rsp_space = map(legacyIngress, fifo_in_rsp_space);
-    interface in_dealloc   = map(legacyIngress, fifo_in_dealloc);
-    interface in_upd       = map(legacyIngress, fifo_in_upd);
-    interface in_accum_ack       = map(legacyIngress, fifo_in_accum_ack);
-    interface in_req_data  = map(legacyIngress, fifo_in_req_data);
+    interface in_req_space = map(toPut, fifo_in_req_space);
+    interface in_rsp_space = map(toPut, fifo_in_rsp_space);
+    interface in_dealloc   = map(toPut, fifo_in_dealloc);
+    interface in_upd       = map(toPut, fifo_in_upd);
+    interface in_accum_ack       = map(toPut, fifo_in_accum_ack);
+    interface in_req_data  = map(toPut, fifo_in_req_data);
 
     method Bool has_remote_output();
         Bool pending = noc_out_fifo.notEmpty;
@@ -5982,7 +6078,7 @@ module mkBSV_PMU#(
     endmethod
 
     interface noc_out = toGet(noc_out_fifo);
-    interface noc_in  = legacyIngress(noc_in_fifo);
+    interface noc_in  = toPut(noc_in_fifo);
 
     method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
         rg_spill_origin_x <= x;
@@ -5991,23 +6087,22 @@ module mkBSV_PMU#(
     endmethod
 
     interface PMUSharedStreamIfc shared_stream;
-        method Action begin_stream() if (shared_closed && shared_ends.notFull && !legacy_used && !legacy_ingress);
+        method Action begin_stream() if (shared_closed && shared_ends.notFull);
             if (valueOf(ON_TOTAL_ENTRIES) != 2 ** valueOf(ON_ADDR_W))
                 $fatal(1, "Shared IO PMU requires a power-of-two physical frame count");
-            shared_mode <= True;
             shared_closed <= False;
         endmethod
         interface Put put_tile;
-            method Action put(PMUTaggedTile tile) if (shared_mode && !shared_closed
+            method Action put(PMUTaggedTile tile) if (!shared_closed && shared_mapped[write_page] == 1
                 && shared_write - shared_release[1] < fromInteger(valueOf(ON_TOTAL_ENTRIES)));
                 if (tile.et != 0) $fatal(1, "Shared PMU End must use close_stream");
-                mem_bram.portA.request.put(BRAMRequest {write: True, responseOnWrite: False,
-                    address: truncate(pack(shared_write)), datain: pack(tile)});
+                mem_bram.portB.request.put(BRAMRequest {write: True, responseOnWrite: False,
+                    address: sharedAddress(shared_write), datain: pack(tile)});
                 shared_write <= shared_write + 1;
                 shared_allocated.send();
             endmethod
         endinterface
-        method Action close_stream() if (shared_mode && !shared_closed && shared_ends.notFull);
+        method Action close_stream() if (!shared_closed && shared_ends.notFull);
             shared_ends.enq(shared_write);
             shared_closed <= True;
         endmethod
@@ -6030,8 +6125,7 @@ module mkBSV_PMU#(
         method UInt#(32) occupied = shared_live;
     endinterface
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (!shared_mode && rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
-        legacy_ingress.send();
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;

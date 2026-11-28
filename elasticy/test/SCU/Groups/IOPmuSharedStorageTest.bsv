@@ -40,14 +40,14 @@ module mkIOPmuSharedStorageTest(Empty);
 
     function ReconfigurableIO_3META_PMU_Config configFor(UInt#(2) k);
         PortID input_port = k == 1 ? 3 : (k == 2 ? 1 : 0);
-        PortID pmu_port = k == 1 && use_meta ? 2 : input_port;
+        PortID pmu_port = input_port;
         PortID output_port = zeroExtend(k) + 1;
         AddressStreamCfg c = defaultAddressStreamCfg();
         c.direction = tagged Read {output_idx: input_port};
         c.shape[7] = lengthFor(k); c.stride[7] = 512;
         c.base = (zeroExtend(k) + 1) * 2097152; c.bits_per_beat = 4096;
         BufferizeConfig b = unpack(0);
-        b.data_input_idx = pmu_port; b.data_output_idx = output_port;
+        b.data_input_idx = pmu_port; b.data_output_idx = k == 1 && use_meta ? 3 : output_port;
         b.token_input_idx = 0; b.token_output_idx = 0;
         b.rank = 1; b.storage_limit = 1024;
         b.passthrough = True;

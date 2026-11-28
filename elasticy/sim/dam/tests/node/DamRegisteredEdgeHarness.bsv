@@ -19,6 +19,15 @@ import DamHybridEdge::*;
 `ifndef EDGE_TARGET_X
 `define EDGE_TARGET_X 5
 `endif
+`ifndef EDGE_DATA_COUNT
+`define EDGE_DATA_COUNT 256
+`endif
+`ifndef EDGE_STALL_START
+`define EDGE_STALL_START 80
+`endif
+`ifndef EDGE_STALL_END
+`define EDGE_STALL_END 120
+`endif
 (* synthesize *)
 module mkDamRegisteredEdgeHarness(Empty);
     HybridVCRouter router <- mkHybridVCRouter(Location{x:0,y:0});
@@ -59,12 +68,12 @@ module mkDamRegisteredEdgeHarness(Empty);
     endrule
     Bool paused = False;
 `ifdef EDGE_STALL_DATA
-    paused = cycle >= 80 && cycle < 120;
+    paused = cycle >= `EDGE_STALL_START && cycle < `EDGE_STALL_END;
 `endif
     rule permissions;
         router.destination_ready(paused ? 0 : 4'b0001);
     endrule
-    rule inject(started && source && sent < 256);
+    rule inject(started && source && sent < `EDGE_DATA_COUNT);
         HybridDataFlit f = unpack(0);
         f.key.source = Location{x:0,y:0}; f.key.target = Location{x:`EDGE_TARGET_X,y:0};
         f.vc = fromInteger(valueOf(HybridPrivateVCs));
@@ -100,7 +109,7 @@ module mkDamRegisteredEdgeHarness(Empty);
         endrule
     end
     rule snapshot;
-        Bool complete = source ? sent == 256 : (!sink || got == 256);
+        Bool complete = source ? sent == `EDGE_DATA_COUNT : (!sink || got == `EDGE_DATA_COUNT);
         for (Integer c=0; c<3; c=c+1)
             complete = complete && (source ? cs[c] == 128 : (!sink || cg[c] == 128));
         Bit#(32) status = 1;

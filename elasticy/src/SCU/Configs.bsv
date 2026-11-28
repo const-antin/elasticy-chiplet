@@ -534,6 +534,9 @@ endfunction
 
 function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))))
     decodeIOUnitIndices(ReconfigurableIOUnitConfig cfg);
+`ifdef DAM_PHASED_CONFIG
+    if (cfg matches tagged Tag_PhasedAddressStream .p) cfg = tagged Tag_AddressStream p.stream;
+`endif
 
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
@@ -916,6 +919,9 @@ function UInt#(128) addressStreamLogicalTileBytes(Vector#(8, UInt#(32)) shape);
     return bytes;
 endfunction
 
+`ifdef DAM_PHASED_CONFIG
+typedef struct { Bit#(8) phase; AddressStreamCfg stream; } PhasedAddressStreamCfg deriving (Bits, Eq, FShow);
+`endif
 typedef union tagged {
     AR_LinearCfg    Tag_AR_Linear;
     AR_DynCfg       Tag_AR_Dynamic;
@@ -928,6 +934,9 @@ typedef union tagged {
     KVWriteCfg      Tag_KVWrite;
     AR_ConstCfg     Tag_AR_Const;
     AddressStreamCfg Tag_AddressStream;
+`ifdef DAM_PHASED_CONFIG
+    PhasedAddressStreamCfg Tag_PhasedAddressStream;
+`endif
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
 // Legacy reader strides count physical beats; random bases and explicit
@@ -942,6 +951,9 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
     UInt#(64) bytes = fromInteger(valueOf(SizeOf#(Tile))/8);
     case (oldCfg) matches
         tagged Tag_AddressStream .x: c = x;
+`ifdef DAM_PHASED_CONFIG
+        tagged Tag_PhasedAddressStream .p: c = p.stream;
+`endif
         tagged Tag_AR_Linear .x: begin
             c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.out_shape;
             for (Integer d=0; d<8; d=d+1) begin
@@ -1075,8 +1087,8 @@ typedef struct {
     // separate resources; this is not a bound on physical allocator occupancy.
     UInt#(32) storage_limit;
     UInt#(16) size_hint;
-    UInt#(TLog#(NUM_PORTS))  token_output_idx;
-    UInt#(TLog#(NUM_PORTS))  token_input_idx;
+    Maybe#(UInt#(TLog#(NUM_PORTS))) token_output_idx;
+    Maybe#(UInt#(TLog#(NUM_PORTS))) token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(UInt#(8)) evict_priority;
     Maybe#(StopToken) accum_rank;
@@ -1096,6 +1108,17 @@ typedef struct {
     // See CrossChipCompilerRequirements.md.
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
+
+// Source compatibility for previously emitted PackedConfigs with numeric lanes.
+// New codegen emits explicit Valid/Invalid. No integer means "absent".
+instance Literal#(Maybe#(UInt#(TLog#(NUM_PORTS))));
+    function Maybe#(UInt#(TLog#(NUM_PORTS))) fromInteger(Integer lane);
+        return tagged Valid fromInteger(lane);
+    endfunction
+    function Bool inLiteralRange(Maybe#(UInt#(TLog#(NUM_PORTS))) unused, Integer lane);
+        return lane >= 0 && lane < 2 ** valueOf(TLog#(NUM_PORTS));
+    endfunction
+endinstance
 
 // Shuffle consumes global multihot masks and emits a local one-hot mask per bucket.
 // Local bucket b represents global index index_offset + b. Global indices outside

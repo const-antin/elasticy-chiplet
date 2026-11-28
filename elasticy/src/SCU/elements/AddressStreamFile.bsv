@@ -13,9 +13,15 @@ import Vector::*;
 import "BDPI" function ActionValue#(Bit#(32)) dam_file_open(Bit#(32) id, Bit#(2) mode);
 `endif
 
+// The detached runtime localizes file IDs per Bluesim instance.
+`ifdef DAM_RUNTIME_KNOBS
+`ifndef OPERATOR_DFSIM
+`define USE_DAM_FILE_OPEN
+`endif
+`endif
 function ActionValue#(File) openAddressImage(Int#(32) id, Bool write);
     actionvalue
-`ifdef DAM_RUNTIME_KNOBS
+`ifdef USE_DAM_FILE_OPEN
         let bits <- dam_file_open(pack(id), write ? 1 : 0);
         File f = unpack(bits);
         if (f == InvalidFile && write) begin
@@ -34,6 +40,9 @@ function ActionValue#(File) openAddressImage(Int#(32) id, Bool write);
         return f;
     endactionvalue
 endfunction
+`ifdef USE_DAM_FILE_OPEN
+`undef USE_DAM_FILE_OPEN
+`endif
 `endif
 
 // Compatibility for hand-authored linear configs. New compiler output embeds
@@ -93,8 +102,11 @@ endfunction
 interface AddressStreamFile;
     method Action configure(Maybe#(AddressStreamCfg) cfg);
     method Bool idle();
+    method Bool request_ready();
 endinterface
-module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)(AddressStreamFile);
+module mkAddressStreamFileWithMode#(Get#(AddressRequest) requests, Put#(Tile) responses,
+    Bool perRequest, Int#(32) requestFileId, Bool requestScalarMetadata,
+    Bool requestCarriesIdentity)(AddressStreamFile);
     Reg#(Int#(32)) fileId <- mkReg(-1);
     Reg#(Bool) enabled <- mkReg(False);
     FIFOF#(Tile) pending <- mkAddressStreamQueue;
@@ -118,6 +130,14 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
     rule start (enabled && !busy && pending.notFull && !reconfiguring);
         let req <- requests.get;
         request <= req;
+        Int#(32) currentFileId=perRequest ? requestFileId : fileId;
+        Bool currentScalarMetadata=perRequest ? requestScalarMetadata : scalarMetadata;
+        `ifdef RAMULATOR_IO
+        if (requestCarriesIdentity) begin
+            currentFileId = req.file_id;
+            currentScalarMetadata = req.scalar_metadata;
+        end
+        `endif
         `ifndef SYNTHESIS
         // Shape/control validation may discard tensor writes while preserving
         // engine requests and AW events. Real metadata reads are unaffected.
@@ -127,12 +147,12 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
         // sidecar. Metadata streams (scalar_metadata) always read real files --
         // their values pick experts, offsets and sequence lengths.
         Bool mocked = (req.write && mockWrites)
-                      || (!req.write && mockReads && !scalarMetadata);
-        if (fileId >= 0 && !mocked) begin
+                      || (!req.write && mockReads && !currentScalarMetadata);
+        if (currentFileId >= 0 && !mocked) begin
             UInt#(64) bytes = zeroExtend((req.bits + 7) / 8);
             if (bytes == 0 || req.address % bytes != 0)
                 $fatal(1, "AddressStreamFile: beat address must be aligned");
-            let f <- openAddressImage(fileId, req.write);
+            let f <- openAddressImage(currentFileId, req.write);
             handle <= f;
             target <= (req.address / bytes) * (zeroExtend((req.bits + 3) / 4) + 1);
             cursor <= 0; busy <= True; digitIndex <= 0; accumulator <= 0;
@@ -175,7 +195,7 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
     endrule
     `endif
     method Action configure(Maybe#(AddressStreamCfg) c) if (!busy && !pending.notEmpty);
-        reconfiguring.send; enabled <= isValid(c);
+        reconfiguring.send; enabled <= requestCarriesIdentity || isValid(c);
         fileId <= isValid(c) ? fromMaybe(?, c).file_path_id : -1;
         scalarMetadata <= isValid(c) && fromMaybe(?, c).scalar_metadata;
         `ifndef SYNTHESIS
@@ -187,6 +207,26 @@ module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)
         mockAddressReads <= mockAddressed;
         `endif
     endmethod
+    method Bool request_ready = enabled && !busy && pending.notFull && !reconfiguring;
     method Bool idle = !busy && !pending.notEmpty;
+endmodule
+// Local prefetch uses the issuing descriptor's identity without changing the
+// request wire format. Composed memory instead receives identity on each beat.
+module mkAddressStreamFileWithIdentity#(Get#(AddressRequest) requests, Put#(Tile) responses,
+    Bool perRequest, Int#(32) requestFileId, Bool requestScalarMetadata)(AddressStreamFile);
+    let adapter <- mkAddressStreamFileWithMode(requests, responses,
+        perRequest, requestFileId, requestScalarMetadata, False);
+    return adapter;
+endmodule
+module mkAddressStreamFileImpl#(Bool perRequestConfig,
+    Get#(AddressRequest) requests, Put#(Tile) responses)(AddressStreamFile);
+    let adapter <- mkAddressStreamFileWithMode(requests, responses,
+        False, -1, False, perRequestConfig);
+    return adapter;
+endmodule
+// The old config-bound API remains byte-for-byte equivalent in behavior.
+module mkAddressStreamFile#(Get#(AddressRequest) requests, Put#(Tile) responses)(AddressStreamFile);
+    let adapter <- mkAddressStreamFileWithIdentity(requests,responses,False,-1,False);
+    return adapter;
 endmodule
 endpackage

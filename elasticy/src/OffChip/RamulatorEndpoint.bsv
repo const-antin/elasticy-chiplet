@@ -47,7 +47,8 @@ module mkRamulatorEndpoint#(Vector#(32,ReadBurstPort) lanes)(RamulatorEndpoint);
         let cycles<-ramio_stat(handle,0);let reads<-ramio_stat(handle,2);let returns<-ramio_stat(handle,3);
         $display("RAMIO_STATS cycles=%0d bursts=%0d returns=%0d",cycles,reads,returns);
         let chiplet<-ramio_stat(handle,9);let logical<-ramio_stat(handle,7);let bytes<-ramio_stat(handle,8);let tickFs<-ramio_stat(handle,6);
-        $display("RAMIO_CHIPLET id=%0d logical_reads=%0d logical_bytes=%0d physical_bytes=%0d memory_tick_fs=%0d",chiplet,logical,bytes,reads*32,tickFs);
+        let physicalBytes<-ramio_stat(handle,11);
+        $display("RAMIO_CHIPLET id=%0d logical_reads=%0d logical_bytes=%0d physical_bytes=%0d memory_tick_fs=%0d",chiplet,logical,bytes,physicalBytes,tickFs);
         ramio_destroy(handle);running<=False;
     endmethod
     method Bool ready=running;

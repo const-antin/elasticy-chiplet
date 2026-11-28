@@ -142,14 +142,32 @@ def main():
     parser.add_argument('--grid-x', type=int, default=2)
     parser.add_argument('--grid-y', type=int, default=2)
     parser.add_argument('--transport-mode', choices=('legacy', 'hybrid'), default='legacy')
-    parser.add_argument('--boundary-pipeline-latency', type=int, choices=range(1,65), default=1,
+    parser.add_argument('--boundary-pipeline-latency', type=int, choices=range(1,129), default=1,
                         help='Provision boundary hop credits and storage for this one-way latency')
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--opt-level', type=int, choices=range(4), default=2)
     parser.add_argument('--scalar-bits', type=int, choices=(1, 4), default=1)
     parser.add_argument('--link-mode', choices=('ordinary', 'symbolic'), default='ordinary')
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
+    parser.add_argument('--composed-lower', type=Path, help='checked layout.json plus adjacent NodeLayout.bsv')
+    parser.add_argument('--composed-service', choices=('upper','memory'))
+    parser.add_argument('--physical-grid-n', type=int, default=6)
+    parser.add_argument('--memory-clients', type=int, default=18)
     args = parser.parse_args()
+    lower=None
+    if args.composed_lower:
+        if args.design or args.cache_memory or args.l2_node or args.composed_service or args.transport_mode!='hybrid':
+            parser.error('composed lower needs regular-PMU hybrid transport and its own layout')
+        if os.environ.get('DAM_PSG_TILES')!='1' or os.environ.get('DAM_IO_RAMULATOR')=='1':
+            parser.error('composed lower requires PSG tiles and the separate memory service')
+        lower=json.loads(args.composed_lower.read_text())
+        if not 0<lower['credit_clients']<=256 or lower['lanes']>1024:
+            parser.error('lower layout exceeds protocol limits')
+    if args.composed_service:
+        if args.design or args.cache_memory or args.l2_node or args.transport_mode != 'hybrid':
+            parser.error('composed service requires hybrid transport without design/cache/L2')
+        if not 1 <= args.memory_clients <= 64 or not 1 <= args.physical_grid_n <= 31:
+            parser.error('invalid composed service geometry')
     if args.grid_n is not None and not 1 <= args.grid_n <= 31:
         parser.error('--grid-n must be 1..31 (local geometry must fit 64x64)')
     if args.node_class and not args.design:
@@ -190,7 +208,11 @@ def main():
             parser.error('hybrid designs require at least one resource unit (source ports)')
     elif args.grid_x < 1 or args.grid_y < 1 or args.grid_x*(2*args.grid_n+1) > 128 or args.grid_y*(2*args.grid_n+2) > 128:
         parser.error('compiled global topology must fit 128x128')
-    if args.l2_node:
+    if lower:
+        width,height=lower['width'],lower['height']
+    elif args.composed_service:
+        width, height = 1, 1
+    elif args.l2_node:
         # Nominal 1x1, matching damL2Begin. The L2 has no tiles, no mesh links
         # and no spill slice; the seams sit above the reserved mesh lanes.
         width, height = 1, 1
@@ -198,14 +220,16 @@ def main():
         width, height = node.width, node.height
     else:
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
-    hierarchical=bool(design and (design.generator or {}).get('hierarchical'))
-    if hierarchical and (args.transport_mode != 'hybrid' or design.mode != 'chiplet' or args.l2_node):
+    hierarchical=bool(lower or args.composed_service or (design and (design.generator or {}).get('hierarchical')))
+    if hierarchical and not (args.composed_service or lower) and (args.transport_mode != 'hybrid' or design.mode != 'chiplet' or args.l2_node):
         parser.error('hierarchical routing requires a hybrid chiplet fabric')
     # Spill lanes join one chip's node slices, after either transport's planes.
     spill = design.spill_size(node) if design and node else (0, 0)
+    if lower: spill=(lower['spill_width'],lower['spill_height'])
     lane_total = (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 14*sum(spill)
     if args.l2_node:
         lane_total = design.l2_node_lanes()
+    if lower: lane_total+=lower['extra_lanes']
     if lane_total > 1024:
         parser.error('node exceeds 1024 boundary lanes')
     bsc = os.environ.get('BSC') or shutil.which('bsc')
@@ -246,6 +270,17 @@ def main():
               # class against the one the config names, and the config has to
               # name something for the L2 node.
               'node_class': 'l2' if args.l2_node else (node.class_key() if node else None)}
+    if (lower or args.composed_service == 'upper') and os.environ.get('DAM_PHASED_READS') == '1':
+        inputs['phased_program'] = True
+        if lower:
+            inputs['phased_read_clients'] = lower['counts']['IO']
+    if lower:
+        inputs.update(composition_abi=1,composed_service='lower',physical_grid_n=args.physical_grid_n,
+            node_class=f"lower-{lower['id']}",credit_lane=lower['lanes']-1,credit_clients=lower['credit_clients'],
+            layout_sha256=hashlib.sha256(args.composed_lower.with_name('NodeLayout.bsv').read_bytes()).hexdigest())
+    if args.composed_service:
+        inputs.update(composition_abi=1, composed_service=args.composed_service,
+            physical_grid_n=args.physical_grid_n,memory_clients=args.memory_clients)
     streaming_setup = os.environ.get('DAM_HYBRID_STREAMING_SETUP', '0')
     if streaming_setup not in ('0', '1'):
         parser.error('DAM_HYBRID_STREAMING_SETUP must be 0 or 1')
@@ -267,6 +302,10 @@ def main():
         if period <= 0: parser.error('fabric period must be positive')
         inputs['io_ramulator'] = {'revision': pinned, 'fabric_period_fs':period,
             'bridge_sha256':hashlib.sha256((ELASTICY/'sim/ramulator_io/ramulator_io.cpp').read_bytes()).hexdigest()}
+    async_diagnostics = os.environ.get('DAM_IO_ASYNC_DIAGNOSTICS', '0')
+    if async_diagnostics not in ('0', '1'):
+        parser.error('DAM_IO_ASYNC_DIAGNOSTICS must be 0 or 1')
+    inputs['io_async_diagnostics'] = async_diagnostics == '1'
     stamp = build / 'build_inputs.json'
     if stamp.exists() and json.loads(stamp.read_text()) != inputs:
         parser.error('build directory belongs to a different hardware/compiler configuration')
@@ -287,6 +326,15 @@ def main():
                     *([] if darwin else ['-ldl'])], check=True)
     source_roots = [ELASTICY / tree for tree in ['src', 'res', 'bsc-contrib/Libraries']]
     layout_flags = []
+    if lower:
+        layout_dir=build/'layout';layout_dir.mkdir(exist_ok=True)
+        shutil.copy2(args.composed_lower.with_name('NodeLayout.bsv'),layout_dir/'NodeLayout.bsv')
+        source_roots.append(layout_dir)
+        layout_flags=['-D','NODE_LAYOUT','-D','CHIPLET_IO_PMU','-D','DAM_SPLIT_LOWER',
+            '-D','OFFCHIP_EXTERNAL_POOL','-D','RAMULATOR_IO']
+        if 'phased_read_clients' in inputs:
+            layout_flags += ['-D', 'DAM_PHASED_READS']
+        if lower['gateway']: layout_flags+=['-D','DAM_SPLIT_GATEWAY']
     # The L2 node is deliberately excluded: it has no tile map to emit, and
     # NODE_LAYOUT would make Parameters.bsv import a NodeLayout it has no use
     # for. Its sizing comes from CACHE_* defines added further down instead.
@@ -387,6 +435,8 @@ def main():
               *[flag for name in re.split(r'[\s,]+', os.environ.get('CACHE_CFG', '').strip())
                      if name for flag in ('-D', name)],
               '-p', ':'.join(['+', str(ROOT), *paths])]
+    if inputs['io_async_diagnostics']:
+        common += ['-D', 'IO_ASYNC_DIAGNOSTICS', '-D', 'IO_PMU_TRACE']
     # PMUs read DAM_MEMORY_VARIANT and DAM_PMU_SETS at reset, and caches the
     if ramulator_root:
         common += ['-D','RAMULATOR_IO','-D',f'RAMULATOR_FABRIC_PERIOD_FS={period}']
@@ -400,15 +450,26 @@ def main():
         # elaborates mkL2Subsystem, a synthesis boundary, whether or not the
         # node instantiates it. The last occurrence of each flag wins.
         common += ['-steps', '400000000', '-steps-max-intervals', '80']
+    if inputs.get('phased_program'):
+        common += ['-D', 'DAM_PHASED_CONFIG']
     if hierarchical:
-        common += ['-D','HYBRID_HIERARCHICAL','-D',f'HYBRID_LOCAL_WIDTH={width-1}',
-                   '-D',f'HYBRID_LOCAL_HEIGHT={height}']
+        physical_width=2*args.physical_grid_n+1 if args.composed_service or lower else width-1
+        physical_height=2*args.physical_grid_n+2 if args.composed_service or lower else height
+        common += ['-D','HYBRID_HIERARCHICAL','-D',f'HYBRID_LOCAL_WIDTH={physical_width}',
+                   '-D',f'HYBRID_LOCAL_HEIGHT={physical_height}']
+    if args.composed_service:
+        common += ['-D',f'DAM_MEMORY_CLIENTS={args.memory_clients}']
+        if args.composed_service == 'memory':
+            common += ['-D', 'RAMULATOR_IO', '-D', 'DAM_CREDIT_ONLY_MEMORY']
     if streaming_setup == '1':
         common += ['-D', 'HYBRID_STREAMING_SETUP']
     if args.transport_mode == 'hybrid':
         common += ['-D', 'HYBRID_VC', '-D',
                    f'HYBRID_BOUNDARY_EXTRA_SLOTS={1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency}']
-    if args.l2_node:
+    if args.composed_service:
+        name='DamUpperNode' if args.composed_service=='upper' else 'DamMemoryNode'
+        source=ROOT/(name+'.bsv');top='mk'+name
+    elif args.l2_node:
         # No NODE_LAYOUT: the L2 derives nothing from a local tile map, and
         # asking for one would require a generated NodeLayout it has no use
         # for. L2MUX_NUM_PMU comes from CACHE_CHIP_NUM_PMU instead.
@@ -476,13 +537,15 @@ def main():
         required, forbidden = 'CachePMU.bo', 'BSV_PMU.bo'
     else:
         required, forbidden = 'BSV_PMU.bo', 'CachePMU.bo'
-    if not (bsv / required).exists() or (bsv / forbidden).exists():
+    if not args.composed_service and (not (bsv / required).exists() or (bsv / forbidden).exists()):
         raise RuntimeError(f'compiled memory backend mismatch: require {required}, exclude {forbidden}')
     compiled = descriptor(build, helper)
     if (compiled['width'], compiled['height'], compiled['transport_mode'], compiled['grid_x'], compiled['grid_y'],
             compiled['spill_width'], compiled['spill_height']) != (
             width, height, inputs['transport_mode'], args.grid_x, args.grid_y, *spill):
         raise RuntimeError('compiled descriptor differs from requested hardware')
+    if lower and compiled['lanes'] != lower['lanes']:
+        raise RuntimeError('compiled lower lane count differs from checked layout')
     artifacts = [build / 'node', build / 'node.so', helper]
     for artifact in artifacts:
         if not artifact.is_file():

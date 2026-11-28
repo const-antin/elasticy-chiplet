@@ -458,23 +458,7 @@ import Parameters::*;
 import Types::*;
 import HybridVCTypes::*;
 
-interface HybridDataIngress;
-    // Direct links must test ready[flit.vc] before unguarded put. Permissions
-    // are conservative (beginning of cycle), so direct links cannot form an
-    // unbounded combinational credit chain.
-    method Bit#(HybridDataVCs) ready;
-    method Action put(HybridDataFlit flit);
-    // A boundary stage reserves the receiver's slot BEFORE storing a flit.
-    // reservation_ready includes this bank's committed dequeue this cycle;
-    // the stage breaks the data dependency, keeping that bypass local.
-    method Bit#(HybridDataVCs) reservation_ready;
-    method Action reserve(HybridVCID vc);
-    method Action put_reserved(HybridDataFlit flit);
-    // Optional registered boundary: one pulse per committed bank dequeue.
-    // The adapter, not a remote readiness snapshot, accounts outstanding flits.
-    method Bit#(HybridDataVCs) returned;
-    method Action boundary_held(Bit#(HybridDataVCs) mask);
-endinterface
+import HybridVCRouter::*;
 
 // Distinct physical permission ports preserve four-way concurrency across a
 // synthesis boundary. The public wrapper keeps the direction-valued helper.

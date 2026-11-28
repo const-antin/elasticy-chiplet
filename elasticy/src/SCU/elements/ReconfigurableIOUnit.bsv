@@ -53,6 +53,9 @@ module mkFileAddressStream(AddressStream);
  interface recv_control1 = engine.recv_control1;
  interface recv_data = engine.recv_data;
  interface send_data = engine.send_data;
+ `ifdef IO_ASYNC_DIAGNOSTICS
+ method Int#(32) diagnostic_file_id = engine.diagnostic_file_id;
+ `endif
  method Bool done = engine.done && memory.idle;
  method Bool request_ready = engine.request_ready && memory.idle;
  interface request = engine.request;
@@ -223,6 +226,10 @@ interface ReconfigurableIOUnit_IFC;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
  method Bool all_outputs_end_token_dequeued();
  method Bool offchip_read_credit_wanted();
+`ifdef DAM_PHASED_READS
+ method Bit#(8) read_credit_phase;
+ method Action read_credit_grant_phase(Bit#(8) phase);
+`endif
  method Bool offchip_write_credit_wanted();
  method Action offchip_read_credit_grant(Bool grant);
  method Action offchip_write_credit_grant(Bool grant);
@@ -233,11 +240,11 @@ interface ReconfigurableIOUnitRDA;
  interface Put#(Tile) response;
 endinterface
 
-module mkReconfigurableIOUnitRDA#(
+module mkReconfigurableIOUnitRDAWithWindow#(
  Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs,
  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs,
- Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id)(ReconfigurableIOUnitRDA);
- let engine <- mkAddressStream;
+ Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id, Bool compact)(ReconfigurableIOUnitRDA);
+ let engine <- mkAddressStreamWithWindow(compact);
  let literal <- mkAR_Const(id);
  Reg#(Bool) reading <- mkReg(False);
  Reg#(Bool) writing <- mkReg(False);
@@ -246,6 +253,31 @@ module mkReconfigurableIOUnitRDA#(
  Reg#(Maybe#(LocalPortID)) outputSelector <- mkReg(tagged Invalid);
  Wire#(Bool) readGrant <- mkDWire(False);
  Wire#(Bool) writeGrant <- mkDWire(False);
+ `ifdef DAM_SPLIT_LOWER
+ Reg#(Bool) issueGrant <- mkReg(False);
+ Reg#(Bool) issueWanted <- mkReg(False);
+`ifdef DAM_PHASED_READS
+ Reg#(Bit#(8)) configuredPhase <- mkReg('1);
+ Reg#(Bit#(8)) wantedPhase <- mkReg('1);
+ Reg#(Bit#(8)) issuePhase <- mkReg('1);
+ Wire#(Bit#(8)) grantPhase <- mkDWire('1);
+`endif
+ // Grant capture follows request issue. Demand sampling precedes request
+ // issue because request_ready reads the engine's pre-issue state.
+ // Separate rules let the scheduler honor both orderings in the same cycle.
+ rule register_issue_grant;
+  issueGrant <= readGrant;
+`ifdef DAM_PHASED_READS
+  issuePhase <= grantPhase;
+`endif
+ endrule
+ rule register_issue_demand;
+  issueWanted <= reading && engine.request_ready;
+`ifdef DAM_PHASED_READS
+  wantedPhase <= configuredPhase;
+`endif
+ endrule
+ `endif
  Reg#(UInt#(32)) readCredits <- mkReg(0);
  Reg#(UInt#(32)) writeCredits <- mkReg(0);
  // Refill ahead of depletion: the group and system sample demand before the
@@ -263,13 +295,48 @@ module mkReconfigurableIOUnitRDA#(
  // Registered arbitration may deliver additional grants after demand falls.
  // Preserve every grant, including one arriving on the consumption cycle.
  // Credits belong to this physical port and survive stream reconfiguration.
+ `ifdef IO_ASYNC_DIAGNOSTICS
+ Reg#(Maybe#(Bit#(192))) diag_previous_credit <- mkReg(tagged Invalid);
+ `endif
  rule account_credits;
+  `ifdef DAM_SPLIT_LOWER
+  UInt#(33) r = 0;
+`else
   UInt#(33) r = zeroExtend(readCredits) + (readGrant ? 1 : 0) - (readSpent ? 1 : 0);
+`endif
   UInt#(33) w = zeroExtend(writeCredits) + (writeGrant ? 1 : 0) - (writeSpent ? 1 : 0);
   if (r > zeroExtend(UInt#(32)'(maxBound)) || w > zeroExtend(UInt#(32)'(maxBound)))
    $fatal(1, "IO credit accounting overflow/underflow");
   readCredits <= truncate(r); writeCredits <= truncate(w);
+
  endrule
+
+ `ifdef IO_ASYNC_DIAGNOSTICS
+ // Observe only registered beginning-of-cycle state in a separate rule.
+ // Reading configuration registers in account_credits would order that late
+ // debit rule before reconfiguration and create an artificial scheduling cycle.
+ // Actual requests are accounted by AR_TRACE; no spend/grant pulse is sampled here.
+ rule diagnostic_credit_state;
+  Bool permitted = readCredits != 0;
+  `ifdef RAMULATOR_IO
+  permitted = True;
+  `endif
+  `ifdef DAM_SPLIT_LOWER
+  permitted = issueGrant;
+  `ifdef DAM_PHASED_READS
+  permitted = permitted && issuePhase == configuredPhase;
+  `endif
+  `endif
+  Bit#(192) snapshot=zeroExtend(pack(tuple6(engine.diagnostic_file_id,reading,writing,
+      readCredits,writeCredits,permitted)));
+  if(diag_previous_credit != tagged Valid snapshot) begin
+   let t <- $time;
+   $display("ASYNC_CREDIT cc=%0d file=%0d reading=%0d writing=%0d read_credits=%0d write_credits=%0d permitted=%0d",
+     t/10,engine.diagnostic_file_id,pack(reading),pack(writing),readCredits,writeCredits,pack(permitted));
+   diag_previous_credit <= tagged Valid snapshot;
+  end
+ endrule
+ `endif
 
  function Bool claimed(Integer p, ChannelMessage m);
   Bool claimable = case (m.body) matches
@@ -326,10 +393,17 @@ module mkReconfigurableIOUnitRDA#(
  interface Get request;
   // Credit is charged on requests, never a second time on their responses.
   method ActionValue#(AddressRequest) get if ((reading &&
+`ifdef DAM_SPLIT_LOWER
+      issueGrant
+`ifdef DAM_PHASED_READS
+      && issuePhase == configuredPhase
+`endif
+`else
 `ifdef RAMULATOR_IO
       True
 `else
       readCredits != 0
+`endif
 `endif
      ) || (writing && writeCredits != 0));
    let r <- engine.request.get;
@@ -344,10 +418,17 @@ module mkReconfigurableIOUnitRDA#(
  interface ReconfigurableIOUnit_IFC control;
   interface Get request;
    method ActionValue#(AddressRequest) get if ((reading &&
+`ifdef DAM_SPLIT_LOWER
+      issueGrant
+`ifdef DAM_PHASED_READS
+      && issuePhase == configuredPhase
+`endif
+`else
 `ifdef RAMULATOR_IO
       True
 `else
       readCredits != 0
+`endif
 `endif
      ) || (writing && writeCredits != 0));
     let r <- engine.request.get;
@@ -361,6 +442,10 @@ module mkReconfigurableIOUnitRDA#(
   interface response = engine.response;
   method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
    reconfiguring.send;
+`ifdef DAM_PHASED_READS
+   if (cfg matches tagged Valid (tagged Tag_PhasedAddressStream .p)) configuredPhase <= p.phase;
+   else configuredPhase <= '1;
+`endif
    Maybe#(AddressStreamCfg) normalized = tagged Invalid;
    Bool isLiteral = False;
    Vector#(NUM_PORTS, Maybe#(LocalPortID)) ins = replicate(tagged Invalid);
@@ -387,11 +472,19 @@ module mkReconfigurableIOUnitRDA#(
    literalSelected <= isLiteral;
   endmethod
   method Bool all_outputs_end_token_dequeued = engine.done && literal.all_outputs_end_token_dequeued;
+`ifdef DAM_PHASED_READS
+  method read_credit_phase = wantedPhase;
+  method Action read_credit_grant_phase(Bit#(8) p); grantPhase <= p; endmethod
+`endif
   method Bool offchip_read_credit_wanted =
+`ifdef DAM_SPLIT_LOWER
+      issueWanted;
+`else
 `ifdef RAMULATOR_IO
       False;
 `else
       reading && !engine.done && readCredits < creditLowWatermark;
+`endif
 `endif
   method Bool offchip_write_credit_wanted = writing && !engine.done && writeCredits < creditLowWatermark;
   method Action offchip_read_credit_grant(Bool g); readGrant <= g; endmethod
@@ -400,11 +493,11 @@ module mkReconfigurableIOUnitRDA#(
 endmodule
 
 // File simulation adapter. Connect the RDA constructor directly for hardware.
-module mkReconfigurableIOUnit#(
+module mkReconfigurableIOUnitWithWindow#(
  Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) inputs,
  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs,
- Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id)(ReconfigurableIOUnit_IFC);
- let unit <- mkReconfigurableIOUnitRDA(inputs, outputs, my_id, id);
+ Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id, Bool compact)(ReconfigurableIOUnit_IFC);
+ let unit <- mkReconfigurableIOUnitRDAWithWindow(inputs, outputs, my_id, id, compact);
  `ifdef SYNTHESIS
  `define ADDRESS_STREAM_EXTERNAL_MEMORY
  `endif
@@ -423,10 +516,18 @@ module mkReconfigurableIOUnit#(
    endmethod
  endinterface
  `else
- `ifndef ADDRESS_STREAM_EXTERNAL_MEMORY
- let memory <- mkAddressStreamFile(unit.request, unit.response);
- `endif
+ `ifdef ADDRESS_STREAM_EXTERNAL_MEMORY
  interface request = unit.request;
+ `else
+ let memory <- mkAddressStreamFile(unit.request, unit.response);
+ // The local file adapter is the sole request consumer. The IO group's
+ // asynchronous external-request mux must not steal these transactions.
+ interface Get request;
+  method ActionValue#(AddressRequest) get if (False);
+   return ?;
+  endmethod
+ endinterface
+ `endif
  `endif
  interface response = unit.response;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
@@ -443,6 +544,10 @@ module mkReconfigurableIOUnit#(
   memory.configure(normalized);
   Maybe#(ReconfigurableIOUnitConfig) resolved = cfg;
   if (normalized matches tagged Valid .n) resolved = tagged Valid tagged Tag_AddressStream n;
+`ifdef DAM_PHASED_READS
+  if (cfg matches tagged Valid (tagged Tag_PhasedAddressStream .p) &&& normalized matches tagged Valid .n)
+   resolved = tagged Valid tagged Tag_PhasedAddressStream PhasedAddressStreamCfg{phase:p.phase, stream:n};
+`endif
   unit.control.set_new_config(resolved, sid);
   `endif
  endmethod
@@ -461,6 +566,10 @@ module mkReconfigurableIOUnit#(
  // The low watermark already bounds how far ahead credit runs; the RDA path
  // (mkReconfigurableIOUnitRDA) never had this gate, which is why the
  // io_credit prefetch tests pass while the file-backed wrapper stalls.
+`ifdef DAM_PHASED_READS
+ method read_credit_phase = unit.control.read_credit_phase;
+ method read_credit_grant_phase = unit.control.read_credit_grant_phase;
+`endif
  method Bool offchip_read_credit_wanted();
   return unit.control.offchip_read_credit_wanted;
  endmethod
@@ -469,4 +578,19 @@ module mkReconfigurableIOUnit#(
  endmethod
  method Action offchip_read_credit_grant(Bool g); unit.control.offchip_read_credit_grant(g); endmethod
  method Action offchip_write_credit_grant(Bool g); unit.control.offchip_write_credit_grant(g); endmethod
+endmodule
+
+module mkReconfigurableIOUnitRDA#(
+ Vector#(NUM_INPUTS,FIFOF#(ChannelMessageBits)) inputs,
+ Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outputs,
+ Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id)(ReconfigurableIOUnitRDA);
+ let unit <- mkReconfigurableIOUnitRDAWithWindow(inputs,outputs,my_id,id,False);
+ return unit;
+endmodule
+module mkReconfigurableIOUnit#(
+ Vector#(NUM_INPUTS,FIFOF#(ChannelMessageBits)) inputs,
+ Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outputs,
+ Reg#(Maybe#(GlobalPortID)) my_id, Bit#(4) id)(ReconfigurableIOUnit_IFC);
+ let unit <- mkReconfigurableIOUnitWithWindow(inputs,outputs,my_id,id,False);
+ return unit;
 endmodule

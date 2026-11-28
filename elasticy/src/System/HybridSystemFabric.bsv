@@ -21,7 +21,9 @@ import HybridUpperVCSetup::*;
 // Overflow falls back to end-to-end mode with source-managed retry.
 // The hierarchy adds one local-contending gateway, not fabric-wide sources.
 typedef TMul#(HybridMeshPorts, HybridDestinationConnections) HybridSystemSourceSlots;
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_SPLIT_LOWER
+typedef HETERO_IC_WIDTH HybridLocalWidth;
+`elsif HYBRID_HIERARCHICAL
 typedef TSub#(HETERO_IC_WIDTH,1) HybridLocalWidth;
 `else
 typedef HETERO_IC_WIDTH HybridLocalWidth;

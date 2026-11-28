@@ -9,7 +9,7 @@ def compiler_environment(pb_path, overrides=None):
     pb_path = Path(pb_path)
     path = pb_path.parent / 'parallel-kernel-contract.json'
     if not path.exists():
-        if pb_path.stem == 'gpt_oss_parallel':
+        if pb_path.stem in ('gpt_oss_parallel', 'llama_parallel'):
             raise ValueError('Missing mandatory parallel-kernel IO contract')
         return {}
     contract = json.loads(path.read_text())
@@ -22,7 +22,7 @@ def compiler_environment(pb_path, overrides=None):
         raise ValueError('IO storage limit must match the current 1024-frame PMU')
     rows, cols = contract['parallelism']['grid']
     expected = {
-        'HWSIM_IO_PREFETCH_TILES': '512',  # legacy optional-reader policy
+        'HWSIM_IO_PREFETCH_TILES': str(capacity),  # use the same physical PMU limit for optional readers
         'HWSIM_IO_PREFETCH_REQUIRED_TILES': str(capacity),
         'HWSIM_IO_PREFETCH_REQUIRED_READERS': str(ids.resolve()),
         'HWSIM_CHIPLET_MODE': '1',
@@ -58,4 +58,4 @@ def verify_fifo_report(pb_path, report_path):
                 and entry.get('backend') == 'regular PMU'):
             raise ValueError(f'Reader {fid} lacks the required full-capacity FIFO PMU')
     if found != required:
-        raise ValueError(f'Missing required Weight/KV FIFO PMUs: {sorted(required-found)}')
+        raise ValueError(f'Missing required Weight/KV/mask FIFO PMUs: {sorted(required-found)}')

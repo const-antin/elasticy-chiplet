@@ -1,3 +1,4 @@
+mod composition;
 mod fabric;
 mod fabric_bandwidth;
 mod fabric_mesh;

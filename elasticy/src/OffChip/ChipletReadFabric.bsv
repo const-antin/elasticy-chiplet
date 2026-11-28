@@ -17,8 +17,12 @@ interface ReadBurstPort;
     method Action accepted(Bool yes);
     method Action complete(Maybe#(Bit#(32)) tag);
 endinterface
+typedef struct { ChipletRead request; Bit#(8) phase; } PhasedRead deriving(Bits,Eq,FShow);
+
 interface ChipletReadFabric#(numeric type readers);
     interface Vector#(readers, Put#(ChipletRead)) requests;
+    interface Vector#(readers, Put#(PhasedRead)) phasedRequests;
+    method Bit#(64) priorityOverrides;
     interface Vector#(readers, Get#(ChipletRead)) responses;
     interface Vector#(32, ReadBurstPort) lanes;
     method Bool idle;
@@ -34,12 +38,22 @@ function Bit#(64) laneAddress(ChipletRead r, Integer lane);
     return (r.address & ~64'd31) + zeroExtend(pack(offset))*32;
 endfunction
 module mkChipletReadFabric(ChipletReadFabric#(readers));
+    // The same per-chiplet tile budget applies to the Ramulator frontend.
+    // Keep both slot banks and all 32 burst lanes: they are storage/banking,
+    // not permission to admit more logical tiles than configured.
+`ifdef LOCAL_MEMORY_READ_TILES_PER_CYCLE
+    Integer frontendTiles = min(2, `LOCAL_MEMORY_READ_TILES_PER_CYCLE);
+`else
+    Integer frontendTiles = 2;
+`endif
+    if(frontendTiles < 1) error("read frontend needs at least one tile/cycle");
     if(valueOf(readers)<1 || valueOf(readers)>64) error("read fabric supports 1..64 readers");
-    Vector#(readers,FIFOF#(ChipletRead)) inputQ <- replicateM(mkSizedFIFOF(2));
+    Reg#(Bit#(64)) overrides <- mkReg(0);
+    Vector#(readers,FIFOF#(PhasedRead)) inputQ <- replicateM(mkSizedFIFOF(2));
     Vector#(readers,FIFOF#(TaggedRead)) issueQ <- replicateM(mkSizedFIFOF(4));
     Vector#(readers,FIFOF#(ChipletRead)) outputQ <- replicateM(mkSizedFIFOF(2));
     Vector#(readers,FIFOF#(TaggedRead)) orderQ <- replicateM(mkSizedFIFOF(256));
-    Vector#(readers,RWire#(ChipletRead)) offered <- replicateM(mkRWire);
+    Vector#(readers,RWire#(PhasedRead)) offered <- replicateM(mkRWire);
     Vector#(readers,RWire#(TaggedRead)) walking <- replicateM(mkRWire);
     Vector#(readers,RWire#(TaggedRead)) admitted <- replicateM(mkRWire);
     Vector#(readers,RWire#(Bit#(8))) freed <- replicateM(mkRWire);
@@ -85,7 +99,7 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
             offered[r].wset(inputQ[r].first);
         endrule
         rule admit if(admitted[r].wget matches tagged Valid .tr);
-            let req=inputQ[r].first;
+            let req=inputQ[r].first.request;
             if(req.bytes==0 || req.bytes>512)
                 $fatal(1,"invalid IO read size");
             nextSequence[r]<=nextSequence[r]+1;
@@ -111,18 +125,33 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
         for(Integer r=0;r<valueOf(readers);r=r+1)if(occupancy[r]<4)reserved=reserved+4-occupancy[r];
         Bit#(readers) selected=0;Vector#(readers,Maybe#(TaggedRead)) tags=replicate(tagged Invalid);
         UInt#(9) grants=0;UInt#(8) rr=admitRR;
+        UInt#(2) changed=0;
         for(Integer bank=0;bank<2;bank=bank+1)begin
             UInt#(1) selectedBank = reverseBanks ? fromInteger(1-bank) : fromInteger(bank);
-            UInt#(8) best=255;UInt#(8) chosen=0;
-            for(Integer r=0;r<valueOf(readers);r=r+1)begin
+            // Compare independent (phase, RR distance, reader) keys as a tree.
+            // Every valid distance is smaller than 64, including at phase 255.
+            Vector#(readers,Bit#(24)) keys=replicate(maxBound);
+            Vector#(readers,UInt#(8)) distances=replicate(maxBound);
+            for (Integer r=0;r<valueOf(readers);r=r+1) begin
                 UInt#(8) distance=fromInteger(r)>=admitRR ? fromInteger(r)-admitRR : fromInteger(r+valueOf(readers))-admitRR;
                 UInt#(9) others=reserved-(occupancy[r]<4?4-occupancy[r]:0);
-                if(distance<best && selected[r]==0 && totalUsed+grants<256-others && isValid(offered[r].wget))begin best=distance;chosen=fromInteger(r);end
+                if (offered[r].wget matches tagged Valid .candidate) begin
+                    if (selected[r]==0 && totalUsed+grants<256-others) begin
+                        keys[r]={candidate.phase,pack(distance),fromInteger(r)};
+                        distances[r]=distance;
+                    end
+                end
             end
-            if(best!=255 && freeSlots[selectedBank].notEmpty)begin
+            Bit#(24) key=fold(min,cons(maxBound,keys));
+            UInt#(8) best=unpack(key[15:8]);
+            UInt#(8) chosen=unpack(key[7:0]);
+            UInt#(8) rrBest=fold(min,cons(maxBound,distances));
+            if(best!=255 && grants<fromInteger(frontendTiles) && freeSlots[selectedBank].notEmpty)begin
                 Bit#(24) gen=serial+zeroExtend(pack(grants));if(gen==0)$fatal(1,"memory tag generation exhausted");
                 let slot=freeSlots[selectedBank].first;
-                let req=fromMaybe(ChipletRead{address:0,cookie:0,bytes:0},offered[chosen].wget);
+                let winner=fromMaybe(?,offered[chosen].wget);
+                let req=winner.request;
+                if (best!=rrBest) changed=changed+1;
                 TaggedRead tr=TaggedRead{read:req,tag:{gen,slot},returnSlot:nextSequence[chosen]};
                 tags[chosen]=tagged Valid tr;
                 pending[selectedBank].upd(slot[7:1],PendingRead{tr:tr,reader:chosen});
@@ -132,6 +161,7 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
             end
         end
         if(grants>0)reverseBanks<=!reverseBanks;
+        if(changed!=0)overrides<=overrides+zeroExtend(pack(changed));
         UInt#(9) releases=0;
         for(Integer r=0;r<valueOf(readers);r=r+1)begin
             if(tags[r] matches tagged Valid .tag)begin admitted[r].wset(tag);used[r]=used[r]+1;end
@@ -202,7 +232,7 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
     end
     rule retireArbitrate(initIndex==256);
         Bit#(readers) selected=0;UInt#(8) rr=retireRR;
-        for(Integer port=0;port<2;port=port+1)begin
+        for(Integer port=0;port<frontendTiles;port=port+1)begin
             UInt#(8) best=255;UInt#(8) chosen=0;
             for(Integer r=0;r<valueOf(readers);r=r+1)begin
                 UInt#(8) distance=fromInteger(r)>=retireRR ? fromInteger(r)-retireRR : fromInteger(r+valueOf(readers))-retireRR;
@@ -230,7 +260,11 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
     Vector#(readers,Put#(ChipletRead)) reqs=newVector;
     Vector#(readers,Get#(ChipletRead)) rsps=newVector;
     for(Integer r=0;r<valueOf(readers);r=r+1)begin
-        reqs[r]=toPut(inputQ[r]);
+        reqs[r]=interface Put;
+            method Action put(ChipletRead req);
+                inputQ[r].enq(PhasedRead{request:req,phase:0});
+            endmethod
+        endinterface;
         rsps[r]=toGet(outputQ[r]);
         rule retire(retireGrant[r]);
             let tr=orderQ[r].first;orderQ[r].deq;outputQ[r].enq(tr.read);
@@ -258,6 +292,8 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
             endmethod
         endinterface;
     end
+    interface phasedRequests=map(toPut,inputQ);
+    method priorityOverrides=overrides;
     interface requests=reqs;interface responses=rsps;interface lanes=ports;
     method Bool idle;
         Bool b=totalUsed==0;

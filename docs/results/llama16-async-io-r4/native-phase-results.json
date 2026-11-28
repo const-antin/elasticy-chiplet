@@ -1,0 +1,318 @@
+{
+  "scope": "Reproduce phase-ranked, multi-context IO loading inside the existing PMU SRAM.\nNative component tests only: no full-layer MBU or DRAM-occupancy claim.\n",
+  "cases": {
+    "fifo": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 1024,
+      "future_successor_stores_before_A_ready": 1024,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 1037,
+        "cycles": 1031,
+        "reads": 1025,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 1025
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 1033,
+            "reason": "issued"
+          },
+          {
+            "begin": 1034,
+            "end": 1036,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 1037,
+            "end": 1037,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "238c7e00813aa324ee5e2944af8d9347237e75ff3145f2a622b62f28de47bb04"
+    },
+    "linked": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 1024,
+      "future_successor_stores_before_A_ready": 1024,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 1037,
+        "cycles": 1031,
+        "reads": 1025,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 1025
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 1033,
+            "reason": "issued"
+          },
+          {
+            "begin": 1034,
+            "end": 1036,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 1037,
+            "end": 1037,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 64,
+        "storage_reload_read_tiles": 64,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 64,
+        "offchip_writes": 64,
+        "offchip_read_grants": 16,
+        "offchip_write_grants": 72,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "07d43c636c2100c5f4577e8566a2d2b81cb561dee366b656933decf3edc299c3"
+    },
+    "writer": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 1024,
+      "future_successor_stores_before_A_ready": 1024,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 1037,
+        "cycles": 1031,
+        "reads": 1025,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 1025
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 1033,
+            "reason": "issued"
+          },
+          {
+            "begin": 1034,
+            "end": 1036,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 1037,
+            "end": 1037,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 64,
+      "write_end_events": 1,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "89394db3334534dd87a7d02072ca50c14e3aa44223c9788b709acc81f567555a"
+    },
+    "short-same": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 64,
+      "future_successor_stores_before_A_ready": 128,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 137,
+        "cycles": 131,
+        "reads": 128,
+        "counts": {
+          "no_matching_read_credit": 3,
+          "issued": 128
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 137,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 60,
+        "evictions": 0,
+        "peak_onchip_sets": 19,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "88f3fa59b07495147320106da0f71827cc512fe1d8bb0f7fc99f5335433531ff"
+    },
+    "short-phased": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 64,
+      "future_successor_stores_before_A_ready": 128,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 140,
+        "cycles": 134,
+        "reads": 128,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 128
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 73,
+            "reason": "issued"
+          },
+          {
+            "begin": 74,
+            "end": 76,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 77,
+            "end": 140,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 60,
+        "evictions": 0,
+        "peak_onchip_sets": 19,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "446e88b2bd82e5c199b38e8817712c51db6d1c56a893f3cf23906a314875e6fa"
+    }
+  },
+  "sram": {
+    "frames": 1024,
+    "tagged_bits_per_frame": 4105,
+    "ports": 2,
+    "shared_response_pipeline_tiles": 4,
+    "extra_large_prefetch_sram_bits": 0
+  },
+  "build_stamp_sha256": "69d96ea9bab88242bf208badfc256e9a688f188b2a1fd68f30708136868d604a"
+}

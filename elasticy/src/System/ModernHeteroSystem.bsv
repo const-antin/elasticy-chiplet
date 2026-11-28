@@ -1,3 +1,16 @@
+// Split lower workers retain hierarchical routing, but own no upper endpoint.
+`ifdef HYBRID_HIERARCHICAL
+`ifndef DAM_SPLIT_LOWER
+`define DAM_LOCAL_UPPER
+`endif
+`endif
+`ifdef HYBRID_PSG_TILES
+`ifndef DAM_SPLIT_LOWER
+`define DAM_LOCAL_GATEWAY
+`elsif DAM_SPLIT_GATEWAY
+`define DAM_LOCAL_GATEWAY
+`endif
+`endif
 `ifdef HYBRID_PSG_TILES
 `define PSG_mkReconfigurablePMU_3META_COMPUTE mkOrdinaryPMUTile
 `else
@@ -30,6 +43,10 @@ import OrdinaryMemoryTiles::*;
 import PackedTileSupport::*;
 `endif
 import PMUSpillPort::*;
+`ifdef DAM_SPLIT_LOWER
+import DamRemoteSpill::*;
+import DamNodeProtocol::*;
+`endif
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
@@ -91,7 +108,7 @@ import OffChipCredit::*;
 import AddressStream::*;
 `ifdef HYBRID_VC
 import HybridSystemFabric::*;
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
 import Reconfigurable_COMM::*;
 import HybridUpperVCTransportNode::*;
 `endif
@@ -104,6 +121,13 @@ import HybridHandshakeFabricBridge::*;
 typedef 1024 NUM_MAX_INSTRUCTIONS;
 
 interface ModernHeteroSystem;
+`ifdef DAM_SPLIT_LOWER
+    method Bit#(1024) seam_received;
+    method Bit#(1024) seam_sent;
+`endif
+`ifdef DAM_SPLIT_GATEWAY
+    interface HybridMeshEdge upper_gateway;
+`endif
     // One external memory connection per IO group, indexed like io_units.
     // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY to disable the file backend.
     interface Vector#(NUM_IO, Get#(AddressRequest)) memory_requests;
@@ -140,6 +164,10 @@ interface ModernHeteroSystem;
     // grants arbitrated chip-wide. Client j is IO j for j < NUM_IO, else
     // PMU (j - NUM_IO), matching the local hub's numbering.
     method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
+`ifdef DAM_PHASED_READS
+    method Vector#(NUM_IO, Bit#(8)) offchip_read_phases;
+    method Action offchip_grant_phases(Vector#(NUM_IO, Bit#(8)) phases);
+`endif
     method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_write_wants;
     method Action offchip_grants(Bit#(OFFCHIP_HUB_MAX_CLIENTS) reads,
                                  Bit#(OFFCHIP_HUB_MAX_CLIENTS) writes);
@@ -191,8 +219,15 @@ Integer n_resources = valueOf(NUM_RESOURCES);
 // x_off/y_off place this tile into the larger multi-chip absolute coordinate grid.
 // Interconnect array indices stay local (0..width/height-1); unit identities, bridge
 // locations, scheduler reconfig targets, and router coordinates are all absolute.
+`ifdef DAM_SPLIT_LOWER
+// This constructor takes the parent worker's seam-frame interface and must
+// inline into that worker. Individual hardware tiles retain their boundaries.
+module mkModernHeteroSystemWithSeams #(UInt#(32) x_off, UInt#(32) y_off,
+    RWire#(Bit#(2112)) seam_frame) (ModernHeteroSystem);
+`else
 (* synthesize *)
 module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSystem);
+`endif
 
     Reg#(Bool) location_set <- mkReg(False);
     Reg#(Maybe#(Location)) runtime_location <- mkConfigReg(tagged Invalid);
@@ -233,6 +268,10 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Reg#(Bool) rg_act_egress_cu <- mkDReg(False);
 
     // Shared off-chip credits: sample IO+PMU wants each cycle; arbiter debits pools and drives grants.
+`ifdef DAM_PHASED_READS
+    Vector#(NUM_IO, Reg#(Bit#(8))) oc_rd_phase <- replicateM(mkConfigReg('1));
+    Vector#(NUM_IO, Reg#(Bit#(8))) ext_rd_phase <- replicateM(mkConfigReg('1));
+`endif
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
 
@@ -411,7 +450,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         compute_units[i] <- `PSG_mkReconfigurableCOMPUTE_DIRECT (Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
     end
 
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
     // Logical chiplet site (0,0); the reserved-column address distinguishes
     // the upper PSG endpoint from the local mesh gateway in route headers.
     Location comm_location=Location{x:abs_x(fromInteger(valueOf(HETERO_IC_WIDTH)-1)),y:abs_y(0)};
@@ -545,6 +584,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer j = 0; j < n_io; j = j + 1) begin
         rule oc_sample_io_offchip_want;
             oc_rd_want[j] <= io_units[j].offchip_read_credit_wanted();
+`ifdef DAM_PHASED_READS
+            oc_rd_phase[j] <= io_units[j].offchip_read_phase;
+`endif
             oc_wr_want[j] <= io_units[j].offchip_write_credit_wanted();
         endrule
     end
@@ -615,6 +657,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer i = 0; i < n_io; i = i + 1) begin
         rule oc_drive_io_grants;
             io_units[i].offchip_read_credit_grant(ocReadGranted(i));
+`ifdef DAM_PHASED_READS
+            io_units[i].offchip_read_grant_phase(ext_rd_phase[i]);
+`endif
             io_units[i].offchip_write_credit_grant(ocWriteGranted(i));
         endrule
     end
@@ -668,7 +713,16 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `ifdef HYBRID_PSG_TILES
     Vector#(HETERO_IC_HEIGHT,Vector#(HybridLocalWidth,TileEdges)) physical=newVector;
     Vector#(HETERO_IC_HEIGHT,Vector#(HybridLocalWidth,BlankTile)) blanks=newVector;
+`ifdef DAM_LOCAL_GATEWAY
     let gateway <- mkGatewayTile(Location{x:truncate(x_off),y:truncate(y_off)});
+`endif
+    function Bool gatewayAt(Integer x,Integer y);
+`ifdef DAM_LOCAL_GATEWAY
+        return x==0 && y==0;
+`else
+        return False;
+`endif
+    endfunction
     function Bool occupied(Integer x,Integer y);
         Bool found=False;
         for(Integer i=0;i<valueOf(NUM_IO);i=i+1) found=found || (io_x(i)==fromInteger(x) && io_y(i)==fromInteger(y));
@@ -680,12 +734,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
         physical[y]=newVector;blanks[y]=newVector;
         for(Integer x=0;x<valueOf(HybridLocalWidth);x=x+1) begin
-            blanks[y][x]=interface BlankTile;
-                interface links=gateway.links;
-                method set_location=gateway.set_location;
-            endinterface;
-            physical[y][x]=gateway.links;
-            if(!occupied(x,y) && !(x==0 && y==0)) begin
+            // Occupied slots are assigned to their real unit below. No alias
+            // to a gateway is synthesized for non-gateway partitions.
+`ifdef DAM_LOCAL_GATEWAY
+            if(gatewayAt(x,y)) physical[y][x]=gateway.links;
+`endif
+            if(!occupied(x,y) && !gatewayAt(x,y)) begin
                 let blank <- mkBlankTile(Location{x:abs_x(fromInteger(x)),y:abs_y(fromInteger(y))});
                 blanks[y][x]=blank;physical[y][x]=blank.links;
             end
@@ -728,11 +782,23 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if(x+1<valueOf(HybridLocalWidth)) mkPhysicalPair(physical[y][x].east,physical[y][x+1].west);
             if(y+1<valueOf(HETERO_IC_HEIGHT)) mkPhysicalPair(physical[y][x].south,physical[y+1][x].north);
         end
+`ifdef DAM_LOCAL_UPPER
     mkPhysicalPair(gateway.upper,comm_unit.local_mesh);
+`endif
     Vector#(HETERO_IC_HEIGHT,HybridMeshEdge) packed_left=newVector;
     Vector#(HETERO_IC_HEIGHT,HybridMeshEdge) packed_right=newVector;
     Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_top=newVector;
     Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_bottom=newVector;
+`ifdef DAM_SPLIT_LOWER
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        packed_left[y]=physical[y][0].west;
+        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
+    end
+    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+        packed_top[x]=physical[0][x].north;
+        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
+    end
+`else
     packed_left[0]=comm_unit.links.west;packed_right[0]=comm_unit.links.east;
     packed_top[0]=comm_unit.links.north;packed_bottom[0]=comm_unit.links.south;
     for(Integer y=1;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
@@ -741,8 +807,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for(Integer x=1;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
         packed_top[x]=physical[0][x-1].north;packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x-1].south;
     end
+`endif
     rule packed_progress;
-        Bool changed=comm_unit.traffic_active;
+        Bool changed=False;
+`ifdef DAM_LOCAL_UPPER
+        changed=comm_unit.traffic_active;
+`endif
         for(Integer i=0;i<valueOf(NUM_IO);i=i+1) changed=changed || io_units[i].traffic_active;
         for(Integer i=0;i<valueOf(NUM_CU);i=i+1) changed=changed || compute_units[i].traffic_active;
         for(Integer i=0;i<valueOf(NUM_MMU);i=i+1) changed=changed || matmul_units[i].traffic_active;
@@ -750,7 +820,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         if(changed) rg_act_inject<=True;
     endrule
 `else
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
     Vector#(COMM_PORTS,HybridHandshakeBridge) comm_bridges=newVector;
     for(Integer p=0;p<valueOf(COMM_PORTS);p=p+1)
         comm_bridges[p] <- mkHybridHandshakeFabricBridge(comm_location,p,
@@ -849,7 +919,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 if(changed) hybrid_progress[y][x].send;
             endrule
         end
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
     Vector#(COMM_PORTS,Reg#(HybridUpperDeliveryStats)) previous_comm <- replicateM(mkReg(unpack(0)));
     PulseWire comm_progress <- mkPulseWire;
     rule detect_comm_progress;
@@ -864,7 +934,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
     rule collect_hybrid_progress;
         Bool changed=False;
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
         changed=comm_progress;
 `endif
         for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
@@ -994,11 +1064,29 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endrule
 
 `endif
+`ifdef DAM_SPLIT_LOWER
+    Vector#(LAYOUT_MESH_ENDPOINTS,PMUSpillEndpoint) mesh_units=newVector;
+    Vector#(LAYOUT_REMOTE_EXPORTS,DamSpillReport) remote_exports=newVector;
+    Vector#(LAYOUT_REMOTE_PROXIES,DamSpillProxy) remote_proxies=newVector;
+    for(Integer e=0;e<valueOf(NUM_SPILL_ENDPOINTS);e=e+1) mesh_units[e]=spill_units[e];
+    for(Integer r=0;r<valueOf(LAYOUT_REMOTE_EXPORTS);r=r+1)
+        remote_exports[r] <- mkDamSpillExport(spill_units[layout_remote_export_endpoint(r)],
+            valueOf(DamRemoteLaneBase)+25*r,seam_frame);
+    for(Integer r=0;r<valueOf(LAYOUT_REMOTE_PROXIES);r=r+1) begin
+        remote_proxies[r] <- mkDamSpillProxy(valueOf(DamRemoteLaneBase)+25*(valueOf(LAYOUT_REMOTE_EXPORTS)+r),seam_frame);
+        mesh_units[valueOf(NUM_SPILL_ENDPOINTS)+r]=remote_proxies[r].endpoint;
+    end
+    function Bool localEndpoint(Integer e)=layout_endpoint_local(e)==1;
+`else
+    let mesh_units=spill_units;
+    function Bool localEndpoint(Integer e)=True;
+`endif
     // Every occupied memory endpoint participates, including embedded MMU PMUs.
     // Neighbor traffic: every tile-carrying NoC message, counted once at its
     // sender (stores to a host, load replies, accumulate updates and drains).
     Vector#(NUM_SPILL_ENDPOINTS, Reg#(UInt#(64))) noc_data_sends <- replicateM(mkReg(0));
     for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
+      if(localEndpoint(e)) begin
         rule inject_noc;
             let bits <- spill_units[e].bfs_noc_out.get;
             PMUNocMsg msg = unpack(bits);
@@ -1008,7 +1096,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             noc_mesh.inject[spill_y(e)][spill_x(e)].put(bits);
         endrule
         mkConnection(noc_mesh.eject[spill_y(e)][spill_x(e)], spill_units[e].bfs_noc_in);
+      end
     end
+`ifdef DAM_SPLIT_LOWER
+    for(Integer r=0;r<valueOf(LAYOUT_REMOTE_PROXIES);r=r+1) begin
+        Integer e=valueOf(NUM_SPILL_ENDPOINTS)+r;
+        mkConnection(mesh_units[e].bfs_noc_out,noc_mesh.inject[spill_y(e)][spill_x(e)]);
+        mkConnection(noc_mesh.eject[spill_y(e)][spill_x(e)],mesh_units[e].bfs_noc_in);
+    end
+`endif
     for (Integer y = 0; y < valueOf(NEIGHBOR_HEIGHT); y = y + 1) begin
         for (Integer x = 0; x < valueOf(NEIGHBOR_WIDTH); x = x + 1) begin
             Integer e = spill_slot(x,y);
@@ -1019,18 +1115,18 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 Integer dir = axis == 0 ? 3 : 0;
                 Integer rev = axis == 0 ? 2 : 1;
                 if (nx < valueOf(NEIGHBOR_WIDTH) && ny < valueOf(NEIGHBOR_HEIGHT) && e >= 0 && other >= 0) begin
-                    mkConnection(spill_units[e].bfs_out_req_space[dir], spill_units[other].bfs_in_req_space[rev]);
-                    mkConnection(spill_units[other].bfs_out_req_space[rev], spill_units[e].bfs_in_req_space[dir]);
-                    mkConnection(spill_units[e].bfs_out_rsp_space[dir], spill_units[other].bfs_in_rsp_space[rev]);
-                    mkConnection(spill_units[other].bfs_out_rsp_space[rev], spill_units[e].bfs_in_rsp_space[dir]);
-                    mkConnection(spill_units[e].bfs_out_dealloc[dir], spill_units[other].bfs_in_dealloc[rev]);
-                    mkConnection(spill_units[other].bfs_out_dealloc[rev], spill_units[e].bfs_in_dealloc[dir]);
-                    mkConnection(spill_units[e].bfs_out_upd[dir], spill_units[other].bfs_in_upd[rev]);
-                    mkConnection(spill_units[e].bfs_out_accum_ack[dir], spill_units[other].bfs_in_accum_ack[rev]);
-                    mkConnection(spill_units[other].bfs_out_upd[rev], spill_units[e].bfs_in_upd[dir]);
-                    mkConnection(spill_units[other].bfs_out_accum_ack[rev], spill_units[e].bfs_in_accum_ack[dir]);
-                    mkConnection(spill_units[e].bfs_out_req_data[dir], spill_units[other].bfs_in_req_data[rev]);
-                    mkConnection(spill_units[other].bfs_out_req_data[rev], spill_units[e].bfs_in_req_data[dir]);
+                    mkConnection(mesh_units[e].bfs_out_req_space[dir], mesh_units[other].bfs_in_req_space[rev]);
+                    mkConnection(mesh_units[other].bfs_out_req_space[rev], mesh_units[e].bfs_in_req_space[dir]);
+                    mkConnection(mesh_units[e].bfs_out_rsp_space[dir], mesh_units[other].bfs_in_rsp_space[rev]);
+                    mkConnection(mesh_units[other].bfs_out_rsp_space[rev], mesh_units[e].bfs_in_rsp_space[dir]);
+                    mkConnection(mesh_units[e].bfs_out_dealloc[dir], mesh_units[other].bfs_in_dealloc[rev]);
+                    mkConnection(mesh_units[other].bfs_out_dealloc[rev], mesh_units[e].bfs_in_dealloc[dir]);
+                    mkConnection(mesh_units[e].bfs_out_upd[dir], mesh_units[other].bfs_in_upd[rev]);
+                    mkConnection(mesh_units[e].bfs_out_accum_ack[dir], mesh_units[other].bfs_in_accum_ack[rev]);
+                    mkConnection(mesh_units[other].bfs_out_upd[rev], mesh_units[e].bfs_in_upd[dir]);
+                    mkConnection(mesh_units[other].bfs_out_accum_ack[rev], mesh_units[e].bfs_in_accum_ack[dir]);
+                    mkConnection(mesh_units[e].bfs_out_req_data[dir], mesh_units[other].bfs_in_req_data[rev]);
+                    mkConnection(mesh_units[other].bfs_out_req_data[rev], mesh_units[e].bfs_in_req_data[dir]);
                 end
             end
         end
@@ -1047,12 +1143,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         SpillLane#(PMUAccumCompletionBits) accum_ack_lane;
         SpillLane#(PMUReqDataBits) req_data_lane;
         if (e >= 0) begin
-            req_space_lane <- mkSpillLane(spill_units[e].bfs_in_req_space[dir], spill_units[e].bfs_out_req_space[dir]);
-            rsp_space_lane <- mkSpillLane(spill_units[e].bfs_in_rsp_space[dir], spill_units[e].bfs_out_rsp_space[dir]);
-            dealloc_lane <- mkSpillLane(spill_units[e].bfs_in_dealloc[dir], spill_units[e].bfs_out_dealloc[dir]);
-            upd_lane <- mkSpillLane(spill_units[e].bfs_in_upd[dir], spill_units[e].bfs_out_upd[dir]);
-            accum_ack_lane <- mkSpillLane(spill_units[e].bfs_in_accum_ack[dir], spill_units[e].bfs_out_accum_ack[dir]);
-            req_data_lane <- mkSpillLane(spill_units[e].bfs_in_req_data[dir], spill_units[e].bfs_out_req_data[dir]);
+            req_space_lane <- mkSpillLane(mesh_units[e].bfs_in_req_space[dir], mesh_units[e].bfs_out_req_space[dir]);
+            rsp_space_lane <- mkSpillLane(mesh_units[e].bfs_in_rsp_space[dir], mesh_units[e].bfs_out_rsp_space[dir]);
+            dealloc_lane <- mkSpillLane(mesh_units[e].bfs_in_dealloc[dir], mesh_units[e].bfs_out_dealloc[dir]);
+            upd_lane <- mkSpillLane(mesh_units[e].bfs_in_upd[dir], mesh_units[e].bfs_out_upd[dir]);
+            accum_ack_lane <- mkSpillLane(mesh_units[e].bfs_in_accum_ack[dir], mesh_units[e].bfs_out_accum_ack[dir]);
+            req_data_lane <- mkSpillLane(mesh_units[e].bfs_in_req_data[dir], mesh_units[e].bfs_out_req_data[dir]);
         end else begin
             req_space_lane <- mkUnusedSpillLane(name);
             rsp_space_lane <- mkUnusedSpillLane(name);
@@ -1102,10 +1198,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         location_set <= True;
 `ifdef HYBRID_VC
 `ifdef HYBRID_PSG_TILES
+`ifdef DAM_LOCAL_GATEWAY
         gateway.set_location(Location{x:truncate(x),y:truncate(y)});
+`endif
         for(Integer by=0;by<valueOf(HETERO_IC_HEIGHT);by=by+1)
             for(Integer bx=0;bx<valueOf(HybridLocalWidth);bx=bx+1)
-                if(!occupied(bx,by) && !(bx==0 && by==0))
+                if(!occupied(bx,by) && !gatewayAt(bx,by))
                     blanks[by][bx].set_location(Location{x:truncate(x)+fromInteger(bx),y:truncate(y)+fromInteger(by)});
 `else
         hybrid_interconnect.set_location(Location{x:truncate(x),y:truncate(y)});
@@ -1113,7 +1211,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `else
         vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
 `endif
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
         Location relocated_comm=Location{x:truncate(x)+fromInteger(valueOf(HETERO_IC_WIDTH)-1),y:truncate(y)};
         comm_unit.set_location(relocated_comm);
 `ifndef HYBRID_PSG_TILES
@@ -1155,6 +1253,24 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
       endaction
     endfunction
 
+`ifdef DAM_SPLIT_LOWER
+    method Bit#(1024) seam_received;
+        Bit#(1024) bits=0;
+        for(Integer r=0;r<valueOf(LAYOUT_REMOTE_EXPORTS);r=r+1)
+            bits=bits | (zeroExtend(remote_exports[r].received) << (valueOf(DamRemoteLaneBase)+25*r));
+        for(Integer r=0;r<valueOf(LAYOUT_REMOTE_PROXIES);r=r+1)
+            bits=bits | (zeroExtend(remote_proxies[r].report.received) << (valueOf(DamRemoteLaneBase)+25*(valueOf(LAYOUT_REMOTE_EXPORTS)+r)));
+        return bits;
+    endmethod
+    method Bit#(1024) seam_sent;
+        Bit#(1024) bits=0;
+        for(Integer r=0;r<valueOf(LAYOUT_REMOTE_EXPORTS);r=r+1)
+            bits=bits | (zeroExtend(remote_exports[r].sent) << (valueOf(DamRemoteLaneBase)+25*r));
+        for(Integer r=0;r<valueOf(LAYOUT_REMOTE_PROXIES);r=r+1)
+            bits=bits | (zeroExtend(remote_proxies[r].report.sent) << (valueOf(DamRemoteLaneBase)+25*(valueOf(LAYOUT_REMOTE_EXPORTS)+r)));
+        return bits;
+    endmethod
+`endif
     interface decoder = instruction_decoder;
 
     method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
@@ -1178,8 +1294,10 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 $fatal(1, "IO_3META_PMU requires a chiplet build");
 `endif
             tagged Tag_COMM .c:
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
                 comm_unit.write_config(c,c.ready);
+`elsif DAM_SPLIT_LOWER
+                noAction; // Broadcast configuration belongs to the separate upper model.
 `else
                 $fatal(1,"COMM requires hierarchical interconnect");
 `endif
@@ -1195,7 +1313,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endmethod
 
     method Action start() if (location_set);
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
         comm_unit.start();
 `endif
         for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].start();
@@ -1206,7 +1324,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     method Bool is_finished();
         Bool b = True;
-`ifdef HYBRID_HIERARCHICAL
+`ifdef DAM_LOCAL_UPPER
         b=b && comm_unit.is_finished();
 `endif
         for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) b = b && io_units[i].is_finished();
@@ -1216,6 +1334,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         return b;
     endmethod
 
+`ifdef DAM_SPLIT_GATEWAY
+    interface upper_gateway = gateway.upper;
+`endif
     interface memory_requests = map(io_memory_requests, io_units);
     interface memory_responses = map(io_memory_responses, io_units);
 
@@ -1260,7 +1381,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         // Lane side order to PMUDir bits {E, W, S, N}.
         Bit#(4) dirs = {peers[1], peers[0], peers[2], peers[3]};
         for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
-            spill_units[e].set_spill_origin(x, y, spill_cross_flags(e) & dirs);
+            spill_units[e].set_spill_origin(x, y, spill_cross_flags(e) & (localEndpoint(e) ? dirs : '1));
     endmethod
     interface spill_edge_left = spill_lefts;
     interface spill_edge_right = spill_rights;
@@ -1273,9 +1394,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     method Action print_all_pmu_stats();
         for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
             spill_units[e].print_pmu_stats();
+            UInt#(64) sends=noc_data_sends[e];
+`ifdef DAM_SPLIT_LOWER
+            if(!localEndpoint(e)) sends=remote_exports[layout_endpoint_export_slot(e)].data_sends;
+`endif
             $display("NEIGHBOR_TRAFFIC {\"x\":%0d,\"y\":%0d,\"neighbor_data_tiles\":%0d}",
                 rg_spill_origin_x + fromInteger(spill_x(e)), rg_spill_origin_y + fromInteger(spill_y(e)),
-                noc_data_sends[e]);
+                sends);
         end
     endmethod
 
@@ -1288,6 +1413,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
 `endif
 `ifdef OFFCHIP_EXTERNAL_POOL
+`ifdef DAM_PHASED_READS
+    method offchip_read_phases = readVReg(oc_rd_phase);
+    method Action offchip_grant_phases(Vector#(NUM_IO, Bit#(8)) phases);
+        for (Integer i=0; i<valueOf(NUM_IO); i=i+1) ext_rd_phase[i] <= phases[i];
+    endmethod
+`endif
     method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
         Bit#(OFFCHIP_HUB_MAX_CLIENTS) w = 0;
         for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1)
@@ -1312,6 +1443,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
 endmodule
 
+`ifndef DAM_SPLIT_LOWER
 // [timeout_minutes=0.00001]
 module mkModernHeteroSystemTest (Empty);
 
@@ -1380,3 +1512,5 @@ module mkModernHeteroSystemTest (Empty);
     endseq);
 
 endmodule
+
+`endif // DAM_SPLIT_LOWER standalone test excluded

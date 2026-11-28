@@ -67,16 +67,19 @@ def footprint():
     assert values==baseline==(10,4105,1024,2),(values,baseline)
     group=(E/BUILD/'cache/mkReconfigurableIO_3META_PMU.cxx').read_text()
     assert 'prefetch_bank' not in group
-    assert re.search(r'INST_memory_request_queue\(simHdl, "memory_request_queue", this, 4193u, 2u,',group)
+    request = re.search(r'INST_memory_request_queue\(simHdl,\s*"memory_request_queue",\s*this,\s*(\d+)u,\s*2u,',group)
+    request_bits = 4226 if 'RAMULATOR_IO' in DEFS else 4193
+    assert request and int(request[1]) == request_bits
     assert len(re.findall(r'INST_pmu_inputs_[0-3]_rv\(simHdl,\s*"pmu_inputs_[0-3]_rv",\s*this,\s*4131u,',group))==4
-    assert re.search(r'INST_pmu_shared_response\(simHdl, "pmu_shared_response", this, 4105u, 2u,',source.read_text())
+    assert re.search(r'INST_pmu_shared_response\(simHdl, "pmu_shared_response", this, 4105u, 4u,',source.read_text())
     return dict(address_bits=values[0],word_bits=values[1],frames=values[2],ports=values[3],
                 payload_bytes=1024*512,tagged_sram_bits=4105*1024,baseline_identical=True,
-                extra_prefetch_sram_bits=0,response_pipeline_tiles=2,
-                added_fixed_payload_pipeline_tiles=8,added_fixed_payload_pipeline_bytes=4096,
-                added_pipeline_fraction_of_sram=8/1024,
-                added_fixed_pipeline_bits_including_tags=4*4131+2*4105+2*4193,
-                pipeline_breakdown={"legacy_input_lanes":4,"shared_response":2,"memory_requests_write_payload":2})
+                extra_prefetch_sram_bits=0,response_pipeline_tiles=4,
+                audited_pipeline_scope="legacy input lanes, shared responses, group request queue; not total group storage",
+                added_fixed_payload_pipeline_tiles=10,added_fixed_payload_pipeline_bytes=5120,
+                added_pipeline_fraction_of_sram=10/1024,
+                added_fixed_pipeline_bits_including_tags=4*4131+4*4105+2*request_bits,
+                pipeline_breakdown={"legacy_input_lanes":4,"shared_response":4,"memory_requests_write_payload":2})
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--skip-build',action='store_true');args=p.parse_args()

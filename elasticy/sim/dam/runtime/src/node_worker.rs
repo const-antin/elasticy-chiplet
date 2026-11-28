@@ -130,6 +130,9 @@ fn append_word(bytes: &mut Vec<u8>, word: u32) {
 
 impl NodeWorker {
     pub fn spawn(executable: &Path, run_dir: &Path, log: &Path) -> Result<Self> {
+        Self::spawn_composed(executable,run_dir,log,false)
+    }
+    pub fn spawn_composed(executable: &Path, run_dir: &Path, log: &Path, composed: bool) -> Result<Self> {
         let seconds = std::env::var("DAM_NODE_TIMEOUT_SECS")
             .map(|s| s.parse::<u64>().context("invalid DAM_NODE_TIMEOUT_SECS"))
             .unwrap_or(Ok(60))?;
@@ -283,7 +286,7 @@ impl NodeWorker {
             let fixed_lanes = mesh_lanes + (if version >= 9 { 14 } else { 12 }) * (hello.spill_width + hello.spill_height);
             ensure!(
                 hello.lanes >= fixed_lanes
-                    && (hello.lanes - fixed_lanes) % CACHE_SEAM_LANES == 0
+                    && (composed || (hello.lanes - fixed_lanes) % CACHE_SEAM_LANES == 0)
                     && hello.lanes <= MAX_LANES,
                 "invalid node lane count {} (mesh and spill {} plus whole seam pairs)",
                 hello.lanes,
@@ -461,8 +464,13 @@ impl NodeWorker {
                 !ready.iter().any(|b| *b),
                 "location request must have zero ready mask"
             );
+            // Keep local validation identical to node_bridge.cpp: only v9
+            // widened global coordinates to seven bits. Reject before sending
+            // a frame so a bad caller argument leaves the worker usable.
+            let coordinate_capacity = if self.hello.protocol_version >= 9 { 128 } else { 64 };
             ensure!(
-                config[0] <= 128 - self.hello.width && config[1] <= 128 - self.hello.height,
+                config[0] <= coordinate_capacity - self.hello.width
+                    && config[1] <= coordinate_capacity - self.hello.height,
                 "location exceeds coordinate capacity"
             );
             if self.hello.protocol_version >= 7 {

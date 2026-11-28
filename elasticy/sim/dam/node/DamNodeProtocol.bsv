@@ -72,7 +72,9 @@ typedef TMul#(7,DamSpillPlaneLanes) DamSpillLaneCount;
 // request/response pair to the shared L2; everything else has none. The node
 // reports the total in its hello, which already carries a lane count, so the
 // frame does not change. Must match Design.cache_lane_base in designs/design.py.
-`ifdef USE_CACHE_MEMORY
+`ifdef DAM_SPLIT_LOWER
+typedef LAYOUT_EXTRA_LANES DamExtraLanes;
+`elsif USE_CACHE_MEMORY
 `ifndef CACHE_LOCAL_L2
 typedef 2 DamExtraLanes;
 `else
@@ -82,6 +84,11 @@ typedef 0 DamExtraLanes;
 typedef 0 DamExtraLanes;
 `endif
 typedef TAdd#(DamLaneCount, DamSpillLaneCount) DamCacheLaneBase;
+`ifdef DAM_SPLIT_LOWER
+typedef TAdd#(DamCacheLaneBase,LAYOUT_GATEWAY_LANES) DamMemoryLaneBase;
+typedef TAdd#(DamMemoryLaneBase,TMul#(2,NUM_IO)) DamRemoteLaneBase;
+typedef TSub#(TAdd#(DamCacheLaneBase,DamExtraLanes),1) DamCreditLane;
+`endif
 `ifndef DAM_CONFIG_BITS
 `define DAM_CONFIG_BITS 8192
 `endif
@@ -148,6 +155,21 @@ function ActionValue#(Bit#(2112)) damBegin()
             fromInteger(valueOf(DamSpillWidth)),fromInteger(valueOf(DamSpillHeight)),
             fromInteger(valueOf(DamExtraLanes)));
 `endif
+        return command;
+    endactionvalue;
+endfunction
+
+// Explicit service-node geometry. All fields use the same protocol-v9
+// envelope; the build manifest additionally pins composition ABI 1.
+function ActionValue#(Bit#(2112)) damComposedBegin(Integer w,Integer h,Integer sw,Integer sh,Integer extra);
+    return actionvalue
+        let command <- node_begin_v9(fromInteger(valueOf(WireBits)/32),
+            fromInteger((valueOf(ConfigBits)+31)/32),fromInteger(w),fromInteger(h),
+            1,fromInteger(valueOf(SizeOf#(HybridDataFlit))),fromInteger(valueOf(SizeOf#(HybridControl))),
+            fromInteger(valueOf(HybridDataVCs)),fromInteger(valueOf(HybridVCDepth)),
+            fromInteger(valueOf(HybridControlDepth)),fromInteger(valueOf(HybridBoundarySkidSlots)),
+            fromInteger(valueOf(CHIPS_X)),fromInteger(valueOf(CHIPS_Y)),
+            fromInteger(sw),fromInteger(sh),fromInteger(extra));
         return command;
     endactionvalue;
 endfunction

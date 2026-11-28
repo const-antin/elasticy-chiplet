@@ -579,7 +579,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         for name in ('ELASTICY_RAMULATOR_CONFIG','ELASTICY_IO_LAYOUT','RAMULATOR_ROOT'):
             if name not in os.environ:raise ValueError(f'{name} is required for IO Ramulator')
         contract.require_pass(gate,root,os.environ['ELASTICY_RAMULATOR_CONFIG'],
-                              int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000')))
+                              int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000')), os.environ['RAMULATOR_ROOT'],
+                              frontend_tiles=min(2,int(os.environ.get('DAM_LOCAL_MEMORY_READ_TILES','2'))))
     config_path = config_path.resolve()
     config = json.loads(config_path.read_text())
     n, nx, ny = (config[key] for key in ('grid_n', 'grid_x', 'grid_y'))

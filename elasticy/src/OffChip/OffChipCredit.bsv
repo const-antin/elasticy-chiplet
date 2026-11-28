@@ -2,6 +2,7 @@ package OffChipCredit;
 
 import Vector::*;
 import ConfigReg::*;
+import Assert::*;
 
 // Global off-chip bandwidth shaper: shared read/write token buckets.
 //
@@ -18,8 +19,10 @@ interface OffChipCreditClientIfc;
     method Bool write_granted();
 endinterface
 
-// Fixed-size hub (enough for large GRID_N); only indices < n_active participate in the arbiter.
-typedef 64 OFFCHIP_HUB_MAX_CLIENTS;
+// Cover the UInt#(8) client-ID space, including GRID_N5 IO/PMU/MMU endpoints.
+// These are want/grant bookkeeping bits, not payload buffers or extra credits.
+// Only indices < n_active participate in arbitration.
+typedef 256 OFFCHIP_HUB_MAX_CLIENTS;
 
 interface OffChipCreditHubIfc;
     method Bool read_granted(UInt#(8) client_id);
@@ -62,6 +65,9 @@ module mkOffChipCreditMultiArbiter#(
         function Bool fnWriteWant(UInt#(8) j),
         function UInt#(32) fnWriteCost(UInt#(8) j)
     ) (OffChipCreditHubIfc);
+
+    staticAssert(n_active > 0 && n_active <= valueOf(OFFCHIP_HUB_MAX_CLIENTS),
+        "Off-chip credit hub needs 1..256 clients (8-bit client IDs)");
 
     Reg#(UInt#(32)) read_pool_c[2] <- mkCReg(2, read_bucket_max);
     Reg#(UInt#(32)) write_pool_c[2] <- mkCReg(2, write_bucket_max);

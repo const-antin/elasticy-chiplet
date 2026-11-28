@@ -142,8 +142,8 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_pmu_config_selected <- mkReg(False);
 
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_in_idx   <- mkReg(0);
-    Reg#(UInt#(TLog#(NUM_PORTS))) rg_token_in_idx  <- mkReg(1);
-    Reg#(UInt#(TLog#(NUM_PORTS))) rg_token_out_idx <- mkReg(0);
+    Reg#(Maybe#(UInt#(TLog#(NUM_PORTS)))) rg_token_in_idx  <- mkReg(tagged Invalid);
+    Reg#(Maybe#(UInt#(TLog#(NUM_PORTS)))) rg_token_out_idx <- mkReg(tagged Invalid);
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -288,7 +288,7 @@ module mkMemoryUnit#(
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule present_external_token (configured == CONFIGURED
                                      && rg_self_loop_repeat == 0
-                                     && fromInteger(i) == rg_token_in_idx
+                                     && rg_token_in_idx == tagged Valid fromInteger(i)
                                      && input_fifos[i].notEmpty);
             ChannelMessage cm = unpack(input_fifos[i].first);
             if (isExternalTokenInput(cm))
@@ -356,21 +356,17 @@ module mkMemoryUnit#(
                          && rg_pt_bypass_armed && pt_out_space && pt_in_ready;
 
     // Data presentation must not depend on same-cycle token output capture.
-    rule attach_data_input if (!reconfiguring);
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool token_port = configured == CONFIGURED && rg_self_loop_repeat == 0
-                && fromInteger(i) == rg_token_in_idx;
-            Bool external_ref = token_port && input_fifos[i].notEmpty
-                && isExternalTokenInput(unpack(input_fifos[i].first));
-            Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
-            if (!external_ref && data_port && !pt_bypass_now && input_fifos[i].notEmpty) begin
-                ChannelMessage cm = unpack(input_fifos[i].first);
-                // The PMU core applies storage_limit admission to tiles.
-                Bool capacity = rg_pt_tile_limit == 0 || rg_pt_live_tiles < rg_pt_tile_limit;
-                if (isMyEndToken(cm) || (isMyTile(cm) && capacity))
-                    pmu.data_in.datain(input_fifos[i].first);
-            end
-        end
+    // Present a tile only when the selected lane has work. An empty or
+    // unselected linked engine must leave the shared SRAM available to FIFO.
+    Maybe#(ChannelMessageBits) selected_data = w_input_head[rg_data_in_idx];
+    ChannelMessage data_head = unpack(fromMaybe(0, selected_data));
+    Bool external_on_data = rg_token_in_idx == tagged Valid rg_data_in_idx
+                         && isExternalTokenInput(data_head);
+    Bool data_capacity = rg_pt_tile_limit == 0 || rg_pt_live_tiles < rg_pt_tile_limit;
+    rule attach_data_input (!reconfiguring && configured == CONFIGURED
+                            && isValid(selected_data) && !pt_bypass_now && !external_on_data
+                            && (isMyEndToken(data_head) || (isMyTile(data_head) && data_capacity)));
+        pmu.data_in.datain(fromMaybe(?, selected_data));
     endrule 
 
     // ================================================================
@@ -412,7 +408,7 @@ module mkMemoryUnit#(
                                  && !rg_self_loop_active[1] && !rg_self_loop_end_pending[1]
                                  && pmu.token_in.accept);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (fromInteger(i) == rg_token_in_idx && input_fifos[i].notEmpty
+            if (rg_token_in_idx == tagged Valid fromInteger(i) && input_fifos[i].notEmpty
                 && isExternalTokenInput(unpack(input_fifos[i].first))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 if (isMyEndToken(cm)) rg_token_input_ended[1] <= True;
@@ -445,7 +441,7 @@ module mkMemoryUnit#(
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule classify_external_ref (configured == CONFIGURED
                                     && rg_self_loop_repeat == 0
-                                    && fromInteger(i) == rg_token_in_idx
+                                    && rg_token_in_idx == tagged Valid fromInteger(i)
                                     && input_fifos[i].notEmpty);
             ChannelMessage cm = unpack(input_fifos[i].first);
             w_external_ref[i] <= isExternalTokenInput(cm);
@@ -499,7 +495,7 @@ module mkMemoryUnit#(
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
             Bool is_ref_input = w_external_ref[i];
-            Bool has_ref_output = can_forward_ref && fromInteger(i) == rg_token_out_idx
+            Bool has_ref_output = can_forward_ref && rg_token_out_idx == tagged Valid fromInteger(i)
                 && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
             Bool has_tile_output = fromInteger(i) == rg_data_out_idx
                 && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
@@ -526,7 +522,7 @@ module mkMemoryUnit#(
             Bool is_for_ref_in = w_external_ref[i];
             Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
 
-            let has_ref_out = (rg_self_loop_repeat == 0 &&& fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+            let has_ref_out = (rg_self_loop_repeat == 0 &&& rg_token_out_idx == tagged Valid fromInteger(i) &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
             Bool bypass_input = pt_bypass_now && is_data_in_port;
@@ -615,9 +611,9 @@ module mkMemoryUnit#(
                     shuffle_enabled = True;
                     shuffle_setup = tagged Valid tuple3(sh.logical_rank, sh.num_buckets, sh.index_offset);
                     rg_data_in_idx <= sh.data_input_idx;
-                    rg_token_in_idx <= sh.index_input_idx;
+                    rg_token_in_idx <= tagged Valid sh.index_input_idx;
                     rg_data_out_idx <= sh.data_output_idx;
-                    rg_token_out_idx <= sh.index_output_idx;
+                    rg_token_out_idx <= tagged Valid sh.index_output_idx;
                     if (sh.data_output_idx == sh.index_output_idx)
                         $fatal(1, "shuffle data and index outputs must use distinct ports");
                     rg_passthrough_mode <= False;
@@ -642,8 +638,8 @@ module mkMemoryUnit#(
                         new_pt_tile_limit = limit;
                     end
                     rg_data_in_idx   <= buff.data_input_idx;
-                    rg_token_in_idx  <= buff.token_input_idx;
-                    rg_token_out_idx <= buff.token_output_idx;
+                    rg_token_in_idx  <= buff.passthrough ? tagged Invalid : buff.token_input_idx;
+                    rg_token_out_idx <= buff.passthrough ? tagged Invalid : buff.token_output_idx;
                     rg_data_out_idx  <= buff.data_output_idx;
                     if (!buff.passthrough && buff.storage_limit == 0)
                         $fatal(1, "Bufferize storage_limit must be positive");

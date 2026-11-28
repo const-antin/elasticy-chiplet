@@ -22,6 +22,7 @@ def test_contract_preserves_all_required_readers_across_process_boundary(tmp_pat
     pb,ids=fixture(tmp_path)
     env=compiler_environment(pb)
     assert env['HWSIM_IO_PREFETCH_REQUIRED_TILES']=='1024'
+    assert env['HWSIM_IO_PREFETCH_TILES']=='1024'
     assert Path(env['HWSIM_IO_PREFETCH_REQUIRED_READERS'])==ids
     assert env['HWSIM_CHIPLET_GRID_X']=='4'
 
@@ -35,7 +36,7 @@ def test_stale_contract_is_fatal(tmp_path,file):
 
 def test_incompatible_capacity_or_grid_is_fatal(tmp_path):
     pb,_=fixture(tmp_path)
-    for key,value in [('HWSIM_IO_PREFETCH_REQUIRED_TILES','512'),('HWSIM_CHIPLET_GRID_X','8')]:
+    for key,value in [('HWSIM_IO_PREFETCH_REQUIRED_TILES','512'),('HWSIM_IO_PREFETCH_TILES','512'),('HWSIM_CHIPLET_GRID_X','8')]:
         with pytest.raises(ValueError,match='conflicts'):compiler_environment(pb,{key:value})
 
 
@@ -79,5 +80,6 @@ def test_program_compile_persists_contract(tmp_path,monkeypatch):
     pb=build_and_simulate.compile_program('gpt_oss_parallel',tmp_path/'output',42)
     env=compiler_environment(pb)
     assert env['HWSIM_IO_PREFETCH_REQUIRED_TILES']=='1024'
+    assert env['HWSIM_IO_PREFETCH_TILES']=='1024'
     assert env['HWSIM_CHIPLET_GRID_X']=='2'
     assert len(json.loads(Path(env['HWSIM_IO_PREFETCH_REQUIRED_READERS']).read_text()))>40

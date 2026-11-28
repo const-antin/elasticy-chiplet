@@ -24,8 +24,11 @@ def rename(n):
 for file in files:
  s=(root/(file+'.bsv')).read_text()
  if file=='HybridVCRouter':
-  a=s.index('interface HybridDataIngress;');b=s.index('endinterface',a)+len('endinterface')
-  s=s[:a]+'import HybridVCRouter::*;'+s[b:]
+  # Both streaming and legacy preprocessor branches declare this interface.
+  # Reuse the ordinary router type in BOTH branches: BSV interface identity
+  # includes its package, even when method signatures are identical.
+  s=re.sub(r'(?ms)^interface HybridDataIngress;.*?^endinterface',
+           'import HybridVCRouter::*;',s)
  # These four-/five-valued dimensions count endpoints, not physical edges.
  s=re.sub(r'Vector#\(4,','Vector#(12,',s)
  s=re.sub(r'Bit#\(4\)','Bit#(12)',s)

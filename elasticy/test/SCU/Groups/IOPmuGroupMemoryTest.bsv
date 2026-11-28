@@ -49,6 +49,6 @@ module mkIOPmuGroupMemoryTest(Empty);
         endaction
         dut.memory_responses.put(42);
         await(dut.is_finished);
-        $display("PASS IO -> 3 Meta -> PMU memory response and hardware completion");
+        $display("PASS IO -> PMU -> 3 Meta memory response and hardware completion");
     endseq);
 endmodule

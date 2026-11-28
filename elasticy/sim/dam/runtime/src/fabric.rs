@@ -48,9 +48,15 @@ struct NodePlan {
     spill_origin: [u32; 2],
     #[serde(default)]
     spill_peers: u32,
+    #[serde(default)]
+    chiplet_origin: Option<[u32;2]>,
 }
 #[derive(Clone, Deserialize)]
 struct Config {
+    #[serde(default)]
+    read_phase_priority: bool,
+    #[serde(default)]
+    composition: Option<crate::composition::Composition>,
     grid_x: usize,
     grid_y: usize,
     grid_n: usize,
@@ -108,6 +114,18 @@ fn offchip_write_refill() -> u32 {
 }
 #[derive(Clone, Deserialize)]
 struct Model {
+    #[serde(default)]
+    composition_abi: Option<u32>,
+    #[serde(default)]
+    credit_lane: Option<usize>,
+    #[serde(default)]
+    credit_clients: usize,
+    #[serde(default)]
+    phased_read_clients: Option<usize>,
+    #[serde(default)]
+    phased_program: bool,
+    #[serde(default)]
+    composed_service: Option<String>,
     /// Absent for design-built models, whose shape comes from a tile map.
     #[serde(default)]
     grid_n: Option<usize>,
@@ -170,9 +188,10 @@ struct OffChipPool {
 struct PoolState {
     cycle: u64,
     arrived: usize,
-    read_wants: Vec<u8>,
-    write_wants: Vec<u8>,
-    grants: Vec<u32>,
+    read_wants: Vec<[u32; 8]>,
+    write_wants: Vec<[u32; 8]>,
+    read_phases: Vec<Vec<u8>>,
+    grants: Vec<[u32; 16]>,
     read_pool: u32,
     write_pool: u32,
     read_rr: usize,
@@ -188,9 +207,10 @@ impl OffChipPool {
             state: Mutex::new(PoolState {
                 cycle: 0,
                 arrived: 0,
-                read_wants: vec![0; nodes],
-                write_wants: vec![0; nodes],
-                grants: vec![0; nodes],
+                read_phases: vec![Vec::new(); nodes],
+                read_wants: vec![[0; 8]; nodes],
+                write_wants: vec![[0; 8]; nodes],
+                grants: vec![[0; 16]; nodes],
                 read_pool: read_max,
                 write_pool: write_max,
                 read_rr: 0,
@@ -212,15 +232,29 @@ impl OffChipPool {
     /// Deposit this node's wants for `cycle` and return its grants once every
     /// node has reported. Returns zero grants if the run is being torn down, so
     /// a failing peer cannot wedge the others here.
-    fn exchange(&self, index: usize, cycle: u64, read_wants: u8, write_wants: u8) -> u32 {
+    fn exchange(&self, index: usize, cycle: u64, reads: u8, writes: u8) -> u32 {
+        let mut r=[0;8];let mut w=[0;8];r[0]=u32::from(reads);w[0]=u32::from(writes);
+        let g=self.exchange_wide(index,cycle,r,w);
+        g[0] | (g[8]<<8)
+    }
+
+    fn exchange_wide(&self, index: usize, cycle: u64, read_wants: [u32; 8], write_wants: [u32; 8]) -> [u32; 16] {
+        self.exchange_ranked(index, cycle, read_wants, write_wants, &[])
+    }
+
+    fn exchange_ranked(&self, index: usize, cycle: u64, read_wants: [u32; 8],
+                       write_wants: [u32; 8], phases: &[u8]) -> [u32; 16] {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         while state.cycle != cycle && !state.failed {
             // A node reached the next cycle before the previous round closed.
             state = self.ready.wait(state).unwrap_or_else(|p| p.into_inner());
         }
         if state.failed {
-            return 0;
+            return [0; 16];
         }
+        let current = &mut state.read_phases[index];
+        current.clear();
+        current.extend_from_slice(phases);
         state.read_wants[index] = read_wants;
         state.write_wants[index] = write_wants;
         state.arrived += 1;
@@ -235,7 +269,7 @@ impl OffChipPool {
         while state.cycle == want_cycle && !state.failed {
             state = self.ready.wait(state).unwrap_or_else(|p| p.into_inner());
         }
-        if state.failed { 0 } else { state.grants[index] }
+        if state.failed { [0; 16] } else { state.grants[index] }
     }
 
     /// Independent read/write round-robin over (node, client) pairs. Each
@@ -246,36 +280,47 @@ impl OffChipPool {
             state.write_pool = (state.write_pool + self.write_refill).min(self.write_max);
         }
         for g in state.grants.iter_mut() {
-            *g = 0;
+            *g = [0; 16];
         }
-        let slots = self.nodes * 8;
-        let start = state.read_rr;
-        let mut next_rr = start;
-        for k in 0..slots {
-            let slot = (start + k) % slots;
-            let (node, client) = (slot / 8, slot % 8);
-            if state.read_pool == 0 {
-                break;
+        let slots = self.nodes * 256;
+        while state.read_pool > 0 {
+            // Lowest original graph phase wins. Among equal phases use the
+            // circular distance from the previous winner, including across nodes.
+            let mut winner = None;
+            for (node, words) in state.read_wants.iter().enumerate() {
+                for (word, &wants) in words.iter().enumerate() {
+                    let mut pending = wants & !state.grants[node][word];
+                    while pending != 0 {
+                        let bit = pending.trailing_zeros() as usize;
+                        pending &= pending - 1;
+                        let client = word * 32 + bit;
+                        let slot = node * 256 + client;
+                        let phase = state.read_phases[node].get(client).copied().unwrap_or(255);
+                        let key = (phase, (slot + slots - state.read_rr) % slots, slot);
+                        if winner.is_none_or(|previous| key < previous) {
+                            winner = Some(key);
+                        }
+                    }
+                }
             }
-            if state.read_wants[node] >> client & 1 == 1 {
-                state.read_pool -= 1;
-                state.grants[node] |= 1 << client;
-                state.read_grants += 1;
-                next_rr = (slot + 1) % slots;
-            }
+            let Some((_, _, slot)) = winner else { break };
+            let (node, client) = (slot / 256, slot % 256);
+            state.grants[node][client / 32] |= 1 << (client % 32);
+            state.read_pool -= 1;
+            state.read_grants += 1;
+            state.read_rr = (slot + 1) % slots;
         }
-        state.read_rr = next_rr;
         let start = state.write_rr;
         let mut next_rr = start;
         for k in 0..slots {
             let slot = (start + k) % slots;
-            let (node, client) = (slot / 8, slot % 8);
+            let (node, client) = (slot / 256, slot % 256);
             if state.write_pool == 0 {
                 break;
             }
-            if state.write_wants[node] >> client & 1 == 1 {
+            if state.write_wants[node][client / 32] >> (client % 32) & 1 == 1 {
                 state.write_pool -= 1;
-                state.grants[node] |= 1 << (8 + client);
+                state.grants[node][8 + client / 32] |= 1 << (client % 32);
                 state.write_grants += 1;
                 next_rr = (slot + 1) % slots;
             }
@@ -302,10 +347,10 @@ impl OffChipPool {
 /// Releases everyone waiting at the pool rendezvous when a node's context
 /// leaves, however it leaves. Without this an erroring node strands its peers
 /// in the condvar, where the epoch's abort check cannot reach them.
-struct PoolGuard(Option<Arc<OffChipPool>>);
+struct PoolGuard(Vec<Arc<OffChipPool>>);
 impl Drop for PoolGuard {
     fn drop(&mut self) {
-        if let Some(pool) = &self.0 {
+        for pool in &self.0 {
             pool.abort();
         }
     }
@@ -671,6 +716,12 @@ pub fn run(path: &Path) -> Result<()> {
     let config: Config =
         serde_json::from_slice(&fs::read(path)?).context("fabric configuration")?;
     let planned = !config.nodes.is_empty();
+    let composed = config.composition.is_some();
+    ensure!(!composed || planned, "composition requires explicit model instances");
+    if let Some(c) = &config.composition {
+        ensure!(c.chiplets == config.grid_x * config.grid_y, "logical chiplet grid mismatch");
+        ensure!(c.members.len() == config.nodes.len(), "composition member count mismatch");
+    }
     ensure!(
         !planned || matches!(config.design_mode.as_deref(), Some("non-chiplet" | "chiplet")),
         "design-driven plan requires an explicit non-chiplet or chiplet design_mode"
@@ -685,11 +736,11 @@ pub fn run(path: &Path) -> Result<()> {
     // on -- are unchanged. It is required to be last and to declare itself, so
     // a genuinely miscounted plan is still rejected.
     let mesh_nodes = config.grid_x * config.grid_y;
-    let has_l2 = planned
+    let has_l2 = !composed && planned
         && config.nodes.len() == mesh_nodes + 1
         && config.nodes[mesh_nodes].class.as_deref() == Some("l2");
     ensure!(
-        !planned || config.nodes.len() == mesh_nodes || has_l2,
+        !planned || composed || config.nodes.len() == mesh_nodes || has_l2,
         "node plan has {} entries but the mesh is {}x{} (plus at most one trailing L2 node)",
         config.nodes.len(),
         config.grid_x,
@@ -708,7 +759,7 @@ pub fn run(path: &Path) -> Result<()> {
         vec![uniform; config.grid_x * config.grid_y]
     };
     ensure!(config.period > 0, "bandwidth period must be positive");
-    ensure!((1..=64).contains(&config.fifo_latency_cycles), "FIFO latency must be 1..=64 hardware cycles");
+    ensure!((1..=128).contains(&config.fifo_latency_cycles), "FIFO latency must be 1..=128 hardware cycles");
     ensure!(
         (1..=4096).contains(&config.epoch_cycles),
         "epoch_cycles must be 1..4096"
@@ -750,12 +801,14 @@ pub fn run(path: &Path) -> Result<()> {
             "pre-merge typed-v4 model is ambiguous; rebuild it with protocol6"
         );
         let expected = geometries[if planned { index } else { 0 }];
+        ensure!(!composed || candidate.composition_abi == Some(1),
+            "model lacks composed-node ABI; rebuilding its adapters is required");
         // Spill lanes only join the slices of one chip; a model that has them
         // at a chiplet or uniform position would advertise dangling seams.
         ensure!(
             candidate.spill_width == 0
                 || (planned && candidate.protocol_version >= 7
-                    && config.design_mode.as_deref() == Some("non-chiplet")),
+                    && (composed || config.design_mode.as_deref() == Some("non-chiplet"))),
             "spill lanes need a protocol7 model in a one-chip design: {}",
             path.display()
         );
@@ -770,7 +823,7 @@ pub fn run(path: &Path) -> Result<()> {
         let reported_lanes = candidate.lanes as usize;
         ensure!(
             reported_lanes >= geometry.lanes
-                && (reported_lanes - geometry.lanes) % (CACHE_SEAM_LANES as usize) == 0,
+                && (composed || (reported_lanes - geometry.lanes) % (CACHE_SEAM_LANES as usize) == 0),
             "model reports {} lanes, not {} plus whole seam pairs: {}",
             candidate.lanes,
             geometry.lanes,
@@ -844,26 +897,32 @@ pub fn run(path: &Path) -> Result<()> {
         fs::read(&config.instructions)? == fs::read(config.data_dir.join("instructions.hex"))?,
         "data_dir/instructions.hex differs from configured instruction file"
     );
-    let count = config.grid_x * config.grid_y;
+    let count = if composed { config.nodes.len() } else { config.grid_x * config.grid_y };
     // `count` is the MESH, which is what link generation and geometry are
     // about. Per-node structures have to span every spawned worker, and on the
     // cache backend that includes the shared L2 sitting just past the mesh.
     let node_total = if has_l2 { count + 1 } else { count };
     // One chip means one off-chip interface. Separate chiplets legitimately
     // have one pool each, so they keep the in-node arbiter (GH #49).
-    let offchip_pool: Option<Arc<OffChipPool>> =
-        if config.design_mode.as_deref() == Some("non-chiplet") {
-            Some(Arc::new(OffChipPool::new(
-                node_total,
-                config.offchip_read_refill,
-                config.offchip_write_refill,
-                config.offchip_read_refill.max(1),
-                config.offchip_write_refill.max(1),
-                config.offchip_refill_period,
-            )))
-        } else {
-            None
-        };
+    // Each logical chiplet gets ONE pool, independent of partition count.
+    // The local index is deliberately dense within that pool, not the global
+    // worker number. All pools participate in abort propagation.
+    let credit_groups: Vec<Vec<usize>> = if let Some(c) = &config.composition {
+        (0..c.chiplets).map(|chiplet| c.members.iter().enumerate()
+            .filter_map(|(i,m)| (m.chiplet==chiplet && m.credit_client).then_some(i)).collect()).collect()
+    } else if config.design_mode.as_deref()==Some("non-chiplet") {
+        vec![(0..node_total).collect()]
+    } else { vec![] };
+    let mut pool_assignment=vec![None;node_total];
+    let mut offchip_pools=Vec::new();
+    for members in &credit_groups {
+        ensure!(!members.is_empty(), "empty chiplet credit domain");
+        let pi=offchip_pools.len();
+        offchip_pools.push(Arc::new(OffChipPool::new(members.len(),config.offchip_read_refill,
+            config.offchip_write_refill,config.offchip_read_refill.max(1),
+            config.offchip_write_refill.max(1),config.offchip_refill_period)));
+        for (local,&worker) in members.iter().enumerate() {pool_assignment[worker]=Some((pi,local));}
+    }
     let bandwidth_start = 8 * count as u64;
     let start_cycle = (9 + configs.len() as u64).max(bandwidth_start + 1);
     ensure!(
@@ -905,7 +964,7 @@ pub fn run(path: &Path) -> Result<()> {
             );
             // Cache seams share their own plane on both ends, so a fabric node's
             // seam pairs with the L2 node's even though the geometries differ.
-            ensure!(geometries[a].plane(ap) == geometries[b].plane(bp),
+            ensure!(composed || geometries[a].plane(ap) == geometries[b].plane(bp),
                 "planned link crosses transport planes");
             ensure!(sources.insert((a, ap)) && destinations.insert((b, bp)),
                 "duplicate planned link endpoint");
@@ -914,6 +973,12 @@ pub fn run(path: &Path) -> Result<()> {
     } else {
         links(geometries[0], config.grid_x, config.grid_y)
     };
+    let lane_plan = config.composition.as_ref().map(|c| c.validate(
+        &geometries.iter().map(|g|g.lanes).collect::<Vec<_>>(),
+        &geometries.iter().map(|g|g.transport_lanes()).collect::<Vec<_>>(), &mesh)).transpose()?;
+    if let Some(p) = &lane_plan {
+        ensure!(p.credit_groups == credit_groups, "credit ownership changed during validation");
+    }
     let epochs = Arc::new(Epochs::new(
         node_total,
         start_cycle,
@@ -929,7 +994,9 @@ pub fn run(path: &Path) -> Result<()> {
         .map(|i| (0..geometries[i].lanes).map(|_| None).collect())
         .collect();
     for &(a, ap, b, bp) in &mesh {
-        let depth = geometries[a].host_channel_depth(ap, config.fifo_latency_cycles);
+        let latency = lane_plan.as_ref().and_then(|p|p.outputs[a][ap]).map_or(config.fifo_latency_cycles,|p|p.latency);
+        let depth = lane_plan.as_ref().and_then(|p| p.outputs[a][ap])
+            .map_or_else(|| geometries[a].host_channel_depth(ap, latency), |p| p.host_channel_depth);
         let (tx, rx) = program.bounded::<Flit>(depth);
         outputs[a][ap] = Some(tx);
         inputs[b][bp] = Some(rx);
@@ -956,7 +1023,10 @@ pub fn run(path: &Path) -> Result<()> {
         }
         let cfg = config.clone();
         let worker_data = worker_data.clone();
-        let pool = offchip_pool.clone();
+        let pool = pool_assignment[index].map(|(p,local)|(offchip_pools[p].clone(),local));
+        let all_pools=offchip_pools.clone();
+        let input_policy=lane_plan.as_ref().map(|p|p.inputs[index].clone());
+        let output_policy=lane_plan.as_ref().map(|p|p.outputs[index].clone());
         let geometry = geometries[index];
         let model_path = if planned {
             config.nodes[index].model.clone()
@@ -982,7 +1052,9 @@ pub fn run(path: &Path) -> Result<()> {
         context.set_run(move |time| {
             checked_context(time, &group, &format!("chiplet {index}"), |time| {
                 let log = cfg.run_dir.join(format!("chip_{index}.log"));
-                let mut worker = NodeWorker::spawn(&model_path, &worker_data, &log)?;
+                // Install before spawn/ABI checks: any early failure must release all domains.
+                let _pool_guard = PoolGuard(all_pools);
+                let mut worker = NodeWorker::spawn_composed(&model_path, &worker_data, &log,cfg.composition.is_some())?;
                 ensure!(
                     (
                         worker.hello.lanes as usize,
@@ -1041,12 +1113,34 @@ pub fn run(path: &Path) -> Result<()> {
                         )
                     })
                     .collect();
-                let _pool_guard = PoolGuard(pool.clone());
+                let credit_backed = |lane:usize| input_policy.as_ref().and_then(|p|p[lane])
+                    .map_or(hybrid && !geometry.is_spill(lane), |p|p.credit_backed);
+                let throttled = |lane:usize| input_policy.as_ref().and_then(|p|p[lane]).map_or(true,|p|p.throttled);
                 // Grants for cycle t are arbitrated from the wants every node
                 // reported for t-1, which sits inside the latency the in-node
                 // hub already had (it sampled wants and published grants
                 // through ConfigRegs).
                 let mut offchip_grants = 0u32;
+                let mut wide_grants=[0u32;16];
+                let phase_clients = expected_model.phased_read_clients;
+                let mut phases = vec![255u8; phase_clients.unwrap_or(0)];
+                let credit_lane=expected_model.credit_lane;
+                ensure!(phase_clients.is_some() == (cfg.read_phase_priority && credit_lane.is_some()),
+                    "the selected model and requested phase arbitration mode differ");
+                let decodes_program = credit_lane.is_some() || expected_model.composed_service.as_deref() == Some("upper");
+                ensure!(expected_model.phased_program == (cfg.read_phase_priority && decodes_program),
+                    "fabric model was built for a different instruction format");
+                if let Some(n) = phase_clients {
+                    ensure!(n <= expected_model.credit_clients && data_words >= 17 + n.div_ceil(4),
+                        "phase-tagged credit packet exceeds declared model width");
+                }
+                if let Some(lane)=credit_lane {
+                    ensure!(lane>=geometry.transport_lanes() && lane<geometry.lanes && data_words>=16,
+                        "invalid wide-credit lane descriptor");
+                    ensure!(pool.is_some() && expected_model.credit_clients>0 && expected_model.credit_clients<=256,
+                        "wide-credit model lacks a valid chiplet pool/client count");
+                    ensure!(input[lane].is_none() && output[lane].is_none(), "wide-credit lane aliases a physical link");
+                }
                 // Per-lane stall counters. `refused` counts cycles where the
                 // transport presented a flit and the hardware would not take
                 // it; `backed_up` counts cycles where the hardware had an
@@ -1064,7 +1158,9 @@ pub fn run(path: &Path) -> Result<()> {
                         group.check()?;
                         let reply = if cycle == 0 {
                             let (corner_x, corner_y) =
-                                if cfg.design_mode.as_deref() == Some("non-chiplet") {
+                                if let Some(origin)=cfg.nodes.get(index).and_then(|n|n.chiplet_origin) {
+                                    (origin[0],origin[1])
+                                } else if cfg.design_mode.as_deref() == Some("non-chiplet") {
                                     (0, 0)
                                 } else {
                                     (x as u32, y as u32)
@@ -1101,7 +1197,7 @@ pub fn run(path: &Path) -> Result<()> {
                                 if let Some(rx) = rx {
                                     if let PeekResult::Something(element) = rx.peek() {
                                         if element.time <= time.tick() {
-                                            if lane < geometry.data_lanes() {
+                                            if lane < geometry.data_lanes() && throttled(lane) {
                                                 let (side, port) = geometry.side_port(lane);
                                                 wants[side][port] = true;
                                             }
@@ -1110,10 +1206,10 @@ pub fn run(path: &Path) -> Result<()> {
                                     }
                                 }
                             }
-                            let incoming: Vec<_> = pending
+                            let mut incoming: Vec<_> = pending
                                 .into_iter()
                                 .filter(|(lane, _)| {
-                                    if *lane as usize >= geometry.data_lanes() {
+                                    if *lane as usize >= geometry.data_lanes() || !throttled(*lane as usize) {
                                         return true;
                                     }
                                     let (side, port) = geometry.side_port(*lane as usize);
@@ -1129,7 +1225,7 @@ pub fn run(path: &Path) -> Result<()> {
                             // the node acknowledges them, as legacy lanes do.
                             if hybrid {
                                 for (lane, _) in &incoming {
-                                    if !geometry.is_spill(*lane as usize) {
+                                    if credit_backed(*lane as usize) {
                                         input[*lane as usize].as_ref().unwrap().dequeue(time)?;
                                     }
                                 }
@@ -1159,6 +1255,17 @@ pub fn run(path: &Path) -> Result<()> {
                                 opcode == 0 || incoming.is_empty(),
                                 "traffic during global configuration"
                             );
+                            if let Some(lane)=credit_lane {
+                                let mut bits=vec![0;data_words as usize];bits[..16].copy_from_slice(&wide_grants);
+                                if let Some(n) = phase_clients {
+                                    bits[16] = 0x52500000 | n as u32;
+                                    for (client, phase) in phases.iter().enumerate() {
+                                        bits[17 + client / 4] |= u32::from(*phase) << (8 * (client % 4));
+                                    }
+                                }
+                                if opcode==0 { incoming.push((lane as u32,bits)); }
+                                ready[lane]=true;
+                            }
                             let reply =
                                 worker.step(opcode, words, &incoming, &ready, offchip_grants)?;
                             ensure!(reply.status & 1 != 0, "hardware location uninitialized");
@@ -1179,7 +1286,11 @@ pub fn run(path: &Path) -> Result<()> {
                             }
                             let mut used = vec![vec![false; geometry.side_ports()]; 4];
                             for (lane, _) in &incoming {
-                                let prepopped = hybrid && !geometry.is_spill(*lane as usize);
+                                if credit_lane==Some(*lane as usize) {
+                                    ensure!(reply.received[*lane as usize], "wide-credit grant not acknowledged");
+                                    continue;
+                                }
+                                let prepopped = credit_backed(*lane as usize);
                                 ensure!(!prepopped || reply.received[*lane as usize],
                                         "credit-backed hybrid input was not acknowledged");
                                 let lane_ix = *lane as usize;
@@ -1189,7 +1300,7 @@ pub fn run(path: &Path) -> Result<()> {
                                         input[lane_ix].as_ref().unwrap().dequeue(time)?;
                                     }
                                     report.received += 1;
-                                    if lane_ix < geometry.data_lanes() {
+                                    if lane_ix < geometry.data_lanes() && throttled(lane_ix) {
                                         let (side, port) = geometry.side_port(lane_ix);
                                         used[side][port] = true;
                                     }
@@ -1209,13 +1320,14 @@ pub fn run(path: &Path) -> Result<()> {
                             }
                             for (lane, words) in &reply.outputs {
                                 let lane = *lane as usize;
+                                if credit_lane==Some(lane) { continue; }
                                 ensure!(
                                     lane < ready.len() && ready[lane],
                                     "unready hardware output"
                                 );
                                 output[lane].as_ref().unwrap().enqueue(
                                     time,
-                                    ChannelElement::new(Time::new((cycle+u64::from(cfg.fifo_latency_cycles))*clock_scale), Flit(words.clone())),
+                                    ChannelElement::new(Time::new((cycle+u64::from(output_policy.as_ref().and_then(|p|p[lane]).map_or(cfg.fifo_latency_cycles,|p|p.latency)))*clock_scale), Flit(words.clone())),
                                 )?;
                                 report.sent += 1;
                                 if geometry.is_cache(lane) {
@@ -1236,8 +1348,8 @@ pub fn run(path: &Path) -> Result<()> {
                         report.last_status = reply.status;
                         history.push(Activity {
                             finished_idle: reply.status & 2 != 0 && reply.status & 4 == 0,
-                            sent: reply.outputs.len() as u64,
-                            received: reply.received.iter().filter(|&&v| v).count() as u64,
+                            sent: reply.outputs.iter().filter(|(lane,_)|credit_lane!=Some(*lane as usize)).count() as u64,
+                            received: reply.received.iter().enumerate().filter(|(lane,v)|**v && credit_lane!=Some(*lane)).count() as u64,
                         });
                         // Publish this cycle BEFORE blocking at the rendezvous.
                         // A peer waiting on a channel from this node needs our
@@ -1248,15 +1360,37 @@ pub fn run(path: &Path) -> Result<()> {
                         // Every node meets here each cycle so one shared bucket
                         // can be arbitrated chip-wide; nodes otherwise run a
                         // whole epoch independently.
+                        if let Some(lane)=credit_lane {
+                            let mut r=[0;8];let mut w=[0;8];
+                            if cycle>0 {
+                                let bits=&reply.outputs.iter().find(|(l,_)|*l as usize==lane)
+                                    .ok_or_else(||anyhow::anyhow!("missing wide-credit wants"))?.1;
+                                r.copy_from_slice(&bits[..8]);w.copy_from_slice(&bits[8..16]);
+                                if let Some(n) = phase_clients {
+                                    ensure!(bits.get(16) == Some(&(0x52500000 | n as u32)),
+                                        "wrong phase header on wide-credit wants");
+                                    for (client, phase) in phases.iter_mut().enumerate() {
+                                        *phase = (bits[17 + client / 4] >> (8 * (client % 4))) as u8;
+                                    }
+                                }
+                                for client in expected_model.credit_clients..256 {
+                                    ensure!((r[client/32]|w[client/32]) & (1 << (client%32)) == 0,
+                                        "wide-credit demand outside declared client count");
+                                }
+                            }
+                            let (p,local)=pool.as_ref().unwrap();
+                            wide_grants=p.exchange_ranked(*local,cycle,r,w,&phases);
+                        } else {
                         offchip_grants = match &pool {
-                            Some(p) => p.exchange(
-                                index,
+                            Some((p,local)) => p.exchange(
+                                *local,
                                 cycle,
                                 reply.offchip_read_wants,
                                 reply.offchip_write_wants,
                             ),
                             None => 0,
                         };
+                        }
                     }
                     // Publishing E before the coordination wait is essential for causality.
                     ensure!(
@@ -1350,12 +1484,28 @@ pub fn run(path: &Path) -> Result<()> {
     nodes.sort_by_key(|n| n.index);
     ensure!(nodes.len() == node_total, "missing node completion reports");
     let nodes = std::mem::take(&mut *nodes);
-    let (oc_reads, oc_writes, oc_cycles) = offchip_pool.as_ref().map_or((0, 0, 0), |p| p.totals());
+    let (oc_reads,oc_writes,oc_cycles)=offchip_pools.iter().map(|p|p.totals())
+        .fold((0,0,0),|(r,w,c),(rr,ww,cc)|(r+rr,w+ww,c.max(cc)));
+    if composed {
+        let pools:Vec<_>=offchip_pools.iter().enumerate().map(|(id,p)|{
+            let (reads,writes,cycles)=p.totals();
+            serde_json::json!({"chiplet":id,"members":credit_groups[id],"read_grants":reads,"write_grants":writes,"cycles":cycles})
+        }).collect();
+        let memory_transport: Vec<_> = config.composition.as_ref().unwrap().links.iter()
+            .filter(|l| l.kind == crate::composition::LinkKind::Memory)
+            .map(|l| serde_json::json!({"source":l.source,"source_lane":l.source_lane,
+                "destination":l.destination,"destination_lane":l.destination_lane,
+                "latency_cycles":l.latency_cycles,"transport_slots":l.kind.host_channel_depth(l.latency_cycles),
+                "registered_ack_slots":1})).collect();
+        fs::write(config.run_dir.join("composition-report.json"),serde_json::to_vec_pretty(
+            &serde_json::json!({"composition":config.composition,"credit_pools":pools,
+                "memory_transport":memory_transport}))?)?;
+    }
     let report = Report { grid: (config.grid_x, config.grid_y), grid_n: config.grid_n,
         offchip_read_grants: oc_reads, offchip_write_grants: oc_writes,
         offchip_pool_cycles: oc_cycles,
-        offchip_read_refill: offchip_pool.as_ref().map_or(0, |_| config.offchip_read_refill),
-        offchip_write_refill: offchip_pool.as_ref().map_or(0, |_| config.offchip_write_refill),
+        offchip_read_refill: if offchip_pools.is_empty(){0}else{config.offchip_read_refill},
+        offchip_write_refill: if offchip_pools.is_empty(){0}else{config.offchip_write_refill},
         design: config.design.clone(), design_mode: config.design_mode.clone(),
         channel_depth, fifo_latency_cycles: config.fifo_latency_cycles, feedback_channel_depth, host_ticks_per_cycle: clock_scale, transport_mode: model.transport_mode,
         directed_channels: mesh.len(), instructions: config_count,
@@ -1385,6 +1535,87 @@ mod tests {
     use std::time::Duration;
 
     /// Drive every node through one pool cycle and return each node's grants.
+    #[test]
+    fn wide_pool_serves_all_clients_without_multiplying_chiplet_bandwidth() {
+        let pool=OffChipPool::new(4,1,1,1,1,1);
+        let mut seen=[[false;256];4];
+        let mut state=pool.state.lock().unwrap();
+        for node in 0..4 {
+            for client in 0..36 {state.read_wants[node][client/32]|=1<<(client%32);}
+            state.write_wants[node][7]=1<<31; // exercise the final ABI bit
+        }
+        for cycle in 0..288 {
+            state.cycle=cycle;pool.arbitrate(&mut state);
+            let mut reads=0;let mut writes=0;
+            for node in 0..4 {
+                for client in 0..256 {
+                    let r=(state.grants[node][client/32]>>(client%32))&1;
+                    reads+=r;seen[node][client]|=r!=0;
+                    writes+=(state.grants[node][8+client/32]>>(client%32))&1;
+                }
+            }
+            assert_eq!((reads,writes),(1,1));
+        }
+        assert!(seen.iter().all(|node|node[..36].iter().all(|v|*v)));
+        assert!(seen.iter().all(|node|node[36..].iter().all(|v|!*v)));
+    }
+
+    #[test]
+    fn dropping_guard_aborts_every_chiplet_pool() {
+        let pools=vec![Arc::new(OffChipPool::new(2,1,1,1,1,1)),Arc::new(OffChipPool::new(2,1,1,1,1,1))];
+        drop(PoolGuard(pools.clone()));
+        for p in pools {assert_eq!(p.exchange_wide(0,0,[u32::MAX;8],[u32::MAX;8]),[0;16]);}
+    }
+
+    #[test]
+    fn earlier_read_wins_across_nodes_even_when_sites_change_phase() {
+        let pool = OffChipPool::new(2, 1, 1, 1, 1, 1);
+        std::thread::scope(|scope| {
+            for node in 0..2 {
+                let pool = &pool;
+                scope.spawn(move || {
+                    let mut wants = [0; 8];
+                    let client = [5, 2][node];
+                    wants[0] = 1 << client;
+                    let mut tags = [255; 6];
+                    for cycle in 0..22 {
+                        let phases = match cycle {
+                            0..=7 => [3, 6],
+                            8..=15 => [6, 3],
+                            _ => [3, 3],
+                        };
+                        tags[client] = phases[node];
+                        let grant = pool.exchange_ranked(node, cycle, wants, wants, &tags);
+                        let expected = match cycle {
+                            0..=7 => 0,
+                            8..=15 => 1,
+                            _ => cycle as usize % 2,
+                        };
+                        assert_eq!(grant[0], if expected == node { wants[0] } else { 0 });
+                        assert_eq!(grant[8], if (cycle as usize % 2) == node { wants[0] } else { 0 });
+                    }
+                });
+            }
+        });
+        assert_eq!(pool.totals(), (22, 22, 22));
+    }
+
+    #[test]
+    fn ranked_sparse_requests_respect_budget_and_serve_unranked_alone() {
+        let pool = OffChipPool::new(1, 2, 1, 2, 1, 1);
+        let mut wants = [0; 8];
+        wants[0] = 3;
+        wants[7] = 1 << 31;
+        let grants = pool.exchange_ranked(0, 0, wants, [0; 8], &[8, 2]);
+        assert_eq!(grants[0], 3);
+        assert_eq!(grants[7], 0);
+        wants[0] = 0;
+        let grants = pool.exchange_ranked(0, 1, wants, [0; 8], &[8, 2]);
+        assert_eq!(grants[7], 1 << 31);
+        assert_eq!(pool.exchange_ranked(0, 2, [0; 8], [0; 8], &[]), [0; 16]);
+        assert_eq!(pool.totals(), (3, 0, 3));
+    }
+
     fn pool_cycle(pool: &Arc<OffChipPool>, cycle: u64, wants: &[(u8, u8)]) -> Vec<u32> {
         let handles: Vec<_> = wants
             .iter()

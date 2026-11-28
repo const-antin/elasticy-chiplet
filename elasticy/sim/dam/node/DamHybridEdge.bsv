@@ -14,37 +14,37 @@ interface DamEdgeReport;
     method Bool active;
 endinterface
 
-module mkDamHybridEdge#(Integer port, HybridMeshEdge physical,
-    RWire#(Bit#(2112)) frame)(DamEdgeReport);
+module mkDamHybridEdgeAt#(Integer port, Integer ports, Integer base,
+    HybridMeshEdge physical, RWire#(Bit#(2112)) frame)(DamEdgeReport);
     HybridRegisteredEdge link <- mkHybridRegisteredEdge(physical);
     Vector#(5,PulseWire) did_receive <- replicateM(mkPulseWire);
     Vector#(5,PulseWire) did_send <- replicateM(mkPulseWire);
     // The delayed local-active observation is conservative at drain; current
     // transfers are also reported separately in the node's status/ACK masks.
     Reg#(Bool) pending <- mkReg(False);
-    Integer ports = valueOf(DamEdgeCount);
+
     Bit#(2112) command = fromMaybe(0,frame.wget);
     rule observe_activity;
         pending <= !link.idle;
     endrule
     rule permissions(isValid(frame.wget));
         Bit#(4) mask = 0;
-        for (Integer p=0; p<4; p=p+1) mask[p] = command[1088+p*ports+port];
+        for (Integer p=0; p<4; p=p+1) mask[p] = command[1088+base+p*ports+port];
         link.permissions(mask);
     endrule
-    rule receive_data(isValid(frame.wget) && command[64+port] == 1);
-        let bits <- node_input(fromInteger(port));
+    rule receive_data(isValid(frame.wget) && command[64+base+port] == 1);
+        let bits <- node_input(fromInteger(base+port));
         link.data_in.put(unpack(truncate(bits)));
         did_receive[0].send;
     endrule
-    rule send_data(isValid(frame.wget) && command[1088+port] == 1);
+    rule send_data(isValid(frame.wget) && command[1088+base+port] == 1);
         let value = link.data_out.dataout;
         link.data_out.ack;
-        node_output(fromInteger(port),zeroExtend(pack(value)));
+        node_output(fromInteger(base+port),zeroExtend(pack(value)));
         did_send[0].send;
     endrule
     for (Integer c=0; c<3; c=c+1) begin
-        Integer lane = (c+1)*ports+port;
+        Integer lane = base+(c+1)*ports+port;
         rule receive_control(isValid(frame.wget) && command[64+lane] == 1);
             let bits <- node_input(fromInteger(lane));
             link.control_in[c].put(unpack(truncate(bits)));
@@ -57,7 +57,7 @@ module mkDamHybridEdge#(Integer port, HybridMeshEdge physical,
             did_send[c+1].send;
         endrule
     end
-    Integer feedback_lane = 4*ports+port;
+    Integer feedback_lane = base+4*ports+port;
     rule receive_feedback(isValid(frame.wget) && command[64+feedback_lane] == 1);
         let bits <- node_input(fromInteger(feedback_lane));
         link.feedback_in(truncate(bits));
@@ -82,5 +82,10 @@ module mkDamHybridEdge#(Integer port, HybridMeshEdge physical,
         return mask;
     endmethod
     method Bool active = pending;
+endmodule
+module mkDamHybridEdge#(Integer port, HybridMeshEdge physical,
+    RWire#(Bit#(2112)) frame)(DamEdgeReport);
+    let adapter <- mkDamHybridEdgeAt(port,valueOf(DamEdgeCount),0,physical,frame);
+    return adapter;
 endmodule
 endpackage
