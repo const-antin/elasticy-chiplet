@@ -280,11 +280,9 @@ typedef struct {
     // scalar width -- 16x smaller than the old full Tile field, and Scan
     // (a Meta node meant to be lightweight) no longer carries a tile-sized
     // register. See GH #9.
-`ifdef PMU_SCAN
     Bool autonomous;
     UInt#(32) invocation_count;
     UInt#(16) trip_count;
-`endif
     Scalar    init_data;
     StopToken init_st;
     TileSt    init_t_st;
@@ -497,17 +495,9 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Select .x: begin
-`ifdef PMU_SCAN
             if (!x.autonomous) input_indices[0] = tagged Valid x.trigger_input_idx;
-`else
-            input_indices[0] = tagged Valid x.trigger_input_idx;
-`endif
             input_indices[1] = tagged Valid x.feedback_input_idx;
-`ifdef PMU_SCAN
             if (!x.autonomous) input_indices[2] = tagged Valid x.ctr_max_input_idx;
-`else
-            input_indices[2] = tagged Valid x.ctr_max_input_idx;
-`endif
             output_indices[0] = tagged Valid x.output_idx;
             // GH#3: slot 1 is the optional index port. Already a Maybe, so
             // `tagged Invalid` simply leaves the lane unrouted. Omitting

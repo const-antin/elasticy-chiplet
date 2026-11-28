@@ -3,7 +3,6 @@ import Parameters::*;
 import Vector::*;
 import Configs::*;
 
-`ifdef PMU_SCAN
 // Fifteen fixed stages, four lanes, external one-tile recurrence feedback.
 // Same Memory capacity; eight Meta and six Compute units.
 typedef struct {
@@ -18,7 +17,6 @@ typedef struct {
     Maybe#(ReconfigurableComputeUnitConfig) cu5;
     Maybe#(ReconfigurableComputeUnitConfig) cu6;
 } ScanPMUConfig deriving(Bits,FShow,Eq);
-`endif
 // Centralized configuration structs for all reconfigurable groups
 typedef struct {
     Maybe#(ReconfigurableIOUnitConfig) io1;
@@ -57,9 +55,7 @@ typedef struct {
 } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
-`ifdef PMU_SCAN
     Maybe#(ScanPMUConfig) scan;
-`endif
     Maybe#(ReconfigurableMemoryUnitConfig) pmu1;
     Maybe#(ReconfigurableMetaUnitConfig) mu1;
     Maybe#(ReconfigurableMetaUnitConfig) mu2;

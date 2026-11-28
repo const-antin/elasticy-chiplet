@@ -68,22 +68,9 @@ pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
             ],
         },
         GroupTemplate {
-            name: "PMU_3META_COMPUTE".to_string(),
-            types: vec![
-                NodeType::PMU,
-                NodeType::Meta,
-                NodeType::Meta,
-                NodeType::Meta,
-                NodeType::ElementWise,
-            ],
-            connections: vec![
-                (-1, 0, cap),
-                (0, 1, cap),
-                (1, 2, cap),
-                (2, 3, cap),
-                (3, 4, cap),
-                (4, 5, cap),
-            ],
+            name: "PMU_SCAN".into(),
+            types: super::scan_pmu::pipeline_types(),
+            connections: (-1..15).map(|i| (i, i + 1, cap)).collect(),
         },
         GroupTemplate {
             name: "MATMUL_2BUF_1BUF".to_string(),
@@ -103,7 +90,6 @@ pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
             connections: vec![], // explicit sink-to-source routes, not a pipeline
         });
     }
-    if super::scan_pmu::enabled() { groups.push(GroupTemplate {name:"PMU_SCAN".into(), types: super::scan_pmu::pipeline_types(), connections:(-1..15).map(|i|(i,i+1,cap)).collect()}); }
     if chiplets {
         groups[0].name = "IO_3META_PMU".to_string();
         groups[0].types.push(NodeType::PMU);

@@ -1,6 +1,6 @@
 # Four-lane Scan-PMU hardware
 
-`PMU_SCAN` selects a longer ordinary four-lane PMU pipeline with one unchanged
+Every standalone PMU group is the four-lane Scan-PMU pipeline with one unchanged
 Memory unit, eight generic Meta units and six generic Compute units. There is
 no attention-specific arithmetic primitive or arbitrary intra-group router.
 
@@ -18,18 +18,17 @@ group boundary queues are additional. No area/frequency claim follows from this.
 
 `ScanPMUConfig` extends the regular PMU configuration with Meta 4–8 and Compute
 2–6. Configuration slots describe physical positions, including gaps. A regular
-PMU config in flagged hardware uses Memory/M1/M2/M3/C2 and bypasses the remaining
-slots. Without `PMU_SCAN`, the ordinary group remains the five-stage pipeline.
+PMU config on the Scan-PMU hardware uses Memory/M1/M2/M3/C2 and bypasses the remaining
+slots. The five-stage hardware implementation and its packing template have been removed.
 IO and MMU embedded memories are unchanged. Old routed-scan configs are not
-compatible; DAM's `--pmu-scan` build identity is `pipeline15-v2`.
+compatible. DAM records `pmu_scan=true` and `pmu_scan_layout=pipeline15-v2` for every build; its deprecated `--pmu-scan` argument remains accepted for existing launch scripts. `DAM_PMU_SCAN` and `HWSIM_PMU_SCAN` cannot select old hardware. Recompile and repack programs against this hardware; do not retag old placements.
 
-Select can supply its own private constant trigger/trip-count controls under
-this flag. Only committed initial-value emissions advance its invocation counter;
+Select can supply its own private constant trigger/trip-count controls by default. Only committed initial-value emissions advance its invocation counter;
 stalls, final feedback drainage and output End retain their normal semantics.
-The compiler must retain physical inputs for dynamic/shared controls. Encoding
-uses the same `PMU_SCAN` flag as hardware. Set `HWSIM_PMU_SCAN=1` when running `pnr` and build the DAM node with
-`--pmu-scan`. The packer anchors eligible m/l/O recurrences, checks
-four-lane routing and emits a native configuration for each fitted group.
+The compiler must retain physical inputs for dynamic/shared controls. The configuration fields are unconditional in hardware and code generation. The packer anchors eligible m/l/O recurrences, checks
+four-lane routing and emits a native configuration for each fitted group. Ordinary buffer/metadata/arithmetic groups use the same pipeline; Select and an active PMU are not required. At most one Memory operator fits in a standalone group.
+
+The Rust fabric model also instantiates the 15 physical stages. Its existing limitation on autonomous Select remains explicit: run autonomous scan programs with Bluespec/DAM, not the Rust fabric backend.
 For parallel placement across a 4×4 array, set `HWSIM_CHIPLET_MODE=1`,
 `HWSIM_CHIPLET_GRID_X=4`, `HWSIM_CHIPLET_GRID_Y=4` and
 `HWSIM_CHIPLET_GRID_N=5`, then use the hierarchical annealing settings in

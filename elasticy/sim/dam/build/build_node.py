@@ -125,8 +125,8 @@ def main():
                         help='legacy GRID_N-derived layout: every node is one (2n+1)x(2n+2) tile')
     source.add_argument('--design', type=Path,
                         help='design file whose tile map defines the layout (designs/README.md)')
-    parser.add_argument('--pmu-scan', action='store_true', default=os.environ.get('DAM_PMU_SCAN') == '1',
-                        help='Use the scan-capable PMU variant (same PMU storage; eight Meta and six Compute stages, four lanes).')
+    parser.add_argument('--pmu-scan', action='store_true', default=True,
+                        help='Deprecated compatibility option: all PMU groups use the scan-capable pipeline.')
     parser.add_argument('--cache-memory', action='store_true',
                         help='Build PMU tiles with the cache memory backend (CachePMU plus the '
                              'chip-wide L2) instead of the linked-storage PMU.')
@@ -256,8 +256,8 @@ def main():
               'transport_mode': int(args.transport_mode == 'hybrid'),
               'grid_x': args.grid_x, 'grid_y': args.grid_y,
               'cache_memory': bool(args.cache_memory),
-              'pmu_scan': bool(args.pmu_scan),
-              'pmu_scan_layout': 'pipeline15-v2' if args.pmu_scan else None,
+              'pmu_scan': True,
+              'pmu_scan_layout': 'pipeline15-v2',
               'io_pmu': design.mode == 'chiplet' if design else True,
               'cache_pmu_trace': bool(os.environ.get('CACHE_PMU_TRACE')),
               'cache_cfg': os.environ.get('CACHE_CFG'),
@@ -417,7 +417,6 @@ def main():
               *(['-promote-warnings', 'G0021']
                 if args.cache_memory or args.l2_node else []),
               '-D', f'LOCAL_MEMORY_READ_TILES_PER_CYCLE={local_read_tiles}',
-              *(['-D', 'PMU_SCAN'] if args.pmu_scan else []),
               '-D', f'SIM_SCALAR_BITS={args.scalar_bits}', '-D', f'DAM_CONFIG_BITS={config_bits}',
               '-D', 'CHIPLET_SYSTEM', '-D', f'CHIPLET_GRID_N={args.grid_n or 1}',
               '-D', f'CHIPLET_GRID_X={args.grid_x}', '-D', f'CHIPLET_GRID_Y={args.grid_y}', *layout_flags,

@@ -32,11 +32,9 @@ endfunction
 
 
 ReconfigurablePMU_3META_COMPUTE_Config fixture_0 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 0 /* internal PMU token loop; no physical port */, token_input_idx: 0 /* internal PMU token loop; no physical port */, data_output_idx: 0, storage_limit: 65535, size_hint: 8, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid /* internal PMU token loop; no physical port */, token_input_idx: tagged Invalid /* internal PMU token loop; no physical port */, data_output_idx: 0, storage_limit: 65535, size_hint: 8, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
     mu1: tagged Valid (tagged Tag_Select SelectConfig {
-`ifdef PMU_SCAN
  autonomous: True, invocation_count: 8, trip_count: 3,
-`endif
  trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 2, index_output_idx: tagged Invalid }),
     mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 2, Nil)), tagged Invalid) }),
     cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MAX_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: False, skip_stop_token_check: True }),
@@ -59,11 +57,9 @@ scan: tagged Valid ScanPMUConfig {     cu2: tagged Invalid /* no compute node in
  };
 
 ReconfigurablePMU_3META_COMPUTE_Config fixture_1 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 0 /* internal PMU token loop; no physical port */, token_input_idx: 0 /* internal PMU token loop; no physical port */, data_output_idx: 0, storage_limit: 65535, size_hint: 8, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid /* internal PMU token loop; no physical port */, token_input_idx: tagged Invalid /* internal PMU token loop; no physical port */, data_output_idx: 0, storage_limit: 65535, size_hint: 8, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
     mu1: tagged Valid (tagged Tag_Select SelectConfig {
-`ifdef PMU_SCAN
  autonomous: True, invocation_count: 8, trip_count: 3,
-`endif
  trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 2, index_output_idx: tagged Invalid }),
     mu2: tagged Invalid /* no meta node in group */,
     cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MUL_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: False, skip_stop_token_check: True }),
@@ -86,11 +82,9 @@ scan: tagged Valid ScanPMUConfig {     cu2: tagged Valid (tagged Tag_BinaryMap B
  };
 
 ReconfigurablePMU_3META_COMPUTE_Config fixture_2 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 0 /* internal PMU token loop; no physical port */, token_input_idx: 0 /* internal PMU token loop; no physical port */, data_output_idx: 0, storage_limit: 65535, size_hint: 8, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid /* internal PMU token loop; no physical port */, token_input_idx: tagged Invalid /* internal PMU token loop; no physical port */, data_output_idx: 0, storage_limit: 65535, size_hint: 8, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
     mu1: tagged Valid (tagged Tag_Select SelectConfig {
-`ifdef PMU_SCAN
  autonomous: True, invocation_count: 8, trip_count: 3,
-`endif
  trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 8, index_output_idx: tagged Invalid }),
     mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
     cu1: tagged Invalid /* no compute node in group */,

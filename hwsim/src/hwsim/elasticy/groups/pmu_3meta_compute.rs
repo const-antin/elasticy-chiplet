@@ -1,9 +1,8 @@
 //! `Reconfigurable_PMU_3META_COMPUTE` (`src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv`).
 //!
-//! 5-stage tile: PMU -> Meta -> Meta -> Meta -> Compute. The most complex
-//! group: a [`MemoryUnit`] (wrapping the persistent [`super::super::smu::Pmu`] store)
-//! feeds three [`MetaUnit`]s and a final [`ScalarUnit`], over the same
-//! `Ingress`/`Egress` pattern as the other groups.
+//! Fixed four-lane Scan-PMU: one Memory, eight Meta and six Compute stages.
+//! The physical sequence matches the production Bluespec pipeline. Inactive
+//! stages pass through; embedded IO/MMU memories remain separate.
 //!
 //! Per the project's current scope, the PMU's inter-mesh `neighbor_in`/
 //! `neighbor_out` and BFS memory arbiter interfaces are not wired here —
@@ -24,11 +23,29 @@ use bsv_runtime::Simulation;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-/// 5 pipeline stages -> 6 FIFO layers.
-const GROUP_STAGES: usize = 5;
+/// One PMU SRAM and 16 four-lane FIFO boundaries (no additional bulk store).
+const GROUP_STAGES: usize = 15;
+const META_STAGES: [usize; 8] = [1, 2, 4, 6, 8, 10, 13, 14];
+const COMPUTE_STAGES: [usize; 6] = [3, 5, 7, 9, 11, 12];
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ScanPmuConfig {
+    pub mu4: Option<ReconfigurableMetaUnitConfig>,
+    pub mu5: Option<ReconfigurableMetaUnitConfig>,
+    pub mu6: Option<ReconfigurableMetaUnitConfig>,
+    pub mu7: Option<ReconfigurableMetaUnitConfig>,
+    pub mu8: Option<ReconfigurableMetaUnitConfig>,
+    pub cu2: Option<ReconfigurableComputeUnitConfig>,
+    pub cu3: Option<ReconfigurableComputeUnitConfig>,
+    pub cu4: Option<ReconfigurableComputeUnitConfig>,
+    pub cu5: Option<ReconfigurableComputeUnitConfig>,
+    pub cu6: Option<ReconfigurableComputeUnitConfig>,
+}
+frag_struct!(ScanPmuConfig { mu4, mu5, mu6, mu7, mu8, cu2, cu3, cu4, cu5, cu6 });
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Pmu3MetaComputeConfig {
+    pub scan: Option<ScanPmuConfig>,
     pub id: StreamID,
     pub targets: [Option<GlobalPortID>; NUM_PORTS],
     pub pmu1: Option<BufferizeConfig>,
@@ -58,6 +75,7 @@ impl SchedulableConfig for Pmu3MetaComputeConfig {
     }
 }
 frag_struct!(Pmu3MetaComputeConfig {
+    scan,
     id,
     targets,
     pmu1,
@@ -72,15 +90,13 @@ frag_struct!(Pmu3MetaComputeConfig {
 pub struct Pmu3MetaCompute {
     pub recvs: Layer,
     pub sends: Layer,
-    /// Inter-stage FIFOs, `layers[0]` = ingress -> pmu1 ... `layers[5]` = cu1
+    /// Inter-stage FIFOs, `layers[0]` = ingress -> pmu1 ... `layers[15]` = mu8
     /// -> egress. Kept so a stalled run can report *which* stage traffic died
     /// at instead of only that the group never finished.
     pub layers: Vec<Layer>,
     pmu1: Rc<MemoryUnit>,
-    mu1: Rc<MetaUnit>,
-    mu2: Rc<MetaUnit>,
-    mu3: Rc<MetaUnit>,
-    cu1: Rc<ScalarUnit>,
+    metadata: Vec<Rc<MetaUnit>>,
+    arithmetic: Vec<Rc<ScalarUnit>>,
     pub id: Rc<RefCell<Option<StreamID>>>,
     targets: Rc<RefCell<[Option<GlobalPortID>; NUM_PORTS]>>,
     pub printer_log: Rc<RefCell<Vec<ChannelMessage>>>,
@@ -140,17 +156,15 @@ impl Pmu3MetaCompute {
                 dummy_id,
             ))
         };
-        let mu1 = mk_meta(layers[1].clone(), layers[2].clone());
-        let mu2 = mk_meta(layers[2].clone(), layers[3].clone());
-        let mu3 = mk_meta(layers[3].clone(), layers[4].clone());
-        let cu1 = Rc::new(ScalarUnit::new(
+        let metadata: Vec<_> = META_STAGES.iter()
+            .map(|&stage| mk_meta(layers[stage].clone(), layers[stage + 1].clone()))
+            .collect();
+        let arithmetic: Vec<_> = COMPUTE_STAGES.iter().map(|&stage| Rc::new(ScalarUnit::new(
             sim.reg_bank::<Option<Tile>, NUM_THREADS>(None),
             sim.reg_bank::<u8, NUM_THREADS>(0),
             sim.reg_bank::<bool, NUM_THREADS>(true),
-            layers[4].clone(),
-            layers[5].clone(),
-            dummy_id,
-        ));
+            layers[stage].clone(), layers[stage + 1].clone(), dummy_id,
+        ))).collect();
 
         Rc::new_cyclic(|weak: &Weak<Pmu3MetaCompute>| {
             let weak = weak.clone();
@@ -176,10 +190,8 @@ impl Pmu3MetaCompute {
 
             sim.add_module(ingress);
             sim.add_module(pmu1.clone());
-            sim.add_module(mu1.clone());
-            sim.add_module(mu2.clone());
-            sim.add_module(mu3.clone());
-            sim.add_module(cu1.clone());
+            for unit in &metadata { sim.add_module(unit.clone()); }
+            for unit in &arithmetic { sim.add_module(unit.clone()); }
             sim.add_module(egress);
 
             Pmu3MetaCompute {
@@ -187,10 +199,8 @@ impl Pmu3MetaCompute {
                 sends,
                 layers: layers.clone(),
                 pmu1,
-                mu1,
-                mu2,
-                mu3,
-                cu1,
+                metadata,
+                arithmetic,
                 id,
                 targets,
                 printer_log,
@@ -207,14 +217,22 @@ impl Pmu3MetaCompute {
         };
         self.pmu1.set_id(gid);
         self.pmu1.reconfigure(cfg.pmu1);
-        self.mu1.set_id(gid);
-        self.mu1.reconfigure(cfg.mu1);
-        self.mu2.set_id(gid);
-        self.mu2.reconfigure(cfg.mu2);
-        self.mu3.set_id(gid);
-        self.mu3.reconfigure(cfg.mu3);
-        self.cu1.set_id(gid);
-        self.cu1.reconfigure(cfg.cu1);
+        let mut metadata = vec![cfg.mu1, cfg.mu2, cfg.mu3, None, None, None, None, None];
+        let mut arithmetic = vec![None; 6];
+        if let Some(sc) = cfg.scan {
+            metadata[3..].clone_from_slice(&[sc.mu4, sc.mu5, sc.mu6, sc.mu7, sc.mu8]);
+            arithmetic = vec![cfg.cu1, sc.cu2, sc.cu3, sc.cu4, sc.cu5, sc.cu6];
+        } else {
+            // Legacy config compatibility on the SAME physical Scan-PMU:
+            // Memory/M1/M2/M3/C2, with all other stages bypassed.
+            arithmetic[1] = cfg.cu1;
+        }
+        for (unit, config) in self.metadata.iter().zip(metadata) {
+            unit.set_id(gid); unit.reconfigure(config);
+        }
+        for (unit, config) in self.arithmetic.iter().zip(arithmetic) {
+            unit.set_id(gid); unit.reconfigure(config);
+        }
     }
 
     /// The shared per-port target-`GlobalPortID` table this group's `Egress`
@@ -230,10 +248,9 @@ impl Pmu3MetaCompute {
 
     pub fn is_done(&self) -> bool {
         self.pmu1.all_outputs_end_token_dequeued()
-            && self.mu1.all_outputs_end_token_dequeued()
-            && self.mu2.all_outputs_end_token_dequeued()
-            && self.mu3.all_outputs_end_token_dequeued()
-            && self.cu1.all_outputs_end_token_dequeued()
+            && self.metadata.iter().all(|u| u.all_outputs_end_token_dequeued())
+            && self.arithmetic.iter().all(|u| u.all_outputs_end_token_dequeued())
+            && self.layers.iter().flatten().all(|fifo| fifo.is_empty())
     }
 
     /// Number of streams currently held in this group's PMU store (debug aid).
@@ -274,6 +291,7 @@ mod tests {
             compute_type: ComputeType::PMU,
         };
         group.set_config(Pmu3MetaComputeConfig {
+            scan: None,
             id: sid,
             targets: [None; NUM_PORTS],
             pmu1: Some(BufferizeConfig {
@@ -317,5 +335,46 @@ mod tests {
             "PMU finalizing and emitting its token should be enough for the group to report done"
         );
         assert_eq!(group.pmu1.stored_streams(), 1);
+    }
+}
+
+#[cfg(test)]
+mod scan_pipeline_tests {
+    use super::*;
+    use crate::hwsim::elasticy::{configs::{Opcode, PrinterConfig, UnaryMapConfig}, types::{Data, ChannelMessageBody}};
+    use bsv_runtime::Commit;
+
+    #[test]
+    fn scan_pmu_last_compute_and_meta_stages_execute_after_reconfiguration() {
+        let mut sim = Simulation::new();
+        let group = Pmu3MetaCompute::build(&mut sim);
+        for (iteration, value) in [7, 9].into_iter().enumerate() {
+            let sid = StreamID { id: 50 + iteration as u32, compute_type: ComputeType::PMU };
+            let cfg = Pmu3MetaComputeConfig {
+                id: sid, targets: [None; NUM_PORTS], pmu1: None,
+                mu1: None, mu2: None, mu3: None, cu1: None,
+                scan: Some(ScanPmuConfig {
+                    mu4: None, mu5: None, mu6: None, mu7: None,
+                    mu8: Some(ReconfigurableMetaUnitConfig::Printer(PrinterConfig { input_idx: 0 })),
+                    cu2: None, cu3: None, cu4: None, cu5: None,
+                    cu6: Some(ReconfigurableComputeUnitConfig::UnaryMap(UnaryMapConfig {
+                        opc: Opcode::SquareBf16, input_idx: 0, output_idx: 0,
+                    })),
+                }), placement: None, order_index: 0,
+            };
+            // Also round-trip the extended configuration through the scheduler codec.
+            let fragments = cfg.to_fragments();
+            let decoded = ReconfigurableAnyConfig::decode(&mut FragReader::new(&fragments));
+            match decoded { ReconfigurableAnyConfig::Pmu3MetaCompute(c) => group.set_config(c), _ => panic!("wrong config kind") }
+            group.recvs[0].enq(ChannelMessage::data(Data::Tile(Tile::from_scalar(value)), 1, 1, 0, GlobalPortID { sid, pid: 0 }));
+            group.recvs[0].commit();
+            assert!(sim.run_until(100, || group.printer_log.borrow().len() == iteration + 1 && group.is_done()));
+            let log = group.printer_log.borrow();
+            match &log[iteration].body {
+                ChannelMessageBody::Data((Data::Tile(t), _, _, _)) | ChannelMessageBody::Inner((Data::Tile(t), _, _, _)) => assert_eq!(t.vals[0], value * value),
+                other => panic!("unexpected output: {other:?}"),
+            }
+            assert!(group.layers.iter().flatten().all(|f| f.is_empty()));
+        }
     }
 }

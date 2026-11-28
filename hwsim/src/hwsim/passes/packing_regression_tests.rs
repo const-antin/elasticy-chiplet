@@ -220,8 +220,8 @@ fn packing_moves_compute_with_metadata_only_if_all_slots_fit() {
     assert_eq!(ids, vec![0, 1]);
     assert_eq!(
         packed.len(),
-        2,
-        "EW -> Meta cannot run backwards through PMU's Meta -> EW stages"
+        1,
+        "Scan-PMU has physical Meta stages after arithmetic; EW -> Meta fits forward"
     );
     port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
 }
@@ -246,8 +246,8 @@ fn meta_chain_can_be_distributed_over_spare_slots() {
     let packed = optimize(&nodes, &crate::hwsim::passes::fabric::default_fabric());
     assert_eq!(
         packed.len(),
-        3,
-        "the middle metadata cannot move behind its downstream PMU"
+        2,
+        "each PMU owns its following metadata; the longer Scan-PMU fits both chains"
     );
     let mut assigned: Vec<_> = packed.iter().flat_map(|g| g.1.clone()).collect();
     assigned.sort_unstable();

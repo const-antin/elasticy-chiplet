@@ -773,6 +773,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
             };
 
             ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
+                scan: None,
                 id: StreamID {
                     id: 0,
                     compute_type: ComputeType::PMU,
@@ -1065,26 +1066,27 @@ pub fn build_simulation_from_configs(
                         _ => None,
                     });
 
-                let meta_configs: Vec<_> = node_keys.iter()
-                    .filter_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)))
-                    .collect();
-
-                let cu1 = node_keys.iter()
-                    .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
-
+                let layout = port_assignment::scan_layout(all_nodes, &group.node_ids, &[])
+                    .expect("PMU group does not fit the fixed Scan-PMU pipeline");
+                let meta_at = |stage: usize| layout.slots[stage]
+                    .and_then(|n| meta_map.and_then(|m| m.get(&all_nodes[n].get_id())))
+                    .map(meta_cfg_to_mu_config);
+                let compute_at = |stage: usize| layout.slots[stage]
+                    .and_then(|n| comp_map.and_then(|m| m.get(&all_nodes[n].get_id())))
+                    .map(compute_cfg_to_cu_config);
                 let grp = Pmu3MetaCompute::build(&mut sim);
                 fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
 
                 let cfg = ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
-                    id: stream_id,
-                    targets,
-                    pmu1,
-                    mu1: meta_configs.get(0).cloned(),
-                    mu2: meta_configs.get(1).cloned(),
-                    mu3: meta_configs.get(2).cloned(),
-                    cu1,
-                    placement: Some(location),
-                    order_index: 0,
+                    id: stream_id, targets, pmu1,
+                    mu1: meta_at(1), mu2: meta_at(2), mu3: meta_at(4), cu1: compute_at(3),
+                    scan: Some(crate::hwsim::elasticy::groups::ScanPmuConfig {
+                        mu4: meta_at(6), mu5: meta_at(8), mu6: meta_at(10),
+                        mu7: meta_at(13), mu8: meta_at(14),
+                        cu2: compute_at(5), cu3: compute_at(7), cu4: compute_at(9),
+                        cu5: compute_at(11), cu6: compute_at(12),
+                    }),
+                    placement: Some(location), order_index: 0,
                 });
                 fabric.dispatch(cfg.clone(), true);
                 dispatched.push((group.name.clone(), cfg));
@@ -1354,11 +1356,19 @@ pub fn build_simulation_from_graph(
     let mut pmu_by: Vec<HashMap<usize, PMUCfg>> = Vec::new();
     let mut mmu_by: Vec<HashMap<usize, MMUCfg>> = Vec::new();
 
-    for (group_idx, (_, node_ids, _)) in packed_groups.iter().enumerate() {
-        meta_by.push(collect_meta_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane));
-        comp_by.push(collect_compute_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane));
-        io_by.push(collect_io_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane, &ch_to_dst, group_idx));
-        pmu_by.push(collect_pmu_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane, group_idx));
+    for (group_idx, (_, node_ids, types)) in packed_groups.iter().enumerate() {
+        // The global route map describes external connections, not internal lanes.
+        // Actual operators need the Scan-PMU's four physical local lanes,
+        // exactly as in packed_codegen, including gaps between active stages.
+        let local = port_assignment::is_scan(types).then(||
+            port_assignment::scan_layout(&all_nodes_vec, node_ids, &[])
+                .expect("invalid Scan-PMU layout"));
+        let op_out = local.as_ref().map(|l| &l.local_outputs).unwrap_or(&ch_k);
+        let op_in = local.as_ref().map(|l| &l.local_inputs).unwrap_or(&in_lane);
+        meta_by.push(collect_meta_cfg_for_group(&all_nodes_vec, node_ids, op_out, op_in));
+        comp_by.push(collect_compute_cfg_for_group(&all_nodes_vec, node_ids, op_out, op_in));
+        io_by.push(collect_io_cfg_for_group(&all_nodes_vec, node_ids, op_out, op_in, &ch_to_dst, group_idx));
+        pmu_by.push(collect_pmu_cfg_for_group(&all_nodes_vec, node_ids, op_out, op_in, group_idx));
         mmu_by.push(collect_mmu_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &ch_to_dst, group_idx));
     }
 

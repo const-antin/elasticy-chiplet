@@ -38,7 +38,7 @@ fn fixture(repeats: u16, folded: bool, passthrough: bool) -> (NodeVec, PackedGro
         )));
     }
     let pmu_template = hardware_groups().into_iter()
-        .find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        .find(|t| t.name == "PMU_SCAN").unwrap();
     let meta_template = hardware_groups().into_iter()
         .find(|t| t.name == "IO_3META").unwrap();
     let mut groups = vec![
@@ -78,15 +78,16 @@ fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
             assert!(!ports.ch_to_port.contains_key(ch));
             assert!(!ports.ch_to_dst.contains_key(ch));
         }
-        let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
-        let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane, 0);
+        let layout = port_assignment::scan_layout(&graph, &groups[0].1, &[]).unwrap();
+        let in_lane = &layout.local_inputs;
+        let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &layout.local_outputs, in_lane, 0);
         let PMUCfg::Bufferize { token_input_idx, token_output_idx, repeat_count, repeat_promotes, .. } =
             &cfgs[&graph[0].get_id()] else { panic!("expected Bufferize config") };
         assert_eq!((*token_input_idx, *token_output_idx), (DISABLED_PMU_TOKEN_PORT, DISABLED_PMU_TOKEN_PORT));
         assert_eq!(*repeat_count, repeats);
         assert!(*repeat_promotes);
         if folded {
-            let meta = collect_meta_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane);
+            let meta = collect_meta_cfg_for_group(&graph, &groups[0].1, &layout.local_outputs, in_lane);
             assert!(!meta.contains_key(&graph[3].get_id()), "folded repeat must not be emitted twice");
         }
 
@@ -123,25 +124,36 @@ fn annealing_keeps_supported_internal_pmu_credit_loops() {
 fn external_pmu_feedback_still_consumes_ports() {
     // A transformed reference stream still needs its physical round trip.
     for (repeats, folded, passthrough) in [(0, true, false)] {
-        let (graph, groups, _) = fixture(repeats, folded, passthrough);
+        let (mut graph, mut groups, _) = fixture(repeats, folded, passthrough);
         assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
         assert!(!port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
-        // With five lanes, the external token gets both an input and an output.
-        let ports = port_assignment::assign_ports(&graph, &groups, 5);
+        // A fifth physical lane does not exist. Reduce data fanout to three:
+        // the fourth lane must then remain available to the external token.
+        graph[1].as_any_mut().downcast_mut::<nodes::Rotate>().unwrap().outputs.pop();
+        graph.pop(); groups.pop();
+        assert!(port_assignment::group_fits_ports(&graph, &groups[0].1, &groups[0].2, 4));
+        let ports = port_assignment::assign_ports(&graph, &groups, 4);
         let b = graph[0].as_any().downcast_ref::<nodes::Bufferize>().unwrap();
-        assert!(ports.ch_to_port.contains_key(&b.token_outputs[0]));
+        // PMU -> Repeat is a forward local lane. Repeat -> PMU is the
+        // one feedback stream that must consume an external output/input.
+        let layout = port_assignment::scan_layout(&graph, &groups[0].1, &[]).unwrap();
+        assert!(layout.local_outputs.contains_key(&b.token_outputs[0]));
+        assert!(ports.ch_to_port.contains_key(&b.token_requests[0]));
         assert!(ports.ch_to_dst.contains_key(&b.token_requests[0]));
+        assert_eq!(layout.output_lanes.len(), 4);
     }
 }
 
 #[test]
 fn repeat_in_another_group_is_not_internal() {
-    let (graph, mut groups, tokens) = fixture(3, true, false);
+    let (mut graph, mut groups, tokens) = fixture(3, true, false);
+    graph[1].as_any_mut().downcast_mut::<nodes::Rotate>().unwrap().outputs.pop();
+    graph.pop(); groups.pop();
     let repeat_id = groups[0].1.pop().unwrap();
     let template = hardware_groups().into_iter().find(|t| t.name == "IO_3META").unwrap();
     groups.push((template.name, vec![repeat_id], template.types));
     assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
-    let ports = port_assignment::assign_ports(&graph, &groups, 5);
+    let ports = port_assignment::assign_ports(&graph, &groups, 4);
     for ch in tokens {
         assert!(ports.ch_to_port.contains_key(&ch));
         assert!(ports.ch_to_dst.contains_key(&ch));
@@ -160,8 +172,9 @@ fn passthrough_has_no_reference_feedback_ports_or_targets() {
             assert!(!ports.ch_to_port.contains_key(ch));
             assert!(!ports.ch_to_dst.contains_key(ch));
         }
-        let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
-        let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane, 0);
+        let layout = port_assignment::scan_layout(&graph, &groups[0].1, &[]).unwrap();
+        let in_lane = &layout.local_inputs;
+        let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &layout.local_outputs, in_lane, 0);
         let PMUCfg::Bufferize { token_input_idx, token_output_idx, passthrough, .. } =
             &cfgs[&graph[0].get_id()] else { panic!("expected Bufferize") };
         assert!(*passthrough);

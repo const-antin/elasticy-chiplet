@@ -11,7 +11,8 @@ pub fn pipeline_types() -> Vec<super::nodetype::NodeType> {
     use super::nodetype::NodeType::{PMU,Meta as M,ElementWise as C};
     vec![PMU,M,M,C,M,C,M,C,M,C,M,C,C,M,M]
 }
-pub fn enabled() -> bool { std::env::var("HWSIM_PMU_SCAN").as_deref()==Ok("1") }
+/// Scan-PMU is the only standalone PMU group. Legacy environment flags cannot disable it.
+pub fn enabled() -> bool { true }
 
 pub fn fold_controls(mut graph: NodeVec) -> NodeVec {
     let mut producers=HashMap::new(); let mut consumers:HashMap<_,usize>=HashMap::new();
@@ -184,5 +185,57 @@ mod pipeline_tests {
         let b=graph[4].as_any_mut().downcast_mut::<nodes::Broadcast>().unwrap();
         b.outputs.push(ChannelID::new());
         assert!(port_assignment::scan_layout(&graph,&(0..graph.len()).collect::<Vec<_>>(),&[]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod default_group_tests {
+    use super::*;
+    use crate::hwsim::{graph::{tile::SymTileDim, function::{BaseOp, Operation, TypelessFunction, ValueType}}, passes::{packed_packing::hardware_groups_for_chiplets, port_assignment}};
+    use dam::channel::ChannelID;
+
+    #[test]
+    fn scan_pmu_is_the_only_standalone_memory_template() {
+        for chiplets in [false, true] {
+            let groups = hardware_groups_for_chiplets(chiplets);
+            assert_eq!(groups.iter().filter(|g| g.name == "PMU_SCAN").count(), 1);
+            assert!(!groups.iter().any(|g| g.name == "PMU_3META_COMPUTE"));
+            assert_eq!(groups.iter().find(|g| g.name == "PMU_SCAN").unwrap().types, pipeline_types());
+        }
+        assert!(enabled());
+    }
+
+    #[test]
+    fn scan_pmu_packs_full_ordinary_pipeline_without_select() {
+        use crate::hwsim::passes::nodetype::NodeType;
+        let types = pipeline_types();
+        let ch: Vec<_> = (0..=types.len()).map(|_| ChannelID::new()).collect();
+        let mut graph: NodeVec = Vec::new();
+        for (i, t) in types.iter().enumerate() {
+            let node: Box<dyn Node> = match t {
+                NodeType::PMU => {
+                    let mut b = nodes::Bufferize::new(ch[i], ChannelID::new(), 1);
+                    b.data_outputs = vec![ch[i+1]]; b.token_requests.clear();
+                    b.token_outputs.clear(); b.passthrough = true; b.size_hint = Some(1);
+                    Box::new(b)
+                },
+                NodeType::Meta => Box::new(nodes::Broadcast::new(ch[i], vec![ch[i+1]])),
+                NodeType::ElementWise => Box::new(nodes::Map::new_with_tile_size(
+                    vec![ch[i]], ch[i+1], TypelessFunction {
+                        operations: vec![(Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(0, ValueType::Float)), vec![0])],
+                        n_inputs: 1, n_outputs: 1,
+                    }, [SymTileDim::Static(16), SymTileDim::Static(16)])),
+                _ => unreachable!(),
+            };
+            graph.push(node);
+        }
+        let ids: Vec<_> = (0..graph.len()).collect();
+        let layout = port_assignment::scan_layout(&graph, &ids, &[]).unwrap();
+        assert_eq!(layout.slots, ids.iter().map(|&id| Some(id)).collect::<Vec<_>>());
+        assert_eq!(layout.input_lanes.len(), 1);
+        assert_eq!(layout.output_lanes.len(), 1);
+        // An otherwise unused SRAM is bypassed for a metadata-only group.
+        let metadata = vec![1, 2];
+        assert!(port_assignment::scan_layout(&graph, &metadata, &[]).is_some());
     }
 }

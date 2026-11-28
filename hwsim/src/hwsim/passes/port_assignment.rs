@@ -79,7 +79,7 @@ pub fn comm_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
 /// No arbitrary backwards edge or free local crossbar is assumed.
 pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
     let types=super::scan_pmu::pipeline_types();
-    if ids.len()>types.len() || ids.iter().filter(|&&n|node_to_nodetype(&nodes[n])==NodeType::PMU).count()!=1 {return None;}
+    if ids.len()>types.len() || ids.iter().filter(|&&n|node_to_nodetype(&nodes[n])==NodeType::PMU).count()>1 {return None;}
     let tokens=internal_pmu_token_channels(nodes,ids);
     let mut sources=HashMap::new();let mut sinks=HashMap::new();
     for &n in ids {
@@ -124,7 +124,7 @@ pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
             if let Some(l)=place(nodes,ids,types,sources,sinks,cuts,slots,budget){return Some(l);}
             slots.pop();
         }
-        if slots.len()!=0 {slots.push(None);if let Some(l)=place(nodes,ids,types,sources,sinks,cuts,slots,budget){return Some(l);}slots.pop();}
+        {slots.push(None);if let Some(l)=place(nodes,ids,types,sources,sinks,cuts,slots,budget){return Some(l);}slots.pop();}
         None
     }
     let mut sorted=ids.to_vec();sorted.sort_unstable();

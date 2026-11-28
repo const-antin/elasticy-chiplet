@@ -417,7 +417,6 @@ impl<'a> Problem<'a> {
                     && !ids.iter().any(|&i| self.ctx.node_types[i] == NodeType::Collective) {
                     continue;
                 }
-                if tpl.name=="PMU_SCAN" && !ids.iter().any(|&i|self.ctx.graph[i].as_any().is::<crate::hwsim::graph::nodes::Select>()) {continue;}
                 if anchors==1 && tpl.name!="MATMUL_2BUF_1BUF" {continue;}
                 if self
                     .capacity
@@ -1234,7 +1233,10 @@ mod tests {
         let fabric=CgraFabric::new(vec![vec![TileType::MMU,TileType::PMU,TileType::MMU,TileType::PMU],vec![TileType::PMU,TileType::CU,TileType::PMU,TileType::CU]]);
         let result=pack(&nodes,&fabric,&[],&PackingConfig{seed:42,iterations:2000}).unwrap();
         assert_eq!(result.score.overflow,0,"{:?}",result.groups);
-        assert_eq!(result.groups.iter().filter(|g|g.0=="PMU_SCAN").count(),3);
+        // All PMU tiles now share the Scan-PMU template, including the spare
+        // ordinary group. Count the three actual recurrences, not tile names.
+        assert_eq!(result.groups.iter().filter(|g| g.0 == "PMU_SCAN" && g.1.iter()
+            .any(|&n| nodes[n].as_any().is::<crate::hwsim::graph::nodes::Select>())).count(), 3);
         assert_eq!(result.groups.iter().filter(|g|g.0=="MATMUL_2BUF_1BUF" && g.1.len()==5).count(),2);
         // Resource/packing fixture only: these streams are not a connected full attention program.
         let out=std::env::var("HWSIM_SCAN_TEST_OUT").unwrap_or("/tmp/scan-lanes-tests".into());
@@ -1420,8 +1422,8 @@ mod tests {
         let fabric=CgraFabric::new(vec![vec![TileType::PMU,TileType::PMU,TileType::CU]]);
         let mut p=Problem::new(&nodes,&fabric,&[vec![2]]);
         let mut layout=|i,name|p.layouts(vec![i]).into_iter().find(|g|p.templates[g.template].name==name).unwrap();
-        let a=layout(0,"PMU_3META_COMPUTE");
-        let b=layout(1,"PMU_3META_COMPUTE");
+        let a=layout(0,"PMU_SCAN");
+        let b=layout(1,"PMU_SCAN");
         let c=layout(1,"COMPUTE_DIRECT");
         let native=vec![a.clone(),b]; let fitting=vec![a,c];
         assert_eq!(p.score(&native).overflow,0);
@@ -1519,7 +1521,8 @@ mod tests {
             assert_eq!(again.proposals, 2000);
         }
         assert_eq!(first.score.overflow, 0);
-        assert_eq!(first.groups.len(), 2);
+        assert_eq!(first.groups.len(), 1);
+        assert_eq!(first.groups[0].0, "PMU_SCAN");
     }
 
     #[test]
