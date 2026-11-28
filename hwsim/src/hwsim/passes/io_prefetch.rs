@@ -33,8 +33,9 @@ pub fn insert_with_fifo_contexts(nodes: &mut NodeVec, groups: &mut PackedGroups,
 pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
     tile_budget: usize, context_budgets: &HashMap<usize, usize>,
     singleton_fifo_contexts: &HashSet<usize>, fifo_contexts: &HashSet<usize>) -> Vec<serde_json::Value> {
-    assert!((1..=512).contains(&tile_budget), "IO prefetch budget must be 1..512 physical tiles");
-    assert!(context_budgets.values().all(|v| (1..=512).contains(v)), "context IO prefetch budget must be 1..512 physical tiles");
+    let capacity = crate::hwsim::elasticy::params::MAX_ENTRIES;
+    assert!((1..=capacity).contains(&tile_budget), "IO prefetch budget exceeds physical PMU capacity");
+    assert!(context_budgets.values().all(|v| (1..=capacity).contains(v)), "context IO prefetch budget exceeds physical PMU capacity");
     let mut report = Vec::new();
     for (gid, group) in groups.iter_mut().enumerate() {
         if group.0 != "IO_3META_PMU" || group.1.iter().any(|&i| nodes[i].as_any().is::<Bufferize>()) { continue; }
@@ -321,6 +322,32 @@ mod tests {
         let (mut nodes,mut groups)=fixture();
         insert_required_fifos(&mut nodes,&mut groups,&HashSet::from([0]),
             crate::hwsim::elasticy::params::MAX_ENTRIES+1);
+    }
+    #[test]
+    fn full_capacity_required_fifo_survives_followup_prefetch_pass() {
+        let (mut nodes, mut groups) = fixture();
+        let capacity = crate::hwsim::elasticy::params::MAX_ENTRIES;
+        insert_required_fifos(&mut nodes, &mut groups, &HashSet::from([0]), capacity);
+        let count = nodes.len();
+        assert!(insert_with_context_budgets(&mut nodes, &mut groups, capacity,
+            &HashMap::from([(20, capacity)])).is_empty());
+        assert_eq!(nodes.len(), count);
+        let b = nodes.last().unwrap().as_any().downcast_ref::<Bufferize>().unwrap();
+        assert_eq!(b.storage_limit, Some(0x8000_0000 | capacity as u32));
+    }
+    #[test]
+    #[should_panic(expected="context IO prefetch budget exceeds physical PMU capacity")]
+    fn optional_prefetch_rejects_oversized_context() {
+        let (mut nodes, mut groups) = fixture();
+        let capacity = crate::hwsim::elasticy::params::MAX_ENTRIES;
+        insert_with_context_budgets(&mut nodes, &mut groups, capacity,
+            &HashMap::from([(20, capacity + 1)]));
+    }
+    #[test]
+    #[should_panic(expected="IO prefetch budget exceeds physical PMU capacity")]
+    fn optional_prefetch_rejects_oversized_default() {
+        let (mut nodes, mut groups) = fixture();
+        insert(&mut nodes, &mut groups, crate::hwsim::elasticy::params::MAX_ENTRIES + 1);
     }
     #[test]
     fn required_fifo_survives_missing_shape_and_unrelated_packed_stream() {

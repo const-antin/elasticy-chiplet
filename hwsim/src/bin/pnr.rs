@@ -235,7 +235,7 @@ fn run_pipeline(
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
     let (mut all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
     if let Ok(value) = std::env::var("HWSIM_IO_PREFETCH_TILES") {
-        let budget = value.parse().expect("HWSIM_IO_PREFETCH_TILES must be 1..512");
+        let budget = value.parse().expect("HWSIM_IO_PREFETCH_TILES must be a positive physical tile count");
         let context_budgets: std::collections::HashMap<usize, usize> =
             std::env::var("HWSIM_IO_PREFETCH_CONTEXT_TILES").ok()
                 .map(|s| serde_json::from_str(&s).expect("HWSIM_IO_PREFETCH_CONTEXT_TILES must map context IDs to tile budgets"))

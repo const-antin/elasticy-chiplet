@@ -20,6 +20,10 @@ pub fn dfsim_real_hex_enabled() -> bool {
         .unwrap_or(false)
 }
 
+fn static_dims(dims: &[hwsim::hwsim::graph::tile::SymTileDim]) -> Vec<Option<usize>> {
+    dims.iter().map(|d| match d { hwsim::hwsim::graph::tile::SymTileDim::Static(n)=>Some(*n), _=>None }).collect()
+}
+
 fn build_reader_hex_plan(
     graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
     dyn_extent: usize,
@@ -39,6 +43,10 @@ fn build_reader_hex_plan(
                         dyn_extent,
                     ),
                     "reader_kind": "address_reader",
+                    "out_shape_tiled": static_dims(&ar.out_shape_tiled),
+                    "stride_tiled": static_dims(&ar.stride_tiled),
+                    "par_offset": ar.par_offset,
+                    "transposed_read": ar.transposed_read,
                 }));
             }
             let sg = n
@@ -275,6 +283,8 @@ mod tests {
                     "file_path_id": 4,
                     "total_tiles": 5,
                     "reader_kind": "address_reader",
+                    "out_shape_tiled": [5], "stride_tiled": [5],
+                    "par_offset": 0, "transposed_read": false,
                 }),
                 serde_json::json!({
                     "file_path_id": 9,

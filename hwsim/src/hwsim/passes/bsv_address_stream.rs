@@ -337,6 +337,9 @@ pub fn collect(
         if let Some(tensor) = reader_tensor {
             align_reader_axes(&mut c, &dims(tensor));
         }
+        if let IoNode::Linear(r) = kind {
+            preserve_declared_linear_rank(&mut c, r.meta.out_shape.as_deref());
+        }
         assert!(c.shape.len() <= 8, "AddressStream rank exceeds 8");
         assert_eq!(
             c.shape.len(),
@@ -395,6 +398,27 @@ fn align_reader_axes(c: &mut AddressStream, tensor: &[usize]) {
             c.ragged.remove(d);
         }
         c.stride.remove(d);
+    }
+}
+
+/// LinearOffChipLoad declares an outer invocation axis in its Stream type,
+/// separately from its address-walk shape. Preserve that declared boundary:
+/// downstream operators already use it when lowering their stream ranks.
+/// A singleton with zero stride changes only stop levels, never read addresses
+/// or multiplicity. Do this AFTER redundant storage strides are removed.
+fn preserve_declared_linear_rank(c: &mut AddressStream, declared: Option<&[SymTileDim]>) {
+    let Some(declared) = declared else { return; };
+    let declared = dims(declared);
+    if declared == c.shape { return; }
+    let extra = declared.len().saturating_sub(c.shape.len());
+    assert!(extra > 0 && declared[..extra].iter().all(|&d| d == 1)
+            && declared[extra..] == c.shape,
+        "linear reader declared stream shape {:?} disagrees with address walk {:?}",
+        declared, c.shape);
+    c.shape.splice(0..0, std::iter::repeat(1).take(extra));
+    c.stride.splice(0..0, std::iter::repeat("0".to_string()).take(extra));
+    if !c.ragged.is_empty() {
+        c.ragged.splice(0..0, std::iter::repeat(false).take(extra));
     }
 }
 
@@ -589,6 +613,68 @@ pub(crate) mod tests {
             }
             assert_eq!(format!("{after:?}"), format!("{expected:?}"), "fixture {index}");
         }
+    }
+
+    #[test]
+    fn linear_declared_invocation_rank_preserves_addresses_and_boundaries() {
+        let mut reader = nodes::AddressReader::new(ChannelID::new(), ChannelID::new(), 28, Scalar::FP32(0.));
+        reader.tile_size = Some(tile());
+        reader.out_shape_tiled = sym(&[1, 1, 128]);
+        reader.tensor_shape_tiled = sym(&[1, 1, 1, 128]);
+        reader.stride_tiled = sym(&[0, 128, 1]);
+        reader.meta.out_shape = Some(sym(&[1, 1, 1, 128]));
+        let output = reader.output;
+        let id = reader.id;
+        let graph: Vec<Box<dyn Node>> = vec![Box::new(reader)];
+        let lowered = collect(&graph, &[0], &HashMap::from([(output, 3)]),
+            &HashMap::new(), &HashMap::new(), 0, 16);
+        let BsvIo::Stream(c) = &lowered[&id] else { panic!("expected stream") };
+        assert_eq!(c.shape, [1, 1, 1, 128]);
+        assert_eq!(c.shape.iter().product::<usize>(), 128);
+        assert_eq!(c.stride[0], "0");
+        assert_eq!(c.stride[3], "(1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))");
+        assert_eq!(c.file, 28);
+        assert_eq!(c.base, "0");
+        // Independent mixed-radix walk: leading singleton adds one level only
+        // at the whole-stream boundary, with exactly the same byte addresses.
+        fn trace(shape: &[usize], stride: &[usize]) -> Vec<(usize, usize)> {
+            (0..shape.iter().product()).map(|mut index| {
+                let mut address = 0; let mut stop = 0; let mut closing = true;
+                for (&extent, &step) in shape.iter().zip(stride).rev() {
+                    let coordinate = index % extent; index /= extent;
+                    address += coordinate * step;
+                    if closing && coordinate + 1 == extent { stop += 1; }
+                    else { closing = false; }
+                }
+                (address, stop)
+            }).collect()
+        }
+        let old = trace(&[1, 1, 128], &[0, 128 * 512, 512]);
+        let new = trace(&c.shape, &[0, 0, 128 * 512, 512]);
+        assert_eq!(old.iter().map(|x|x.0).collect::<Vec<_>>(), new.iter().map(|x|x.0).collect::<Vec<_>>());
+        assert_eq!(new[..127], old[..127]);
+        assert_eq!(old[127].1, 3);
+        assert_eq!(new[127].1, 4);
+    }
+
+    #[test]
+    fn linear_declared_rank_shifts_ragged_flags_without_inventing_axes() {
+        let BsvIo::Stream(mut c) = fixtures().remove(1) else { panic!() };
+        let original = c.clone();
+        preserve_declared_linear_rank(&mut c, None);
+        assert_eq!(c.shape, original.shape);
+        preserve_declared_linear_rank(&mut c, Some(&sym(&[2, 1, 3])));
+        assert_eq!(c.shape, original.shape);
+        preserve_declared_linear_rank(&mut c, Some(&sym(&[1, 2, 1, 3])));
+        assert_eq!(c.ragged, [false, true, false, false]);
+        assert_eq!(c.stride[1..], original.stride);
+    }
+
+    #[test]
+    #[should_panic(expected = "disagrees with address walk")]
+    fn linear_declared_rank_rejects_non_singleton_expansion() {
+        let BsvIo::Stream(mut c) = fixtures().remove(0) else { panic!() };
+        preserve_declared_linear_rank(&mut c, Some(&sym(&[2, 2, 1, 3])));
     }
 
     #[test]

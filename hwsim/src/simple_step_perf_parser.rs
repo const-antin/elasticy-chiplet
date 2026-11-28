@@ -1737,22 +1737,13 @@ fn parse_to_nodes_graph_inner(
                 };
 
 
-                let mut ts_tiled = load.tensor_shape_tiled.clone();
-                let mut os_tiled = load.out_shape_tiled.clone();
-                let mut stride_tiled = load.stride.clone();
-                // Source streams include invocation axes that are absent from
-                // the underlying tensor walk. Preserve singleton invocations in
-                // the hardware walk too: otherwise its final stop token is one
-                // level below the shape used by Flatten and RepeatRef lowering.
-                let stream_shape = dim_shapes_to_sym(&operation.out_stream_shape);
-                let outer_dims = stream_shape.len().saturating_sub(os_tiled.len());
-                if outer_dims > 0 {
-                    assert!(stream_shape[..outer_dims].iter().all(|d| *d == SymTileDim::Static(1)),
-                        "linear reader {} has non-singleton invocation axes", operation.id);
-                    ts_tiled.splice(0..0, std::iter::repeat(1).take(outer_dims));
-                    os_tiled.splice(0..0, std::iter::repeat(1).take(outer_dims));
-                    stride_tiled.splice(0..0, std::iter::repeat(0).take(outer_dims));
-                }
+                // Match the native LinearOffChipLoad token contract: stop levels
+                // come from out_shape_tiled, not the frontend's leading shape
+                // metadata. Inventing an invocation axis here adds a stop level
+                // to constants that reconstructed streams do not have.
+                let ts_tiled = load.tensor_shape_tiled.clone();
+                let os_tiled = load.out_shape_tiled.clone();
+                let stride_tiled = load.stride.clone();
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
@@ -2506,31 +2497,33 @@ fn parse_to_nodes_graph_inner(
                     .collect();
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                reassemble.switch_cycles.iter().for_each(|&cycle| {
-                    assert_eq!(cycle, 1, "StaticReassemble expects switch_cycle to be 1, got {:?}", reassemble.switch_cycles[0]);
-                });
-
                 let switch_cycles: Vec<usize> = if reassemble.switch_cycles.is_empty() {
                     vec![1; input_channels.len()]
                 } else {
                     reassemble.switch_cycles.iter().map(|&c| c as usize).collect()
                 };
+                assert_eq!(switch_cycles.len(), input_channels.len(), "one count per lane required");
+                assert!(switch_cycles.iter().all(|&n| (1..=255).contains(&n)),
+                        "deparallelize boundary counts must fit nonzero UInt#(8)");
 
+                // StepDeparallelize clips every data stop to merge_rank, even
+                // the final tile. StaticReassemble promises a complete shaped
+                // stream: restore its terminal boundary once, after the N:1
+                // End join. This is stream closure, not an extra tensor axis.
+                // Without it the Llama norm->QKV assembly loses one level and
+                // repeated activations end at st=4 while weights end at st=5.
                 let merged_body = ChannelID::new();
+                let dtype = to_symbolic(&reassemble.input_dtype);
                 nodes.push(Box::new(StepDeparallelize::new_with_tile_size(
                     input_channels,
                     merged_body,
-                    reassemble.merge_rank as usize, // rank
+                    reassemble.merge_rank as usize,
                     switch_cycles,
-                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                    dtype.clone(),
                     None,
                 )));
-                // StepDeparallelize deliberately clips all outer stop levels.
-                // StaticReassemble reconstructs a complete frontend stream, so
-                // restore its final outer boundary after both lanes have ended.
                 nodes.push(Box::new(PromoteOuter::new_with_tile_size(
-                    vec![merged_body], output_channel,
-                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                    vec![merged_body], output_channel, dtype,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile)) => {
@@ -6394,7 +6387,7 @@ mod test {
         use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
         let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
             row_size: Some(f32::RowSize::RowStatic(1)),
-            col_size: Some(f32::ColSize::ColStatic(1)),
+            col_size: Some(f32::ColSize::ColStatic(64)),
         })) });
         let source = |id| Operation { id, parallel_factor: 1,
             op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
@@ -6412,13 +6405,15 @@ mod test {
             Operation { id: 3, parallel_factor: 1,
                 op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
                     input_id: 2, stream_idx: Some(0), tensor_shape_tiled: vec![4],
-                    tile_row: 1, tile_col: 1, dtype, par_dispatch: 1, store_path: None,
+                    tile_row: 1, tile_col: 64, dtype, par_dispatch: 1, store_path: None,
                 })), ..Default::default() },
         ] };
         let nodes = parse_to_nodes_graph(&graph);
         let merge = nodes.iter().find_map(|n| n.as_any().downcast_ref::<StepDeparallelize>()).unwrap();
         let outer = nodes.iter().find_map(|n| n.as_any().downcast_ref::<PromoteOuter>()).unwrap();
         let writer = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AddressWriter>()).unwrap();
+        assert_eq!(merge.get_tile_size(), Some([SymTileDim::Static(1), SymTileDim::Static(64)]));
+        assert_eq!(outer.get_tile_size(), merge.get_tile_size());
         assert_eq!(merge.rank, 0); // clipping semantics stay unchanged
         assert_eq!(outer.get_inputs(), merge.get_outputs());
         assert_eq!(writer.get_inputs(), outer.get_outputs());
@@ -6426,16 +6421,15 @@ mod test {
     }
 
     #[test]
-    fn linear_reader_preserves_singleton_invocation_boundary() {
+    fn linear_reader_matches_native_boundary() {
         use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
         let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
             row_size: Some(f32::RowSize::RowStatic(16)),
             col_size: Some(f32::ColSize::ColStatic(16)),
         })) });
-        // The tensor has five axes; the source stream has a sixth invocation
-        // axis. A downstream Flatten(rank=5) must remove that invocation,
-        // not the batch boundary. Singleton axes must survive even though
-        // adding them leaves the number of tiles and addresses unchanged.
+        // Address geometry follows the native five-axis walk. A separately
+        // declared singleton invocation must not be inserted into that walk;
+        // BSV emission restores the declared boundary once after axis alignment.
         for with_invocation in [false, true] {
             let mut shape = vec![16, 1, 1, 1, 1];
             if with_invocation { shape.insert(0, 1); }
@@ -6458,11 +6452,13 @@ mod test {
             ] };
             let nodes = parse_to_nodes_graph(&graph);
             let reader = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AddressReader>()).unwrap();
-            let expected: Vec<_> = shape.iter().map(|&d| SymTileDim::Static(d as usize)).collect();
+            let expected = vec![SymTileDim::Static(16), SymTileDim::Static(1),
+                SymTileDim::Static(1), SymTileDim::Static(1), SymTileDim::Static(1)];
             assert_eq!(reader.out_shape_tiled, expected);
             assert_eq!(reader.tensor_shape_tiled, expected);
             assert_eq!(reader.stride_tiled.len(), expected.len());
-            if with_invocation { assert_eq!(reader.stride_tiled[0], SymTileDim::Static(0)); }
+            assert_eq!(reader.stride_tiled, vec![SymTileDim::Static(1), SymTileDim::Static(1),
+                SymTileDim::Static(1), SymTileDim::Static(16), SymTileDim::Static(1)]);
         }
     }
 

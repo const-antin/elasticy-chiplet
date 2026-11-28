@@ -214,9 +214,10 @@ mod default_group_tests {
         for (i, t) in types.iter().enumerate() {
             let node: Box<dyn Node> = match t {
                 NodeType::PMU => {
-                    let mut b = nodes::Bufferize::new(ch[i], ChannelID::new(), 1);
-                    b.data_outputs = vec![ch[i+1]]; b.token_requests.clear();
-                    b.token_outputs.clear(); b.passthrough = true; b.size_hint = Some(1);
+                    let token = ChannelID::new();
+                    let mut b = nodes::Bufferize::new(ch[i], token, 1);
+                    b.data_outputs = vec![ch[i+1]]; b.token_requests = vec![token];
+                    b.passthrough = true; b.size_hint = Some(1);
                     Box::new(b)
                 },
                 NodeType::Meta => Box::new(nodes::Broadcast::new(ch[i], vec![ch[i+1]])),
