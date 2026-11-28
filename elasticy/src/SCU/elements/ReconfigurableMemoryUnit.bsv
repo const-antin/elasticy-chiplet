@@ -136,6 +136,24 @@ module mkMemoryUnit#(
     Bit#(4) stage_position,
     Vector#(NUM_DIRS, Bool) neighbor_flags
 ) (MemoryUnit);
+    let unit <- mkMemoryUnitWithPoolPolicy(input_fifos, output_fifos, my_id,
+        x, y, stage_position, neighbor_flags, True);
+    return unit;
+endmodule
+
+// IO-group prefetch shares this SRAM with older execution. Fixed warm-up pools
+// would hold empty pages away from the independent load scheduler. Use the
+// existing general allocator there; ordinary/MMU groups retain their pool.
+module mkMemoryUnitWithPoolPolicy#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) input_fifos,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Int#(32) x,
+    Int#(32) y,
+    Bit#(4) stage_position,
+    Vector#(NUM_DIRS, Bool) neighbor_flags,
+    Bool allowSmallPool
+) (MemoryUnit);
 
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
     Reg#(Bool) rg_pmu_config_pending <- mkReg(False);
@@ -695,7 +713,7 @@ module mkMemoryUnit#(
                         && buff.repeat_cfg.count == 0;
                     UInt#(64) unit_limit = zeroExtend(unit_count) * zeroExtend(unit);
                     capacity = SynthPMUCapacityConfig {
-                        limit: useSmallPool(buff) ? smallPoolSlots(buff)
+                        limit: (allowSmallPool && useSmallPool(buff)) ? smallPoolSlots(buff)
                             : (unit_limit > zeroExtend(UInt#(32)'(maxBound)) ? maxBound : truncate(unit_limit)),
                         unit: unit,
                         tiles: tile_capacity,
@@ -703,7 +721,7 @@ module mkMemoryUnit#(
                         accum: !buff.passthrough && isValid(buff.accum_rank),
                         exempt: buff.passthrough || external_accum,
                         refunds: !external_accum,
-                        pool: useSmallPool(buff) };
+                        pool: (allowSmallPool && useSmallPool(buff)) };
                     rg_passthrough_mode  <= buff.passthrough;
                     rg_pt_bypass_armed <= buff.passthrough;
                     rank             <= buff.rank;
@@ -760,7 +778,7 @@ module mkMemoryUnit#(
         Bool pmu_passthrough = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
             pmu_passthrough = b2.passthrough;
-            small_pool = useSmallPool(b2);
+            small_pool = allowSmallPool && useSmallPool(b2);
             small_length = b2.size_hint;
             small_repeats = max(1, b2.repeat_cfg.count);
             small_slots = smallPoolSlots(b2);

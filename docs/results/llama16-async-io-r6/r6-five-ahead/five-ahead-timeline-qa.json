@@ -1,0 +1,13 @@
+{
+  "visual_inspection_passed": true,
+  "verified": [
+    "all B-F request and store rows visible",
+    "A execution configuration marker at 2005",
+    "output bars explicitly marked as context ownership",
+    "native-test scope in title",
+    "no clipped labels or legend"
+  ],
+  "png_sha256": "5a7ad3699532b6850726e8ea2aa76cfd0a3910010e681d5fb58de4e3645f209a",
+  "pdf_sha256": "366bc7d113286f67118e251c112865090125349b6110f1cf9165ded93410e36e",
+  "scope": "Same-phase native test; not full Llama MBU or completion evidence."
+}

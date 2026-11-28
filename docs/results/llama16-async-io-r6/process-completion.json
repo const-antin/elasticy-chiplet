@@ -1,0 +1,15 @@
+{
+  "checked_utc": "2026-11-28T10:43:18.151588+00:00",
+  "remote_ps_pids": [
+    2691400,
+    2691417,
+    2699702,
+    2710762
+  ],
+  "remote_ps_exit_code": 1,
+  "remote_ps_output": "",
+  "meaning": "SSH succeeded; ps found none of the four known campaign processes.",
+  "local_plot_session": 42241,
+  "local_plot_exit_code": 0,
+  "local_collection_exit_code": 0
+}

@@ -1,0 +1,1445 @@
+ASYNC_CREDIT cc=1 file=0 reading=0 writing=0 read_credits=0 write_credits=0 permitted=0
+write_config id 0 [SCHED_CONFIG] loc=(1,0) type=0 sid=0 slot=0 order=0 ready=0 bits=5d55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555550040aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000004000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000010000000000000000000100000000fc000000f8000000f4000000f0000000ec000000e8000000e4000000e0000000dc000000d8000000d4000000d0000000cc000000c8000000c4000000c0000000bc000000b8000000b4000000b0000000ac000000a8000000a4000000a00000009c0000009800000094000000900000008c0000008800000084000000800000007c0000007800000074000000700000006c0000006800000064000000600000005c0000005800000054000000500000004c0000004800000044000000400000003c0000003800000034000000300000002c0000002800000024000000200000001c0000001800000014000000100000000c00000008000000054aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa955555555555555555555555555555555555555555555555555555555555555555555555555555555552aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa810000040000004855280004455555555555555551000002aaaaaaa8aaaaaaaa2aaaaaaaa005240818200
+write_config id 1 [SCHED_CONFIG] loc=(1,0) type=0 sid=1 slot=1 order=1 ready=1 bits=dd55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555550080aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000004000000000000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000088000000400000000000000000100000000fc000000f8000000f4000000f0000000ec000000e8000000e4000000e0000000dc000000d8000000d4000000d0000000cc000000c8000000c4000000c0000000bc000000b8000000b4000000b0000000ac000000a8000000a4000000a00000009c0000009800000094000000900000008c0000008800000084000000800000007c0000007800000074000000700000006c0000006800000064000000600000005c0000005800000054000000500000004c0000004800000044000000400000003c0000003800000034000000300000002c0000002800000024000000200000001c0000001800000014000000100000000c00000008000000054aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa955555555555555555555555555555555555555555555555555555555555555555555555555555555552aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa810000040000004855280004455555555555555551000112aaaaaaa8aaaaaaaa2aaaaaaaa005440818201
+write_config id 2 [SCHED_CONFIG] loc=(1,0) type=0 sid=2 slot=2 order=2 ready=1 bits=dd55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555550080aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000040000000000000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c8000000400000000000000000100000000fc000000f8000000f4000000f0000000ec000000e8000000e4000000e0000000dc000000d8000000d4000000d0000000cc000000c8000000c4000000c0000000bc000000b8000000b4000000b0000000ac000000a8000000a4000000a00000009c0000009800000094000000900000008c0000008800000084000000800000007c0000007800000074000000700000006c0000006800000064000000600000005c0000005800000054000000500000004c0000004800000044000000400000003c0000003800000034000000300000002c0000002800000024000000200000001c0000001800000014000000100000000c00000008000000054aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa955555555555555555555555555555555555555555555555555555555555555555555555555555555552aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa810000040000004855280004455555555555555551000212aaaaaaa8aaaaaaaa2aaaaaaaa005640818202
+ASYNC_ISSUE_START cc=6 file=0 sid=1 phase=1 pending=1 running=0 request_ready=0 permitted=0 grant_phase=255
+ASYNC_ISSUE cc=7 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=0 window=256 pre_request_ready=1 permitted=0 grant_phase=255
+SCHED_NOTFIN loc=(1,0) busy=0 readyNE=0 ow=2 promote=0
+ASYNC_ISSUE cc=10 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=0 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+[AR_TRACE CC:10 file_path_id:0 address:136 bits:64]
+ASYNC_ISSUE cc=11 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=1 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=10 ordinal=0
+DB_STATE cycle=11 config=1 event=input_config
+[AR_TRACE CC:11 file_path_id:0 address:144 bits:64]
+ASYNC_GROUP cc=12 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=0 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_ISSUE cc=12 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=2 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=11 ordinal=1
+[AR_TRACE CC:12 file_path_id:0 address:152 bits:64]
+ASYNC_ISSUE cc=13 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=3 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=12 ordinal=2
+[AR_TRACE CC:13 file_path_id:0 address:160 bits:64]
+ASYNC_ISSUE cc=14 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=4 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=13 ordinal=3
+[AR_TRACE CC:14 file_path_id:0 address:168 bits:64]
+ASYNC_INPUT_CLOSE_READ cycle=14 ordinal=4
+[AR_TRACE CC:15 file_path_id:0 address:176 bits:64]
+ASYNC_ISSUE cc=16 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=5 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=15 ordinal=5
+[AR_TRACE CC:16 file_path_id:0 address:184 bits:64]
+ASYNC_ISSUE cc=17 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=6 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=16 ordinal=6
+[AR_TRACE CC:17 file_path_id:0 address:192 bits:64]
+ASYNC_ISSUE cc=18 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=7 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=17 ordinal=7
+[AR_TRACE CC:18 file_path_id:0 address:200 bits:64]
+ASYNC_ISSUE cc=19 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=8 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=18 ordinal=8
+[AR_TRACE CC:19 file_path_id:0 address:208 bits:64]
+ASYNC_ISSUE cc=20 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=9 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=19 ordinal=9
+[AR_TRACE CC:20 file_path_id:0 address:216 bits:64]
+ASYNC_ISSUE cc=21 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=10 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=20 ordinal=10
+[AR_TRACE CC:21 file_path_id:0 address:224 bits:64]
+ASYNC_ISSUE cc=22 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=11 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=21 ordinal=11
+[AR_TRACE CC:22 file_path_id:0 address:232 bits:64]
+ASYNC_ISSUE cc=23 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=12 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=22 ordinal=12
+[AR_TRACE CC:23 file_path_id:0 address:240 bits:64]
+ASYNC_ISSUE cc=24 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=13 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=23 ordinal=13
+[AR_TRACE CC:24 file_path_id:0 address:248 bits:64]
+ASYNC_ISSUE cc=25 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=14 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=24 ordinal=14
+[AR_TRACE CC:25 file_path_id:0 address:256 bits:64]
+ASYNC_ISSUE cc=26 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=15 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=25 ordinal=15
+[AR_TRACE CC:26 file_path_id:0 address:264 bits:64]
+ASYNC_ISSUE cc=27 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=16 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=26 ordinal=16
+[AR_TRACE CC:27 file_path_id:0 address:272 bits:64]
+ASYNC_ISSUE cc=28 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=17 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=27 ordinal=17
+[AR_TRACE CC:28 file_path_id:0 address:280 bits:64]
+ASYNC_ISSUE cc=29 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=18 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=28 ordinal=18
+[AR_TRACE CC:29 file_path_id:0 address:288 bits:64]
+ASYNC_ISSUE cc=30 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=19 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=29 ordinal=19
+[AR_TRACE CC:30 file_path_id:0 address:296 bits:64]
+ASYNC_ISSUE cc=31 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=20 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=30 ordinal=20
+[AR_TRACE CC:31 file_path_id:0 address:304 bits:64]
+ASYNC_ISSUE cc=32 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=21 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=31 ordinal=21
+[AR_TRACE CC:32 file_path_id:0 address:312 bits:64]
+ASYNC_ISSUE cc=33 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=22 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=32 ordinal=22
+[AR_TRACE CC:33 file_path_id:0 address:320 bits:64]
+ASYNC_ISSUE cc=34 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=23 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=33 ordinal=23
+[AR_TRACE CC:34 file_path_id:0 address:328 bits:64]
+ASYNC_ISSUE cc=35 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=24 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=34 ordinal=24
+[AR_TRACE CC:35 file_path_id:0 address:336 bits:64]
+ASYNC_ISSUE cc=36 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=25 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=35 ordinal=25
+[AR_TRACE CC:36 file_path_id:0 address:344 bits:64]
+ASYNC_ISSUE cc=37 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=26 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=36 ordinal=26
+[AR_TRACE CC:37 file_path_id:0 address:352 bits:64]
+ASYNC_ISSUE cc=38 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=27 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=37 ordinal=27
+[AR_TRACE CC:38 file_path_id:0 address:360 bits:64]
+ASYNC_ISSUE cc=39 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=28 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=38 ordinal=28
+[AR_TRACE CC:39 file_path_id:0 address:368 bits:64]
+ASYNC_ISSUE cc=40 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=29 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=39 ordinal=29
+[AR_TRACE CC:40 file_path_id:0 address:376 bits:64]
+ASYNC_ISSUE cc=41 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=30 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=40 ordinal=30
+[AR_TRACE CC:41 file_path_id:0 address:384 bits:64]
+ASYNC_ISSUE cc=42 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=31 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=41 ordinal=31
+[AR_TRACE CC:42 file_path_id:0 address:392 bits:64]
+ASYNC_ISSUE cc=43 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=32 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=42 ordinal=32
+[AR_TRACE CC:43 file_path_id:0 address:400 bits:64]
+ASYNC_ISSUE cc=44 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=33 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=43 ordinal=33
+[AR_TRACE CC:44 file_path_id:0 address:408 bits:64]
+ASYNC_ISSUE cc=45 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=34 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=44 ordinal=34
+[AR_TRACE CC:45 file_path_id:0 address:416 bits:64]
+ASYNC_ISSUE cc=46 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=35 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=45 ordinal=35
+[AR_TRACE CC:46 file_path_id:0 address:424 bits:64]
+ASYNC_ISSUE cc=47 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=36 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=46 ordinal=36
+[AR_TRACE CC:47 file_path_id:0 address:432 bits:64]
+ASYNC_ISSUE cc=48 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=37 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=47 ordinal=37
+[AR_TRACE CC:48 file_path_id:0 address:440 bits:64]
+ASYNC_ISSUE cc=49 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=38 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=48 ordinal=38
+[AR_TRACE CC:49 file_path_id:0 address:448 bits:64]
+ASYNC_ISSUE cc=50 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=39 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=49 ordinal=39
+[AR_TRACE CC:50 file_path_id:0 address:456 bits:64]
+ASYNC_ISSUE cc=51 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=40 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=50 ordinal=40
+[AR_TRACE CC:51 file_path_id:0 address:464 bits:64]
+ASYNC_ISSUE cc=52 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=41 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=51 ordinal=41
+[AR_TRACE CC:52 file_path_id:0 address:472 bits:64]
+ASYNC_ISSUE cc=53 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=42 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=52 ordinal=42
+[AR_TRACE CC:53 file_path_id:0 address:480 bits:64]
+ASYNC_ISSUE cc=54 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=43 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=53 ordinal=43
+[AR_TRACE CC:54 file_path_id:0 address:488 bits:64]
+ASYNC_ISSUE cc=55 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=44 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=54 ordinal=44
+[AR_TRACE CC:55 file_path_id:0 address:496 bits:64]
+ASYNC_ISSUE cc=56 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=45 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=55 ordinal=45
+[AR_TRACE CC:56 file_path_id:0 address:504 bits:64]
+ASYNC_ISSUE cc=57 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=46 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=56 ordinal=46
+[AR_TRACE CC:57 file_path_id:0 address:512 bits:64]
+ASYNC_ISSUE cc=58 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=47 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=57 ordinal=47
+[AR_TRACE CC:58 file_path_id:0 address:520 bits:64]
+ASYNC_ISSUE cc=59 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=48 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=58 ordinal=48
+[AR_TRACE CC:59 file_path_id:0 address:528 bits:64]
+ASYNC_ISSUE cc=60 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=49 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=59 ordinal=49
+[AR_TRACE CC:60 file_path_id:0 address:536 bits:64]
+ASYNC_ISSUE cc=61 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=50 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=60 ordinal=50
+[AR_TRACE CC:61 file_path_id:0 address:544 bits:64]
+ASYNC_ISSUE cc=62 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=51 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=61 ordinal=51
+[AR_TRACE CC:62 file_path_id:0 address:552 bits:64]
+ASYNC_ISSUE cc=63 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=52 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=62 ordinal=52
+[AR_TRACE CC:63 file_path_id:0 address:560 bits:64]
+ASYNC_ISSUE cc=64 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=53 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=63 ordinal=53
+[AR_TRACE CC:64 file_path_id:0 address:568 bits:64]
+ASYNC_ISSUE cc=65 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=54 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=64 ordinal=54
+[AR_TRACE CC:65 file_path_id:0 address:576 bits:64]
+ASYNC_ISSUE cc=66 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=55 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=65 ordinal=55
+[AR_TRACE CC:66 file_path_id:0 address:584 bits:64]
+ASYNC_ISSUE cc=67 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=56 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=66 ordinal=56
+[AR_TRACE CC:67 file_path_id:0 address:592 bits:64]
+ASYNC_ISSUE cc=68 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=57 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=67 ordinal=57
+[AR_TRACE CC:68 file_path_id:0 address:600 bits:64]
+ASYNC_ISSUE cc=69 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=58 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=68 ordinal=58
+[AR_TRACE CC:69 file_path_id:0 address:608 bits:64]
+ASYNC_ISSUE cc=70 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=59 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=69 ordinal=59
+[AR_TRACE CC:70 file_path_id:0 address:616 bits:64]
+ASYNC_ISSUE cc=71 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=60 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=70 ordinal=60
+[AR_TRACE CC:71 file_path_id:0 address:624 bits:64]
+ASYNC_ISSUE cc=72 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=61 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=71 ordinal=61
+[AR_TRACE CC:72 file_path_id:0 address:632 bits:64]
+ASYNC_ISSUE cc=73 file=0 sid=1 phase=1 active=1 pending=1 metadata=1 occupied=62 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=72 ordinal=62
+[AR_TRACE CC:73 file_path_id:0 address:640 bits:64]
+ASYNC_ISSUE cc=74 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=64 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=73 ordinal=63
+[AR_TRACE CC:74 file_path_id:0 address:200 bits:64]
+ASYNC_ISSUE cc=75 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=65 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=74 ordinal=64
+[AR_TRACE CC:75 file_path_id:0 address:208 bits:64]
+ASYNC_ISSUE cc=76 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=66 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=75 ordinal=65
+[AR_TRACE CC:76 file_path_id:0 address:216 bits:64]
+ASYNC_ISSUE cc=77 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=67 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=76 ordinal=66
+[AR_TRACE CC:77 file_path_id:0 address:224 bits:64]
+ASYNC_ISSUE cc=78 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=68 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=77 ordinal=67
+[AR_TRACE CC:78 file_path_id:0 address:232 bits:64]
+ASYNC_ISSUE cc=79 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=69 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=78 ordinal=68
+[AR_TRACE CC:79 file_path_id:0 address:240 bits:64]
+ASYNC_ISSUE cc=80 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=70 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=79 ordinal=69
+[AR_TRACE CC:80 file_path_id:0 address:248 bits:64]
+ASYNC_ISSUE cc=81 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=71 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=80 ordinal=70
+[AR_TRACE CC:81 file_path_id:0 address:256 bits:64]
+ASYNC_ISSUE cc=82 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=72 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=81 ordinal=71
+[AR_TRACE CC:82 file_path_id:0 address:264 bits:64]
+ASYNC_ISSUE cc=83 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=73 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=82 ordinal=72
+[AR_TRACE CC:83 file_path_id:0 address:272 bits:64]
+ASYNC_ISSUE cc=84 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=74 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=83 ordinal=73
+[AR_TRACE CC:84 file_path_id:0 address:280 bits:64]
+ASYNC_ISSUE cc=85 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=75 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=84 ordinal=74
+[AR_TRACE CC:85 file_path_id:0 address:288 bits:64]
+ASYNC_ISSUE cc=86 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=76 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=85 ordinal=75
+[AR_TRACE CC:86 file_path_id:0 address:296 bits:64]
+ASYNC_ISSUE cc=87 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=77 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=86 ordinal=76
+[AR_TRACE CC:87 file_path_id:0 address:304 bits:64]
+ASYNC_ISSUE cc=88 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=78 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=87 ordinal=77
+[AR_TRACE CC:88 file_path_id:0 address:312 bits:64]
+ASYNC_ISSUE cc=89 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=79 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=88 ordinal=78
+[AR_TRACE CC:89 file_path_id:0 address:320 bits:64]
+ASYNC_ISSUE cc=90 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=80 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=89 ordinal=79
+[AR_TRACE CC:90 file_path_id:0 address:328 bits:64]
+ASYNC_ISSUE cc=91 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=81 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=90 ordinal=80
+[AR_TRACE CC:91 file_path_id:0 address:336 bits:64]
+ASYNC_ISSUE cc=92 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=82 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=91 ordinal=81
+[AR_TRACE CC:92 file_path_id:0 address:344 bits:64]
+ASYNC_ISSUE cc=93 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=83 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=92 ordinal=82
+[AR_TRACE CC:93 file_path_id:0 address:352 bits:64]
+ASYNC_ISSUE cc=94 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=84 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=93 ordinal=83
+[AR_TRACE CC:94 file_path_id:0 address:360 bits:64]
+ASYNC_ISSUE cc=95 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=85 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=94 ordinal=84
+[AR_TRACE CC:95 file_path_id:0 address:368 bits:64]
+ASYNC_ISSUE cc=96 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=86 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=95 ordinal=85
+[AR_TRACE CC:96 file_path_id:0 address:376 bits:64]
+ASYNC_ISSUE cc=97 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=87 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=96 ordinal=86
+[AR_TRACE CC:97 file_path_id:0 address:384 bits:64]
+ASYNC_ISSUE cc=98 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=88 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=97 ordinal=87
+[AR_TRACE CC:98 file_path_id:0 address:392 bits:64]
+ASYNC_ISSUE cc=99 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=89 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=98 ordinal=88
+[AR_TRACE CC:99 file_path_id:0 address:400 bits:64]
+ASYNC_ISSUE cc=100 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=90 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=99 ordinal=89
+[AR_TRACE CC:100 file_path_id:0 address:408 bits:64]
+ASYNC_ISSUE cc=101 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=91 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=100 ordinal=90
+[AR_TRACE CC:101 file_path_id:0 address:416 bits:64]
+ASYNC_ISSUE cc=102 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=92 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=101 ordinal=91
+[AR_TRACE CC:102 file_path_id:0 address:424 bits:64]
+ASYNC_ISSUE cc=103 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=93 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=102 ordinal=92
+[AR_TRACE CC:103 file_path_id:0 address:432 bits:64]
+ASYNC_ISSUE cc=104 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=94 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=103 ordinal=93
+[AR_TRACE CC:104 file_path_id:0 address:440 bits:64]
+ASYNC_ISSUE cc=105 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=95 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=104 ordinal=94
+[AR_TRACE CC:105 file_path_id:0 address:448 bits:64]
+ASYNC_ISSUE cc=106 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=96 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=105 ordinal=95
+[AR_TRACE CC:106 file_path_id:0 address:456 bits:64]
+ASYNC_ISSUE cc=107 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=97 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=106 ordinal=96
+[AR_TRACE CC:107 file_path_id:0 address:464 bits:64]
+ASYNC_ISSUE cc=108 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=98 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=107 ordinal=97
+[AR_TRACE CC:108 file_path_id:0 address:472 bits:64]
+ASYNC_ISSUE cc=109 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=99 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=108 ordinal=98
+[AR_TRACE CC:109 file_path_id:0 address:480 bits:64]
+ASYNC_ISSUE cc=110 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=100 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=109 ordinal=99
+[AR_TRACE CC:110 file_path_id:0 address:488 bits:64]
+ASYNC_ISSUE cc=111 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=101 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=110 ordinal=100
+[AR_TRACE CC:111 file_path_id:0 address:496 bits:64]
+ASYNC_ISSUE cc=112 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=102 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=111 ordinal=101
+[AR_TRACE CC:112 file_path_id:0 address:504 bits:64]
+ASYNC_ISSUE cc=113 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=103 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=112 ordinal=102
+[AR_TRACE CC:113 file_path_id:0 address:512 bits:64]
+ASYNC_ISSUE cc=114 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=104 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=113 ordinal=103
+[AR_TRACE CC:114 file_path_id:0 address:520 bits:64]
+ASYNC_ISSUE cc=115 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=105 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=114 ordinal=104
+[AR_TRACE CC:115 file_path_id:0 address:528 bits:64]
+ASYNC_ISSUE cc=116 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=106 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=115 ordinal=105
+[AR_TRACE CC:116 file_path_id:0 address:536 bits:64]
+ASYNC_ISSUE cc=117 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=107 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=116 ordinal=106
+[AR_TRACE CC:117 file_path_id:0 address:544 bits:64]
+ASYNC_ISSUE cc=118 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=108 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=117 ordinal=107
+[AR_TRACE CC:118 file_path_id:0 address:552 bits:64]
+ASYNC_ISSUE cc=119 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=109 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=118 ordinal=108
+[AR_TRACE CC:119 file_path_id:0 address:560 bits:64]
+ASYNC_ISSUE cc=120 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=110 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=119 ordinal=109
+[AR_TRACE CC:120 file_path_id:0 address:568 bits:64]
+ASYNC_ISSUE cc=121 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=111 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=120 ordinal=110
+[AR_TRACE CC:121 file_path_id:0 address:576 bits:64]
+ASYNC_ISSUE cc=122 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=112 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=121 ordinal=111
+[AR_TRACE CC:122 file_path_id:0 address:584 bits:64]
+ASYNC_ISSUE cc=123 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=113 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=122 ordinal=112
+[AR_TRACE CC:123 file_path_id:0 address:592 bits:64]
+ASYNC_ISSUE cc=124 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=114 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=123 ordinal=113
+[AR_TRACE CC:124 file_path_id:0 address:600 bits:64]
+ASYNC_ISSUE cc=125 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=115 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=124 ordinal=114
+[AR_TRACE CC:125 file_path_id:0 address:608 bits:64]
+ASYNC_ISSUE cc=126 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=116 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=125 ordinal=115
+[AR_TRACE CC:126 file_path_id:0 address:616 bits:64]
+ASYNC_ISSUE cc=127 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=117 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=126 ordinal=116
+[AR_TRACE CC:127 file_path_id:0 address:624 bits:64]
+ASYNC_ISSUE cc=128 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=118 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=127 ordinal=117
+[AR_TRACE CC:128 file_path_id:0 address:632 bits:64]
+ASYNC_ISSUE cc=129 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=119 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=128 ordinal=118
+ASYNC_SRAM cc=129 x=0 y=2 write=0 issue=0 released=0 mapped=00000000000000000000000000000000 free_sets=128 sets=128 setup=0 closed=0
+ASYNC_ALLOC cc=129 x=0 y=2 configured=0 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=0 small_length=2 small_store_index=0 next_reserved=0 next_index=0 prefetch_reserved=0
+[AR_TRACE CC:129 file_path_id:0 address:640 bits:64]
+ASYNC_ISSUE cc=130 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=120 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=129 ordinal=119
+ASYNC_SRAM cc=130 x=0 y=2 write=0 issue=0 released=0 mapped=00000000000000000000000000000001 free_sets=127 sets=128 setup=0 closed=0
+[AR_TRACE CC:130 file_path_id:0 address:648 bits:64]
+ASYNC_ISSUE cc=131 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=121 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=130 ordinal=120
+ASYNC_SRAM cc=131 x=0 y=2 write=0 issue=0 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=131 config=1 port=0 end=0 occupied=0
+[AR_TRACE CC:131 file_path_id:0 address:656 bits:64]
+ASYNC_GROUP cc=132 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=1 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_INPUT_CLOSE_READ cycle=131 ordinal=121
+ASYNC_SRAM cc=132 x=0 y=2 write=1 issue=0 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=132 config=1 port=0 end=0 occupied=1
+[AR_TRACE CC:132 file_path_id:0 address:664 bits:64]
+ASYNC_GROUP cc=133 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=2 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_INPUT_CLOSE_READ cycle=132 ordinal=122
+ASYNC_SRAM cc=133 x=0 y=2 write=2 issue=1 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=133 config=1 port=0 end=0 occupied=2
+[AR_TRACE CC:133 file_path_id:0 address:672 bits:64]
+ASYNC_GROUP cc=134 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=3 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_INPUT_CLOSE_READ cycle=133 ordinal=123
+ASYNC_SRAM cc=134 x=0 y=2 write=3 issue=2 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=134 config=1 port=0 end=0 occupied=3
+[AR_TRACE CC:134 file_path_id:0 address:680 bits:64]
+ASYNC_GROUP cc=135 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=4 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_INPUT_CLOSE_READ cycle=134 ordinal=124
+ASYNC_SRAM cc=135 x=0 y=2 write=4 issue=3 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=135 config=1 port=0 end=0 occupied=4
+[AR_TRACE CC:135 file_path_id:0 address:688 bits:64]
+ASYNC_GROUP cc=136 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=5 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_INPUT_CLOSE_READ cycle=135 ordinal=125
+ASYNC_SRAM cc=136 x=0 y=2 write=5 issue=4 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=136 config=1 port=0 end=0 occupied=5
+[AR_TRACE CC:136 file_path_id:0 address:696 bits:64]
+ASYNC_GROUP cc=137 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=6 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_ISSUE cc=137 file=0 sid=2 phase=1 active=1 pending=1 metadata=1 occupied=121 window=256 pre_request_ready=1 permitted=1 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=136 ordinal=126
+ASYNC_SRAM cc=137 x=0 y=2 write=6 issue=4 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=137 config=1 port=0 end=0 occupied=6
+[AR_TRACE CC:137 file_path_id:0 address:704 bits:64]
+ASYNC_GROUP cc=138 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=7 closed=0 out_active=0 out_prefetched=0 want=1 grant=1
+ASYNC_ISSUE cc=138 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=122 window=256 pre_request_ready=0 permitted=0 grant_phase=1
+ASYNC_INPUT_CLOSE_READ cycle=137 ordinal=127
+ASYNC_SRAM cc=138 x=0 y=2 write=7 issue=4 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+DB_STORE cycle=138 config=1 port=0 end=0 occupied=7
+ASYNC_GROUP cc=139 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=8 closed=0 out_active=0 out_prefetched=0 want=0 grant=1
+ASYNC_ISSUE cc=139 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=121 window=256 pre_request_ready=0 permitted=0 grant_phase=1
+ASYNC_SRAM cc=139 x=0 y=2 write=8 issue=4 released=0 mapped=00000000000000000000000000000003 free_sets=126 sets=128 setup=0 closed=0
+ASYNC_GROUP cc=140 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=8 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=140 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=121 window=256 pre_request_ready=0 permitted=0 grant_phase=1
+ASYNC_SRAM cc=140 x=0 y=2 write=8 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=140 config=1 port=0 end=0 occupied=8
+ASYNC_GROUP cc=141 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=9 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=141 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=120 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=141 x=0 y=2 write=9 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=141 config=1 port=0 end=0 occupied=9
+ASYNC_GROUP cc=142 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=10 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=142 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=119 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=142 x=0 y=2 write=10 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=142 config=1 port=0 end=0 occupied=10
+ASYNC_GROUP cc=143 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=11 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=143 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=118 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=143 x=0 y=2 write=11 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=143 config=1 port=0 end=0 occupied=11
+ASYNC_GROUP cc=144 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=12 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=144 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=117 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=144 x=0 y=2 write=12 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=144 config=1 port=0 end=0 occupied=12
+ASYNC_GROUP cc=145 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=13 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=145 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=116 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=145 x=0 y=2 write=13 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=145 config=1 port=0 end=0 occupied=13
+ASYNC_GROUP cc=146 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=14 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=146 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=115 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=146 x=0 y=2 write=14 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=146 config=1 port=0 end=0 occupied=14
+ASYNC_GROUP cc=147 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=15 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=147 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=114 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=147 x=0 y=2 write=15 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+DB_STORE cycle=147 config=1 port=0 end=0 occupied=15
+ASYNC_GROUP cc=148 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=16 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=148 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=113 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=148 x=0 y=2 write=16 issue=4 released=0 mapped=00000000000000000000000000000007 free_sets=125 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=149 x=0 y=2 write=16 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=149 config=1 port=0 end=0 occupied=16
+ASYNC_GROUP cc=150 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=17 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=150 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=112 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=150 x=0 y=2 write=17 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=150 config=1 port=0 end=0 occupied=17
+ASYNC_GROUP cc=151 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=18 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=151 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=111 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=151 x=0 y=2 write=18 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=151 config=1 port=0 end=0 occupied=18
+ASYNC_GROUP cc=152 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=19 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=152 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=110 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=152 x=0 y=2 write=19 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=152 config=1 port=0 end=0 occupied=19
+ASYNC_GROUP cc=153 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=20 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=153 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=109 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=153 x=0 y=2 write=20 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=153 config=1 port=0 end=0 occupied=20
+ASYNC_GROUP cc=154 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=21 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=154 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=108 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=154 x=0 y=2 write=21 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=154 config=1 port=0 end=0 occupied=21
+ASYNC_GROUP cc=155 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=22 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=155 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=107 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=155 x=0 y=2 write=22 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=155 config=1 port=0 end=0 occupied=22
+ASYNC_GROUP cc=156 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=23 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=156 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=106 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=156 x=0 y=2 write=23 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+DB_STORE cycle=156 config=1 port=0 end=0 occupied=23
+ASYNC_GROUP cc=157 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=24 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=157 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=105 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=157 x=0 y=2 write=24 issue=4 released=0 mapped=0000000000000000000000000000000f free_sets=124 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=158 x=0 y=2 write=24 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=158 config=1 port=0 end=0 occupied=24
+ASYNC_GROUP cc=159 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=25 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=159 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=104 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=159 x=0 y=2 write=25 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=159 config=1 port=0 end=0 occupied=25
+ASYNC_GROUP cc=160 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=26 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=160 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=103 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=160 x=0 y=2 write=26 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=160 config=1 port=0 end=0 occupied=26
+ASYNC_GROUP cc=161 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=27 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=161 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=102 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=161 x=0 y=2 write=27 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=161 config=1 port=0 end=0 occupied=27
+ASYNC_GROUP cc=162 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=28 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=162 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=101 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=162 x=0 y=2 write=28 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=162 config=1 port=0 end=0 occupied=28
+ASYNC_GROUP cc=163 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=29 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=163 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=100 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=163 x=0 y=2 write=29 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=163 config=1 port=0 end=0 occupied=29
+ASYNC_GROUP cc=164 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=30 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=164 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=99 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=164 x=0 y=2 write=30 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=164 config=1 port=0 end=0 occupied=30
+ASYNC_GROUP cc=165 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=31 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=165 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=98 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=165 x=0 y=2 write=31 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+DB_STORE cycle=165 config=1 port=0 end=0 occupied=31
+ASYNC_GROUP cc=166 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=32 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=166 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=97 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=166 x=0 y=2 write=32 issue=4 released=0 mapped=0000000000000000000000000000001f free_sets=123 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=167 x=0 y=2 write=32 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=167 config=1 port=0 end=0 occupied=32
+ASYNC_GROUP cc=168 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=33 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=168 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=96 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=168 x=0 y=2 write=33 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=168 config=1 port=0 end=0 occupied=33
+ASYNC_GROUP cc=169 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=34 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=169 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=95 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=169 x=0 y=2 write=34 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=169 config=1 port=0 end=0 occupied=34
+ASYNC_GROUP cc=170 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=35 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=170 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=94 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=170 x=0 y=2 write=35 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=170 config=1 port=0 end=0 occupied=35
+ASYNC_GROUP cc=171 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=36 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=171 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=93 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=171 x=0 y=2 write=36 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=171 config=1 port=0 end=0 occupied=36
+ASYNC_GROUP cc=172 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=37 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=172 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=92 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=172 x=0 y=2 write=37 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=172 config=1 port=0 end=0 occupied=37
+ASYNC_GROUP cc=173 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=38 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=173 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=91 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=173 x=0 y=2 write=38 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=173 config=1 port=0 end=0 occupied=38
+ASYNC_GROUP cc=174 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=39 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=174 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=90 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=174 x=0 y=2 write=39 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+DB_STORE cycle=174 config=1 port=0 end=0 occupied=39
+ASYNC_GROUP cc=175 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=40 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=175 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=89 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=175 x=0 y=2 write=40 issue=4 released=0 mapped=0000000000000000000000000000003f free_sets=122 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=176 x=0 y=2 write=40 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=176 config=1 port=0 end=0 occupied=40
+ASYNC_GROUP cc=177 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=41 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=177 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=88 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=177 x=0 y=2 write=41 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=177 config=1 port=0 end=0 occupied=41
+ASYNC_GROUP cc=178 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=42 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=178 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=87 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=178 x=0 y=2 write=42 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=178 config=1 port=0 end=0 occupied=42
+ASYNC_GROUP cc=179 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=43 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=179 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=86 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=179 x=0 y=2 write=43 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=179 config=1 port=0 end=0 occupied=43
+ASYNC_GROUP cc=180 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=44 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=180 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=85 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=180 x=0 y=2 write=44 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=180 config=1 port=0 end=0 occupied=44
+ASYNC_GROUP cc=181 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=45 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=181 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=84 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=181 x=0 y=2 write=45 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=181 config=1 port=0 end=0 occupied=45
+ASYNC_GROUP cc=182 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=46 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=182 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=83 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=182 x=0 y=2 write=46 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=182 config=1 port=0 end=0 occupied=46
+ASYNC_GROUP cc=183 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=47 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=183 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=82 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=183 x=0 y=2 write=47 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+DB_STORE cycle=183 config=1 port=0 end=0 occupied=47
+ASYNC_GROUP cc=184 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=48 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=184 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=81 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=184 x=0 y=2 write=48 issue=4 released=0 mapped=0000000000000000000000000000007f free_sets=121 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=185 x=0 y=2 write=48 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=185 config=1 port=0 end=0 occupied=48
+ASYNC_GROUP cc=186 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=49 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=186 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=80 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=186 x=0 y=2 write=49 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=186 config=1 port=0 end=0 occupied=49
+ASYNC_GROUP cc=187 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=50 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=187 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=79 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=187 x=0 y=2 write=50 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=187 config=1 port=0 end=0 occupied=50
+ASYNC_GROUP cc=188 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=51 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=188 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=78 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=188 x=0 y=2 write=51 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=188 config=1 port=0 end=0 occupied=51
+ASYNC_GROUP cc=189 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=52 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=189 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=77 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=189 x=0 y=2 write=52 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=189 config=1 port=0 end=0 occupied=52
+ASYNC_GROUP cc=190 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=53 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=190 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=76 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=190 x=0 y=2 write=53 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=190 config=1 port=0 end=0 occupied=53
+ASYNC_GROUP cc=191 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=54 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=191 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=75 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=191 x=0 y=2 write=54 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=191 config=1 port=0 end=0 occupied=54
+ASYNC_GROUP cc=192 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=55 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=192 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=74 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=192 x=0 y=2 write=55 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+DB_STORE cycle=192 config=1 port=0 end=0 occupied=55
+ASYNC_GROUP cc=193 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=56 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=193 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=73 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=193 x=0 y=2 write=56 issue=4 released=0 mapped=000000000000000000000000000000ff free_sets=120 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=194 x=0 y=2 write=56 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=194 config=1 port=0 end=0 occupied=56
+ASYNC_GROUP cc=195 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=57 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=195 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=72 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=195 x=0 y=2 write=57 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=195 config=1 port=0 end=0 occupied=57
+ASYNC_GROUP cc=196 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=58 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=196 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=71 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=196 x=0 y=2 write=58 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=196 config=1 port=0 end=0 occupied=58
+ASYNC_GROUP cc=197 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=59 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=197 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=70 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=197 x=0 y=2 write=59 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=197 config=1 port=0 end=0 occupied=59
+ASYNC_GROUP cc=198 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=60 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=198 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=69 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=198 x=0 y=2 write=60 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=198 config=1 port=0 end=0 occupied=60
+ASYNC_GROUP cc=199 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=61 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=199 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=68 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=199 x=0 y=2 write=61 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=199 config=1 port=0 end=0 occupied=61
+ASYNC_GROUP cc=200 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=62 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=200 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=67 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=200 x=0 y=2 write=62 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=200 config=1 port=0 end=0 occupied=62
+ASYNC_GROUP cc=201 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=63 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=201 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=66 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=201 x=0 y=2 write=63 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=201 config=1 port=0 end=0 occupied=63
+ASYNC_GROUP cc=202 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=64 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=202 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=65 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=202 x=0 y=2 write=64 issue=4 released=0 mapped=000000000000000000000000000001ff free_sets=119 sets=128 setup=0 closed=0
+DB_STORE cycle=202 config=1 port=0 end=1 occupied=64
+ASYNC_GROUP cc=203 x=1 y=0 load_sid=1 out_sid=0 active=1 pending=1 started=1 occupied=64 closed=1 out_active=0 out_prefetched=0 want=0 grant=0
+DB_STATE cycle=203 config=1 event=input_closed
+ASYNC_ISSUE cc=203 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=64 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=203 x=0 y=2 write=64 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=204 x=1 y=0 load_sid=1 out_sid=0 active=0 pending=1 started=0 occupied=64 closed=1 out_active=0 out_prefetched=0 want=0 grant=0
+DB_STATE cycle=204 config=2 event=input_config
+ASYNC_GROUP cc=205 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=64 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_SRAM cc=205 x=0 y=2 write=64 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=205 config=2 port=0 end=0 occupied=64
+ASYNC_GROUP cc=206 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=65 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=206 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=63 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=206 x=0 y=2 write=65 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=206 config=2 port=0 end=0 occupied=65
+ASYNC_GROUP cc=207 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=66 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=207 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=62 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=207 x=0 y=2 write=66 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=207 config=2 port=0 end=0 occupied=66
+ASYNC_GROUP cc=208 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=67 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=208 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=61 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=208 x=0 y=2 write=67 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=208 config=2 port=0 end=0 occupied=67
+ASYNC_GROUP cc=209 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=68 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=209 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=60 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=209 x=0 y=2 write=68 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=209 config=2 port=0 end=0 occupied=68
+ASYNC_GROUP cc=210 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=69 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=210 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=59 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=210 x=0 y=2 write=69 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=210 config=2 port=0 end=0 occupied=69
+ASYNC_GROUP cc=211 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=70 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=211 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=58 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=211 x=0 y=2 write=70 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=211 config=2 port=0 end=0 occupied=70
+ASYNC_GROUP cc=212 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=71 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=212 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=57 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=212 x=0 y=2 write=71 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+DB_STORE cycle=212 config=2 port=0 end=0 occupied=71
+ASYNC_GROUP cc=213 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=72 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=213 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=56 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=213 x=0 y=2 write=72 issue=4 released=0 mapped=000000000000000000000000000003ff free_sets=118 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=214 x=0 y=2 write=72 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=214 config=2 port=0 end=0 occupied=72
+ASYNC_GROUP cc=215 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=73 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=215 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=55 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=215 x=0 y=2 write=73 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=215 config=2 port=0 end=0 occupied=73
+ASYNC_GROUP cc=216 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=74 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=216 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=54 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=216 x=0 y=2 write=74 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=216 config=2 port=0 end=0 occupied=74
+ASYNC_GROUP cc=217 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=75 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=217 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=53 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=217 x=0 y=2 write=75 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=217 config=2 port=0 end=0 occupied=75
+ASYNC_GROUP cc=218 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=76 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=218 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=52 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=218 x=0 y=2 write=76 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=218 config=2 port=0 end=0 occupied=76
+ASYNC_GROUP cc=219 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=77 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=219 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=51 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=219 x=0 y=2 write=77 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=219 config=2 port=0 end=0 occupied=77
+ASYNC_GROUP cc=220 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=78 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=220 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=50 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=220 x=0 y=2 write=78 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=220 config=2 port=0 end=0 occupied=78
+ASYNC_GROUP cc=221 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=79 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=221 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=49 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=221 x=0 y=2 write=79 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+DB_STORE cycle=221 config=2 port=0 end=0 occupied=79
+ASYNC_GROUP cc=222 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=80 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=222 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=48 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=222 x=0 y=2 write=80 issue=4 released=0 mapped=000000000000000000000000000007ff free_sets=117 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=223 x=0 y=2 write=80 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=223 config=2 port=0 end=0 occupied=80
+ASYNC_GROUP cc=224 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=81 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=224 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=47 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=224 x=0 y=2 write=81 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=224 config=2 port=0 end=0 occupied=81
+ASYNC_GROUP cc=225 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=82 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=225 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=46 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=225 x=0 y=2 write=82 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=225 config=2 port=0 end=0 occupied=82
+ASYNC_GROUP cc=226 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=83 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=226 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=45 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=226 x=0 y=2 write=83 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=226 config=2 port=0 end=0 occupied=83
+ASYNC_GROUP cc=227 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=84 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=227 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=44 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=227 x=0 y=2 write=84 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=227 config=2 port=0 end=0 occupied=84
+ASYNC_GROUP cc=228 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=85 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=228 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=43 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=228 x=0 y=2 write=85 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=228 config=2 port=0 end=0 occupied=85
+ASYNC_GROUP cc=229 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=86 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=229 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=42 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=229 x=0 y=2 write=86 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=229 config=2 port=0 end=0 occupied=86
+ASYNC_GROUP cc=230 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=87 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=230 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=41 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=230 x=0 y=2 write=87 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+DB_STORE cycle=230 config=2 port=0 end=0 occupied=87
+ASYNC_GROUP cc=231 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=88 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=231 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=40 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=231 x=0 y=2 write=88 issue=4 released=0 mapped=00000000000000000000000000000fff free_sets=116 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=232 x=0 y=2 write=88 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=232 config=2 port=0 end=0 occupied=88
+ASYNC_GROUP cc=233 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=89 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=233 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=39 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=233 x=0 y=2 write=89 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=233 config=2 port=0 end=0 occupied=89
+ASYNC_GROUP cc=234 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=90 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=234 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=38 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=234 x=0 y=2 write=90 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=234 config=2 port=0 end=0 occupied=90
+ASYNC_GROUP cc=235 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=91 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=235 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=37 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=235 x=0 y=2 write=91 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=235 config=2 port=0 end=0 occupied=91
+ASYNC_GROUP cc=236 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=92 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=236 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=36 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=236 x=0 y=2 write=92 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=236 config=2 port=0 end=0 occupied=92
+ASYNC_GROUP cc=237 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=93 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=237 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=35 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=237 x=0 y=2 write=93 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=237 config=2 port=0 end=0 occupied=93
+ASYNC_GROUP cc=238 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=94 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=238 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=34 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=238 x=0 y=2 write=94 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=238 config=2 port=0 end=0 occupied=94
+ASYNC_GROUP cc=239 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=95 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=239 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=33 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=239 x=0 y=2 write=95 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+DB_STORE cycle=239 config=2 port=0 end=0 occupied=95
+ASYNC_GROUP cc=240 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=96 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=240 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=32 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=240 x=0 y=2 write=96 issue=4 released=0 mapped=00000000000000000000000000001fff free_sets=115 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=241 x=0 y=2 write=96 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=241 config=2 port=0 end=0 occupied=96
+ASYNC_GROUP cc=242 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=97 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=242 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=31 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=242 x=0 y=2 write=97 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=242 config=2 port=0 end=0 occupied=97
+ASYNC_GROUP cc=243 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=98 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=243 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=30 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=243 x=0 y=2 write=98 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=243 config=2 port=0 end=0 occupied=98
+ASYNC_GROUP cc=244 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=99 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=244 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=29 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=244 x=0 y=2 write=99 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=244 config=2 port=0 end=0 occupied=99
+ASYNC_GROUP cc=245 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=100 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=245 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=28 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=245 x=0 y=2 write=100 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=245 config=2 port=0 end=0 occupied=100
+ASYNC_GROUP cc=246 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=101 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=246 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=27 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=246 x=0 y=2 write=101 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=246 config=2 port=0 end=0 occupied=101
+ASYNC_GROUP cc=247 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=102 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=247 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=26 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=247 x=0 y=2 write=102 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=247 config=2 port=0 end=0 occupied=102
+ASYNC_GROUP cc=248 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=103 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=248 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=25 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=248 x=0 y=2 write=103 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+DB_STORE cycle=248 config=2 port=0 end=0 occupied=103
+ASYNC_GROUP cc=249 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=104 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=249 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=24 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=249 x=0 y=2 write=104 issue=4 released=0 mapped=00000000000000000000000000003fff free_sets=114 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=250 x=0 y=2 write=104 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=250 config=2 port=0 end=0 occupied=104
+ASYNC_GROUP cc=251 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=105 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=251 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=23 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=251 x=0 y=2 write=105 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=251 config=2 port=0 end=0 occupied=105
+ASYNC_GROUP cc=252 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=106 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=252 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=22 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=252 x=0 y=2 write=106 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=252 config=2 port=0 end=0 occupied=106
+ASYNC_GROUP cc=253 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=107 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=253 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=21 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=253 x=0 y=2 write=107 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=253 config=2 port=0 end=0 occupied=107
+ASYNC_GROUP cc=254 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=108 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=254 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=20 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=254 x=0 y=2 write=108 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=254 config=2 port=0 end=0 occupied=108
+ASYNC_GROUP cc=255 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=109 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=255 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=19 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=255 x=0 y=2 write=109 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=255 config=2 port=0 end=0 occupied=109
+ASYNC_GROUP cc=256 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=110 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=256 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=18 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=256 x=0 y=2 write=110 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=256 config=2 port=0 end=0 occupied=110
+ASYNC_GROUP cc=257 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=111 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=257 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=17 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=257 x=0 y=2 write=111 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+DB_STORE cycle=257 config=2 port=0 end=0 occupied=111
+ASYNC_GROUP cc=258 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=112 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=258 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=16 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=258 x=0 y=2 write=112 issue=4 released=0 mapped=00000000000000000000000000007fff free_sets=113 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=259 x=0 y=2 write=112 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=259 config=2 port=0 end=0 occupied=112
+ASYNC_GROUP cc=260 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=113 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=260 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=15 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=260 x=0 y=2 write=113 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=260 config=2 port=0 end=0 occupied=113
+ASYNC_GROUP cc=261 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=114 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=261 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=14 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=261 x=0 y=2 write=114 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=261 config=2 port=0 end=0 occupied=114
+ASYNC_GROUP cc=262 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=115 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=262 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=13 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=262 x=0 y=2 write=115 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=262 config=2 port=0 end=0 occupied=115
+ASYNC_GROUP cc=263 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=116 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=263 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=12 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=263 x=0 y=2 write=116 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=263 config=2 port=0 end=0 occupied=116
+ASYNC_GROUP cc=264 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=117 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=264 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=11 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=264 x=0 y=2 write=117 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=264 config=2 port=0 end=0 occupied=117
+ASYNC_GROUP cc=265 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=118 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=265 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=10 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=265 x=0 y=2 write=118 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=265 config=2 port=0 end=0 occupied=118
+ASYNC_GROUP cc=266 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=119 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=266 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=9 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=266 x=0 y=2 write=119 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+DB_STORE cycle=266 config=2 port=0 end=0 occupied=119
+ASYNC_GROUP cc=267 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=120 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=267 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=8 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=267 x=0 y=2 write=120 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=0
+ASYNC_SRAM cc=268 x=0 y=2 write=120 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=268 config=2 port=0 end=0 occupied=120
+ASYNC_GROUP cc=269 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=121 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=269 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=7 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=269 x=0 y=2 write=121 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=269 config=2 port=0 end=0 occupied=121
+ASYNC_GROUP cc=270 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=122 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=270 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=6 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=270 x=0 y=2 write=122 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=270 config=2 port=0 end=0 occupied=122
+ASYNC_GROUP cc=271 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=123 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=271 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=5 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=271 x=0 y=2 write=123 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=271 config=2 port=0 end=0 occupied=123
+ASYNC_GROUP cc=272 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=124 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=272 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=4 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=272 x=0 y=2 write=124 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=272 config=2 port=0 end=0 occupied=124
+ASYNC_GROUP cc=273 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=125 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=273 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=3 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=273 x=0 y=2 write=125 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=273 config=2 port=0 end=0 occupied=125
+ASYNC_GROUP cc=274 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=126 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=274 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=2 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=274 x=0 y=2 write=126 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=274 config=2 port=0 end=0 occupied=126
+ASYNC_GROUP cc=275 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=1 started=1 occupied=127 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=275 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=1 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=275 x=0 y=2 write=127 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=275 config=2 port=0 end=0 occupied=127
+ASYNC_GROUP cc=276 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=0 started=1 occupied=128 closed=0 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_ISSUE cc=276 file=0 sid=1 phase=1 active=0 pending=0 metadata=1 occupied=0 window=256 pre_request_ready=0 permitted=0 grant_phase=255
+ASYNC_SRAM cc=276 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000001ffff free_sets=111 sets=128 setup=0 closed=0
+DB_STORE cycle=276 config=2 port=0 end=1 occupied=128
+ASYNC_GROUP cc=277 x=1 y=0 load_sid=2 out_sid=0 active=1 pending=0 started=1 occupied=128 closed=1 out_active=0 out_prefetched=0 want=0 grant=0
+DB_STATE cycle=277 config=2 event=input_closed
+ASYNC_SRAM cc=277 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000003ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=278 x=1 y=0 load_sid=2 out_sid=0 active=0 pending=0 started=0 occupied=128 closed=1 out_active=0 out_prefetched=0 want=0 grant=0
+ASYNC_SRAM cc=403 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000002ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_SRAM cc=405 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=1
+SCHED_NOTFIN loc=(1,0) busy=0 readyNE=0 ow=2 promote=0
+ASYNC_SRAM cc=1154 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=1154 x=0 y=2 configured=0 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=0 small_length=2 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+next_config.get: advancing order level to 1
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     0, compute_type: ComputeType_IO }, pid: 0 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     0, compute_type: ComputeType_IO }, pid: 1 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     0, compute_type: ComputeType_IO }, pid: 2 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     0, compute_type: ComputeType_IO }, pid: 3 }
+DB_STATE cycle=2006 config=0 event=output_config
+INPUT_CLOSE_CONFIG cycle=2005 ordinal=0
+ASYNC_GROUP cc=2007 x=1 y=0 load_sid=2 out_sid=0 active=0 pending=0 started=0 occupied=128 closed=1 out_active=1 out_prefetched=0 want=0 grant=0
+ASYNC_ALLOC cc=2008 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+ASYNC_SRAM cc=2009 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2009 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=1
+Got request, moving from Idle to Active. Request details: ChannelMessageRequestType { location: Location { x:  0, y:  0 }, ctr:   0, requester_port: 0, target_location: Location { x:  1, y:  0 } }
+promote_order_waiting: promoted SID     1
+SCHED_NOTFIN loc=(1,0) busy=1 readyNE=1 ow=1 promote=1
+INPUT_CLOSE_SENT cycle=2500 index=0
+INPUT_CLOSE_SENT cycle=2501 index=1
+INPUT_CLOSE_SENT cycle=2502 index=2
+INPUT_CLOSE_SENT cycle=2503 index=3
+INPUT_CLOSE_SENT cycle=2504 index=4
+[25060] RMU[0,2] PT_BYPASS: forwarded 0 -> 0 (end=0)
+INPUT_CLOSE_SENT cycle=2505 index=5
+[25070] RMU[0,2] PT_BYPASS: forwarded 0 -> 0 (end=0)
+INPUT_CLOSE_SENT cycle=2506 index=6
+[25080] RMU[0,2] PT_BYPASS: forwarded 0 -> 0 (end=0)
+INPUT_CLOSE_SENT cycle=2507 index=7
+[25090] RMU[0,2] PT_BYPASS: forwarded 0 -> 0 (end=0)
+INPUT_CLOSE_SENT cycle=2508 index=8
+INPUT_CLOSE_SENT cycle=2509 index=9
+ASYNC_ALLOC cc=2511 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+INPUT_CLOSE_SENT cycle=2510 index=10
+ASYNC_ALLOC cc=2512 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+INPUT_CLOSE_SENT cycle=2511 index=11
+ASYNC_ALLOC cc=2513 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+INPUT_CLOSE_SENT cycle=2512 index=12
+ASYNC_ALLOC cc=2514 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25140] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2513 index=13
+ASYNC_ALLOC cc=2515 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25150] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2514 index=14
+ASYNC_ALLOC cc=2516 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25160] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2515 index=15
+ASYNC_ALLOC cc=2517 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25170] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2516 index=16
+ASYNC_ALLOC cc=2518 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25180] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2517 index=17
+ASYNC_SRAM cc=2519 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2519 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25190] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2518 index=18
+ASYNC_ALLOC cc=2520 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25200] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2519 index=19
+ASYNC_ALLOC cc=2521 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25210] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2520 index=20
+ASYNC_ALLOC cc=2522 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25220] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2521 index=21
+ASYNC_ALLOC cc=2523 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25230] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2522 index=22
+ASYNC_SRAM cc=2524 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2524 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25240] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2523 index=23
+ASYNC_ALLOC cc=2525 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25250] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2524 index=24
+ASYNC_ALLOC cc=2526 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25260] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2525 index=25
+ASYNC_SRAM cc=2527 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2527 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25270] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2526 index=26
+ASYNC_ALLOC cc=2528 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25280] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2527 index=27
+ASYNC_ALLOC cc=2529 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25290] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2528 index=28
+ASYNC_ALLOC cc=2530 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25300] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2529 index=29
+ASYNC_ALLOC cc=2531 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25310] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2530 index=30
+ASYNC_SRAM cc=2532 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2532 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25320] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2531 index=31
+ASYNC_ALLOC cc=2533 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25330] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2532 index=32
+ASYNC_ALLOC cc=2534 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25340] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2533 index=33
+ASYNC_SRAM cc=2535 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2535 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25350] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2534 index=34
+ASYNC_ALLOC cc=2536 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25360] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2535 index=35
+ASYNC_ALLOC cc=2537 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25370] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2536 index=36
+ASYNC_ALLOC cc=2538 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25380] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2537 index=37
+ASYNC_ALLOC cc=2539 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25390] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2538 index=38
+ASYNC_SRAM cc=2540 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2540 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25400] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2539 index=39
+ASYNC_ALLOC cc=2541 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25410] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2540 index=40
+ASYNC_ALLOC cc=2542 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25420] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2541 index=41
+ASYNC_SRAM cc=2543 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2543 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25430] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2542 index=42
+ASYNC_ALLOC cc=2544 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25440] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2543 index=43
+ASYNC_ALLOC cc=2545 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25450] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2544 index=44
+ASYNC_ALLOC cc=2546 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25460] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2545 index=45
+ASYNC_ALLOC cc=2547 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25470] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2546 index=46
+ASYNC_SRAM cc=2548 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2548 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25480] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2547 index=47
+ASYNC_ALLOC cc=2549 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25490] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2548 index=48
+ASYNC_ALLOC cc=2550 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25500] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2549 index=49
+ASYNC_SRAM cc=2551 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2551 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25510] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2550 index=50
+ASYNC_ALLOC cc=2552 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25520] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2551 index=51
+ASYNC_ALLOC cc=2553 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25530] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2552 index=52
+ASYNC_ALLOC cc=2554 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25540] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2553 index=53
+ASYNC_ALLOC cc=2555 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25550] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2554 index=54
+ASYNC_SRAM cc=2556 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2556 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25560] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2555 index=55
+ASYNC_ALLOC cc=2557 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25570] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2556 index=56
+ASYNC_ALLOC cc=2558 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25580] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2557 index=57
+ASYNC_SRAM cc=2559 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2559 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25590] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2558 index=58
+ASYNC_ALLOC cc=2560 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25600] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2559 index=59
+ASYNC_ALLOC cc=2561 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25610] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2560 index=60
+ASYNC_ALLOC cc=2562 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25620] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2561 index=61
+ASYNC_ALLOC cc=2563 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=5 prefetch_reserved=1
+[25630] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2562 index=62
+ASYNC_SRAM cc=2564 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2564 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=6 prefetch_reserved=1
+[25640] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=2563 index=63
+ASYNC_ALLOC cc=2565 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=7 prefetch_reserved=1
+[25650] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_ALLOC cc=2566 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+[25660] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_SRAM cc=2567 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=109 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=2567 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=1 prefetch_reserved=1
+[25670] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_ALLOC cc=2568 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=2 prefetch_reserved=1
+[25680] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_ALLOC cc=2569 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=3 prefetch_reserved=1
+[25690] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_ALLOC cc=2570 x=0 y=2 configured=2 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=1024 small_length=0 small_store_index=0 next_reserved=1 next_index=4 prefetch_reserved=1
+[25700] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+[25710] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_SRAM cc=2572 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=110 sets=128 setup=0 closed=1
+[25720] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+[25730] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+INPUT_CLOSE_SENT cycle=3000 index=64
+End token received, moving from Active to Idle
+DB_CORE_INPUT_END cycle=3006 config=0
+[30110] RMU[0,2] ET: rg_data_end_token_acked set True
+[30110] RMU[0,2] DATA_OUT: enqueued tile to output_fifos[0]
+ASYNC_SRAM cc=3012 x=0 y=2 write=128 issue=4 released=0 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+SCHED_NOTFIN loc=(1,0) busy=1 readyNE=1 ow=1 promote=0
+DB_STATE cycle=3201 config=0 event=output_retired
+ASYNC_GROUP cc=3202 x=1 y=0 load_sid=2 out_sid=0 active=0 pending=0 started=0 occupied=128 closed=1 out_active=0 out_prefetched=0 want=0 grant=0
+next_config.get: advancing order level to 2
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     1, compute_type: ComputeType_IO }, pid: 0 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     1, compute_type: ComputeType_IO }, pid: 1 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     1, compute_type: ComputeType_IO }, pid: 2 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     1, compute_type: ComputeType_IO }, pid: 3 }
+DB_STATE cycle=3203 config=1 event=output_config
+INPUT_CLOSE_CONFIG cycle=3202 ordinal=1
+ASYNC_GROUP cc=3204 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=128 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_GROUP cc=3205 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=127 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3205 x=0 y=2 write=128 issue=5 released=1 mapped=0000000000000000000000000000ffff free_sets=112 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=3205 x=0 y=2 configured=0 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=0 small_length=2 small_store_index=0 next_reserved=0 next_index=0 prefetch_reserved=0
+ASYNC_GROUP cc=3206 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=126 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3206 x=0 y=2 write=128 issue=6 released=2 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_ALLOC cc=3206 x=0 y=2 configured=0 small_requested=0 small_ready=0 small_releasing=0 small_reserved_sets=0 small_target_sets=0 small_length=2 small_store_index=0 next_reserved=1 next_index=0 prefetch_reserved=0
+ASYNC_GROUP cc=3207 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=125 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3207 x=0 y=2 write=128 issue=7 released=3 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3208 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=124 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3208 x=0 y=2 write=128 issue=8 released=4 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+promote_order_waiting: promoted SID     2
+ASYNC_GROUP cc=3210 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=123 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3210 x=0 y=2 write=128 issue=9 released=5 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3211 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=122 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3211 x=0 y=2 write=128 issue=10 released=6 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3212 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=121 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3212 x=0 y=2 write=128 issue=11 released=7 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3213 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=120 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3213 x=0 y=2 write=128 issue=12 released=8 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3214 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=119 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3214 x=0 y=2 write=128 issue=13 released=9 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3215 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=118 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3215 x=0 y=2 write=128 issue=14 released=10 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3216 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=117 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3216 x=0 y=2 write=128 issue=15 released=11 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3217 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=116 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3217 x=0 y=2 write=128 issue=16 released=12 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3218 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=115 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3218 x=0 y=2 write=128 issue=17 released=13 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3219 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=114 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3219 x=0 y=2 write=128 issue=18 released=14 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3220 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=113 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3220 x=0 y=2 write=128 issue=19 released=15 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3221 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=112 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3221 x=0 y=2 write=128 issue=20 released=16 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3222 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=111 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3222 x=0 y=2 write=128 issue=21 released=17 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3223 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=110 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3223 x=0 y=2 write=128 issue=22 released=18 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3224 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=109 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3224 x=0 y=2 write=128 issue=23 released=19 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3225 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=108 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3225 x=0 y=2 write=128 issue=24 released=20 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3226 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=107 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3226 x=0 y=2 write=128 issue=25 released=21 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3227 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=106 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3227 x=0 y=2 write=128 issue=26 released=22 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3228 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=105 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3228 x=0 y=2 write=128 issue=27 released=23 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3229 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=104 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3229 x=0 y=2 write=128 issue=28 released=24 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3230 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=103 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3230 x=0 y=2 write=128 issue=29 released=25 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3231 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=102 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3231 x=0 y=2 write=128 issue=30 released=26 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3232 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=101 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3232 x=0 y=2 write=128 issue=31 released=27 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3233 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=100 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3233 x=0 y=2 write=128 issue=32 released=28 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3234 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=99 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3234 x=0 y=2 write=128 issue=33 released=29 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3235 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=98 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3235 x=0 y=2 write=128 issue=34 released=30 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3236 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=97 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3236 x=0 y=2 write=128 issue=35 released=31 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3237 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=96 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3237 x=0 y=2 write=128 issue=36 released=32 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3238 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=95 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3238 x=0 y=2 write=128 issue=37 released=33 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3239 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=94 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3239 x=0 y=2 write=128 issue=38 released=34 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3240 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=93 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3240 x=0 y=2 write=128 issue=39 released=35 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3241 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=92 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3241 x=0 y=2 write=128 issue=40 released=36 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3242 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=91 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3242 x=0 y=2 write=128 issue=41 released=37 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3243 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=90 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3243 x=0 y=2 write=128 issue=42 released=38 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3244 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=89 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3244 x=0 y=2 write=128 issue=43 released=39 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3245 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=88 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3245 x=0 y=2 write=128 issue=44 released=40 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3246 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=87 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3246 x=0 y=2 write=128 issue=45 released=41 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3247 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=86 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3247 x=0 y=2 write=128 issue=46 released=42 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3248 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=85 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3248 x=0 y=2 write=128 issue=47 released=43 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3249 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=84 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3249 x=0 y=2 write=128 issue=48 released=44 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3250 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=83 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3250 x=0 y=2 write=128 issue=49 released=45 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3251 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=82 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3251 x=0 y=2 write=128 issue=50 released=46 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3252 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=81 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3252 x=0 y=2 write=128 issue=51 released=47 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3253 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=80 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3253 x=0 y=2 write=128 issue=52 released=48 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3254 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=79 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3254 x=0 y=2 write=128 issue=53 released=49 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3255 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=78 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3255 x=0 y=2 write=128 issue=54 released=50 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3256 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=77 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3256 x=0 y=2 write=128 issue=55 released=51 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3257 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=76 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3257 x=0 y=2 write=128 issue=56 released=52 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3258 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=75 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3258 x=0 y=2 write=128 issue=57 released=53 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3259 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=74 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3259 x=0 y=2 write=128 issue=58 released=54 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3260 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=73 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3260 x=0 y=2 write=128 issue=59 released=55 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3261 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=72 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3261 x=0 y=2 write=128 issue=60 released=56 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3262 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=71 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3262 x=0 y=2 write=128 issue=61 released=57 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3263 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=70 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3263 x=0 y=2 write=128 issue=62 released=58 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3264 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=69 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3264 x=0 y=2 write=128 issue=63 released=59 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3265 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=68 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3265 x=0 y=2 write=128 issue=64 released=60 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3266 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=67 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3266 x=0 y=2 write=128 issue=64 released=61 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3267 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=66 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3267 x=0 y=2 write=128 issue=64 released=62 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3268 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=65 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3268 x=0 y=2 write=128 issue=64 released=63 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3269 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=64 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3269 x=0 y=2 write=128 issue=64 released=64 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_SRAM cc=3271 x=0 y=2 write=128 issue=65 released=64 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_SRAM cc=3272 x=0 y=2 write=128 issue=66 released=64 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_SRAM cc=3273 x=0 y=2 write=128 issue=67 released=64 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_SRAM cc=3274 x=0 y=2 write=128 issue=68 released=64 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+DB_STATE cycle=3274 config=1 event=output_retired
+ASYNC_GROUP cc=3275 x=1 y=0 load_sid=2 out_sid=1 active=0 pending=0 started=0 occupied=64 closed=1 out_active=0 out_prefetched=1 want=0 grant=0
+next_config.get: advancing order level to 3
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     2, compute_type: ComputeType_IO }, pid: 0 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     2, compute_type: ComputeType_IO }, pid: 1 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     2, compute_type: ComputeType_IO }, pid: 2 }
+Reconfiguring input handshake to GlobalPortID { sid: StreamID { id:     2, compute_type: ComputeType_IO }, pid: 3 }
+DB_STATE cycle=3313 config=2 event=output_config
+INPUT_CLOSE_CONFIG cycle=3312 ordinal=2
+ASYNC_GROUP cc=3314 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=64 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_GROUP cc=3315 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=63 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3315 x=0 y=2 write=128 issue=69 released=65 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3316 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=62 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3316 x=0 y=2 write=128 issue=70 released=66 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3317 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=61 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3317 x=0 y=2 write=128 issue=71 released=67 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3318 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=60 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3318 x=0 y=2 write=128 issue=72 released=68 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3320 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=59 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3320 x=0 y=2 write=128 issue=73 released=69 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3321 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=58 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3321 x=0 y=2 write=128 issue=74 released=70 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3322 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=57 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3322 x=0 y=2 write=128 issue=75 released=71 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3323 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=56 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3323 x=0 y=2 write=128 issue=76 released=72 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3324 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=55 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3324 x=0 y=2 write=128 issue=77 released=73 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3325 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=54 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3325 x=0 y=2 write=128 issue=78 released=74 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3326 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=53 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3326 x=0 y=2 write=128 issue=79 released=75 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3327 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=52 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3327 x=0 y=2 write=128 issue=80 released=76 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3328 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=51 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3328 x=0 y=2 write=128 issue=81 released=77 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3329 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=50 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3329 x=0 y=2 write=128 issue=82 released=78 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3330 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=49 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3330 x=0 y=2 write=128 issue=83 released=79 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3331 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=48 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3331 x=0 y=2 write=128 issue=84 released=80 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3332 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=47 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3332 x=0 y=2 write=128 issue=85 released=81 mapped=0000000000000000000000000000ffff free_sets=111 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3333 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=46 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3333 x=0 y=2 write=128 issue=86 released=82 mapped=0000000000000000000000000000fffe free_sets=112 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3334 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=45 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3334 x=0 y=2 write=128 issue=87 released=83 mapped=0000000000000000000000000000fffe free_sets=112 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3335 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=44 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3335 x=0 y=2 write=128 issue=88 released=84 mapped=0000000000000000000000000000fffc free_sets=113 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3336 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=43 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3336 x=0 y=2 write=128 issue=89 released=85 mapped=0000000000000000000000000000fffc free_sets=113 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3337 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=42 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3337 x=0 y=2 write=128 issue=90 released=86 mapped=0000000000000000000000000000fff8 free_sets=114 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3338 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=41 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3338 x=0 y=2 write=128 issue=91 released=87 mapped=0000000000000000000000000000fff8 free_sets=114 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3339 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=40 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3339 x=0 y=2 write=128 issue=92 released=88 mapped=0000000000000000000000000000fff0 free_sets=115 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3340 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=39 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3340 x=0 y=2 write=128 issue=93 released=89 mapped=0000000000000000000000000000fff0 free_sets=115 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3341 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=38 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3341 x=0 y=2 write=128 issue=94 released=90 mapped=0000000000000000000000000000ffe0 free_sets=116 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3342 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=37 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3342 x=0 y=2 write=128 issue=95 released=91 mapped=0000000000000000000000000000ffe0 free_sets=116 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3343 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=36 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3343 x=0 y=2 write=128 issue=96 released=92 mapped=0000000000000000000000000000ffc0 free_sets=117 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3344 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=35 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3344 x=0 y=2 write=128 issue=97 released=93 mapped=0000000000000000000000000000ffc0 free_sets=117 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3345 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=34 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3345 x=0 y=2 write=128 issue=98 released=94 mapped=0000000000000000000000000000ff80 free_sets=118 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3346 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=33 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3346 x=0 y=2 write=128 issue=99 released=95 mapped=0000000000000000000000000000ff80 free_sets=118 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3347 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=32 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3347 x=0 y=2 write=128 issue=100 released=96 mapped=0000000000000000000000000000ff00 free_sets=119 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3348 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=31 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3348 x=0 y=2 write=128 issue=101 released=97 mapped=0000000000000000000000000000ff00 free_sets=119 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3349 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=30 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3349 x=0 y=2 write=128 issue=102 released=98 mapped=0000000000000000000000000000fe00 free_sets=120 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3350 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=29 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3350 x=0 y=2 write=128 issue=103 released=99 mapped=0000000000000000000000000000fe00 free_sets=120 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3351 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=28 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3351 x=0 y=2 write=128 issue=104 released=100 mapped=0000000000000000000000000000fc00 free_sets=121 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3352 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=27 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3352 x=0 y=2 write=128 issue=105 released=101 mapped=0000000000000000000000000000fc00 free_sets=121 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3353 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=26 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3353 x=0 y=2 write=128 issue=106 released=102 mapped=0000000000000000000000000000f800 free_sets=122 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3354 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=25 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3354 x=0 y=2 write=128 issue=107 released=103 mapped=0000000000000000000000000000f800 free_sets=122 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3355 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=24 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3355 x=0 y=2 write=128 issue=108 released=104 mapped=0000000000000000000000000000f000 free_sets=123 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3356 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=23 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3356 x=0 y=2 write=128 issue=109 released=105 mapped=0000000000000000000000000000f000 free_sets=123 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3357 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=22 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3357 x=0 y=2 write=128 issue=110 released=106 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3358 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=21 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3358 x=0 y=2 write=128 issue=111 released=107 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3359 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=20 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3359 x=0 y=2 write=128 issue=112 released=108 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3360 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=19 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3360 x=0 y=2 write=128 issue=113 released=109 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3361 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=18 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3361 x=0 y=2 write=128 issue=114 released=110 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3362 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=17 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3362 x=0 y=2 write=128 issue=115 released=111 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3363 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=16 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3363 x=0 y=2 write=128 issue=116 released=112 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3364 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=15 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3364 x=0 y=2 write=128 issue=117 released=113 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3365 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=14 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3365 x=0 y=2 write=128 issue=118 released=114 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3366 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=13 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3366 x=0 y=2 write=128 issue=119 released=115 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3367 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=12 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3367 x=0 y=2 write=128 issue=120 released=116 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3368 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=11 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3368 x=0 y=2 write=128 issue=121 released=117 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3369 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=10 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3369 x=0 y=2 write=128 issue=122 released=118 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3370 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=9 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3370 x=0 y=2 write=128 issue=123 released=119 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3371 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=8 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3371 x=0 y=2 write=128 issue=124 released=120 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3372 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=7 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3372 x=0 y=2 write=128 issue=125 released=121 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3373 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=6 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3373 x=0 y=2 write=128 issue=126 released=122 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3374 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=5 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3374 x=0 y=2 write=128 issue=127 released=123 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3375 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=4 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3375 x=0 y=2 write=128 issue=128 released=124 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3376 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=3 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3376 x=0 y=2 write=128 issue=128 released=125 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3377 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=2 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3377 x=0 y=2 write=128 issue=128 released=126 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3378 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=1 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3378 x=0 y=2 write=128 issue=128 released=127 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+ASYNC_GROUP cc=3379 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=0 closed=1 out_active=1 out_prefetched=1 want=0 grant=0
+ASYNC_SRAM cc=3379 x=0 y=2 write=128 issue=128 released=128 mapped=0000000000000000000000000000e000 free_sets=124 sets=128 setup=0 closed=1
+DB_STATE cycle=3384 config=2 event=output_retired
+ASYNC_GROUP cc=3385 x=1 y=0 load_sid=2 out_sid=2 active=0 pending=0 started=0 occupied=0 closed=1 out_active=0 out_prefetched=1 want=0 grant=0
+PASS IO_PMU_ASYNC_FULL_PAYLOAD End=3000 close=3200 configs=3 reads=128 writes=0 linked=0 pooled=0 repeats=2
+MEMORY_TRAFFIC {"x":0,"y":2,"counter_bits":64,"storage_spill_write_tiles":0,"storage_reload_read_tiles":0,"neighbor_store_tiles":0,"neighbor_hosted_tiles":0,"local_store_tiles":60,"evictions":0,"peak_onchip_sets":19,"onchip_sets":128,"local_only":0,"no_priority":0,"offchip_reads":0,"offchip_writes":0,"offchip_read_grants":0,"offchip_write_grants":0,"simulator_tile_bits":4096}
+OWNER_PIPELINE issued=0 forwarded=0
+ISSUER_WINDOW overlap=0
+OFFCHIP_TRANSACTIONS stores=0 reads=0 eviction_writes=0

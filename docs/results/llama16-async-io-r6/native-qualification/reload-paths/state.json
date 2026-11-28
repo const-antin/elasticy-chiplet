@@ -1,0 +1,271 @@
+{
+  "pid": 52658,
+  "stage": "qualified_native_paths",
+  "cases": {
+    "PMUNeighborTileCreditTest/sparse": {
+      "passed": true,
+      "credit_event_audit": {
+        "passed": true,
+        "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+        "pmus": [
+          {
+            "x": 0,
+            "y": 0,
+            "grants": 16,
+            "physical_reads": 16,
+            "unused_grants": 0
+          }
+        ],
+        "shared_chiplet_budget_proven": false
+      },
+      "physical_reads": 16,
+      "grants": 16,
+      "stores": 0,
+      "eviction_writes": 16,
+      "log_sha256": "44c6739a6c1e383cff130b8884761b62ffef72eecdc319db5972df7ba3b4efad"
+    },
+    "PMUNeighborTileCreditTest/fast": {
+      "passed": true,
+      "credit_event_audit": {
+        "passed": true,
+        "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+        "pmus": [
+          {
+            "x": 0,
+            "y": 0,
+            "grants": 32,
+            "physical_reads": 16,
+            "unused_grants": 16
+          }
+        ],
+        "shared_chiplet_budget_proven": false
+      },
+      "physical_reads": 16,
+      "grants": 32,
+      "stores": 0,
+      "eviction_writes": 16,
+      "log_sha256": "3d76bcc05005a3b7a9f41ba539fb3461c899cc8f20dba142400a504600af0e7c"
+    },
+    "PMUNeighborTileCreditTest/registered": {
+      "passed": true,
+      "credit_event_audit": {
+        "passed": true,
+        "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+        "pmus": [
+          {
+            "x": 0,
+            "y": 0,
+            "grants": 16,
+            "physical_reads": 16,
+            "unused_grants": 0
+          }
+        ],
+        "shared_chiplet_budget_proven": false
+      },
+      "physical_reads": 16,
+      "grants": 16,
+      "stores": 0,
+      "eviction_writes": 16,
+      "log_sha256": "bc774ac66ee2d246956836755d6eb3d1bf37c668911487b6a5dcacd4f88ccbf6"
+    },
+    "PMUNeighborTileCreditTest/fast-registered": {
+      "passed": true,
+      "credit_event_audit": {
+        "passed": true,
+        "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+        "pmus": [
+          {
+            "x": 0,
+            "y": 0,
+            "grants": 48,
+            "physical_reads": 16,
+            "unused_grants": 32
+          }
+        ],
+        "shared_chiplet_budget_proven": false
+      },
+      "physical_reads": 16,
+      "grants": 48,
+      "stores": 0,
+      "eviction_writes": 16,
+      "log_sha256": "2060b5db6345eb36210d40fd088b8fe96b5ad857bb4a4c4395586d4f978ecd00"
+    },
+    "PMUParallelTileCreditTest/sparse": {
+      "passed": true,
+      "credit_event_audit": {
+        "passed": true,
+        "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+        "pmus": [
+          {
+            "x": 0,
+            "y": 0,
+            "grants": 16,
+            "physical_reads": 16,
+            "unused_grants": 0
+          }
+        ],
+        "shared_chiplet_budget_proven": false
+      },
+      "physical_reads": 16,
+      "grants": 16,
+      "stores": 16,
+      "eviction_writes": 0,
+      "log_sha256": "0f0eea09f1509b126a57e645ea7de8e6437fe70a62cbc3e0bfe4a0453c2948a0"
+    },
+    "PMUParallelTileCreditTest/fast": {
+      "passed": true,
+      "credit_event_audit": {
+        "passed": true,
+        "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+        "pmus": [
+          {
+            "x": 0,
+            "y": 0,
+            "grants": 32,
+            "physical_reads": 16,
+            "unused_grants": 16
+          }
+        ],
+        "shared_chiplet_budget_proven": false
+      },
+      "physical_reads": 16,
+      "grants": 32,
+      "stores": 16,
+      "eviction_writes": 0,
+      "log_sha256": "1be9fd207c1fb5d250f02b8c2f080806876b206631df6c7e638497393643f755"
+    }
+  },
+  "updated": "2026-11-28T07:27:04.685793+00:00",
+  "group_credit_event_audits": {
+    "single-credit": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 1,
+          "physical_reads": 1,
+          "unused_grants": 0
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "fifo": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 0,
+          "physical_reads": 0,
+          "unused_grants": 0
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "linked": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 128,
+          "physical_reads": 64,
+          "unused_grants": 64
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "writer": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 0,
+          "physical_reads": 0,
+          "unused_grants": 0
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "short-same": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 0,
+          "physical_reads": 0,
+          "unused_grants": 0
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "short-phased": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 0,
+          "physical_reads": 0,
+          "unused_grants": 0
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "pool2": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 32,
+          "physical_reads": 16,
+          "unused_grants": 16
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    },
+    "pool256": {
+      "passed": true,
+      "scope": "Audit physical PMU reads against per-tile grants and terminal counters.\n\nThis is a per-PMU accounting proof, not proof of a shared chiplet budget.\nAdmission-to-BRAM latency is allowed; no read may spend a future credit.\n",
+      "pmus": [
+        {
+          "x": 0,
+          "y": 2,
+          "grants": 4096,
+          "physical_reads": 2048,
+          "unused_grants": 2048
+        }
+      ],
+      "shared_chiplet_budget_proven": false
+    }
+  },
+  "fixture": "PMUParallelTileCreditTest",
+  "command": [
+    "make",
+    "b_compile_mono",
+    "b_link",
+    "TOPFILE=/private/tmp/llama-credit-hardware-v4/PMUParallelTileCreditTest.bsv",
+    "TOPMODULE=mkPMUParallelTileCreditTest",
+    "BUILD_ROOT=/private/tmp/llama-credit-hardware-v4/reload-path-tests-v4b/PMUParallelTileCreditTest",
+    "B_SIM_BUILD_DIR=/private/tmp/llama-credit-hardware-v4/reload-path-tests-v4b/PMUParallelTileCreditTest/cache",
+    "BIN_DIR=/private/tmp/llama-credit-hardware-v4/reload-path-tests-v4b/PMUParallelTileCreditTest/bin",
+    "BSC_DEFS=-D ADDRESS_STREAM_EXTERNAL_MEMORY -D SIM_SCALAR_BITS=16 -D IO_PMU_TRACE -D DAM_PHASED_READS -D DAM_PHASED_CONFIG -D DAM_SPLIT_LOWER -D RAMULATOR_IO -D IO_ASYNC_DIAGNOSTICS",
+    "NPROC=3",
+    "BSC_LINK_FLAGS=-parallel-sim-link 3 -Xc++ -O0",
+    "BSC_PATHS=-p /private/tmp/llama-credit-hardware-v4/io-demand-policy-v4b:src:src/Misc:src/SMU:src/Cache:src/OffChip:src/Handshake:src/SCU:src/SCU/Operators:src/SCU/Groups:src/SCU/elements:src/Scheduler:src/Scheduler/Synth:src/Interconnect:src/System:src/System/Tiles:src/System/Synth:test:test/Misc:test/flash_attention_full_cascade_tc8_manual:test/scan-pmu:test/flash_attention_full_cascade_tc4_manual:test/golden_model:test/flash_attention_full_cascade_noprior_manual:test/flash_attention_full_cascade_noprior_tc1024:test/SMU:test/fa_cascade_tc1024_state8x8:test/Cache:test/flash_attention_full_cascade_tc6_manual:test/attention_layernorm_p1_phased_aw_ar_buf_r5:test/attention_layernorm_p1_phased_aw_ar_buf_r5/attn:test/attention_layernorm_p1_phased_aw_ar_buf_r5/qkv:test/fa_cascade_tc1024_state20x20:test/Handshake:test/SCU:test/SCU/Operators:test/SCU/Groups:test/SCU/elements:test/flash_attention_full_cascade_tc2_manual:test/flash_decode_merge_c2:test/flash_attention_full_cascade_noprior_real:test/Scheduler:test/Interconnect:test/Interconnect/chiplet_bandwidth_fixtures:test/Interconnect/chiplet_bandwidth_fixtures/slow:test/Interconnect/chiplet_bandwidth_fixtures/bypass:test/Interconnect/chiplet_bandwidth_fixtures/fast:test/Interconnect/issue64:test/results:test/results/storage-capacity-review:test/results/issue40:test/results/selfloop-sweep:test/results/selfloop-sweep/requalification:test/results/selfloop-sweep/sweep:test/results/selfloop-sweep/sweep/repeat:test/results/selfloop-sweep/sweep/repeat/storage_limit_2:test/results/selfloop-sweep/sweep/repeat/storage_limit_20:test/results/selfloop-sweep/sweep/accum_chunk:test/results/selfloop-sweep/sweep/accum_chunk/storage_limit_2:test/results/selfloop-sweep/sweep/accum_chunk/storage_limit_20:test/results/selfloop-sweep/sweep/storage_limit_2:test/results/selfloop-sweep/sweep/storage_limit_20:test/results/selfloop-sweep/sweep/accum_group:test/results/selfloop-sweep/sweep/accum_group/storage_limit_2:test/results/selfloop-sweep/sweep/accum_group/storage_limit_20:test/results/selfloop-sweep/sweep/retile_l2b:test/results/selfloop-sweep/sweep/retile_l2b/storage_limit_20:test/results/selfloop-sweep/sweep/retile_b2l:test/results/selfloop-sweep/sweep/retile_b2l/storage_limit_20:test/results/virtual-accum-owner:test/results/virtual-accum-owner/tail-validity:test/results/pmu-end-close:test/results/pmu-end-close/focused:test/results/issue73:test/results/issue51:test/results/parallel-virtual-accum:test/results/pmu-credit-followups:test/results/issuer-window:test/results/pr-review:test/System:test/System/chiplet_empty:test/Programs:test/Programs/Compiled:test/Programs/SingleOperator:test/Programs/ParallelKernels:test/fa_cascade_tc1024_state16x16:test/flash_attention_full_cascade_realmatmul:test/attention_large:test/attention_large/graph_16x_p1_phased:test/attention_large/graph_16x_p1_phased_aw_ar:test/attention_large/graph_16x_p1_phased_aw_ar/attn:test/attention_large/graph_16x_p1_phased_aw_ar/qkv:test/Benchmarks:test/flash_attention_full_cascade_multictx_s4:test/flash_attention_full_cascade_tc1024_noprior_manual:test/flash_attention_full_cascade_withsinks_tc1024_pnr:test/flash_attention_full_cascade_noprior_withpass:test/attention_bigger:test/attention_bigger/attn:test/attention_bigger/qkv:test/flash_attention_full_cascade_multiinv_manual:test/tiny_linear:test/topk-mock:test/flash_attention_full_cascade_tc1024_manual:test/flash_attention_full_cascade_tc12_manual:test/flash_attention_full_cascade:test/flash_attention_full_cascade_tc1_manual:bsc-contrib/Libraries:bsc-contrib/Libraries/Misc:bsc-contrib/Libraries/AMBA_TLM2:bsc-contrib/Libraries/AMBA_TLM2/TLM:bsc-contrib/Libraries/AMBA_TLM2/TLM/doc:bsc-contrib/Libraries/AMBA_TLM2/AHB:bsc-contrib/Libraries/AMBA_TLM2/AHB/doc:bsc-contrib/Libraries/AMBA_TLM2/Axi:bsc-contrib/Libraries/AMBA_TLM2/Axi/doc:bsc-contrib/Libraries/Bus:bsc-contrib/Libraries/GenC:bsc-contrib/Libraries/GenC/GenCMsg:bsc-contrib/Libraries/GenC/GenCRepr:bsc-contrib/Libraries/AMBA_TLM3:bsc-contrib/Libraries/AMBA_TLM3/Ahb:bsc-contrib/Libraries/AMBA_TLM3/Apb:bsc-contrib/Libraries/AMBA_TLM3/Axi4:bsc-contrib/Libraries/AMBA_TLM3/TLM3:bsc-contrib/Libraries/AMBA_TLM3/Axi:bsc-contrib/Libraries/COBS:bsc-contrib/Libraries/VerilogRepr:bsc-contrib/Libraries/FPGA:bsc-contrib/Libraries/FPGA/Misc:bsc-contrib/Libraries/FPGA/DDR2:bsc-contrib/Libraries/FPGA/Xilinx:bsc-contrib/Libraries/FPGA/Altera:bsc-contrib/Libraries/SequenceRules:bsc-contrib/Libraries/AMBA_Fabrics:bsc-contrib/Libraries/AMBA_Fabrics/AXI4:bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Stream:bsc-contrib/Libraries/AMBA_Fabrics/Utils:bsc-contrib/Libraries/AMBA_Fabrics/Adapters:bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite:bsc-contrib/Libraries/AMBA_Fabrics/Doc:bsc-contrib/Libraries/AMBA_Fabrics/Doc/Figs:./res:+"
+  ],
+  "child_pid": 56433,
+  "binary_sha256": "bb91d8fa7dcea89e4cd7d72318f60ab285c7951868f3df06495fc0306396c245",
+  "full_layer_proven": false
+}

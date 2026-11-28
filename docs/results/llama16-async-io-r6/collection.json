@@ -1,0 +1,62 @@
+{
+  "remote_root": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/tile-credit-hardware-v6",
+  "host": "hossfeld@lagos.stanford.edu",
+  "collected_utc": "2026-11-28T10:36:12.604582+00:00",
+  "independently_verified_files": {
+    "terminal-audit/summary.json": {
+      "sha256": "c4defefad10b3ed0b8caf771b08053c88d3a1da29af5e198aeb72e6f108ab644",
+      "bytes": 17826
+    },
+    "terminal-audit/endpoint.json": {
+      "sha256": "74513b1711598c80424a35d4a328865d116467101f9dad5d4c863990e438dd6f",
+      "bytes": 2937707
+    },
+    "terminal-audit/addresses-and-spills.json": {
+      "sha256": "be6001f6337790acc7a984b38892d439b76edcff5e8baf3fdeae494550f68c61",
+      "bytes": 75513
+    },
+    "terminal-audit/combined-memory-accounting.json": {
+      "sha256": "a759d54cf05f8ee952bfde89119113c3eed233807fbf51f40d6d8e98a6f323f7",
+      "bytes": 1251372
+    },
+    "terminal-audit/gaps.json": {
+      "sha256": "b2ed7d057a0d415bb429b8b0189029c000a17da08fcd7e9931642d0b7e39f577",
+      "bytes": 183874348
+    },
+    "launch-preflight.json": {
+      "sha256": "211069aca93610016adef6d76b879d9fed272c40e1ae9698230e26c5578a1928",
+      "bytes": 15337
+    },
+    "clock-probe/result.json": {
+      "sha256": "fdc2a41cec7aeb9b70a54f64ac53f0349ba5efadb4094c69c9efb7d9b94113f5",
+      "bytes": 447
+    },
+    "hop10/config.json": {
+      "sha256": "3b9bd7213e7675992d9795a5e054d7b2cbc54a1c66d113916637e195995ec33b",
+      "bytes": 3375871
+    },
+    "hop10/run/report.json": {
+      "sha256": "e528cdd7731897747e4073fb7a2c5bdc0af4add0701e282294b05cd94030de08",
+      "bytes": 44347
+    },
+    "hop10/run/composition-report.json": {
+      "sha256": "57ca14147024c4292926e552c8d7181479aa80df24d00b1160b008c09450f165",
+      "bytes": 2679511
+    },
+    "launch-state.json": {
+      "sha256": "890958862d30bd90ab57a3343e4b9c8cb4f72448d0eb18ce6bad03f2a9dad6e3",
+      "bytes": 1110
+    },
+    "audit-state.json": {
+      "sha256": "f511996f868e1d8e4511fac320be69d2497f9f842f3f354648287e1123e4917f",
+      "bytes": 196
+    },
+    "hop10/driver.log": {
+      "sha256": "d3630bc1c2993b452af07d3f8824ec8f8eabc1cdfca6c1dc23be8316620cb0f0",
+      "bytes": 75941
+    }
+  },
+  "script_sha256": "fb9a285c652b8dbfae0b9ac922f77a4fd64e910f9c9e5e6f718fc155e1e372e4",
+  "full_goal_proven": false,
+  "scope": "Collection only. Inspect coverage and render deliverables before final acceptance."
+}

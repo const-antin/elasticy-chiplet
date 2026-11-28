@@ -1,0 +1,123 @@
+{
+  "objective": "IO engine + existing PMU + three Meta units; independent load/store and output/Meta context progress, multiple configs ahead, no unexplained static-prefetch blockers, rerun placed Llama16.",
+  "full_goal_proven": true,
+  "requirements": [
+    {
+      "requirement": "Physical IO -> PMU -> Meta1 -> Meta2 -> Meta3, prefetch inside IO group",
+      "status": "implemented_in_project_and_native_tested",
+      "evidence": "tile-credit-native-qualification/source/src/SCU/Groups/Reconfigurable_IO_3META_PMU.bsv",
+      "prior_status": "implemented_in_private_candidate_and_native_tested"
+    },
+    {
+      "requirement": "Unchanged PMU payload SRAM with protected old data and capacity backpressure",
+      "status": "native_capacity_and_payload_proven",
+      "evidence": "tile-credit-native-qualification/proof.json",
+      "footprint": {
+        "frames": 1024,
+        "tagged_bits_per_frame": 4105,
+        "ports": 2,
+        "shared_response_pipeline_tiles": 4,
+        "extra_large_prefetch_sram_bits": 0
+      },
+      "capacity_regression_evidence": [
+        "r6-five-ahead-capacity/component-and-capacity-proof.json",
+        "r6-five-ahead-capacity/portable-revalidation.json",
+        "r6-five-ahead-capacity/portable-negative-validation.json"
+      ],
+      "prior_status": "native_proven"
+    },
+    {
+      "requirement": "Load multiple configs while old output is pending",
+      "status": "native_proven_five_future_configs_including_capacity_backpressure",
+      "evidence": [
+        "tile-credit-native-qualification/candidate/short-same.log",
+        "tile-credit-native-qualification/candidate/short-phased.log",
+        "r6-five-ahead/state.json",
+        "r6-five-ahead/component-reuse-proof.json"
+      ],
+      "limit": "Not proof for every context shape or full-layer trace",
+      "five_ahead": {
+        "future_configs": 5,
+        "tiles": 320,
+        "before_old_A_ready": true,
+        "same_phase_ii": 1,
+        "tested_phase_change_missing_credit_cycles": 3,
+        "spill_tiles": 0,
+        "reload_tiles": 0
+      },
+      "prior_status": "native_proven_including_five_future_configs_same_and_cross_phase"
+    },
+    {
+      "requirement": "Release empty append/prefetch reservations, preserve live/hosted pages",
+      "status": "native_proven_original_witness_resolved_full_run_passed",
+      "evidence": "tile-credit-native-qualification/proof.json",
+      "r4_witness_occupied": 1008,
+      "r6_witness_occupied": 1024,
+      "witness_cycles": 2072,
+      "prior_status": "native_passed_and_original_full_layer_witness_resolved_complete_run_pending"
+    },
+    {
+      "requirement": "Read credits charged per physical PMU tile including continuations",
+      "status": "14_native_cases_passed_full_layer_credit_balance_passed",
+      "prior_status": "14_native_cases_passed_shared_full_layer_audit_pending"
+    },
+    {
+      "requirement": "For every IO unit every cycle: loading/no read credit/no remaining config/full",
+      "status": "complete_layer_proven_240_units_15091680_unit_cycles_zero_unexplained",
+      "evidence": [
+        "r6-live-diagnostics/prefix-20480/summary.json",
+        "r6-live-diagnostics/prefix-20480/target-witness.json",
+        "r6-live-diagnostics/prefix-32768/summary.json"
+      ],
+      "acceptance": "Zero unexplained IO-unit cycles, not merely zero chiplet-level gaps",
+      "verified_prefix_cycles": 32768,
+      "unexplained_prefix_unit_cycles": 0,
+      "prior_status": "full_layer_not_proven"
+    },
+    {
+      "requirement": "Rerun complete placed Llama16 using modified real Bluespec fabric",
+      "status": "complete_layer_audited_and_independently_hash_verified",
+      "acceptance": "Exact address, output, End, idle, quiet-fabric, hashes and measured start-to-final-End",
+      "last_verified_global_cycle": 41728,
+      "last_verified_execution_cycles": 37510,
+      "execution_until_idle": 63023,
+      "final_end_endpoint_pending": false,
+      "prior_status": "runtime_exited_zero_full_audit_running"
+    },
+    {
+      "requirement": "Deliver actual phase/gap MBU graphs, cycle counts and explanation",
+      "status": "final_figures_rendered_visually_verified_and_delivered_in_artifact",
+      "prior_status": "plot_pipeline_prepared_real_v6_data_pending"
+    },
+    {
+      "requirement": "Integrate qualified changes into project working tree and reproducible sources",
+      "status": "integrated_328_native_source_files_verified_and_archived",
+      "note": "Three R6 hardware changes and reproducible tests are in working tree. R4 commit preserved. No R6 commit or final full-layer acceptance yet.",
+      "evidence": [
+        "project-integration-v4b/integration-result.json",
+        "project-integration-v4b/native-replay/results.json"
+      ],
+      "prior_status": "candidate_integrated_native_sources_match_complete_layer_validation_pending"
+    },
+    {
+      "requirement": "Original phase priority and shared chiplet read budget",
+      "status": "static_IO_phase_priority_implemented_measured_run_budget_passed_with_scope_limits",
+      "limits": "PMU-only reloads currently use phase255 fallback. Combined audit checks totals and per-PMU balances; not direct per-cycle pool admission telemetry.",
+      "prior_status": "static_reader_arbitration_implemented_full_scope_review_pending"
+    }
+  ],
+  "updated_utc": "2026-11-28T10:43:18.151588+00:00",
+  "scope": "Requested asynchronous IO-group architecture, native multi-config/capacity tests, complete measured Llama16 four-state invariant and deliverables. Not a universal guarantee for arbitrary graphs or unexercised PMU reload arbitration.",
+  "final_evidence": [
+    "r6-completed/metrics.json",
+    "r6-completed/terminal-audit/summary.json",
+    "r6-completed/collection.json",
+    "r6-completed/visual-qa.json",
+    "r6-completed/qualified-native-source-sha256.json"
+  ],
+  "limitations": [
+    "Per-cycle shared primary+reload admission telemetry not proven generically; measured run has zero PMU physical reads.",
+    "PMU-only reload requests use phase255 fallback; original-phase ordering applies to static IO readers.",
+    "R6 is 619 cycles slower than R4. Read-admission is not physical DRAM occupancy or numerical validation."
+  ]
+}

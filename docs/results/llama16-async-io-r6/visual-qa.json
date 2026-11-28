@@ -1,0 +1,14 @@
+{
+  "inspected_utc": "2026-11-28T10:40:39.332664+00:00",
+  "passed": true,
+  "files": {
+    "phase-and-gaps.png": "984d8fa57348e76cc4682bb8f873f67ef01c3e020a4cb20f8ec3189157d810cb",
+    "aggregate-and-reloads.png": "09b2dd4e072b283bf9f372ba404b76fb503a54a8f46118c56080eee881321099"
+  },
+  "checks": [
+    "All 16 chiplets visible; axes, phase legend and gap hatch legend readable",
+    "Full 62882-cycle interval, correct endpoint and MBU labels",
+    "Aggregate read curve and separate zero-PMU-reload panel",
+    "No clipping or overlapping labels observed"
+  ]
+}

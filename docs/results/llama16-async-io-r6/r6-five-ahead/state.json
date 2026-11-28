@@ -1,0 +1,156 @@
+{
+  "pid": 75182,
+  "stage": "qualified",
+  "cases": {
+    "same-phase": {
+      "passed": true,
+      "future_configs": 5,
+      "future_tiles": 320,
+      "all_future_stored_before_old_A_ready": true,
+      "first_request_cycle": 13,
+      "last_request_cycle": 332,
+      "request_gap_histogram": {
+        "1": 319
+      },
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 10,
+        "end": 332,
+        "cycles": 323,
+        "reads": 320,
+        "counts": {
+          "no_matching_read_credit": 3,
+          "issued": 320
+        },
+        "intervals": [
+          {
+            "begin": 10,
+            "end": 12,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 13,
+            "end": 332,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 60,
+        "evictions": 0,
+        "peak_onchip_sets": 43,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "log_sha256": "47cf75e472963490abfc3433a002ac1983585e7a37a465f4e9344a32d0ca4c26"
+    },
+    "different-phases": {
+      "passed": true,
+      "future_configs": 5,
+      "future_tiles": 320,
+      "all_future_stored_before_old_A_ready": true,
+      "first_request_cycle": 13,
+      "last_request_cycle": 335,
+      "request_gap_histogram": {
+        "1": 318,
+        "4": 1
+      },
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 10,
+        "end": 335,
+        "cycles": 326,
+        "reads": 320,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 320
+        },
+        "intervals": [
+          {
+            "begin": 10,
+            "end": 12,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 13,
+            "end": 76,
+            "reason": "issued"
+          },
+          {
+            "begin": 77,
+            "end": 79,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 80,
+            "end": 335,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 60,
+        "evictions": 0,
+        "peak_onchip_sets": 43,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "log_sha256": "170b87f282b4076d32eea96321b4f179372864335db7684a78c1eac1492e80a0"
+    }
+  },
+  "scope": "Reuse qualified R6 components to test five future IO configurations.",
+  "fixture_sha256": "5188fac30a3b486ef62a33d789e98bb35db38471f306749cd7422fca351aa595",
+  "source_manifest_sha256": "affdb936e7061f64bcbaa52d7d96f32994b420a2a98578acf08c9d098d727a33",
+  "updated_utc": "2026-11-28T09:18:25.917151+00:00",
+  "command": [
+    "make",
+    "b_compile_mono",
+    "b_link",
+    "TOPFILE=/tmp/llama-credit-hardware-v4/r6-five-ahead/IOPmuFiveAheadTest.bsv",
+    "TOPMODULE=mkIOPmuFiveAheadTest",
+    "BUILD_ROOT=/tmp/llama-credit-hardware-v4/r6-five-ahead",
+    "B_SIM_BUILD_DIR=/tmp/llama-credit-hardware-v4/r6-five-ahead/cache",
+    "BIN_DIR=/tmp/llama-credit-hardware-v4/r6-five-ahead/bin",
+    "BSC_DEFS=-D ADDRESS_STREAM_EXTERNAL_MEMORY -D SIM_SCALAR_BITS=16 -D IO_PMU_TRACE -D DAM_PHASED_READS -D DAM_PHASED_CONFIG -D DAM_SPLIT_LOWER -D RAMULATOR_IO -D IO_ASYNC_DIAGNOSTICS",
+    "NPROC=3",
+    "BSC_LINK_FLAGS=-parallel-sim-link 3 -Xc++ -O0",
+    "BSC_PATHS=-p /private/tmp/llama-credit-hardware-v4/io-demand-policy-v4b:src:src/Misc:src/SMU:src/Cache:src/OffChip:src/Handshake:src/SCU:src/SCU/Operators:src/SCU/Groups:src/SCU/elements:src/Scheduler:src/Scheduler/Synth:src/Interconnect:src/System:src/System/Tiles:src/System/Synth:test:test/Misc:test/flash_attention_full_cascade_tc8_manual:test/scan-pmu:test/flash_attention_full_cascade_tc4_manual:test/golden_model:test/flash_attention_full_cascade_noprior_manual:test/flash_attention_full_cascade_noprior_tc1024:test/SMU:test/fa_cascade_tc1024_state8x8:test/Cache:test/flash_attention_full_cascade_tc6_manual:test/attention_layernorm_p1_phased_aw_ar_buf_r5:test/attention_layernorm_p1_phased_aw_ar_buf_r5/attn:test/attention_layernorm_p1_phased_aw_ar_buf_r5/qkv:test/fa_cascade_tc1024_state20x20:test/Handshake:test/SCU:test/SCU/Operators:test/SCU/Groups:test/SCU/elements:test/flash_attention_full_cascade_tc2_manual:test/flash_decode_merge_c2:test/flash_attention_full_cascade_noprior_real:test/Scheduler:test/Interconnect:test/Interconnect/chiplet_bandwidth_fixtures:test/Interconnect/chiplet_bandwidth_fixtures/slow:test/Interconnect/chiplet_bandwidth_fixtures/bypass:test/Interconnect/chiplet_bandwidth_fixtures/fast:test/Interconnect/issue64:test/results:test/results/storage-capacity-review:test/results/issue40:test/results/selfloop-sweep:test/results/selfloop-sweep/requalification:test/results/selfloop-sweep/sweep:test/results/selfloop-sweep/sweep/repeat:test/results/selfloop-sweep/sweep/repeat/storage_limit_2:test/results/selfloop-sweep/sweep/repeat/storage_limit_20:test/results/selfloop-sweep/sweep/accum_chunk:test/results/selfloop-sweep/sweep/accum_chunk/storage_limit_2:test/results/selfloop-sweep/sweep/accum_chunk/storage_limit_20:test/results/selfloop-sweep/sweep/storage_limit_2:test/results/selfloop-sweep/sweep/storage_limit_20:test/results/selfloop-sweep/sweep/accum_group:test/results/selfloop-sweep/sweep/accum_group/storage_limit_2:test/results/selfloop-sweep/sweep/accum_group/storage_limit_20:test/results/selfloop-sweep/sweep/retile_l2b:test/results/selfloop-sweep/sweep/retile_l2b/storage_limit_20:test/results/selfloop-sweep/sweep/retile_b2l:test/results/selfloop-sweep/sweep/retile_b2l/storage_limit_20:test/results/virtual-accum-owner:test/results/virtual-accum-owner/tail-validity:test/results/pmu-end-close:test/results/pmu-end-close/focused:test/results/issue73:test/results/issue51:test/results/parallel-virtual-accum:test/results/pmu-credit-followups:test/results/issuer-window:test/results/pr-review:test/System:test/System/chiplet_empty:test/Programs:test/Programs/Compiled:test/Programs/SingleOperator:test/Programs/ParallelKernels:test/fa_cascade_tc1024_state16x16:test/flash_attention_full_cascade_realmatmul:test/attention_large:test/attention_large/graph_16x_p1_phased:test/attention_large/graph_16x_p1_phased_aw_ar:test/attention_large/graph_16x_p1_phased_aw_ar/attn:test/attention_large/graph_16x_p1_phased_aw_ar/qkv:test/Benchmarks:test/flash_attention_full_cascade_multictx_s4:test/flash_attention_full_cascade_tc1024_noprior_manual:test/flash_attention_full_cascade_withsinks_tc1024_pnr:test/flash_attention_full_cascade_noprior_withpass:test/attention_bigger:test/attention_bigger/attn:test/attention_bigger/qkv:test/flash_attention_full_cascade_multiinv_manual:test/tiny_linear:test/topk-mock:test/flash_attention_full_cascade_tc1024_manual:test/flash_attention_full_cascade_tc12_manual:test/flash_attention_full_cascade:test/flash_attention_full_cascade_tc1_manual:bsc-contrib/Libraries:bsc-contrib/Libraries/Misc:bsc-contrib/Libraries/AMBA_TLM2:bsc-contrib/Libraries/AMBA_TLM2/TLM:bsc-contrib/Libraries/AMBA_TLM2/TLM/doc:bsc-contrib/Libraries/AMBA_TLM2/AHB:bsc-contrib/Libraries/AMBA_TLM2/AHB/doc:bsc-contrib/Libraries/AMBA_TLM2/Axi:bsc-contrib/Libraries/AMBA_TLM2/Axi/doc:bsc-contrib/Libraries/Bus:bsc-contrib/Libraries/GenC:bsc-contrib/Libraries/GenC/GenCMsg:bsc-contrib/Libraries/GenC/GenCRepr:bsc-contrib/Libraries/AMBA_TLM3:bsc-contrib/Libraries/AMBA_TLM3/Ahb:bsc-contrib/Libraries/AMBA_TLM3/Apb:bsc-contrib/Libraries/AMBA_TLM3/Axi4:bsc-contrib/Libraries/AMBA_TLM3/TLM3:bsc-contrib/Libraries/AMBA_TLM3/Axi:bsc-contrib/Libraries/COBS:bsc-contrib/Libraries/VerilogRepr:bsc-contrib/Libraries/FPGA:bsc-contrib/Libraries/FPGA/Misc:bsc-contrib/Libraries/FPGA/DDR2:bsc-contrib/Libraries/FPGA/Xilinx:bsc-contrib/Libraries/FPGA/Altera:bsc-contrib/Libraries/SequenceRules:bsc-contrib/Libraries/AMBA_Fabrics:bsc-contrib/Libraries/AMBA_Fabrics/AXI4:bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Stream:bsc-contrib/Libraries/AMBA_Fabrics/Utils:bsc-contrib/Libraries/AMBA_Fabrics/Adapters:bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite:bsc-contrib/Libraries/AMBA_Fabrics/Doc:bsc-contrib/Libraries/AMBA_Fabrics/Doc/Figs:./res:+"
+  ],
+  "child_pid": 75190,
+  "sram": {
+    "frames": 1024,
+    "tagged_bits_per_frame": 4105,
+    "ports": 2,
+    "shared_response_pipeline_tiles": 4,
+    "extra_large_prefetch_sram_bits": 0
+  },
+  "binary_sha256": "e42e51daebd1c04bdf68652e52c723102a0fd0930c5c8ab7a8393ceac5c766d2"
+}

@@ -180,9 +180,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[3],internal_fifos[4],output_id,3);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[4],internal_fifos[5],output_id,4);
     Vector#(NUM_PORTS,FIFOF#(ChannelMessageBits)) pmu_inputs <- replicateM(mkPipelineFIFOF);
-    let pmu1 <- mkMemoryUnit(pmu_inputs,internal_fifos[2],output_id,
+    let pmu1 <- mkMemoryUnitWithPoolPolicy(pmu_inputs,internal_fifos[2],output_id,
         unpack(zeroExtend(pack(memory_location.x))),
-        unpack(zeroExtend(pack(memory_location.y))),1,unpack(neighbor_flags_bits));
+        unpack(zeroExtend(pack(memory_location.y))),1,unpack(neighbor_flags_bits),False);
 
     // One external request port, ordered responses. The ownership FIFO stores
     // one BIT per read, not data. Capacity covers both engines' in-flight

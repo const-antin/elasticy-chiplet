@@ -1,0 +1,7 @@
+{
+  "wrong_address": "rejected",
+  "capacity_overflow": "rejected",
+  "missing_final_store": "rejected",
+  "missing_output_retirement": "rejected",
+  "missing_pass": "rejected"
+}

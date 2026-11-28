@@ -1,0 +1,78 @@
+{
+  "scope": "Native capacity-pressure regression, not full-layer acceptance. IO frontend retains its existing256-slot response window; PMU remains1024frames. Fifth config read requests can be issued before its PMU stores unblock.",
+  "matching_compiled_component_sha256": {
+    "BSV_PMU.bo": "ad7748cf827713473963e4fe17022f1dccaf018efe8efae32fd17b3ef48987bf",
+    "ReconfigurableMemoryUnit.bo": "a6964fd09567f6a4327e15fe93c2424953c68f76ed8d5ec1da9ab9e7830c575b",
+    "Reconfigurable_IO_3META_PMU.bo": "16ab3e4a0546636b1440bb610cc8836e9f466199d58889dd811d2ef391ddb557",
+    "mkSynthBSV_PMU.ba": "e3e879fb3fefd1ee9a9ad411885e3db3057eb1dec12dc59238b67e2b436f5617",
+    "mkReconfigurableIO_3META_PMU.ba": "3a9921330553ac23489a71b9c3d6cd52ff5c43667d4cedaae4bd367b14b4b295",
+    "mkSynthBSV_PMU.cxx": "5f0295a058ec2c95b5d1dff72db6313066168d03c5d62a2e686e364c4fcae027",
+    "mkReconfigurableIO_3META_PMU.cxx": "31b0f19ab3e3297dcd5eb3695c187a379bc60453c7155355e9f15a36deef348d"
+  },
+  "store_intervals": {
+    "same-phase": {
+      "1": {
+        "first_store": 131,
+        "last_store": 417,
+        "tiles": 256
+      },
+      "2": {
+        "first_store": 422,
+        "last_store": 708,
+        "tiles": 256
+      },
+      "3": {
+        "first_store": 712,
+        "last_store": 998,
+        "tiles": 256
+      },
+      "4": {
+        "first_store": 1002,
+        "last_store": 1287,
+        "tiles": 256
+      },
+      "5": {
+        "first_store": 3204,
+        "last_store": 3460,
+        "tiles": 256
+      }
+    },
+    "different-phases": {
+      "1": {
+        "first_store": 131,
+        "last_store": 417,
+        "tiles": 256
+      },
+      "2": {
+        "first_store": 422,
+        "last_store": 708,
+        "tiles": 256
+      },
+      "3": {
+        "first_store": 712,
+        "last_store": 998,
+        "tiles": 256
+      },
+      "4": {
+        "first_store": 1002,
+        "last_store": 1287,
+        "tiles": 256
+      },
+      "5": {
+        "first_store": 3204,
+        "last_store": 3460,
+        "tiles": 256
+      }
+    }
+  },
+  "artifacts": {
+    "state.json": "1c654824487ccf0ae914e0f2c77536e802d215690f476a9cf3c7d095ea1efc7d",
+    "different-phases.log": "124b18877446a364b35edc1c4ccc48faad743c5962a7ebfedb9ce14d52370750",
+    "effective-inputs.json": "affdb936e7061f64bcbaa52d7d96f32994b420a2a98578acf08c9d098d727a33",
+    "r6-five-ahead-capacity-preparation.json": "8e1f1649f326edfbda5130396a90289df898276457a257858851a984449b6fc4",
+    "run_r6_five_ahead_capacity.py": "b8fcd6e4aa201d521018653b64e9ed572b9adac2cf237b2489e5b8861d99566e",
+    "same-phase.log": "724f2d2a889962805282680c9bcad61551fff34e9b47ede0fda778278f34fa43",
+    "IOPmuFiveAheadCapacityTest.bsv": "e07b1f19ded628c2d3d41993de87552cc393f2a288edc02ab9e38109af313bfc",
+    "build.log": "9d1a0cfe7e138ead1d2326d98214f082294ad9e754fc7fb35c455e17df475fc9"
+  }
+}

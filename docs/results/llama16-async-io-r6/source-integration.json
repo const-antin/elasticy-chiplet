@@ -1,0 +1,25 @@
+{
+  "stage": "candidate_integrated_full_layer_validation_pending",
+  "files": {
+    "src/SMU/BSV_PMU.bsv": {
+      "original_sha256": "f501194070167c375ef67cf6cf85c4de28c2286c0e2cdf426d2275756b4fa430",
+      "candidate_sha256": "3195d239d3f078f1dc82bad5b09a89b85cbb1c51674b568f576e860cbd17b0d3",
+      "overlay": "/tmp/llama-credit-hardware-v4/io-demand-policy-v4b/BSV_PMU.bsv"
+    },
+    "src/SCU/elements/ReconfigurableMemoryUnit.bsv": {
+      "original_sha256": "9e5a041c0395ffedd5e52b582cdc41af530ab1367669ac83c4f1080c25ef7dad",
+      "candidate_sha256": "7fb76c198a5dc0b3d5c0ba6408812c2aeb44b1edad01f3db4713ee64c7687582",
+      "overlay": "/tmp/llama-credit-hardware-v4/io-demand-policy-v4b/ReconfigurableMemoryUnit.bsv"
+    },
+    "src/SCU/Groups/Reconfigurable_IO_3META_PMU.bsv": {
+      "original_sha256": "3b132dac81c4c4eb2718bd490602331af02ce1b9e947de523f124f33c342140c",
+      "candidate_sha256": "1cfc4730927e5fae0e018365281c4e5f46e415434028ec482bd315c9d4bacf83",
+      "overlay": "/tmp/llama-credit-hardware-v4/io-demand-policy-v4b/Reconfigurable_IO_3META_PMU.bsv"
+    }
+  },
+  "native_manifest_files_checked": 328,
+  "native_manifest_mismatches": [],
+  "patch_sha256": "7b3589a085925b773e3ac51d59a181efddaad3b5fb6ed34e3468c9b0519b0b6f",
+  "remote_frozen_run_modified": false,
+  "committed": false
+}

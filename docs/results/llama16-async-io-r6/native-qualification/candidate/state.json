@@ -1,0 +1,423 @@
+{
+  "pid": 52248,
+  "stage": "qualified_private_candidate",
+  "candidate": true,
+  "source_tree_modified": false,
+  "cases": {
+    "fifo": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 1024,
+      "future_successor_stores_before_A_ready": 1024,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 1037,
+        "cycles": 1031,
+        "reads": 1025,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 1025
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 1033,
+            "reason": "issued"
+          },
+          {
+            "begin": 1034,
+            "end": 1036,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 1037,
+            "end": 1037,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "aff1f506d3d7a6a78a68974b596823f49f1389059d5b6f6d1a5fb72cdd592ff7"
+    },
+    "linked": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 1024,
+      "future_successor_stores_before_A_ready": 1024,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 1037,
+        "cycles": 1031,
+        "reads": 1025,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 1025
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 1033,
+            "reason": "issued"
+          },
+          {
+            "begin": 1034,
+            "end": 1036,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 1037,
+            "end": 1037,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 64,
+        "storage_reload_read_tiles": 64,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 64,
+        "offchip_writes": 64,
+        "offchip_read_grants": 128,
+        "offchip_write_grants": 72,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "ab246cf0a448f56f4ab0c79ab5fabfaf2d32d1033e2921e305e510327ea90223"
+    },
+    "writer": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 1024,
+      "future_successor_stores_before_A_ready": 1024,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 1037,
+        "cycles": 1031,
+        "reads": 1025,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 1025
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 1033,
+            "reason": "issued"
+          },
+          {
+            "begin": 1034,
+            "end": 1036,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 1037,
+            "end": 1037,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 64,
+      "write_end_events": 1,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "ecefb386dfc36fe4eeb3499d41ac65b6b3eac108fe2ae6dc7c487d29246d3173"
+    },
+    "short-same": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 64,
+      "future_successor_stores_before_A_ready": 128,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 137,
+        "cycles": 131,
+        "reads": 128,
+        "counts": {
+          "no_matching_read_credit": 3,
+          "issued": 128
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 137,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 60,
+        "evictions": 0,
+        "peak_onchip_sets": 19,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "772ef66b2b4d1557baeedcdb62ab63b9270c2323783ae26def0e18b2910cca76"
+    },
+    "short-phased": {
+      "passed": true,
+      "future_B_stores_before_A_ready": 64,
+      "future_successor_stores_before_A_ready": 128,
+      "request_audit": {
+        "scope": "One request engine from first diagnostic through final issued read; excludes response/store retirement and final output End",
+        "begin": 7,
+        "end": 140,
+        "cycles": 134,
+        "reads": 128,
+        "counts": {
+          "no_matching_read_credit": 6,
+          "issued": 128
+        },
+        "intervals": [
+          {
+            "begin": 7,
+            "end": 9,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 10,
+            "end": 73,
+            "reason": "issued"
+          },
+          {
+            "begin": 74,
+            "end": 76,
+            "reason": "no_matching_read_credit"
+          },
+          {
+            "begin": 77,
+            "end": 140,
+            "reason": "issued"
+          }
+        ],
+        "four_state_pmu_proof": false
+      },
+      "write_acceptance_tiles": 0,
+      "write_end_events": 0,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 0,
+        "storage_reload_read_tiles": 0,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 60,
+        "evictions": 0,
+        "peak_onchip_sets": 19,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 0,
+        "offchip_writes": 0,
+        "offchip_read_grants": 0,
+        "offchip_write_grants": 0,
+        "simulator_tile_bits": 4096
+      },
+      "scope": "Exact future read addresses, output payloads/Stops/Ends checked by BSV; RAM writer local acceptance/Stop/End checked here; linked case includes measured spill/reload.",
+      "log_sha256": "e498130587d2ae1d2eadfe360d67ba905ade9860e306d0e1ab419950adfb76b8"
+    },
+    "pool2": {
+      "passed": true,
+      "future_B_stores_before_A_input": 1024,
+      "older_input_tiles": 8,
+      "older_output_tiles": 16,
+      "repeats": 2,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 8,
+        "storage_reload_read_tiles": 16,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 16,
+        "offchip_writes": 8,
+        "offchip_read_grants": 32,
+        "offchip_write_grants": 9,
+        "simulator_tile_bits": 4096
+      },
+      "exact_payload_stops_and_ends_checked": true,
+      "scope": "Early-ready A, delayed network input, shared B1024/C1; no full-layer claim.",
+      "log_sha256": "97e9a15cbcb8bcbae4026d4eebdeb066bcf15a546f18681cee088c6dabdf71e3"
+    },
+    "pool256": {
+      "passed": true,
+      "future_B_stores_before_A_input": 1024,
+      "older_input_tiles": 8,
+      "older_output_tiles": 2048,
+      "repeats": 256,
+      "pmu_traffic": {
+        "x": 0,
+        "y": 2,
+        "counter_bits": 64,
+        "storage_spill_write_tiles": 8,
+        "storage_reload_read_tiles": 2048,
+        "neighbor_store_tiles": 0,
+        "neighbor_hosted_tiles": 0,
+        "local_store_tiles": 0,
+        "evictions": 0,
+        "peak_onchip_sets": 128,
+        "onchip_sets": 128,
+        "local_only": 0,
+        "no_priority": 0,
+        "offchip_reads": 2048,
+        "offchip_writes": 8,
+        "offchip_read_grants": 4096,
+        "offchip_write_grants": 9,
+        "simulator_tile_bits": 4096
+      },
+      "exact_payload_stops_and_ends_checked": true,
+      "scope": "Early-ready A, delayed network input, shared B1024/C1; no full-layer claim.",
+      "log_sha256": "2e9e6cefd282544f1a9483283fe825d8cababd21d4ce01f441cc6bcfdd3fd150"
+    }
+  },
+  "scope": "Matched real IO-group tests for demand allocation and the IO-only pool policy.\n\nBaseline mode diagnoses reservation pressure. Candidate mode requires full1024\nprefetch before old inputs, exact payload/Stop/End completion, unchanged SRAM,\nand explicit traffic accounting. Neither mode is a full-layer performance test.\n",
+  "updated": "2026-11-28T07:24:47.860903+00:00",
+  "fixture_sha256": "f6a8387dcc2e081281c293886e455f541a9c377d8f15b7791d5ba2b42da4652b",
+  "command": [
+    "make",
+    "b_compile_mono",
+    "b_link",
+    "TOPFILE=/private/tmp/llama-credit-hardware-v4/IOPmuDemandPolicyCreditTest.bsv",
+    "TOPMODULE=mkIOPmuDemandPolicyTest",
+    "BUILD_ROOT=/private/tmp/llama-credit-hardware-v4/io-demand-policy-v4b-test",
+    "B_SIM_BUILD_DIR=/private/tmp/llama-credit-hardware-v4/io-demand-policy-v4b-test/cache",
+    "BIN_DIR=/private/tmp/llama-credit-hardware-v4/io-demand-policy-v4b-test/bin",
+    "BSC_DEFS=-D ADDRESS_STREAM_EXTERNAL_MEMORY -D SIM_SCALAR_BITS=16 -D IO_PMU_TRACE -D DAM_PHASED_READS -D DAM_PHASED_CONFIG -D DAM_SPLIT_LOWER -D RAMULATOR_IO -D IO_ASYNC_DIAGNOSTICS",
+    "NPROC=3",
+    "BSC_LINK_FLAGS=-parallel-sim-link 3 -Xc++ -O0",
+    "BSC_PATHS=-p /private/tmp/llama-credit-hardware-v4/io-demand-policy-v4b:src:src/Misc:src/SMU:src/Cache:src/OffChip:src/Handshake:src/SCU:src/SCU/Operators:src/SCU/Groups:src/SCU/elements:src/Scheduler:src/Scheduler/Synth:src/Interconnect:src/System:src/System/Tiles:src/System/Synth:test:test/Misc:test/flash_attention_full_cascade_tc8_manual:test/scan-pmu:test/flash_attention_full_cascade_tc4_manual:test/golden_model:test/flash_attention_full_cascade_noprior_manual:test/flash_attention_full_cascade_noprior_tc1024:test/SMU:test/fa_cascade_tc1024_state8x8:test/Cache:test/flash_attention_full_cascade_tc6_manual:test/attention_layernorm_p1_phased_aw_ar_buf_r5:test/attention_layernorm_p1_phased_aw_ar_buf_r5/attn:test/attention_layernorm_p1_phased_aw_ar_buf_r5/qkv:test/fa_cascade_tc1024_state20x20:test/Handshake:test/SCU:test/SCU/Operators:test/SCU/Groups:test/SCU/elements:test/flash_attention_full_cascade_tc2_manual:test/flash_decode_merge_c2:test/flash_attention_full_cascade_noprior_real:test/Scheduler:test/Interconnect:test/Interconnect/chiplet_bandwidth_fixtures:test/Interconnect/chiplet_bandwidth_fixtures/slow:test/Interconnect/chiplet_bandwidth_fixtures/bypass:test/Interconnect/chiplet_bandwidth_fixtures/fast:test/Interconnect/issue64:test/results:test/results/storage-capacity-review:test/results/issue40:test/results/selfloop-sweep:test/results/selfloop-sweep/requalification:test/results/selfloop-sweep/sweep:test/results/selfloop-sweep/sweep/repeat:test/results/selfloop-sweep/sweep/repeat/storage_limit_2:test/results/selfloop-sweep/sweep/repeat/storage_limit_20:test/results/selfloop-sweep/sweep/accum_chunk:test/results/selfloop-sweep/sweep/accum_chunk/storage_limit_2:test/results/selfloop-sweep/sweep/accum_chunk/storage_limit_20:test/results/selfloop-sweep/sweep/storage_limit_2:test/results/selfloop-sweep/sweep/storage_limit_20:test/results/selfloop-sweep/sweep/accum_group:test/results/selfloop-sweep/sweep/accum_group/storage_limit_2:test/results/selfloop-sweep/sweep/accum_group/storage_limit_20:test/results/selfloop-sweep/sweep/retile_l2b:test/results/selfloop-sweep/sweep/retile_l2b/storage_limit_20:test/results/selfloop-sweep/sweep/retile_b2l:test/results/selfloop-sweep/sweep/retile_b2l/storage_limit_20:test/results/virtual-accum-owner:test/results/virtual-accum-owner/tail-validity:test/results/pmu-end-close:test/results/pmu-end-close/focused:test/results/issue73:test/results/issue51:test/results/parallel-virtual-accum:test/results/pmu-credit-followups:test/results/issuer-window:test/results/pr-review:test/System:test/System/chiplet_empty:test/Programs:test/Programs/Compiled:test/Programs/SingleOperator:test/Programs/ParallelKernels:test/fa_cascade_tc1024_state16x16:test/flash_attention_full_cascade_realmatmul:test/attention_large:test/attention_large/graph_16x_p1_phased:test/attention_large/graph_16x_p1_phased_aw_ar:test/attention_large/graph_16x_p1_phased_aw_ar/attn:test/attention_large/graph_16x_p1_phased_aw_ar/qkv:test/Benchmarks:test/flash_attention_full_cascade_multictx_s4:test/flash_attention_full_cascade_tc1024_noprior_manual:test/flash_attention_full_cascade_withsinks_tc1024_pnr:test/flash_attention_full_cascade_noprior_withpass:test/attention_bigger:test/attention_bigger/attn:test/attention_bigger/qkv:test/flash_attention_full_cascade_multiinv_manual:test/tiny_linear:test/topk-mock:test/flash_attention_full_cascade_tc1024_manual:test/flash_attention_full_cascade_tc12_manual:test/flash_attention_full_cascade:test/flash_attention_full_cascade_tc1_manual:bsc-contrib/Libraries:bsc-contrib/Libraries/Misc:bsc-contrib/Libraries/AMBA_TLM2:bsc-contrib/Libraries/AMBA_TLM2/TLM:bsc-contrib/Libraries/AMBA_TLM2/TLM/doc:bsc-contrib/Libraries/AMBA_TLM2/AHB:bsc-contrib/Libraries/AMBA_TLM2/AHB/doc:bsc-contrib/Libraries/AMBA_TLM2/Axi:bsc-contrib/Libraries/AMBA_TLM2/Axi/doc:bsc-contrib/Libraries/Bus:bsc-contrib/Libraries/GenC:bsc-contrib/Libraries/GenC/GenCMsg:bsc-contrib/Libraries/GenC/GenCRepr:bsc-contrib/Libraries/AMBA_TLM3:bsc-contrib/Libraries/AMBA_TLM3/Ahb:bsc-contrib/Libraries/AMBA_TLM3/Apb:bsc-contrib/Libraries/AMBA_TLM3/Axi4:bsc-contrib/Libraries/AMBA_TLM3/TLM3:bsc-contrib/Libraries/AMBA_TLM3/Axi:bsc-contrib/Libraries/COBS:bsc-contrib/Libraries/VerilogRepr:bsc-contrib/Libraries/FPGA:bsc-contrib/Libraries/FPGA/Misc:bsc-contrib/Libraries/FPGA/DDR2:bsc-contrib/Libraries/FPGA/Xilinx:bsc-contrib/Libraries/FPGA/Altera:bsc-contrib/Libraries/SequenceRules:bsc-contrib/Libraries/AMBA_Fabrics:bsc-contrib/Libraries/AMBA_Fabrics/AXI4:bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Stream:bsc-contrib/Libraries/AMBA_Fabrics/Utils:bsc-contrib/Libraries/AMBA_Fabrics/Adapters:bsc-contrib/Libraries/AMBA_Fabrics/AXI4_Lite:bsc-contrib/Libraries/AMBA_Fabrics/Doc:bsc-contrib/Libraries/AMBA_Fabrics/Doc/Figs:./res:+"
+  ],
+  "child_pid": 52250,
+  "binary_sha256": "327575a97babb05151a665c3bf767cd90b5bb511584391be68838a58f6792603",
+  "sram": {
+    "frames": 1024,
+    "tagged_bits_per_frame": 4105,
+    "ports": 2,
+    "shared_response_pipeline_tiles": 4,
+    "extra_large_prefetch_sram_bits": 0
+  },
+  "single_credit": {
+    "passed": true,
+    "pmu_traffic": {
+      "x": 0,
+      "y": 2,
+      "counter_bits": 64,
+      "storage_spill_write_tiles": 8,
+      "storage_reload_read_tiles": 1,
+      "neighbor_store_tiles": 0,
+      "neighbor_hosted_tiles": 0,
+      "local_store_tiles": 0,
+      "evictions": 0,
+      "peak_onchip_sets": 128,
+      "onchip_sets": 128,
+      "local_only": 0,
+      "no_priority": 0,
+      "offchip_reads": 1,
+      "offchip_writes": 8,
+      "offchip_read_grants": 1,
+      "offchip_write_grants": 9,
+      "simulator_tile_bits": 4096
+    },
+    "log_sha256": "408282e0d3ac9917c77fa01ae172847fc41824a9221b45d2eff8dc668b022b8e"
+  }
+}

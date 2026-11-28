@@ -948,6 +948,13 @@ module mkBSV_PMU#(
         if (pw_oc_wr_store || pw_oc_wr_accum || pw_oc_wr_evict) cnt_oc_bram_writes <= cnt_oc_bram_writes + 1;
         if (oc_rd_grant_w) cnt_oc_rd_grants <= cnt_oc_rd_grants + 1;
         if (oc_wr_grant_w) cnt_oc_wr_grants <= cnt_oc_wr_grants + 1;
+`ifdef IO_ASYNC_DIAGNOSTICS
+        if (oc_rd_grant_w || pw_oc_rd_load || pw_oc_rd_accum) begin
+            let t <- $time;
+            $display("ASYNC_PMU_READ cc=%0d x=%0d y=%0d grant=%0d load=%0d accum=%0d",
+                t/10,px,py,pack(oc_rd_grant_w),pack(pw_oc_rd_load),pack(pw_oc_rd_accum));
+        end
+`endif
     endrule
 
     PMULoadBuffer#(LoadBufEntryBits) load_queue <- mkCRegSizedFIFOF;
@@ -1611,10 +1618,11 @@ module mkBSV_PMU#(
     //     $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
     // endrule
 
-    // A linked PMU can reserve an empty page even before first configuration.
-    // Reclaim its unused local spare when it is the last space needed by
-    // the FIFO. Hosted pages and pages with stored frames remain leased.
-    rule yield_unused_local_spare (!shared_closed && configured == NOT_SELECTED
+    // Yield an unused local append page while there is no linked input.
+    // Existing local/neighbor/backing allocation handles later linked demand.
+    // Hosted pages and pages with stored frames remain leased.
+    rule yield_unused_local_spare (!shared_closed && !isValid(w_data_in_msg)
+            && !rg_small_requested && !w_restoring && !rg_space_req_in_flight
             && !w_reconfiguring && !rg_evicting && freelist.is_empty
             && shared_mapped[write_page] == 0
             &&& rg_next_free matches tagged Valid .spare
@@ -1623,6 +1631,21 @@ module mkBSV_PMU#(
         fifo_pending_vp_free.enq(spare.vp);
         rg_next_free <= tagged Invalid;
         rg_current_vp_ref <= tagged Invalid;
+    endrule
+
+    // An empty speculative page has no live payload owner. Return it under
+    // FIFO pressure; normal demand allocation remains available for old work.
+    // Never reclaim a hosted, partially written, or in-flight page.
+    rule yield_unused_prefetch_to_fifo (!shared_closed && !w_reconfiguring
+            && !w_restoring && !rg_evicting && !rg_space_req_in_flight
+            && freelist.is_empty && shared_mapped[write_page] == 0
+            &&& rg_prefetch_free matches tagged Valid .spare
+            &&& spare.idx == 0 && vpLocIsLocal(spare,px,py)
+            &&& rg_prefetch_free_map.kind == LOC_ONCHIP);
+        freelist.free_safe(rg_prefetch_free_map.set);
+        fifo_pending_vp_free.enq(spare.vp);
+        rg_prefetch_free <= tagged Invalid;
+        rg_prefetch_vp_ref <= tagged Invalid;
     endrule
 
     // The first reclaimed SRAM page may already be reserved by prefetch.
@@ -4175,14 +4198,14 @@ module mkBSV_PMU#(
             if (last_repeat) pw_capacity_parallel_arrival.send();
             // A row boundary may occur inside an off-chip page. Stop the
             // sequential stream there; the saved head resumes it next block.
+            // Each physical frame needs its own tile credit, including a
+            // continuation inside the same off-chip page. The pending cursor
+            // survives; phase8 readmits it only on a fresh grant.
+            oc_read_active <= False;
             if (row_done || done_with_set) begin
-                oc_read_active <= False;
                 cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
                 cnt_lines_read <= cnt_lines_read + 1;
-            end else if (!load_queue.hasReadSpace)
-                oc_read_active <= False;
-            else
-                pw_ofc_chain_next_frame.send();
+            end
         end else begin
             Bool load_dealloc;
             StopToken load_st;
@@ -4224,10 +4247,9 @@ module mkBSV_PMU#(
                 // Reserve room for the next response, or park the cursor and
                 // let phase8 reissue when space returns. Accumulation can then
                 // update another page even while previous results are held.
-                if (!load_queue.hasReadSpace)
-                    oc_read_active <= False;
-                else
-                    pw_ofc_chain_next_frame.send();
+                // The previous grant paid for the frame just consumed.
+                // Keep nxt pending and acquire a new credit for that frame.
+                oc_read_active <= False;
             end
         end
     endrule
@@ -4267,11 +4289,11 @@ module mkBSV_PMU#(
             end else if (effective_nk == NEXT_SET) begin
                 nxt = tagged Valid vpRefToLoc(np_ref, 0);
             end
-            rg_oc_nbr_retry_credit <= False;
             neighbor_replies.enq(pack(
                 msgLoad(px, py, loc, tt, nxt,
                         rg_oc_nbr_ox, rg_oc_nbr_oy)));
             if (done_with_set || rg_oc_nbr_frames_left == 1) begin
+                rg_oc_nbr_retry_credit <= False;
                 oc_read_active <= False;
                 rg_oc_nbr_loc <= tagged Invalid;
                 rg_oc_nbr_discard_successor <= False;
@@ -4281,7 +4303,10 @@ module mkBSV_PMU#(
                 rg_oc_nbr_loc <= nxt;
                 if (rg_oc_nbr_frames_left != 0)
                     rg_oc_nbr_frames_left <= rg_oc_nbr_frames_left - 1;
-                pw_ofc_chain_next_frame.send();
+                // Charge the storage owner's next frame separately. Unlike
+                // parking before issue, the current admission is now spent.
+                oc_read_active <= False;
+                rg_oc_nbr_retry_credit <= True;
             end
         end
     endrule
@@ -4631,9 +4656,9 @@ module mkBSV_PMU#(
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
             ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
-    // Charge the storage owner for each admitted off-chip read burst, just
-    // like a local read. A parked burst retains its paid admission when it
-    // resumes; incoming requests must not start reads on the issuer's credit.
+    // Charge the storage owner for each admitted off-chip tile, just like
+    // a local read. Parking before BRAM issue retains that paid admission;
+    // continuing after a response requires a new credit for the next frame.
     Bool neighbor_read_credit_wanted = !oc_read_active && !rg_evicting
         && rg_accum_owner_state == ACCUM_OWNER_IDLE && !owner_lookup_reserved
         && !rg_nbr_bram_pending[0] && !rg_load_bram_pending[1] && neighbor_replies.notFull
@@ -4940,13 +4965,25 @@ module mkBSV_PMU#(
                                && (!freelist.is_empty() || !oc_freelist.is_empty()));
     endfunction
 
+    // With an open shared FIFO, allocate for actual linked write demand.
+    // Do not reacquire an empty page just returned to the prefetch producer.
+    // Ordinary PMUs without a shared producer retain their warm-up policy.
+    function Bool linkedAppendDemand();
+        Bool pending = False;
+        if (w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+            &&& inner_data matches tagged Tag_Tile .tile_data)
+            pending = configured == CONFIGURED
+                && !(isValid(rg_accum_rank) && rg_accum_filled)
+                && !(rg_parallel_active && rg_par_matrix_buffered);
+        return pending;
+    endfunction
+
     (* preempts = "phase6_alloc, drain_pending_vp_free" *)
     (* preempts = "phase6_alloc, phase6c_space_req" *)
     // An unsuccessful attempt must not starve the VP-free rule it preempts.
     // Remote allocation can still proceed without a free local VP.
-    // Yield speculative allocations to an open FIFO only when the linked
-    // engine is unselected. Ordinary PMUs retain their existing warm-up.
-    rule phase6_alloc ((configured == CONFIGURED || shared_closed) &&& (!rg_small_requested || (rg_small_ready
+    rule phase6_alloc ((shared_closed || linkedAppendDemand()) &&& (!rg_small_requested || (rg_small_ready
                             && !freelist.is_empty() && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                       &&& !isValid(rg_next_free) &&& !rg_space_req_in_flight
                       &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
@@ -5025,7 +5062,7 @@ module mkBSV_PMU#(
     // covered all 128 on-chip sets).
     // Speculative allocation belongs to the current configuration. Suppress it
     // during reconfiguration, just like demand allocation and store admission.
-    rule prefetch_next_set (!w_reconfiguring &&& !rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+    rule prefetch_next_set (shared_closed &&& !w_reconfiguring &&& !rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                             &&& !isValid(rg_prefetch_free)
                             &&& isValid(rg_next_free)
                             &&& !rg_space_req_in_flight

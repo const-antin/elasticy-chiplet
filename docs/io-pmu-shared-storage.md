@@ -425,6 +425,61 @@ The full layer reached final output End in 62,263 cycles after start, with
 922,528 primary read tiles and 92.6039541943048% read-admission MBU. Exact address
 and completion checks passed; PMU spill/reload traffic was zero. Twenty IO
 units still have unexplained request-window gaps, so this is not a claim that
-the four-state invariant is complete. The later R6 allocator candidate remains
-separate. See [the measured checkpoint](results/llama16-async-io-r4/README.md)
+the four-state invariant is complete. The later R6 allocator is in the working
+tree and has passed the full-layer four-state audit (see the following section). See [the measured checkpoint](results/llama16-async-io-r4/README.md)
 for endpoint definitions, hashes, known limits and the phase/gap figure.
+
+
+### Qualified R6 allocator and tile-credit implementation (2026-11-28)
+
+The IO group retains one IO request interface, the existing PMU and three Meta
+units. Load-side descriptors advance independently of output/Meta ownership.
+Under FIFO pressure, the linked allocator now returns empty local append and
+speculative pages instead of keeping them reserved. It allocates again on
+actual linked input demand. Live, hosted and in-flight pages remain protected.
+IO-group PMUs use this general allocator rather than fixed warm-up pools;
+ordinary and MMU-group PMUs retain their pool policy.
+
+Every physical off-chip PMU tile, including continuation frames and neighbor
+replies, now consumes its own read admission. Parking before a physical read
+preserves the paid admission; continuing after that read requires a new one.
+
+Native tests cover five future configurations in the same existing 1,024-frame
+PMU. The 320-tile case fits before old A starts. In the 1,280-tile case, four
+256-tile contexts fill the PMU before A is ready; the fifth cannot store until
+space is released. Both matching and differing phase cases preserve payloads,
+Stops and all six Ends, with zero spill/reload. The existing IO response window
+is retained; this does not claim that total frontend-plus-PMU storage is only
+1,024 tiles. No new large payload FIFO was added.
+
+```sh
+python3 scripts/run_io_pmu_demand_policy.py
+python3 scripts/run_io_pmu_five_ahead_capacity.py
+```
+
+The first runner covers fourteen prefetch/credit cases. The second checks the
+over-capacity case with matching and differing phase IDs. Build manifests guard
+against source drift when reusing binaries. Archive-audit modes deliberately do
+not claim that an archive matches the current repository.
+
+The complete placed R6 Llama16 run passed address, output/End, global idle,
+quiet-fabric and per-PMU credit-balance checks. All 240 IO units satisfy the
+four-state invariant over all 62,882 start-to-final-output-End cycles:
+15,091,680 unit-cycles, zero unexplained. The run issues 922,528 primary read
+tiles at 91.6923761967% read-admission MBU, with zero payload spill/reload and
+at most one primary read per chiplet/cycle. This is 619 cycles (0.9942%) slower
+than R4; no speedup is claimed. Read-admission MBU is not DRAM occupancy.
+
+The remaining 83,584 unused chiplet read slots comprise 43,123 proven-full,
+39,444 no-further-read and 1,017 no-usable-credit slots. Removing empty page
+reservations resolves the original 1,008-of-1,024-frame blocker; it does not
+eliminate consumer backpressure or the end-of-layer drain. Native tests cover
+18 cases including five-ahead and over-capacity contexts. The 328-file native
+source manifest matches the integrated working tree.
+
+The combined audit verifies pool totals and per-PMU balances, not general
+cycle-by-cycle shared admission when reloads coexist. This measured run has
+zero PMU physical reads. PMU-only reloads retain phase255 fallback; original
+phase ordering is established for static IO readers, not that unexercised
+reload path. See [R6 results](results/llama16-async-io-r6/README.md) for artifacts,
+reproduction and the explicit comparison against R4.

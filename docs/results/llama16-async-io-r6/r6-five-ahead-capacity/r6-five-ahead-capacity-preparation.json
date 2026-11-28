@@ -1,0 +1,14 @@
+{
+  "source_fixture": "/tmp/llama-credit-hardware-v4/r6-five-ahead/IOPmuFiveAheadTest.bsv",
+  "source_sha256": "5188fac30a3b486ef62a33d789e98bb35db38471f306749cd7422fca351aa595",
+  "new_fixture_sha256": "e07b1f19ded628c2d3d41993de87552cc393f2a288edc02ab9e38109af313bfc",
+  "changes": {
+    "module mkIOPmuFiveAheadTest(Empty);": "module mkIOPmuFiveAheadCapacityTest(Empty);",
+    "        return 64;": "        return k==0 ? 64 : 256;",
+    "zeroExtend(k)*1024": "zeroExtend(k)*4096",
+    "if(cycle==1900 && reads!=320)": "if(cycle==1900 && reads<1024)",
+    "if(reads>=320 || req.address!=72+zeroExtend(reads/64+1)*1024+zeroExtend(reads%64)*8 || req.bits!=64)": "if(reads>=1280 || req.address!=72+zeroExtend(reads/256+1)*4096+zeroExtend(reads%256)*8 || req.bits!=64)",
+    "configs != 6 || reads!=320": "configs != 6 || reads!=1280"
+  },
+  "scope": "Native test-only extension. Five future configs each256 tiles, oldA64 tiles; shared PMU remains1024; addresses disjoint at4096-byte strides."
+}

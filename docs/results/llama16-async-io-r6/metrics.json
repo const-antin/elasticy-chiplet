@@ -1,0 +1,51 @@
+{
+  "scope": "Physical Llama16 mock tensor IO; read-admission utilization from start to final output End, not DRAM occupancy or numerical verification.",
+  "completion": {
+    "physical_models": 96,
+    "start_cycle": 4218,
+    "global_done_cycle": 67241,
+    "quiet_cycles": 343,
+    "simulator_wall_seconds": 4751.219491602
+  },
+  "writer_count_proof_sha256": "8275579e4415862a1f7afe3f926042d2b60ce60f8c2b1cce4b16250eab8d8d69",
+  "preflight_sha256": "211069aca93610016adef6d76b879d9fed272c40e1ae9698230e26c5578a1928",
+  "four_state_proof_pass": true,
+  "pmu_credit_accounting_pass": true,
+  "traffic_including_pmu_reads_percent": 91.69237619668586,
+  "per_cycle_shared_admission_proven": false,
+  "read_tiles": 922528,
+  "read_mbu_percent": 91.69237619668586,
+  "start_to_final_output_end_cycles": 62882,
+  "spill_write_tiles": 0,
+  "reload_read_tiles": 0,
+  "units_with_unexplained_gaps": 0,
+  "stage": "audited",
+  "io_unit_cycles": {
+    "loading": 922528,
+    "no_read_credit": 3341183,
+    "no_remaining_config": 9913953,
+    "pmu_full": 914016,
+    "unexplained": 0
+  },
+  "chiplet_read_slots": {
+    "loading": 922528,
+    "no_read_credit": 1017,
+    "no_remaining_config": 39444,
+    "pmu_full": 43123,
+    "unexplained": 0
+  },
+  "unit_count": 240,
+  "total_unit_cycles": 15091680,
+  "worker_wall_seconds": 4751.502235,
+  "simulator_reported_wall_seconds": 4751.219491602,
+  "instruction_start_cycle": 4218,
+  "final_output_end_cycle": 67100,
+  "execution_to_global_idle_cycles": 63023,
+  "comparison_r4": {
+    "cycles": 62263,
+    "mbu_percent": 92.6039541943048,
+    "r6_extra_cycles": 619,
+    "r6_runtime_increase_percent": 0.9941698922313412,
+    "r6_mbu_change_percentage_points": -0.9115779976189486
+  }
+}

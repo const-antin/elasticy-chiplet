@@ -1,0 +1,236 @@
+{
+  "base_proof": {
+    "memory_source_revision": {
+      "role": "memory",
+      "base_manifest_sha256": "a03f6d458fb5ecde19f77318b590bc77f6e7c61cfece51b113de4881969fed24",
+      "revised_manifest_sha256": "3e8c67fbeb1181bc0bd8f9b5800857c1a7e415a81f86a7b2a0c5a61ff6a4c680",
+      "source_revision_sha256": "856ce5897922233dfe171a6c5216e7e019372e33e2351dc66270b148e5fcf54e",
+      "native_qualification_sha256": "9f0aed9c122693644f80d7cc78d84ed6f608cb453ef865487729c1ad19e8103f",
+      "descriptor_sha256": "9e89f4e01ad54b3fbae78c3112593a81b40abdfafe0ec9376e853f25a9e35aff",
+      "changes": {
+        "elasticy/src/SCU/elements/AddressStreamFile.bsv": {
+          "before": "3592a4d1731334e13e18df6f640f76dc85dd4ee64ed229556ebd84d88a039da9",
+          "after": "fae9b1962d955947e308344ddb0eefc8760bbd124e878f09609ca95bab2fc504"
+        }
+      }
+    },
+    "models": {
+      "lower-0": {
+        "descriptor_sha256": "8b4ba51e97d1823c0c5c329bdce1ff6ea07f8a542104c2abddb21f7a6a8ccf75",
+        "artifacts": {
+          "node": "d67e1a597f3687f41717ae3bbd40623e7c6e528a2faa5167bc74abe8737a60c5",
+          "node.so": "398d6ca6b6e3fa83dded7161f326e9fabb99f911bba3da4286330356271f530e",
+          "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+        }
+      },
+      "lower-1": {
+        "descriptor_sha256": "fa60157f3a3a2c41647b6c8bc9b7a1ec325ffccbb16c86724f6cbc98add1cadd",
+        "artifacts": {
+          "node": "624d446770a1a672043a7e04247c8ada0781482eadb336e5eea47ff184f44d83",
+          "node.so": "06aad312de0527ee7da4ca1794ab32d0ad19283a88fc8f7e35344a9d8f9466f4",
+          "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+        }
+      },
+      "lower-2": {
+        "descriptor_sha256": "0c6e1fc436d3178588148847d6159713f4e737c9ba99e6b4f633779f68d94e5d",
+        "artifacts": {
+          "node": "305683d003425872319ac44a06f258e67ab6c7b24f9001cb2d9ae784dae3e26d",
+          "node.so": "722321eeaf3dedbe077b0b9637bb0451b569b8d7053926082a0ab176863e6f05",
+          "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+        }
+      },
+      "lower-3": {
+        "descriptor_sha256": "3131af3f562a32904a5437542ad10437de92833830710f09d4cae557d83edb54",
+        "artifacts": {
+          "node": "560b367432ce120852c9320f4b946f5cb77c54f20e2c602195e30ddde72c445d",
+          "node.so": "682540a29f8c17d05b7382fa0f3c8cd67d8d6da10365444b5873d335a1bc3eef",
+          "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+        }
+      },
+      "upper": {
+        "descriptor_sha256": "95a959bd8b43386f62f110bcef57997668471d16dc944bd77bb4518136faea25",
+        "artifacts": {
+          "node": "393d567b4570f0377e612f8db435a68851d214c1a04f836446a688351cc6fc11",
+          "node.so": "1a7241cb64931f3c06817b181454be2df9a472f235da2c041f322dcf3177c04f",
+          "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+        }
+      },
+      "memory": {
+        "descriptor_sha256": "9e89f4e01ad54b3fbae78c3112593a81b40abdfafe0ec9376e853f25a9e35aff",
+        "artifacts": {
+          "node": "480d16c56bf676d477a7e6228ea18fb000478da63a442e8cbd028dd6a8551414",
+          "node.so": "2b2ca004cda28964cd30b7cf48c4cae6726d7c12b0c83063a52f5f57fcbd4b80",
+          "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+        }
+      }
+    },
+    "driver_sha256": "74334a4bdd1d3b9812bc5d13cf7ffa18aa2a3bf8426204d1b99b2881d0f774bf",
+    "config_sha256": "84a7f7e122e0a1f795091c1e38e8ac67b65aab90d382ca29b1be126df2b25d2b",
+    "instruction_sha256": "4b116ea5bd36eceffedb967ca79961d15dad249f5b3b616b8fb674064e70a127",
+    "source_manifest_sha256": "a03f6d458fb5ecde19f77318b590bc77f6e7c61cfece51b113de4881969fed24"
+  },
+  "program": {
+    "files": {
+      "AddressStreamDeclaredRankTest.bsv": "6fab8845d25c0782f16ab44cede718fda84b94171b4d7f1d575b3b99097a6c3d",
+      "LlamaNormQkvAssemblyBoundaryTest.bsv": "faf06fba1209ff6195766169b24d597242a6970680d03d0d8d2e9bebce88fdfc",
+      "PackedConfigs.bsv": "ec5116e52fe58422fa1f2a3e453f005da7ef32dba924c43de7ab4b5a02ed9688",
+      "StaticReassembleClosureTest.bsv": "5b649d2b4136551bc664be326a956838b6ffceb08531197e2ffbfcefe097ecce",
+      "address-contract.json": "6da9b0c172592fd93af3392f02d4a88a1d135c629c24d7ce8a40339647738b31",
+      "advance_program.py": "143e8f2a55c576d27c3d4aa5783605eebb775a82166130aa90b62591354a707c",
+      "assembly-native.log": "78d9bad54e49348fac83a558719066e1060628355e363a56540c2705de97a707",
+      "async-reader-phase-provenance.json": "d9470786889879d5b183c86de092f9996977096136bc55f27dabba6b4a3d3e13",
+      "audit_program_preflight.py": "884c59a85163d47161f855b76912c27dc7ee5af4848f07878258ce08b0452a42",
+      "closure-native.log": "98801c74715995e631e51fcde204647e5cf765c00d9e623e9783fef8abc274ca",
+      "compiler-address-stream.rs": "bf50bf905fd06a6bd009cc61dad8cfce20dd5813ffd7e97d50a5e8b2df5b82d1",
+      "compiler-parser.rs": "6f13247dbd8ca33f0695bfad0837b58bccdf0234e659ac033115cd5d60dbfcc6",
+      "compiler-source.json": "b94727c6209c8a6dff5702730c2d50222ad23e7859babeac478c58fffa6807e3",
+      "compiler-tests.log": "668604af50b52aa8eb4592696b2dfbcdaf234b4c64653b2cf48ffd397e8cac30",
+      "data/instructions.hex": "fee22c2e95c333418df65332a1a95bbc71fa24c4d156b8446215acff6f5f4617",
+      "deploy.py": "27337a8da11be3bdeefd0d9f879d5475cc6f873735426d898401c27a1fb74a44",
+      "dfsim_reader_hex_plan.json": "0c2103a199f25cab2b8e1bd241c5c0fc8be239f1633262af3272bcf1ef2b693a",
+      "driver-revision.json": "ee6309de81f41e073294ccc36b9b56b5fb0091acceec895c1e871759713f6df5",
+      "encode.py": "a1b148ad8a69b873effa0b84fe694d3ff7ed4e40b9f0cfa97ca7e10ca54bae7c",
+      "encoder-source-proof.json": "15c49205784def813532a03a2105652b8a03125067fca75ab28ef58dfdf49a08",
+      "encoding.log": "f75cebfc803ed2f1b5f68589761e12c0e28046e51b576e076b2ffb1f7a18b9d9",
+      "finalize_bundle.py": "1e1131989963ed6d72b647dc298b1b2a2f8dd33f953419ec0e517d5011657903",
+      "hop10/config.json": "74acfae5dd33aafc9897f0e6e0609e339d87773f873bab8a8ef4898381f98a71",
+      "install_remote.py": "bca299b3ac832ac719763c719b5ec78caa79cec5b7d0011ff5ffc0e5c0c9bedf",
+      "launch_verified.py": "72c809eedf6d2710299abc7c5bd51d1a2a4ec911d468d64e816506b62e32a6e1",
+      "llama_parallel.pb": "229466f449f64edc223a66efa1a232af7e5b974f5a01499b0a6e70c1ce67320f",
+      "make_address_contract.py": "4b5b1e1616f3b58539e95d6f0847b1d81b1cf04c45400557f140cff03b9fd65a",
+      "make_trace_contract.py": "94e3542d0083cd2c72a40fd955c516f6ec14894d8a4138060b889e460b7c1759",
+      "memory-contract.json": "6902698b5beb12176359def491826f0108e19735b8ba84881d14955b866d5a81",
+      "phase-binding.json": "19dc8f5acbf4c9f31f48846d617742ad79584ec80baa9b690419faf70a3bb861",
+      "placement-exit.json": "5a866935c203ee570fb5e86caac48ef2bd223f4fcf5096f0bd5766a8596ba4af",
+      "placement-options.json": "f11a46fcbbbed59648681e59cc8a88340702eddfa6eab3c6c484ae24e8b94ca6",
+      "prepare_comparison.py": "68ea3749e86fc4601c2a7f525f651f8a68816c4e5bd0abc2563698b05ca0f3f3",
+      "program-preflight.json": "dc571d99613578f5f279e3dca023633258736e67b09f7def69ccfd0521797c5f",
+      "program-template.json": "126a2885b202e11be4a42cd8be03e026aceccdf148c84fdae8396e72692768c7",
+      "reader-compiler-tests.log": "a264369b96899e370288cdeb23d6c7a79ab93c69d0cbfd7e5950db458433a819",
+      "reader-native.log": "24d932b730d5879160b5c413d6068d38d5de4fefc1f892b5b0b586187427c6ed",
+      "revision-tests.log": "04c8bf77de131b9c0010e5aa879443b5cd61d3a36832eabce4b1c9d976f64da9",
+      "revision_checks.py": "3ebf9f334fa1ea14749aacf538f87ab14eb86d77b18b45834232659ff6fff3d6",
+      "test_revision_checks.py": "d6114a2acaa7263f9c6e84bddaef263280ef95893f04a5bf3d2c7d6efec973ca",
+      "trace-contract.json": "50b49a4b143b4ef94f6e7e62490b5ce4866a629d3bef13fac9bae36cdbaa0169",
+      "transport_revision.py": "06a1bd3c75e8e2c8cd3dacdebeef15f558aead74ccca81c5a6fac8a94e4084ed",
+      "unranked-PackedConfigs.bsv": "11b0a09ea4032b79ec76b7f0a361116c82d314f6c8eb21998b4affe6b3cf85ae"
+    },
+    "instruction_count": 4209,
+    "instruction_hex_width": 1104,
+    "scope": "Same accepted static Llama16 program and physical Bluespec models as closure-repair-v2. Driver-only repair adds one explicit memory transport slot per directed memory lane to cover registered ACK; PMU SRAM and all latencies unchanged. Runtime outcome unverified."
+  },
+  "transport": {
+    "only_changed_production_files": [
+      "elasticy/sim/dam/runtime/src/composition.rs",
+      "elasticy/sim/dam/runtime/src/fabric.rs"
+    ],
+    "memory_links": 480,
+    "old_slots_per_memory_link": 1,
+    "new_slots_per_memory_link": 2,
+    "extra_transport_slots": 480,
+    "pmu_capacity_tiles": 1024,
+    "pmu_capacity_changed": false,
+    "link_latency_changed": false,
+    "read_refill": 1,
+    "write_refill": 1,
+    "native_memory_endpoint_ii": 1,
+    "host_tests_passed": 7,
+    "runtime_tests_passed": 35,
+    "scope": "Small explicit elastic boundary storage for registered memory acknowledgments. No added deep prefetch buffer, no simulator replacement. This candidate is not used by the live closure-repair-v2 run.",
+    "candidate_files": {
+      "candidate-manifest.json": "f56f587f8176c293474681bcf6b6b94b65035c67919a6fd56331a4249e7d7486",
+      "repair-contract.json": "78a59eb05b844fb3f74b7ccc1c44c212a0541a8ddb1366325f6f762a439a8982",
+      "composition.rs": "c9b7325e91b2dc56c68e415fe2b3b60b471a756f9ec4dd5b90a153a9fddee61b",
+      "fabric.rs": "1f0f7aacd593796611de1de639aca1e4302790d724b9140381e1f155798b7ab7",
+      "before-composition.rs": "924eccd4226aac8817c55f6e4c4b81bdc448a7afd38ad856bb1f22e004c95725",
+      "before-fabric.rs": "7253b3e47919a3d930f6bf66e9ec8342ded1cb3ca57cad726064cdb26f251b5f",
+      "memory_lane_clock.rs": "f6a5896ab69bdd0f5000ca7196ae622607398aa5e30a4906089a45ef900a4693",
+      "native-proof.json": "54def184f389a154a8d1c575d56fbcbb0e15d9b4e33b763cd2a63f5c8c2aa21f",
+      "native-run.log": "759d93ff41109c2ab6b308fdd30263d1938075ea8d1873956bbe7eeeacdc4917",
+      "transport_tests.log": "59a74181e2621abc43c246156673fc02ec4556666f413866dda5d89e34f0f152",
+      "attempt2/runtime_tests.log": "4ae2f6e5274921a07ef4ca1e678f5d82cb5e410c84180385cac01312aa412887",
+      "attempt2/release_build.log": "ad3fb3943d59a29df283ecffaaad1aaff6372b55d172ab79b01e6657d91133b2",
+      "attempt2/state.json": "31f1b0da9cc2b33c74084a3db2b32fa97dec01de8e0c3293022962a32a4b6e07",
+      "attempt2/build-source-sha256.json": "09c17ddc989043bc99cd151246334bef44f483779bf85e7fbfe69cf049e1c5c1",
+      "attempt2/reused-transport-tests.json": "f6cb7c36cc0159c73e7cf538e4faf9496bd416cde3c43803e722f3defecef2ea",
+      "recover_layout.py": "88d07fc654f857db53375984141002d1d57ae5c956bd468945729b18213b3ceb"
+    },
+    "driver_sha256": "5c6e576365d3e423d36933f2849cdeb97d9f089bf26396c0cd3ed927186e8624",
+    "instruction_sha256": "fee22c2e95c333418df65332a1a95bbc71fa24c4d156b8446215acff6f5f4617",
+    "parent_program_manifest_sha256": "2d854ad040a561b4928363c56592de82e7c21718795d3a80234fd09b9d0048a9"
+  },
+  "qualification": {
+    "manifest_sha256": "7080d69ed7dc4b3fd705ab12e45b7dad126374087ff1e3bdb6015887e859dd8c",
+    "matching_source_files": 321,
+    "adapter_exception": {
+      "elasticy/src/SCU/elements/AddressStreamFile.bsv": [
+        "3592a4d1731334e13e18df6f640f76dc85dd4ee64ed229556ebd84d88a039da9",
+        "fae9b1962d955947e308344ddb0eefc8760bbd124e878f09609ca95bab2fc504"
+      ]
+    }
+  },
+  "launch_package_manifest_sha256": "cf611141ebf7ad194bb89911893132b468e3d3336dd9ceb9bc4f28605ff59a47",
+  "config_sha256": "3b9bd7213e7675992d9795a5e054d7b2cbc54a1c66d113916637e195995ec33b",
+  "source_manifest_sha256": "3ec89b7971b6560e60beb15bf6eb35bfd6b4e5a14a1dbd793e556dbf4e8f5a13",
+  "instruction_sha256": "fee22c2e95c333418df65332a1a95bbc71fa24c4d156b8446215acff6f5f4617",
+  "program_revision_manifest_sha256": "f2afd65d043f35e231c1e8f588c6a83b494d869a87fa5f85137a37cdf037b835",
+  "driver_revision_sha256": "ee6309de81f41e073294ccc36b9b56b5fb0091acceec895c1e871759713f6df5",
+  "driver_sha256": "5c6e576365d3e423d36933f2849cdeb97d9f089bf26396c0cd3ed927186e8624",
+  "models": {
+    "lower-0": {
+      "path": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/tile-credit-hardware-v6/models/lower-0",
+      "descriptor_sha256": "00cd958fda18f46363188a3fd826d32ba93dda0d1843a9211db1cc2cf2b688fd",
+      "artifacts": {
+        "node": "cb169b4446a032db1df536ab5b32c9cbb3d83f170b1236d4ec6c8644d1ca121a",
+        "node.so": "3b70f0d60ae03abfeea32c28f390fbf06e10a81b27e2343342b64432bb1f4b29",
+        "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+      }
+    },
+    "lower-1": {
+      "path": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/tile-credit-hardware-v6/models/lower-1",
+      "descriptor_sha256": "e0a0a5dbe5be069905ece3952b9b107daec53f89db46497f539e878bebcb902c",
+      "artifacts": {
+        "node": "b1ec6fc1714ec9910570e1677c4d9d77b5457027caaeb5bd8a55bc1388c22314",
+        "node.so": "13a26e31dd118e77d5e27163a492a21a6153901d4ab626da4c32b876098bf7d1",
+        "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+      }
+    },
+    "lower-2": {
+      "path": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/tile-credit-hardware-v6/models/lower-2",
+      "descriptor_sha256": "a7e3dbe67f2e727dc575bfe934b76da2c0880204711bca821a35066c39e238c0",
+      "artifacts": {
+        "node": "2d1b28c376dd12f64a8ae5c660ea4c0fa3295d34d850eb3f21782e25df310c6f",
+        "node.so": "35439d87307feaaa26255ae8da801f8da80988ea99bcd2d27c4bab4d79e282db",
+        "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+      }
+    },
+    "lower-3": {
+      "path": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/tile-credit-hardware-v6/models/lower-3",
+      "descriptor_sha256": "fb3a9240be2f2881597628fdf5e415e173c0a12924d4f0487924f315563f46ec",
+      "artifacts": {
+        "node": "7caa1fdd7cdeef1d4f82baef24f38db4ff0d32b26ab761ac86f78b24acf134fb",
+        "node.so": "96f11b7ebbef46861158a690afe1d8cb872415287d7f5b6934e3423ac7910424",
+        "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+      }
+    },
+    "upper": {
+      "path": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/models/upper",
+      "descriptor_sha256": "95a959bd8b43386f62f110bcef57997668471d16dc944bd77bb4518136faea25",
+      "artifacts": {
+        "node": "393d567b4570f0377e612f8db435a68851d214c1a04f836446a688351cc6fc11",
+        "node.so": "1a7241cb64931f3c06817b181454be2df9a472f235da2c041f322dcf3177c04f",
+        "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+      }
+    },
+    "memory": {
+      "path": "/home/hossfeld/.cache/elasticy/llama-async-20261127-v3/models/memory",
+      "descriptor_sha256": "9e89f4e01ad54b3fbae78c3112593a81b40abdfafe0ec9376e853f25a9e35aff",
+      "artifacts": {
+        "node": "480d16c56bf676d477a7e6228ea18fb000478da63a442e8cbd028dd6a8551414",
+        "node.so": "2b2ca004cda28964cd30b7cf48c4cae6726d7c12b0c83063a52f5f57fcbd4b80",
+        "stackfix.so": "8bbe8bef39bad1de1e7ab9e4b97a0346207d452e1734adbbf50021cfa35b7f04"
+      }
+    }
+  },
+  "clock_result_sha256": "fdc2a41cec7aeb9b70a54f64ac53f0349ba5efadb4094c69c9efb7d9b94113f5"
+}
