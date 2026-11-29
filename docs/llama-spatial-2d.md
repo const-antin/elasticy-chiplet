@@ -38,6 +38,14 @@ python -m llama_spatial path/to/input-step path/to/new-step
 python -m llama_spatial.regression path/to/input-step path/to/new-step
 ```
 
+The exact six input snapshots are committed, including metadata and reader
+plans. To reproduce the recorded six output hashes in a fresh directory:
+
+```sh
+python scripts/reproduce_llama_spatial_graphs.py /tmp/llama-spatial-reproduction \
+  --schema path/to/generated-schema/src
+```
+
 The destination must not exist. Inputs include `llama_parallel.pb`, `manifest.json`,
 `parallel-kernel-contract.json`, reader plans and metadata files. All are copied;
 the two manifests receive the new graph hash. `neighbor-reductions.json`,
