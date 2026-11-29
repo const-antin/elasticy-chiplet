@@ -92,7 +92,9 @@ pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
     }
     if chiplets {
         groups[0].name = "IO_3META_PMU".to_string();
-        groups[0].types.push(NodeType::PMU);
+        // Match the physical IO -> PMU -> Meta -> Meta -> Meta pipeline.
+        // Buffering after metadata would encode routes for nonexistent stages.
+        groups[0].types.insert(1, NodeType::PMU);
         groups[0].connections.push((4, 5, cap));
     }
     groups

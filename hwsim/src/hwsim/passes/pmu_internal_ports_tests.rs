@@ -247,11 +247,11 @@ fn observed_direct_reference_loop_is_not_internal() {
 }
 
 #[test]
-fn chiplet_io_has_a_trailing_pmu_and_codegen_emits_it() {
+fn chiplet_io_has_a_pmu_before_metadata_and_codegen_emits_it() {
     let (graph, _, _) = fixture(1, false, false);
     let template = hardware_groups_for_chiplets(true).remove(0);
     assert_eq!(template.name, "IO_3META_PMU");
-    assert_eq!(template.types, vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::PMU]);
+    assert_eq!(template.types, vec![NodeType::IO, NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta]);
     assert_eq!(hardware_groups_for_chiplets(false)[0].name, "IO_3META");
     // AddressReader -> PMU: metadata stages are bypassed. The token loop
     // stays local; neither its reference nor its credit consumes a mesh lane.

@@ -1,7 +1,7 @@
 //! Bounded read-ahead in the otherwise unused PMU of a chiplet IO group.
 //!
 //! Insert after packing so the storage is guaranteed to be in the IO tile,
-//! after its metadata stages. No extra physical group or network connection
+//! before its metadata stages. No extra physical group or network connection
 //! is needed. A direct identity reference loop preserves the stream's ranks.
 //! Storage is returned by replay retirement, never just by token acceptance.
 use std::collections::{HashMap, HashSet};
@@ -68,13 +68,12 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
         let Some(total) = shape.iter().try_fold(1usize, |a,b| a.checked_mul(*b)) else { continue; };
         let force_fifo = nodes[reader_index].get_meta().context.is_some_and(|c| fifo_contexts.contains(&c));
         if total < if force_fifo { 16 } else { 128 } { continue; }
-        let inputs: HashSet<_> = group.1.iter().flat_map(|&i| nodes[i].get_inputs()).collect();
-        let exits: Vec<_> = group.1.iter().flat_map(|&i| nodes[i].get_outputs().into_iter().map(move |ch| (i,ch)))
-            .filter(|(_,ch)| !inputs.contains(ch)).collect();
-        // Fanouts would need several independent stored streams. Leave those
-        // unchanged instead of silently buffering only one branch.
-        if exits.len() != 1 { continue; }
-        let (producer, output) = exits[0];
+        // The SRAM is physically before metadata. Buffer the original reader
+        // stream once, including when downstream metadata forks that stream.
+        let producer = reader_index;
+        let outputs = nodes[producer].get_outputs();
+        assert_eq!(outputs.len(), 1, "IO reader must have one data output");
+        let output = outputs[0];
         let meta = nodes[producer].get_meta().clone();
         // FIFO admission is per physical tile, independent of logical rows.
         // Packed metadata (e.g. Promote) may have no inferred output shape;
@@ -127,7 +126,7 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
 }
 
 /// A mandatory consume-once read-ahead contract. Unlike the legacy heuristic,
-/// follow only the reader's own metadata path; unrelated packed streams do not
+/// buffer directly after the reader; unrelated packed metadata streams do not
 /// disable buffering. Never infer FIFO capacity from a logical tensor shape.
 pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
     required: &HashSet<usize>, budget: usize) -> Vec<serde_json::Value> {
@@ -176,21 +175,9 @@ pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
             assert_eq!(groups[gid].0,"IO_3META_PMU","required reader {fid} has no IO PMU slot");
             let owner=nodes[ri].get_meta().chiplet_placement;
             let context=nodes[ri].get_meta().context;
-            let mut producer=ri; let mut output=reader_output;
-            let mut visited=HashSet::from([ri]);
-            loop {
-                let consumers:Vec<_>=groups[gid].1.iter().copied()
-                    .filter(|&i|nodes[i].get_inputs().contains(&output)).collect();
-                if consumers.len()!=1 {break;}
-                let next=consumers[0];
-                assert!(visited.insert(next),"cyclic required FIFO path");
-                // Buffer the reader once BEFORE forks/joins/replay. A packed
-                // broadcast must not make a mandatory weight FIFO disappear.
-                let outputs=nodes[next].get_outputs();
-                if node_to_nodetype(&nodes[next])!=NodeType::Meta
-                    || nodes[next].get_inputs().len()!=1 || outputs.len()!=1 {break;}
-                producer=next;output=outputs[0];
-            }
+            // The physical PMU precedes every metadata stage, including
+            // single-input Promote/Retile stages. Do not walk past them.
+            let producer=ri; let output=reader_output;
             // An unrelated PMU may have been opportunistically packed here.
             // Rehome it into a compatible spare slot on the SAME owner/phase.
             let occupied:Vec<_>=groups[gid].1.iter().copied()
@@ -363,7 +350,9 @@ mod tests {
         assert_eq!(report.len(),1);assert_eq!(report[0]["bounded_fifo"],true);
         let b=nodes.last().unwrap().as_any().downcast_ref::<Bufferize>().unwrap();
         assert!(b.passthrough);assert_eq!(b.storage_limit,Some(0x8000_0200));
-        assert_eq!(b.get_outputs().last(),Some(&output));
+        assert_eq!(b.get_outputs().last(),Some(&inner));
+        assert_eq!(nodes[pi].get_inputs(),vec![inner]);
+        assert_eq!(nodes[pi].get_outputs(),vec![output]);
         assert!(port_assignment::group_fits_ports(&nodes,&groups[0].1,&groups[0].2,4));
     }
     #[test]
@@ -371,6 +360,32 @@ mod tests {
     fn required_fifo_missing_reader_is_fatal() {
         let (mut nodes,mut groups)=fixture();
         insert_required_fifos(&mut nodes,&mut groups,&HashSet::from([999]),512);
+    }
+    #[test]
+    fn optional_fifo_precedes_metadata_and_preserves_all_fanout_branches() {
+        let (mut nodes, mut groups) = fixture();
+        let output = nodes[0].get_outputs()[0];
+        let inner = ChannelID::new();
+        let promoted = ChannelID::new();
+        let other_branch = ChannelID::new();
+        assert!(nodes[0].rewrite_target(output, vec![inner]));
+        let mut promote = nodes::Promote::new(inner, promoted, 2);
+        promote.meta.context = Some(20);
+        let mut fork = nodes::Broadcast::new(promoted, vec![output, other_branch]);
+        fork.meta.context = Some(20);
+        nodes.push(Box::new(promote));
+        nodes.push(Box::new(fork));
+        groups[0].1.extend([2, 3]);
+        let report = insert_with_fifo_modes(&mut nodes, &mut groups, 1024,
+            &HashMap::new(), &HashSet::new(), &HashSet::from([20]));
+        assert_eq!(report.len(), 1);
+        let b = nodes.last().unwrap().as_any().downcast_ref::<Bufferize>().unwrap();
+        assert_eq!(b.get_outputs().last(), Some(&inner));
+        assert!(b.get_inputs().contains(&nodes[0].get_outputs()[0]));
+        assert_eq!(nodes[2].get_inputs(), vec![inner]);
+        assert_eq!(nodes[3].get_outputs(), vec![output, other_branch]);
+        assert_eq!(b.storage_limit, Some(0x8000_0400));
+        assert!(port_assignment::group_fits_ports(&nodes, &groups[0].1, &groups[0].2, 4));
     }
     #[test]
     fn bounds_read_ahead_and_keeps_replay_internal() {
