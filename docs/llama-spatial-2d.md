@@ -12,7 +12,10 @@ independent output lanes alternate between the two middle coordinates. Every
 edge into these Adds is local or one mesh hop. Local partials combine first.
 SwiGLU consumers stay beside the corresponding Gate/Up results.
 
-Head-private RoPE chains stay in the chiplets consuming that KV head. K/V writers
+Head-private RoPE chains stay in the chiplets consuming that KV head. A logical
+XY-demand guard retains an already feasible input mapping when balancing would
+exceed 20 connections on a directed link. This is a conservative graph guard;
+physical packing and routing must still pass their own capacity checks. K/V writers
 remain colocated. Readers, Scan operators, stream shapes, phase IDs and total
 operator counts are preserved. Compiler-inserted terminal consumers are pinned.
 No additional off-chip reads or prefetch data storage are introduced.

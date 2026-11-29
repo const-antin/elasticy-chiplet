@@ -172,6 +172,28 @@ def place(source, dest):
                 update(j,a)
             elif not changed_route:
                 break
+    def route_pressure(mapping):
+        # Conservative logical XY demand; physical packing can merge edges.
+        # Do not turn an already feasible mapping into an overfull cut merely
+        # to improve operator-count balance.
+        usage = Counter()
+        for i in rope:
+            for j in parents[i]:
+                a, b = mapping[j], mapping[i]
+                x, y, bx, by = a % cols, a // cols, b % cols, b // cols
+                while x != bx:
+                    nx = x + (1 if bx > x else -1)
+                    usage[(y * cols + x, y * cols + nx)] += 1
+                    x = nx
+                while y != by:
+                    ny = y + (1 if by > y else -1)
+                    usage[(y * cols + x, ny * cols + x)] += 1
+                    y = ny
+        return max(usage.values(), default=0)
+    original_pressure, proposed_pressure = route_pressure(ranks), route_pressure(fixed)
+    retained_original = original_pressure <= 20 < proposed_pressure
+    if retained_original:
+        fixed = dict(ranks)
     changed = {i for i in rope if ranks[i]!=fixed[i]}
     for i in changed:
         ops[i].chiplet_placement.shard = fixed[i]
@@ -194,7 +216,9 @@ def place(source, dest):
     new=sha256(encoded).hexdigest()
     proof=dict(original=original,revised=new,center=center,phase=phase,private=len(private),
                shared=sorted(shared),moved=len(changed),unary_chains=len(chains),
-               before=stats(ranks),initial=stats(initial),after=stats(fixed),kv_writer_ranks={i:fixed[i] for i in stores})
+               before=stats(ranks),initial=stats(initial),after=stats(fixed),kv_writer_ranks={i:fixed[i] for i in stores},
+               logical_xy_peak_before=original_pressure, logical_xy_peak_proposed=proposed_pressure,
+               retained_original_for_link_budget=retained_original)
     assert proof["after"]["edge_hops"] <= proof["initial"]["edge_hops"]
     contract["source_pb_sha256"]=manifest["source_pb_sha256"]=new
     proof=json.loads(json.dumps(proof))
