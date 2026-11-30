@@ -89,9 +89,9 @@ def main():
         build('mkIOPmuSharedStorageTest','test/SCU/Groups/IOPmuSharedStorageTest.bsv')
     cap=run('mkPMUSharedCapacityTest','capacity')
     cap_stalls=run('mkPMUSharedCapacityTest','capacity-stalls',('+output-stalls',))
-    assert 'PASS SHARED_CAPACITY' in cap_stalls
-    assert 'CAP_FULL occupied=1024 b_accepted=0' in cap
-    assert 'PASS SHARED_CAPACITY frames=1024 data_tiles=3089 ends=4 bits=4096' in cap
+    assert 'PASS FIFO_CONTEXTS' in cap_stalls
+    assert 'FIFO_FULL capacity=1024 successor_reserved=0' in cap
+    assert 'PASS FIFO_CONTEXTS normal_data_ports=1 frames=1024 tiles=3089 ends=4' in cap
     cases={name:parse_group(run('mkIOPmuSharedStorageTest',name,flags)) for name,flags in
            [('ideal',()),('meta',('+meta',)),('memory-stalls',('+response-stalls',))]}
     report=dict(scope='Native-width Bluesim, existing SRAM, preloaded configs, ideal or explicitly stalled responder; not DRAM occupancy or numerical GEMV.',

@@ -1,0 +1,200 @@
+{
+  "hardware_sha256": {
+    "elasticy/src/SCU/Groups/Reconfigurable_IO_3META_PMU.bsv": "8806d4d7e6584d20c8541af9e39a89d6c8954c9843beb8ca6e72262a4b439d31",
+    "elasticy/src/SCU/elements/IOPrefetchIssue.bsv": "be94c5c30410127326df0274b4229338be03a2cdb1a90e45de1da300f608f3ae",
+    "elasticy/src/SCU/elements/QueuedIOPrefetch.bsv": "78b7db9bae66b1377a43b0c96475d7b92aa09c551f8f2e2d6bf0c25eaff60806",
+    "elasticy/src/SCU/elements/ReconfigurableMemoryUnit.bsv": "be2c3f32cd95d51797753c03718e9f548504e30702230b33b27871458fec6871",
+    "elasticy/src/SMU/BSV_PMU.bsv": "7eb3189552696fa815678f2a5d2224e7c2052260a1ecd1153ba402b786fde823",
+    "elasticy/src/SMU/CachePMU.bsv": "3e6d296a53b4509a0bf9f9370315ea6e7a39d6dde72055539bac3d0fb9e162ee",
+    "elasticy/src/SMU/MemoryBackendIfc.bsv": "1633d69c7a5d6c45b87edb58e35ab99fd3357d2d6faf95547eb3539be902d444",
+    "elasticy/src/SMU/SynthBSV_PMU.bsv": "18e8446ec0cdebb88d3dea664f37ac733d20690d62181c57f1ddb46c58c8d723"
+  },
+  "test_source_sha256": {
+    "elasticy/test/SCU/Groups/IOPmuAuxiliaryMaskTest.bsv": "583d2a7cd9976061bc52b7978fe89a25da4313517251d3a4189c427cd8991a27",
+    "elasticy/test/SCU/Groups/IOPmuContextRetirementTest.bsv": "4ba081c75c59fbe9f5f72b1cacf1ba63f5f30b373a3e3291bb07ed8c0d6ff4c3",
+    "elasticy/test/SCU/Groups/IOPmuIndexedContextsTest.bsv": "746318f911546d96129fe81bd9b086289c835ef65444d632a6e1cd9d0161cd7a",
+    "elasticy/test/SCU/Groups/IOPmuLateAuxiliaryTest.bsv": "bbe91ba319b3e064982d9cfde0916731f96e00de65e54b4a05b97e4f971b252c",
+    "elasticy/test/SCU/Groups/IOPmuMetaTransitionTest.bsv": "98b4a909712139b551a7ad10cb9af18fa5034944d55c09be4ed2c1f3c4e730da",
+    "elasticy/test/SCU/elements/UnifiedIOIssueTest.bsv": "75c80268be3aa756e9a1be821b6adc38c63ae66d9dad7662518cc980190bafcf",
+    "elasticy/test/SMU/PMUFifoContextsTest.bsv": "b2defa47b4e24e17ed279dcb356973496b3f9638a730fc92ca35a07064b24775",
+    "elasticy/test/SMU/PMUFifoReplayTest.bsv": "5bbd574cb6e3a2b0449b0e1693c6794f645b164a92ce69f06f21c241252140ec",
+    "elasticy/test/SMU/PMUFifoSaturatedReplayTest.bsv": "a27de22ac9f02ff98d3d3de87fb448c521d5bcb539f93a219f6b0f8b268fba1e",
+    "elasticy/test/SMU/PMUSharedCapacityTest.bsv": "e3cd9ab0ddc13367ad96f7e4bd26b656b0198f2784ea1427f17816fe8a5d66c2",
+    "elasticy/test/SMU/RMUConcurrentIngressTest.bsv": "8462b100589f5a9d323a8ee45080f24c0245ab2d34bd616eb182539f4559623d",
+    "elasticy/test/SMU/RMUIngressBackpressureTest.bsv": "a67a5d52d374227667f690e03c2ad62ff69ca7c2db68931bbfb1a20af8c04e9a",
+    "elasticy/test/SMU/RMUSameLaneIngressTest.bsv": "ebce96f860268ba651667915cbe4046fabca4deb5c98f53a1d31376cf4bd1acf"
+  },
+  "native_cases": 33,
+  "phased_cases": 5,
+  "sram": {
+    "frames": 1024,
+    "tagged_bits_per_frame": 4105,
+    "ports": 2,
+    "shared_response_pipeline_tiles": 4,
+    "extra_large_prefetch_sram_bits": 0
+  },
+  "qualification_evidence_sha256": {
+    "phase-results.json": "fc69ef45afd9b07ecd9f556d2001724b4386032180eb300e901986e2d3f28bc6",
+    "component-source.tar.gz": "940e6bf7d43bb36516dc6b7402f87ed219d97915e8fd970522febeb8824ea054",
+    "graph-auxiliary-audit.json": "65d05a2adf9c4a176be0409c0d8ad98e423714c5c0629650c1f95bdfc4819a64",
+    "phase-build-inputs.json": "6f2c1324ffaa32db6b205352eff3f0a784c45567adb171547cab824a27fdedee",
+    "test-logs.tar.gz": "e6698aa225cdda447ad8d32cc1a181ac1b56fe47451f74faef38d678260d4fca",
+    "unified-results.json": "997060fdecf8a589e5aef00711352e2c1ecd79bd6003cb4c0d9d2345c647ad25"
+  },
+  "full_layer": {
+    "completed_at_unix": 1796008221.108004,
+    "accepted_runs": [
+      "native-bs1",
+      "hbm3-bs1",
+      "native-bs8",
+      "hbm3-bs8"
+    ],
+    "audits": {
+      "native-bs1": {
+        "passed": true,
+        "checks": [
+          "program_hash_and_count",
+          "portable_contract",
+          "96_nodes_idle",
+          "quiet_fabric_256_cycles",
+          "exact_read_address_multiset",
+          "244_output_tiles",
+          "48_unique_writer_Ends",
+          "logical_bytes",
+          "physical_bytes_for_HBM3"
+        ],
+        "comparison_root": "/home/hossfeld/gptoss-batch16-20261123/phase-priority-tree-20261127/bs1",
+        "program_root": "/home/hossfeld/gptoss-batch16-20261123/r6-scan-boundaryfix-20261128/bs1",
+        "measurement_sha256": "16fac3cb8dd843b55070f5b11f03246e07d2931d30926f8c20447f5d322e9ee9"
+      },
+      "hbm3-bs1": {
+        "passed": true,
+        "checks": [
+          "program_hash_and_count",
+          "portable_contract",
+          "96_nodes_idle",
+          "quiet_fabric_256_cycles",
+          "exact_read_address_multiset",
+          "244_output_tiles",
+          "48_unique_writer_Ends",
+          "logical_bytes",
+          "physical_bytes_for_HBM3"
+        ],
+        "comparison_root": "/home/hossfeld/gptoss-batch16-20261123/phase-priority-tree-20261127/bs1",
+        "program_root": "/home/hossfeld/gptoss-batch16-20261123/r6-scan-boundaryfix-20261128/bs1",
+        "measurement_sha256": "e627864f621819b4c8c3aaba5e5ff8a37183da248ebc3975c9c35587975ee246"
+      },
+      "native-bs8": {
+        "passed": true,
+        "checks": [
+          "program_hash_and_count",
+          "portable_contract",
+          "96_nodes_idle",
+          "quiet_fabric_256_cycles",
+          "exact_read_address_multiset",
+          "244_output_tiles",
+          "48_unique_writer_Ends",
+          "logical_bytes",
+          "physical_bytes_for_HBM3"
+        ],
+        "comparison_root": "/home/hossfeld/gptoss-batch16-20261123/phase-priority-tree-20261127/bs8",
+        "program_root": "/home/hossfeld/gptoss-batch16-20261123/r6-scan-boundaryfix-20261128/bs8",
+        "measurement_sha256": "8b148194fe411c0bdf2c66e184c388498ce30e4b4eb1c1ec747104e1c82b6416"
+      },
+      "hbm3-bs8": {
+        "passed": true,
+        "checks": [
+          "program_hash_and_count",
+          "portable_contract",
+          "96_nodes_idle",
+          "quiet_fabric_256_cycles",
+          "exact_read_address_multiset",
+          "244_output_tiles",
+          "48_unique_writer_Ends",
+          "logical_bytes",
+          "physical_bytes_for_HBM3"
+        ],
+        "comparison_root": "/home/hossfeld/gptoss-batch16-20261123/phase-priority-tree-20261127/bs8",
+        "program_root": "/home/hossfeld/gptoss-batch16-20261123/r6-scan-boundaryfix-20261128/bs8",
+        "measurement_sha256": "945612d7a530ca485e2c13dfcf0eb619c91911eed0617394dba554ccf8084d64"
+      }
+    },
+    "results": [
+      {
+        "mode": "native",
+        "batch": 1,
+        "execution_cycles": 40322,
+        "baseline_execution_cycles": 40338,
+        "cycle_reduction_percent": 0.039664832168173625,
+        "setup_cycles": 4631,
+        "worker_wall_seconds": 3447.0911028385162,
+        "simulator_wall_seconds": 3446.82458877,
+        "read_byte_utilization_percent": 82.93921432468628,
+        "read_credit_percent": 82.93921432468628,
+        "peak_bytes_per_cycle_per_chiplet": 512,
+        "output_tiles": 244,
+        "writer_ends": 48
+      },
+      {
+        "mode": "native",
+        "batch": 8,
+        "execution_cycles": 64865,
+        "baseline_execution_cycles": 65376,
+        "cycle_reduction_percent": 0.7816324033284361,
+        "setup_cycles": 5072,
+        "worker_wall_seconds": 6446.5316417217255,
+        "simulator_wall_seconds": 6446.260817598,
+        "read_byte_utilization_percent": 76.75479842750327,
+        "read_credit_percent": 76.75479842750327,
+        "peak_bytes_per_cycle_per_chiplet": 512,
+        "output_tiles": 244,
+        "writer_ends": 48
+      },
+      {
+        "mode": "hbm3",
+        "batch": 1,
+        "execution_cycles": 42357,
+        "baseline_execution_cycles": 96633,
+        "cycle_reduction_percent": 56.167147868740486,
+        "setup_cycles": 4631,
+        "worker_wall_seconds": 3994.524576663971,
+        "simulator_wall_seconds": 3994.174589877,
+        "read_byte_utilization_percent": 49.34655133744128,
+        "read_credit_percent": 78.95448213990603,
+        "peak_bytes_per_cycle_per_chiplet": 819.2,
+        "output_tiles": 244,
+        "writer_ends": 48
+      },
+      {
+        "mode": "hbm3",
+        "batch": 8,
+        "execution_cycles": 74624,
+        "baseline_execution_cycles": 133329,
+        "cycle_reduction_percent": 44.03018098088188,
+        "setup_cycles": 5072,
+        "worker_wall_seconds": 6248.412155389786,
+        "simulator_wall_seconds": 6248.075443889,
+        "read_byte_utilization_percent": 41.69821371140652,
+        "read_credit_percent": 66.71714193825044,
+        "peak_bytes_per_cycle_per_chiplet": 819.2,
+        "output_tiles": 244,
+        "writer_ends": 48
+      }
+    ],
+    "remaining_campaign_processes": [],
+    "source_group_sha256": "8806d4d7e6584d20c8541af9e39a89d6c8954c9843beb8ca6e72262a4b439d31",
+    "qualification": "qualification-r10: 33 native + 5 phase cases",
+    "data_storage_change": "none; same existing PMU SRAM",
+    "measurement_scope": "Control/timing, synthetic scalar payload with BF16-equivalent traffic; no full arithmetic correctness claim",
+    "utilization_definition": "Admitted logical read bytes / per-chiplet nominal peak, duration weighted over execution including gaps; native peak 512 B/cycle/chiplet, HBM3 819.2; native frontend cap 1 tile/cycle/chiplet",
+    "comparison": "Identical graph and program per batch; R6 baseline versus corrected unified IO implementation, not an isolated ablation of only the latest context-retirement repair",
+    "collection_receipt": "../collection-receipt.json",
+    "artifacts": {
+      "accepted-comparison.json": "f48cb9cc4886a247039bacb8bb39e790cfb83df13acecf60522f792d80e6e222",
+      "accepted-comparison.csv": "6e2d1cdeb3042e61694c5af8f9f0f8600fd2b34257bad24242387d5e3dd0ca1a",
+      "mbu-comparison.png": "d2aa3c35bd4c433817e46db2b22aae8a18a441342c3d43aebde67ccfbaab9a0a",
+      "mbu-comparison.pdf": "aeebbea97917953f3c0f7ecf622e960730150ed760fbada1d5b1ef4d57e92260",
+      "mbu-comparison.svg": "0427bc2a0e2168cc91893d6b1be77b8a6dd7243b5ec83123591cdeda5e52c44c"
+    }
+  }
+}

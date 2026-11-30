@@ -545,6 +545,17 @@ module mkBSV_PMU#(
     // frame: a stalled response cannot be overwritten by the new producer.
     Reg#(Bool) shared_closed <- mkReg(True);
     Reg#(SharedSeq) shared_write <- mkReg(0);
+    Reg#(SharedSeq) shared_reserved <- mkReg(0);
+    PulseWire fifo_reserve_frame <- mkPulseWire;
+    rule advance_fifo_reservation (fifo_reserve_frame);
+        shared_reserved<=shared_reserved+1;
+    endrule
+    Reg#(Bool) fifo_reservations <- mkReg(False);
+    Wire#(Bool) fifo_reservation_demand <- mkDWire(False);
+    Reg#(Maybe#(GlobalPortID)) fifo_input_owner <- mkReg(tagged Invalid);
+    Reg#(Maybe#(GlobalPortID)) fifo_output_owner <- mkReg(tagged Invalid);
+    Reg#(Bool) fifo_replay <- mkReg(False);
+    PulseWire fifo_output_ack <- mkPulseWire;
     Reg#(SharedSeq) shared_issue <- mkReg(0);
     Reg#(SharedSeq) shared_release[2] <- mkCReg(2, 0);
     FIFOF#(SharedSeq) shared_ends <- mkUGSizedFIFOF(valueOf(MAX_STREAM_IDS_PER_TYPE));
@@ -579,11 +590,18 @@ module mkBSV_PMU#(
         return onAddr(shared_pages.sub(pageOf(cursor)), offset);
     endfunction
     Bit#(SETS_LOG) write_page = pageOf(shared_write);
-    Bit#(SETS_LOG) ahead_page = write_page + 1;
-    Bit#(SETS_LOG) reserve_page = shared_mapped[write_page] == 0 ? write_page : ahead_page;
+    SharedSeq allocation_cursor = shared_reserved;
+    Bit#(SETS_LOG) reservation_page = pageOf(allocation_cursor);
+    Bit#(SETS_LOG) ahead_page = reservation_page + 1;
+    // Cover the registered six-cycle credit round trip plus the reservation
+    // bridge across an eight-frame page boundary. These are leases on the
+    // existing SRAM, not additional payload storage.
+    Bit#(SETS_LOG) ahead_page2 = reservation_page + 2;
+    Bit#(SETS_LOG) reserve_page = shared_mapped[reservation_page] == 0 ? reservation_page
+        : (shared_mapped[ahead_page] == 0 ? ahead_page : ahead_page2);
     // A linked small-pool setup has checked capacity for its whole reservation.
     // Wait until that bounded transaction has finished before leasing FIFO sets.
-    rule reserve_shared_page (!shared_closed && !rg_small_setup
+    rule reserve_shared_page ((!shared_closed || fifo_reservation_demand) && !rg_small_setup
                               && shared_mapped[reserve_page] == 0 && !freelist.is_empty);
         let phys <- freelist.alloc;
         if (phys matches tagged Valid .set_id) begin
@@ -600,23 +618,26 @@ module mkBSV_PMU#(
     // head page and a wrapped tail. Same-cycle writes target write_page.
     Bit#(ON_ADDR_W) sweep_start = zeroExtend(shared_sweep) * fromInteger(valueOf(FRAMES_PER_SET));
     Bit#(ON_ADDR_W) sweep_distance = sweep_start - truncate(pack(shared_release[0]));
-    Bool sweep_live = shared_write != shared_release[0] &&
+    Bool sweep_live = allocation_cursor != shared_release[0] &&
         (shared_sweep == pageOf(shared_release[0]) ||
-         zeroExtend(unpack(sweep_distance)) < shared_write - shared_release[0]);
+         zeroExtend(unpack(sweep_distance)) < allocation_cursor - shared_release[0]);
     // A successful return clears the current mapping. Advance on a later
     // edge so the continuous scan cannot starve the return rule.
     (* descending_urgency = "return_shared_page, advance_shared_sweep" *)
     rule return_shared_page (shared_mapped[shared_sweep] == 1 && !sweep_live &&
-                             (shared_closed || (shared_sweep != write_page &&
-                              (shared_sweep != ahead_page || (shared_mapped[write_page] == 0 && freelist.is_empty)))));
+                             ((shared_closed && !fifo_reservation_demand) || (shared_sweep != reservation_page &&
+                              ((shared_sweep != ahead_page && shared_sweep != ahead_page2) || (shared_mapped[reservation_page] == 0 && freelist.is_empty)))));
         freelist.free_safe(shared_pages.sub(shared_sweep));
         Bit#(SETS) mapping = shared_mapped;
         mapping[shared_sweep] = 0;
         shared_mapped <= mapping;
     endrule
 
+    // Use the beginning-of-cycle release frontier. Reading the bypassed
+    // frontier would order read after output ack, but write before that ack
+    // and read before write: a scheduling cycle that halves dual-port throughput.
     rule shared_read (shared_issue != shared_write
-        && shared_issue - shared_release[1] < fromInteger(sharedReadSlots)
+        && shared_issue - shared_release[0] < fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
         // Legacy reads return on B. Use A for ring reads and B for ring writes
         // so neither client can consume the other's synchronous response.
@@ -1218,9 +1239,57 @@ module mkBSV_PMU#(
 
     Wire#(Maybe#(ChannelMessage)) w_data_in_msg   <- mkDWire(tagged Invalid);
     Wire#(Bool)                   w_data_in_accept <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) w_fifo_data_in <- mkDWire(tagged Invalid);
+    Wire#(Bool) w_fifo_data_accept <- mkDWire(False);
+    PulseWire external_data_offered <- mkPulseWire;
+    Wire#(Bool) replay_allowed <- mkDWire(False);
+
+    // FIFO is an ingress discipline of the normal data port. It shares the
+    // existing SRAM with linked/replay/scan operations and keeps its own
+    // input owner while the independent output owner drains an older stream.
+    rule store_fifo_data (!shared_closed &&& w_fifo_data_in matches tagged Valid .cm
+                         &&& cm.body matches tagged Tag_Data {.data,.st,.lt}
+                         &&& data matches tagged Tag_Tile .tile
+                         &&& shared_mapped[write_page]==1
+                         &&& shared_write-shared_release[0]<fromInteger(valueOf(ON_TOTAL_ENTRIES))
+                         &&& (!fifo_reservations || shared_write!=shared_reserved));
+        mem_bram.portB.request.put(BRAMRequest{write:True,responseOnWrite:False,
+            address:sharedAddress(shared_write),datain:pack(PMUTaggedTile{t:tile,st:st,t_st:lt,et:0})});
+        shared_write<=shared_write+1;shared_allocated.send();w_fifo_data_accept<=True;
+    endrule
+    rule close_fifo_input (!shared_closed &&& w_fifo_data_in matches tagged Valid .cm
+                           &&& cm.body==tagged Tag_EndToken &&& shared_ends.notFull);
+        shared_ends.enq(shared_write);shared_closed<=True;w_fifo_data_accept<=True;
+    endrule
 
     Wire#(Maybe#(ChannelMessage)) w_token_in_msg   <- mkDWire(tagged Invalid);
     Wire#(Bool)                   w_token_in_accept <- mkDWire(False);
+
+    // A replaying output context feeds the normal linked PMU store pipeline
+    // internally. Future IO writes still use the same external data_in port.
+    rule present_fifo_replay (replay_allowed && fifo_replay &&& fifo_output_owner matches tagged Valid .owner);
+        if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
+            w_data_in_msg<=tagged Valid ChannelMessage{id:owner,body:tagged Tag_EndToken};
+        else if(shared_response.notEmpty) begin
+            let t=shared_response.first;
+            w_data_in_msg<=tagged Valid ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)};
+        end
+    endrule
+    Bool fifo_at_end=shared_ends.notEmpty && shared_release[0]==shared_ends.first;
+    // Separate data retirement from boundary retirement. Popping the boundary
+    // queue must not serialize every SRAM read with the previous data ack.
+    rule accept_fifo_replay_end (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && fifo_at_end);
+        shared_ends.deq;fifo_output_owner<=tagged Invalid;
+    endrule
+    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end);
+        shared_response.deq;shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    endrule
+    rule accept_fifo_output_end (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && fifo_at_end);
+        shared_ends.deq;fifo_output_owner<=tagged Invalid;
+    endrule
+    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end);
+        shared_response.deq;shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    endrule
 
     function Bool isBusyStoring();
         Bool data_pending = isValid(w_data_in_msg);
@@ -6004,13 +6073,28 @@ module mkBSV_PMU#(
     // ================================================================
     // CommitIFC interfaces
     // ================================================================
+    method Bool fifo_replay_active=fifo_replay && isValid(fifo_output_owner);
+    method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_meta;
+        Maybe#(Tuple2#(Bool,StopToken)) result=tagged Invalid;
+        if(fifo_replay && isValid(fifo_output_owner)) begin
+            if(fifo_at_end) result=tagged Valid tuple2(False,0);
+            else if(shared_response.notEmpty) result=tagged Valid tuple2(True,shared_response.first.st);
+        end
+        return result;
+    endmethod
+    method Action fifo_replay_allow(Bool allowed);replay_allowed<=allowed;endmethod
+    method Bool fifo_replay_accepted=replay_allowed && fifo_replay && isValid(fifo_output_owner) && w_data_in_accept;
+
     interface RecvCommit data_in;
-        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
+        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED || isValid(fifo_input_owner));
             ChannelMessage cm_din = unpack(bits);
-            w_data_in_msg <= tagged Valid cm_din;
+            external_data_offered.send;
+            if(isValid(fifo_input_owner) && cm_din.id.sid==fromMaybe(?,fifo_input_owner).sid)
+                w_fifo_data_in<=tagged Valid cm_din;
+            else w_data_in_msg <= tagged Valid cm_din;
         endmethod
         method Bool accept();
-            return w_data_in_accept;
+            return external_data_offered && (isValid(w_fifo_data_in) ? w_fifo_data_accept : w_data_in_accept);
         endmethod
     endinterface
 
@@ -6037,10 +6121,20 @@ module mkBSV_PMU#(
                     body: tagged Tag_EndToken,
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 });
+            if(!fifo_replay &&& fifo_output_owner matches tagged Valid .owner) begin
+                result=tagged Invalid;
+                if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
+                    result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_EndToken});
+                else if(shared_response.notEmpty) begin
+                    let t=shared_response.first;
+                    result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)});
+                end
+            end
             return result;
         endmethod
         method Action ack();
-            ack_data_out.send();
+            if(!fifo_replay && isValid(fifo_output_owner)) fifo_output_ack.send();
+            else ack_data_out.send();
         endmethod
     endinterface
 
@@ -6123,44 +6217,36 @@ module mkBSV_PMU#(
         rg_cross_neighbors <= cross_dirs;
     endmethod
 
-    interface PMUSharedStreamIfc shared_stream;
-        method Action begin_stream() if (shared_closed && shared_ends.notFull);
-            if (valueOf(ON_TOTAL_ENTRIES) != 2 ** valueOf(ON_ADDR_W))
-                $fatal(1, "Shared IO PMU requires a power-of-two physical frame count");
-            shared_closed <= False;
+    interface PMUFifoContextIfc fifo_context;
+        method Action enable_reservations() if(shared_write==shared_release[0] && shared_reserved==0);
+            fifo_reservations<=True;
         endmethod
-        interface Put put_tile;
-            method Action put(PMUTaggedTile tile) if (!shared_closed && shared_mapped[write_page] == 1
-                && shared_write - shared_release[1] < fromInteger(valueOf(ON_TOTAL_ENTRIES)));
-                if (tile.et != 0) $fatal(1, "Shared PMU End must use close_stream");
-                mem_bram.portB.request.put(BRAMRequest {write: True, responseOnWrite: False,
-                    address: sharedAddress(shared_write), datain: pack(tile)});
-                shared_write <= shared_write + 1;
-                shared_allocated.send();
-            endmethod
-        endinterface
-        method Action close_stream() if (!shared_closed && shared_ends.notFull);
-            shared_ends.enq(shared_write);
-            shared_closed <= True;
+        method Action reservation_demand(Bool needed);fifo_reservation_demand<=needed;endmethod
+        method UInt#(32) available;
+            UInt#(32) live=zeroExtend(shared_reserved-shared_release[0]);
+            UInt#(32) pageSlots=fromInteger(valueOf(FRAMES_PER_SET))-zeroExtend(shared_reserved % fromInteger(valueOf(FRAMES_PER_SET)));
+            if(shared_mapped[ahead_page]==1) begin
+                pageSlots=pageSlots+fromInteger(valueOf(FRAMES_PER_SET));
+                if(shared_mapped[ahead_page2]==1) pageSlots=pageSlots+fromInteger(valueOf(FRAMES_PER_SET));
+            end
+            return shared_mapped[reservation_page]==1 ? min(pageSlots,fromInteger(valueOf(ON_TOTAL_ENTRIES))-live) : 0;
         endmethod
-        interface Get get_tile;
-            method ActionValue#(PMUTaggedTile) get();
-                let result = shared_response.first;
-                shared_response.deq;
-                shared_release[0] <= shared_release[0] + 1;
-                shared_freed.send();
-                return result;
-            endmethod
-        endinterface
-        // Keep End retirement separate from the data path. Otherwise the
-        // conditional boundary pop orders every data get against read issue.
-        method Bool end_ready = shared_ends.notEmpty && shared_release[0] == shared_ends.first;
-        method Action retire_end() if (shared_ends.notEmpty && shared_release[0] == shared_ends.first);
-            shared_ends.deq;
+        method Action reserve() if(fifo_reservations && shared_mapped[reservation_page]==1
+             && shared_reserved-shared_release[0]<fromInteger(valueOf(ON_TOTAL_ENTRIES)));
+            fifo_reserve_frame.send;
         endmethod
-        method Bool input_closed = shared_closed;
-        method UInt#(32) occupied = shared_live;
+        method Action configure_input(GlobalPortID owner) if(shared_closed && shared_ends.notFull);
+            fifo_input_owner<=tagged Valid owner;shared_closed<=False;
+        endmethod
+        method Action configure_output(GlobalPortID owner, Bool replay) if(!isValid(fifo_output_owner));
+            fifo_output_owner<=tagged Valid owner;fifo_replay<=replay;
+        endmethod
+        method Bool input_closed=shared_closed;
+        method Bool output_closed=!isValid(fifo_output_owner);
+        method Maybe#(StreamID) input_owner=isValid(fifo_input_owner) ? tagged Valid fromMaybe(?,fifo_input_owner).sid : tagged Invalid;
+        method UInt#(32) occupied_and_reserved=zeroExtend(shared_reserved-shared_release[0]);
     endinterface
+
 
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;

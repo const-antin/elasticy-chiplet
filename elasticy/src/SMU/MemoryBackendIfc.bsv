@@ -7,21 +7,30 @@ import Types::*;
 import PMUTypes::*;
 import Configs::*;
 
-// Ordered IO streams sharing the PMU payload SRAM. End boundaries are compact
-// descriptors; they consume no payload frame. Ownership is retained until get.
-interface PMUSharedStreamIfc;
-    method Action begin_stream();
-    interface Put#(PMUTaggedTile) put_tile;
-    method Action close_stream();
-    interface Get#(PMUTaggedTile) get_tile;
-    method Bool end_ready();
-    method Action retire_end();
+// Control only: FIFO contexts use the ordinary data_in/data_out methods.
+// Reserve a physical frame before launching an external read. No payload
+// storage is added by this interface.
+interface PMUFifoContextIfc;
+    method Action enable_reservations();
+    method Action reservation_demand(Bool needed);
+    method UInt#(32) available();
+    method Action reserve();
+    method Action configure_input(GlobalPortID owner);
+    method Action configure_output(GlobalPortID owner, Bool replay);
     method Bool input_closed();
-    method UInt#(32) occupied();
+    method Bool output_closed();
+    method Maybe#(StreamID) input_owner();
+    method UInt#(32) occupied_and_reserved();
 endinterface
 
 interface MemoryBackendIfc;
-    interface PMUSharedStreamIfc shared_stream;
+    // Private control-only replay admission. Payload remains inside the same
+    // SRAM and normal linked store pipeline; the wrapper accounts its limit.
+    method Bool fifo_replay_active();
+    method Maybe#(Tuple2#(Bool, StopToken)) fifo_replay_meta();
+    method Action fifo_replay_allow(Bool allowed);
+    method Bool fifo_replay_accepted();
+    interface PMUFifoContextIfc fifo_context;
     interface RecvCommit#(ChannelMessageBits) data_in;
     interface RecvCommit#(ChannelMessageBits) token_in;
     interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;

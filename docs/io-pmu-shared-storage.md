@@ -483,3 +483,35 @@ zero PMU physical reads. PMU-only reloads retain phase255 fallback; original
 phase ordering is established for static IO readers, not that unexercised
 reload path. See [R6 results](results/llama16-async-io-r6/README.md) for artifacts,
 reproduction and the explicit comparison against R4.
+
+
+## Unified IO reader and ordinary-port contexts (R11)
+
+Self, Pulse, IndexedPulse, Address and KV readers share one asynchronous issue
+engine. A dynamic index starts an entire block, not one tile. Responses use the
+ordinary PMU write path with independent input/output contexts, frame ownership
+and reservation-based backpressure. The existing 1024-frame SRAM is unchanged;
+the two response pipeline stages hold two payload beats each.
+
+Retirement now waits for the configured auxiliary input Ends as well as input
+transport close. An idle queue alone cannot prove that a delayed stream has
+ended. Output ownership also survives until auxiliary Ends, including pure
+passthrough lanes, and transport completion. Trigger ports are owned separately
+by the issue engine. The new lifetime bookkeeping adds twelve bits, no payload
+storage.
+
+`python3 scripts/run_io_pmu_unified.py --build-dir <directory>` and
+`python3 scripts/run_io_pmu_async_phased.py` exercise real Bluesim. The qualified
+source passed 33 native and five phased cases: dynamic starts, bounded capacity,
+replay, concurrent ingress, ACK ownership, context/meta transitions and late,
+remapped or passthrough auxiliary inputs. Long steady streams reach II=1;
+isolated context-transition bubbles remain explicitly checked. SRAM: 1024
+frames, 4105 tagged bits/frame, two ports.
+
+Placed GPT-OSS-120B BS1/BS8 passed end-to-end on 16 chiplets, native and HBM3:
+exact read-address multiset, 244 outputs, 48 unique output Ends, all 96 DAM nodes
+idle and at least 256 quiet-fabric cycles. Execution cycles (setup excluded):
+native 40322/64865, HBM3 42357/74624. These are control/timing results with
+synthetic payloads, not full numerical validation. R6 comparisons include the
+complete unified IO change, not only the final retirement repair. Source hashes
+and result evidence are in `results/gptoss-unified-io-r11/verification.json`.

@@ -33,6 +33,8 @@ def audit(text):
             reason='issued'
         elif not current['active']: reason='no_unissued_request'
         elif not current['metadata']: reason='metadata_unavailable'
+        elif current.get('walking')==0: reason='waiting_for_trigger_or_block_start'
+        elif current.get('storage_space')==0: reason='no_reserved_pmu_capacity_available'
         elif not current['pre_request_ready']: reason='frontend_not_ready_not_proof_of_full_pmu'
         elif not current['permitted']: reason='no_matching_read_credit'
         else: reason='unexplained_ready_permitted_gap'

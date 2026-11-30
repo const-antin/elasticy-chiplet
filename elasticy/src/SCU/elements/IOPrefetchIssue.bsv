@@ -8,6 +8,7 @@ import FIFOF::*;
 import GetPut::*;
 import RegFile::*;
 import Transpose_tile::*;
+import SpecialFIFOs::*;
 
 typedef UInt#(TLog#(MAX_STREAM_IDS_PER_TYPE)) PrefetchOrder;
 typedef struct {
@@ -27,12 +28,34 @@ typedef struct {
     Bool emptyEnd;
 } PrefetchResponseMeta deriving (Bits,Eq,FShow);
 
+typedef struct {
+    StreamID sid;
+    Maybe#(UInt#(64)) value;
+    StopToken st;
+    TileSt lt;
+    Bool eof;
+} PrefetchTrigger deriving (Bits, Eq, FShow);
+
+function PrefetchTrigger compactTrigger(ChannelMessageBits bits);
+    ChannelMessage m=unpack(bits);
+    PrefetchTrigger t=PrefetchTrigger{sid:m.id.sid,value:addressStreamControlValue(m),st:0,lt:0,eof:m.body==tagged Tag_EndToken};
+    if(m.body matches tagged Tag_Data {.*, .st, .lt}) begin t.st=st;t.lt=lt;end
+    return t;
+endfunction
+
 // A private candidate for the existing IO frontend, not another simulator.
 // Replaces the frontend's existing response window; never instantiate beside
 // that frontend. Descriptor/response ownership can advance independently.
 interface IOPrefetchIssue;
     method Action write_config(PrefetchDescriptor descriptor);
     method Action start();
+    interface Vector#(2, Put#(ChannelMessageBits)) triggers;
+    method Maybe#(StreamID) trigger_owner();
+    method Maybe#(LocalPortID) trigger_port0();
+    method Maybe#(LocalPortID) trigger_port1();
+    method Action storage_space(UInt#(32) available);
+    method UInt#(16) request_quota();
+    method PrefetchOrder request_order();
     method Bool request_ready();
     method Bool request_headroom(UInt#(4) inFlightDemands);
     method Bit#(8) request_phase();
@@ -41,9 +64,10 @@ interface IOPrefetchIssue;
     interface Put#(Tile) response;
     interface Get#(PrefetchDescriptor) store_context;
     interface Get#(ChannelMessageBits) output_stream;
+    method Bool issued(PrefetchOrder order);
     method Bool has_unissued();
     method Bool done();
-    method UInt#(9) reserved_slots();
+    method UInt#(32) reserved_slots();
     method Int#(32) request_file_id();
     method Bool request_scalar_metadata();
 endinterface
@@ -58,6 +82,13 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
 `endif
     Reg#(Vector#(8,UInt#(32))) index <- mkReg(replicate(0));
     Reg#(Bool) first <- mkReg(True);
+    Vector#(2,FIFOF#(PrefetchTrigger)) control <- replicateM(mkPipelineFIFOF);
+    Reg#(Bool) walkActive <- mkReg(False);
+    Reg#(UInt#(64)) runBase <- mkReg(0);
+    Reg#(UInt#(64)) remaining <- mkReg(0);
+    Reg#(StopToken) inputSt <- mkReg(0);
+    Reg#(TileSt) inputLt <- mkReg(0);
+    Wire#(UInt#(32)) available <- mkDWire(0);
     FIFOF#(PrefetchOrder) storeOrders <- mkSizedFIFOF(valueOf(MAX_STREAM_IDS_PER_TYPE));
     // Ragged descriptor preparation may run while instructions are being
     // programmed or while earlier descriptors issue. These tables hold only
@@ -89,21 +120,21 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         end else preparationDim<=preparationDim-1;
     endrule
 
-    // Metadata only. One record per accepted memory read or empty-stream End.
-`ifdef RAMULATOR_IO
-    Integer readWindow=256;
-`else
-    Integer readWindow=8;
-`endif
+    // Request ownership is metadata only. Payloads are written to the PMU;
+    // only two response pipeline beats are staged here, never a deep FIFO.
+    Integer readWindow=1024;
     FIFOF#(PrefetchResponseMeta) responses <- mkSizedFIFOF(readWindow);
-    // Exactly the existing large frontend's 256-slot output window.
-`ifdef RAMULATOR_IO
-    FIFOF#(Tile) outputQueue <- mkAddressStreamHBMQueue;
-`else
-    FIFOF#(Tile) outputQueue <- mkAddressStreamQueue;
-`endif
-    Reg#(UInt#(9)) slots[2] <- mkCReg(2,0);
-    Reg#(UInt#(9)) responsesPending[2] <- mkCReg(2,0);
+    FIFOF#(Tile) outputQueue <- mkSizedFIFOF(2);
+    Reg#(UInt#(32)) slots <- mkReg(0);
+    Wire#(UInt#(32)) slots_added <- mkDWire(0);
+    PulseWire slot_retired <- mkPulseWire;
+    // Metadata capacity is sampled at the beginning of a cycle. Returning
+    // a response must not make request admission depend combinationally on
+    // the separately synthesized PMU accepting that response in this cycle.
+    rule count_slots;
+        slots <= slots + slots_added - (slot_retired ? 1 : 0);
+    endrule
+    Reg#(UInt#(32)) responsesPending[2] <- mkCReg(2,0);
     Reg#(Maybe#(GlobalPortID)) pendingEnd <- mkReg(tagged Invalid);
     Wire#(Bool) grant <- mkDWire(False);
     Wire#(Bit#(8)) grantPhase <- mkDWire('1);
@@ -122,8 +153,63 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     Bool metadataReady=!addressStreamRagged(cfg) || prepared[order]==1;
     Bool empty=addressStreamEmpty(cfg,index,suffixes);
     match {.st,.lt,.last}=addressStreamStops(ext,index);
-    UInt#(9) needed=last ? 2 : 1; // reserve the End slot as well as its data
-    Bool ready=running && pending!=0 && metadataReady && !empty && slots[1]+needed<=fromInteger(readWindow);
+    Bool selfStart=cfg.start==tagged Self;
+    Bool walking=selfStart || walkActive;
+    UInt#(32) needed=(selfStart && last) ? 2 : 1; // reserve the End slot as well as its data
+    Bool ready=running && pending!=0 && metadataReady && walking && !empty && available!=0 && slots+needed<=fromInteger(readWindow);
+
+    // A trigger starts a whole address walk. It is not consumed per Tile.
+    // End is an ordered response descriptor, never an external memory request.
+    rule start_trigger (running && pending!=0 && !selfStart && !walkActive && metadataReady);
+        let a=control[0].first;
+        Bool pair=case(cfg.start) matches tagged KV .*:True;default:False;endcase;
+        PrefetchTrigger b=a;
+        if(pair) b=control[1].first;
+        if(a.sid!=descriptor.sid || (pair && b.sid!=descriptor.sid)) $fatal(1,"prefetch trigger SID mismatch");
+        if(pair && a.eof!=b.eof) $fatal(1,"prefetch KV control End mismatch");
+        if(a.eof) begin
+            if(slots<fromInteger(readWindow)) begin
+                PortID port=0;
+                if(cfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
+                responses.enq(PrefetchResponseMeta{id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
+                    transposed:cfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
+                if(first) storeOrders.enq(order);
+                slots_added<=1;
+                Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[order]=0;pending<=bits;
+                first<=True;control[0].deq;if(pair) control[1].deq;
+            end
+        end else begin
+            UInt#(132) base=zeroExtend(cfg.base);
+            UInt#(64) count=1;Bool launch=True;
+            case(cfg.start) matches
+                tagged Pulse .p: launch=a.st>=p.trigger_rank;
+                tagged IndexedPulse .p: begin
+                    launch=a.st>=p.trigger_rank;
+                    if(!isValid(a.value)) $fatal(1,"invalid IndexedPulse value");
+                    base=base+zeroExtend(fromMaybe(0,a.value))*zeroExtend(p.scale);
+                end
+                tagged Address .p: begin
+                    if(!isValid(a.value)) $fatal(1,"invalid Address value");
+                    base=base+zeroExtend(fromMaybe(0,a.value))*zeroExtend(p.scale);
+                end
+                tagged KV .k: begin
+                    if(!isValid(a.value) || !isValid(b.value)) $fatal(1,"invalid KV controls");
+                    let len=fromMaybe(0,b.value);
+                    base=base+zeroExtend(fromMaybe(0,a.value))*zeroExtend(k.row_stride);
+                    if(k.last_only) base=base+zeroExtend(len==0 ? 0 : len-1)*zeroExtend(k.position_stride);
+                    else count=len;
+                    launch=count!=0;
+                end
+                default: $fatal(1,"unsupported read start");
+            endcase
+            control[0].deq;if(pair) control[1].deq;
+            if(launch) begin
+                if(base>zeroExtend(UInt#(64)'(maxBound))) $fatal(1,"prefetch base overflow");
+                runBase<=truncate(base);remaining<=count;inputSt<=a.st;inputLt<=a.lt;
+                walkActive<=True;index<=replicate(0);
+            end
+        end
+    endrule
 
 `ifdef IO_ASYNC_DIAGNOSTICS
     Reg#(Maybe#(Bit#(256))) previousDiagnostic <- mkReg(tagged Invalid);
@@ -134,13 +220,13 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         Bool hasWork=pending!=0;
         Bool meta=!hasWork || metadataReady;
         Bool noLeaf=hasWork && empty;
-        Bool preReady=hasWork && meta && !noLeaf && slots[0]+needed<=fromInteger(readWindow);
+        Bool preReady=hasWork && meta && walking && !noLeaf && available!=0 && slots+needed<=fromInteger(readWindow);
         Bool permitted=hasWork && grant && grantPhase==owner.phase;
-        Bit#(256) state=zeroExtend(pack(tuple2(tuple8(pending,slots[0],meta,noLeaf,grant,grantPhase,first,owner.sid),tuple2(preReady,last))));
+        Bit#(256) state=zeroExtend(pack(tuple2(tuple8(pending,slots,meta,noLeaf,grant,grantPhase,first,owner.sid),tuple4(preReady,last,walking,available))));
         if(previousDiagnostic!=tagged Valid state) begin
             let ticks <- $time;
-            $display("ASYNC_ISSUE cc=%0d file=%0d sid=%0d phase=%0d active=%0d pending=%0d metadata=%0d occupied=%0d window=%0d pre_request_ready=%0d permitted=%0d grant_phase=%0d",
-                ticks/10,owner.stream.file_path_id,owner.sid.id,owner.phase,pack(hasWork),pack(hasWork),pack(meta),slots[0],readWindow,pack(preReady),pack(permitted),grantPhase);
+            $display("ASYNC_ISSUE cc=%0d file=%0d sid=%0d phase=%0d active=%0d pending=%0d metadata=%0d occupied=%0d window=%0d pre_request_ready=%0d permitted=%0d grant_phase=%0d walking=%0d storage_space=%0d",
+                ticks/10,owner.stream.file_path_id,owner.sid.id,owner.phase,pack(hasWork),pack(hasWork),pack(meta),slots,readWindow,pack(preReady),pack(permitted),grantPhase,pack(walking),available);
             previousDiagnostic<=tagged Valid state;
         end
     endrule
@@ -152,7 +238,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
 
     // Empty ragged subtrees have no external read. Preserve stream End in
     // the same ordered response-metadata FIFO, so it cannot bypass old data.
-    rule skip_empty (running && pending!=0 && metadataReady && empty && slots[1]<fromInteger(readWindow));
+    rule skip_empty (running && pending!=0 && metadataReady && walking && empty && slots<fromInteger(readWindow));
         Vector#(8,UInt#(32)) next=index;
         Int#(5) emptyDim=8;
         for(Integer d=7;d>=0;d=d-1)
@@ -166,23 +252,36 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             end
         end
         index<=next;
-        if(carry) begin
+        if(carry && selfStart) begin
             if(!first) $fatal(1,"ragged final leaf did not terminate stream");
             PortID port=0;
             if(cfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
             responses.enq(PrefetchResponseMeta{id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
                 transposed:cfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
-            storeOrders.enq(order);slots[1]<=slots[1]+1;
+            storeOrders.enq(order);slots_added<=1;
             Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[order]=0;pending<=bits;
             first<=True;
+        end else if(carry) begin
+            if(remaining>1) begin
+                remaining<=remaining-1;
+                if(cfg.start matches tagged KV .k) begin
+                    if(runBase>maxBound-k.position_stride) $fatal(1,"prefetch KV overflow");
+                    runBase<=runBase+k.position_stride;
+                end
+            end else walkActive<=False;
         end
     endrule
+
+    Vector#(2,Put#(ChannelMessageBits)) triggerPorts;
+    for(Integer i=0;i<2;i=i+1) triggerPorts[i]=interface Put;
+        method Action put(ChannelMessageBits bits);control[i].enq(compactTrigger(bits));endmethod
+    endinterface;
 
     method Action write_config(PrefetchDescriptor d) if(!running);
         if(zeroExtend(d.order)>=UInt#(TAdd#(1,TLog#(MAX_STREAM_IDS_PER_TYPE)))'(fromInteger(valueOf(MAX_STREAM_IDS_PER_TYPE)))) $fatal(1,"prefetch order outside descriptor capacity");
         if(present[d.order]==1) $fatal(1,"duplicate prefetch order");
-        if(!addressStreamReads(d.stream) || d.stream.start!=tagged Self)
-            $fatal(1,"prefetch issue requires a static read");
+        if(!addressStreamReads(d.stream))
+            $fatal(1,"prefetch issue requires a read");
         for(Integer n=0;n<7;n=n+1)
             if(d.stream.ragged[n] && d.stream.shape[n]>64) $fatal(1,"prefetch ragged index exceeds table");
         if(addressStreamRagged(d.stream)) preparation.enq(d.order);
@@ -216,17 +315,18 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     // path. Reserve two frontend slots per outstanding demand (data + End).
     // These are promises against the existing window, not new payload RAM.
     method Bool request_headroom(UInt#(4) inFlightDemands);
-        UInt#(16) committed=zeroExtend(slots[1])+2*zeroExtend(inFlightDemands)+zeroExtend(needed);
-        return ready && committed<=fromInteger(readWindow);
+        UInt#(32) committed=slots+2*zeroExtend(inFlightDemands)+needed;
+        return ready && committed<=fromInteger(readWindow) && available>zeroExtend(inFlightDemands);
     endmethod
 
+    method PrefetchOrder request_order=order;
     method Bit#(8) request_phase=pending!=0 ? descriptor.phase : '1;
     method Action read_grant(Bool allowed,Bit#(8) phase);
         grant<=allowed;grantPhase<=phase;
     endmethod
     interface Get request;
         method ActionValue#(AddressRequest) get if(ready && grant && grantPhase==descriptor.phase);
-            UInt#(128) address=zeroExtend(cfg.base);
+            UInt#(128) address=zeroExtend(selfStart ? cfg.base : runBase);
             for(Integer d=0;d<8;d=d+1) address=address+zeroExtend(index[d])*zeroExtend(cfg.stride[d]);
             if(address>zeroExtend(UInt#(64)'(maxBound))) $fatal(1,"prefetch address overflow");
 `ifndef SYNTHESIS
@@ -235,12 +335,52 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 $display("[AR_TRACE CC:%0d file_path_id:%0d address:%0d bits:%0d]",ticks/10,cfg.file_path_id,address,cfg.bits_per_beat);
             end
 `endif
+            match {.st, .lt, .last} = addressStreamStops(ext,index);
+            StopToken trigger = 0; StopToken addSt = 0; TileSt addLt = 0;
+            Bool merge = False;
+            case (cfg.start) matches
+                tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+                tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
+                tagged KV .k: if (!k.last_only) begin
+                    trigger = k.trigger_rank; merge = True;
+                    if (remaining == 1) begin
+                        if (inputSt == maxBound || inputLt == maxBound) $fatal(1, "AddressStream KV stop overflow");
+                        addSt = inputSt+1; addLt = inputLt+1;
+                    end
+                end
+                default: begin end
+            endcase
+            // Widen before arithmetic so malformed ranks cannot silently wrap.
+            if (merge) begin
+                UInt#(16) sumSt = zeroExtend(st)+zeroExtend(addSt);
+                UInt#(16) sumLt = zeroExtend(lt)+zeroExtend(addLt);
+                TileSt ltTrigger = trigger > 2 ? trigger-2 : 0;
+                Bool finalLogical = True;
+                StopToken rank = 0;
+                for (Integer d=7; d>=0; d=d-1) if (cfg.shape[d] != 0) begin
+                    rank = rank+1;
+                    if (rank > 2) finalLogical = finalLogical && index[d] == ext[d]-1;
+                end
+                if (last) begin
+                    if (sumSt < zeroExtend(trigger) || sumSt-zeroExtend(trigger) > zeroExtend(StopToken'(maxBound)))
+                        $fatal(1, "AddressStream stop rank underflow/overflow");
+                    st = truncate(sumSt-zeroExtend(trigger));
+                end
+                if (finalLogical) begin
+                    if (sumLt < zeroExtend(ltTrigger) || sumLt-zeroExtend(ltTrigger) > zeroExtend(TileSt'(maxBound)))
+                        $fatal(1, "AddressStream logical stop rank underflow/overflow");
+                    lt = truncate(sumLt-zeroExtend(ltTrigger));
+                end
+            end
+            // Scalar metadata carries no logical-tile level; the
+            // pipelined path computes stops here rather than in put.
+            if (cfg.scalar_metadata) lt = 0;
             PortID port=0;
             if(cfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
             responses.enq(PrefetchResponseMeta{id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
-                transposed:cfg.transposed,st:st,lt:cfg.scalar_metadata ? 0 : lt,last:last,emptyEnd:False});
+                transposed:cfg.transposed,st:st,lt:cfg.scalar_metadata ? 0 : lt,last:selfStart && last,emptyEnd:False});
             if(first) storeOrders.enq(order);
-            slots[1]<=slots[1]+needed;
+            slots_added<=needed;
             responsesPending[1]<=responsesPending[1]+1;
             Vector#(8,UInt#(32)) next=index;
             Bool carry=True;
@@ -248,9 +388,17 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 if(index[d]==ext[d]-1) next[d]=0;
                 else begin next[d]=index[d]+1;carry=False;end
             end
-            index<=next;first<=last;
-            if(last) begin
+            index<=next;first<=selfStart && last;
+            if(last && selfStart) begin
                 Bit#(MAX_STREAM_IDS_PER_TYPE) remaining=pending;remaining[order]=0;pending<=remaining;
+            end else if(last) begin
+                if(remaining>1) begin
+                    remaining<=remaining-1;
+                    if(cfg.start matches tagged KV .k) begin
+                        if(runBase>maxBound-k.position_stride) $fatal(1,"prefetch KV overflow");
+                        runBase<=runBase+k.position_stride;
+                    end
+                end else walkActive<=False;
             end
             return AddressRequest{address:truncate(address),bits:cfg.bits_per_beat,data:0,write:False
 `ifdef RAMULATOR_IO
@@ -293,13 +441,34 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                     if(m.last) pendingEnd<=tagged Valid m.id;
                 end
             end
-            slots[0]<=slots[0]-1;
+            slot_retired.send;
             return message;
         endmethod
     endinterface
+    method Bool issued(PrefetchOrder n)=running && present[n]==1 && pending[n]==0;
     method Bool has_unissued=pending!=0;
-    method Bool done=running && pending==0 && slots[0]==0 && !storeOrders.notEmpty;
-    method UInt#(9) reserved_slots=slots[0];
+    method Bool done=running && pending==0 && slots==0 && !storeOrders.notEmpty;
+    interface triggers=triggerPorts;
+    method Maybe#(StreamID) trigger_owner=running && pending!=0 && !selfStart ? tagged Valid descriptor.sid : tagged Invalid;
+    method Maybe#(LocalPortID) trigger_port0;
+        Maybe#(LocalPortID) port=tagged Invalid;
+        case(cfg.start) matches
+            tagged Pulse .p:port=tagged Valid p.input_idx;
+            tagged IndexedPulse .p:port=tagged Valid p.input_idx;
+            tagged Address .p:port=tagged Valid p.input_idx;
+            tagged KV .k:port=tagged Valid k.idx_in_idx;
+            default: begin end
+        endcase
+        return port;
+    endmethod
+    method Maybe#(LocalPortID) trigger_port1;
+        Maybe#(LocalPortID) port=tagged Invalid;
+        if(cfg.start matches tagged KV .k) port=tagged Valid k.seq_len_in_idx;
+        return port;
+    endmethod
+    method Action storage_space(UInt#(32) freeSlots);available<=freeSlots;endmethod
+    method UInt#(16) request_quota=descriptor.quota;
+    method UInt#(32) reserved_slots=slots;
     method Int#(32) request_file_id=cfg.file_path_id;
     method Bool request_scalar_metadata=cfg.scalar_metadata;
 endmodule

@@ -1743,19 +1743,21 @@ module mkCachePMU#(
     // ==================================================================
 
     interface MemoryBackendIfc pmu;
-        interface PMUSharedStreamIfc shared_stream;
-            method Action begin_stream() if (False); noAction; endmethod
-            interface Put put_tile;
-                method Action put(PMUTaggedTile tile) if (False); noAction; endmethod
-            endinterface
-            method Action close_stream() if (False); noAction; endmethod
-            interface Get get_tile;
-                method ActionValue#(PMUTaggedTile) get() if (False); return ?; endmethod
-            endinterface
-            method Bool end_ready = False;
-            method Action retire_end() if (False); noAction; endmethod
-            method Bool input_closed = True;
-            method UInt#(32) occupied = 0;
+        method Bool fifo_replay_active=False;
+        method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_meta=tagged Invalid;
+        method Action fifo_replay_allow(Bool allowed);noAction;endmethod
+        method Bool fifo_replay_accepted=False;
+        interface PMUFifoContextIfc fifo_context;
+            method Action enable_reservations() if(False);noAction;endmethod
+            method Action reservation_demand(Bool needed);noAction;endmethod
+            method UInt#(32) available=0;
+            method Action reserve() if(False);noAction;endmethod
+            method Action configure_input(GlobalPortID owner) if(False);noAction;endmethod
+            method Action configure_output(GlobalPortID owner, Bool replay) if(False);noAction;endmethod
+            method Bool input_closed=True;
+            method Bool output_closed=True;
+            method Maybe#(StreamID) input_owner=tagged Invalid;
+            method UInt#(32) occupied_and_reserved=0;
         endinterface
         interface RecvCommit data_in;
             method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);

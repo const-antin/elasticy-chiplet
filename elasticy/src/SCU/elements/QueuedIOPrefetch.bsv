@@ -16,6 +16,14 @@ interface QueuedIOPrefetch;
     method Action start();
     interface Get#(PrefetchDescriptor) store_context;
     method Bool has_unissued();
+    interface Vector#(2,Put#(ChannelMessageBits)) triggers;
+    method Maybe#(StreamID) trigger_owner();
+    method Maybe#(LocalPortID) trigger_port0();
+    method Maybe#(LocalPortID) trigger_port1();
+    method Action storage_space(UInt#(32) available);
+    method UInt#(16) request_quota();
+    method PrefetchOrder request_order();
+    method Bool issued(PrefetchOrder order);
 endinterface
 
 // RAM/DAM candidate adapter. It replaces, rather than supplements, io1's
@@ -136,6 +144,14 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
     method Action start();engine.start;endmethod
     interface store_context=engine.store_context;
     method Bool has_unissued=engine.has_unissued;
+    interface triggers=engine.triggers;
+    method Maybe#(StreamID) trigger_owner=engine.trigger_owner;
+    method Maybe#(LocalPortID) trigger_port0=engine.trigger_port0;
+    method Maybe#(LocalPortID) trigger_port1=engine.trigger_port1;
+    method Action storage_space(UInt#(32) available);engine.storage_space(available);endmethod
+    method PrefetchOrder request_order=engine.request_order;
+    method UInt#(16) request_quota=engine.request_quota;
+    method Bool issued(PrefetchOrder order)=engine.issued(order);
 `ifdef QUEUED_IO_EXTERNAL
 `undef QUEUED_IO_EXTERNAL
 `endif

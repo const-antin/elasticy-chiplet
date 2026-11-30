@@ -69,7 +69,7 @@ typedef struct {
 } SynthPMUConfig deriving (Bits, Eq, FShow);
 
 interface SynthBSV_PMU_IFC;
-    interface PMUSharedStreamIfc shared_stream;
+    interface PMUFifoContextIfc fifo_context;
     interface RecvCommit#(ChannelMessageBits) data_in;
     interface RecvCommit#(ChannelMessageBits) token_in;
     interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
@@ -140,6 +140,50 @@ module mkSynthBSV_PMU#(
     // config rule that must precede the PMU's internal datapath rules.
     Reg#(Bool) transaction_busy <- mkReg(False);
     Bool blocked = transaction_busy || configuring;
+
+    // Export only staged control state at the synthesis boundary. Direct
+    // methods touching the allocator create rule/method scheduling cycles.
+    Reg#(Bool) fifo_enable_pending <- mkReg(False);
+    FIFOF#(GlobalPortID) fifo_input_configs <- mkFIFOF;
+    FIFOF#(Tuple2#(GlobalPortID,Bool)) fifo_output_configs <- mkFIFOF;
+    Reg#(UInt#(32)) fifo_pending_count <- mkReg(0);
+    PulseWire fifo_reservation_enqueued <- mkPulseWire;
+    Reg#(UInt#(32)) fifo_space_snapshot <- mkReg(0);
+    Wire#(Bool) fifo_demand <- mkDWire(False);
+    PulseWire fifo_reservation_applied <- mkPulseWire;
+    Reg#(Bool) fifo_applied_previous <- mkReg(False);
+    rule apply_fifo_enable(fifo_enable_pending);
+        pmu.fifo_context.enable_reservations;fifo_enable_pending<=False;
+    endrule
+    rule apply_fifo_input;
+        pmu.fifo_context.configure_input(fifo_input_configs.first);fifo_input_configs.deq;
+    endrule
+    rule apply_fifo_output;
+        match {.owner,.replay}=fifo_output_configs.first;
+        pmu.fifo_context.configure_output(owner,replay);fifo_output_configs.deq;
+    endrule
+    rule apply_fifo_reservation(fifo_pending_count!=0);
+        pmu.fifo_context.reserve;
+        
+        fifo_reservation_applied.send;
+    endrule
+    rule count_fifo_pending;
+        fifo_pending_count<=fifo_pending_count+(fifo_reservation_enqueued ? 1 : 0)-(fifo_reservation_applied ? 1 : 0);
+    endrule
+    rule snapshot_fifo_space;
+        fifo_space_snapshot<=pmu.fifo_context.available;
+    endrule
+    rule remember_fifo_reservation;
+        fifo_applied_previous<=fifo_reservation_applied;
+    endrule
+    rule drive_fifo_demand;
+        pmu.fifo_context.reservation_demand(fifo_demand || fifo_pending_count!=0);
+    endrule
+    // The snapshot precedes the previous cycle's core reservation.
+    // Include that exact debt and all pending requests, without sacrificing frames.
+    UInt#(32) fifo_space_debt=fifo_pending_count+(fifo_applied_previous ? 1 : 0);
+    UInt#(32) safe_fifo_space=fifo_space_snapshot>fifo_space_debt
+        ? fifo_space_snapshot-fifo_space_debt : 0;
 
     // Data ports cross this boundary unbuffered: buffering a TILE would change
     // the storage_limit transport allowance. Token output instead has its own
@@ -263,22 +307,35 @@ module mkSynthBSV_PMU#(
     rule present_data (!blocked && !capacity_cfg.exempt
                        &&& w_data_offer.wget matches tagged Valid .bits);
 `else
-    rule present_data (!blocked &&& w_data_offer.wget matches tagged Valid .bits);
+    rule present_data (w_data_offer.wget matches tagged Valid .bits);
 `endif
-        if (!isTile(bits) || capacityAvailable()) begin
+        ChannelMessage offered=unpack(bits);
+        Bool fifo=(pmu.fifo_context.input_owner==tagged Valid offered.id.sid);
+        if (fifo || (!pmu.fifo_replay_active && !blocked && (!isTile(bits) || capacityAvailable()))) begin
             pmu.data_in.datain(bits);
             w_data_presented <= bits;
         end else
             capacity_stalled.send();
     endrule
     // The reservation is taken when the PMU accepts the presented tile.
-    rule reserve_accepted (!blocked && pmu.data_in.accept());
-        reserve(w_data_presented);
+    rule admit_fifo_replay (!blocked &&& pmu.fifo_replay_meta matches tagged Valid {.tile,.st});
+        pmu.fifo_replay_allow(!tile || capacityAvailable());
+    endrule
+    rule reserve_replay (!blocked && pmu.fifo_replay_accepted);
+        match {.tile,.st}=fromMaybe(?,pmu.fifo_replay_meta);
+        // reserve() consumes only tile-kind and stop metadata, not data.
+        ChannelMessage accounting=unpack(0);
+        accounting.body=tile ? tagged Tag_Data tuple3(tagged Tag_Tile 0,st,0) : tagged Tag_EndToken;
+        reserve(pack(accounting));
+    endrule
+    rule reserve_accepted (!blocked && !pmu.fifo_replay_active && pmu.data_in.accept());
+        ChannelMessage offered=unpack(w_data_presented);
+        if(!(pmu.fifo_context.input_owner==tagged Valid offered.id.sid)) reserve(w_data_presented);
     endrule
     rule present_token (!blocked &&& w_token_offer.wget matches tagged Valid .bits);
         pmu.token_in.datain(bits);
     endrule
-    rule sample_data_accept (!blocked && pmu.data_in.accept());
+    rule sample_data_accept (pmu.data_in.accept());
         w_data_accepted <= True;
     endrule
     rule sample_token_accept (!blocked && pmu.token_in.accept());
@@ -370,7 +427,20 @@ module mkSynthBSV_PMU#(
         method Maybe#(ChannelMessageBits) dataout() = w_token_out;
         method Action ack() = pw_token_ack.send();
     endinterface
-    interface shared_stream = pmu.shared_stream;
+    interface PMUFifoContextIfc fifo_context;
+        method Action enable_reservations() if(!fifo_enable_pending);fifo_enable_pending<=True;endmethod
+        method Action reservation_demand(Bool needed);fifo_demand<=needed;endmethod
+        method UInt#(32) available=safe_fifo_space;
+        method Action reserve() if(safe_fifo_space!=0);
+            fifo_reservation_enqueued.send;
+        endmethod
+        method Action configure_input(GlobalPortID owner);fifo_input_configs.enq(owner);endmethod
+        method Action configure_output(GlobalPortID owner,Bool replay);fifo_output_configs.enq(tuple2(owner,replay));endmethod
+        method Bool input_closed=pmu.fifo_context.input_closed && !fifo_input_configs.notEmpty;
+        method Bool output_closed=pmu.fifo_context.output_closed && !fifo_output_configs.notEmpty;
+        method Maybe#(StreamID) input_owner=pmu.fifo_context.input_owner;
+        method UInt#(32) occupied_and_reserved=pmu.fifo_context.occupied_and_reserved+fifo_pending_count;
+    endinterface
     interface out_req_space = pmu.out_req_space;
     interface out_rsp_space = pmu.out_rsp_space;
     interface out_dealloc = pmu.out_dealloc;
