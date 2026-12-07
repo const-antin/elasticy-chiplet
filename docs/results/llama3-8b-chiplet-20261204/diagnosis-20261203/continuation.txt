@@ -1,0 +1,17 @@
+Continue the existing repaired runs; do not duplicate or restart live work.
+
+Local source/compiler workspace: /tmp/llama-repair-20261203.
+256: pack_lane.py parent99421, compiler99448, state lane-packing-256.json. Packing zero overflow; spatial placement in progress.
+512: pack512_batch.py parent3905, compiler3913, state pack512-batch.json. Packing zero overflow161777groups. Boundary-buffer planning and spatial placement in progress.
+512 finalizer: finish512_batch.py3906 waits for complete prepare-ahead receipt then complete_packed_batch.py runs all final program/hash/link gates and transfers to Lagos. OOC512input already delivered; do not deliver/archive that input a second time.
+The old local restart waiter99455 and old512packing wrappers868/870/872/896/898 are intentionally stopped. Their logs/states are retained.
+
+Remote root: /home/hossfeld/.cache/elasticy/llama-r7-scaling-20261129.
+SSH control socket: /tmp/codex-lagos-isca-padded.sock. Local background dispatch scripts need network permission; an Operation not permitted from the local socket is not a remote authentication failure.
+OOC dispatcher3666570, 256worker3666581,64workers. Status whole-tile-ooc-20261202/dispatch-state.json and cases/256/run/progress.json. Last observed4214cycles, with continuing transfers beyond the old4155cycle timestamp; full-run acceptance pending. Original stall last useful events approximately4152/4155; cycle advance alone is not a completion proof. Check continued transfers and eventual full audit.
+Placed dispatcher3667218 is alive and waiting for newly validated programs. Completed16/32/64/128are hash/provenance-checked and reused. Old256/512failure/readiness markers archived under whole-tile-placed-20261202/controller-before-active-repair-wait-20261204. Do not restore them.
+Serial shared simulation slot remains in effect: OOC256, placed256, OOC512, placed512. All six hardware builds already exist; no new model rebuild is needed for these compiler-only repairs. Full spatial-placement/program/audit gates must pass before dispatch.
+
+Compiler variants and exact sources are saved in repaired-compiler-source.tar.gz; validated packing snapshots saved in validated-packing-snapshots.tar.gz. Read packing-repair-validation.json, repair-progress.json, findings.txt and the test logs. No current-task commit has been made; do not overwrite the unrelated dirty main checkout.
+
+64/128MBU measured from programmed start to final output End, with1readtile/chiplet/cycle,10nsinterchiplet hops. Existing measurements unchanged:64.838550% and28.184502%. New full256/512results are not yet claimed.

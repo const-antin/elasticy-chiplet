@@ -1,0 +1,29 @@
+
+running 24 tests
+test hwsim::passes::packed_packing::annealer::tests::legal_repair_budget_scales_with_overflow_and_preserves_explicit_limits ... ok
+test hwsim::passes::packed_packing::annealer::tests::dedicated_collective_template_requires_its_collective_node ... ok
+test hwsim::passes::packed_packing::annealer::tests::bounded_repair_evacuates_group_without_changing_nodes_or_atomic_core ... ok
+test hwsim::passes::packed_packing::annealer::tests::owned_headroom_repackages_without_changing_hardware_or_ownership ... ok
+test hwsim::passes::packed_packing::annealer::tests::owner_capacity_matches_physical_inventory_with_and_without_bindings ... ok
+test hwsim::passes::packed_packing::annealer::tests::bounded_repair_handles_local_owner_overflow_with_spare_global_capacity ... ok
+test hwsim::passes::packed_packing::annealer::tests::replay_mmu_core_is_convex_preserves_identity_and_rejects_external_ref ... ok
+test hwsim::passes::packed_packing::annealer::tests::neighbor_fusion_keeps_reserved_nodes_owners_and_contexts ... ok
+test hwsim::passes::packed_packing::annealer::tests::phase_owned_headroom_preserves_other_phases_and_rejects_invalid_budgets ... ok
+test hwsim::passes::packed_packing::annealer::tests::carried_reservations_prefer_fitting_layout_and_validate_budgets ... ok
+test hwsim::passes::packed_packing::annealer::tests::scan_feedback_does_not_forbid_packing_adjacent_body_operators ... ok
+test hwsim::passes::packed_packing::annealer::tests::scan_packing_separates_two_saturated_streams_without_capacity_growth ... ok
+test hwsim::passes::packed_packing::annealer::tests::upstream_buffer_cut_cannot_turn_four_inputs_into_five ... ok
+test hwsim::passes::packed_packing::annealer::tests::exact_phase_capacity_cannot_be_hidden_by_context_time_sharing ... ok
+test hwsim::passes::packed_packing::annealer::tests::snapshot_roundtrip_rejects_duplicate_missing_and_illegal_groups ... ok
+test hwsim::passes::packed_packing::annealer::tests::pruned_convexity_matches_unrestricted_reachability_in_cycles_and_dags ... ok
+test hwsim::passes::packed_packing::annealer::tests::scan_pmu_anchors_all_three_shapes_and_emits_native_configs ... ok
+test hwsim::passes::packed_packing::annealer::tests::scan_pmu_two_cell_resource_fixture_keeps_three_scans_and_two_mmu_cores ... ok
+test hwsim::passes::packed_packing::annealer::tests::reproducible_without_global_node_or_channel_identity ... ok
+test hwsim::passes::packed_packing::annealer::tests::ownership_and_per_chiplet_capacity_survive_search ... ok
+test hwsim::passes::packed_packing::annealer::tests::resource_fit_precedes_template_preference_and_respects_contexts ... ok
+test hwsim::passes::packed_packing::annealer::tests::singleton_seed_ranking_matches_full_score_with_owners_and_colocation ... ok
+test hwsim::passes::packed_packing::annealer::tests::incremental_score_matches_full_for_retarget_merge_split_exchange_and_reservations ... ok
+test hwsim::passes::packed_packing::annealer::tests::indexed_scan_candidates_match_full_search_including_shared_inputs ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 671 filtered out; finished in 0.02s
+

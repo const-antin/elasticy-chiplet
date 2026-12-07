@@ -1,0 +1,9 @@
+{
+  "binary_sha256": "3eb08e2a1389c8cef5a8689ce17d3b62a3f0123fc909bc084a956deed8ab466c",
+  "baseline_binary_sha256": "24333a4697db1e7e6ccd8adffd8532b49aecc044256ec809655a61dafca35344",
+  "change": "Index shared-channel Scan candidate relation once; preserve ascending first-fit order",
+  "production_schema_generated_sha256": "532ffc31a701227f00aac26f5d066ff32842eea244b7c6832714c4bd6ee55867",
+  "packing_tests_passed": 24,
+  "randomized_candidate_equivalence_fixtures": 1000,
+  "source": "/tmp/llama128-tile-merge-20261202/hwsim"
+}

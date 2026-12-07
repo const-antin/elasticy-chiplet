@@ -1,0 +1,49 @@
+{
+  "benchmark": "Llama 3-8B single layer, BS1, ISL8192, OSL1",
+  "checkpoint_date": "2026-12-04",
+  "base_commit": "d04b5ac92",
+  "config": {
+    "grid_n": 5,
+    "scan_pmu": "R7 (pipeline15-v2)",
+    "package_hop_cycles": 10,
+    "local_hop_cycles": 1,
+    "read_credits_per_cycle": 1,
+    "transfer_tiles_per_case": 922720,
+    "pmu_spill_reload_tiles": 0
+  },
+  "results": [
+    {
+      "chiplets": 16,
+      "placed_cycles": 59132,
+      "placed_read_mbu_percent": 97.527565,
+      "ooc_cycles": 58247,
+      "ooc_read_mbu_percent": 99.009391,
+      "status": "completed_end_and_global_idle"
+    },
+    {
+      "chiplets": 32,
+      "placed_cycles": 31458,
+      "placed_read_mbu_percent": 91.661898,
+      "ooc_cycles": 29444,
+      "ooc_read_mbu_percent": 97.931667,
+      "status": "completed_end_and_global_idle"
+    },
+    {
+      "chiplets": 64,
+      "placed_cycles": 22236,
+      "placed_read_mbu_percent": 64.838550,
+      "ooc_cycles": 15050,
+      "ooc_read_mbu_percent": 95.797342,
+      "status": "completed_end_and_global_idle"
+    },
+    {
+      "chiplets": 128,
+      "placed_cycles": 25577,
+      "placed_read_mbu_percent": 28.184502,
+      "ooc_cycles": 7929,
+      "ooc_read_mbu_percent": 90.916257,
+      "status": "completed_end_and_global_idle"
+    }
+  ],
+  "notes": "256 and 512 packing repaired to overflow 0 in diagnosis-20261203; full 256/512 placed/OOC simulation completion pending at checkpoint time."
+}

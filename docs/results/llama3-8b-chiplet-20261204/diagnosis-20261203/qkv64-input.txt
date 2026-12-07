@@ -1,0 +1,30 @@
+4244 qkv 9,84,1,ComputeType_IO [(31170, 'Rotate'), (31171, 'PromoteOuter'), (25554, 'Broadcast')] PORT 0 {'count': 256, 'first': 2100, 'last': 3996, 'ends': [4016], 'ii': 7.435294117647059, 'max_gap': 77} SOURCE 4216
+4216 qkv 7,84,2,ComputeType_IO [(31157, 'Flatten'), (31158, 'Promote')] PORT 0 {'count': 256, 'first': 2086, 'last': 3982, 'ends': [4002], 'ii': 7.435294117647059, 'max_gap': 77} SOURCE 4154
+4154 qkv 5,84,1,ComputeType_IO [(31072, 'TiledReshape'), (31156, 'Flatten')] PORT 0 {'count': 256, 'first': 2070, 'last': 3966, 'ends': [3986], 'ii': 7.435294117647059, 'max_gap': 77} SOURCE 3839
+3839 qkv 5,86,0,ComputeType_PMU [(21613, 'Flatten'), (21614, 'StepParallelize'), (21615, 'Broadcast'), (26535, 'Promote'), (21619, 'StepDeparallelize'), (21617, 'Flatten')] PORT 0 {'count': 256, 'first': 2047, 'last': 3943, 'ends': [3962], 'ii': 7.435294117647059, 'max_gap': 77} SOURCE 3723
+3723 qkv 2,86,0,ComputeType_CU [(26534, 'Promote')] PORT 0 {'count': 256, 'first': 2035, 'last': 3931, 'ends': [3950], 'ii': 7.435294117647059, 'max_gap': 77} SOURCE 3495
+3495 qkv 13,95,2,ComputeType_IO [(21603, 'Broadcast'), (26533, 'Promote'), (21611, 'StepDeparallelize')] PORT 0 {'count': 128, 'first': 2927, 'last': 3883, 'ends': [3885], 'ii': 7.52755905511811, 'max_gap': 77} SOURCE 3165
+3165 qkv 13,90,0,ComputeType_PMU [(26532, 'Promote'), (21600, 'Flatten'), (21601, 'StepParallelize')] PORT 0 {'count': 256, 'first': 1942, 'last': 3855, 'ends': [3857], 'ii': 7.5019607843137255, 'max_gap': 77} SOURCE 3080
+3080 qkv 33,95,1,ComputeType_IO [(21594, 'StepDeparallelize'), (21598, 'StepDeparallelize')] PORT 3 {'count': 128, 'first': 2446, 'last': 3706, 'ends': [3708], 'ii': 9.921259842519685, 'max_gap': 268} SOURCE 2980
+2980 qkv 32,95,0,ComputeType_PMU [(21590, 'Broadcast')] PORT 0 {'count': 128, 'first': 2423, 'last': 3380, 'ends': [3382], 'ii': 7.535433070866142, 'max_gap': 77} SOURCE 2816
+2816 qkv 31,95,1,ComputeType_IO [(21588, 'StepParallelize')] PORT 0 {'count': 256, 'first': 1854, 'last': 3128, 'ends': [3150], 'ii': 4.996078431372549, 'max_gap': 42} SOURCE 2626
+2626 qkv 31,94,0,ComputeType_PMU [(26530, 'Promote'), (21587, 'Flatten')] PORT 0 {'count': 256, 'first': 1832, 'last': 3106, 'ends': [3128], 'ii': 4.996078431372549, 'max_gap': 42} SOURCE 2546
+2546 qkv 38,86,0,ComputeType_CU [(21585, 'StepDeparallelize')] PORT 1 {'count': 128, 'first': 2336, 'last': 3054, 'ends': [3076], 'ii': 5.653543307086614, 'max_gap': 42} SOURCE 2477
+2477 qkv 38,85,0,ComputeType_PMU [(21577, 'Broadcast'), (21623, 'StepDeparallelize'), (52454, 'Broadcast')] PORT 0 {'count': 128, 'first': 2313, 'last': 3031, 'ends': [3053], 'ii': 5.653543307086614, 'max_gap': 42} SOURCE 2186
+2186 qkv 39,84,1,ComputeType_IO [(26528, 'Promote'), (21574, 'Flatten'), (21575, 'StepParallelize')] PORT 0 {'count': 256, 'first': 1743, 'last': 3017, 'ends': [3039], 'ii': 4.996078431372549, 'max_gap': 42} SOURCE 2124
+2124 qkv 38,73,0,ComputeType_PMU [(21572, 'StepDeparallelize')] PORT 1 {'count': 128, 'first': 2254, 'last': 2970, 'ends': [2994], 'ii': 5.637795275590551, 'max_gap': 43} SOURCE 2068
+2068 qkv 37,72,0,ComputeType_IO [(21475, 'Broadcast')] PORT 0 {'count': 128, 'first': 2239, 'last': 2955, 'ends': [2979], 'ii': 5.637795275590551, 'max_gap': 43} SOURCE 1897
+1897 qkv 37,74,1,ComputeType_PMU [(26512, 'Promote'), (21472, 'Flatten'), (21473, 'StepParallelize'), (21474, 'Broadcast')] PORT 0 {'count': 256, 'first': 1674, 'last': 2932, 'ends': [2956], 'ii': 4.933333333333334, 'max_gap': 43} SOURCE 1823
+1823 qkv 38,61,0,ComputeType_PMU [(21372, 'Broadcast'), (21470, 'StepDeparallelize'), (52429, 'Broadcast')] PORT 1 {'count': 128, 'first': 2171, 'last': 2886, 'ends': [2910], 'ii': 5.6299212598425195, 'max_gap': 43} SOURCE 1825
+1825 qkv 39,60,2,ComputeType_IO [(21373, 'Broadcast'), (21419, 'StepDeparallelize')] PORT 0 {'count': 128, 'first': 2157, 'last': 2872, 'ends': [2896], 'ii': 5.6299212598425195, 'max_gap': 55} SOURCE 1727
+1727 qkv 37,60,2,ComputeType_IO [(26496, 'Promote'), (21370, 'Flatten'), (21371, 'StepParallelize')] PORT 0 {'count': 256, 'first': 1614, 'last': 2858, 'ends': [2881], 'ii': 4.87843137254902, 'max_gap': 84} SOURCE 1705
+1705 qkv 40,50,0,ComputeType_CU [(21368, 'StepDeparallelize')] PORT 1 {'count': 128, 'first': 1911, 'last': 2824, 'ends': [2829], 'ii': 7.188976377952756, 'max_gap': 188} SOURCE 1659
+1659 qkv 38,49,0,ComputeType_PMU [(21269, 'StepParallelize'), (21271, 'Broadcast')] PORT 0 {'count': 256, 'first': 1538, 'last': 2800, 'ends': [2805], 'ii': 4.949019607843137, 'max_gap': 347} SOURCE 1639
+1639 qkv 39,48,2,ComputeType_IO [(26480, 'Promote'), (21268, 'Flatten')] PORT 0 {'count': 256, 'first': 1524, 'last': 2786, 'ends': [2791], 'ii': 4.949019607843137, 'max_gap': 347} SOURCE 1621
+1621 qkv 37,36,0,ComputeType_IO [(52417, 'Broadcast'), (21266, 'StepDeparallelize')] PORT 0 {'count': 128, 'first': 1629, 'last': 2751, 'ends': [2756], 'ii': 8.834645669291339, 'max_gap': 370} SOURCE 1620
+1620 qkv 43,36,2,ComputeType_IO [(20863, 'Broadcast'), (52416, 'Broadcast')] PORT 0 {'count': 128, 'first': 1609, 'last': 2711, 'ends': [2712], 'ii': 8.67716535433071, 'max_gap': 570} SOURCE 1601
+1601 qkv 40,43,1,ComputeType_PMU [(20859, 'Flatten'), (20860, 'StepDeparallelize'), (20861, 'StepParallelize')] PORT 0 {'count': 128, 'first': 1328, 'last': 1701, 'ends': [1702], 'ii': 2.937007874015748, 'max_gap': 247} SOURCE 1595
+1595 input_norm 36,43,2,ComputeType_IO [(27175, 'Flatten'), (27176, 'RepeatStatic'), (27177, 'RepeatStatic'), (54181, 'Bufferize')] PORT 0 {'count': 128, 'first': 1178, 'last': 1305, 'ends': [1307], 'ii': 1.0, 'max_gap': 1} SOURCE 1597
+1597 input_norm 42,44,0,ComputeType_CU [(32, 'Map')] PORT 0 {'count': 128, 'first': 1162, 'last': 1289, 'ends': [1291], 'ii': 1.0, 'max_gap': 1} SOURCE 1575
+1575 input_norm 43,43,0,ComputeType_MMU [(19, 'Bufferize'), (30, 'Map'), (54180, 'Bufferize')] PORT 1 {'count': 128, 'first': 1164, 'last': 1291, 'ends': [1293], 'ii': 1.0, 'max_gap': 1} SOURCE 1574
+1574 input_norm 38,43,0,ComputeType_PMU [(8, 'Bufferize'), (27, 'Map'), (29, 'Map')] PORT 1 {'count': 128, 'first': 1136, 'last': 1263, 'ends': [1264], 'ii': 1.0, 'max_gap': 1} SOURCE 1595

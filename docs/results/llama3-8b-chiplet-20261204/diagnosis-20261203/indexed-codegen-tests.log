@@ -1,0 +1,908 @@
+   Compiling hwsim v0.1.0 (/tmp/llama128-tile-merge-20261202/hwsim)
+warning: hwsim@0.1.0: OUT_DIR=/tmp/llama-r7-scaling-20261129/compiler-fast-20261130/target/release/build/hwsim-98b91504089f65dc/out
+warning: unused imports: `assert_eq` and `vec`
+ --> src/hwsim/hwsim-df/operators/address_readers.rs:8:11
+  |
+8 | use std::{assert_eq, path::{Path, PathBuf}, println, vec};
+  |           ^^^^^^^^^                                  ^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `channel::PeekResult`
+  --> src/hwsim/hwsim-df/operators/serialize.rs:10:5
+   |
+10 |     channel::PeekResult,
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `advance_on_nothing` and `wait_until`
+  --> src/hwsim/hwsim-df/operators/serialize.rs:18:26
+   |
+18 |     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
+   |                          ^^^^^^^^^^^^^^^^^^               ^^^^^^^^^^
+
+warning: unused label
+  --> src/hwsim/hwsim-df/operators/serialize.rs:84:9
+   |
+84 |         'outer: loop {
+   |         ^^^^^^
+   |
+   = note: `#[warn(unused_labels)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary parentheses around `if` condition
+  --> src/hwsim/hwsim-df/operators/serialize.rs:98:28
+   |
+98 |                         if (k == last_in) {
+   |                            ^            ^
+   |
+   = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+   |
+98 -                         if (k == last_in) {
+98 +                         if k == last_in {
+   |
+
+warning: unused imports: `PromoteOuter`, `RetileRow`, and `hwsim_df::operators::Passthrough`
+ --> src/hwsim/passes/downtiler.rs:8:46
+  |
+8 | ...    function::{BaseOp, Operation::{self, RetileRow}, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, AccumRetileAxis, Bufferize, BufferizeAccumFn, Deparallelize, EagerMerge, Node, Parallelize, PromoteOuter, R...
+  |                                             ^^^^^^^^^                                                                                                                                                                      ^^^^^^^^^^^^
+9 | ...}, hwsim_df::operators::Passthrough, scalar::Scalar,
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `NodeMeta`
+ --> src/hwsim/passes/partition_to_tree.rs:5:62
+  |
+5 | use crate::hwsim::graph::nodes::{Partition, Broadcast, Node, NodeMeta};
+  |                                                              ^^^^^^^^
+
+warning: unnecessary parentheses around match arm expression
+   --> src/hwsim/passes/prepack_df_sim.rs:169:38
+    |
+169 |             SymTileDim::Static(n) => (*n as usize),
+    |                                      ^           ^
+    |
+help: remove these parentheses
+    |
+169 -             SymTileDim::Static(n) => (*n as usize),
+169 +             SymTileDim::Static(n) => *n as usize,
+    |
+
+warning: unused import: `std::fmt`
+ --> src/hwsim/passes/placer.rs:2:5
+  |
+2 | use std::fmt;
+  |     ^^^^^^^^
+
+warning: unused import: `Serialize`
+ --> src/hwsim/passes/placer.rs:7:26
+  |
+7 | use serde::{Deserialize, Serialize};
+  |                          ^^^^^^^^^
+
+warning: unused imports: `AddressReader` and `AddressWriter`
+  --> src/hwsim/passes/mod.rs:53:24
+   |
+53 |         graph::nodes::{AddressReader, AddressWriter, EdgeID, Node},
+   |                        ^^^^^^^^^^^^^  ^^^^^^^^^^^^^
+
+warning: unused import: `TILE_SIZE`
+  --> src/hwsim/elasticy/elements/meta.rs:14:71
+   |
+14 | use super::super::params::{MAX_SCAN_CONTEXTS, NUM_PORTS, NUM_THREADS, TILE_SIZE};
+   |                                                                       ^^^^^^^^^
+
+warning: unused imports: `NUM_IO_X`, `NUM_IO_Y`, `NUM_MMUS_X`, `NUM_MMUS_Y`, `NUM_PMUS_X`, `NUM_PMUS_Y`, `NUM_SCALAR_PCUS_X`, and `NUM_SCALAR_PCUS_Y`
+  --> src/hwsim/elasticy/fabric_builder.rs:38:87
+   |
+38 | ... MAX_FANIN, NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y};
+   |                ^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^
+
+warning: unnecessary parentheses around `if` condition
+    --> src/simple_step_perf_parser.rs:2310:24
+     |
+2310 |                     if (load_ref.transposed) {
+     |                        ^                   ^
+     |
+help: remove these parentheses
+     |
+2310 -                     if (load_ref.transposed) {
+2310 +                     if load_ref.transposed {
+     |
+
+warning: unused import: `crate::hwsim::passes::nodetype::NodeType`
+    --> src/simple_step_perf_parser.rs:3397:5
+     |
+3397 | use crate::hwsim::passes::nodetype::NodeType;
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `graphviz_rust::print`
+    --> src/hwsim/hwsim-df/buffer.rs:1424:9
+     |
+1424 |     use graphviz_rust::print;
+     |         ^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary trailing semicolon
+    --> src/hwsim/hwsim-df/buffer.rs:2056:78
+     |
+2056 |         let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));;
+     |                                                                              ^ help: remove this semicolon
+     |
+     = note: `#[warn(redundant_semicolons)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Sender`
+  --> src/hwsim/hwsim-df/flash_attention_numeric_test.rs:43:25
+   |
+43 |     channel::{Receiver, Sender},
+   |                         ^^^^^^
+
+warning: unused imports: `assert_eq` and `vec`
+ --> src/hwsim/hwsim-df/operators/address_readers.rs:8:11
+  |
+8 | use std::{assert_eq, path::{Path, PathBuf}, println, vec};
+  |           ^^^^^^^^^                                  ^^^
+
+warning: unused import: `FilterLastTile`
+    --> src/hwsim/passes/downtiler.rs:5966:62
+     |
+5966 |                 AddressReader, AddressWriter, ColWiseAppend, FilterLastTile, Map, Node,
+     |                                                              ^^^^^^^^^^^^^^
+
+warning: unused imports: `TaggedTile` and `Tile`
+    --> src/hwsim/passes/downtiler.rs:6314:60
+     |
+6314 |     use crate::hwsim::hwsim_df::{BufferNode,data::{Message,TaggedTile,Tile},operators::{LinearAddressReader,Flatten as DfFlatten,P...
+     |                                                            ^^^^^^^^^^ ^^^^
+
+warning: unused import: `super::*`
+    --> src/hwsim/passes/packed_codegen.rs:1263:9
+     |
+1263 |     use super::*;
+     |         ^^^^^^^^
+
+warning: unused imports: `Tracer`, `self`, and `write_log`
+  --> src/hwsim/elasticy/integration_test.rs:24:41
+   |
+24 |     use crate::hwsim::elasticy::trace::{self, Tracer, write_log};
+   |                                         ^^^^  ^^^^^^  ^^^^^^^^^
+
+warning: unused import: `crate::hwsim::elasticy::viz::DagManifest`
+  --> src/hwsim/elasticy/integration_test.rs:25:9
+   |
+25 |     use crate::hwsim::elasticy::viz::DagManifest;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::simple_step_perf_parser::load_graph_before_downtile`
+    --> src/test/prepack_df_sim_graph_examples.rs:2171:9
+     |
+2171 |     use crate::simple_step_perf_parser::load_graph_before_downtile;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unreachable statement
+  --> src/hwsim/hwsim-df/operators/col_wise_append.rs:97:29
+   |
+96 | ...                   panic!("ColWiseAppend: streams desynchronised at End");
+   |                       ------------------------------------------------------ any code following this expression is unreachable
+97 | ...                   return;
+   |                       ^^^^^^^ unreachable statement
+   |
+   = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable statement
+  --> src/hwsim/hwsim-df/operators/row_wise_append.rs:99:29
+   |
+98 | ...                   panic!("RowWiseAppend: streams desynchronised at End");
+   |                       ------------------------------------------------------ any code following this expression is unreachable
+99 | ...                   return;
+   |                       ^^^^^^^ unreachable statement
+
+warning: unreachable statement
+    --> src/hwsim/passes/prepack_df_sim.rs:1217:13
+     |
+1213 |             panic!("Use SystolicArray instead of MatmulT");
+     |             ---------------------------------------------- any code following this expression is unreachable
+...
+1217 |             continue;
+     |             ^^^^^^^^^ unreachable statement
+
+warning: unreachable statement
+    --> src/hwsim/passes/prepack_df_sim.rs:1876:13
+     |
+1875 |             panic!("Repeat not implemented");
+     |             -------------------------------- any code following this expression is unreachable
+1876 |             continue;
+     |             ^^^^^^^^^ unreachable statement
+
+warning: unreachable statement
+   --> src/simple_step_perf_parser.rs:592:28
+    |
+592 |                       () => {{
+    |  ____________________________^
+593 | |                         input_channels.insert((operation.id, 0), vec![input]);
+594 | |                         continue;
+595 | |                     }};
+    | |_____________________^ unreachable statement
+...
+755 | /                                     panic!(
+756 | |                                     "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
+757 | |                                     unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
+758 | |                                     unary.dtype_a,
+759 | |                                     unary.dtype_b
+760 | |                                 );
+    | |_________________________________- any code following this expression is unreachable
+761 |                                       skip_with_passthrough!();
+    |                                       ------------------------ in this macro invocation
+    |
+    = note: this warning originates in the macro `skip_with_passthrough` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: unused import: `crate::hwsim::graph::nodes::Node`
+    --> src/simple_step_perf_parser.rs:3396:5
+     |
+3396 | use crate::hwsim::graph::nodes::Node;
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Node`
+ --> src/hwsim/passes/io_prefetch.rs:9:67
+  |
+9 | use crate::hwsim::graph::{nodes::{self, AddressReader, Bufferize, Node}, tile::SymTileDim};
+  |                                                                   ^^^^
+
+warning: variable does not need to be mutable
+   --> src/hwsim/hwsim-df/operators/address_readers.rs:121:5
+    |
+121 |     mut out_shape: Vec<SymTileDim>,
+    |     ----^^^^^^^^^
+    |     |
+    |     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `last_extent_gt_1`
+   --> src/hwsim/hwsim-df/operators/address_readers.rs:132:9
+    |
+132 |     let last_extent_gt_1 = match last {
+    |         ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_last_extent_gt_1`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/hwsim/passes/downtiler.rs:4837:17
+     |
+4837 |                 _ => panic!("RetileStreamify: invalid dimension"),
+     |                 ^ no value can reach this
+     |
+note: multiple earlier patterns match some of the same values
+    --> src/hwsim/passes/downtiler.rs:4837:17
+     |
+4835 |                 true => (&tile_size[0], &tile_size[1], &input_tile_size[0]),
+     |                 ---- matches some of the same values
+4836 |                 false => (&tile_size[1], &tile_size[0], &input_tile_size[1]),
+     |                 ----- matches some of the same values
+4837 |                 _ => panic!("RetileStreamify: invalid dimension"),
+     |                 ^ collectively making this unreachable
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `tile_size`
+    --> src/hwsim/passes/downtiler.rs:5605:13
+     |
+5605 |         let tile_size = node.get_tile_size().unwrap();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_tile_size`
+
+warning: unused variable: `node`
+   --> src/hwsim/passes/eliminate_streamify.rs:272:39
+    |
+272 |     fn visit_address_reader(&mut self,node: &crate::hwsim::graph::nodes::AddressReader) -> Box<dyn std::any::Any> {
+    |                                       ^^^^ help: if this is intentional, prefix it with an underscore: `_node`
+
+warning: unused variable: `node`
+   --> src/hwsim/passes/eliminate_streamify.rs:285:35
+    |
+285 |     fn visit_select_gen(&mut self,node: &crate::hwsim::graph::nodes::SelectGen) -> Box<dyn std::any::Any> {
+    |                                   ^^^^ help: if this is intentional, prefix it with an underscore: `_node`
+
+warning: variable does not need to be mutable
+   --> src/hwsim/passes/prepack_df_sim.rs:798:17
+    |
+798 |             let mut df_out_shape = ar.out_shape_tiled.clone();
+    |                 ----^^^^^^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: unused variable: `mm`
+    --> src/hwsim/passes/prepack_df_sim.rs:1212:21
+     |
+1212 |         if let Some(mm) = n.as_any().downcast_ref::<MatmulT>() {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_mm`
+
+warning: unused variable: `rep`
+    --> src/hwsim/passes/prepack_df_sim.rs:1874:21
+     |
+1874 |         if let Some(rep) = n.as_any().downcast_ref::<Repeat>() {
+     |                     ^^^ help: if this is intentional, prefix it with an underscore: `_rep`
+
+warning: unused variable: `buf`
+    --> src/hwsim/passes/prepack_df_sim.rs:1780:33
+     |
+1780 |             fn to_retile_config(buf: &Bufferize) -> Option<RetileConfig> {
+     |                                 ^^^ help: if this is intentional, prefix it with an underscore: `_buf`
+
+warning: value assigned to `temperature` is never read
+    --> src/hwsim/passes/placer.rs:1606:27
+     |
+1606 |     let mut temperature = t_init;
+     |                           ^^^^^^ this value is reassigned later and never used
+...
+1633 |         temperature = t_init * (config.t_min / t_init).powf(frac);
+     |         --------------------------------------------------------- `temperature` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `temperature` is never read
+    --> src/hwsim/passes/placer.rs:2094:27
+     |
+2094 |     let mut temperature = t_init;
+     |                           ^^^^^^ this value is reassigned later and never used
+...
+2122 |         temperature = t_init * (config.t_min / t_init).powf(total_iters as f64 / iter_budget as f64);
+     |         -------------------------------------------------------------------------------------------- `temperature` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+  --> src/hwsim/passes/large_gemm.rs:31:13
+   |
+31 |         let mut node = Self { in_a, in_b, out_c, context_info: ContextInfo::default() };
+   |             ----^^^^
+   |             |
+   |             help: remove this `mut`
+
+warning: unused variable: `i`
+  --> src/hwsim/passes/large_gemm.rs:50:17
+   |
+50 |             for i in 0..self.in_a.len() {
+   |                 ^ help: if this is intentional, prefix it with an underscore: `_i`
+
+warning: unused variable: `all_a`
+  --> src/hwsim/passes/large_gemm.rs:51:21
+   |
+51 |                 let all_a = self.in_a.iter().map(|r| r.dequeue(&self.time).unwrap().data).collect::<Vec<_>>();
+   |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_all_a`
+
+warning: unused variable: `program_builder`
+   --> src/hwsim/passes/mod.rs:213:5
+    |
+213 |     program_builder: ProgramBuilder<'a>,
+    |     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_program_builder`
+
+warning: unused variable: `input`
+   --> src/hwsim/graph/nodes.rs:273:16
+    |
+273 |     pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize, dtype: Scalar) -> Self {
+    |                ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+
+warning: unused variable: `old_source`
+   --> src/hwsim/graph/nodes.rs:381:34
+    |
+381 |     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+    |                                  ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_old_source`
+
+warning: unused variable: `new_sources`
+   --> src/hwsim/graph/nodes.rs:381:54
+    |
+381 |     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+    |                                                      ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_sources`
+
+warning: unused variable: `old_target`
+   --> src/hwsim/graph/nodes.rs:633:34
+    |
+633 |     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+    |                                  ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_old_target`
+
+warning: unused variable: `new_targets`
+   --> src/hwsim/graph/nodes.rs:633:54
+    |
+633 |     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+    |                                                      ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_targets`
+
+warning: unused variable: `old_source`
+    --> src/hwsim/graph/nodes.rs:3924:34
+     |
+3924 |     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+     |                                  ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_old_source`
+
+warning: unused variable: `new_sources`
+    --> src/hwsim/graph/nodes.rs:3924:54
+     |
+3924 |     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+     |                                                      ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_sources`
+
+warning: unused variable: `base_addr`
+   --> src/hwsim/elasticy/fabric_builder.rs:656:73
+    |
+656 |         IOCfg::AWRandom { input_data_idx, input_addr_idx, tensor_shape, base_addr, file_path_id: _, scale_row, scale_col } => {
+    |                                                                         ^^^^^^^^^ help: try ignoring the field: `base_addr: _`
+
+warning: unused variable: `output_idx`
+   --> src/hwsim/elasticy/fabric_builder.rs:685:25
+    |
+685 |         IOCfg::KVRead { output_idx, .. } => {
+    |                         ^^^^^^^^^^ help: try ignoring the field: `output_idx: _`
+
+warning: unused variable: `repeat_rank`
+   --> src/hwsim/elasticy/fabric_builder.rs:741:13
+    |
+741 |             repeat_rank,
+    |             ^^^^^^^^^^^ help: try ignoring the field: `repeat_rank: _`
+
+warning: unused variable: `ext_delta`
+   --> src/hwsim/elasticy/interconnect.rs:857:9
+    |
+857 |         ext_delta: &mut [i32],
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ext_delta`
+
+warning: unused variable: `ar_shape_deltas`
+   --> src/simple_step_perf_parser.rs:525:9
+    |
+525 |     let ar_shape_deltas: std::collections::HashMap<u32, usize> = {
+    |         ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ar_shape_deltas`
+
+warning: unused variable: `ancestors`
+    --> src/phased_pnr.rs:1047:9
+     |
+1047 |     let ancestors = |start: usize, nodes: &Vec<Box<dyn Node>>| -> HashMap<usize, usize> {
+     |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ancestors`
+
+warning: unused variable: `results`
+   --> src/hwsim/hwsim-df/operators/filter_last_tile.rs:153:13
+    |
+153 |         let results: Arc<Mutex<Vec<Message>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_results`
+
+warning: type `GroupWithType` is more private than the item `build_simulation_from_configs`
+   --> src/hwsim/elasticy/fabric_builder.rs:896:1
+    |
+896 | / pub fn build_simulation_from_configs(
+897 | |     all_nodes: &[Box<dyn Node>],
+898 | |     meta_by: Vec<HashMap<usize, MetaCfg>>,
+899 | |     comp_by: Vec<HashMap<usize, ComputeCfg>>,
+...   |
+907 | |     trace_path: Option<&str>,
+908 | | ) -> SimulationWithTracer {
+    | |_________________________^ function `build_simulation_from_configs` is reachable at visibility `pub`
+    |
+note: but type `GroupWithType` is only usable at visibility `pub(self)`
+   --> src/hwsim/elasticy/fabric_builder.rs:111:1
+    |
+111 | struct GroupWithType {
+    | ^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: field `token_t_st` is never read
+  --> src/hwsim/hwsim-df/buffer.rs:36:5
+   |
+28 | struct DrainState {
+   |        ---------- field in this struct
+...
+36 |     token_t_st: u8,
+   |     ^^^^^^^^^^
+   |
+   = note: `DrainState` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `load_hex_u128_lines` is never used
+  --> src/hwsim/hwsim-df/operators/address_readers.rs:29:8
+   |
+29 | pub fn load_hex_u128_lines(path: &Path) -> Result<Vec<u128>, String> {
+   |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `global_one_hot_index` is never used
+  --> src/hwsim/hwsim-df/operators/one_hot_routing.rs:12:8
+   |
+12 | pub fn global_one_hot_index(bits: u128) -> Option<u32> {
+   |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `partition_multi_hot_ports` is never used
+  --> src/hwsim/hwsim-df/operators/one_hot_routing.rs:26:8
+   |
+26 | pub fn partition_multi_hot_ports(
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple fields are never read
+  --> src/hwsim/hwsim-df/operators/kv_cache.rs:31:5
+   |
+26 | pub struct KvCacheRead {
+   |            ----------- fields in this struct
+...
+31 |     row_offset: u64,
+   |     ^^^^^^^^^^
+32 |     file_path_id: usize,
+   |     ^^^^^^^^^^^^
+33 |     tile_size: Option<[SymTileDim; 2]>,
+   |     ^^^^^^^^^
+34 |     transposed_read: bool,
+   |     ^^^^^^^^^^^^^^^
+35 |     tensor_shape_tiled: Vec<SymTileDim>,
+   |     ^^^^^^^^^^^^^^^^^^
+36 |     out_shape_tiled: Vec<SymTileDim>,
+37 |     stride_tiled: Vec<SymTileDim>,
+   |     ^^^^^^^^^^^^
+38 |     dtype: Scalar,
+   |     ^^^^^
+39 |     trigger_rank: usize,
+40 |     par_offset: usize,
+   |     ^^^^^^^^^^
+
+warning: multiple fields are never read
+   --> src/hwsim/hwsim-df/operators/kv_cache.rs:209:5
+    |
+204 | pub struct KvCacheWrite {
+    |            ------------ fields in this struct
+...
+209 |     row_offset: u64,
+    |     ^^^^^^^^^^
+210 |     repeat_count: usize,
+    |     ^^^^^^^^^^^^
+211 |     file_path_id: usize,
+    |     ^^^^^^^^^^^^
+212 |     tile_size: Option<[SymTileDim; 2]>,
+    |     ^^^^^^^^^
+213 |     tensor_shape_tiled: Vec<SymTileDim>,
+    |     ^^^^^^^^^^^^^^^^^^
+214 |     base_addr_byte: usize,
+    |     ^^^^^^^^^^^^^^
+215 |     dtype: Scalar,
+    |     ^^^^^
+216 |     scale_row: Option<usize>,
+    |     ^^^^^^^^^
+217 |     scale_col: Option<usize>,
+    |     ^^^^^^^^^
+
+warning: function `cap_out_st` is never used
+  --> src/hwsim/hwsim-df/operators/reassemble.rs:61:4
+   |
+61 | fn cap_out_st(msg: Message, hold_rank: u8) -> Message {
+   |    ^^^^^^^^^^
+
+warning: fields `columns` and `lanes` are never read
+  --> src/hwsim/hwsim-df/operators/topk_multihot.rs:73:5
+   |
+69 | pub struct TopKMultihot {
+   |            ------------ fields in this struct
+...
+73 |     columns: usize,
+   |     ^^^^^^^
+74 |     lanes: usize,
+   |     ^^^^^
+
+warning: function `descends_from_take_last` is never used
+  --> src/hwsim/passes/downtiler.rs:64:15
+   |
+64 | pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) -> bool {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `traces_to_scan_tap` is never used
+   --> src/hwsim/passes/downtiler.rs:484:15
+    |
+484 | pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], edge: ChannelID) -> Option<ScanTap> {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: method `scale_shape_last_two` is never used
+    --> src/hwsim/passes/downtiler.rs:1757:8
+     |
+1397 | impl<'a> Downtiler<'a> {
+     | ---------------------- method in this implementation
+...
+1757 |     fn scale_shape_last_two(&self, shape: &[SymTileDim]) -> Vec<SymTileDim> {
+     |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `bsv_bf16` is never used
+  --> src/hwsim/passes/packed_codegen.rs:32:4
+   |
+32 | fn bsv_bf16(x: f32) -> String {
+   |    ^^^^^^^^
+
+warning: function `lane_requests_for_group` is never used
+   --> src/hwsim/passes/port_assignment.rs:440:4
+    |
+440 | fn lane_requests_for_group(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `has_context_at` is never used
+    --> src/hwsim/passes/placer.rs:1061:8
+     |
+1007 | impl PlacementState {
+     | ------------------- method in this implementation
+...
+1061 |     fn has_context_at(&self, r: usize, c: usize, ctx: usize, group_ctx: &HashMap<usize, usize>) -> bool {
+     |        ^^^^^^^^^^^^^^
+
+warning: function `cost_from_cmap` is never used
+    --> src/hwsim/passes/placer.rs:1323:4
+     |
+1323 | fn cost_from_cmap(cmap: &CongestionMap, total_wl: u32) -> f64 {
+     |    ^^^^^^^^^^^^^^
+
+warning: function `refine_scan_placement` is never used
+   --> src/hwsim/passes/scan_placement.rs:365:8
+    |
+365 | pub fn refine_scan_placement(
+    |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `LOG` is never used
+ --> src/hwsim/analyses/logger.rs:7:18
+  |
+7 | pub(crate) const LOG: bool = false;
+  |                  ^^^
+
+warning: constant `PRINT_LOG` is never used
+ --> src/hwsim/analyses/logger.rs:8:18
+  |
+8 | pub(crate) const PRINT_LOG: bool = false;
+  |                  ^^^^^^^^^
+
+warning: function `buffer_edge_any_group` is never used
+    --> src/phased_pnr.rs:1325:4
+     |
+1325 | fn buffer_edge_any_group(
+     |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `plan_phases` is never used
+    --> src/phased_pnr.rs:1718:4
+     |
+1718 | fn plan_phases(
+     |    ^^^^^^^^^^^
+
+warning: function `plan_phases_with_policy` is never used
+    --> src/phased_pnr.rs:1730:4
+     |
+1730 | fn plan_phases_with_policy(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `in_b`
+    --> src/simple_step_perf_parser.rs:4320:13
+     |
+4320 |         let in_b = ChannelID::new();
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_in_b`
+
+warning: unused variable: `out_final`
+    --> src/simple_step_perf_parser.rs:4353:13
+     |
+4353 |         let out_final = ChannelID::new();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_out_final`
+
+warning: unused variable: `in_a`
+    --> src/simple_step_perf_parser.rs:4431:13
+     |
+4431 |         let in_a = ChannelID::new();
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_in_a`
+
+warning: unused variable: `in_b`
+    --> src/simple_step_perf_parser.rs:4443:17
+     |
+4443 |             let in_b = ChannelID::new();
+     |                 ^^^^ help: if this is intentional, prefix it with an underscore: `_in_b`
+
+warning: unused variable: `out_final`
+    --> src/simple_step_perf_parser.rs:4474:13
+     |
+4474 |         let out_final = ChannelID::new();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_out_final`
+
+warning: unused variable: `in_a`
+    --> src/simple_step_perf_parser.rs:4684:13
+     |
+4684 |         let in_a = ChannelID::new();
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_in_a`
+
+warning: unused variable: `in_b`
+    --> src/simple_step_perf_parser.rs:4698:13
+     |
+4698 |         let in_b = ChannelID::new();
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_in_b`
+
+warning: unused variable: `in_x`
+    --> src/simple_step_perf_parser.rs:4936:13
+     |
+4936 |         let in_x = ChannelID::new();
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_in_x`
+
+warning: unused variable: `in_wg`
+    --> src/simple_step_perf_parser.rs:4958:13
+     |
+4958 |         let in_wg = ChannelID::new();
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_in_wg`
+
+warning: unused variable: `in_wu`
+    --> src/simple_step_perf_parser.rs:4971:13
+     |
+4971 |         let in_wu = ChannelID::new();
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_in_wu`
+
+warning: unused variable: `in_wd`
+    --> src/simple_step_perf_parser.rs:5104:13
+     |
+5104 |         let in_wd = ChannelID::new();
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_in_wd`
+
+warning: unused variable: `out_final`
+    --> src/simple_step_perf_parser.rs:5155:13
+     |
+5155 |         let out_final = ChannelID::new();
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_out_final`
+
+warning: unused variable: `in_a`
+    --> src/simple_step_perf_parser.rs:5245:17
+     |
+5245 |             let in_a = ChannelID::new();
+     |                 ^^^^ help: if this is intentional, prefix it with an underscore: `_in_a`
+
+warning: unused variable: `in_b`
+    --> src/simple_step_perf_parser.rs:5255:17
+     |
+5255 |             let in_b = ChannelID::new();
+     |                 ^^^^ help: if this is intentional, prefix it with an underscore: `_in_b`
+
+warning: unused variable: `out_final`
+    --> src/simple_step_perf_parser.rs:5280:17
+     |
+5280 |             let out_final = ChannelID::new();
+     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_out_final`
+
+warning: unused variable: `ar_a_in`
+    --> src/simple_step_perf_parser.rs:5372:13
+     |
+5372 |         let ar_a_in = ChannelID::new();
+     |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ar_a_in`
+
+warning: unused variable: `ar_b_in`
+    --> src/simple_step_perf_parser.rs:5383:13
+     |
+5383 |         let ar_b_in = ChannelID::new();
+     |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ar_b_in`
+
+warning: unused variable: `aw_out`
+    --> src/simple_step_perf_parser.rs:5438:13
+     |
+5438 |         let aw_out = ChannelID::new();
+     |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_aw_out`
+
+warning: unused variable: `ar_a_in`
+    --> src/simple_step_perf_parser.rs:5498:13
+     |
+5498 |         let ar_a_in = ChannelID::new();
+     |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ar_a_in`
+
+warning: unused variable: `ar_b_in`
+    --> src/simple_step_perf_parser.rs:5509:13
+     |
+5509 |         let ar_b_in = ChannelID::new();
+     |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ar_b_in`
+
+warning: unused variable: `aw_out`
+    --> src/simple_step_perf_parser.rs:5536:13
+     |
+5536 |         let aw_out = ChannelID::new();
+     |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_aw_out`
+
+warning: unused variable: `ar_in`
+   --> src/test/prepack_df_sim_graph_examples.rs:219:27
+    |
+219 |     fn address_reader_888(ar_in: ChannelID, ar_out: ChannelID, tile: &[SymTileDim; 2]) -> Box<dyn Node> {
+    |                           ^^^^^ help: if this is intentional, prefix it with an underscore: `_ar_in`
+
+warning: type `fabric_builder::GroupWithType` is more private than the item `build_simulation_from_configs`
+   --> src/hwsim/elasticy/fabric_builder.rs:896:1
+    |
+896 | / pub fn build_simulation_from_configs(
+897 | |     all_nodes: &[Box<dyn Node>],
+898 | |     meta_by: Vec<HashMap<usize, MetaCfg>>,
+899 | |     comp_by: Vec<HashMap<usize, ComputeCfg>>,
+...   |
+907 | |     trace_path: Option<&str>,
+908 | | ) -> SimulationWithTracer {
+    | |_________________________^ function `build_simulation_from_configs` is reachable at visibility `pub`
+    |
+note: but type `fabric_builder::GroupWithType` is only usable at visibility `pub(self)`
+   --> src/hwsim/elasticy/fabric_builder.rs:111:1
+    |
+111 | struct GroupWithType {
+    | ^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: constant `BLOCK_ROWS` is never used
+    --> src/hwsim/hwsim-df/buffer.rs:2269:15
+     |
+2269 |         const BLOCK_ROWS: usize = ROWS / N_HEADS; // 4
+     |               ^^^^^^^^^^
+
+warning: constant `BLOCK_COLS` is never used
+    --> src/hwsim/hwsim-df/buffer.rs:2270:15
+     |
+2270 |         const BLOCK_COLS: usize = COLS / BURST; // 2
+     |               ^^^^^^^^^^
+
+warning: function `tensor_to_step` is never used
+   --> src/test/tensor_to_step.rs:132:8
+    |
+132 | pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String, tile_size: usize) -> Box<dyn Iterator<Item = ChannelMessage>> {
+    |        ^^^^^^^^^^^^^^
+
+warning: variable `BEFORE_RETILE_COL_LENGTH` should have a snake case name
+    --> src/hwsim/hwsim-df/buffer.rs:2009:13
+     |
+2009 |         let BEFORE_RETILE_COL_LENGTH = 1;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `before_retile_col_length`
+     |
+     = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: variable `RETILE_COL_LENGTH` should have a snake case name
+    --> src/hwsim/hwsim-df/buffer.rs:2010:13
+     |
+2010 |         let RETILE_COL_LENGTH = 8;
+     |             ^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `retile_col_length`
+
+warning: variable `NON_RETILE_ROW_WIDTH` should have a snake case name
+    --> src/hwsim/hwsim-df/buffer.rs:2015:13
+     |
+2015 |         let NON_RETILE_ROW_WIDTH = 1;
+     |             ^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `non_retile_row_width`
+
+warning: variable `BEFORE_RETILE_ROW_LENGTH` should have a snake case name
+    --> src/hwsim/hwsim-df/buffer.rs:2086:13
+     |
+2086 |         let BEFORE_RETILE_ROW_LENGTH = 2;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `before_retile_row_length`
+
+warning: variable `RETILE_COL_LENGTH` should have a snake case name
+    --> src/hwsim/hwsim-df/buffer.rs:2087:13
+     |
+2087 |         let RETILE_COL_LENGTH = 2;
+     |             ^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `retile_col_length`
+
+warning: variable `AFTER_RETILE_ROW_LENGTH` should have a snake case name
+    --> src/hwsim/hwsim-df/buffer.rs:2088:13
+     |
+2088 |         let AFTER_RETILE_ROW_LENGTH = 4;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `after_retile_row_length`
+
+warning: `hwsim` (lib) generated 73 warnings (run `cargo fix --lib -p hwsim` to apply 40 suggestions)
+warning: unused import: `std::env`
+ --> src/bin/pnr/args.rs:1:5
+  |
+1 | use std::env;
+  |     ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dfsim_result`
+   --> src/bin/pnr.rs:196:13
+    |
+196 |         let dfsim_result: Option<String> = if dfsim && !dfsim_only {
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dfsim_result`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `stage_time` is never read
+   --> src/bin/pnr.rs:255:94
+    |
+255 |         eprintln!("[compiler-stage] let  seconds={:.6}",stage_time.elapsed().as_secs_f64()); stage_time=std::time::Instant::now();
+    |                                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `hwsim` (bin "pnr" test) generated 3 warnings (run `cargo fix --bin "pnr" -p hwsim --tests` to apply 2 suggestions)
+warning: `hwsim` (lib test) generated 104 warnings (61 duplicates) (run `cargo fix --lib -p hwsim --tests` to apply 32 suggestions)
+    Finished `release` profile [optimized] target(s) in 2m 02s
+     Running unittests src/lib.rs (/tmp/llama-r7-scaling-20261129/compiler-fast-20261130/target/release/deps/hwsim-63bb27222e0bc4ee)
+
+running 1 test
+test hwsim::passes::packed_packing::pmu_internal_ports_tests::indexed_consumers_match_full_scan_for_token_ports_and_layouts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 696 filtered out; finished in 0.01s
+
+     Running unittests src/bin/pnr.rs (/tmp/llama-r7-scaling-20261129/compiler-fast-20261130/target/release/deps/pnr-978574cf37a420f3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+

@@ -1,0 +1,2983 @@
+[
+  {
+    "group": 36729,
+    "port": "0",
+    "key": "189,91,1,ComputeType_MMU",
+    "stats": {
+      "count": 1,
+      "first": 16228,
+      "last": 16228,
+      "ends": [
+        16230
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        110519,
+        "Bufferize"
+      ]
+    ]
+  },
+  {
+    "group": 28016,
+    "port": "1",
+    "key": "189,90,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 16204,
+      "last": 16204,
+      "ends": [
+        16206
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32010,
+        "Bufferize"
+      ],
+      [
+        89446,
+        "Flatten"
+      ],
+      [
+        89447,
+        "Flatten"
+      ],
+      [
+        89448,
+        "RepeatStatic"
+      ],
+      [
+        89449,
+        "RepeatStatic"
+      ],
+      [
+        33038,
+        "Map"
+      ],
+      [
+        33040,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 29345,
+    "port": "0",
+    "key": "182,91,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 16171,
+      "last": 16171,
+      "ends": [
+        16173
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53252,
+        "Promote"
+      ],
+      [
+        44900,
+        "Flatten"
+      ],
+      [
+        44901,
+        "Broadcast"
+      ],
+      [
+        89450,
+        "Flatten"
+      ],
+      [
+        89451,
+        "Flatten"
+      ],
+      [
+        89452,
+        "RepeatStatic"
+      ],
+      [
+        89453,
+        "RepeatStatic"
+      ]
+    ]
+  },
+  {
+    "group": 29319,
+    "port": "0",
+    "key": "179,84,2,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 16137,
+      "last": 16137,
+      "ends": [
+        16139
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44898,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 29186,
+    "port": "0",
+    "key": "169,86,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 16110,
+      "last": 16110,
+      "ends": [
+        16112
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53251,
+        "Promote"
+      ],
+      [
+        44897,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 29153,
+    "port": "0",
+    "key": "167,84,2,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 16084,
+      "last": 16084,
+      "ends": [
+        16086
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44895,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 29000,
+    "port": "0",
+    "key": "158,89,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 16053,
+      "last": 16053,
+      "ends": [
+        16055
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53250,
+        "Promote"
+      ],
+      [
+        44894,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28969,
+    "port": "0",
+    "key": "155,84,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 16023,
+      "last": 16023,
+      "ends": [
+        16025
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44892,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28819,
+    "port": "0",
+    "key": "145,86,4,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15996,
+      "last": 15996,
+      "ends": [
+        15998
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53249,
+        "Promote"
+      ],
+      [
+        44891,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28784,
+    "port": "0",
+    "key": "143,84,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15970,
+      "last": 15970,
+      "ends": [
+        15972
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44889,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28749,
+    "port": "0",
+    "key": "133,84,2,ComputeType_IO",
+    "stats": {
+      "count": 1,
+      "first": 15954,
+      "last": 15954,
+      "ends": [
+        15956
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44888,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28649,
+    "port": "0",
+    "key": "132,85,1,ComputeType_IO",
+    "stats": {
+      "count": 1,
+      "first": 15940,
+      "last": 15940,
+      "ends": [
+        15942
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53248,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 28612,
+    "port": "0",
+    "key": "131,84,2,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15916,
+      "last": 15916,
+      "ends": [
+        15918
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44886,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28489,
+    "port": "0",
+    "key": "122,85,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15889,
+      "last": 15889,
+      "ends": [
+        15891
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53247,
+        "Promote"
+      ],
+      [
+        44885,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28452,
+    "port": "0",
+    "key": "119,84,2,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15863,
+      "last": 15863,
+      "ends": [
+        15865
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44883,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28348,
+    "port": "1",
+    "key": "112,85,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15834,
+      "last": 15834,
+      "ends": [
+        15836
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53246,
+        "Promote"
+      ],
+      [
+        44882,
+        "Flatten"
+      ],
+      [
+        110770,
+        "Bufferize"
+      ]
+    ]
+  },
+  {
+    "group": 28316,
+    "port": "0",
+    "key": "107,84,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15806,
+      "last": 15806,
+      "ends": [
+        15808
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44880,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28226,
+    "port": "0",
+    "key": "97,88,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15777,
+      "last": 15777,
+      "ends": [
+        15779
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53245,
+        "Promote"
+      ],
+      [
+        44879,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28199,
+    "port": "0",
+    "key": "95,84,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15749,
+      "last": 15749,
+      "ends": [
+        15751
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44877,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28186,
+    "port": "0",
+    "key": "88,86,1,ComputeType_CU",
+    "stats": {
+      "count": 1,
+      "first": 15731,
+      "last": 15731,
+      "ends": [
+        15733
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44876,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28142,
+    "port": "0",
+    "key": "86,86,4,ComputeType_CU",
+    "stats": {
+      "count": 1,
+      "first": 15720,
+      "last": 15720,
+      "ends": [
+        15722
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53244,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 28122,
+    "port": "0",
+    "key": "95,72,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15693,
+      "last": 15693,
+      "ends": [
+        15695
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44874,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28113,
+    "port": "0",
+    "key": "86,73,2,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15666,
+      "last": 15666,
+      "ends": [
+        15668
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44873,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28090,
+    "port": "0",
+    "key": "84,73,3,ComputeType_IO",
+    "stats": {
+      "count": 1,
+      "first": 15652,
+      "last": 15652,
+      "ends": [
+        15654
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53243,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 28075,
+    "port": "0",
+    "key": "95,60,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15628,
+      "last": 15628,
+      "ends": [
+        15630
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44871,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28059,
+    "port": "0",
+    "key": "85,64,2,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15599,
+      "last": 15599,
+      "ends": [
+        15601
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53242,
+        "Promote"
+      ],
+      [
+        44870,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28053,
+    "port": "0",
+    "key": "95,48,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15571,
+      "last": 15571,
+      "ends": [
+        15573
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44868,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28046,
+    "port": "0",
+    "key": "84,49,5,ComputeType_IO",
+    "stats": {
+      "count": 1,
+      "first": 15555,
+      "last": 15555,
+      "ends": [
+        15557
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        53241,
+        "Promote"
+      ],
+      [
+        44867,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28044,
+    "port": "0",
+    "key": "95,36,1,ComputeType_COMM",
+    "stats": {
+      "count": 1,
+      "first": 15531,
+      "last": 15531,
+      "ends": [
+        15533
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        44865,
+        "Broadcast"
+      ],
+      [
+        104927,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 28041,
+    "port": "0",
+    "key": "88,37,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15501,
+      "last": 15501,
+      "ends": [
+        15503
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32275,
+        "Map"
+      ],
+      [
+        50306,
+        "Broadcast"
+      ],
+      [
+        87096,
+        "Flatten"
+      ],
+      [
+        87097,
+        "Flatten"
+      ],
+      [
+        87098,
+        "RepeatStatic"
+      ],
+      [
+        87099,
+        "RepeatStatic"
+      ],
+      [
+        87100,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 28040,
+    "port": "0",
+    "key": "86,37,2,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15478,
+      "last": 15478,
+      "ends": [
+        15480
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32272,
+        "Map"
+      ],
+      [
+        32273,
+        "Map"
+      ],
+      [
+        32274,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 28037,
+    "port": "1",
+    "key": "85,37,0,ComputeType_MMU",
+    "stats": {
+      "count": 1,
+      "first": 15466,
+      "last": 15466,
+      "ends": [
+        15468
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32271,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 28035,
+    "port": "0",
+    "key": "85,25,1,ComputeType_MMU",
+    "stats": {
+      "count": 1,
+      "first": 15433,
+      "last": 15433,
+      "ends": [
+        15435
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32267,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 28032,
+    "port": "1",
+    "key": "86,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15389,
+      "last": 15389,
+      "ends": [
+        15391
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32175,
+        "Map"
+      ],
+      [
+        32266,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 26547,
+    "port": "2",
+    "key": "97,14,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15344,
+      "last": 15344,
+      "ends": [
+        15346
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        84948,
+        "Accum"
+      ],
+      [
+        84949,
+        "RepeatStatic"
+      ],
+      [
+        84950,
+        "Map"
+      ],
+      [
+        84951,
+        "Accum"
+      ],
+      [
+        84952,
+        "RepeatStatic"
+      ],
+      [
+        84953,
+        "Map"
+      ],
+      [
+        32042,
+        "Map"
+      ],
+      [
+        32173,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 26716,
+    "port": "3",
+    "key": "110,17,2,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15295,
+      "last": 15295,
+      "ends": [
+        15297
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        31196,
+        "Map"
+      ],
+      [
+        85352,
+        "Accum"
+      ],
+      [
+        85353,
+        "RepeatStatic"
+      ],
+      [
+        85354,
+        "Map"
+      ],
+      [
+        32043,
+        "Map"
+      ],
+      [
+        32172,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27003,
+    "port": "3",
+    "key": "122,13,3,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15246,
+      "last": 15246,
+      "ends": [
+        15248
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        31204,
+        "Map"
+      ],
+      [
+        85768,
+        "Accum"
+      ],
+      [
+        85769,
+        "RepeatStatic"
+      ],
+      [
+        85770,
+        "Map"
+      ],
+      [
+        32044,
+        "Map"
+      ],
+      [
+        32171,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27362,
+    "port": "2",
+    "key": "133,20,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15193,
+      "last": 15193,
+      "ends": [
+        15195
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        86168,
+        "Accum"
+      ],
+      [
+        86169,
+        "RepeatStatic"
+      ],
+      [
+        86170,
+        "Map"
+      ],
+      [
+        86171,
+        "Accum"
+      ],
+      [
+        86172,
+        "RepeatStatic"
+      ],
+      [
+        86173,
+        "Map"
+      ],
+      [
+        32045,
+        "Map"
+      ],
+      [
+        32170,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27581,
+    "port": "2",
+    "key": "148,13,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15138,
+      "last": 15138,
+      "ends": [
+        15140
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        86516,
+        "Accum"
+      ],
+      [
+        86517,
+        "RepeatStatic"
+      ],
+      [
+        86518,
+        "Map"
+      ],
+      [
+        86519,
+        "Accum"
+      ],
+      [
+        86520,
+        "RepeatStatic"
+      ],
+      [
+        86521,
+        "Map"
+      ],
+      [
+        32046,
+        "Map"
+      ],
+      [
+        32169,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27776,
+    "port": "2",
+    "key": "160,13,3,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15089,
+      "last": 15089,
+      "ends": [
+        15091
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        86784,
+        "Accum"
+      ],
+      [
+        86785,
+        "RepeatStatic"
+      ],
+      [
+        86786,
+        "Map"
+      ],
+      [
+        86787,
+        "Accum"
+      ],
+      [
+        86788,
+        "RepeatStatic"
+      ],
+      [
+        86789,
+        "Map"
+      ],
+      [
+        32047,
+        "Map"
+      ],
+      [
+        32168,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27897,
+    "port": "2",
+    "key": "173,16,2,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 15036,
+      "last": 15036,
+      "ends": [
+        15038
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        86956,
+        "Accum"
+      ],
+      [
+        86957,
+        "RepeatStatic"
+      ],
+      [
+        86958,
+        "Map"
+      ],
+      [
+        86959,
+        "Accum"
+      ],
+      [
+        86960,
+        "RepeatStatic"
+      ],
+      [
+        86961,
+        "Map"
+      ],
+      [
+        32048,
+        "Map"
+      ],
+      [
+        32167,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27984,
+    "port": "0",
+    "key": "184,16,1,ComputeType_CU",
+    "stats": {
+      "count": 1,
+      "first": 14992,
+      "last": 14992,
+      "ends": [
+        14994
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        32049,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27977,
+    "port": "0",
+    "key": "189,15,0,ComputeType_MMU",
+    "stats": {
+      "count": 1,
+      "first": 14973,
+      "last": 14973,
+      "ends": [
+        14975
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        87046,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27976,
+    "port": "0",
+    "key": "189,12,2,ComputeType_IO",
+    "stats": {
+      "count": 1,
+      "first": 14958,
+      "last": 14958,
+      "ends": [
+        14960
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        87045,
+        "RepeatStatic"
+      ]
+    ]
+  },
+  {
+    "group": 27975,
+    "port": "0",
+    "key": "189,13,1,ComputeType_MMU",
+    "stats": {
+      "count": 1,
+      "first": 14946,
+      "last": 14946,
+      "ends": [
+        14948
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        87044,
+        "Accum"
+      ]
+    ]
+  },
+  {
+    "group": 27913,
+    "port": "0",
+    "key": "184,15,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 14916,
+      "last": 14916,
+      "ends": [
+        14918
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        104909,
+        "Broadcast"
+      ],
+      [
+        31244,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 27914,
+    "port": "0",
+    "key": "184,13,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 14893,
+      "last": 14893,
+      "ends": [
+        14895
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        50112,
+        "Broadcast"
+      ]
+    ]
+  },
+  {
+    "group": 27852,
+    "port": "1",
+    "key": "182,13,1,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 14844,
+      "last": 14844,
+      "ends": [
+        14845
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        30606,
+        "Bufferize"
+      ],
+      [
+        30288,
+        "Map"
+      ]
+    ]
+  },
+  {
+    "group": 8994,
+    "port": "0",
+    "key": "183,23,1,ComputeType_IO",
+    "stats": {
+      "count": 1,
+      "first": 14817,
+      "last": 14817,
+      "ends": [
+        14820
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        60555,
+        "PromoteOuter"
+      ]
+    ]
+  },
+  {
+    "group": 8993,
+    "port": "0",
+    "key": "184,22,0,ComputeType_CU",
+    "stats": {
+      "count": 1,
+      "first": 14806,
+      "last": 14806,
+      "ends": [
+        14808
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        60554,
+        "Rotate"
+      ]
+    ]
+  },
+  {
+    "group": 8669,
+    "port": "0",
+    "key": "185,22,0,ComputeType_PMU",
+    "stats": {
+      "count": 1,
+      "first": 14784,
+      "last": 14784,
+      "ends": [
+        14786
+      ],
+      "ii": null,
+      "max_gap": 0
+    },
+    "ops": [
+      [
+        51038,
+        "Promote"
+      ],
+      [
+        28117,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 8508,
+    "port": "0",
+    "key": "186,20,0,ComputeType_CU",
+    "stats": {
+      "count": 2,
+      "first": 14772,
+      "last": 14773,
+      "ends": [
+        14774
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        28115,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 8323,
+    "port": "0",
+    "key": "186,19,0,ComputeType_PMU",
+    "stats": {
+      "count": 2,
+      "first": 14750,
+      "last": 14751,
+      "ends": [
+        14752
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        28114,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 8037,
+    "port": "0",
+    "key": "186,21,0,ComputeType_PMU",
+    "stats": {
+      "count": 2,
+      "first": 14727,
+      "last": 14728,
+      "ends": [
+        14729
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        59220,
+        "Reshape"
+      ],
+      [
+        59221,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 8036,
+    "port": "0",
+    "key": "187,22,0,ComputeType_PMU",
+    "stats": {
+      "count": 2,
+      "first": 14702,
+      "last": 14703,
+      "ends": [
+        14704
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        59219,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 7850,
+    "port": "0",
+    "key": "188,23,0,ComputeType_PMU",
+    "stats": {
+      "count": 2,
+      "first": 14677,
+      "last": 14679,
+      "ends": [
+        14680
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        59060,
+        "Rotate"
+      ],
+      [
+        59061,
+        "PromoteOuter"
+      ],
+      [
+        59218,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 7359,
+    "port": "0",
+    "key": "187,23,0,ComputeType_IO",
+    "stats": {
+      "count": 2,
+      "first": 14664,
+      "last": 14666,
+      "ends": [
+        14667
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        51035,
+        "Promote"
+      ],
+      [
+        28102,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 7149,
+    "port": "0",
+    "key": "187,18,0,ComputeType_PMU",
+    "stats": {
+      "count": 2,
+      "first": 14636,
+      "last": 14638,
+      "ends": [
+        14639
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        28100,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 6911,
+    "port": "0",
+    "key": "186,16,0,ComputeType_CU",
+    "stats": {
+      "count": 2,
+      "first": 14622,
+      "last": 14624,
+      "ends": [
+        14625
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        51034,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 6650,
+    "port": "0",
+    "key": "177,12,1,ComputeType_IO",
+    "stats": {
+      "count": 4,
+      "first": 14567,
+      "last": 14573,
+      "ends": [
+        14574
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        28095,
+        "StepParallelize"
+      ],
+      [
+        51033,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 6302,
+    "port": "0",
+    "key": "176,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 4,
+      "first": 14544,
+      "last": 14550,
+      "ends": [
+        14551
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        57509,
+        "Promote"
+      ],
+      [
+        28094,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 6301,
+    "port": "0",
+    "key": "175,14,0,ComputeType_PMU",
+    "stats": {
+      "count": 4,
+      "first": 14521,
+      "last": 14527,
+      "ends": [
+        14528
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        57506,
+        "Flatten"
+      ],
+      [
+        57507,
+        "Flatten"
+      ],
+      [
+        57508,
+        "Reshape"
+      ]
+    ]
+  },
+  {
+    "group": 6137,
+    "port": "0",
+    "key": "175,12,1,ComputeType_IO",
+    "stats": {
+      "count": 4,
+      "first": 14506,
+      "last": 14511,
+      "ends": [
+        14513
+      ],
+      "ii": 1.6666666666666667,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        57412,
+        "Rotate"
+      ],
+      [
+        57413,
+        "PromoteOuter"
+      ]
+    ]
+  },
+  {
+    "group": 5943,
+    "port": "0",
+    "key": "173,12,2,ComputeType_IO",
+    "stats": {
+      "count": 4,
+      "first": 14490,
+      "last": 14495,
+      "ends": [
+        14497
+      ],
+      "ii": 1.6666666666666667,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        28062,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 5615,
+    "port": "0",
+    "key": "173,14,0,ComputeType_PMU",
+    "stats": {
+      "count": 4,
+      "first": 14467,
+      "last": 14472,
+      "ends": [
+        14474
+      ],
+      "ii": 1.6666666666666667,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        28060,
+        "Flatten"
+      ],
+      [
+        51025,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 5498,
+    "port": "0",
+    "key": "169,14,0,ComputeType_PMU",
+    "stats": {
+      "count": 4,
+      "first": 14442,
+      "last": 14447,
+      "ends": [
+        14449
+      ],
+      "ii": 1.6666666666666667,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        51024,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 5280,
+    "port": "0",
+    "key": "157,12,0,ComputeType_IO",
+    "stats": {
+      "count": 8,
+      "first": 14170,
+      "last": 14413,
+      "ends": [
+        14414
+      ],
+      "ii": 34.714285714285715,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        28052,
+        "Flatten"
+      ],
+      [
+        28053,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 5159,
+    "port": "0",
+    "key": "160,16,0,ComputeType_CU",
+    "stats": {
+      "count": 8,
+      "first": 14154,
+      "last": 14397,
+      "ends": [
+        14398
+      ],
+      "ii": 34.714285714285715,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        56325,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 5158,
+    "port": "0",
+    "key": "164,16,1,ComputeType_CU",
+    "stats": {
+      "count": 8,
+      "first": 14139,
+      "last": 14382,
+      "ends": [
+        14383
+      ],
+      "ii": 34.714285714285715,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        56324,
+        "Reshape"
+      ]
+    ]
+  },
+  {
+    "group": 5157,
+    "port": "0",
+    "key": "164,20,0,ComputeType_CU",
+    "stats": {
+      "count": 8,
+      "first": 14124,
+      "last": 14367,
+      "ends": [
+        14368
+      ],
+      "ii": 34.714285714285715,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        56323,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 5156,
+    "port": "0",
+    "key": "164,21,0,ComputeType_PMU",
+    "stats": {
+      "count": 8,
+      "first": 14102,
+      "last": 14345,
+      "ends": [
+        14346
+      ],
+      "ii": 34.714285714285715,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        56322,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 5013,
+    "port": "1",
+    "key": "164,22,1,ComputeType_CU",
+    "stats": {
+      "count": 4,
+      "first": 14092,
+      "last": 14333,
+      "ends": [
+        14336
+      ],
+      "ii": 80.33333333333333,
+      "max_gap": 222
+    },
+    "ops": [
+      [
+        56075,
+        "PromoteOuter"
+      ]
+    ]
+  },
+  {
+    "group": 4724,
+    "port": "0",
+    "key": "163,22,0,ComputeType_PMU",
+    "stats": {
+      "count": 8,
+      "first": 14069,
+      "last": 14311,
+      "ends": [
+        14313
+      ],
+      "ii": 34.57142857142857,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        51003,
+        "Promote"
+      ],
+      [
+        27978,
+        "Flatten"
+      ],
+      [
+        56074,
+        "Rotate"
+      ]
+    ]
+  },
+  {
+    "group": 4595,
+    "port": "0",
+    "key": "162,22,0,ComputeType_CU",
+    "stats": {
+      "count": 8,
+      "first": 14057,
+      "last": 14299,
+      "ends": [
+        14301
+      ],
+      "ii": 34.57142857142857,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        27976,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 4502,
+    "port": "0",
+    "key": "158,14,0,ComputeType_CU",
+    "stats": {
+      "count": 8,
+      "first": 14034,
+      "last": 14276,
+      "ends": [
+        14278
+      ],
+      "ii": 34.57142857142857,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        51002,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 4323,
+    "port": "0",
+    "key": "146,15,0,ComputeType_PMU",
+    "stats": {
+      "count": 8,
+      "first": 13986,
+      "last": 14228,
+      "ends": [
+        14230
+      ],
+      "ii": 34.57142857142857,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        51001,
+        "Promote"
+      ],
+      [
+        27974,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 4199,
+    "port": "0",
+    "key": "134,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 16,
+      "first": 13877,
+      "last": 14181,
+      "ends": [
+        14182
+      ],
+      "ii": 20.266666666666666,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        27965,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 4057,
+    "port": "0",
+    "key": "140,19,0,ComputeType_PMU",
+    "stats": {
+      "count": 16,
+      "first": 13840,
+      "last": 14144,
+      "ends": [
+        14145
+      ],
+      "ii": 20.266666666666666,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        54751,
+        "Flatten"
+      ],
+      [
+        54752,
+        "Reshape"
+      ],
+      [
+        54753,
+        "Promote"
+      ],
+      [
+        27964,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 4056,
+    "port": "0",
+    "key": "139,23,0,ComputeType_IO",
+    "stats": {
+      "count": 16,
+      "first": 13823,
+      "last": 14127,
+      "ends": [
+        14128
+      ],
+      "ii": 20.266666666666666,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        54750,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3985,
+    "port": "1",
+    "key": "136,22,0,ComputeType_CU",
+    "stats": {
+      "count": 8,
+      "first": 13808,
+      "last": 14110,
+      "ends": [
+        14113
+      ],
+      "ii": 43.142857142857146,
+      "max_gap": 222
+    },
+    "ops": [
+      [
+        54733,
+        "PromoteOuter"
+      ]
+    ]
+  },
+  {
+    "group": 3984,
+    "port": "0",
+    "key": "136,20,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13796,
+      "last": 14099,
+      "ends": [
+        14101
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        54732,
+        "Rotate"
+      ]
+    ]
+  },
+  {
+    "group": 3917,
+    "port": "0",
+    "key": "138,20,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13785,
+      "last": 14088,
+      "ends": [
+        14090
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        27802,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3837,
+    "port": "0",
+    "key": "138,18,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13772,
+      "last": 14075,
+      "ends": [
+        14077
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50955,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3744,
+    "port": "0",
+    "key": "136,16,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13759,
+      "last": 14062,
+      "ends": [
+        14064
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        27800,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3696,
+    "port": "0",
+    "key": "134,16,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13748,
+      "last": 14051,
+      "ends": [
+        14053
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50954,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3635,
+    "port": "0",
+    "key": "122,14,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13711,
+      "last": 14014,
+      "ends": [
+        14016
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        27798,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3581,
+    "port": "0",
+    "key": "124,14,0,ComputeType_CU",
+    "stats": {
+      "count": 16,
+      "first": 13700,
+      "last": 14003,
+      "ends": [
+        14005
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50953,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3499,
+    "port": "0",
+    "key": "110,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 16,
+      "first": 13652,
+      "last": 13955,
+      "ends": [
+        13957
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50952,
+        "Promote"
+      ],
+      [
+        27796,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3408,
+    "port": "0",
+    "key": "97,12,1,ComputeType_IO",
+    "stats": {
+      "count": 16,
+      "first": 13618,
+      "last": 13921,
+      "ends": [
+        13923
+      ],
+      "ii": 20.2,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50951,
+        "Promote"
+      ],
+      [
+        27794,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3336,
+    "port": "0",
+    "key": "88,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 32,
+      "first": 13489,
+      "last": 13876,
+      "ends": [
+        13877
+      ],
+      "ii": 12.483870967741936,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        54044,
+        "Reshape"
+      ],
+      [
+        54045,
+        "Promote"
+      ],
+      [
+        27780,
+        "Flatten"
+      ],
+      [
+        27781,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 3335,
+    "port": "0",
+    "key": "90,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 32,
+      "first": 13466,
+      "last": 13853,
+      "ends": [
+        13854
+      ],
+      "ii": 12.483870967741936,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        54042,
+        "Flatten"
+      ],
+      [
+        54043,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3312,
+    "port": "0",
+    "key": "91,14,0,ComputeType_PMU",
+    "stats": {
+      "count": 32,
+      "first": 13440,
+      "last": 13827,
+      "ends": [
+        13828
+      ],
+      "ii": 12.483870967741936,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        54020,
+        "Rotate"
+      ],
+      [
+        54021,
+        "PromoteOuter"
+      ]
+    ]
+  },
+  {
+    "group": 3274,
+    "port": "0",
+    "key": "89,14,0,ComputeType_PMU",
+    "stats": {
+      "count": 32,
+      "first": 13415,
+      "last": 13802,
+      "ends": [
+        13803
+      ],
+      "ii": 12.483870967741936,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50851,
+        "Promote"
+      ],
+      [
+        27434,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3266,
+    "port": "0",
+    "key": "88,15,0,ComputeType_PMU",
+    "stats": {
+      "count": 32,
+      "first": 13392,
+      "last": 13779,
+      "ends": [
+        13780
+      ],
+      "ii": 12.483870967741936,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        27432,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3254,
+    "port": "0",
+    "key": "86,15,0,ComputeType_PMU",
+    "stats": {
+      "count": 32,
+      "first": 13369,
+      "last": 13756,
+      "ends": [
+        13757
+      ],
+      "ii": 12.483870967741936,
+      "max_gap": 221
+    },
+    "ops": [
+      [
+        50850,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3246,
+    "port": "0",
+    "key": "86,10,0,ComputeType_CU",
+    "stats": {
+      "count": 64,
+      "first": 13183,
+      "last": 13710,
+      "ends": [
+        13711
+      ],
+      "ii": 8.365079365079366,
+      "max_gap": 235
+    },
+    "ops": [
+      [
+        27427,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 3239,
+    "port": "0",
+    "key": "88,10,0,ComputeType_CU",
+    "stats": {
+      "count": 64,
+      "first": 13172,
+      "last": 13699,
+      "ends": [
+        13700
+      ],
+      "ii": 8.365079365079366,
+      "max_gap": 248
+    },
+    "ops": [
+      [
+        27426,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3230,
+    "port": "0",
+    "key": "90,10,0,ComputeType_CU",
+    "stats": {
+      "count": 64,
+      "first": 13161,
+      "last": 13688,
+      "ends": [
+        13689
+      ],
+      "ii": 8.365079365079366,
+      "max_gap": 248
+    },
+    "ops": [
+      [
+        53945,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3229,
+    "port": "0",
+    "key": "92,10,0,ComputeType_CU",
+    "stats": {
+      "count": 64,
+      "first": 13148,
+      "last": 13675,
+      "ends": [
+        13676
+      ],
+      "ii": 8.365079365079366,
+      "max_gap": 248
+    },
+    "ops": [
+      [
+        53944,
+        "Reshape"
+      ]
+    ]
+  },
+  {
+    "group": 3228,
+    "port": "0",
+    "key": "93,11,1,ComputeType_IO",
+    "stats": {
+      "count": 64,
+      "first": 13134,
+      "last": 13661,
+      "ends": [
+        13662
+      ],
+      "ii": 8.365079365079366,
+      "max_gap": 248
+    },
+    "ops": [
+      [
+        53943,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3223,
+    "port": "0",
+    "key": "84,9,3,ComputeType_IO",
+    "stats": {
+      "count": 64,
+      "first": 13108,
+      "last": 13388,
+      "ends": [
+        13636
+      ],
+      "ii": 4.444444444444445,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        53934,
+        "Rotate"
+      ],
+      [
+        53935,
+        "PromoteOuter"
+      ],
+      [
+        53942,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3219,
+    "port": "0",
+    "key": "92,9,0,ComputeType_PMU",
+    "stats": {
+      "count": 64,
+      "first": 13077,
+      "last": 13357,
+      "ends": [
+        13605
+      ],
+      "ii": 4.444444444444445,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        27418,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3210,
+    "port": "0",
+    "key": "92,4,0,ComputeType_CU",
+    "stats": {
+      "count": 64,
+      "first": 13061,
+      "last": 13341,
+      "ends": [
+        13589
+      ],
+      "ii": 4.444444444444445,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        50846,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3207,
+    "port": "0",
+    "key": "93,0,0,ComputeType_IO",
+    "stats": {
+      "count": 64,
+      "first": 13044,
+      "last": 13324,
+      "ends": [
+        13572
+      ],
+      "ii": 4.444444444444445,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        27416,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3200,
+    "port": "0",
+    "key": "90,2,0,ComputeType_CU",
+    "stats": {
+      "count": 64,
+      "first": 13028,
+      "last": 13308,
+      "ends": [
+        13556
+      ],
+      "ii": 4.444444444444445,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        50845,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3197,
+    "port": "0",
+    "key": "86,14,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12953,
+      "last": 13509,
+      "ends": [
+        13511
+      ],
+      "ii": 4.377952755905512,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        27414,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 3195,
+    "port": "0",
+    "key": "90,14,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12940,
+      "last": 13342,
+      "ends": [
+        13344
+      ],
+      "ii": 3.1653543307086616,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        27413,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3191,
+    "port": "0",
+    "key": "90,16,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12929,
+      "last": 13156,
+      "ends": [
+        13157
+      ],
+      "ii": 1.7874015748031495,
+      "max_gap": 55
+    },
+    "ops": [
+      [
+        53913,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3190,
+    "port": "0",
+    "key": "88,16,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12918,
+      "last": 13045,
+      "ends": [
+        13046
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        53912,
+        "Reshape"
+      ]
+    ]
+  },
+  {
+    "group": 3189,
+    "port": "0",
+    "key": "88,18,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12907,
+      "last": 13034,
+      "ends": [
+        13035
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        53911,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3188,
+    "port": "0",
+    "key": "88,19,0,ComputeType_PMU",
+    "stats": {
+      "count": 128,
+      "first": 12883,
+      "last": 13010,
+      "ends": [
+        13011
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        53910,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3184,
+    "port": "1",
+    "key": "90,19,0,ComputeType_PMU",
+    "stats": {
+      "count": 64,
+      "first": 12860,
+      "last": 12986,
+      "ends": [
+        12988
+      ],
+      "ii": 2.0,
+      "max_gap": 2
+    },
+    "ops": [
+      [
+        53907,
+        "PromoteOuter"
+      ]
+    ]
+  },
+  {
+    "group": 3183,
+    "port": "0",
+    "key": "90,18,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12847,
+      "last": 12974,
+      "ends": [
+        12975
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        53906,
+        "Rotate"
+      ]
+    ]
+  },
+  {
+    "group": 3177,
+    "port": "0",
+    "key": "90,17,0,ComputeType_PMU",
+    "stats": {
+      "count": 128,
+      "first": 12825,
+      "last": 12952,
+      "ends": [
+        12953
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        50841,
+        "Promote"
+      ],
+      [
+        27403,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3172,
+    "port": "0",
+    "key": "91,12,2,ComputeType_IO",
+    "stats": {
+      "count": 128,
+      "first": 12805,
+      "last": 12932,
+      "ends": [
+        12933
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        27401,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3169,
+    "port": "0",
+    "key": "92,13,0,ComputeType_PMU",
+    "stats": {
+      "count": 128,
+      "first": 12782,
+      "last": 12909,
+      "ends": [
+        12910
+      ],
+      "ii": 1.0,
+      "max_gap": 1
+    },
+    "ops": [
+      [
+        50840,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3165,
+    "port": "0",
+    "key": "86,28,0,ComputeType_CU",
+    "stats": {
+      "count": 128,
+      "first": 12548,
+      "last": 12862,
+      "ends": [
+        12863
+      ],
+      "ii": 2.47244094488189,
+      "max_gap": 123
+    },
+    "ops": [
+      [
+        27399,
+        "Flatten"
+      ]
+    ]
+  },
+  {
+    "group": 3161,
+    "port": "0",
+    "key": "85,26,0,ComputeType_PMU",
+    "stats": {
+      "count": 128,
+      "first": 9694,
+      "last": 12816,
+      "ends": [
+        12817
+      ],
+      "ii": 24.58267716535433,
+      "max_gap": 2821
+    },
+    "ops": [
+      [
+        50839,
+        "Promote"
+      ]
+    ]
+  },
+  {
+    "group": 3154,
+    "port": "0",
+    "key": "85,36,0,ComputeType_IO",
+    "stats": {
+      "count": 256,
+      "first": 5440,
+      "last": 9965,
+      "ends": [
+        9966
+      ],
+      "ii": 17.745098039215687,
+      "max_gap": 4220
+    },
+    "ops": [
+      [
+        53895,
+        "Promote"
+      ],
+      [
+        27396,
+        "Flatten"
+      ],
+      [
+        27397,
+        "StepParallelize"
+      ]
+    ]
+  },
+  {
+    "group": 3153,
+    "port": "0",
+    "key": "88,38,0,ComputeType_CU",
+    "stats": {
+      "count": 256,
+      "first": 5426,
+      "last": 9929,
+      "ends": [
+        9930
+      ],
+      "ii": 17.658823529411766,
+      "max_gap": 4195
+    },
+    "ops": [
+      [
+        53894,
+        "Reshape"
+      ]
+    ]
+  },
+  {
+    "group": 3152,
+    "port": "0",
+    "key": "90,45,0,ComputeType_PMU",
+    "stats": {
+      "count": 256,
+      "first": 5328,
+      "last": 9845,
+      "ends": [
+        9846
+      ],
+      "ii": 17.71372549019608,
+      "max_gap": 4149
+    },
+    "ops": [
+      [
+        53892,
+        "Flatten"
+      ],
+      [
+        53893,
+        "Flatten"
+      ]
+    ]
+  }
+]

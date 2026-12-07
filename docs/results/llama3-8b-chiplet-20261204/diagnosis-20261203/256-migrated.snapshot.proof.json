@@ -1,0 +1,32 @@
+{
+  "old_groups": 77239,
+  "kept_groups": 77234,
+  "replacement_groups": 39,
+  "rewired_nodes": [
+    17969,
+    126134,
+    126403,
+    126405,
+    128314,
+    128498,
+    128583,
+    129795,
+    129820,
+    140480
+  ],
+  "inserted_nodes": [
+    150646,
+    150647,
+    150648,
+    150649,
+    150650,
+    150651,
+    150652,
+    150653,
+    150654,
+    150655
+  ],
+  "no_identity_guard_bypass": true,
+  "old_snapshot_sha256": "128f24678540d1eb5f21027f398c60998f2809f63554abc767195535515b304c",
+  "new_identity_snapshot_sha256": "45fdbf7b1bbdbcbb6e7f9068971be9f20091b00593c39944151ae9d0c1c6ede1"
+}

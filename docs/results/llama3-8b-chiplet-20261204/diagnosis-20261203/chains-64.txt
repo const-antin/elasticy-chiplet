@@ -1,0 +1,303 @@
+
+CHAIN attention_scan
+9090 attention_scan 87,21,0,ComputeType_MMU [(51113, 'Map'), (55012, 'Bufferize')] PORT 0 {'count': 16, 'first': 6815, 'last': 6830, 'ends': [6832], 'ii': 1.0, 'max_gap': 1} SOURCE 9744
+9744 attention_scan 86,19,0,ComputeType_PMU [(4644, 'Bufferize'), (41455, 'TiledRetileStreamify')] PORT 1 {'count': 16, 'first': 6750, 'last': 6765, 'ends': [6767], 'ii': 1.0, 'max_gap': 1} SOURCE 9743
+9743 attention_scan 93,12,3,ComputeType_IO [(41453, 'Bufferize'), (41454, 'Flatten')] PORT 0 {'count': 8, 'first': 6708, 'last': 6715, 'ends': [6729], 'ii': 1.0, 'max_gap': 1} SOURCE 9504
+9504 attention_scan 92,13,0,ComputeType_PMU [(41449, 'Bufferize'), (41305, 'Promote'), (4634, 'Flatten'), (41414, 'Flatten'), (4635, 'Map')] PORT 1 {'count': 64, 'first': 6510, 'last': 6658, 'ends': [6684], 'ii': 2.3492063492063493, 'max_gap': 79} SOURCE 9503
+9503 attention_scan 91,12,2,ComputeType_IO [(4631, 'Bufferize')] PORT 0 {'count': 64, 'first': 6496, 'last': 6603, 'ends': [6665], 'ii': 1.6984126984126984, 'max_gap': 4} SOURCE 9083
+9083 attention_scan 89,20,0,ComputeType_PMU [(41227, 'Bufferize'), (41220, 'Select'), (51103, 'Map'), (51106, 'Map'), (4600, 'Broadcast'), (41125, 'Accum'), (41222, 'RepeatStatic'), (41223, 'Flatten'), (41224, 'Map'), (41225, 'Map'), (41226, 'Broadcast'), (4615, 'TakeLast')] PORT 3 {'count': 512, 'first': 5566, 'last': 6568, 'ends': [6570], 'ii': 1.9608610567514677, 'max_gap': 9} SOURCE 9305
+9305 attention_scan 89,21,0,ComputeType_MMU [(41120, 'Bufferize'), (4608, 'Map')] PORT 1 {'count': 512, 'first': 3905, 'last': 6556, 'ends': [6557], 'ii': 5.187866927592955, 'max_gap': 1650} SOURCE 628
+
+CHAIN residual_norm
+12441 residual_norm 5,85,0,ComputeType_MMU [(17028, 'Map'), (55654, 'Bufferize'), (55655, 'Bufferize')] PORT 2 {'count': 2, 'first': 11848, 'last': 11849, 'ends': [11850], 'ii': 1.0, 'max_gap': 1} SOURCE 11968
+11968 residual_norm 4,87,1,ComputeType_PMU [(16496, 'Bufferize'), (17026, 'Map')] PORT 1 {'count': 2, 'first': 11824, 'last': 11825, 'ends': [11826], 'ii': 1.0, 'max_gap': 1} SOURCE 12306
+12306 residual_norm 4,85,1,ComputeType_PMU [(26853, 'Promote'), (22784, 'Flatten'), (22785, 'Broadcast'), (44686, 'Flatten'), (44687, 'Flatten'), (44688, 'RepeatStatic'), (44689, 'RepeatStatic'), (44690, 'Flatten')] PORT 0 {'count': 1, 'first': 11801, 'last': 11801, 'ends': [11803], 'ii': None, 'max_gap': 0} SOURCE 12287
+12287 residual_norm 23,84,2,ComputeType_COMM [(22782, 'Broadcast')] PORT 0 {'count': 1, 'first': 11773, 'last': 11773, 'ends': [11775], 'ii': None, 'max_gap': 0} SOURCE 12222
+12222 residual_norm 13,88,2,ComputeType_PMU [(26852, 'Promote'), (22781, 'Flatten')] PORT 0 {'count': 1, 'first': 11744, 'last': 11744, 'ends': [11746], 'ii': None, 'max_gap': 0} SOURCE 12208
+12208 residual_norm 35,84,2,ComputeType_COMM [(22779, 'Broadcast')] PORT 0 {'count': 1, 'first': 11716, 'last': 11716, 'ends': [11718], 'ii': None, 'max_gap': 0} SOURCE 12153
+12153 residual_norm 27,86,1,ComputeType_PMU [(26851, 'Promote'), (22778, 'Flatten'), (55752, 'Bufferize')] PORT 1 {'count': 1, 'first': 11687, 'last': 11687, 'ends': [11689], 'ii': None, 'max_gap': 0} SOURCE 12131
+12131 residual_norm 39,90,2,ComputeType_PMU [(52800, 'Broadcast'), (44088, 'Flatten'), (44089, 'Flatten'), (44090, 'RepeatStatic'), (44091, 'RepeatStatic'), (44092, 'Flatten'), (44093, 'Flatten'), (44094, 'RepeatStatic')] PORT 0 {'count': 1, 'first': 11634, 'last': 11634, 'ends': [11636], 'ii': None, 'max_gap': 0} SOURCE 12132
+12132 residual_norm 47,84,1,ComputeType_COMM [(22764, 'Broadcast')] PORT 0 {'count': 1, 'first': 11614, 'last': 11614, 'ends': [11616], 'ii': None, 'max_gap': 0} SOURCE 12091
+12091 residual_norm 38,87,1,ComputeType_PMU [(26846, 'Promote'), (22763, 'Flatten')] PORT 0 {'count': 1, 'first': 11585, 'last': 11585, 'ends': [11587], 'ii': None, 'max_gap': 0} SOURCE 12070
+12070 residual_norm 47,72,1,ComputeType_COMM [(22761, 'Broadcast')] PORT 0 {'count': 1, 'first': 11557, 'last': 11557, 'ends': [11559], 'ii': None, 'max_gap': 0} SOURCE 12044
+12044 residual_norm 40,75,1,ComputeType_PMU [(26845, 'Promote'), (22760, 'Flatten')] PORT 0 {'count': 1, 'first': 11526, 'last': 11526, 'ends': [11528], 'ii': None, 'max_gap': 0} SOURCE 12030
+12030 residual_norm 47,60,1,ComputeType_COMM [(22758, 'Broadcast')] PORT 0 {'count': 1, 'first': 11496, 'last': 11496, 'ends': [11498], 'ii': None, 'max_gap': 0} SOURCE 12018
+12018 residual_norm 37,62,2,ComputeType_PMU [(26844, 'Promote'), (22757, 'Flatten')] PORT 0 {'count': 1, 'first': 11469, 'last': 11469, 'ends': [11471], 'ii': None, 'max_gap': 0} SOURCE 12010
+12010 residual_norm 47,48,1,ComputeType_COMM [(22755, 'Broadcast')] PORT 0 {'count': 1, 'first': 11443, 'last': 11443, 'ends': [11445], 'ii': None, 'max_gap': 0} SOURCE 12003
+12003 residual_norm 38,49,3,ComputeType_PMU [(26843, 'Promote'), (22754, 'Flatten')] PORT 0 {'count': 1, 'first': 11416, 'last': 11416, 'ends': [11418], 'ii': None, 'max_gap': 0} SOURCE 12002
+12002 residual_norm 47,36,1,ComputeType_COMM [(22752, 'Broadcast'), (52756, 'Broadcast')] PORT 0 {'count': 1, 'first': 11390, 'last': 11390, 'ends': [11392], 'ii': None, 'max_gap': 0} SOURCE 11999
+11999 residual_norm 41,44,1,ComputeType_PMU [(16689, 'Map'), (25433, 'Broadcast'), (43835, 'Flatten'), (43836, 'Flatten'), (43837, 'RepeatStatic'), (43838, 'RepeatStatic'), (43839, 'Flatten')] PORT 0 {'count': 1, 'first': 11351, 'last': 11351, 'ends': [11353], 'ii': None, 'max_gap': 0} SOURCE 11998
+11998 residual_norm 40,42,2,ComputeType_CU [(16688, 'Map')] PORT 0 {'count': 1, 'first': 11337, 'last': 11337, 'ends': [11339], 'ii': None, 'max_gap': 0} SOURCE 11997
+11997 residual_norm 39,40,1,ComputeType_PMU [(16686, 'Map'), (16687, 'Map')] PORT 0 {'count': 1, 'first': 11313, 'last': 11313, 'ends': [11315], 'ii': None, 'max_gap': 0} SOURCE 11994
+11994 residual_norm 38,40,1,ComputeType_CU [(16685, 'Map')] PORT 1 {'count': 1, 'first': 11303, 'last': 11303, 'ends': [11305], 'ii': None, 'max_gap': 0} SOURCE 11992
+11992 residual_norm 40,26,1,ComputeType_CU [(16681, 'Map')] PORT 0 {'count': 1, 'first': 11264, 'last': 11264, 'ends': [11266], 'ii': None, 'max_gap': 0} SOURCE 11991
+11991 residual_norm 40,13,3,ComputeType_PMU [(16680, 'Map'), (55760, 'Bufferize')] PORT 1 {'count': 1, 'first': 11214, 'last': 11214, 'ends': [11216], 'ii': None, 'max_gap': 0} SOURCE 11515
+11515 residual_norm 38,13,2,ComputeType_PMU [(16571, 'Map'), (16636, 'Map'), (16637, 'Map')] PORT 3 {'count': 1, 'first': 11191, 'last': 11191, 'ends': [11193], 'ii': None, 'max_gap': 0} SOURCE 11643
+11643 residual_norm 51,14,1,ComputeType_PMU [(43293, 'Accum'), (43294, 'RepeatStatic'), (43295, 'Map'), (43296, 'Accum'), (43297, 'RepeatStatic'), (43298, 'Map'), (16572, 'Map'), (16635, 'Map')] PORT 2 {'count': 1, 'first': 11144, 'last': 11144, 'ends': [11146], 'ii': None, 'max_gap': 0} SOURCE 11786
+11786 residual_norm 61,16,2,ComputeType_PMU [(43533, 'Accum'), (43534, 'RepeatStatic'), (43535, 'Map'), (43536, 'Accum'), (43537, 'RepeatStatic'), (43538, 'Map'), (16573, 'Map'), (16634, 'Map')] PORT 2 {'count': 1, 'first': 11095, 'last': 11095, 'ends': [11097], 'ii': None, 'max_gap': 0} SOURCE 11897
+11897 residual_norm 74,13,3,ComputeType_PMU [(43697, 'Accum'), (43698, 'RepeatStatic'), (43699, 'Map'), (43700, 'Accum'), (43701, 'RepeatStatic'), (43702, 'Map'), (16574, 'Map'), (16633, 'Map')] PORT 2 {'count': 1, 'first': 11048, 'last': 11048, 'ends': [11050], 'ii': None, 'max_gap': 0} SOURCE 11957
+11957 residual_norm 90,14,0,ComputeType_CU [(43788, 'Map'), (16575, 'Map')] PORT 1 {'count': 1, 'first': 11010, 'last': 11010, 'ends': [11012], 'ii': None, 'max_gap': 0} SOURCE 11956
+11956 residual_norm 91,13,0,ComputeType_MMU [(43785, 'Map'), (55764, 'Bufferize'), (55765, 'Bufferize')] PORT 2 {'count': 1, 'first': 10995, 'last': 10995, 'ends': [10997], 'ii': None, 'max_gap': 0} SOURCE 11955
+11955 residual_norm 91,12,3,ComputeType_IO [(43784, 'RepeatStatic')] PORT 0 {'count': 1, 'first': 10982, 'last': 10982, 'ends': [10984], 'ii': None, 'max_gap': 0} SOURCE 11898
+11898 residual_norm 92,13,1,ComputeType_PMU [(15852, 'Bufferize'), (25335, 'Broadcast'), (52738, 'Broadcast'), (16170, 'Map'), (43783, 'Accum')] PORT 0 {'count': 2, 'first': 10949, 'last': 10953, 'ends': [10954], 'ii': 4.0, 'max_gap': 4} SOURCE 11854
+11854 residual_norm 88,16,0,ComputeType_CU [(15694, 'Map')] PORT 0 {'count': 2, 'first': 10931, 'last': 10935, 'ends': [10936], 'ii': 4.0, 'max_gap': 4} SOURCE 4164
+4164 residual_norm 87,23,2,ComputeType_IO [(31087, 'PromoteOuter')] PORT 1 {'count': 1, 'first': 10909, 'last': 10909, 'ends': [10914], 'ii': None, 'max_gap': 0} SOURCE 4115
+4115 residual_norm 86,23,0,ComputeType_PMU [(14659, 'Flatten'), (31086, 'Rotate')] PORT 0 {'count': 2, 'first': 10885, 'last': 10887, 'ends': [10891], 'ii': 2.0, 'max_gap': 2} SOURCE 3952
+3952 residual_norm 85,22,0,ComputeType_PMU [(14657, 'StepParallelize'), (25788, 'Promote'), (25789, 'Promote')] PORT 0 {'count': 4, 'first': 10862, 'last': 10867, 'ends': [10868], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3738
+3738 residual_norm 85,20,0,ComputeType_PMU [(30435, 'Promote'), (14656, 'Flatten')] PORT 0 {'count': 4, 'first': 10839, 'last': 10844, 'ends': [10845], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3737
+3737 residual_norm 86,20,0,ComputeType_CU [(30434, 'Reshape')] PORT 0 {'count': 4, 'first': 10829, 'last': 10834, 'ends': [10835], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3736
+3736 residual_norm 87,18,0,ComputeType_PMU [(30432, 'Flatten'), (30433, 'Flatten')] PORT 0 {'count': 4, 'first': 10803, 'last': 10808, 'ends': [10809], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3634
+3634 residual_norm 87,16,0,ComputeType_PMU [(30386, 'Rotate'), (30387, 'PromoteOuter')] PORT 0 {'count': 4, 'first': 10779, 'last': 10784, 'ends': [10785], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3181
+3181 residual_norm 85,16,0,ComputeType_PMU [(25784, 'Promote'), (14642, 'Flatten'), (25785, 'Promote'), (14644, 'Flatten')] PORT 0 {'count': 4, 'first': 10756, 'last': 10761, 'ends': [10762], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3087
+3087 residual_norm 76,14,0,ComputeType_CU [(14637, 'StepParallelize')] PORT 0 {'count': 8, 'first': 10480, 'last': 10723, 'ends': [10724], 'ii': 34.714285714285715, 'max_gap': 208} SOURCE 2826
+2826 residual_norm 76,21,0,ComputeType_PMU [(28882, 'Reshape'), (28883, 'Promote'), (14636, 'Flatten')] PORT 0 {'count': 8, 'first': 10450, 'last': 10693, 'ends': [10694], 'ii': 34.714285714285715, 'max_gap': 208} SOURCE 2752
+2752 residual_norm 79,23,2,ComputeType_IO [(28815, 'PromoteOuter'), (28880, 'Flatten'), (28881, 'Flatten')] PORT 1 {'count': 4, 'first': 10431, 'last': 10672, 'ends': [10675], 'ii': 80.33333333333333, 'max_gap': 210} SOURCE 2638
+2638 residual_norm 79,22,0,ComputeType_PMU [(14604, 'Flatten'), (28814, 'Rotate')] PORT 0 {'count': 8, 'first': 10408, 'last': 10650, 'ends': [10652], 'ii': 34.57142857142857, 'max_gap': 208} SOURCE 2552
+2552 residual_norm 78,16,0,ComputeType_CU [(25775, 'Promote')] PORT 0 {'count': 8, 'first': 10388, 'last': 10630, 'ends': [10632], 'ii': 34.57142857142857, 'max_gap': 208} SOURCE 2343
+2343 residual_norm 73,16,0,ComputeType_PMU [(25774, 'Promote'), (14602, 'Flatten')] PORT 0 {'count': 8, 'first': 10362, 'last': 10604, 'ends': [10606], 'ii': 34.57142857142857, 'max_gap': 208} SOURCE 2278
+2278 residual_norm 62,13,0,ComputeType_PMU [(14595, 'StepParallelize')] PORT 0 {'count': 16, 'first': 10267, 'last': 10557, 'ends': [10558], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 2128
+2128 residual_norm 63,14,1,ComputeType_PMU [(27974, 'Reshape'), (27975, 'Promote'), (14594, 'Flatten')] PORT 0 {'count': 16, 'first': 10244, 'last': 10534, 'ends': [10535], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 2127
+2127 residual_norm 60,21,1,ComputeType_IO [(27973, 'Flatten')] PORT 0 {'count': 16, 'first': 10220, 'last': 10510, 'ends': [10511], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1936
+1936 residual_norm 61,20,0,ComputeType_PMU [(25753, 'Promote'), (14520, 'Flatten'), (27858, 'Rotate'), (27859, 'PromoteOuter'), (27972, 'Flatten')] PORT 0 {'count': 16, 'first': 10195, 'last': 10485, 'ends': [10487], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1859
+1859 residual_norm 60,17,3,ComputeType_IO [(25752, 'Promote'), (14518, 'Flatten')] PORT 0 {'count': 16, 'first': 10177, 'last': 10467, 'ends': [10469], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1771
+1771 residual_norm 49,12,0,ComputeType_IO [(25751, 'Promote'), (14516, 'Flatten')] PORT 0 {'count': 16, 'first': 10141, 'last': 10431, 'ends': [10433], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1753
+1753 residual_norm 36,13,1,ComputeType_IO [(14507, 'StepParallelize')] PORT 0 {'count': 32, 'first': 10023, 'last': 10399, 'ends': [10400], 'ii': 12.129032258064516, 'max_gap': 208} SOURCE 1730
+1730 residual_norm 38,18,0,ComputeType_CU [(14506, 'Flatten')] PORT 0 {'count': 32, 'first': 10007, 'last': 10383, 'ends': [10384], 'ii': 12.129032258064516, 'max_gap': 208} SOURCE 1707
+1707 residual_norm 40,19,0,ComputeType_PMU [(27289, 'Flatten'), (27290, 'Reshape'), (27291, 'Promote')] PORT 0 {'count': 32, 'first': 9981, 'last': 10357, 'ends': [10358], 'ii': 12.129032258064516, 'max_gap': 208} SOURCE 1687
+1687 residual_norm 40,21,0,ComputeType_PMU [(27268, 'Rotate'), (27269, 'PromoteOuter'), (27288, 'Flatten')] PORT 0 {'count': 32, 'first': 9956, 'last': 10333, 'ends': [10334], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1663
+1663 residual_norm 42,21,0,ComputeType_PMU [(14344, 'Flatten')] PORT 0 {'count': 32, 'first': 9933, 'last': 10310, 'ends': [10311], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1649
+1649 residual_norm 42,20,0,ComputeType_CU [(25705, 'Promote')] PORT 0 {'count': 32, 'first': 9923, 'last': 10300, 'ends': [10301], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1640
+1640 residual_norm 42,18,0,ComputeType_CU [(14342, 'Flatten')] PORT 0 {'count': 32, 'first': 9910, 'last': 10287, 'ends': [10288], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1629
+1629 residual_norm 42,16,0,ComputeType_CU [(25704, 'Promote')] PORT 0 {'count': 32, 'first': 9899, 'last': 10276, 'ends': [10277], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1622
+1622 residual_norm 43,0,0,ComputeType_IO [(14337, 'StepParallelize'), (25703, 'Promote'), (14339, 'Flatten')] PORT 0 {'count': 64, 'first': 9738, 'last': 10227, 'ends': [10228], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1616
+1616 residual_norm 44,2,0,ComputeType_CU [(14336, 'Flatten')] PORT 0 {'count': 64, 'first': 9726, 'last': 10215, 'ends': [10216], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1607
+1607 residual_norm 45,2,0,ComputeType_PMU [(27191, 'Flatten'), (27192, 'Reshape'), (27193, 'Promote')] PORT 0 {'count': 64, 'first': 9704, 'last': 10193, 'ends': [10194], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1606
+1606 residual_norm 46,2,0,ComputeType_CU [(27190, 'Flatten')] PORT 0 {'count': 64, 'first': 9694, 'last': 10183, 'ends': [10184], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1599
+1599 residual_norm 45,0,2,ComputeType_IO [(14328, 'Flatten'), (27182, 'Rotate'), (27183, 'PromoteOuter')] PORT 0 {'count': 64, 'first': 9678, 'last': 9907, 'ends': [10168], 'ii': 3.634920634920635, 'max_gap': 41} SOURCE 1591
+1591 residual_norm 36,1,0,ComputeType_IO [(25699, 'Promote'), (14326, 'Flatten'), (25700, 'Promote')] PORT 0 {'count': 64, 'first': 9654, 'last': 9883, 'ends': [10144], 'ii': 3.634920634920635, 'max_gap': 41} SOURCE 1589
+1589 residual_norm 38,14,0,ComputeType_CU [(14324, 'StepParallelize')] PORT 0 {'count': 128, 'first': 9579, 'last': 10105, 'ends': [10107], 'ii': 4.141732283464567, 'max_gap': 48} SOURCE 1587
+1587 residual_norm 39,12,1,ComputeType_IO [(27169, 'Promote'), (14323, 'Flatten')] PORT 0 {'count': 128, 'first': 9564, 'last': 9877, 'ends': [9925], 'ii': 2.4645669291338583, 'max_gap': 41} SOURCE 1586
+1586 residual_norm 42,14,0,ComputeType_CU [(27168, 'Reshape')] PORT 0 {'count': 128, 'first': 9550, 'last': 9756, 'ends': [9757], 'ii': 1.6220472440944882, 'max_gap': 41} SOURCE 1582
+1582 residual_norm 42,17,0,ComputeType_PMU [(27162, 'Rotate'), (27163, 'PromoteOuter'), (27166, 'Flatten'), (27167, 'Flatten')] PORT 0 {'count': 128, 'first': 9525, 'last': 9652, 'ends': [9653], 'ii': 1.0, 'max_gap': 1} SOURCE 1580
+1580 residual_norm 38,20,0,ComputeType_CU [(14313, 'Flatten')] PORT 0 {'count': 128, 'first': 9507, 'last': 9634, 'ends': [9635], 'ii': 1.0, 'max_gap': 1} SOURCE 1571
+1571 residual_norm 37,14,1,ComputeType_PMU [(25694, 'Promote'), (14311, 'Flatten'), (25695, 'Promote')] PORT 0 {'count': 128, 'first': 9477, 'last': 9604, 'ends': [9605], 'ii': 1.0, 'max_gap': 1} SOURCE 1568
+1568 residual_norm 38,30,0,ComputeType_CU [(14309, 'Flatten')] PORT 0 {'count': 128, 'first': 9297, 'last': 9566, 'ends': [9567], 'ii': 2.1181102362204722, 'max_gap': 143} SOURCE 1565
+1565 residual_norm 39,28,0,ComputeType_PMU [(25693, 'Promote')] PORT 0 {'count': 128, 'first': 9273, 'last': 9520, 'ends': [9526], 'ii': 1.9448818897637796, 'max_gap': 121} SOURCE 1561
+1561 residual_norm 38,37,1,ComputeType_PMU [(14306, 'Flatten'), (14307, 'StepParallelize')] PORT 0 {'count': 256, 'first': 9133, 'last': 9476, 'ends': [9477], 'ii': 1.3450980392156864, 'max_gap': 83} SOURCE 1560
+1560 residual_norm 38,42,0,ComputeType_CU [(27151, 'Promote')] PORT 0 {'count': 256, 'first': 9102, 'last': 9440, 'ends': [9441], 'ii': 1.3254901960784313, 'max_gap': 67} SOURCE 1559
+1559 residual_norm 36,43,1,ComputeType_IO [(27148, 'Flatten'), (27149, 'Flatten'), (27150, 'Reshape')] PORT 0 {'count': 256, 'first': 9077, 'last': 9371, 'ends': [9372], 'ii': 1.1529411764705881, 'max_gap': 35} SOURCE 1578
+1578 input_norm 39,41,0,ComputeType_MMU [(27159, 'Accum'), (54179, 'Bufferize')] PORT 1 {'count': 128, 'first': 895, 'last': 1023, 'ends': [1024], 'ii': 1.0078740157480315, 'max_gap': 2} SOURCE 1570
+1570 input_norm 39,44,0,ComputeType_PMU [(27155, 'PromoteOuter'), (23790, 'Broadcast'), (21, 'Map')] PORT 1 {'count': 64, 'first': 869, 'last': 995, 'ends': [998], 'ii': 2.0, 'max_gap': 2} SOURCE 1563
+1563 input_norm 40,43,0,ComputeType_PMU [(14, 'StepParallelize'), (15, 'Printer'), (25676, 'Promote'), (17, 'Flatten'), (27154, 'Rotate')] PORT 0 {'count': 256, 'first': 717, 'last': 972, 'ends': [974], 'ii': 1.0, 'max_gap': 1} SOURCE 1558
+1558 input_norm 41,38,1,ComputeType_PMU [(27147, 'Promote'), (13, 'Flatten')] PORT 0 {'count': 256, 'first': 688, 'last': 943, 'ends': [945], 'ii': 1.0, 'max_gap': 1} SOURCE 1557
+1557 input_norm 41,36,3,ComputeType_IO [(27144, 'Flatten'), (27145, 'Flatten'), (27146, 'Reshape')] PORT 0 {'count': 256, 'first': 674, 'last': 929, 'ends': [931], 'ii': 1.0, 'max_gap': 1} SOURCE 0
+
+CHAIN mlp_gate_up
+12869 mlp_gate_up 31,41,1,ComputeType_MMU [(18195, 'Map'), (45452, 'Accum'), (55798, 'Bufferize'), (55799, 'Bufferize')] PORT 2 {'count': 1792, 'first': 14215, 'last': 18688, 'ends': [18690], 'ii': 2.4974874371859297, 'max_gap': 14} SOURCE 12868
+12868 mlp_gate_up 24,41,5,ComputeType_IO [(45447, 'Bufferize')] PORT 0 {'count': 256, 'first': 13196, 'last': 14180, 'ends': [14181], 'ii': 3.8588235294117648, 'max_gap': 100} SOURCE 12847
+12847 mlp_gate_up 24,39,3,ComputeType_IO [(52839, 'Broadcast')] PORT 0 {'count': 256, 'first': 13182, 'last': 14160, 'ends': [14161], 'ii': 3.835294117647059, 'max_gap': 100} SOURCE 12848
+12848 mlp_gate_up 35,36,3,ComputeType_COMM [(23209, 'Broadcast')] PORT 0 {'count': 256, 'first': 13167, 'last': 14129, 'ends': [14132], 'ii': 3.772549019607843, 'max_gap': 101} SOURCE 12835
+12835 mlp_gate_up 25,36,3,ComputeType_IO [(27020, 'Promote'), (23208, 'Flatten')] PORT 0 {'count': 256, 'first': 13151, 'last': 14113, 'ends': [14116], 'ii': 3.772549019607843, 'max_gap': 102} SOURCE 12822
+12822 mlp_gate_up 47,36,2,ComputeType_COMM [(23098, 'Broadcast'), (52828, 'Broadcast')] PORT 0 {'count': 256, 'first': 13125, 'last': 13989, 'ends': [13990], 'ii': 3.388235294117647, 'max_gap': 103} SOURCE 12816
+12816 mlp_gate_up 39,40,2,ComputeType_PMU [(45381, 'Bufferize'), (45358, 'Flatten'), (45359, 'Flatten'), (45360, 'Promote'), (45361, 'Rotate'), (45362, 'PromoteOuter'), (25434, 'Broadcast')] PORT 1 {'count': 256, 'first': 13093, 'last': 13953, 'ends': [13958], 'ii': 3.372549019607843, 'max_gap': 103} SOURCE 12815
+12815 mlp_gate_up 38,39,1,ComputeType_PMU [(26943, 'Promote'), (26983, 'Promote'), (23017, 'Flatten'), (23097, 'Flatten'), (18083, 'Flatten'), (18085, 'Flatten'), (18086, 'StepDeparallelize'), (45355, 'TiledReshape')] PORT 1 {'count': 128, 'first': 13422, 'last': 13930, 'ends': [13935], 'ii': 4.0, 'max_gap': 4} SOURCE 12814
+12814 mlp_gate_up 36,39,4,ComputeType_IO [(27129, 'Promote'), (23746, 'Flatten'), (23747, 'StepParallelize')] PORT 0 {'count': 256, 'first': 13056, 'last': 13916, 'ends': [13920], 'ii': 3.372549019607843, 'max_gap': 103} SOURCE 12812
+12812 mlp_gate_up 24,45,3,ComputeType_IO [(26942, 'Promote'), (23015, 'Flatten'), (23744, 'StepDeparallelize')] PORT 1 {'count': 128, 'first': 13364, 'last': 13872, 'ends': [13876], 'ii': 4.0, 'max_gap': 4} SOURCE 12813
+12813 mlp_gate_up 25,47,3,ComputeType_IO [(26982, 'Promote'), (23095, 'Flatten')] PORT 0 {'count': 128, 'first': 13349, 'last': 13857, 'ends': [13861], 'ii': 4.0, 'max_gap': 4} SOURCE 12811
+12811 mlp_gate_up 24,43,4,ComputeType_IO [(23738, 'Flatten'), (23739, 'StepParallelize')] PORT 0 {'count': 256, 'first': 12998, 'last': 13840, 'ends': [13844], 'ii': 3.3019607843137253, 'max_gap': 103} SOURCE 12810
+12810 mlp_gate_up 26,42,1,ComputeType_CU [(27127, 'Promote')] PORT 0 {'count': 256, 'first': 12984, 'last': 13826, 'ends': [13830], 'ii': 3.3019607843137253, 'max_gap': 103} SOURCE 12808
+12808 mlp_gate_up 15,36,2,ComputeType_IO [(26941, 'Promote'), (23013, 'Flatten'), (23736, 'StepDeparallelize')] PORT 1 {'count': 128, 'first': 13275, 'last': 13563, 'ends': [13567], 'ii': 2.267716535433071, 'max_gap': 5} SOURCE 12809
+12809 mlp_gate_up 12,43,4,ComputeType_IO [(26981, 'Promote'), (23093, 'Flatten')] PORT 0 {'count': 128, 'first': 13251, 'last': 13539, 'ends': [13543], 'ii': 2.267716535433071, 'max_gap': 4} SOURCE 12807
+12807 mlp_gate_up 12,37,4,ComputeType_IO [(27125, 'Promote'), (23730, 'Flatten'), (23731, 'StepParallelize')] PORT 0 {'count': 256, 'first': 12927, 'last': 13519, 'ends': [13523], 'ii': 2.3215686274509806, 'max_gap': 103} SOURCE 12803
+12803 mlp_gate_up 1,36,3,ComputeType_IO [(26940, 'Promote'), (23011, 'Flatten'), (23728, 'StepDeparallelize')] PORT 1 {'count': 128, 'first': 13089, 'last': 13326, 'ends': [13327], 'ii': 1.8661417322834646, 'max_gap': 104} SOURCE 12806
+12806 mlp_gate_up 0,37,2,ComputeType_IO [(26980, 'Promote'), (23091, 'Flatten')] PORT 0 {'count': 128, 'first': 13075, 'last': 13290, 'ends': [13291], 'ii': 1.6929133858267718, 'max_gap': 41} SOURCE 12805
+12805 mlp_gate_up 1,48,3,ComputeType_IO [(26979, 'Promote'), (23089, 'Flatten')] PORT 0 {'count': 128, 'first': 13042, 'last': 13185, 'ends': [13186], 'ii': 1.125984251968504, 'max_gap': 16} SOURCE 12804
+12804 mlp_gate_up 1,62,4,ComputeType_PMU [(26978, 'Promote'), (23087, 'Flatten')] PORT 0 {'count': 128, 'first': 12999, 'last': 13142, 'ends': [13143], 'ii': 1.125984251968504, 'max_gap': 16} SOURCE 12802
+12802 mlp_gate_up 1,76,2,ComputeType_PMU [(45348, 'Flatten'), (45349, 'Flatten'), (45350, 'Promote'), (45353, 'Rotate'), (45354, 'PromoteOuter')] PORT 0 {'count': 128, 'first': 12950, 'last': 13093, 'ends': [13095], 'ii': 1.125984251968504, 'max_gap': 16} SOURCE 12799
+12799 mlp_gate_up 2,75,1,ComputeType_PMU [(45340, 'TiledReshape')] PORT 0 {'count': 128, 'first': 12927, 'last': 13070, 'ends': [13072], 'ii': 1.125984251968504, 'max_gap': 16} SOURCE 12797
+12797 mlp_gate_up 1,74,0,ComputeType_PMU [(18077, 'Flatten'), (18078, 'StepDeparallelize')] PORT 0 {'count': 64, 'first': 12955, 'last': 13047, 'ends': [13048], 'ii': 1.4603174603174602, 'max_gap': 29} SOURCE 12795
+12795 mlp_gate_up 3,84,3,ComputeType_IO [(45334, 'Promote'), (45337, 'Rotate'), (45338, 'PromoteOuter')] PORT 0 {'count': 64, 'first': 12918, 'last': 12981, 'ends': [12986], 'ii': 1.0, 'max_gap': 1} SOURCE 12794
+12794 mlp_gate_up 5,84,3,ComputeType_IO [(45332, 'Flatten'), (45333, 'Flatten')] PORT 0 {'count': 64, 'first': 12904, 'last': 12967, 'ends': [12972], 'ii': 1.0, 'max_gap': 1} SOURCE 12791
+12791 mlp_gate_up 6,85,2,ComputeType_PMU [(18069, 'Flatten'), (18070, 'StepDeparallelize'), (45324, 'TiledReshape')] PORT 0 {'count': 32, 'first': 12900, 'last': 12944, 'ends': [12945], 'ii': 1.4193548387096775, 'max_gap': 14} SOURCE 12785
+12785 mlp_gate_up 4,87,2,ComputeType_PMU [(26977, 'Promote'), (23085, 'Flatten')] PORT 0 {'count': 32, 'first': 12875, 'last': 12906, 'ends': [12910], 'ii': 1.0, 'max_gap': 1} SOURCE 12781
+12781 mlp_gate_up 4,86,2,ComputeType_CU [(23775, 'StepParallelize')] PORT 0 {'count': 64, 'first': 12833, 'last': 12896, 'ends': [12900], 'ii': 1.0, 'max_gap': 1} SOURCE 12777
+12777 mlp_gate_up 0,85,6,ComputeType_IO [(27136, 'Promote'), (23774, 'Flatten')] PORT 0 {'count': 64, 'first': 12816, 'last': 12879, 'ends': [12883], 'ii': 1.0, 'max_gap': 1} SOURCE 12770
+12770 mlp_gate_up 18,85,0,ComputeType_PMU [(26976, 'Promote'), (23083, 'Flatten'), (23772, 'StepDeparallelize')] PORT 0 {'count': 32, 'first': 12801, 'last': 12832, 'ends': [12836], 'ii': 1.0, 'max_gap': 1} SOURCE 12765
+12765 mlp_gate_up 17,84,2,ComputeType_IO [(23779, 'StepParallelize'), (26968, 'Promote'), (23067, 'Flatten')] PORT 0 {'count': 64, 'first': 12755, 'last': 12818, 'ends': [12821], 'ii': 1.0, 'max_gap': 1} SOURCE 12763
+12763 mlp_gate_up 16,86,1,ComputeType_CU [(23778, 'Flatten')] PORT 0 {'count': 64, 'first': 12743, 'last': 12806, 'ends': [12809], 'ii': 1.0, 'max_gap': 1} SOURCE 12760
+12760 mlp_gate_up 14,86,3,ComputeType_CU [(27137, 'Promote')] PORT 0 {'count': 64, 'first': 12732, 'last': 12795, 'ends': [12798], 'ii': 1.0, 'max_gap': 1} SOURCE 12753
+12753 mlp_gate_up 25,88,3,ComputeType_PMU [(26967, 'Promote'), (26975, 'Promote'), (23065, 'Flatten'), (23081, 'Flatten'), (23776, 'StepDeparallelize')] PORT 1 {'count': 32, 'first': 12716, 'last': 12747, 'ends': [12750], 'ii': 1.0, 'max_gap': 1} SOURCE 12751
+12751 mlp_gate_up 27,88,1,ComputeType_PMU [(23783, 'StepParallelize')] PORT 0 {'count': 64, 'first': 12661, 'last': 12724, 'ends': [12726], 'ii': 1.0, 'max_gap': 1} SOURCE 12750
+12750 mlp_gate_up 26,87,3,ComputeType_PMU [(23782, 'Flatten')] PORT 0 {'count': 64, 'first': 12638, 'last': 12701, 'ends': [12703], 'ii': 1.0, 'max_gap': 1} SOURCE 12746
+12746 mlp_gate_up 26,88,1,ComputeType_CU [(27138, 'Promote')] PORT 0 {'count': 64, 'first': 12628, 'last': 12691, 'ends': [12693], 'ii': 1.0, 'max_gap': 1} SOURCE 12742
+12742 mlp_gate_up 38,91,1,ComputeType_PMU [(26974, 'Promote'), (23063, 'Flatten'), (23079, 'Flatten'), (23780, 'StepDeparallelize')] PORT 0 {'count': 32, 'first': 12534, 'last': 12635, 'ends': [12636], 'ii': 3.2580645161290325, 'max_gap': 71} SOURCE 15241
+15241 mlp_gate_up 36,91,4,ComputeType_IO [(48686, 'Bufferize')] PORT 0 {'count': 32, 'first': 12520, 'last': 12553, 'ends': [12587], 'ii': 1.064516129032258, 'max_gap': 2} SOURCE 12733
+12733 mlp_gate_up 37,92,0,ComputeType_PMU [(27139, 'Promote'), (23786, 'Flatten'), (23787, 'StepParallelize')] PORT 0 {'count': 64, 'first': 12497, 'last': 12562, 'ends': [12564], 'ii': 1.0317460317460319, 'max_gap': 2} SOURCE 12727
+12727 mlp_gate_up 49,90,3,ComputeType_PMU [(23061, 'Flatten'), (23784, 'StepDeparallelize')] PORT 0 {'count': 32, 'first': 12284, 'last': 12505, 'ends': [12506], 'ii': 7.129032258064516, 'max_gap': 191} SOURCE 12722
+12722 mlp_gate_up 50,90,0,ComputeType_CU [(26965, 'Promote')] PORT 0 {'count': 32, 'first': 12274, 'last': 12377, 'ends': [12378], 'ii': 3.3225806451612905, 'max_gap': 66} SOURCE 12718
+12718 mlp_gate_up 50,73,3,ComputeType_PMU [(45288, 'Flatten'), (45289, 'Promote'), (45295, 'Rotate'), (45296, 'PromoteOuter')] PORT 0 {'count': 32, 'first': 12221, 'last': 12325, 'ends': [12327], 'ii': 3.3548387096774195, 'max_gap': 66} SOURCE 12702
+12702 mlp_gate_up 51,74,2,ComputeType_PMU [(23059, 'Flatten'), (17941, 'Flatten'), (17942, 'StepDeparallelize'), (45283, 'TiledReshape'), (45287, 'Flatten')] PORT 0 {'count': 16, 'first': 12282, 'last': 12302, 'ends': [12303], 'ii': 1.3333333333333333, 'max_gap': 2} SOURCE 12695
+12695 mlp_gate_up 50,76,0,ComputeType_CU [(26964, 'Promote')] PORT 0 {'count': 16, 'first': 12270, 'last': 12290, 'ends': [12291], 'ii': 1.3333333333333333, 'max_gap': 2} SOURCE 12690
+12690 mlp_gate_up 61,72,4,ComputeType_IO [(23057, 'Flatten')] PORT 0 {'count': 16, 'first': 12233, 'last': 12253, 'ends': [12254], 'ii': 1.3333333333333333, 'max_gap': 2} SOURCE 12683
+12683 mlp_gate_up 61,74,5,ComputeType_PMU [(26963, 'Promote')] PORT 0 {'count': 16, 'first': 12210, 'last': 12230, 'ends': [12231], 'ii': 1.3333333333333333, 'max_gap': 2} SOURCE 12670
+12670 mlp_gate_up 79,74,0,ComputeType_PMU [(45223, 'Promote'), (45232, 'Rotate'), (45233, 'PromoteOuter')] PORT 0 {'count': 16, 'first': 12155, 'last': 12175, 'ends': [12177], 'ii': 1.3333333333333333, 'max_gap': 2} SOURCE 12661
+12661 mlp_gate_up 79,76,2,ComputeType_PMU [(45212, 'TiledReshape'), (45221, 'Flatten'), (45222, 'Flatten')] PORT 0 {'count': 16, 'first': 12132, 'last': 12152, 'ends': [12154], 'ii': 1.3333333333333333, 'max_gap': 2} SOURCE 12638
+12638 mlp_gate_up 72,77,5,ComputeType_IO [(17933, 'Flatten'), (17934, 'StepDeparallelize')] PORT 0 {'count': 8, 'first': 12021, 'last': 12130, 'ends': [12131], 'ii': 15.571428571428571, 'max_gap': 85} SOURCE 12621
+12621 mlp_gate_up 86,82,0,ComputeType_CU [(45160, 'PromoteOuter')] PORT 1 {'count': 4, 'first': 11975, 'last': 12066, 'ends': [12069], 'ii': 30.333333333333332, 'max_gap': 86} SOURCE 12611
+12611 mlp_gate_up 85,83,3,ComputeType_IO [(45131, 'Promote'), (45159, 'Rotate')] PORT 0 {'count': 8, 'first': 11948, 'last': 12052, 'ends': [12054], 'ii': 14.857142857142858, 'max_gap': 85} SOURCE 12610
+12610 mlp_gate_up 86,80,1,ComputeType_CU [(45130, 'Flatten')] PORT 0 {'count': 8, 'first': 11935, 'last': 12039, 'ends': [12041], 'ii': 14.857142857142858, 'max_gap': 85} SOURCE 12601
+12601 mlp_gate_up 86,77,0,ComputeType_PMU [(45116, 'TiledReshape'), (45129, 'Flatten')] PORT 0 {'count': 8, 'first': 11909, 'last': 12013, 'ends': [12015], 'ii': 14.857142857142858, 'max_gap': 85} SOURCE 12575
+12575 mlp_gate_up 84,77,3,ComputeType_IO [(17925, 'Flatten'), (17926, 'StepDeparallelize')] PORT 0 {'count': 4, 'first': 11996, 'last': 11999, 'ends': [12000], 'ii': 1.0, 'max_gap': 1} SOURCE 12557
+12557 mlp_gate_up 90,77,2,ComputeType_PMU [(45027, 'Rotate'), (45028, 'PromoteOuter')] PORT 0 {'count': 4, 'first': 11968, 'last': 11971, 'ends': [11972], 'ii': 1.0, 'max_gap': 1} SOURCE 12533
+12533 mlp_gate_up 89,72,5,ComputeType_IO [(44981, 'Flatten'), (44982, 'Flatten'), (44983, 'Promote')] PORT 0 {'count': 4, 'first': 11915, 'last': 11926, 'ends': [11928], 'ii': 3.6666666666666665, 'max_gap': 9} SOURCE 12475
+12475 mlp_gate_up 90,73,2,ComputeType_PMU [(17915, 'Flatten'), (17918, 'StepDeparallelize'), (44951, 'TiledReshape')] PORT 1 {'count': 2, 'first': 11902, 'last': 11903, 'ends': [11904], 'ii': 1.0, 'max_gap': 1} SOURCE 12476
+12476 mlp_gate_up 88,76,0,ComputeType_CU [(17917, 'Flatten')] PORT 0 {'count': 2, 'first': 11830, 'last': 11831, 'ends': [11833], 'ii': 1.0, 'max_gap': 1} SOURCE 12443
+12443 residual_norm 89,73,2,ComputeType_MMU [(17025, 'Map'), (55656, 'Bufferize'), (55657, 'Bufferize')] PORT 2 {'count': 2, 'first': 11797, 'last': 11798, 'ends': [11799], 'ii': 1.0, 'max_gap': 1} SOURCE 11972
+11972 residual_norm 93,77,1,ComputeType_MMU [(16492, 'Bufferize'), (17023, 'Map'), (55749, 'Bufferize')] PORT 2 {'count': 2, 'first': 11776, 'last': 11777, 'ends': [11778], 'ii': 1.0, 'max_gap': 1} SOURCE 12309
+12309 residual_norm 90,73,1,ComputeType_PMU [(26857, 'Promote'), (22796, 'Flatten'), (22797, 'Broadcast'), (44703, 'Flatten'), (44704, 'Flatten'), (44705, 'RepeatStatic'), (44706, 'RepeatStatic')] PORT 0 {'count': 1, 'first': 11746, 'last': 11746, 'ends': [11748], 'ii': None, 'max_gap': 0} SOURCE 12288
+12288 residual_norm 83,72,2,ComputeType_COMM [(22794, 'Broadcast')] PORT 0 {'count': 1, 'first': 11716, 'last': 11716, 'ends': [11718], 'ii': None, 'max_gap': 0} SOURCE 12224
+12224 residual_norm 73,74,2,ComputeType_PMU [(26856, 'Promote'), (22793, 'Flatten'), (55693, 'Bufferize')] PORT 1 {'count': 1, 'first': 11689, 'last': 11689, 'ends': [11691], 'ii': None, 'max_gap': 0} SOURCE 12209
+12209 residual_norm 71,72,2,ComputeType_COMM [(22791, 'Broadcast')] PORT 0 {'count': 1, 'first': 11663, 'last': 11663, 'ends': [11665], 'ii': None, 'max_gap': 0} SOURCE 12154
+12154 residual_norm 61,74,4,ComputeType_PMU [(26855, 'Promote'), (22790, 'Flatten')] PORT 0 {'count': 1, 'first': 11636, 'last': 11636, 'ends': [11638], 'ii': None, 'max_gap': 0} SOURCE 12133
+12133 residual_norm 59,72,1,ComputeType_COMM [(22788, 'Broadcast')] PORT 0 {'count': 1, 'first': 11610, 'last': 11610, 'ends': [11612], 'ii': None, 'max_gap': 0} SOURCE 12092
+12092 residual_norm 49,74,1,ComputeType_PMU [(26854, 'Promote'), (22787, 'Flatten')] PORT 0 {'count': 1, 'first': 11583, 'last': 11583, 'ends': [11585], 'ii': None, 'max_gap': 0} SOURCE 12070
+12070 residual_norm 47,72,1,ComputeType_COMM [(22761, 'Broadcast')] PORT 0 {'count': 1, 'first': 11557, 'last': 11557, 'ends': [11559], 'ii': None, 'max_gap': 0} SOURCE 12044
+12044 residual_norm 40,75,1,ComputeType_PMU [(26845, 'Promote'), (22760, 'Flatten')] PORT 0 {'count': 1, 'first': 11526, 'last': 11526, 'ends': [11528], 'ii': None, 'max_gap': 0} SOURCE 12030
+12030 residual_norm 47,60,1,ComputeType_COMM [(22758, 'Broadcast')] PORT 0 {'count': 1, 'first': 11496, 'last': 11496, 'ends': [11498], 'ii': None, 'max_gap': 0} SOURCE 12018
+12018 residual_norm 37,62,2,ComputeType_PMU [(26844, 'Promote'), (22757, 'Flatten')] PORT 0 {'count': 1, 'first': 11469, 'last': 11469, 'ends': [11471], 'ii': None, 'max_gap': 0} SOURCE 12010
+12010 residual_norm 47,48,1,ComputeType_COMM [(22755, 'Broadcast')] PORT 0 {'count': 1, 'first': 11443, 'last': 11443, 'ends': [11445], 'ii': None, 'max_gap': 0} SOURCE 12003
+12003 residual_norm 38,49,3,ComputeType_PMU [(26843, 'Promote'), (22754, 'Flatten')] PORT 0 {'count': 1, 'first': 11416, 'last': 11416, 'ends': [11418], 'ii': None, 'max_gap': 0} SOURCE 12002
+12002 residual_norm 47,36,1,ComputeType_COMM [(22752, 'Broadcast'), (52756, 'Broadcast')] PORT 0 {'count': 1, 'first': 11390, 'last': 11390, 'ends': [11392], 'ii': None, 'max_gap': 0} SOURCE 11999
+11999 residual_norm 41,44,1,ComputeType_PMU [(16689, 'Map'), (25433, 'Broadcast'), (43835, 'Flatten'), (43836, 'Flatten'), (43837, 'RepeatStatic'), (43838, 'RepeatStatic'), (43839, 'Flatten')] PORT 0 {'count': 1, 'first': 11351, 'last': 11351, 'ends': [11353], 'ii': None, 'max_gap': 0} SOURCE 11998
+11998 residual_norm 40,42,2,ComputeType_CU [(16688, 'Map')] PORT 0 {'count': 1, 'first': 11337, 'last': 11337, 'ends': [11339], 'ii': None, 'max_gap': 0} SOURCE 11997
+11997 residual_norm 39,40,1,ComputeType_PMU [(16686, 'Map'), (16687, 'Map')] PORT 0 {'count': 1, 'first': 11313, 'last': 11313, 'ends': [11315], 'ii': None, 'max_gap': 0} SOURCE 11994
+11994 residual_norm 38,40,1,ComputeType_CU [(16685, 'Map')] PORT 1 {'count': 1, 'first': 11303, 'last': 11303, 'ends': [11305], 'ii': None, 'max_gap': 0} SOURCE 11992
+11992 residual_norm 40,26,1,ComputeType_CU [(16681, 'Map')] PORT 0 {'count': 1, 'first': 11264, 'last': 11264, 'ends': [11266], 'ii': None, 'max_gap': 0} SOURCE 11991
+11991 residual_norm 40,13,3,ComputeType_PMU [(16680, 'Map'), (55760, 'Bufferize')] PORT 1 {'count': 1, 'first': 11214, 'last': 11214, 'ends': [11216], 'ii': None, 'max_gap': 0} SOURCE 11515
+11515 residual_norm 38,13,2,ComputeType_PMU [(16571, 'Map'), (16636, 'Map'), (16637, 'Map')] PORT 3 {'count': 1, 'first': 11191, 'last': 11191, 'ends': [11193], 'ii': None, 'max_gap': 0} SOURCE 11643
+11643 residual_norm 51,14,1,ComputeType_PMU [(43293, 'Accum'), (43294, 'RepeatStatic'), (43295, 'Map'), (43296, 'Accum'), (43297, 'RepeatStatic'), (43298, 'Map'), (16572, 'Map'), (16635, 'Map')] PORT 2 {'count': 1, 'first': 11144, 'last': 11144, 'ends': [11146], 'ii': None, 'max_gap': 0} SOURCE 11786
+11786 residual_norm 61,16,2,ComputeType_PMU [(43533, 'Accum'), (43534, 'RepeatStatic'), (43535, 'Map'), (43536, 'Accum'), (43537, 'RepeatStatic'), (43538, 'Map'), (16573, 'Map'), (16634, 'Map')] PORT 2 {'count': 1, 'first': 11095, 'last': 11095, 'ends': [11097], 'ii': None, 'max_gap': 0} SOURCE 11897
+11897 residual_norm 74,13,3,ComputeType_PMU [(43697, 'Accum'), (43698, 'RepeatStatic'), (43699, 'Map'), (43700, 'Accum'), (43701, 'RepeatStatic'), (43702, 'Map'), (16574, 'Map'), (16633, 'Map')] PORT 2 {'count': 1, 'first': 11048, 'last': 11048, 'ends': [11050], 'ii': None, 'max_gap': 0} SOURCE 11957
+11957 residual_norm 90,14,0,ComputeType_CU [(43788, 'Map'), (16575, 'Map')] PORT 1 {'count': 1, 'first': 11010, 'last': 11010, 'ends': [11012], 'ii': None, 'max_gap': 0} SOURCE 11956
+11956 residual_norm 91,13,0,ComputeType_MMU [(43785, 'Map'), (55764, 'Bufferize'), (55765, 'Bufferize')] PORT 2 {'count': 1, 'first': 10995, 'last': 10995, 'ends': [10997], 'ii': None, 'max_gap': 0} SOURCE 11955
+11955 residual_norm 91,12,3,ComputeType_IO [(43784, 'RepeatStatic')] PORT 0 {'count': 1, 'first': 10982, 'last': 10982, 'ends': [10984], 'ii': None, 'max_gap': 0} SOURCE 11898
+11898 residual_norm 92,13,1,ComputeType_PMU [(15852, 'Bufferize'), (25335, 'Broadcast'), (52738, 'Broadcast'), (16170, 'Map'), (43783, 'Accum')] PORT 0 {'count': 2, 'first': 10949, 'last': 10953, 'ends': [10954], 'ii': 4.0, 'max_gap': 4} SOURCE 11854
+11854 residual_norm 88,16,0,ComputeType_CU [(15694, 'Map')] PORT 0 {'count': 2, 'first': 10931, 'last': 10935, 'ends': [10936], 'ii': 4.0, 'max_gap': 4} SOURCE 4164
+4164 residual_norm 87,23,2,ComputeType_IO [(31087, 'PromoteOuter')] PORT 1 {'count': 1, 'first': 10909, 'last': 10909, 'ends': [10914], 'ii': None, 'max_gap': 0} SOURCE 4115
+4115 residual_norm 86,23,0,ComputeType_PMU [(14659, 'Flatten'), (31086, 'Rotate')] PORT 0 {'count': 2, 'first': 10885, 'last': 10887, 'ends': [10891], 'ii': 2.0, 'max_gap': 2} SOURCE 3952
+3952 residual_norm 85,22,0,ComputeType_PMU [(14657, 'StepParallelize'), (25788, 'Promote'), (25789, 'Promote')] PORT 0 {'count': 4, 'first': 10862, 'last': 10867, 'ends': [10868], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3738
+3738 residual_norm 85,20,0,ComputeType_PMU [(30435, 'Promote'), (14656, 'Flatten')] PORT 0 {'count': 4, 'first': 10839, 'last': 10844, 'ends': [10845], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3737
+3737 residual_norm 86,20,0,ComputeType_CU [(30434, 'Reshape')] PORT 0 {'count': 4, 'first': 10829, 'last': 10834, 'ends': [10835], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3736
+3736 residual_norm 87,18,0,ComputeType_PMU [(30432, 'Flatten'), (30433, 'Flatten')] PORT 0 {'count': 4, 'first': 10803, 'last': 10808, 'ends': [10809], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3634
+3634 residual_norm 87,16,0,ComputeType_PMU [(30386, 'Rotate'), (30387, 'PromoteOuter')] PORT 0 {'count': 4, 'first': 10779, 'last': 10784, 'ends': [10785], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3181
+3181 residual_norm 85,16,0,ComputeType_PMU [(25784, 'Promote'), (14642, 'Flatten'), (25785, 'Promote'), (14644, 'Flatten')] PORT 0 {'count': 4, 'first': 10756, 'last': 10761, 'ends': [10762], 'ii': 1.6666666666666667, 'max_gap': 2} SOURCE 3087
+3087 residual_norm 76,14,0,ComputeType_CU [(14637, 'StepParallelize')] PORT 0 {'count': 8, 'first': 10480, 'last': 10723, 'ends': [10724], 'ii': 34.714285714285715, 'max_gap': 208} SOURCE 2826
+2826 residual_norm 76,21,0,ComputeType_PMU [(28882, 'Reshape'), (28883, 'Promote'), (14636, 'Flatten')] PORT 0 {'count': 8, 'first': 10450, 'last': 10693, 'ends': [10694], 'ii': 34.714285714285715, 'max_gap': 208} SOURCE 2752
+2752 residual_norm 79,23,2,ComputeType_IO [(28815, 'PromoteOuter'), (28880, 'Flatten'), (28881, 'Flatten')] PORT 1 {'count': 4, 'first': 10431, 'last': 10672, 'ends': [10675], 'ii': 80.33333333333333, 'max_gap': 210} SOURCE 2638
+2638 residual_norm 79,22,0,ComputeType_PMU [(14604, 'Flatten'), (28814, 'Rotate')] PORT 0 {'count': 8, 'first': 10408, 'last': 10650, 'ends': [10652], 'ii': 34.57142857142857, 'max_gap': 208} SOURCE 2552
+2552 residual_norm 78,16,0,ComputeType_CU [(25775, 'Promote')] PORT 0 {'count': 8, 'first': 10388, 'last': 10630, 'ends': [10632], 'ii': 34.57142857142857, 'max_gap': 208} SOURCE 2343
+2343 residual_norm 73,16,0,ComputeType_PMU [(25774, 'Promote'), (14602, 'Flatten')] PORT 0 {'count': 8, 'first': 10362, 'last': 10604, 'ends': [10606], 'ii': 34.57142857142857, 'max_gap': 208} SOURCE 2278
+2278 residual_norm 62,13,0,ComputeType_PMU [(14595, 'StepParallelize')] PORT 0 {'count': 16, 'first': 10267, 'last': 10557, 'ends': [10558], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 2128
+2128 residual_norm 63,14,1,ComputeType_PMU [(27974, 'Reshape'), (27975, 'Promote'), (14594, 'Flatten')] PORT 0 {'count': 16, 'first': 10244, 'last': 10534, 'ends': [10535], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 2127
+2127 residual_norm 60,21,1,ComputeType_IO [(27973, 'Flatten')] PORT 0 {'count': 16, 'first': 10220, 'last': 10510, 'ends': [10511], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1936
+1936 residual_norm 61,20,0,ComputeType_PMU [(25753, 'Promote'), (14520, 'Flatten'), (27858, 'Rotate'), (27859, 'PromoteOuter'), (27972, 'Flatten')] PORT 0 {'count': 16, 'first': 10195, 'last': 10485, 'ends': [10487], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1859
+1859 residual_norm 60,17,3,ComputeType_IO [(25752, 'Promote'), (14518, 'Flatten')] PORT 0 {'count': 16, 'first': 10177, 'last': 10467, 'ends': [10469], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1771
+1771 residual_norm 49,12,0,ComputeType_IO [(25751, 'Promote'), (14516, 'Flatten')] PORT 0 {'count': 16, 'first': 10141, 'last': 10431, 'ends': [10433], 'ii': 19.333333333333332, 'max_gap': 208} SOURCE 1753
+1753 residual_norm 36,13,1,ComputeType_IO [(14507, 'StepParallelize')] PORT 0 {'count': 32, 'first': 10023, 'last': 10399, 'ends': [10400], 'ii': 12.129032258064516, 'max_gap': 208} SOURCE 1730
+1730 residual_norm 38,18,0,ComputeType_CU [(14506, 'Flatten')] PORT 0 {'count': 32, 'first': 10007, 'last': 10383, 'ends': [10384], 'ii': 12.129032258064516, 'max_gap': 208} SOURCE 1707
+1707 residual_norm 40,19,0,ComputeType_PMU [(27289, 'Flatten'), (27290, 'Reshape'), (27291, 'Promote')] PORT 0 {'count': 32, 'first': 9981, 'last': 10357, 'ends': [10358], 'ii': 12.129032258064516, 'max_gap': 208} SOURCE 1687
+1687 residual_norm 40,21,0,ComputeType_PMU [(27268, 'Rotate'), (27269, 'PromoteOuter'), (27288, 'Flatten')] PORT 0 {'count': 32, 'first': 9956, 'last': 10333, 'ends': [10334], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1663
+1663 residual_norm 42,21,0,ComputeType_PMU [(14344, 'Flatten')] PORT 0 {'count': 32, 'first': 9933, 'last': 10310, 'ends': [10311], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1649
+1649 residual_norm 42,20,0,ComputeType_CU [(25705, 'Promote')] PORT 0 {'count': 32, 'first': 9923, 'last': 10300, 'ends': [10301], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1640
+1640 residual_norm 42,18,0,ComputeType_CU [(14342, 'Flatten')] PORT 0 {'count': 32, 'first': 9910, 'last': 10287, 'ends': [10288], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1629
+1629 residual_norm 42,16,0,ComputeType_CU [(25704, 'Promote')] PORT 0 {'count': 32, 'first': 9899, 'last': 10276, 'ends': [10277], 'ii': 12.161290322580646, 'max_gap': 208} SOURCE 1622
+1622 residual_norm 43,0,0,ComputeType_IO [(14337, 'StepParallelize'), (25703, 'Promote'), (14339, 'Flatten')] PORT 0 {'count': 64, 'first': 9738, 'last': 10227, 'ends': [10228], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1616
+1616 residual_norm 44,2,0,ComputeType_CU [(14336, 'Flatten')] PORT 0 {'count': 64, 'first': 9726, 'last': 10215, 'ends': [10216], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1607
+1607 residual_norm 45,2,0,ComputeType_PMU [(27191, 'Flatten'), (27192, 'Reshape'), (27193, 'Promote')] PORT 0 {'count': 64, 'first': 9704, 'last': 10193, 'ends': [10194], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1606
+1606 residual_norm 46,2,0,ComputeType_CU [(27190, 'Flatten')] PORT 0 {'count': 64, 'first': 9694, 'last': 10183, 'ends': [10184], 'ii': 7.761904761904762, 'max_gap': 261} SOURCE 1599
+1599 residual_norm 45,0,2,ComputeType_IO [(14328, 'Flatten'), (27182, 'Rotate'), (27183, 'PromoteOuter')] PORT 0 {'count': 64, 'first': 9678, 'last': 9907, 'ends': [10168], 'ii': 3.634920634920635, 'max_gap': 41} SOURCE 1591
+1591 residual_norm 36,1,0,ComputeType_IO [(25699, 'Promote'), (14326, 'Flatten'), (25700, 'Promote')] PORT 0 {'count': 64, 'first': 9654, 'last': 9883, 'ends': [10144], 'ii': 3.634920634920635, 'max_gap': 41} SOURCE 1589
+1589 residual_norm 38,14,0,ComputeType_CU [(14324, 'StepParallelize')] PORT 0 {'count': 128, 'first': 9579, 'last': 10105, 'ends': [10107], 'ii': 4.141732283464567, 'max_gap': 48} SOURCE 1587
+1587 residual_norm 39,12,1,ComputeType_IO [(27169, 'Promote'), (14323, 'Flatten')] PORT 0 {'count': 128, 'first': 9564, 'last': 9877, 'ends': [9925], 'ii': 2.4645669291338583, 'max_gap': 41} SOURCE 1586
+1586 residual_norm 42,14,0,ComputeType_CU [(27168, 'Reshape')] PORT 0 {'count': 128, 'first': 9550, 'last': 9756, 'ends': [9757], 'ii': 1.6220472440944882, 'max_gap': 41} SOURCE 1582
+1582 residual_norm 42,17,0,ComputeType_PMU [(27162, 'Rotate'), (27163, 'PromoteOuter'), (27166, 'Flatten'), (27167, 'Flatten')] PORT 0 {'count': 128, 'first': 9525, 'last': 9652, 'ends': [9653], 'ii': 1.0, 'max_gap': 1} SOURCE 1580
+1580 residual_norm 38,20,0,ComputeType_CU [(14313, 'Flatten')] PORT 0 {'count': 128, 'first': 9507, 'last': 9634, 'ends': [9635], 'ii': 1.0, 'max_gap': 1} SOURCE 1571
+1571 residual_norm 37,14,1,ComputeType_PMU [(25694, 'Promote'), (14311, 'Flatten'), (25695, 'Promote')] PORT 0 {'count': 128, 'first': 9477, 'last': 9604, 'ends': [9605], 'ii': 1.0, 'max_gap': 1} SOURCE 1568
+1568 residual_norm 38,30,0,ComputeType_CU [(14309, 'Flatten')] PORT 0 {'count': 128, 'first': 9297, 'last': 9566, 'ends': [9567], 'ii': 2.1181102362204722, 'max_gap': 143} SOURCE 1565
+1565 residual_norm 39,28,0,ComputeType_PMU [(25693, 'Promote')] PORT 0 {'count': 128, 'first': 9273, 'last': 9520, 'ends': [9526], 'ii': 1.9448818897637796, 'max_gap': 121} SOURCE 1561
+1561 residual_norm 38,37,1,ComputeType_PMU [(14306, 'Flatten'), (14307, 'StepParallelize')] PORT 0 {'count': 256, 'first': 9133, 'last': 9476, 'ends': [9477], 'ii': 1.3450980392156864, 'max_gap': 83} SOURCE 1560
+1560 residual_norm 38,42,0,ComputeType_CU [(27151, 'Promote')] PORT 0 {'count': 256, 'first': 9102, 'last': 9440, 'ends': [9441], 'ii': 1.3254901960784313, 'max_gap': 67} SOURCE 1559
+1559 residual_norm 36,43,1,ComputeType_IO [(27148, 'Flatten'), (27149, 'Flatten'), (27150, 'Reshape')] PORT 0 {'count': 256, 'first': 9077, 'last': 9371, 'ends': [9372], 'ii': 1.1529411764705881, 'max_gap': 35} SOURCE 1578
+1578 input_norm 39,41,0,ComputeType_MMU [(27159, 'Accum'), (54179, 'Bufferize')] PORT 1 {'count': 128, 'first': 895, 'last': 1023, 'ends': [1024], 'ii': 1.0078740157480315, 'max_gap': 2} SOURCE 1570
+1570 input_norm 39,44,0,ComputeType_PMU [(27155, 'PromoteOuter'), (23790, 'Broadcast'), (21, 'Map')] PORT 1 {'count': 64, 'first': 869, 'last': 995, 'ends': [998], 'ii': 2.0, 'max_gap': 2} SOURCE 1563
+1563 input_norm 40,43,0,ComputeType_PMU [(14, 'StepParallelize'), (15, 'Printer'), (25676, 'Promote'), (17, 'Flatten'), (27154, 'Rotate')] PORT 0 {'count': 256, 'first': 717, 'last': 972, 'ends': [974], 'ii': 1.0, 'max_gap': 1} SOURCE 1558
+1558 input_norm 41,38,1,ComputeType_PMU [(27147, 'Promote'), (13, 'Flatten')] PORT 0 {'count': 256, 'first': 688, 'last': 943, 'ends': [945], 'ii': 1.0, 'max_gap': 1} SOURCE 1557
+1557 input_norm 41,36,3,ComputeType_IO [(27144, 'Flatten'), (27145, 'Flatten'), (27146, 'Reshape')] PORT 0 {'count': 256, 'first': 674, 'last': 929, 'ends': [931], 'ii': 1.0, 'max_gap': 1} SOURCE 0
+
+CHAIN mlp_down
+14171 mlp_down 38,37,3,ComputeType_PMU [(19239, 'Map'), (19240, 'Map'), (56174, 'Bufferize')] PORT 3 {'count': 256, 'first': 19036, 'last': 20821, 'ends': [20823], 'ii': 7.0, 'max_gap': 8} SOURCE 14132
+14132 mlp_down 38,50,3,ComputeType_CU [(19212, 'Map'), (19238, 'Map')] PORT 2 {'count': 256, 'first': 19002, 'last': 20787, 'ends': [20789], 'ii': 7.0, 'max_gap': 8} SOURCE 14162
+14162 mlp_down 38,62,4,ComputeType_CU [(19219, 'Map'), (19237, 'Map')] PORT 1 {'count': 256, 'first': 18967, 'last': 20752, 'ends': [20754], 'ii': 7.0, 'max_gap': 8} SOURCE 14118
+14118 mlp_down 37,63,2,ComputeType_MMU [(19218, 'Map')] PORT 1 {'count': 256, 'first': 18954, 'last': 20739, 'ends': [20741], 'ii': 7.0, 'max_gap': 8} SOURCE 13501
+13501 mlp_down 26,62,3,ComputeType_CU [(19156, 'Map'), (19214, 'Map')] PORT 2 {'count': 256, 'first': 18919, 'last': 20704, 'ends': [20706], 'ii': 7.0, 'max_gap': 7} SOURCE 13784
+13784 mlp_down 14,61,1,ComputeType_PMU [(19155, 'Map'), (19213, 'Map')] PORT 0 {'count': 256, 'first': 18873, 'last': 20658, 'ends': [20660], 'ii': 7.0, 'max_gap': 7} SOURCE 13672
+13672 mlp_down 13,63,1,ComputeType_MMU [(46767, 'Bufferize'), (19023, 'Map'), (46772, 'Accum')] PORT 1 {'count': 1792, 'first': 18853, 'last': 20644, 'ends': [20645], 'ii': 1.0, 'max_gap': 1} SOURCE 1381
+
+CHAIN final_residual
+15230 final_residual 65,71,2,ComputeType_IO [(20819, 'AddressWriter')] PORT 0 {'count': 2, 'first': 22230, 'last': 22231, 'ends': [22232], 'ii': 1.0, 'max_gap': 1} SOURCE 15171
+15171 final_residual 65,68,2,ComputeType_PMU [(48662, 'PromoteOuter'), (20691, 'Map')] PORT 1 {'count': 1, 'first': 22206, 'last': 22206, 'ends': [22208], 'ii': None, 'max_gap': 0} SOURCE 15170
+15170 final_residual 67,68,0,ComputeType_PMU [(48661, 'Rotate')] PORT 0 {'count': 2, 'first': 22180, 'last': 22181, 'ends': [22182], 'ii': 1.0, 'max_gap': 1} SOURCE 15052
+15052 final_residual 67,60,2,ComputeType_IO [(26322, 'Promote'), (20240, 'Flatten')] PORT 0 {'count': 2, 'first': 22158, 'last': 22159, 'ends': [22160], 'ii': 1.0, 'max_gap': 1} SOURCE 14973
+14973 final_residual 65,60,4,ComputeType_IO [(20235, 'StepParallelize')] PORT 0 {'count': 4, 'first': 22064, 'last': 22143, 'ends': [22144], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14934
+14934 final_residual 63,62,3,ComputeType_PMU [(20234, 'Flatten')] PORT 0 {'count': 4, 'first': 22039, 'last': 22118, 'ends': [22119], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14879
+14879 final_residual 61,62,5,ComputeType_PMU [(48405, 'Reshape'), (48406, 'Promote')] PORT 0 {'count': 4, 'first': 22016, 'last': 22095, 'ends': [22096], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14878
+14878 final_residual 60,63,4,ComputeType_IO [(48404, 'Flatten')] PORT 0 {'count': 4, 'first': 22002, 'last': 22081, 'ends': [22082], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14831
+14831 final_residual 60,65,4,ComputeType_IO [(48351, 'Rotate'), (48352, 'PromoteOuter'), (48403, 'Flatten')] PORT 0 {'count': 4, 'first': 21987, 'last': 22066, 'ends': [22067], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14688
+14688 final_residual 60,67,6,ComputeType_IO [(20220, 'Flatten'), (26318, 'Promote'), (20222, 'Flatten')] PORT 0 {'count': 4, 'first': 21971, 'last': 22050, 'ends': [22051], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14636
+14636 final_residual 60,61,5,ComputeType_IO [(26317, 'Promote')] PORT 0 {'count': 4, 'first': 21951, 'last': 22030, 'ends': [22031], 'ii': 26.333333333333332, 'max_gap': 77} SOURCE 14575
+14575 final_residual 49,64,1,ComputeType_PMU [(20214, 'Flatten'), (20215, 'StepParallelize'), (26316, 'Promote')] PORT 0 {'count': 8, 'first': 21902, 'last': 21985, 'ends': [21986], 'ii': 11.857142857142858, 'max_gap': 77} SOURCE 14546
+14546 final_residual 50,63,2,ComputeType_PMU [(48020, 'Flatten'), (48021, 'Reshape'), (48022, 'Promote')] PORT 0 {'count': 8, 'first': 21879, 'last': 21962, 'ends': [21963], 'ii': 11.857142857142858, 'max_gap': 77} SOURCE 14545
+14545 final_residual 50,64,3,ComputeType_CU [(48019, 'Flatten')] PORT 0 {'count': 8, 'first': 21869, 'last': 21952, 'ends': [21953], 'ii': 11.857142857142858, 'max_gap': 77} SOURCE 14486
+14486 final_residual 48,63,5,ComputeType_IO [(20206, 'Flatten'), (47967, 'Rotate'), (47968, 'PromoteOuter')] PORT 0 {'count': 8, 'first': 21853, 'last': 21860, 'ends': [21937], 'ii': 1.0, 'max_gap': 1} SOURCE 14417
+14417 final_residual 49,62,3,ComputeType_PMU [(26312, 'Promote'), (20204, 'Flatten'), (26313, 'Promote')] PORT 0 {'count': 8, 'first': 21830, 'last': 21837, 'ends': [21914], 'ii': 1.0, 'max_gap': 1} SOURCE 14400
+14400 final_residual 62,62,4,ComputeType_CU [(20202, 'StepParallelize')] PORT 0 {'count': 16, 'first': 21796, 'last': 21879, 'ends': [21880], 'ii': 5.533333333333333, 'max_gap': 67} SOURCE 14390
+14390 final_residual 62,65,2,ComputeType_PMU [(20201, 'Flatten')] PORT 0 {'count': 16, 'first': 21772, 'last': 21855, 'ends': [21856], 'ii': 5.533333333333333, 'max_gap': 67} SOURCE 14371
+14371 final_residual 62,69,2,ComputeType_PMU [(47841, 'Reshape'), (47842, 'Promote')] PORT 0 {'count': 16, 'first': 21745, 'last': 21828, 'ends': [21829], 'ii': 5.533333333333333, 'max_gap': 67} SOURCE 14370
+14370 final_residual 60,69,3,ComputeType_IO [(47839, 'Flatten'), (47840, 'Flatten')] PORT 0 {'count': 16, 'first': 21731, 'last': 21814, 'ends': [21815], 'ii': 5.533333333333333, 'max_gap': 67} SOURCE 14354
+14354 final_residual 62,68,1,ComputeType_CU [(47814, 'PromoteOuter')] PORT 1 {'count': 8, 'first': 21719, 'last': 21800, 'ends': [21803], 'ii': 11.571428571428571, 'max_gap': 69} SOURCE 14343
+14343 final_residual 63,68,1,ComputeType_PMU [(20127, 'Flatten'), (47813, 'Rotate')] PORT 0 {'count': 16, 'first': 21696, 'last': 21778, 'ends': [21780], 'ii': 5.466666666666667, 'max_gap': 67} SOURCE 14326
+14326 final_residual 64,68,1,ComputeType_CU [(26293, 'Promote')] PORT 0 {'count': 16, 'first': 21686, 'last': 21768, 'ends': [21770], 'ii': 5.466666666666667, 'max_gap': 67} SOURCE 14312
+14312 final_residual 64,64,3,ComputeType_CU [(20125, 'Flatten')] PORT 0 {'count': 16, 'first': 21671, 'last': 21753, 'ends': [21755], 'ii': 5.466666666666667, 'max_gap': 67} SOURCE 14302
+14302 final_residual 64,62,2,ComputeType_CU [(26292, 'Promote')] PORT 0 {'count': 16, 'first': 21660, 'last': 21742, 'ends': [21744], 'ii': 5.466666666666667, 'max_gap': 67} SOURCE 14283
+14283 final_residual 50,61,4,ComputeType_PMU [(26291, 'Promote'), (20123, 'Flatten')] PORT 0 {'count': 16, 'first': 21612, 'last': 21694, 'ends': [21696], 'ii': 5.466666666666667, 'max_gap': 67} SOURCE 14255
+14255 final_residual 37,60,3,ComputeType_IO [(47750, 'Promote'), (20113, 'Flatten'), (20114, 'StepParallelize')] PORT 0 {'count': 32, 'first': 21562, 'last': 21660, 'ends': [21661], 'ii': 3.161290322580645, 'max_gap': 67} SOURCE 14254
+14254 final_residual 37,68,1,ComputeType_PMU [(47748, 'Flatten'), (47749, 'Reshape')] PORT 0 {'count': 32, 'first': 21531, 'last': 21629, 'ends': [21630], 'ii': 3.161290322580645, 'max_gap': 67} SOURCE 14248
+14248 final_residual 39,70,2,ComputeType_PMU [(47736, 'PromoteOuter'), (47747, 'Flatten')] PORT 1 {'count': 16, 'first': 21506, 'last': 21602, 'ends': [21605], 'ii': 6.4, 'max_gap': 68} SOURCE 14230
+14230 final_residual 39,71,3,ComputeType_IO [(26245, 'Promote'), (19951, 'Flatten'), (47735, 'Rotate')] PORT 0 {'count': 32, 'first': 21492, 'last': 21589, 'ends': [21591], 'ii': 3.129032258064516, 'max_gap': 67} SOURCE 14225
+14225 final_residual 38,66,1,ComputeType_CU [(19949, 'Flatten')] PORT 0 {'count': 32, 'first': 21475, 'last': 21572, 'ends': [21574], 'ii': 3.129032258064516, 'max_gap': 67} SOURCE 14223
+14223 final_residual 38,61,3,ComputeType_PMU [(26244, 'Promote')] PORT 0 {'count': 32, 'first': 21449, 'last': 21546, 'ends': [21548], 'ii': 3.129032258064516, 'max_gap': 67} SOURCE 14217
+14217 final_residual 40,51,1,ComputeType_PMU [(19943, 'Flatten'), (19944, 'StepParallelize')] PORT 0 {'count': 64, 'first': 21368, 'last': 21497, 'ends': [21498], 'ii': 2.0476190476190474, 'max_gap': 67} SOURCE 14213
+14213 final_residual 39,50,2,ComputeType_PMU [(47701, 'Reshape'), (47702, 'Promote')] PORT 0 {'count': 64, 'first': 21345, 'last': 21474, 'ends': [21475], 'ii': 2.0476190476190474, 'max_gap': 67} SOURCE 14212
+14212 final_residual 39,48,6,ComputeType_IO [(47699, 'Flatten'), (47700, 'Flatten')] PORT 0 {'count': 64, 'first': 21331, 'last': 21460, 'ends': [21461], 'ii': 2.0476190476190474, 'max_gap': 67} SOURCE 14205
+14205 final_residual 37,50,3,ComputeType_PMU [(47687, 'Rotate'), (47688, 'PromoteOuter')] PORT 0 {'count': 64, 'first': 21305, 'last': 21368, 'ends': [21435], 'ii': 1.0, 'max_gap': 1} SOURCE 14202
+14202 final_residual 37,48,4,ComputeType_IO [(19935, 'Flatten')] PORT 0 {'count': 64, 'first': 21291, 'last': 21354, 'ends': [21421], 'ii': 1.0, 'max_gap': 1} SOURCE 14196
+14196 final_residual 36,49,5,ComputeType_IO [(26239, 'Promote'), (19933, 'Flatten'), (26240, 'Promote')] PORT 0 {'count': 64, 'first': 21277, 'last': 21340, 'ends': [21407], 'ii': 1.0, 'max_gap': 1} SOURCE 14193
+14193 final_residual 37,62,3,ComputeType_PMU [(19931, 'StepParallelize')] PORT 0 {'count': 128, 'first': 21234, 'last': 21363, 'ends': [21364], 'ii': 1.015748031496063, 'max_gap': 3} SOURCE 14191
+14191 final_residual 39,60,4,ComputeType_IO [(47682, 'Promote'), (19930, 'Flatten')] PORT 0 {'count': 128, 'first': 21218, 'last': 21347, 'ends': [21348], 'ii': 1.015748031496063, 'max_gap': 3} SOURCE 14190
+14190 final_residual 40,62,1,ComputeType_CU [(47681, 'Reshape')] PORT 0 {'count': 128, 'first': 21206, 'last': 21335, 'ends': [21336], 'ii': 1.015748031496063, 'max_gap': 3} SOURCE 14189
+14189 final_residual 40,64,2,ComputeType_CU [(47680, 'Flatten')] PORT 0 {'count': 128, 'first': 21195, 'last': 21324, 'ends': [21325], 'ii': 1.015748031496063, 'max_gap': 3} SOURCE 14185
+14185 final_residual 41,64,3,ComputeType_PMU [(47674, 'PromoteOuter'), (47679, 'Flatten')] PORT 1 {'count': 64, 'first': 21173, 'last': 21299, 'ends': [21303], 'ii': 2.0, 'max_gap': 2} SOURCE 14183
+14183 final_residual 41,62,2,ComputeType_PMU [(19256, 'Flatten'), (47673, 'Rotate')] PORT 0 {'count': 128, 'first': 21149, 'last': 21276, 'ends': [21279], 'ii': 1.0, 'max_gap': 1} SOURCE 14180
+14180 final_residual 41,60,2,ComputeType_IO [(19254, 'Flatten'), (26060, 'Promote')] PORT 0 {'count': 128, 'first': 21135, 'last': 21262, 'ends': [21265], 'ii': 1.0, 'max_gap': 1} SOURCE 14178
+14178 final_residual 36,61,5,ComputeType_IO [(26059, 'Promote')] PORT 0 {'count': 128, 'first': 21117, 'last': 21244, 'ends': [21247], 'ii': 1.0, 'max_gap': 1} SOURCE 14176
+14176 final_residual 38,49,5,ComputeType_PMU [(26058, 'Promote'), (19252, 'Flatten')] PORT 0 {'count': 128, 'first': 21074, 'last': 21201, 'ends': [21204], 'ii': 1.0, 'max_gap': 1} SOURCE 14174
+14174 final_residual 37,38,5,ComputeType_PMU [(47669, 'Reshape'), (47670, 'Promote'), (19242, 'Flatten'), (19243, 'StepParallelize')] PORT 0 {'count': 256, 'first': 20901, 'last': 21156, 'ends': [21158], 'ii': 1.0, 'max_gap': 1} SOURCE 14173
+14173 final_residual 38,40,2,ComputeType_CU [(47668, 'Flatten')] PORT 0 {'count': 256, 'first': 20889, 'last': 21144, 'ends': [21146], 'ii': 1.0, 'max_gap': 1} SOURCE 14172
+14172 final_residual 36,39,5,ComputeType_IO [(47667, 'Flatten')] PORT 0 {'count': 256, 'first': 20874, 'last': 21129, 'ends': [21131], 'ii': 1.0, 'max_gap': 1} SOURCE 14171
+14171 mlp_down 38,37,3,ComputeType_PMU [(19239, 'Map'), (19240, 'Map'), (56174, 'Bufferize')] PORT 3 {'count': 256, 'first': 19036, 'last': 20821, 'ends': [20823], 'ii': 7.0, 'max_gap': 8} SOURCE 14132
+14132 mlp_down 38,50,3,ComputeType_CU [(19212, 'Map'), (19238, 'Map')] PORT 2 {'count': 256, 'first': 19002, 'last': 20787, 'ends': [20789], 'ii': 7.0, 'max_gap': 8} SOURCE 14162
+14162 mlp_down 38,62,4,ComputeType_CU [(19219, 'Map'), (19237, 'Map')] PORT 1 {'count': 256, 'first': 18967, 'last': 20752, 'ends': [20754], 'ii': 7.0, 'max_gap': 8} SOURCE 14118
+14118 mlp_down 37,63,2,ComputeType_MMU [(19218, 'Map')] PORT 1 {'count': 256, 'first': 18954, 'last': 20739, 'ends': [20741], 'ii': 7.0, 'max_gap': 8} SOURCE 13501
+13501 mlp_down 26,62,3,ComputeType_CU [(19156, 'Map'), (19214, 'Map')] PORT 2 {'count': 256, 'first': 18919, 'last': 20704, 'ends': [20706], 'ii': 7.0, 'max_gap': 7} SOURCE 13784
+13784 mlp_down 14,61,1,ComputeType_PMU [(19155, 'Map'), (19213, 'Map')] PORT 0 {'count': 256, 'first': 18873, 'last': 20658, 'ends': [20660], 'ii': 7.0, 'max_gap': 7} SOURCE 13672
+13672 mlp_down 13,63,1,ComputeType_MMU [(46767, 'Bufferize'), (19023, 'Map'), (46772, 'Accum')] PORT 1 {'count': 1792, 'first': 18853, 'last': 20644, 'ends': [20645], 'ii': 1.0, 'max_gap': 1} SOURCE 1381

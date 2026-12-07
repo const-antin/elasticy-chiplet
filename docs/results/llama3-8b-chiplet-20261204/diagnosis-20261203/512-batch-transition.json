@@ -1,0 +1,12 @@
+{
+  "stopped": {
+    "870": "finish512_parallel.py",
+    "868": "pack512_ahead.py",
+    "872": "--compiler /tmp/llama-repair-20261203/crossing-compiler/pnr",
+    "896": "/512/placement/run.py",
+    "898": "/512/placement/pnr"
+  },
+  "snapshot": "/tmp/llama-repair-20261203/512-before-batched-repair.snapshot.json",
+  "sha256": "354a5169efb962b2747908db37d4c7cec8e7689209c0aecf7819b21618c8035e",
+  "reason": "Continue exact first-improvement repair from atomic checkpoint with tested batch index; no simulation restarted."
+}
