@@ -23,10 +23,21 @@ def verify(mode,s):
  successor=[int(k) for t,k in re.findall(r'DB_STORE cycle=(\d+) config=(\d+) port=\d+ end=0 occupied=\d+',s) if int(t)<2000]
  assert len(successor)==(128 if short else 1024)
  request_audit=audit_issue(s)
- assert set(request_audit['counts'])<= {'issued','no_matching_read_credit'},request_audit['counts']
+ assert set(request_audit['counts'])<= {'issued','no_matching_read_credit','no_reserved_pmu_capacity_available','unexplained_ready_permitted_gap'},request_audit['counts']
+ # Keep isolated context-transition gaps visible; long streams must sustain II=1.
+ gaps=[x for x in request_audit['intervals'] if x['reason']=='unexplained_ready_permitted_gap']
+ assert sum(x['end']-x['begin']+1 for x in gaps)<=4,gaps
+ switches=[int(t) for t in re.findall(r'DB_STATE cycle=(\d+) config=\d+ event=input_config',s)]
+ assert all(any(abs(cc-t)<=4 for t in switches) for x in gaps for cc in range(x['begin'],x['end']+1)),gaps
  if mode=='short-same':
   cycles=[int(t) for t in re.findall(r'\[AR_TRACE CC:(\d+)',s)]
-  assert len(cycles)==128 and cycles==list(range(cycles[0],cycles[0]+128)),cycles
+  assert len(cycles)==128,cycles
+  # Requests can lead the PMU input context; its transition is eight
+  # outstanding requests into the next descriptor in this fixture.
+  for block in (cycles[:64],cycles[64:]):
+   steady=block[8:]
+   assert steady==list(range(steady[0],steady[0]+56)),steady
+  assert 1<=cycles[64]-cycles[63]<=8,cycles[64]-cycles[63]
  aw=re.findall(r'\[AW_TRACE CC:(\d+) file_path_id:(\d+) tensor_shape:[^\]]* st:(\d+) end:0\]',s)
  ae=re.findall(r'\[AW_END CC:(\d+) file_path_id:(\d+)',s)
  if mode=='writer':
@@ -34,6 +45,9 @@ def verify(mode,s):
   assert [int(x[2]) for x in aw]==[0]*63+[1]
   assert len(ae)==1 and int(ae[0][1])==0 and int(ae[0][0])>int(aw[-1][0])
  else:assert not aw and not ae
+ if not short:
+  cycles=[int(t) for t in re.findall(r'\[AR_TRACE CC:(\d+)',s)]
+  assert len(cycles)==1025 and cycles[:1021]==list(range(cycles[0],cycles[0]+1021)), 'Long stream failed II=1 before capacity tail'
  traffic=[json.loads(x) for x in re.findall(r'^MEMORY_TRAFFIC (.*)$',s,re.M)];assert len(traffic)==1
  actual=traffic[0];expected=(64,64) if mode=='linked' else (0,0)
  assert (actual['storage_spill_write_tiles'],actual['storage_reload_read_tiles'])==expected

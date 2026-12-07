@@ -141,6 +141,13 @@ typedef UInt#(16) StorageFrame;
 typedef TLog#(SETS) SETS_LOG;
 typedef UInt#(SETS_LOG) SET_INDEX;
 typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
+// Logical FIFO page leases only; payload remains in existing PMU SRAMs.
+// Power-of-two slots permit circular indexing. This does not allocate tiles.
+`ifndef PMU_FIFO_PAGE_SLOTS
+`define PMU_FIFO_PAGE_SLOTS 1024
+`endif
+typedef `PMU_FIFO_PAGE_SLOTS FIFO_PAGE_SLOTS;
+typedef TMul#(FIFO_PAGE_SLOTS, FRAMES_PER_SET) FIFO_MAX_ENTRIES;
 typedef Bit#(TLog#(MAX_ENTRIES)) TokID;
 
 // The ramulator context does not return requests in order. Therefore, we need a reorder buffer
