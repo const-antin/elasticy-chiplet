@@ -321,8 +321,7 @@ module mkSynthBSV_PMU#(
     rule admit_fifo_replay (!blocked &&& pmu.fifo_replay_meta matches tagged Valid {.tile,.st});
         pmu.fifo_replay_allow(!tile || capacityAvailable());
     endrule
-    rule reserve_replay (!blocked && pmu.fifo_replay_accepted);
-        match {.tile,.st}=fromMaybe(?,pmu.fifo_replay_meta);
+    rule reserve_replay (!blocked &&& pmu.fifo_replay_commit matches tagged Valid {.tile,.st});
         // reserve() consumes only tile-kind and stop metadata, not data.
         ChannelMessage accounting=unpack(0);
         accounting.body=tile ? tagged Tag_Data tuple3(tagged Tag_Tile 0,st,0) : tagged Tag_EndToken;

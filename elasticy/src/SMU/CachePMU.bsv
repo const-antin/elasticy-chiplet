@@ -1747,6 +1747,7 @@ module mkCachePMU#(
         method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_meta=tagged Invalid;
         method Action fifo_replay_allow(Bool allowed);noAction;endmethod
         method Bool fifo_replay_accepted=False;
+        method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_commit=tagged Invalid;
         interface PMUFifoContextIfc fifo_context;
             method Action enable_reservations() if(False);noAction;endmethod
             method Action reservation_demand(Bool needed);noAction;endmethod

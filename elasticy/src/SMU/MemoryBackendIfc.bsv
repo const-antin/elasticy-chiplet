@@ -30,6 +30,7 @@ interface MemoryBackendIfc;
     method Maybe#(Tuple2#(Bool, StopToken)) fifo_replay_meta();
     method Action fifo_replay_allow(Bool allowed);
     method Bool fifo_replay_accepted();
+    method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_commit();
     interface PMUFifoContextIfc fifo_context;
     interface RecvCommit#(ChannelMessageBits) data_in;
     interface RecvCommit#(ChannelMessageBits) token_in;

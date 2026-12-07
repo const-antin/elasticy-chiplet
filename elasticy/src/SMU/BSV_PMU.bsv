@@ -1,6 +1,7 @@
 package BSV_PMU;
 
 import Vector::*;
+import Assert::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import GetPut::*;
@@ -57,7 +58,9 @@ typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
 
 typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
 typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
-typedef UInt#(TAdd#(ON_ADDR_W, 1)) SharedSeq;
+typedef TLog#(FIFO_PAGE_SLOTS) SharedPageBits;
+typedef TLog#(FIFO_MAX_ENTRIES) SharedAddrBits;
+typedef UInt#(TAdd#(SharedAddrBits, 1)) SharedSeq;
 // Includes the page-count sentinel after filling every on-chip set.
 // A performance preference only: allow two page times plus pipeline startup
 // for a prior result to reclaim SRAM, then permit off-chip allocation anyway.
@@ -539,6 +542,11 @@ module mkBSV_PMU#(
     bram_cfg.latency    = 1;
     BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
 
+    staticAssert(valueOf(FIFO_PAGE_SLOTS) == 2 ** valueOf(SharedPageBits),
+        "PMU_FIFO_PAGE_SLOTS must be a power of two");
+    staticAssert(valueOf(FIFO_PAGE_SLOTS) >= valueOf(SETS),
+        "PMU_FIFO_PAGE_SLOTS must cover local SRAM");
+
     // IO double buffering uses this SAME mem_bram, never a second payload RAM.
     // A and B occupy consecutive intervals of a circular frame space. The
     // extra wrap bit distinguishes full from empty. Only get_tile returns a
@@ -579,34 +587,44 @@ module mkBSV_PMU#(
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
     // Logical ring pages lease physical sets from the same allocator as linked
     // data and remote spill. Never assume an address is free across modes.
-    RegFile#(Bit#(SETS_LOG), PMUSetId) shared_pages <- mkRegFileFull;
-    Reg#(Bit#(SETS)) shared_mapped <- mkReg(0);
-    Reg#(Bit#(SETS_LOG)) shared_sweep <- mkReg(0);
-    function Bit#(SETS_LOG) pageOf(SharedSeq cursor);
+    RegFile#(Bit#(SharedPageBits), PMUSetId) shared_pages <- mkRegFileFull;
+    Reg#(Bit#(FIFO_PAGE_SLOTS)) shared_mapped <- mkReg(0);
+    Reg#(Bit#(SharedPageBits)) shared_sweep <- mkReg(0);
+    function Bit#(SharedPageBits) pageOf(SharedSeq cursor);
         return truncate(pack(cursor / fromInteger(valueOf(FRAMES_PER_SET))));
+    endfunction
+    RegFile#(Bit#(SharedPageBits), VPReference) shared_remote_pages <- mkRegFileFull;
+    Reg#(Bit#(FIFO_PAGE_SLOTS)) shared_remote <- mkReg(0);
+    Reg#(Bool) shared_alloc_remote <- mkReg(False);
+    Reg#(Bit#(SharedPageBits)) shared_alloc_page <- mkReg(0);
+    Reg#(Bit#(2)) shared_alloc_dir <- mkReg(0);
+    FIFOF#(VPStorageLoc) shared_expected <- mkSizedFIFOF(sharedReadSlots);
+    function VPStorageLoc sharedRemoteAddress(SharedSeq cursor);
+        return vpRefToLoc(shared_remote_pages.sub(pageOf(cursor)),
+            truncate(cursor % fromInteger(valueOf(FRAMES_PER_SET))));
     endfunction
     function Bit#(ON_ADDR_W) sharedAddress(SharedSeq cursor);
         PMUFrameId offset = truncate(cursor % fromInteger(valueOf(FRAMES_PER_SET)));
         return onAddr(shared_pages.sub(pageOf(cursor)), offset);
     endfunction
-    Bit#(SETS_LOG) write_page = pageOf(shared_write);
+    Bit#(SharedPageBits) write_page = pageOf(shared_write);
     SharedSeq allocation_cursor = shared_reserved;
-    Bit#(SETS_LOG) reservation_page = pageOf(allocation_cursor);
-    Bit#(SETS_LOG) ahead_page = reservation_page + 1;
+    Bit#(SharedPageBits) reservation_page = pageOf(allocation_cursor);
+    Bit#(SharedPageBits) ahead_page = reservation_page + 1;
     // Cover the registered six-cycle credit round trip plus the reservation
     // bridge across an eight-frame page boundary. These are leases on the
     // existing SRAM, not additional payload storage.
-    Bit#(SETS_LOG) ahead_page2 = reservation_page + 2;
-    Bit#(SETS_LOG) reserve_page = shared_mapped[reservation_page] == 0 ? reservation_page
+    Bit#(SharedPageBits) ahead_page2 = reservation_page + 2;
+    Bit#(SharedPageBits) reserve_page = shared_mapped[reservation_page] == 0 ? reservation_page
         : (shared_mapped[ahead_page] == 0 ? ahead_page : ahead_page2);
     // A linked small-pool setup has checked capacity for its whole reservation.
     // Wait until that bounded transaction has finished before leasing FIFO sets.
     rule reserve_shared_page ((!shared_closed || fifo_reservation_demand) && !rg_small_setup
-                              && shared_mapped[reserve_page] == 0 && !freelist.is_empty);
+                              && !shared_alloc_remote && shared_mapped[reserve_page] == 0 && !freelist.is_empty);
         let phys <- freelist.alloc;
         if (phys matches tagged Valid .set_id) begin
             shared_pages.upd(reserve_page,set_id);
-            Bit#(SETS) mapping = shared_mapped;
+            Bit#(FIFO_PAGE_SLOTS) mapping = shared_mapped;
             mapping[reserve_page] = 1;
             shared_mapped <= mapping;
         end
@@ -614,29 +632,29 @@ module mkBSV_PMU#(
     rule advance_shared_sweep (shared_mapped != 0);
         shared_sweep <= shared_sweep + 1;
     endrule
-    // Check circular interval [release,write), including a partially consumed
-    // head page and a wrapped tail. Same-cycle writes target write_page.
-    Bit#(ON_ADDR_W) sweep_start = zeroExtend(shared_sweep) * fromInteger(valueOf(FRAMES_PER_SET));
-    Bit#(ON_ADDR_W) sweep_distance = sweep_start - truncate(pack(shared_release[0]));
-    Bool sweep_live = allocation_cursor != shared_release[0] &&
-        (shared_sweep == pageOf(shared_release[0]) ||
-         zeroExtend(unpack(sweep_distance)) < allocation_cursor - shared_release[0]);
-    // A successful return clears the current mapping. Advance on a later
-    // edge so the continuous scan cannot starve the return rule.
-    (* descending_urgency = "return_shared_page, advance_shared_sweep" *)
-    rule return_shared_page (shared_mapped[shared_sweep] == 1 && !sweep_live &&
-                             ((shared_closed && !fifo_reservation_demand) || (shared_sweep != reservation_page &&
-                              ((shared_sweep != ahead_page && shared_sweep != ahead_page2) || (shared_mapped[reservation_page] == 0 && freelist.is_empty)))));
-        freelist.free_safe(shared_pages.sub(shared_sweep));
-        Bit#(SETS) mapping = shared_mapped;
-        mapping[shared_sweep] = 0;
-        shared_mapped <= mapping;
-    endrule
-
+    // Complete pages at the read frontier can be returned immediately. The
+    // background sweep remains responsible for partial tails and unused leases;
+    // its size must not determine the refill latency of a long running FIFO.
+    function Bool sharedPageReclaimable(Bit#(SharedPageBits) page);
+        Bit#(SharedAddrBits) start=zeroExtend(page)*fromInteger(valueOf(FRAMES_PER_SET));
+        Bit#(SharedAddrBits) distance=start-truncate(pack(shared_release[0]));
+        Bool live=allocation_cursor!=shared_release[0] &&
+            (page==pageOf(shared_release[0]) ||
+             zeroExtend(unpack(distance))<allocation_cursor-shared_release[0]);
+        return shared_mapped[page]==1 && !live &&
+            ((shared_closed && !fifo_reservation_demand) ||
+             (page!=reservation_page &&
+              ((page!=ahead_page && page!=ahead_page2) ||
+               (shared_mapped[reservation_page]==0 && freelist.is_empty))));
+    endfunction
+    Bit#(SharedPageBits) completed_page=pageOf(shared_release[0])-1;
+    Bit#(SharedPageBits) reclaim_page=sharedPageReclaimable(completed_page)
+        ? completed_page : shared_sweep;
     // Use the beginning-of-cycle release frontier. Reading the bypassed
     // frontier would order read after output ack, but write before that ack
     // and read before write: a scheduling cycle that halves dual-port throughput.
-    rule shared_read (shared_issue != shared_write
+    rule shared_read (shared_remote[pageOf(shared_issue)]==0 && !shared_expected.notEmpty
+        && shared_issue != shared_write
         && shared_issue - shared_release[0] < fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
         // Legacy reads return on B. Use A for ring reads and B for ring writes
@@ -645,16 +663,16 @@ module mkBSV_PMU#(
             responseOnWrite: False, address: sharedAddress(shared_issue), datain: ?});
         shared_issue <= shared_issue + 1;
     endrule
-    rule shared_capture (shared_captured != shared_issue);
+    rule shared_capture (!shared_expected.notEmpty && shared_captured != shared_issue);
         let raw <- mem_bram.portA.response.get;
         shared_response.enq(unpack(raw));
         shared_captured <= shared_captured + 1;
     endrule
 
 `ifdef IO_ASYNC_DIAGNOSTICS
-    Reg#(Maybe#(Bit#(256))) diag_previous_sram <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(TAdd#(FIFO_PAGE_SLOTS, 256)))) diag_previous_sram <- mkReg(tagged Invalid);
     rule diagnostic_sram_state (freelist.initialized);
-        Bit#(256) state=zeroExtend(pack(tuple8(shared_write,shared_issue,shared_release[0],shared_mapped,
+        Bit#(TAdd#(FIFO_PAGE_SLOTS, 256)) state=zeroExtend(pack(tuple8(shared_write,shared_issue,shared_release[0],shared_mapped,
             freelist.num_free,freelist.capacity,rg_small_setup,shared_closed)));
         if(diag_previous_sram != tagged Valid state) begin
             let t <- $time;
@@ -1251,10 +1269,16 @@ module mkBSV_PMU#(
                          &&& cm.body matches tagged Tag_Data {.data,.st,.lt}
                          &&& data matches tagged Tag_Tile .tile
                          &&& shared_mapped[write_page]==1
-                         &&& shared_write-shared_release[0]<fromInteger(valueOf(ON_TOTAL_ENTRIES))
+                         &&& shared_write-shared_release[0]<fromInteger(valueOf(FIFO_MAX_ENTRIES))
                          &&& (!fifo_reservations || shared_write!=shared_reserved));
-        mem_bram.portB.request.put(BRAMRequest{write:True,responseOnWrite:False,
-            address:sharedAddress(shared_write),datain:pack(PMUTaggedTile{t:tile,st:st,t_st:lt,et:0})});
+        PMUTaggedTile payload=PMUTaggedTile{t:tile,st:st,t_st:lt,et:0};
+        if(shared_remote[write_page]==1) begin
+            let loc=sharedRemoteAddress(shared_write);
+            noc_out_fifo.enq(pack(msgStore(px,py,loc,payload,tagged Invalid,loc.x,loc.y,
+                loc.idx==fromInteger(valueOf(FRAMES_PER_SET)-1),0)));
+            cnt_tiles_sent_neighbor<=cnt_tiles_sent_neighbor+1;
+        end else mem_bram.portB.request.put(BRAMRequest{write:True,responseOnWrite:False,
+            address:sharedAddress(shared_write),datain:pack(payload)});
         shared_write<=shared_write+1;shared_allocated.send();w_fifo_data_accept<=True;
     endrule
     rule close_fifo_input (!shared_closed &&& w_fifo_data_in matches tagged Valid .cm
@@ -1700,6 +1724,34 @@ module mkBSV_PMU#(
         fifo_pending_vp_free.enq(spare.vp);
         rg_next_free <= tagged Invalid;
         rg_current_vp_ref <= tagged Invalid;
+    endrule
+
+    // An unused borrowed append/prefetch page is already ours. Transfer its
+    // lease to the FIFO instead of leaving one neighbor page inaccessible.
+    Maybe#(VPStorageLoc) unused_remote_spare=tagged Invalid;
+    Bool spare_from_append=False;
+    if(rg_next_free matches tagged Valid .spare
+        &&& spare.idx==0 && !vpLocIsLocal(spare,px,py)) begin
+        unused_remote_spare=tagged Valid spare;spare_from_append=True;
+    end else if(rg_prefetch_free matches tagged Valid .spare
+        &&& spare.idx==0 && !vpLocIsLocal(spare,px,py))
+        unused_remote_spare=tagged Valid spare;
+    (* preempts="yield_unused_remote_spare, accum_promote_prefetch" *)
+    rule yield_unused_remote_spare (!shared_closed && !isValid(w_data_in_msg)
+        && !rg_small_requested && !w_restoring && !rg_space_req_in_flight
+        && !w_reconfiguring && !rg_evicting && freelist.is_empty
+        && shared_mapped[write_page]==0
+        &&& unused_remote_spare matches tagged Valid .spare);
+        shared_remote_pages.upd(write_page,vpLocToRef(spare));
+        Bit#(FIFO_PAGE_SLOTS) mapping=shared_mapped;
+        Bit#(FIFO_PAGE_SLOTS) remote_map=shared_remote;
+        mapping[write_page]=1;remote_map[write_page]=1;
+        shared_mapped<=mapping;shared_remote<=remote_map;
+        if(spare_from_append) begin
+            rg_next_free<=tagged Invalid;rg_current_vp_ref<=tagged Invalid;
+        end else begin
+            rg_prefetch_free<=tagged Invalid;rg_prefetch_vp_ref<=tagged Invalid;
+        end
     endrule
 
     // An empty speculative page has no live payload owner. Return it under
@@ -4398,6 +4450,12 @@ module mkBSV_PMU#(
         return m.hdr.target_x == px && m.hdr.target_y == py && m.operation == NocData && !m.is_load;
     endfunction
 
+    function Bool fifoResponse();
+        PMUNocMsg m=unpack(noc_in_fifo.first);
+        Bool matched=False;
+        if(shared_expected.notEmpty) matched=m.body.loc==shared_expected.first;
+        return matched;
+    endfunction
     function Bool nocHeadIsLocalLoad();
         PMUNocMsg m = unpack(noc_in_fifo.first);
         return m.hdr.target_x == px && m.hdr.target_y == py && m.operation == NocData && m.is_load;
@@ -4469,7 +4527,29 @@ module mkBSV_PMU#(
     // NoC message handler — load responses
     // ================================================================
     // Do not let an unrelated arrival consume a local BRAM read's reserved slot.
-    rule stage_noc_load (nocHeadIsLocalLoad());
+
+    rule shared_remote_capture (nocHeadIsLocalLoad() && fifoResponse());
+        PMUNocMsg m=unpack(noc_in_fifo.first);noc_in_fifo.deq;
+        shared_expected.deq;shared_response.enq(m.body.data);
+        shared_captured<=shared_captured+1;
+        cnt_tiles_loaded<=cnt_tiles_loaded+1;
+    endrule
+    rule shared_remote_read (shared_remote[pageOf(shared_issue)]==1
+        && shared_issue!=shared_write
+        && shared_issue-shared_release[0]<fromInteger(sharedReadSlots)
+        && (!shared_ends.notEmpty || shared_issue!=shared_ends.first)
+        && ((shared_issue==shared_captured && !shared_expected.notEmpty)
+            || (shared_expected.notEmpty && vpLocSamePage(sharedRemoteAddress(shared_issue),shared_expected.first))));
+        let loc=sharedRemoteAddress(shared_issue);
+        let dir=routingDirection(px,py,loc.x,loc.y);
+        if(dir matches tagged Valid .d) begin
+            PMUReqDataMsg req=msgReqLoad(px,py,loc,loc.x,loc.y);
+            req.body.frame_limit=1;req.body.discard_successor=True;
+            fifo_out_req_data[pack(d)].enq(pack(req));
+            shared_expected.enq(loc);shared_issue<=shared_issue+1;
+        end
+    endrule
+    rule stage_noc_load (nocHeadIsLocalLoad() && !fifoResponse());
         noc_load_responses.enq(noc_in_fifo.first);
         noc_in_fifo.deq;
     endrule
@@ -4848,6 +4928,46 @@ module mkBSV_PMU#(
         return distance(other_x, other_y, source_x, source_y) > distance(me_x, me_y, source_x, source_y);
     endfunction
 
+    (* descending_urgency = "return_shared_page, advance_shared_sweep" *)
+    rule return_shared_page (sharedPageReclaimable(reclaim_page));
+        if(shared_remote[reclaim_page]==1) begin
+            fifo_pending_remote_dealloc.enq(shared_remote_pages.sub(reclaim_page));
+            Bit#(FIFO_PAGE_SLOTS) remote_map=shared_remote;
+            remote_map[reclaim_page]=0;shared_remote<=remote_map;
+        end else freelist.free_safe(shared_pages.sub(reclaim_page));
+        Bit#(FIFO_PAGE_SLOTS) mapping=shared_mapped;
+        mapping[reclaim_page]=0;shared_mapped<=mapping;
+    endrule
+
+    function Bool linkedAppendDemand();
+        Bool pending = False;
+        if (w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+            &&& inner_data matches tagged Tag_Tile .tile_data)
+            pending = configured == CONFIGURED
+                && !(isValid(rg_accum_rank) && rg_accum_filled)
+                && !(rg_parallel_active && rg_par_matrix_buffered);
+        return pending;
+    endfunction
+    Reg#(Bool) shared_linked_demand <- mkReg(False);
+    rule sample_linked_demand;
+        shared_linked_demand<=isValid(w_data_in_msg);
+    endrule
+    // Borrow from the same neighbor allocator as linked PMUs. One direction
+    // per transaction avoids speculative grants and makes ownership explicit.
+    rule request_shared_remote ((!shared_closed || fifo_reservation_demand)
+        && !rg_small_setup && freelist.is_empty && !rg_space_req_in_flight
+        && valueOf(BFS_DEPTH)>0
+        && !(isValid(unused_remote_spare) && shared_mapped[write_page]==0)
+        && !shared_linked_demand && shared_mapped[reserve_page]==0);
+        let d=shared_alloc_dir;
+        if(neighbors[d] && fifo_out_req_space[d].notFull) begin
+            fifo_out_req_space[d].enq(pack(msgReqSpace(px,py)));
+            shared_alloc_remote<=True;shared_alloc_page<=reserve_page;
+            rg_space_req_in_flight<=True;rg_space_resps_pending<=1;rg_got_space_yes<=False;
+        end
+        shared_alloc_dir<=shared_alloc_dir+1;
+    endrule
     // ================================================================
     // Handle incoming space requests
     // ================================================================
@@ -4859,6 +4979,7 @@ module mkBSV_PMU#(
     // a ConfigReg, so promotion could otherwise return a borrowed spare to its
     // host while this rule passes the same page to a neighbor (GH #84).
     (* preempts = "accum_promote_prefetch, phase6c_space_req" *)
+    (* preempts="yield_unused_remote_spare, phase6c_space_req" *)
     rule phase6c_space_req (!rg_small_setup && !w_reconfiguring && have_space_request);
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
         for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
@@ -4963,9 +5084,17 @@ module mkBSV_PMU#(
                     if (is_best && !rg_got_space_yes) begin
                         `PMU_L2(("[%0t] PMU[%0d,%0d] SPACE_RSP: ACCEPT dir %0d vp=%0d at (%0d,%0d) dist=%0d",
                                  $time, px, py, i, space.loc.vp, space.loc.x, space.loc.y, best_dist));
-                        rg_next_free <= tagged Valid vpRefToLoc(space.loc, 0);
-                        rg_current_vp_ref <= tagged Valid space.loc;
-                        rg_space_found_dir <= tagged Valid fromInteger(i);
+                        if(shared_alloc_remote) begin
+                            shared_remote_pages.upd(shared_alloc_page,space.loc);
+                            Bit#(FIFO_PAGE_SLOTS) mapping=shared_mapped;
+                            Bit#(FIFO_PAGE_SLOTS) remote_map=shared_remote;
+                            mapping[shared_alloc_page]=1;remote_map[shared_alloc_page]=1;
+                            shared_mapped<=mapping;shared_remote<=remote_map;
+                        end else begin
+                            rg_next_free <= tagged Valid vpRefToLoc(space.loc, 0);
+                            rg_current_vp_ref <= tagged Valid space.loc;
+                            rg_space_found_dir <= tagged Valid fromInteger(i);
+                        end
                         accepted_any = True;
                     end else begin
                         if (!isValid(dealloc_ref_0))
@@ -5001,7 +5130,7 @@ module mkBSV_PMU#(
         if (rg_space_resps_pending <= num_responses) begin
             rg_space_req_in_flight <= False;
             rg_space_resps_pending <= 0;
-            if (!accepted_any && !vp_freelist.is_empty()) begin
+            if (!shared_alloc_remote && !accepted_any && !vp_freelist.is_empty()) begin
                 Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
                 if (oc_set matches tagged Valid .os) begin
                     offchip_hosted_last_committed.upd(truncate(pack(os)), tagged Invalid);
@@ -5016,6 +5145,7 @@ module mkBSV_PMU#(
                 end
             end
             rg_got_space_yes <= False;
+            shared_alloc_remote <= False;
         end else begin
             rg_space_resps_pending <= rg_space_resps_pending - num_responses;
             rg_got_space_yes <= accepted_any;
@@ -5037,16 +5167,7 @@ module mkBSV_PMU#(
     // With an open shared FIFO, allocate for actual linked write demand.
     // Do not reacquire an empty page just returned to the prefetch producer.
     // Ordinary PMUs without a shared producer retain their warm-up policy.
-    function Bool linkedAppendDemand();
-        Bool pending = False;
-        if (w_data_in_msg matches tagged Valid .cm
-            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
-            &&& inner_data matches tagged Tag_Tile .tile_data)
-            pending = configured == CONFIGURED
-                && !(isValid(rg_accum_rank) && rg_accum_filled)
-                && !(rg_parallel_active && rg_par_matrix_buffered);
-        return pending;
-    endfunction
+
 
     (* preempts = "phase6_alloc, drain_pending_vp_free" *)
     (* preempts = "phase6_alloc, phase6c_space_req" *)
@@ -6084,6 +6205,21 @@ module mkBSV_PMU#(
     endmethod
     method Action fifo_replay_allow(Bool allowed);replay_allowed<=allowed;endmethod
     method Bool fifo_replay_accepted=replay_allowed && fifo_replay && isValid(fifo_output_owner) && w_data_in_accept;
+    // Account the accepted offer, not the FIFO head after concurrent capture.
+    // Reading shared_response here couples bookkeeping to the SRAM capture
+    // schedule and can let a store fire without its logical-capacity reserve.
+    method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_commit;
+        Maybe#(Tuple2#(Bool,StopToken)) result=tagged Invalid;
+        if(replay_allowed && fifo_replay && isValid(fifo_output_owner) && w_data_in_accept
+            &&& w_data_in_msg matches tagged Valid .cm) begin
+            case(cm.body) matches
+                tagged Tag_Data {.d,.st,.*}: result=tagged Valid tuple2(True,st);
+                tagged Tag_EndToken: result=tagged Valid tuple2(False,0);
+            endcase
+        end
+        return result;
+    endmethod
+
 
     interface RecvCommit data_in;
         method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED || isValid(fifo_input_owner));
@@ -6229,10 +6365,10 @@ module mkBSV_PMU#(
                 pageSlots=pageSlots+fromInteger(valueOf(FRAMES_PER_SET));
                 if(shared_mapped[ahead_page2]==1) pageSlots=pageSlots+fromInteger(valueOf(FRAMES_PER_SET));
             end
-            return shared_mapped[reservation_page]==1 ? min(pageSlots,fromInteger(valueOf(ON_TOTAL_ENTRIES))-live) : 0;
+            return shared_mapped[reservation_page]==1 ? min(pageSlots,fromInteger(valueOf(FIFO_MAX_ENTRIES))-live) : 0;
         endmethod
         method Action reserve() if(fifo_reservations && shared_mapped[reservation_page]==1
-             && shared_reserved-shared_release[0]<fromInteger(valueOf(ON_TOTAL_ENTRIES)));
+             && shared_reserved-shared_release[0]<fromInteger(valueOf(FIFO_MAX_ENTRIES)));
             fifo_reserve_frame.send;
         endmethod
         method Action configure_input(GlobalPortID owner) if(shared_closed && shared_ends.notFull);

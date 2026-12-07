@@ -260,7 +260,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         let req <- io1.request.get;
         pmu1.fifo_context.reserve;
         let current=queued_io.request_order;
-        descriptor_issued<=current==last_issue_order ? min(descriptor_issued+1,fromInteger(valueOf(MAX_ENTRIES))) : 1;
+        descriptor_issued<=current==last_issue_order ? min(descriptor_issued+1,fromInteger(valueOf(FIFO_MAX_ENTRIES))) : 1;
         last_issue_order<=current;
         if (req.write) $fatal(1,"Prefetch descriptor attempted a write");
         memory_request_queue.enq(req);
@@ -845,9 +845,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
                 if(cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b
                    &&& b.passthrough && (b.storage_limit>>16)==32'h8000) begin
                     UInt#(16) limit=truncate(b.storage_limit);
-                    if(limit==0 || zeroExtend(limit)>UInt#(32)'(fromInteger(valueOf(MAX_ENTRIES))))
+                    if(limit==0 || zeroExtend(limit)>UInt#(32)'(fromInteger(valueOf(FIFO_MAX_ENTRIES))))
                         $fatal(1,"Invalid prefetch quota");
-                    if(zeroExtend(limit)<UInt#(32)'(fromInteger(valueOf(MAX_ENTRIES)))) quota=limit;
+                    if(zeroExtend(limit)<UInt#(32)'(fromInteger(valueOf(FIFO_MAX_ENTRIES)))) quota=limit;
                 end
                 queued_io.write_config(PrefetchDescriptor{order:zeroExtend(cfg.order_index),stream:stream,sid:cfg.id,phase:phase,quota:quota});
             end
