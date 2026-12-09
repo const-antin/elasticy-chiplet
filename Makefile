@@ -1,11 +1,7 @@
-.PHONY: submodules submodules-remote doctor step-tl-proto step-perf-install example-protos flow flow-compile flow-pnr flow-elasticy test-mixtral-timeshare
+.PHONY: submodules doctor step-tl-proto step-perf-install example-protos
 
 submodules:
 	./scripts/bootstrap.sh
-
-# Compatibility alias: keep the recorded submodule pins.
-submodules-remote: submodules
-	@echo "Submodules initialized at their recorded pins."
 
 doctor:
 	@echo "python3: $$(python3 --version 2>&1 || true)"
@@ -29,23 +25,3 @@ example-protos:
 	@ROOT=$$(pwd); \
 	export PYTHONPATH="$$ROOT/step_tl/src:$$ROOT/step_tl/src/step_py:$$ROOT/step_tl/src/sim:$$ROOT/step_tl/src/proto:$${PYTHONPATH:-}"; \
 	python3 scripts/build_example_protos.py
-
-# End-to-end flow (default program: tiny_linear)
-PROGRAM ?= tiny_linear
-SEED ?= 42
-
-flow:
-	python3 scripts/run_flow.py $(PROGRAM) --seed $(SEED)
-
-flow-compile:
-	python3 scripts/run_flow.py $(PROGRAM) -c --seed $(SEED)
-
-flow-pnr:
-	python3 scripts/run_flow.py $(PROGRAM) -p --seed $(SEED)
-
-flow-elasticy:
-	python3 scripts/run_flow.py $(PROGRAM) -e --seed $(SEED)
-
-# Smaller Mixtral MoE timeshare tests (serialize → graph.pb; add PYTEST_ARGS='--mixtral-hw-serialize' for hex export)
-test-mixtral-timeshare:
-	python3 -m pytest tests/test_smaller_mixtral_timeshare.py -s $(PYTEST_ARGS)

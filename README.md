@@ -140,13 +140,11 @@ The `-e` stage encodes `PackedConfigs.bsv` via `scripts/encode_packed_chunks.py`
 ## Makefile Targets
 
 ```bash
-make flow            # full flow (PROGRAM=tiny_linear, SEED=42)
-make flow-compile    # just -c
-make flow-pnr        # just -p
-make flow-elasticy   # just -e
-make submodules      # run ./scripts/bootstrap.sh
-make step-tl-proto   # generate protobuf stubs
-make doctor          # check toolchain availability
+make submodules         # run ./scripts/bootstrap.sh
+make doctor             # check toolchain availability
+make step-tl-proto      # generate protobuf stubs
+make step-perf-install  # build and install step_perf wheel
+make example-protos     # compile example/programs to protobufs
 ```
 
 ## Submodules
