@@ -50,7 +50,7 @@ fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged 
 fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
 
 
-fn emit_vec_from_list_pad_helper(pkg: &mut String) {
+pub(crate) fn emit_vec_from_list_pad_helper(pkg: &mut String) {
     pkg.push_str(
         "function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)\n\
         \x20 provisos (Bits#(t, _));\n\
@@ -83,7 +83,7 @@ fn emit_vec_from_list_pad_helper(pkg: &mut String) {
 
 // -------------------- EMITTERS FOR UNIONS (CODEGEN) --------------------
 
-fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
+pub(crate) fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
     let cfg = match meta {
 
         MetaCfg::Broadcast{input_idx,output_idx} => {
@@ -280,7 +280,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
     (cfg, out_bool)
 }
 
-fn emit_compute_union(c: &ComputeCfg) -> String {
+pub(crate) fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
         ComputeCfg::AccumRetile{rank,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
@@ -324,7 +324,7 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
 }
 
 
-fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
+pub(crate) fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
     use super::bsv_address_stream::BsvIo;
     match c {
         BsvIo::Literal { output, value, count } => (
@@ -355,7 +355,7 @@ fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
     }
 }
 
-fn emit_pmu_union(c: &PMUCfg) -> String {
+pub(crate) fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
         PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
             format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)

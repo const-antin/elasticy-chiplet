@@ -1,8 +1,0 @@
-{
-  "n": 256,
-  "pid": 89548,
-  "stage": "equivalent",
-  "seconds": 504.22802774992306,
-  "configs": 153728,
-  "proof": "All operator configs byte-identical; operator graph JSON identical; parsed stream contract identical. DOT sink numbering and edge print order differ."
-}

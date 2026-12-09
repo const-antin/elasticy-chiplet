@@ -246,6 +246,29 @@ class NeighborTopologyTests(unittest.TestCase):
         from neighbor_topology import NeighborTopology
         self.assertIsNone(closed_form_rows(NeighborTopology(3,2,((1,0),),((0,0),(1,1),(0,1)))))
 
+    def test_partitioned_chiplet_spill_stays_inside_each_chiplet(self):
+        from neighbor_topology import cross_flags, origin
+        d = build('chiplet', 4, 2, 2, dam_grid=(2, 2))
+        self.assertTrue(d.is_partitioned_chiplet())
+        self.assertEqual((d.chiplet_grid_x, d.chiplet_grid_y), (2, 2))
+        self.assertEqual((d.grid_x, d.grid_y), (4, 4))
+        self.assertEqual(len(d.node_classes()), 4)
+        for chip in d.chiplets():
+            cn = d.chiplet_nodes(chip)
+            self.assertEqual(len(cn), 4)
+            self.assertEqual([origin(d, n) for n in cn], [(0, 0), (6, 0), (0, 4), (6, 4)])
+            self.assertEqual([d.spill_peers(n) for n in cn], [10, 9, 6, 5])
+        nodes = d.nodes()
+        for a, al, b, bl in d.links():
+            if al >= nodes[a].lanes:
+                self.assertTrue(d.same_chiplet(nodes[a], nodes[b]))
+        for key, group in d.node_classes().items():
+            text = emit(d, group[0])
+            self.assertIn('typedef 12 LAYOUT_CHIP_NEIGHBOR_WIDTH;', text)
+            self.assertIn('typedef 9 LAYOUT_CHIP_NEIGHBOR_HEIGHT;', text)
+            self.assertIn('typedef 8 LAYOUT_CHIP_NEIGHBOR_ROWS;', text)
+            self.assertTrue(any(cross_flags(d, group[0])))
+
     def test_disconnected_custom_routes_are_invalid(self):
         from neighbor_topology import NeighborTopology
         grid=NeighborTopology(3,1,((0,0),(2,0)),())

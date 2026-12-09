@@ -23,6 +23,8 @@ import HybridUpperVCSetup::*;
 typedef TMul#(HybridMeshPorts, HybridDestinationConnections) HybridSystemSourceSlots;
 `ifdef DAM_SPLIT_LOWER
 typedef HETERO_IC_WIDTH HybridLocalWidth;
+`elsif DAM_PARTITION_LOCAL
+typedef HETERO_IC_WIDTH HybridLocalWidth;
 `elsif HYBRID_HIERARCHICAL
 typedef TSub#(HETERO_IC_WIDTH,1) HybridLocalWidth;
 `else
@@ -86,12 +88,19 @@ module mkHybridSystemTransport#(Location here)
     return transport;
 endmodule
 
+`ifdef HYBRID_HIERARCHICAL
+`ifndef DAM_SPLIT_LOWER
+`ifndef DAM_PARTITION_LOCAL
+`define HYBRID_FABRIC_INLINE_UPPER
+`endif
+`endif
+`endif
 interface HybridSystemFabric;
     method Action set_location(Location offset);
     interface Vector#(HETERO_IC_HEIGHT, Vector#(HETERO_IC_WIDTH,
         HybridTransportNode#(HybridSystemSourceSlots))) nodes;
     interface HybridMeshEdges#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT) edges;
-`ifdef HYBRID_HIERARCHICAL
+`ifdef HYBRID_FABRIC_INLINE_UPPER
     interface HybridUpperTransportNode#(HybridSystemSourceSlots) collective;
 `endif
 endinterface
@@ -113,7 +122,7 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
             routers[y][x] = local_transport.fabric;
         end
     end
-`ifdef HYBRID_HIERARCHICAL
+`ifdef HYBRID_FABRIC_INLINE_UPPER
     Location upper_location=Location{x:offset.x+fromInteger(valueOf(HybridLocalWidth)),y:offset.y};
     let upper_setup <- mkHybridSystemUpperSetup(upper_location);
     let upper_router <- mkHybridUpperVCNodeWithSetup(upper_location,upper_setup);
@@ -150,15 +159,15 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
         for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
             for(Integer x=0;x<valueOf(HybridLocalWidth);x=x+1)
                 transport[y][x].set_location(Location{x:new_offset.x+fromInteger(x),y:new_offset.y+fromInteger(y)});
-`ifdef HYBRID_HIERARCHICAL
+`ifdef HYBRID_FABRIC_INLINE_UPPER
         upper_transport.set_location(Location{x:new_offset.x+fromInteger(valueOf(HybridLocalWidth)),y:new_offset.y});
 `endif
     endmethod
     interface nodes = transport;
-`ifdef HYBRID_HIERARCHICAL
+`ifdef HYBRID_FABRIC_INLINE_UPPER
     interface collective = upper_transport;
 `endif
-`ifdef HYBRID_HIERARCHICAL
+`ifdef HYBRID_FABRIC_INLINE_UPPER
     interface HybridMeshEdges edges;
         interface left=left;interface right=right;interface top=top;interface bottom=bottom;
         interface gateway=hierarchy.upper_edges.gateway;

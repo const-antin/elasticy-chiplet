@@ -1,1 +1,0 @@
-Checkpoint before one bounded short-stream control round. Current full sweep:98/104passed,6timeouts deferred by user. Source archive and fingerprints preserve the accepted source, including accumulation drain and first-tile store overlap. Evidence archive includes data, plots and scripts, not bulky simulation logs; original logs remain in place. No promotion to root hardware.

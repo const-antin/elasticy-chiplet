@@ -1,7 +1,0 @@
-The traces establish where throughput is lost, not a unique intrinsic-latency decomposition of every operator. The hardware changes in this repair fix nested-partition deadlock and packing; they do not claim a new64/128MBU measurement.
-
-128: first isolate the Scan reuse buffer from later FIFO-weight prefetch in the placement, with the same total SRAM and graph traffic. Compare the32-tile buffer's local/neighbor stores, its256replay admissions, Scan completion and final End. This tests the causal penalty of shared-SRAM allocation without assuming all observed II13.878 is memory service time.
-
-64: replay the identified A/B distribution subtree with the same arrival times and finite transport capacity, then inspect source injection and destination readiness. The existing OOC operator runs at approximatelyII1, while placed B pauses620cycles. Avoid assuming an intrinsic slow Reassemble or assigning the whole pause to a specific router without those counters. Keep whole-tile Partition/Reassemble and do not introduce RetileStreamify/AccumRetile to change this transport.
-
-Do not increase storage or silently modify the running256/512graphs. Performance A/B variants must be separately named and audited.

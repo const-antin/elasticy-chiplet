@@ -111,13 +111,13 @@ module mkDamNode(Empty);
         error("DAM spill lanes must cover this node's neighbor grid");
 `ifdef OFFCHIP_EXTERNAL_POOL
     // Wants and grants ride 8 spare bits each way; a node with more off-chip
-    // clients than that would silently lose them.
-`ifndef DAM_SPLIT_LOWER
+    // clients than that uses the wide-credit lane (DAM_WIDE_CREDIT).
+`ifndef DAM_WIDE_CREDIT
     if (valueOf(OFFCHIP_CREDIT_CLIENTS) > 8)
         error("OFFCHIP_EXTERNAL_POOL carries at most 8 off-chip clients per node");
 `else
     if(valueOf(OFFCHIP_CREDIT_CLIENTS)>256 || valueOf(WireBits)<512)
-        error("split node exceeds wide-credit ABI");
+        error("wide-credit node exceeds wide-credit ABI");
 `ifdef DAM_PHASED_READS
     if (544 + 8*valueOf(NUM_IO) > valueOf(WireBits)) error("phase tags exceed credit lane width");
 `endif
@@ -145,7 +145,7 @@ module mkDamNode(Empty);
     // extra round trip and no new BDPI entry points.
     rule offchip_apply_grants (isValid(frame.wget));
         Bit#(2112) cmd = fromMaybe(0, frame.wget);
-`ifdef DAM_SPLIT_LOWER
+`ifdef DAM_WIDE_CREDIT
         if(cmd[64+valueOf(DamCreditLane)]==1) begin
             let grants <- node_input(fromInteger(valueOf(DamCreditLane)));
             sys.offchip_grants(truncate(grants),truncate(grants>>256));
@@ -289,6 +289,9 @@ module mkDamNode(Empty);
     let gateway <- mkDamHybridEdgeAt(0,1,valueOf(DamCacheLaneBase),sys.upper_gateway,frame);
 `endif
 `endif
+`ifdef DAM_PARTITION_GATEWAY
+    let partition_gateway <- mkDamHybridEdgeAt(0,1,valueOf(DamGatewayLaneBase),sys.upper_gateway,frame);
+`endif
     // Read pre-cycle status independently of command acceptance PulseWires.
     // Otherwise start/set_location -> pulse -> end -> old-state read creates
     // a scheduling cycle through the ordinary registers changed by the command.
@@ -304,6 +307,9 @@ module mkDamNode(Empty);
 `ifdef HYBRID_VC
         for (Integer i=0; i<credits; i=i+1)
             status[2] = status[2] | pack(edges[i].active);
+`ifdef DAM_PARTITION_GATEWAY
+        status[2] = status[2] | pack(partition_gateway.active);
+`endif
 `endif
         status_snapshot.wset(status);
     endrule
@@ -328,10 +334,16 @@ module mkDamNode(Empty);
             tx[count+i] = pack(spill_lanes[i].sent);
         end
 `ifndef DAM_SPLIT_LOWER
-        for (Integer i=0; i<valueOf(DamExtraLanes); i=i+1) begin
+        for (Integer i=0; i<valueOf(DamCacheLanes); i=i+1) begin
             rx[valueOf(DamCacheLaneBase)+i] = pack(cache_lanes[i].received);
             tx[valueOf(DamCacheLaneBase)+i] = pack(cache_lanes[i].sent);
         end
+`ifdef DAM_PARTITION_GATEWAY
+        for (Integer p=0; p<5; p=p+1) begin
+            rx[valueOf(DamGatewayLaneBase)+p] = partition_gateway.received[p];
+            tx[valueOf(DamGatewayLaneBase)+p] = partition_gateway.sent[p];
+        end
+`endif
 `else
         rx=rx | sys.seam_received;tx=tx | sys.seam_sent;
         for(Integer r=0;r<valueOf(NUM_IO);r=r+1) begin
@@ -350,7 +362,7 @@ module mkDamNode(Empty);
 `ifdef OFFCHIP_EXTERNAL_POOL
         // Same want registers the local hub sampled, so the driver arbitrates
         // on exactly the signal the in-node arbiter used to see.
-`ifdef DAM_SPLIT_LOWER
+`ifdef DAM_WIDE_CREDIT
         Bit#(2112) cmd=fromMaybe(0,frame.wget);
         rx[valueOf(DamCreditLane)]=cmd[64+valueOf(DamCreditLane)];
         if(cmd[1088+valueOf(DamCreditLane)]==1) begin

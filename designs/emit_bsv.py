@@ -63,8 +63,8 @@ def emit(design: Design, node: Node) -> str:
     else:
         local, pmus_x, pmus_y = [], 0, 0
 
-    # A one-chip design routes BFS control chip-wide; a chiplet is its own chip.
-    chip = topology(design) if design.mode == 'non-chiplet' else neighbors
+    # A multi-node chip(let) routes BFS control across that chiplet; a single-node chiplet is its own chip.
+    chip = topology(design, chiplet=design.chiplet_of(node)) if design.uses_external_offchip_pool(node) else neighbors
     rows = closed_form_rows(chip)
     if rows is None:
         raise DesignError(f'{design.name}: the neighbor grid is not the A B P0 / C P1 . '

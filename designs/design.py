@@ -47,6 +47,18 @@ class Unit:
 
 
 @dataclass(frozen=True)
+class Chiplet:
+    """One physical chiplet: a rectangular block of tiles containing >=1 DAM nodes."""
+    id: int
+    cx: int
+    cy: int
+    x0: int
+    y0: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
 class Node:
     """One DAM context: a rectangular block of the chip's tile map."""
     cx: int
@@ -99,6 +111,18 @@ class Design:
         partition = data.get('partition') or {}
         self.col_widths = list(partition.get('col_widths', []))
         self.row_heights = list(partition.get('row_heights', []))
+        chiplets = data.get('chiplets')
+        self._explicit_chiplets = chiplets is not None
+        if chiplets is not None:
+            self.chiplet_col_widths = list(chiplets.get('col_widths', []))
+            self.chiplet_row_heights = list(chiplets.get('row_heights', []))
+        elif self.mode == 'chiplet':
+            self.chiplet_col_widths = list(self.col_widths)
+            self.chiplet_row_heights = list(self.row_heights)
+        else:
+            self.chiplet_col_widths = [len(self.grid[0])] if self.grid and self.grid[0] else []
+            self.chiplet_row_heights = [len(self.grid)] if self.grid else []
+        self.inter_chiplet = dict(data['inter_chiplet']) if data.get('inter_chiplet') is not None else None
         self.generator = data.get('generator')
         self.validate()
 
@@ -122,7 +146,13 @@ class Design:
             ('generator', self.generator)) if v}
         head = json.dumps(body, indent=2)[1:-1].rstrip().rstrip(',')
         partition = json.dumps({'col_widths': self.col_widths, 'row_heights': self.row_heights})
-        return '{' + head + ',\n  "grid": [\n    ' + rows + '\n  ],\n  "partition": ' + partition + '\n}\n'
+        extra = ''
+        if self.is_partitioned_chiplet() or (self._explicit_chiplets and self.mode == 'chiplet'):
+            chiplets = json.dumps({'col_widths': self.chiplet_col_widths, 'row_heights': self.chiplet_row_heights})
+            extra += ',\n  "chiplets": ' + chiplets
+        if self.inter_chiplet is not None:
+            extra += ',\n  "inter_chiplet": ' + json.dumps(self.inter_chiplet)
+        return '{' + head + ',\n  "grid": [\n    ' + rows + '\n  ],\n  "partition": ' + partition + extra + '\n}\n'
 
     # ------------------------------------------------------------- validation
     def validate(self) -> None:
@@ -150,11 +180,63 @@ class Design:
         if width > MAX_COORD or len(self.grid) > MAX_COORD:
             raise DesignError(f'{self.name}: {width}x{len(self.grid)} exceeds the '
                               f'{MAX_COORD}x{MAX_COORD} hardware coordinate space')
+        self._validate_chiplets(width, len(self.grid))
+        self._validate_inter_chiplet()
         self._validate_pmu_grid()
         # Embedded MMU PMUs must have an unambiguous local backbone anchor.
         from neighbor_topology import topology
         for node in self.nodes():
             topology(self, node)
+
+    def _validate_chiplets(self, width: int, height: int) -> None:
+        if not self.chiplet_col_widths or not self.chiplet_row_heights:
+            raise DesignError(f'{self.name}: chiplets needs non-empty col_widths and row_heights')
+        for label, sizes, total in (('chiplets.col_widths', self.chiplet_col_widths, width),
+                                    ('chiplets.row_heights', self.chiplet_row_heights, height)):
+            if any(not isinstance(v, int) or v <= 0 for v in sizes):
+                raise DesignError(f'{self.name}: {label} must be positive integers, got {sizes}')
+            if sum(sizes) != total:
+                raise DesignError(f'{self.name}: {label} sums to {sum(sizes)}, but the grid '
+                                  f'is {total} in that dimension')
+        if self.mode == 'non-chiplet' and (len(self.chiplet_col_widths) != 1 or len(self.chiplet_row_heights) != 1):
+            raise DesignError(f'{self.name}: non-chiplet designs describe one chip and cannot '
+                              'declare multiple chiplets')
+        def cuts(sizes):
+            out, total = set(), 0
+            for s in sizes[:-1]:
+                total += s
+                out.add(total)
+            return out
+        if not cuts(self.chiplet_col_widths).issubset(cuts(self.col_widths)):
+            raise DesignError(f'{self.name}: chiplet column boundaries must align with partition col_widths')
+        if not cuts(self.chiplet_row_heights).issubset(cuts(self.row_heights)):
+            raise DesignError(f'{self.name}: chiplet row boundaries must align with partition row_heights')
+
+    def _validate_inter_chiplet(self) -> None:
+        if self.inter_chiplet is None:
+            return
+        if self.mode != 'chiplet':
+            raise DesignError(f'{self.name}: inter_chiplet settings only apply to chiplet designs')
+        if not isinstance(self.inter_chiplet, dict):
+            raise DesignError(f'{self.name}: inter_chiplet must be an object')
+        allowed = {'credits', 'period', 'latency_cycles', 'bypass'}
+        unknown = set(self.inter_chiplet) - allowed
+        if unknown:
+            raise DesignError(f'{self.name}: unknown inter_chiplet keys {sorted(unknown)}; expected {sorted(allowed)}')
+        if 'credits' in self.inter_chiplet:
+            v = self.inter_chiplet['credits']
+            if type(v) is not int or v < 0:
+                raise DesignError(f'{self.name}: inter_chiplet.credits must be a non-negative integer, got {v!r}')
+        if 'period' in self.inter_chiplet:
+            v = self.inter_chiplet['period']
+            if type(v) is not int or v < 1:
+                raise DesignError(f'{self.name}: inter_chiplet.period must be a positive integer, got {v!r}')
+        if 'latency_cycles' in self.inter_chiplet:
+            v = self.inter_chiplet['latency_cycles']
+            if type(v) is not int or not (1 <= v <= 128):
+                raise DesignError(f'{self.name}: inter_chiplet.latency_cycles must be 1..128, got {v!r}')
+        if 'bypass' in self.inter_chiplet and type(self.inter_chiplet['bypass']) is not bool:
+            raise DesignError(f'{self.name}: inter_chiplet.bypass must be a boolean')
 
     def _validate_pmu_grid(self) -> None:
         """The PMU neighbor mesh is a rectangle, and each node owns a sub-rectangle.
@@ -197,6 +279,122 @@ class Design:
     @property
     def grid_y(self) -> int:
         return len(self.row_heights)
+
+    @property
+    def chiplet_grid_x(self) -> int:
+        return len(self.chiplet_col_widths)
+
+    @property
+    def chiplet_grid_y(self) -> int:
+        return len(self.chiplet_row_heights)
+
+    def chiplet_origins(self) -> tuple[list[int], list[int]]:
+        def prefix(sizes):
+            out, total = [], 0
+            for size in sizes:
+                out.append(total)
+                total += size
+            return out
+        return prefix(self.chiplet_col_widths), prefix(self.chiplet_row_heights)
+
+    def chiplets(self) -> list[Chiplet]:
+        """Physical chiplets in row-major order, ``cy * chiplet_grid_x + cx``."""
+        xs, ys = self.chiplet_origins()
+        out = []
+        for cy, y0 in enumerate(ys):
+            for cx, x0 in enumerate(xs):
+                w, h = self.chiplet_col_widths[cx], self.chiplet_row_heights[cy]
+                out.append(Chiplet(cy * self.chiplet_grid_x + cx, cx, cy, x0, y0, w, h))
+        return out
+
+    def chiplet_of(self, node: Node) -> Chiplet:
+        """The physical chiplet that contains *node*."""
+        for chip in self.chiplets():
+            if (chip.x0 <= node.x0 < chip.x0 + chip.width and
+                    chip.y0 <= node.y0 < chip.y0 + chip.height):
+                return chip
+        raise DesignError(f'{self.name}: node ({node.cx},{node.cy}) falls outside every chiplet')
+
+    def chiplet_nodes(self, chiplet: Chiplet) -> list[Node]:
+        """All DAM nodes belonging to *chiplet*, in driver order."""
+        return [n for n in self.nodes()
+                if (chiplet.x0 <= n.x0 < chiplet.x0 + chiplet.width and
+                    chiplet.y0 <= n.y0 < chiplet.y0 + chiplet.height)]
+
+    def same_chiplet(self, a: Node, b: Node) -> bool:
+        return self.chiplet_of(a).id == self.chiplet_of(b).id
+
+    def is_partitioned_chiplet(self) -> bool:
+        """True when a chiplet design splits at least one chiplet across >1 DAM nodes."""
+        return self.mode == 'chiplet' and (
+            self.chiplet_grid_x != self.grid_x or self.chiplet_grid_y != self.grid_y)
+
+    def is_hierarchical(self) -> bool:
+        """True when each chiplet carries a dedicated COMM upper-router tile."""
+        return bool((self.generator or {}).get('hierarchical')) or any('COMM' in row for row in self.grid)
+
+    def is_gateway_node(self, node: Node) -> bool:
+        """True for the top-left DAM context of a partitioned hierarchical chiplet."""
+        if not (self.is_partitioned_chiplet() and self.is_hierarchical()):
+            return False
+        chip = self.chiplet_of(node)
+        return (node.x0, node.y0) == (chip.x0, chip.y0)
+
+    def upper_node_index(self, chip_id: int) -> int:
+        """Index of a chiplet's dedicated DamUpperNode (COMM) after all fabric nodes."""
+        return len(self.nodes()) + chip_id
+
+    def gateway_lane_base(self, node: Node, transport_mode: str = 'hybrid', cache_memory: bool = False) -> int:
+        """First physical lane of a gateway fabric node's 5-lane upper-router port."""
+        planes = 5 if transport_mode == 'hybrid' else 2
+        w, h = self.spill_size(node)
+        cache = self.cache_lanes_per_node() if (cache_memory and len(self.nodes()) > 1) else 0
+        return planes * 2 * (node.width + node.height) + 14 * (w + h) + cache
+
+    def upper_links(self, transport_mode: str = 'hybrid', cache_memory: bool = False) -> list[tuple[int, int, int, int]]:
+        """Physical DAM links for partitioned hierarchical chiplets' DamUpperNodes.
+
+        Connects each chiplet's gateway fabric node (5 lanes) to its DamUpperNode
+        (lanes 20..24), and joins adjacent chiplets' DamUpperNodes across package
+        boundaries (west=0, east=1, north=2, south=3 across 5 hybrid planes).
+        """
+        if not (self.is_partitioned_chiplet() and self.is_hierarchical()):
+            return []
+        chips = {(c.cx, c.cy): c for c in self.chiplets()}
+        out = []
+        for chip in self.chiplets():
+            upper = self.upper_node_index(chip.id)
+            gw = next(n for n in self.chiplet_nodes(chip) if self.is_gateway_node(n))
+            gw_idx = gw.cy * self.grid_x + gw.cx
+            gw_base = self.gateway_lane_base(gw, transport_mode, cache_memory)
+            for p in range(5):
+                out.append((gw_idx, gw_base + p, upper, 20 + p))
+                out.append((upper, 20 + p, gw_idx, gw_base + p))
+            east = chips.get((chip.cx + 1, chip.cy))
+            if east is not None:
+                ue = self.upper_node_index(east.id)
+                for p in range(5):
+                    out.append((upper, 4 * p + 1, ue, 4 * p + 0))
+                    out.append((ue, 4 * p + 0, upper, 4 * p + 1))
+            south = chips.get((chip.cx, chip.cy + 1))
+            if south is not None:
+                us = self.upper_node_index(south.id)
+                for p in range(5):
+                    out.append((upper, 4 * p + 3, us, 4 * p + 2))
+                    out.append((us, 4 * p + 2, upper, 4 * p + 3))
+        return out
+
+    def uses_external_offchip_pool(self, node: Node | None = None) -> bool:
+        """True when off-chip credits are arbitrated across >1 DAM nodes per chip."""
+        if self.mode == 'non-chiplet':
+            return True
+        if node is not None:
+            return len(self.chiplet_nodes(self.chiplet_of(node))) > 1
+        return self.is_partitioned_chiplet()
+
+    def uses_io_pmu(self) -> bool:
+        """IO-PMU neighbor slots apply to unpartitioned whole-chiplet nodes."""
+        return self.mode == 'chiplet' and not self.is_partitioned_chiplet()
 
     def origins(self) -> tuple[list[int], list[int]]:
         def prefix(sizes):
@@ -320,31 +518,33 @@ class Design:
 
     # ------------------------------------------------------------ spill mesh
     def spill_size(self, node: Node) -> tuple[int, int]:
-        """The node's slice of the PMU neighbor grid, whose edges get spill lanes.
+        """The node's slice of its chiplet's PMU neighbor grid, whose edges get spill lanes.
 
-        Only one chip spills across its node seams: chiplets are separate
-        packages, so they have no spill lanes and report (0, 0).
+        Only chips split across multiple DAM nodes (or non-chiplet designs)
+        spill across intra-chip seams. Unpartitioned whole-chiplet nodes keep a
+        node-local neighbor grid and report (0, 0).
         """
-        if self.mode != 'non-chiplet':
+        if not self.uses_external_offchip_pool(node):
             return (0, 0)
         from neighbor_topology import topology
         grid = topology(self, node)
         return grid.width, grid.height
 
     def spill_origin(self, node: Node) -> tuple[int, int]:
-        """Chip-wide neighbor-grid coordinate of the node's local (0,0)."""
-        if self.mode != 'non-chiplet':
+        """Chiplet-wide neighbor-grid coordinate of the node's local (0,0)."""
+        if not self.uses_external_offchip_pool(node):
             return (0, 0)
         from neighbor_topology import origin
         return origin(self, node)
 
     def spill_peers(self, node: Node) -> int:
-        """Adjacent nodes across spill seams: bit 0 left, 1 right, 2 top, 3 bottom."""
-        if self.mode != 'non-chiplet':
+        """Adjacent nodes in the same chiplet across spill seams: bit 0 left, 1 right, 2 top, 3 bottom."""
+        if not self.uses_external_offchip_pool(node):
             return 0
-        present = {(n.cx, n.cy) for n in self.nodes()}
+        by_pos = {(n.cx, n.cy): n for n in self.nodes()}
         return sum(1 << bit for bit, (dx, dy) in enumerate(((-1, 0), (1, 0), (0, -1), (0, 1)))
-                   if (node.cx + dx, node.cy + dy) in present)
+                   if (node.cx + dx, node.cy + dy) in by_pos
+                   and self.same_chiplet(node, by_pos[(node.cx + dx, node.cy + dy)]))
 
     def node_lanes(self, node: Node) -> int:
         """Every DAM lane of a legacy-transport node: data, credit, then spill."""
@@ -363,19 +563,20 @@ class Design:
         """
         nodes = {(n.cx, n.cy): n for n in self.nodes()}
         out = []
+        intra_only = self.is_partitioned_chiplet() and self.is_hierarchical()
         for (cx, cy), node in nodes.items():
             index = cy * self.grid_x + cx
             h, w = node.height, node.width
             for base in (0, node.lanes // 2):
                 right = nodes.get((cx + 1, cy))
-                if right is not None:
+                if right is not None and (not intra_only or self.same_chiplet(node, right)):
                     other = index + 1
                     obase = base if base == 0 else right.lanes // 2
                     for p in range(h):
                         out.append((index, base + h + p, other, obase + p))
                         out.append((other, obase + p, index, base + h + p))
                 below = nodes.get((cx, cy + 1))
-                if below is not None:
+                if below is not None and (not intra_only or self.same_chiplet(node, below)):
                     other = index + self.grid_x
                     obase = base if base == 0 else below.lanes // 2
                     for p in range(w):
@@ -392,7 +593,7 @@ class Design:
         out = []
         for other, facing in ((nodes.get((node.cx + 1, node.cy)), 'right'),
                               (nodes.get((node.cx, node.cy + 1)), 'bottom')):
-            if other is None:
+            if other is None or not self.same_chiplet(node, other):
                 continue
             ow, oh = self.spill_size(other)
             if (facing == 'right' and oh != h) or (facing == 'bottom' and ow != w):
@@ -414,10 +615,14 @@ class Design:
     # ------------------------------------------------------------ provenance
     def fingerprint(self) -> str:
         """Stable hash of everything that changes compiled hardware."""
-        body = json.dumps({'mode': self.mode, 'grid': [list(r) for r in self.grid],
-                           'col_widths': self.col_widths, 'row_heights': self.row_heights,
-                           **({'hierarchical': True} if (self.generator or {}).get('hierarchical') else {})},
-                          separators=(',', ':'), sort_keys=True)
+        payload = {'mode': self.mode, 'grid': [list(r) for r in self.grid],
+                   'col_widths': self.col_widths, 'row_heights': self.row_heights}
+        if self.is_partitioned_chiplet():
+            payload['chiplets'] = {'col_widths': self.chiplet_col_widths,
+                                   'row_heights': self.chiplet_row_heights}
+        if self.is_hierarchical():
+            payload['hierarchical'] = True
+        body = json.dumps(payload, separators=(',', ':'), sort_keys=True)
         return hashlib.sha256(body.encode()).hexdigest()
 
     def render(self, node_boundaries: bool = True) -> str:

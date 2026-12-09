@@ -1,8 +1,0 @@
-{"n": 5, "calls": 1, "variant": "baseline", "wall": 0.5516727920039557, "exit": 1}
-{"n": 5, "calls": 1, "variant": "packed-route", "wall": 0.3789667079981882, "exit": 1}
-{"n": 5, "calls": 11, "variant": "baseline", "wall": 0.7409734159882646, "exit": 1}
-{"n": 5, "calls": 11, "variant": "packed-route", "wall": 0.5729481249873061, "exit": 1}
-{"n": 6, "calls": 1, "variant": "baseline", "wall": 0.45432320798863657, "exit": 1}
-{"n": 6, "calls": 1, "variant": "packed-route", "wall": 0.40463016598368995, "exit": 1}
-{"n": 6, "calls": 11, "variant": "baseline", "wall": 1.071402332978323, "exit": 1}
-{"n": 6, "calls": 11, "variant": "packed-route", "wall": 0.6678381670208182, "exit": 1}

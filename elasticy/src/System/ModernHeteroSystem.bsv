@@ -1,12 +1,25 @@
-// Split lower workers retain hierarchical routing, but own no upper endpoint.
+// Split lower and partitioned-chiplet local workers retain hierarchical routing,
+// but own no inline upper endpoint (a dedicated DamUpperNode owns COMM per chiplet).
 `ifdef HYBRID_HIERARCHICAL
 `ifndef DAM_SPLIT_LOWER
+`ifndef DAM_PARTITION_LOCAL
 `define DAM_LOCAL_UPPER
 `endif
 `endif
+`endif
+`ifdef DAM_SPLIT_GATEWAY
+`define DAM_GATEWAY_EDGE
+`endif
+`ifdef DAM_PARTITION_GATEWAY
+`define DAM_GATEWAY_EDGE
+`endif
 `ifdef HYBRID_PSG_TILES
 `ifndef DAM_SPLIT_LOWER
+`ifndef DAM_PARTITION_LOCAL
 `define DAM_LOCAL_GATEWAY
+`elsif DAM_PARTITION_GATEWAY
+`define DAM_LOCAL_GATEWAY
+`endif
 `elsif DAM_SPLIT_GATEWAY
 `define DAM_LOCAL_GATEWAY
 `endif
@@ -125,7 +138,7 @@ interface ModernHeteroSystem;
     method Bit#(1024) seam_received;
     method Bit#(1024) seam_sent;
 `endif
-`ifdef DAM_SPLIT_GATEWAY
+`ifdef DAM_GATEWAY_EDGE
     interface HybridMeshEdge upper_gateway;
 `endif
     // One external memory connection per IO group, indexed like io_units.
@@ -798,6 +811,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         packed_top[x]=physical[0][x].north;
         packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
     end
+`elsif DAM_PARTITION_LOCAL
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        packed_left[y]=physical[y][0].west;
+        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
+    end
+    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+        packed_top[x]=physical[0][x].north;
+        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
+    end
 `else
     packed_left[0]=comm_unit.links.west;packed_right[0]=comm_unit.links.east;
     packed_top[0]=comm_unit.links.north;packed_bottom[0]=comm_unit.links.south;
@@ -1334,8 +1356,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         return b;
     endmethod
 
-`ifdef DAM_SPLIT_GATEWAY
+`ifdef DAM_GATEWAY_EDGE
+`ifdef HYBRID_PSG_TILES
     interface upper_gateway = gateway.upper;
+`else
+    interface upper_gateway = hybrid_interconnect.edges.gateway;
+`endif
 `endif
     interface memory_requests = map(io_memory_requests, io_units);
     interface memory_responses = map(io_memory_responses, io_units);

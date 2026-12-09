@@ -1,6 +1,0 @@
-state,io_unit_cycles,chiplet_read_slots,percent_chiplet_slots
-loading,922528,922528,91.69237619668586
-no_read_credit,3341183,1017,0.10108218568111701
-no_remaining_config,9913953,39444,3.920438281225152
-pmu_full,914016,43123,4.286103336407875
-unexplained,0,0,0.0

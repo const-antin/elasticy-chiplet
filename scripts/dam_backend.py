@@ -38,15 +38,16 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
     # coordinates name units that do not exist in the compiled nodes. The
     # hybrid VC mesh is the standard fabric; DAM_TRANSPORT_MODE=legacy selects
     # the original end-to-end-credit VC interconnect.
-    config = {'transport_mode': os.environ.get('DAM_TRANSPORT_MODE', 'hybrid'), 'scalar_bits': scalar_bits, 'opt_level': opt_level, 'link_mode': link_mode, 'grid_x': chiplets.grid_x, 'grid_y': chiplets.grid_y, 'grid_n': chiplets.grid_n,
+    design, design_path = chiplets.resolved_design()
+    config = {'transport_mode': os.environ.get('DAM_TRANSPORT_MODE', 'hybrid'), 'scalar_bits': scalar_bits, 'opt_level': opt_level, 'link_mode': link_mode, 'grid_x': design.grid_x, 'grid_y': design.grid_y, 'grid_n': chiplets.grid_n,
               'chiplet': chiplets.separate,
-              'hierarchical': os.environ.get('HWSIM_HIERARCHICAL') == '1',
+              'hierarchical': bool(design.is_hierarchical() or os.environ.get('HWSIM_HIERARCHICAL') == '1'),
               'instructions': str(data_dir / 'instructions.hex'), 'data_dir': str(data_dir),
               'run_dir': str(run_dir), 'credits': chiplets.credits, 'period': chiplets.period,
               'bypass': chiplets.bypass or not chiplets.separate,
               'max_cycles': max_cycles, 'epoch_cycles': 256,
               'quiet_cycles': int(os.environ.get('DAM_QUIET_CYCLES', '20')),
-              'fifo_latency_cycles': int(os.environ.get('DAM_FIFO_LATENCY_CYCLES', '1'))}
+              'fifo_latency_cycles': int(os.environ.get('DAM_FIFO_LATENCY_CYCLES', str(chiplets.latency_cycles)))}
     config['memory_backend'] = 'cache' if cache_memory else 'pmu'
     config['cache_implementation'] = 'nonblocking-l1-banked-l2' if cache_memory else None
     config['cache_memory'] = cache_memory
@@ -55,8 +56,8 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
         # every PMU's storage changes the model, and node-cache reuse is keyed
         # on the identity dict.
         config['cache_memory'] = True
-    if chiplets.design:
-        config['design'] = chiplets.design
+    if chiplets.design or design.is_partitioned_chiplet():
+        config['design'] = str(design_path)
     path = run_dir / 'config.json'
     path.write_text(json.dumps(config, indent=2) + '\n')
     return backend.run_config(path, timeout_secs=timeout_secs, log_path=output,

@@ -1,7 +1,0 @@
-[
-  "graph_phase_input_norm_placement.json",
-  "graph_phase_kv_projection_placement.json",
-  "graph_phase_q_projection_placement.json",
-  "graph_phase_attention_placement.json",
-  "graph_phase_mlp_placement.json"
-]

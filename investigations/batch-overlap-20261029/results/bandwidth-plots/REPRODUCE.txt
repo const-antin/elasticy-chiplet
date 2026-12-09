@@ -1,4 +1,0 @@
-Run extract_batch_timeline.py --point POINT --output results/timelines/bB-baseline.json (or bB-overlap.json) for every point listed in dispatch-completion-audit.json. Each extraction checks total read counts, KV counts, zero temporary spill/reload, and output completion.
-Then: python3 plot_batch_mbu.py --data results/timelines --out results/bandwidth-plots
-Requires Python, numpy, matplotlib; extraction additionally uses ripgrep and original Lagos traces. Data JSONs allow plot regeneration without remote traces.
-100% = 64 accepted external read credits/cycle; writes excluded. Includes padding and metadata. Scalar-1 BSV timing; phase colors denote reader ownership, not fabric compute activity. Time axes match within each batch pair.

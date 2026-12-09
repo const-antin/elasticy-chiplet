@@ -1,2 +1,0 @@
-{"variant": "route-inline", "wall": 134.20079637499293, "exit": -15, "allocated": null, "residency": null, "rss": 320176128}
-{"variant": "route-noinline", "wall": 5.725211415992817, "exit": 0, "rules": 515, "allocated": 7968767264, "residency": 126512920, "rss": 414023680}

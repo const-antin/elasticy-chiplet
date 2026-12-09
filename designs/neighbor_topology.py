@@ -67,8 +67,8 @@ class NeighborTopology:
                      for y in range(self.height) for x in range(self.width))
 
 
-def topology(design, node=None):
-    """Global geometry or node-local geometry, with stable unit index order.
+def topology(design, node=None, chiplet=None):
+    """Global geometry, chiplet geometry, or node-local geometry, with stable unit index order.
 
     Each MMU and the PMUs around it form a 3x2 cell that mirrors the tiles:
 
@@ -80,9 +80,14 @@ def topology(design, node=None):
     the next MMU's B: the same neighbours the router grid gives them.
     """
     from design import DesignError
-    if node is None and design.mode == 'chiplet' and len(design.nodes()) == 1:
+    if node is None and chiplet is None and design.mode == 'chiplet' and len(design.nodes()) == 1:
         node = design.nodes()[0]
-    nodes = [node] if node is not None else design.nodes()
+    if chiplet is not None:
+        nodes = design.chiplet_nodes(chiplet)
+    elif node is not None:
+        nodes = [node]
+    else:
+        nodes = design.nodes()
     pmus = sorted((u for n in nodes for u in n.units('PMU')),
                   key=lambda u: (u.abs_y, u.abs_x))
     mmus = sorted((u for n in nodes for u in n.units('MMU')),
@@ -115,7 +120,7 @@ def topology(design, node=None):
                               'requires a PMU row below it in the same DAM node')
         embedded.extend(((cx,cy), (cx+1,cy), (cx,cy+1)))
     io = []
-    if design.mode == 'chiplet':
+    if design.uses_io_pmu():
         # Every node is a whole chiplet. North/south IO occupy bottom-row
         # holes; west IO occupy column 2 of odd rows. No routers are added.
         ios = sorted((u for n in nodes for u in n.units('IO')),
@@ -141,11 +146,15 @@ def topology(design, node=None):
 
 
 def origin(design, node):
-    """Chip-wide neighbor-grid coordinate of the node's local (0,0)."""
+    """Chiplet-wide neighbor-grid coordinate of the node's local (0,0)."""
     coords = [design.pmu_grid_coord(u.abs_x, u.abs_y) for u in node.units('PMU')]
     if not coords:
         return (0, 0)
-    return 3*min(x for x,y in coords), min(y for x,y in coords)
+    chip_coords = [design.pmu_grid_coord(u.abs_x, u.abs_y)
+                   for n in design.chiplet_nodes(design.chiplet_of(node))
+                   for u in n.units('PMU')]
+    cx0, cy0 = min(x for x, y in chip_coords), min(y for x, y in chip_coords)
+    return 3 * (min(x for x, y in coords) - cx0), min(y for x, y in coords) - cy0
 
 
 def closed_form_rows(grid):
@@ -172,22 +181,24 @@ def cross_flags(design, node):
     """Per local endpoint, PMUDir bits whose neighbor lies in an adjacent node.
 
     The node's own flags stop at its edge. A bit here means the facing slot of
-    the adjacent node is a memory endpoint; hardware enables it only when the
-    driver reports that node present, so the value is shared by every node of
-    the class. Classes whose instances disagree cannot share one model.
+    the adjacent node (within the same chiplet) is a memory endpoint; hardware
+    enables it only when the driver reports that node present, so the value is
+    shared by every node of the class. Classes whose instances disagree cannot
+    share one model.
     """
     grid = topology(design, node)
-    if design.mode != 'non-chiplet':
+    if not design.uses_external_offchip_pool(node):
         return (0,)*len(grid.endpoints)
-    chip = set(topology(design).endpoints)
     votes = {}
     for other in design.node_classes()[node.class_key()]:
+        chip = set(topology(design, chiplet=design.chiplet_of(other)).endpoints)
         ox, oy = origin(design, other)
         for e, (x,y) in enumerate(grid.endpoints):
             for bit, (dx,dy) in enumerate(DIRECTIONS):
                 if 0 <= x+dx < grid.width and 0 <= y+dy < grid.height:
                     continue
-                if adjacent(design, other, bit) is not None:
+                adj = adjacent(design, other, bit)
+                if adj is not None and design.same_chiplet(other, adj):
                     votes.setdefault((e,bit), set()).add((ox+x+dx, oy+y+dy) in chip)
     if any(len(v) > 1 for v in votes.values()):
         from design import DesignError

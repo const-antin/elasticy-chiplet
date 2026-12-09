@@ -91,9 +91,21 @@ python3 designs/generate.py --mode non-chiplet --grid-n 1 --chips 4x4 --render \
     -o designs/monolithic-n4-4x4.json
 python3 designs/generate.py --mode chiplet --grid-n 1 --chips 4x4 \
     -o designs/chiplet-4x4-n1.json
+# Partitioned chiplet system: 2x2 GRID_N=4 chiplets, each simulated by 2x2 DAM contexts.
+python3 designs/generate.py --mode chiplet --grid-n 4 --chips 2x2 --dam-grid 2x2 \
+    -o designs/chiplet-2x2-n4-dam2x2.json
 
 python3 -m pytest designs/test_design.py
 ```
+
+### Partitioned chiplets (`chiplets` + `partition`)
+
+A `chiplet` design can optionally declare `"chiplets": {"col_widths": [...], "row_heights": [...]}`
+alongside `"partition"`. Each `chiplets` block is a physical chiplet (package boundary: throttled
+bandwidth, independent off-chip credit pool, no PMU spill across the edge, chiplet-aware placement
+in `hwsim`); `partition` cuts each chiplet further into DAM contexts whose internal seams act as
+unthrottled on-chip wires with intra-chiplet PMU spill lanes and a shared per-chiplet off-chip
+credit pool.
 
 A run that asks for a `(grid_n, chips)` combination with no checked-in design
 gets one generated on demand into a gitignored cache; the design's fingerprint

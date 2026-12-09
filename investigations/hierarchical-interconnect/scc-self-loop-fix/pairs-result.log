@@ -1,1 +1,0 @@
-PASS: exact edge-removal order across 24 component orderings and 65,536 relation sets, including self edges, non-Exec nodes and outside-component endpoints

@@ -73,20 +73,38 @@ typedef TMul#(7,DamSpillPlaneLanes) DamSpillLaneCount;
 // reports the total in its hello, which already carries a lane count, so the
 // frame does not change. Must match Design.cache_lane_base in designs/design.py.
 `ifdef DAM_SPLIT_LOWER
+`define DAM_WIDE_CREDIT
+typedef 0 DamCacheLanes;
 typedef LAYOUT_EXTRA_LANES DamExtraLanes;
-`elsif USE_CACHE_MEMORY
-`ifndef CACHE_LOCAL_L2
-typedef 2 DamExtraLanes;
 `else
-typedef 0 DamExtraLanes;
+`ifdef USE_CACHE_MEMORY
+`ifndef CACHE_LOCAL_L2
+typedef 2 DamCacheLanes;
+`else
+typedef 0 DamCacheLanes;
 `endif
 `else
-typedef 0 DamExtraLanes;
+typedef 0 DamCacheLanes;
+`endif
+`ifdef DAM_PARTITION_GATEWAY
+typedef 5 DamGatewayLanes;
+`else
+typedef 0 DamGatewayLanes;
+`endif
+`ifdef DAM_WIDE_CREDIT
+typedef 1 DamCreditLanes;
+`else
+typedef 0 DamCreditLanes;
+`endif
+typedef TAdd#(DamCacheLanes, TAdd#(DamGatewayLanes, DamCreditLanes)) DamExtraLanes;
 `endif
 typedef TAdd#(DamLaneCount, DamSpillLaneCount) DamCacheLaneBase;
+typedef TAdd#(DamCacheLaneBase, DamCacheLanes) DamGatewayLaneBase;
 `ifdef DAM_SPLIT_LOWER
 typedef TAdd#(DamCacheLaneBase,LAYOUT_GATEWAY_LANES) DamMemoryLaneBase;
 typedef TAdd#(DamMemoryLaneBase,TMul#(2,NUM_IO)) DamRemoteLaneBase;
+`endif
+`ifdef DAM_WIDE_CREDIT
 typedef TSub#(TAdd#(DamCacheLaneBase,DamExtraLanes),1) DamCreditLane;
 `endif
 `ifndef DAM_CONFIG_BITS

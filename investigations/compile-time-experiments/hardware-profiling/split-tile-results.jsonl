@@ -1,2 +1,0 @@
-{"variant": "loops", "wall": 9.61864791699918, "exit": 0, "rules": 515, "allocated": 16472215832, "residency": 117398576, "rss": 363773952}
-{"variant": "bitwise", "wall": 5.3074245839961804, "exit": 0, "rules": 515, "allocated": 7894754608, "residency": 124528840, "rss": 413827072}

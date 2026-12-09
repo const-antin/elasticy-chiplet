@@ -1,4 +1,0 @@
-benchmark,ctx1,ctx2,fused,ctx1_plus_ctx2,speedup
-lin_over_lin,2595,2595,4954,5190,1.05
-lin_lin_over_lin_lin,629,629,1018,1258,1.24
-lin_square_over_lin_lin,2694,1592,4039,4286,1.06

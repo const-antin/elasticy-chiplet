@@ -50,6 +50,8 @@ struct NodePlan {
     spill_peers: u32,
     #[serde(default)]
     chiplet_origin: Option<[u32;2]>,
+    #[serde(default)]
+    chiplet: Option<usize>,
 }
 #[derive(Clone, Deserialize)]
 struct Config {
@@ -717,6 +719,10 @@ pub fn run(path: &Path) -> Result<()> {
         serde_json::from_slice(&fs::read(path)?).context("fabric configuration")?;
     let planned = !config.nodes.is_empty();
     let composed = config.composition.is_some();
+    let partitioned_chiplets = !composed
+        && planned
+        && config.design_mode.as_deref() == Some("chiplet")
+        && config.nodes.iter().any(|n| n.chiplet.is_some());
     ensure!(!composed || planned, "composition requires explicit model instances");
     if let Some(c) = &config.composition {
         ensure!(c.chiplets == config.grid_x * config.grid_y, "logical chiplet grid mismatch");
@@ -739,9 +745,16 @@ pub fn run(path: &Path) -> Result<()> {
     let has_l2 = !composed && planned
         && config.nodes.len() == mesh_nodes + 1
         && config.nodes[mesh_nodes].class.as_deref() == Some("l2");
+    let upper_nodes = if partitioned_chiplets && config.nodes.len() > mesh_nodes
+        && config.nodes[mesh_nodes..].iter().all(|n| n.class.as_deref() == Some("upper"))
+    {
+        config.nodes.len() - mesh_nodes
+    } else {
+        0
+    };
     ensure!(
-        !planned || composed || config.nodes.len() == mesh_nodes || has_l2,
-        "node plan has {} entries but the mesh is {}x{} (plus at most one trailing L2 node)",
+        !planned || composed || config.nodes.len() == mesh_nodes || has_l2 || upper_nodes > 0,
+        "node plan has {} entries but the mesh is {}x{} (plus at most one trailing L2 node or upper COMM nodes)",
         config.nodes.len(),
         config.grid_x,
         config.grid_y
@@ -803,27 +816,29 @@ pub fn run(path: &Path) -> Result<()> {
         let expected = geometries[if planned { index } else { 0 }];
         ensure!(!composed || candidate.composition_abi == Some(1),
             "model lacks composed-node ABI; rebuilding its adapters is required");
-        // Spill lanes only join the slices of one chip; a model that has them
-        // at a chiplet or uniform position would advertise dangling seams.
+        // Spill lanes join the slices of one chip (or one partitioned chiplet);
+        // an unpartitioned chiplet or uniform node has no spill lanes.
         ensure!(
             candidate.spill_width == 0
                 || (planned && candidate.protocol_version >= 7
-                    && (composed || config.design_mode.as_deref() == Some("non-chiplet"))),
-            "spill lanes need a protocol7 model in a one-chip design: {}",
+                    && (composed || config.design_mode.as_deref() == Some("non-chiplet") || partitioned_chiplets)),
+            "spill lanes need a protocol7 model in a one-chip or partitioned-chiplet design: {}",
             path.display()
         );
         let geometry = Geometry::of_mode(expected.width, expected.height, candidate.transport_mode)?
             .with_spill_planes(candidate.spill_width, candidate.spill_height,
                 if candidate.protocol_version >= 9 { 7 } else { 6 })?;
-        // Lanes past the spill planes carry cache traffic: a fabric node has
-        // one request/response pair to the shared L2, and the L2 node has one
-        // per fabric node. The count is not a function of geometry, so whole
-        // pairs are accepted and the reported total is adopted -- the driver
-        // must allocate a channel for every lane the node really has.
+        // Lanes past the spill planes carry cache traffic (pairs), an optional
+        // 5-lane gateway port (partitioned hierarchical chiplets), and/or a
+        // single wide-credit lane when a node has >8 external off-chip clients.
         let reported_lanes = candidate.lanes as usize;
+        let is_upper = candidate.composed_service.as_deref() == Some("upper");
+        let credit_extra = usize::from(candidate.credit_lane.is_some());
+        let extra = reported_lanes.saturating_sub(geometry.lanes + credit_extra);
+        let valid_extra = composed || is_upper || extra % (CACHE_SEAM_LANES as usize) == 0
+            || (partitioned_chiplets && extra >= 5 && (extra - 5) % (CACHE_SEAM_LANES as usize) == 0);
         ensure!(
-            reported_lanes >= geometry.lanes
-                && (composed || (reported_lanes - geometry.lanes) % (CACHE_SEAM_LANES as usize) == 0),
+            reported_lanes >= geometry.lanes + credit_extra && valid_extra,
             "model reports {} lanes, not {} plus whole seam pairs: {}",
             candidate.lanes,
             geometry.lanes,
@@ -847,8 +862,9 @@ pub fn run(path: &Path) -> Result<()> {
         // pool would see no demand and grant nothing -- silently strangling
         // off-chip traffic instead of failing (GH #49).
         ensure!(
-            candidate.protocol_version >= 6 || config.design_mode.as_deref() != Some("non-chiplet"),
-            "a one-chip design needs a protocol6 model for chip-wide off-chip credit: {}",
+            candidate.protocol_version >= 6
+                || (config.design_mode.as_deref() != Some("non-chiplet") && !partitioned_chiplets),
+            "a one-chip or partitioned-chiplet design needs a protocol6 model for chip-wide off-chip credit: {}",
             path.display()
         );
         if planned {
@@ -901,7 +917,7 @@ pub fn run(path: &Path) -> Result<()> {
     // `count` is the MESH, which is what link generation and geometry are
     // about. Per-node structures have to span every spawned worker, and on the
     // cache backend that includes the shared L2 sitting just past the mesh.
-    let node_total = if has_l2 { count + 1 } else { count };
+    let node_total = if has_l2 { count + 1 } else if upper_nodes > 0 { count + upper_nodes } else { count };
     // One chip means one off-chip interface. Separate chiplets legitimately
     // have one pool each, so they keep the in-node arbiter (GH #49).
     // Each logical chiplet gets ONE pool, independent of partition count.
@@ -912,6 +928,13 @@ pub fn run(path: &Path) -> Result<()> {
             .filter_map(|(i,m)| (m.chiplet==chiplet && m.credit_client).then_some(i)).collect()).collect()
     } else if config.design_mode.as_deref()==Some("non-chiplet") {
         vec![(0..node_total).collect()]
+    } else if partitioned_chiplets {
+        let mut by_chip: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for (i, n) in config.nodes.iter().take(count).enumerate() {
+            let cid = n.chiplet.ok_or_else(|| anyhow::anyhow!("node {i} missing chiplet id in partitioned chiplet plan"))?;
+            by_chip.entry(cid).or_default().push(i);
+        }
+        by_chip.into_values().collect()
     } else { vec![] };
     let mut pool_assignment=vec![None;node_total];
     let mut offchip_pools=Vec::new();
@@ -951,9 +974,9 @@ pub fn run(path: &Path) -> Result<()> {
     let mesh: Vec<(usize, usize, usize, usize)> = if planned {
         let mut sources = std::collections::HashSet::new();
         let mut destinations = std::collections::HashSet::new();
-        // The L2 node sits just past the mesh, so links reaching it are in
-        // range even though its index is not a mesh position.
-        let node_limit = if has_l2 { count + 1 } else { count };
+        // The L2 or upper COMM nodes sit just past the mesh, so links reaching
+        // them are in range even though their indices are not mesh positions.
+        let node_limit = node_total;
         for &(a, ap, b, bp) in &config.links {
             ensure!(
                 a < node_limit
@@ -962,9 +985,10 @@ pub fn run(path: &Path) -> Result<()> {
                     && bp < geometries[b].lanes,
                 "link ({a},{ap}) -> ({b},{bp}) is outside the planned mesh"
             );
-            // Cache seams share their own plane on both ends, so a fabric node's
-            // seam pairs with the L2 node's even though the geometries differ.
-            ensure!(composed || geometries[a].plane(ap) == geometries[b].plane(bp),
+            // Cache seams share their own plane on both ends; partitioned
+            // hierarchical gateway links pair extra gateway lanes on the fabric
+            // node with lanes 20..25 on the chiplet's DamUpperNode.
+            ensure!(composed || partitioned_chiplets || geometries[a].plane(ap) == geometries[b].plane(bp),
                 "planned link crosses transport planes");
             ensure!(sources.insert((a, ap)) && destinations.insert((b, bp)),
                 "duplicate planned link endpoint");
@@ -973,9 +997,40 @@ pub fn run(path: &Path) -> Result<()> {
     } else {
         links(geometries[0], config.grid_x, config.grid_y)
     };
-    let lane_plan = config.composition.as_ref().map(|c| c.validate(
-        &geometries.iter().map(|g|g.lanes).collect::<Vec<_>>(),
-        &geometries.iter().map(|g|g.transport_lanes()).collect::<Vec<_>>(), &mesh)).transpose()?;
+    let lane_plan = if let Some(c) = config.composition.as_ref() {
+        Some(c.validate(
+            &geometries.iter().map(|g| g.lanes).collect::<Vec<_>>(),
+            &geometries.iter().map(|g| g.transport_lanes()).collect::<Vec<_>>(),
+            &mesh,
+        )?)
+    } else if partitioned_chiplets {
+        let mut outputs: Vec<Vec<Option<crate::composition::LanePolicy>>> =
+            geometries.iter().map(|g| vec![None; g.lanes]).collect();
+        let mut inputs = outputs.clone();
+        for &(a, ap, b, bp) in &mesh {
+            let same_chiplet = config.nodes.get(a).and_then(|n| n.chiplet)
+                == config.nodes.get(b).and_then(|n| n.chiplet);
+            let a_upper = config.nodes.get(a).and_then(|n| n.class.as_deref()) == Some("upper");
+            let b_upper = config.nodes.get(b).and_then(|n| n.class.as_deref()) == Some("upper");
+            let is_gateway = a_upper != b_upper;
+            let is_spill = !a_upper && !b_upper && geometries[a].is_spill(ap);
+            let is_cache = !is_gateway && !a_upper && !b_upper && geometries[a].is_cache(ap);
+            let latency = if same_chiplet || is_spill || is_cache { 1 } else { config.fifo_latency_cycles };
+            let throttled = !same_chiplet && !is_spill && !is_cache;
+            let credit_backed = hybrid && !is_spill && !is_cache;
+            let host_channel_depth = if is_gateway || (a_upper && b_upper) {
+                latency as usize
+            } else {
+                geometries[a].host_channel_depth(ap, latency)
+            };
+            let policy = crate::composition::LanePolicy { latency, throttled, credit_backed, host_channel_depth };
+            outputs[a][ap] = Some(policy);
+            inputs[b][bp] = Some(policy);
+        }
+        Some(crate::composition::Checked { outputs, inputs, credit_groups: credit_groups.clone() })
+    } else {
+        None
+    };
     if let Some(p) = &lane_plan {
         ensure!(p.credit_groups == credit_groups, "credit ownership changed during validation");
     }

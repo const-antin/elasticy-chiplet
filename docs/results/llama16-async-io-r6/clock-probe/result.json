@@ -1,9 +1,0 @@
-{
-  "passed": true,
-  "worker_cycle": 0,
-  "first_diagnostic_raw_cycle": 1,
-  "trace_cycle_offset": 1,
-  "model_sha256": "00cd958fda18f46363188a3fd826d32ba93dda0d1843a9211db1cc2cf2b688fd",
-  "log_sha256": "a5660035cd5a36e109faceb022ad1ba88aa4be21ab943e2cf9bfd168f142241f",
-  "scope": "First real BDPI step acknowledged hardware cycle0 and emitted initial diagnostic at rawtime/10=1; source counter increments once per step. No Llama execution."
-}

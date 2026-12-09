@@ -74,11 +74,19 @@ def chiplet_grid(n: int, chips_x: int, chips_y: int, hierarchical: bool = False)
 
 
 def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
-          name: str | None = None, hierarchical: bool = False) -> Design:
-    if grid_n < 1 or chips_x < 1 or chips_y < 1:
-        raise SystemExit('grid_n and chip counts must be positive')
+          name: str | None = None, hierarchical: bool | None = None,
+          dam_grid: tuple[int, int] = (1, 1),
+          inter_chiplet: dict | None = None) -> Design:
+    dam_x, dam_y = dam_grid
+    if grid_n < 1 or chips_x < 1 or chips_y < 1 or dam_x < 1 or dam_y < 1:
+        raise SystemExit('grid_n, chip counts, and dam_grid must be positive')
+    if hierarchical is None:
+        hierarchical = (mode == 'chiplet' and (dam_x, dam_y) != (1, 1))
     if hierarchical and mode != 'chiplet':
         raise ValueError('hierarchical routing requires a chiplet design')
+    if (dam_x, dam_y) != (1, 1) and mode != 'chiplet':
+        raise ValueError('dam_grid > 1x1 only applies to chiplet designs (use --chips for non-chiplet)')
+    chiplets = None
     if mode == 'non-chiplet':
         grid = monolithic_grid(grid_n * chips_x, grid_n * chips_y, io_edges)
         partition = monolithic_partition(grid_n, chips_x, chips_y)
@@ -88,15 +96,36 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
     else:
         grid = chiplet_grid(grid_n, chips_x, chips_y, hierarchical)
         w, h = 2 * grid_n + 1 + int(hierarchical), 2 * grid_n + 2
-        partition = {'col_widths': [w] * chips_x, 'row_heights': [h] * chips_y}
-        default_name = f'chiplet-{chips_x}x{chips_y}-n{grid_n}' + ('-hierarchical' if hierarchical else '')
-        note = (f'{chips_x}x{chips_y} separate chiplets, each a local GRID_N={grid_n} '
-                f'({w}x{h}) tile with its own IO ring.')
-    design = Design({'name': name or default_name, 'description': note, 'mode': mode,
-                     'grid': grid, 'partition': partition,
-                     'generator': {'tool': 'designs/generate.py', 'grid_n': grid_n,
-                                   'chips': [chips_x, chips_y], 'io_edges': list(io_edges), **({'hierarchical': True} if hierarchical else {})}})
-    return design
+        if (dam_x, dam_y) == (1, 1):
+            partition = {'col_widths': [w] * chips_x, 'row_heights': [h] * chips_y}
+            default_name = f'chiplet-{chips_x}x{chips_y}-n{grid_n}' + ('-hierarchical' if hierarchical else '')
+            note = (f'{chips_x}x{chips_y} separate chiplets, each a local GRID_N={grid_n} '
+                    f'({w}x{h}) tile with its own IO ring.')
+        else:
+            if grid_n % dam_x != 0 or grid_n % dam_y != 0:
+                raise ValueError(f'grid_n={grid_n} must be divisible by dam_grid={dam_x}x{dam_y}')
+            sub_nx, sub_ny = grid_n // dam_x, grid_n // dam_y
+            sub_cols = [2 * sub_nx + (1 if cx == 0 else 0) + (int(hierarchical) if cx == dam_x - 1 else 0)
+                        for cx in range(dam_x)]
+            sub_rows = [2 * sub_ny + (1 if cy == 0 else 0) + (1 if cy == dam_y - 1 else 0)
+                        for cy in range(dam_y)]
+            partition = {'col_widths': sub_cols * chips_x, 'row_heights': sub_rows * chips_y}
+            chiplets = {'col_widths': [w] * chips_x, 'row_heights': [h] * chips_y}
+            default_name = (f'chiplet-{chips_x}x{chips_y}-n{grid_n}-dam{dam_x}x{dam_y}'
+                            + ('-hierarchical' if hierarchical else ''))
+            note = (f'{chips_x}x{chips_y} separate chiplets, each a GRID_N={grid_n} ({w}x{h}) '
+                    f'chiplet simulated by {dam_x}x{dam_y} DAM contexts ({chips_x * dam_x}x{chips_y * dam_y} total).')
+    gen = {'tool': 'designs/generate.py', 'grid_n': grid_n,
+           'chips': [chips_x, chips_y], 'io_edges': list(io_edges),
+           **({'dam_grid': [dam_x, dam_y]} if (dam_x, dam_y) != (1, 1) else {}),
+           **({'hierarchical': True} if hierarchical else {})}
+    payload = {'name': name or default_name, 'description': note, 'mode': mode,
+               'grid': grid, 'partition': partition, 'generator': gen}
+    if chiplets is not None:
+        payload['chiplets'] = chiplets
+    if inter_chiplet is not None:
+        payload['inter_chiplet'] = inter_chiplet
+    return Design(payload)
 
 
 def main() -> None:
@@ -104,11 +133,23 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--mode', choices=('non-chiplet', 'chiplet'), default='non-chiplet')
     parser.add_argument('--grid-n', type=int, default=1, help='local motif size per node')
-    parser.add_argument('--chips', default='4x4', help='DAM node grid, e.g. 4x4')
+    parser.add_argument('--chips', default='4x4', help='chiplet (or non-chiplet DAM node) grid, e.g. 4x4')
+    parser.add_argument('--dam-grid', default='1x1',
+                        help='DAM context split per chiplet (chiplet mode only, e.g. 2x2)')
+    parser.add_argument('--inter-chiplet-credits', type=int, default=None,
+                        help='Inter-chiplet data grants per period, per side/direction')
+    parser.add_argument('--inter-chiplet-period', type=int, default=None,
+                        help='Inter-chiplet grant period in cycles')
+    parser.add_argument('--inter-chiplet-latency', type=int, default=None,
+                        help='Inter-chiplet one-way latency in hardware cycles (1..128)')
+    parser.add_argument('--inter-chiplet-bypass', action='store_true', default=None,
+                        help='Bypass inter-chiplet bandwidth throttling')
     parser.add_argument('--io-edges', default=','.join(EDGES),
                         help='chip edges carrying IO units (default top,left,bottom)')
     parser.add_argument('--name')
-    parser.add_argument('--hierarchical', action='store_true', help='Add an upper router and dedicated collective PSG per chiplet')
+    parser.add_argument('--hierarchical', action=argparse.BooleanOptionalAction, default=None,
+                        help='Add an upper router and dedicated collective COMM PSG per chiplet '
+                             '(default: on for partitioned chiplets)')
     parser.add_argument('-o', '--output', type=Path, help='write here instead of stdout')
     parser.add_argument('--render', action='store_true', help='also print the tile map')
     args = parser.parse_args()
@@ -116,8 +157,22 @@ def main() -> None:
         chips_x, chips_y = (int(v) for v in args.chips.lower().split('x'))
     except ValueError:
         parser.error('--chips must look like 4x4')
+    try:
+        dam_x, dam_y = (int(v) for v in args.dam_grid.lower().split('x'))
+    except ValueError:
+        parser.error('--dam-grid must look like 2x2')
     edges = tuple(e.strip() for e in args.io_edges.split(',') if e.strip())
-    design = build(args.mode, args.grid_n, chips_x, chips_y, edges, args.name, args.hierarchical)
+    inter_chiplet = {}
+    if args.inter_chiplet_credits is not None:
+        inter_chiplet['credits'] = args.inter_chiplet_credits
+    if args.inter_chiplet_period is not None:
+        inter_chiplet['period'] = args.inter_chiplet_period
+    if args.inter_chiplet_latency is not None:
+        inter_chiplet['latency_cycles'] = args.inter_chiplet_latency
+    if args.inter_chiplet_bypass:
+        inter_chiplet['bypass'] = True
+    design = build(args.mode, args.grid_n, chips_x, chips_y, edges, args.name, args.hierarchical,
+                   dam_grid=(dam_x, dam_y), inter_chiplet=inter_chiplet or None)
     if args.output:
         args.output.write_text(design.to_json())
         print(f'wrote {args.output}')

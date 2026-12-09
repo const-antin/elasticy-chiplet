@@ -90,11 +90,53 @@ pub fn write_reader_hex_plan(
     println!("Wrote reader hex plan → {} ({} readers)", plan_path.display(), plan.len());
 }
 
+fn dfsim_uses_bluesim() -> bool {
+    matches!(
+        env::var("HWSIM_DFSIM_BACKEND").as_deref(),
+        Ok("bluesim" | "hardware")
+    )
+}
+
 pub fn run_dfsim_only(
     pb_file: &str,
     graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
     hardware_tile_size: usize,
 ) {
+    if dfsim_uses_bluesim() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("CARGO_MANIFEST_DIR must have parent (workspace root)")
+            .to_path_buf();
+        let directory = env::var_os("HWSIM_OPERATOR_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(pb_file)
+                    .parent()
+                    .unwrap()
+                    .join("operator-dfsim")
+            });
+        hwsim::hwsim::passes::operator_dfsim::export(graph, &directory, hardware_tile_size)
+            .unwrap_or_else(|e| {
+                eprintln!("Hardware dfsim: {e}");
+                process::exit(1)
+            });
+        if env::var("HWSIM_OPERATOR_EXPORT_ONLY").as_deref() == Ok("1") {
+            return;
+        }
+        let status = std::process::Command::new(
+            env::var("PYTHON").unwrap_or_else(|_| "python3".into()),
+        )
+        .arg(root.join("elasticy/sim/operators/run.py"))
+        .arg(directory.join("graph.json"))
+        .arg("--data-dir")
+        .arg(PathBuf::from(pb_file).parent().unwrap())
+        .status()
+        .expect("launch hardware operator dfsim");
+        if !status.success() {
+            process::exit(status.code().unwrap_or(1));
+        }
+        return;
+    }
     println!("\n--- Pre-pack dataflow simulation (dfsim-only mode) ---");
     let pb_parent = std::path::Path::new(pb_file)
         .parent()
@@ -171,10 +213,11 @@ pub fn run_dfsim_only(
 pub fn run_dfsim_subprocess(pb_file: &str, out_dir: &str) -> Option<String> {
     println!("\n--- Pre-pack dataflow simulation (subprocess) ---");
     let exe = std::env::current_exe().expect("cannot determine pnr executable path");
+    let hardware = dfsim_uses_bluesim();
     let timeout_secs: u64 = std::env::var("HWSIM_DF_SIM_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(15);
+        .unwrap_or(if hardware { 600 } else { 15 });
 
     let mut child = std::process::Command::new(&exe)
         .args([
@@ -186,7 +229,7 @@ pub fn run_dfsim_subprocess(pb_file: &str, out_dir: &str) -> Option<String> {
         .spawn()
         .expect("failed to spawn dfsim subprocess");
 
-    let soft_deadline: Option<std::time::Duration> = if timeout_secs == 0 {
+    let soft_deadline: Option<std::time::Duration> = if hardware || timeout_secs == 0 {
         None
     } else {
         Some(std::time::Duration::from_secs(timeout_secs.saturating_add(5)))

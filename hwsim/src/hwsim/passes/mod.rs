@@ -19,6 +19,7 @@ pub mod nodetype;
 pub mod codegen_config;
 pub mod bsv_address_stream;
 pub mod packed_codegen;
+pub mod operator_dfsim;
 pub mod local_stream_ids;
 pub mod packing;
 pub mod packed_packing;

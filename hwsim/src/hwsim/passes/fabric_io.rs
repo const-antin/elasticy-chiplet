@@ -12,11 +12,19 @@
 //! Cell strings accept short codes (`Rsv`/`--` for `Reserved`) thanks to the
 //! `#[serde(alias = ...)]` annotations on [`TileType`].
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::hwsim::passes::fabric::ChipletTopology;
 use crate::hwsim::passes::placer::{CgraFabric, TileType};
+
+#[derive(Debug, Deserialize, Serialize)]
+struct PartitionSpec {
+    col_widths: Vec<usize>,
+    row_heights: Vec<usize>,
+}
 
 /// In-file representation of a fabric. Only `grid` is required.
 #[derive(Debug, Deserialize, Serialize)]
@@ -25,7 +33,13 @@ struct FabricFile {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub mode: Option<String>,
     pub grid: Vec<Vec<TileType>>,
+    #[serde(default)]
+    pub partition: Option<PartitionSpec>,
+    #[serde(default)]
+    pub chiplets: Option<PartitionSpec>,
 }
 
 /// Load a `CgraFabric` from a JSON file. Panics with a context-rich message
@@ -41,7 +55,55 @@ pub fn load_fabric_from_json(path: &Path) -> CgraFabric {
     if !f.description.is_empty() {
         println!("  {}", f.description);
     }
-    CgraFabric::new(f.grid)
+    let mut fabric = CgraFabric::new(f.grid);
+    if f.mode.as_deref() == Some("chiplet") {
+        if let Some(spec) = f.chiplets.as_ref().or(f.partition.as_ref()) {
+            assert!(
+                !spec.col_widths.is_empty() && !spec.row_heights.is_empty(),
+                "chiplet design {} has empty chiplet dimensions",
+                path.display()
+            );
+            let local_width = spec.col_widths[0];
+            let local_height = spec.row_heights[0];
+            assert!(
+                spec.col_widths.iter().all(|&w| w == local_width)
+                    && spec.row_heights.iter().all(|&h| h == local_height),
+                "chiplet design {} must have uniform chiplet dimensions for hwsim placement",
+                path.display()
+            );
+            let grid_x = spec.col_widths.len();
+            let grid_y = spec.row_heights.len();
+            assert_eq!(
+                grid_x * local_width,
+                fabric.cols(),
+                "chiplet design {} width mismatch",
+                path.display()
+            );
+            assert_eq!(
+                grid_y * local_height,
+                fabric.rows(),
+                "chiplet design {} height mismatch",
+                path.display()
+            );
+            let traffic_cost = std::env::var("HWSIM_INTERCHIP_TRAFFIC_COST").map_or(5.0, |v| {
+                v.parse::<f64>()
+                    .expect("HWSIM_INTERCHIP_TRAFFIC_COST must be numeric")
+            });
+            let comm_offset = (fabric.tile_type_at(0, local_width - 1) == TileType::Collective)
+                .then_some((0, local_width - 1));
+            fabric.chiplets = Some(ChipletTopology {
+                grid_x,
+                grid_y,
+                local_width,
+                local_height,
+                traffic_cost,
+                comm_offset,
+                gateway_offset: (0, 0),
+                bindings: HashMap::new(),
+            });
+        }
+    }
+    fabric
 }
 
 /// Path to the bundled `default.json` fabric. Resolved at compile time via
@@ -81,7 +143,10 @@ mod tests {
         let json = serde_json::to_string_pretty(&FabricFile {
             name: "rt".into(),
             description: String::new(),
+            mode: None,
             grid: original.grid.clone(),
+            partition: None,
+            chiplets: None,
         })
         .expect("serialize");
         let parsed: FabricFile = serde_json::from_str(&json).expect("parse");
@@ -101,6 +166,25 @@ mod tests {
         assert_eq!(parsed.grid[0][5], TileType::PMU);
         assert_eq!(parsed.grid[0][6], TileType::CU);
         assert_eq!(parsed.grid[0][7], TileType::MU);
+    }
+
+    #[test]
+    fn loads_partitioned_chiplet_design_topology() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("designs")
+            .join("chiplet-2x2-n4-dam2x2.json");
+        let loaded = load_fabric_from_json(&path);
+        assert_eq!(loaded.rows(), 20);
+        assert_eq!(loaded.cols(), 20);
+        let topo = loaded.chiplets.as_ref().expect("chiplet topology populated");
+        assert_eq!((topo.grid_x, topo.grid_y), (2, 2));
+        assert_eq!((topo.local_width, topo.local_height), (10, 10));
+        assert_eq!(topo.comm_offset, Some((0, 9)));
+        assert_eq!(loaded.chiplet_at((0, 0)), (0, 0));
+        assert_eq!(loaded.chiplet_at((9, 9)), (0, 0));
+        assert_eq!(loaded.chiplet_at((0, 10)), (0, 1));
+        assert_eq!(loaded.chiplet_at((10, 10)), (1, 1));
     }
 
 }

@@ -1,6 +1,3 @@
-[submodule "elasticy_fpga"]
-	path = elasticy_fpga
-	url = git@github.com:Chang-Tun-Yu/elasticy_fpga.git
 [submodule "elasticy/bsc-contrib"]
 	path = elasticy/bsc-contrib
 	url = https://github.com/B-Lang-org/bsc-contrib.git

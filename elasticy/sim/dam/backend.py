@@ -47,8 +47,10 @@ def resolve_design(config: dict):
     design, path = design_modules().resolve(
         grid_n=config['grid_n'], grid_x=config['grid_x'], grid_y=config['grid_y'],
         chiplet=bool(config.get('chiplet')), name=config.get('design'),
-        hierarchical=bool(config.get('hierarchical')))
-    if bool((design.generator or {}).get('hierarchical')) != bool(config.get('hierarchical')):
+        hierarchical=bool(config['hierarchical']) if 'hierarchical' in config else None)
+    if config.get('design') and 'hierarchical' not in config:
+        config['hierarchical'] = design.is_hierarchical()
+    if design.is_hierarchical() != bool(config.get('hierarchical')):
         raise ValueError('hierarchical configuration must match the selected design')
     if config.get('hierarchical') and config.get('transport_mode') != 'hybrid':
         raise ValueError('hierarchical routing requires hybrid transport')
@@ -142,8 +144,10 @@ def class_build_workers() -> int:
 def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
                 design_path: Path | None = None, node_class: str | None = None, *,
                 transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
-                cache_memory: bool = False, l2_node: bool = False, l2_bypass: bool = False):
+                cache_memory: bool = False, l2_node: bool = False, l2_bypass: bool = False,
+                upper_node: bool = False, boundary_pipeline_latency: int = 1):
     shape = (['--design', str(design_path), '--l2-node', *(['--l2-bypass'] if l2_bypass else [])] if l2_node
+             else ['--design', str(design_path), '--composed-service', 'upper'] if upper_node
              else ['--design', str(design_path), '--node-class', node_class] if design_path
              else ['--grid-n', str(grid_n)])
     subprocess.run([sys.executable, str(repo / 'sim/dam/build/build_node.py'),
@@ -151,6 +155,8 @@ def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar
                     '--opt-level', str(opt_level), '--scalar-bits', str(scalar_bits),
                     '--link-mode', link_mode, '--transport-mode', transport_mode,
                     '--grid-x', str(grid_x), '--grid-y', str(grid_y),
+                    *(['--boundary-pipeline-latency', str(boundary_pipeline_latency)]
+                      if boundary_pipeline_latency > 1 else []),
                     *(['--cache-memory'] if cache_memory else []),
                     '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
 
@@ -158,10 +164,10 @@ def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar
 def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
                    node_class: str | None = None, *, design_path: Path | None = None,
                    transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
-                   cache_memory: bool = False, l2_node: bool = False, l2_bypass: bool = False):
-    # The L2 node has no node class, so the paired loader -- which insists the
-    # two arrive together -- cannot be used for it.
-    design = (design_modules().Design.load(design_path) if l2_node
+                   cache_memory: bool = False, l2_node: bool = False, l2_bypass: bool = False,
+                   upper_node: bool = False, boundary_pipeline_latency: int = 1):
+    # The L2 and upper COMM nodes have no node class, so the paired loader cannot be used.
+    design = (design_modules().Design.load(design_path) if (l2_node or upper_node)
               else load_build_design(design_path, node_class)[0])
     if design is not None:
         grid_x, grid_y = design.grid_x, design.grid_y
@@ -209,6 +215,12 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
         identity['l2_node'] = True
     if l2_bypass:
         identity['l2_bypass'] = True
+    if upper_node:
+        identity['upper_node'] = True
+        identity['design_fingerprint'] = design.fingerprint()
+        identity['design_mode'] = design.mode
+    if boundary_pipeline_latency > 1:
+        identity['boundary_pipeline_latency'] = boundary_pipeline_latency
     if node_class is not None:
         identity['node_class'] = node_class
         # Global source capacity and compiled topology depend on the design,
@@ -289,7 +301,8 @@ def validate_io_memory_metadata(metadata):
 
 def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_bits: int,
                             link_mode: str, transport_mode: str, grid_x: int, grid_y: int,
-                            *, design=None, node=None, cache_memory: bool = False):
+                            *, design=None, node=None, cache_memory: bool = False,
+                            upper_node: bool = False):
     """Reject a compiled descriptor that cannot describe the requested v8 worker."""
     if not isinstance(metadata, dict):
         raise ValueError('built model descriptor must be an object')
@@ -303,8 +316,8 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
     # The L2 node declares a nominal 1x1 with no spill slice: it has no tiles,
     # so nothing derives its geometry, and the grid_n formula would describe a
     # fabric node.
-    l2_node = cache_memory and design is not None and node is None
-    if l2_node:
+    l2_node = cache_memory and design is not None and node is None and not upper_node
+    if l2_node or upper_node:
         width, height = 1, 1
         spill_width, spill_height = 0, 0
     else:
@@ -315,19 +328,23 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
                 'transport_mode': int(hybrid), 'grid_x': grid_x, 'grid_y': grid_y,
                 'width': width, 'height': height,
                 'spill_width': spill_width, 'spill_height': spill_height,
-                'lanes': (10 if hybrid else 4)*(width+height) + 14*(spill_width+spill_height)}
-    # The cache backend gives a fabric node two extra lanes -- one out for an
-    # L1 miss, one back for the line -- after its spill planes. Only the lane
-    # COUNT moves; the frame itself is unchanged.
-    if cache_memory and design is not None:
+                'lanes': 25 if upper_node else (10 if hybrid else 4)*(width+height) + 14*(spill_width+spill_height)}
+    if cache_memory and design is not None and not upper_node:
         if l2_node:
-            # The L2 node: its seam base plus a seam pair per fabric node.
             expected['lanes'] = design.l2_node_lanes()
         else:
             expected['lanes'] += design.cache_lanes_per_node()
+    if design is not None and not l2_node and not upper_node and design.is_gateway_node(node):
+        expected['lanes'] += 5
+    if design is not None and not l2_node and not upper_node and design.uses_external_offchip_pool(node):
+        credit_clients = (len(node.units('IO')) + len(node.units('PMU')) +
+                          len(node.units('MMU')) + (1 if cache_memory else 0))
+        if credit_clients > 8:
+            expected['lanes'] += 1
+            expected['credit_lane'] = expected['lanes'] - 1
+            expected['credit_clients'] = credit_clients
     if design is not None:
-        # The L2 node has no tile map, so it has no class key; it reports 'l2'.
-        expected.update(node_class='l2' if l2_node else node.class_key(),
+        expected.update(node_class=('l2' if l2_node else 'upper' if upper_node else node.class_key()),
                         design_fingerprint=design.fingerprint(),
                         design_mode=design.mode)
     else:
@@ -408,9 +425,10 @@ def load_prebuilt_design_models(manifest_path: Path, design, grid_n: int,
 
 def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int = 1, link_mode: str = 'ordinary', *, force_rebuild: bool = False, transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
                  design_path: Path | None = None, node_class: str | None = None,
-                 cache_memory: bool = False, l2_node: bool = False, l2_bypass: bool = False) -> Path:
-    # The L2 node has no node class, so it cannot go through the paired loader.
-    design, node = ((design_modules().Design.load(design_path), None) if l2_node
+                 cache_memory: bool = False, l2_node: bool = False, l2_bypass: bool = False,
+                 upper_node: bool = False, boundary_pipeline_latency: int = 1) -> Path:
+    # The L2 and upper COMM nodes have no node class, so they cannot go through the paired loader.
+    design, node = ((design_modules().Design.load(design_path), None) if (l2_node or upper_node)
                     else load_build_design(design_path, node_class))
     if design is None and (type(grid_n) is not int or not 1 <= grid_n <= 31):
         raise ValueError('DAM GRID_N must be 1..31 and the full mesh must fit 128x128 coordinates')
@@ -422,8 +440,8 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
         grid_x, grid_y = design.grid_x, design.grid_y
         # The L2 node's geometry is nominal 1x1 and its lane budget is spent on
         # seams, not edges, so the edge-derived bound does not apply to it.
-        spill = (0, 0) if l2_node else spill_size(design, node, transport_mode)
-        if not l2_node and (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) + 14*sum(spill) > 1024:
+        spill = (0, 0) if (l2_node or upper_node) else spill_size(design, node, transport_mode)
+        if not l2_node and not upper_node and (10 if transport_mode == 'hybrid' else 4)*(node.width+node.height) + 14*sum(spill) > 1024:
             raise ValueError('DAM node exceeds 1024 boundary lanes')
     elif (type(grid_x) is not int or type(grid_y) is not int or grid_x < 1 or grid_y < 1 or
             grid_x*(2*grid_n+1) > 128 or grid_y*(2*grid_n+2) > 128):
@@ -431,11 +449,13 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
     identity = model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
                               design_path=design_path, node_class=node_class,
                               transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y,
-                              cache_memory=cache_memory, l2_node=l2_node, l2_bypass=l2_bypass)
+                              cache_memory=cache_memory, l2_node=l2_node, l2_bypass=l2_bypass,
+                              upper_node=upper_node, boundary_pipeline_latency=boundary_pipeline_latency)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = repo / 'sim/dam/artifacts/node-cache'
     destination = cache / key
     label = (('the shared L2 bypass node' if l2_bypass else 'the shared L2 node') if l2_node
+             else 'the upper COMM node' if upper_node
              else f'node class {node_class}' if node_class
              else f'GRID_N={grid_n}')
     with locked(cache / f'{key}.lock'):
@@ -449,16 +469,18 @@ def ensure_model(repo: Path, grid_n: int, opt_level: int = 2, scalar_bits: int =
             build_model(repo, staging, grid_n, opt_level, scalar_bits, link_mode,
                         design_path=design_path, node_class=node_class,
                         transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y,
-                        cache_memory=cache_memory, l2_node=l2_node, l2_bypass=l2_bypass)
+                        cache_memory=cache_memory, l2_node=l2_node, l2_bypass=l2_bypass,
+                        upper_node=upper_node, boundary_pipeline_latency=boundary_pipeline_latency)
             if model_identity(repo, grid_n, opt_level, scalar_bits, link_mode,
                               design_path=design_path, node_class=node_class,
                               transport_mode=transport_mode, grid_x=grid_x, grid_y=grid_y,
-                              cache_memory=cache_memory, l2_node=l2_node, l2_bypass=l2_bypass) != identity:
+                              cache_memory=cache_memory, l2_node=l2_node, l2_bypass=l2_bypass,
+                              upper_node=upper_node, boundary_pipeline_latency=boundary_pipeline_latency) != identity:
                 raise RuntimeError('hardware sources or toolchain changed during build; rerun to build a consistent model')
             metadata = json.loads((staging / 'model.json').read_text())
             validate_model_metadata(metadata, grid_n, opt_level, scalar_bits, link_mode,
                                     transport_mode, grid_x, grid_y, design=design, node=node,
-                                    cache_memory=cache_memory)
+                                    cache_memory=cache_memory, upper_node=upper_node)
             artifacts = {name: digest(staging / name) for name in artifact_names()}
             if metadata.get('artifact_sha256') != {name: sha for name, sha in artifacts.items()
                                                    if name != 'model.json'}:
@@ -612,6 +634,12 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             raise ValueError(f'design {design.name} is cut into {design.grid_x}x{design.grid_y} '
                              f'nodes but the configuration asks for {nx}x{ny}')
         transport = config.get('transport_mode', 'legacy')
+        if design.inter_chiplet:
+            for src_key, dst_key in (('credits', 'credits'), ('period', 'period'),
+                                     ('bypass', 'bypass'), ('latency_cycles', 'fifo_latency_cycles')):
+                if src_key in design.inter_chiplet and dst_key not in config:
+                    config[dst_key] = design.inter_chiplet[src_key]
+        boundary_latency = int(config.get('fifo_latency_cycles', 1)) if transport == 'hybrid' else 1
         # DAM_MEMORY_SYSTEM=cache selects the cache backend without a config
         # edit, like the other memory-experiment knobs.
         if os.environ.get('DAM_MEMORY_SYSTEM') not in (None, '', 'dlsm', 'cache'):
@@ -642,11 +670,15 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
                                 config.get('link_mode', 'ordinary'),
                                 force_rebuild=force_rebuild, design_path=design_path,
                                 transport_mode=transport,
-                                grid_x=design.grid_x, grid_y=design.grid_y, **extra)
+                                grid_x=design.grid_x, grid_y=design.grid_y,
+                                boundary_pipeline_latency=boundary_latency, **extra)
 
         build_specs = [(key, {'node_class': key,
                               'cache_memory': config['cache_memory']})
                        for key in design.node_classes()]
+        partitioned_hier = design.is_partitioned_chiplet() and design.is_hierarchical()
+        if partitioned_hier:
+            build_specs.append(('\0upper', {'node_class': None, 'upper_node': True}))
         if config['cache_memory']:
             # One fabric model per class covers every cache split and hint
             # policy (run-time DAM_CACHE_* limits); only the all-L1 split needs
@@ -662,12 +694,28 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             futures = {pool.submit(_build, key, **kw): key for key, kw in build_specs}
             for fut in concurrent.futures.as_completed(futures):
                 models[futures[fut]] = fut.result()
-        config['nodes'] = [{'model': str(models[node.class_key()] / 'node'),
-                            'class': node.class_key(), 'x': node.x0, 'y': node.y0,
-                            'width': node.width, 'height': node.height,
-                            **spill_placement(design, node, transport)}
-                           for node in design.nodes()]
+        config['nodes'] = []
+        for node in design.nodes():
+            chip = design.chiplet_of(node)
+            entry = {'model': str(models[node.class_key()] / 'node'),
+                     'class': node.class_key(), 'x': node.x0, 'y': node.y0,
+                     'width': node.width, 'height': node.height,
+                     **spill_placement(design, node, transport)}
+            if design.is_partitioned_chiplet():
+                entry['chiplet'] = chip.id
+                entry['chiplet_origin'] = [chip.x0, chip.y0]
+            config['nodes'].append(entry)
         config['links'] = design_links(design, config.get('transport_mode', 'legacy'))
+        if partitioned_hier:
+            upper_model = models['\0upper']
+            for chip in design.chiplets():
+                config['nodes'].append({'model': str(upper_model / 'node'),
+                                        'class': 'upper',
+                                        'x': chip.x0 + chip.width - 1, 'y': chip.y0,
+                                        'width': 1, 'height': 1,
+                                        'chiplet': chip.id,
+                                        'chiplet_origin': [chip.x0, chip.y0]})
+            config['links'] += [list(link) for link in design.upper_links(transport, config['cache_memory'])]
         if config.get('cache_memory'):
             # The chip's one L2 lives in a node of its own, appended after every
             # fabric node so fabric indices -- which the program's absolute
@@ -688,10 +736,9 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
                 raise ValueError('non-chiplet seams are on-chip wires and are never throttled; '
                                  'use a chiplet design to study boundary bandwidth')
             config['bypass'] = True
-            # One chip, one off-chip interface: the driver arbitrates a single
-            # token bucket (GH #49). These knobs exist so a run can be throttled
-            # below the stock rate to show the bound actually binds -- the stock
-            # rate is far above what most graphs ask for.
+        if design.uses_external_offchip_pool():
+            # Each multi-node chip(let) has one off-chip interface: the driver
+            # arbitrates one token bucket per chip(let) (GH #49).
             for key, name in (('offchip_read_refill', 'DAM_OFFCHIP_READ_REFILL'),
                               ('offchip_write_refill', 'DAM_OFFCHIP_WRITE_REFILL'),
                               ('offchip_refill_period', 'DAM_OFFCHIP_REFILL_PERIOD')):
@@ -722,7 +769,7 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             error = f'DAM driver exited {rc}'
     except subprocess.TimeoutExpired:
         error = f'DAM simulation exceeded {timeout_secs:g} seconds; workers terminated'
-    errors = merge_logs(run_dir, output, nx*ny)
+    errors = merge_logs(run_dir, output, len(config['nodes']) if 'nodes' in config else nx*ny)
     try:
         report = json.loads((run_dir / 'report.json').read_text())
         if report['grid'] != [nx, ny] or report['grid_n'] != n:

@@ -213,8 +213,8 @@ pub fn default_fabric() -> CgraFabric {
         assert!(!chiplet_mode_enabled(), "HWSIM_DESIGN and chiplet mode cannot be combined");
         assert!(std::env::var_os("HWSIM_FABRIC").is_none(),
             "HWSIM_DESIGN and HWSIM_FABRIC cannot be combined");
-        // No ChipletTopology: the annealer's boundary cost would charge for
-        // crossing a seam that is an ordinary wire.
+        // Non-chiplet designs leave ChipletTopology as None (flat placement);
+        // chiplet designs populate ChipletTopology from `chiplets` (or `partition`).
         return crate::hwsim::passes::fabric_io::load_fabric_from_json(&path);
     }
     if chiplet_mode_enabled() {

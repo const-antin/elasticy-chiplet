@@ -1,0 +1,48 @@
+{
+  "name": "chiplet-2x2-n4-dam2x2-hierarchical",
+  "description": "2x2 separate chiplets, each a GRID_N=4 (10x10) chiplet simulated by 2x2 DAM contexts (4x4 total).",
+  "mode": "chiplet",
+  "generator": {
+    "tool": "designs/generate.py",
+    "grid_n": 4,
+    "chips": [
+      2,
+      2
+    ],
+    "io_edges": [
+      "top",
+      "left",
+      "bottom"
+    ],
+    "dam_grid": [
+      2,
+      2
+    ],
+    "hierarchical": true
+  },
+  "grid": [
+    ["Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv", "COMM", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv", "COMM"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    ["Rsv",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU", "Rsv", "Rsv",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU", "Rsv"],
+    ["Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv", "COMM", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv",  "IO", "Rsv", "COMM"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    [ "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv",  "IO", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "MMU", "PMU", "Rsv"],
+    ["Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv", "Rsv", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "PMU",  "CU", "Rsv"],
+    ["Rsv",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU", "Rsv", "Rsv",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU",  "IO", "PMU", "Rsv"]
+  ],
+  "partition": {"col_widths": [5, 5, 5, 5], "row_heights": [5, 5, 5, 5]},
+  "chiplets": {"col_widths": [10, 10], "row_heights": [10, 10]},
+  "inter_chiplet": {"credits": 1, "period": 1, "latency_cycles": 1}
+}

@@ -1,8 +1,0 @@
-{
-  "status": "PASS",
-  "all_reader_events_equal": 69659,
-  "event_sha256": "8115c8a8dfc8b749c6440ab450f11e9f49d1f5f37ee46bb566415887f34c7056",
-  "profile_model": "0dcd1de788ac802a69a0957013ea42df45cbf19cba11601acdddd9a8730a77e8",
-  "plain_model": "9a377f1cfdb7ff1b25172931b392f787bfe56ebb4d9be9791fd44248e778c920",
-  "scope": "Exact complete recorded reader event histories, including cycle timestamps, on the two bounded runs. Not a completed full workload."
-}

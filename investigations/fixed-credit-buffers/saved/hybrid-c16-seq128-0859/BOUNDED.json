@@ -1,6 +1,0 @@
-{
-  "status": "BOUNDED_WINDOW",
-  "returncode": 1,
-  "max_cycles": 18000,
-  "scope": "New synthetic longer-sequence workload; bounded critical-window measurement, not a full-run correctness test."
-}

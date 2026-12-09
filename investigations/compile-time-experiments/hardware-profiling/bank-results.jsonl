@@ -1,4 +1,0 @@
-{"variant": "split", "wall": 5.684138749988051, "exit": 0, "rules": 515, "allocated": 7872948816, "residency": 124646400, "rss": 414515200}
-{"variant": "wires", "wall": 0.36774516699369997, "exit": 0, "rules": 7, "allocated": 828814560, "residency": 18157656, "rss": 318963712}
-{"variant": "factored", "wall": 0.392765500000678, "exit": 1, "rules": 7, "allocated": 777213488, "residency": 18455752, "rss": null}
-{"variant": "factored", "wall": 0.4661483750096522, "exit": 0, "rules": 7, "allocated": 777257400, "residency": 18455632, "rss": 320995328}

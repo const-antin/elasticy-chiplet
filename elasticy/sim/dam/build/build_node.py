@@ -164,8 +164,10 @@ def main():
         if not 0<lower['credit_clients']<=256 or lower['lanes']>1024:
             parser.error('lower layout exceeds protocol limits')
     if args.composed_service:
-        if args.design or args.cache_memory or args.l2_node or args.transport_mode != 'hybrid':
-            parser.error('composed service requires hybrid transport without design/cache/L2')
+        if args.cache_memory or args.l2_node or args.transport_mode != 'hybrid':
+            parser.error('composed service requires hybrid transport without cache/L2')
+        if args.design and args.composed_service != 'upper':
+            parser.error('only --composed-service upper may be combined with --design')
         if not 1 <= args.memory_clients <= 64 or not 1 <= args.physical_grid_n <= 31:
             parser.error('invalid composed service geometry')
     if args.grid_n is not None and not 1 <= args.grid_n <= 31:
@@ -188,10 +190,9 @@ def main():
         except design_lib.DesignError as error:
             parser.error(str(error))
         classes = design.node_classes()
-        if args.l2_node:
-            # The L2 has no tile map, so it has no node class and `node` stays
-            # None -- which also keeps it off the NODE_LAYOUT path, since it
-            # derives nothing from a local layout.
+        if args.l2_node or args.composed_service == 'upper':
+            # The L2 and upper COMM nodes have no fabric tile map, so they have
+            # no node class and stay off the NODE_LAYOUT path.
             pass
         elif args.node_class:
             if args.node_class not in classes:
@@ -220,15 +221,32 @@ def main():
         width, height = node.width, node.height
     else:
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
-    hierarchical=bool(lower or args.composed_service or (design and (design.generator or {}).get('hierarchical')))
+    hierarchical=bool(lower or args.composed_service or (design and design.is_hierarchical()))
     if hierarchical and not (args.composed_service or lower) and (args.transport_mode != 'hybrid' or design.mode != 'chiplet' or args.l2_node):
         parser.error('hierarchical routing requires a hybrid chiplet fabric')
-    # Spill lanes join one chip's node slices, after either transport's planes.
+    partitioned_hier = bool(design and node and not args.l2_node and design.is_partitioned_chiplet() and hierarchical)
+    is_gateway = bool(partitioned_hier and design.is_gateway_node(node))
+    # Spill lanes join a chip(let)'s node slices, after either transport's planes.
     spill = design.spill_size(node) if design and node else (0, 0)
     if lower: spill=(lower['spill_width'],lower['spill_height'])
+    uses_ext_pool = bool(design and node and not args.l2_node and design.uses_external_offchip_pool(node))
+    design_credit_clients = (
+        len(node.units('IO')) + len(node.units('PMU')) + len(node.units('MMU')) + (1 if args.cache_memory else 0)
+        if uses_ext_pool else 0
+    )
+    use_wide_credit = uses_ext_pool and design_credit_clients > 8
     lane_total = (10 if args.transport_mode == 'hybrid' else 4)*(width+height) + 14*sum(spill)
     if args.l2_node:
         lane_total = design.l2_node_lanes()
+    elif args.composed_service == 'upper':
+        lane_total = 25
+    else:
+        if args.cache_memory and design is not None and len(design.nodes()) > 1:
+            lane_total += design.cache_lanes_per_node()
+        if is_gateway:
+            lane_total += 5
+        if use_wide_credit:
+            lane_total += 1
     if lower: lane_total+=lower['extra_lanes']
     if lane_total > 1024:
         parser.error('node exceeds 1024 boundary lanes')
@@ -258,7 +276,7 @@ def main():
               'cache_memory': bool(args.cache_memory),
               'pmu_scan': True,
               'pmu_scan_layout': 'pipeline15-v2',
-              'io_pmu': design.mode == 'chiplet' if design else True,
+              'io_pmu': design.uses_io_pmu() if design else True,
               'cache_pmu_trace': bool(os.environ.get('CACHE_PMU_TRACE')),
               'cache_cfg': os.environ.get('CACHE_CFG'),
               'l2_node': bool(args.l2_node),
@@ -269,11 +287,15 @@ def main():
               # 'l2' rather than None: fabric.rs checks each node's reported
               # class against the one the config names, and the config has to
               # name something for the L2 node.
-              'node_class': 'l2' if args.l2_node else (node.class_key() if node else None)}
+              'node_class': ('l2' if args.l2_node
+                             else 'upper' if args.composed_service == 'upper'
+                             else (node.class_key() if node else None))}
     if (lower or args.composed_service == 'upper') and os.environ.get('DAM_PHASED_READS') == '1':
         inputs['phased_program'] = True
         if lower:
             inputs['phased_read_clients'] = lower['counts']['IO']
+    if use_wide_credit:
+        inputs.update(credit_lane=lane_total - 1, credit_clients=design_credit_clients)
     if lower:
         inputs.update(composition_abi=1,composed_service='lower',physical_grid_n=args.physical_grid_n,
             node_class=f"lower-{lower['id']}",credit_lane=lower['lanes']-1,credit_clients=lower['credit_clients'],
@@ -338,7 +360,7 @@ def main():
     # The L2 node is deliberately excluded: it has no tile map to emit, and
     # NODE_LAYOUT would make Parameters.bsv import a NodeLayout it has no use
     # for. Its sizing comes from CACHE_* defines added further down instead.
-    if design is not None and not args.l2_node:
+    if design is not None and not args.l2_node and args.composed_service != 'upper':
         import emit_bsv
         layout_dir = build / 'layout'
         layout_dir.mkdir(exist_ok=True)
@@ -348,7 +370,7 @@ def main():
             layout_file.write_text(layout_source)
         source_roots.append(layout_dir)
         layout_flags = ['-D', 'NODE_LAYOUT']
-        if design.mode == 'chiplet':
+        if design.uses_io_pmu():
             layout_flags += ['-D', 'CHIPLET_IO_PMU']
         if args.cache_memory:
             # The seam carries a GLOBAL PMU id so PMUs in different nodes cannot
@@ -364,7 +386,7 @@ def main():
             # count. Some ports go unused when nodes hold different numbers of
             # PMUs; a dense map would need chip geometry inside the seam, which
             # is what this arrangement exists to avoid.
-            per_node = max(memory_endpoints(n, io_pmu=design.mode == 'chiplet') for n in design.nodes())
+            per_node = max(memory_endpoints(n, io_pmu=design.uses_io_pmu()) for n in design.nodes())
             chip_pmus = len(design.nodes()) * per_node
             layout_flags += ['-D', f'CACHE_CHIP_HEIGHT={len(design.grid)}',
                              '-D', f'CACHE_CHIP_WIDTH={len(design.grid[0])}',
@@ -376,12 +398,17 @@ def main():
             # PMU count. With several nodes each sees only its own tiles, so
             # none may own it and the L2 needs a node of its own.
             layout_flags += ['-D', 'CACHE_LOCAL_L2']
-        if design.mode == 'non-chiplet':
-            # One chip has one off-chip interface: the driver arbitrates a
-            # single credit pool instead of every node owning a bucket (GH #49).
-            # Separate chiplets legitimately have one pool each, so they keep
-            # the in-node arbiter.
+        if uses_ext_pool:
+            # Each multi-node chip(let) has one off-chip interface: the driver
+            # arbitrates one credit pool per chip(let) instead of every node
+            # owning a bucket (GH #49). Whole-chiplet nodes keep the in-node arbiter.
             layout_flags += ['-D', 'OFFCHIP_EXTERNAL_POOL']
+            if use_wide_credit:
+                layout_flags += ['-D', 'DAM_WIDE_CREDIT']
+        if partitioned_hier:
+            layout_flags += ['-D', 'DAM_PARTITION_LOCAL']
+            if is_gateway:
+                layout_flags += ['-D', 'DAM_PARTITION_GATEWAY']
     # Never add old chiplet build directories to the import path: their .bo
     # artifacts may have been compiled for a different GRID_N.
     paths = sorted({str(p.parent) for tree in source_roots for p in tree.rglob('*.bsv')})
@@ -452,8 +479,13 @@ def main():
     if inputs.get('phased_program'):
         common += ['-D', 'DAM_PHASED_CONFIG']
     if hierarchical:
-        physical_width=2*args.physical_grid_n+1 if args.composed_service or lower else width-1
-        physical_height=2*args.physical_grid_n+2 if args.composed_service or lower else height
+        if design is not None and (partitioned_hier or args.composed_service == 'upper'):
+            chip0 = design.chiplets()[0]
+            physical_width, physical_height = chip0.width - 1, chip0.height
+        elif args.composed_service or lower:
+            physical_width, physical_height = 2*args.physical_grid_n+1, 2*args.physical_grid_n+2
+        else:
+            physical_width, physical_height = width-1, height
         common += ['-D','HYBRID_HIERARCHICAL','-D',f'HYBRID_LOCAL_WIDTH={physical_width}',
                    '-D',f'HYBRID_LOCAL_HEIGHT={physical_height}']
     if args.composed_service:

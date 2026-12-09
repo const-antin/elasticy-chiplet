@@ -115,19 +115,43 @@ class ChipletConfig:
     traffic_cost: float = 5.0
     credits: int = 1
     period: int = 1
+    latency_cycles: int = 1
     bypass: bool = False
     separate: bool = False
     design: str | None = None
+    dam_grid: tuple[int, int] = (1, 1)
+    hierarchical: bool | None = None
 
     def __post_init__(self):
-        if any(type(n) is not int or n <= 0 for n in (self.grid_x, self.grid_y, self.grid_n)):
+        if any(type(n) is not int or n <= 0 for n in (self.grid_x, self.grid_y, self.grid_n, *self.dam_grid)):
             raise ValueError('chiplet grid dimensions must be positive integers')
+        if type(self.latency_cycles) is not int or not (1 <= self.latency_cycles <= 128):
+            raise ValueError('chiplet latency_cycles must be an integer in 1..128')
         if not math.isfinite(self.traffic_cost) or self.traffic_cost < 0:
             raise ValueError('chiplet traffic cost must be finite and nonnegative')
+        if self.dam_grid != (1, 1) and not self.separate and not self.design:
+            raise ValueError('--chiplet-dam-grid requires --separate-chiplets (or --design)')
+        if self.hierarchical is None and not self.design:
+            object.__setattr__(self, 'hierarchical', self.separate)
+        design, _ = self.resolved_design()   # Validate the fabric before anything is built.
+        if self.design:
+            object.__setattr__(self, 'separate', design.mode == 'chiplet')
+            object.__setattr__(self, 'grid_x', design.grid_x)
+            object.__setattr__(self, 'grid_y', design.grid_y)
+            object.__setattr__(self, 'grid_n', (design.generator or {}).get('grid_n', self.grid_n))
+            object.__setattr__(self, 'hierarchical', design.is_hierarchical())
+            ic = design.inter_chiplet or {}
+            if 'credits' in ic and self.credits == 1:
+                object.__setattr__(self, 'credits', ic['credits'])
+            if 'period' in ic and self.period == 1:
+                object.__setattr__(self, 'period', ic['period'])
+            if 'latency_cycles' in ic and self.latency_cycles == 1:
+                object.__setattr__(self, 'latency_cycles', ic['latency_cycles'])
+            if 'bypass' in ic and self.bypass is False:
+                object.__setattr__(self, 'bypass', ic['bypass'])
         if not self.separate and self.bypass is False and (self.credits, self.period) != (1, 1):
             raise ValueError('one-chip node seams are on-chip wires and are never throttled; '
                              'pass --separate-chiplets to study boundary bandwidth')
-        self.resolved_design()   # Validate the fabric before anything is built.
         self.bandwidth_hex()     # Validate hardware table size and C/P bounds early.
 
     def resolved_design(self):
@@ -140,18 +164,26 @@ class ChipletConfig:
         import resolve as design_resolve
         return design_resolve.resolve(grid_n=self.grid_n, grid_x=self.grid_x,
                                       grid_y=self.grid_y, chiplet=self.separate,
-                                      name=self.design)
+                                      name=self.design, hierarchical=self.hierarchical,
+                                      dam_grid=self.dam_grid)
 
     def environment(self):
-        if self.separate:
-            return {'HWSIM_CHIPLET_MODE': '1',
-                    'HWSIM_CHIPLET_GRID_X': str(self.grid_x),
-                    'HWSIM_CHIPLET_GRID_Y': str(self.grid_y),
-                    'HWSIM_CHIPLET_GRID_N': str(self.grid_n),
-                    'HWSIM_INTERCHIP_TRAFFIC_COST': str(self.traffic_cost)}
-        # One chip: place onto the design's tile map, flat, with no seam cost.
-        return {'HWSIM_DESIGN': str(self.resolved_design()[1]),
-                'HWSIM_INTERCHIP_TRAFFIC_COST': '0'}
+        if self.separate and not self.design and self.dam_grid == (1, 1):
+            env = {'HWSIM_CHIPLET_MODE': '1',
+                   'HWSIM_CHIPLET_GRID_X': str(self.grid_x),
+                   'HWSIM_CHIPLET_GRID_Y': str(self.grid_y),
+                   'HWSIM_CHIPLET_GRID_N': str(self.grid_n),
+                   'HWSIM_INTERCHIP_TRAFFIC_COST': str(self.traffic_cost)}
+            if self.hierarchical:
+                env['HWSIM_HIERARCHICAL'] = '1'
+            return env
+        # Design-driven: hwsim loads the tile map and (for chiplet mode) the
+        # physical chiplet boundaries directly from the design file.
+        env = {'HWSIM_DESIGN': str(self.resolved_design()[1]),
+               'HWSIM_INTERCHIP_TRAFFIC_COST': str(self.traffic_cost if self.separate else 0)}
+        if self.hierarchical:
+            env['HWSIM_HIERARCHICAL'] = '1'
+        return env
 
     def build_args(self):
         return [f'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_X={self.grid_x} '
@@ -172,6 +204,7 @@ def add_chiplet_arguments(parser):
         ('grid-n', 'Local ModernHeteroSystem GRID_N in each chiplet'),
         ('credits', 'Runtime data grants per period, per side/direction (default 1)'),
         ('period', 'Runtime grant period in cycles (default 1)'),
+        ('latency-cycles', 'Inter-chiplet one-way latency in hardware cycles (1..128, default 1)'),
     ):
         group.add_argument('--chiplet-' + name, type=int, default=None, help=help_text)
     group.add_argument('--chiplet-traffic-cost', type=float, default=None,
@@ -183,20 +216,33 @@ def add_chiplet_arguments(parser):
                             'one chip cut into DAM nodes (the default)')
     group.add_argument('--design', help='Fabric design name or path (designs/README.md); '
                                         'overrides the grid options')
+    group.add_argument('--chiplet-dam-grid', default=None,
+                       help='DAM contexts per chiplet (e.g. 2x2 with --separate-chiplets)')
+    group.add_argument('--hierarchical', action=argparse.BooleanOptionalAction, default=None,
+                       help='Use hierarchical hybrid interconnect with a COMM node per chiplet '
+                            '(default: on for --separate-chiplets)')
 
 
 def resolve_chiplets(args, parser):
-    fields = ('grid_x', 'grid_y', 'grid_n', 'traffic_cost', 'credits', 'period')
+    fields = ('grid_x', 'grid_y', 'grid_n', 'traffic_cost', 'credits', 'period', 'latency_cycles')
     values = {key: getattr(args, 'chiplet_' + key) for key in fields
               if getattr(args, 'chiplet_' + key) is not None}
+    dam_grid = (1, 1)
+    if args.chiplet_dam_grid is not None:
+        try:
+            dx, dy = (int(v) for v in args.chiplet_dam_grid.lower().split('x'))
+            dam_grid = (dx, dy)
+        except ValueError:
+            parser.error('--chiplet-dam-grid must look like 2x2')
     if not (args.chiplets or values or args.chiplet_bypass or args.separate_chiplets
-            or args.design):
+            or args.design or args.chiplet_dam_grid is not None or args.hierarchical is not None):
         return None
     if args.fpga or args.fabric is not None or os.environ.get('HWSIM_FABRIC'):
         parser.error('chiplet options cannot be combined with --fpga, --fabric or HWSIM_FABRIC')
     try:
         return ChipletConfig(**values, bypass=args.chiplet_bypass,
-                             separate=args.separate_chiplets, design=args.design)
+                             separate=args.separate_chiplets, design=args.design,
+                             dam_grid=dam_grid, hierarchical=args.hierarchical)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -465,6 +511,7 @@ def stage_dfsim(
     real_hex: bool = False,
     skip_fabric_capacity_check: bool = False,
     chiplets: ChipletConfig | None = None,
+    backend: str | None = None,
 ) -> bool:
     """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR).
 
@@ -500,6 +547,16 @@ def stage_dfsim(
         "HWSIM_DF_GRAPH_JSON": str(graph_file),
         **pnr_python_env(),
     }
+    selected_backend = backend or os.environ.get("HWSIM_DFSIM_BACKEND", "software")
+    hardware = selected_backend in ("bluesim", "hardware")
+    if hardware:
+        dfsim_env["HWSIM_DFSIM_BACKEND"] = "bluesim"
+        dfsim_env["HWSIM_OPERATOR_DIR"] = os.environ.get(
+            "HWSIM_OPERATOR_DIR", str(hwsim_out / "operator-dfsim")
+        )
+        print(f"  [dfsim] backend: bluesim OOC operators → {dfsim_env['HWSIM_OPERATOR_DIR']}")
+    else:
+        dfsim_env["HWSIM_DFSIM_BACKEND"] = "software"
     if timeout_secs is not None:
         dfsim_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = str(timeout_secs)
     if chiplets:
@@ -522,7 +579,9 @@ def stage_dfsim(
     from parallel_kernel_contract import compiler_environment
     dfsim_env.update(compiler_environment(pb_path, dfsim_env))
     rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=dfsim_env)
-    if rc == 0:
+    if rc == 0 and hardware:
+        print(f"  [dfsim] hardware results: {dfsim_env['HWSIM_OPERATOR_DIR']}")
+    if rc == 0 and not hardware:
         for f in (trace_file, graph_file):
             if f.exists():
                 print(f"  [dfsim] wrote {f}")
@@ -1182,6 +1241,16 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--dfsim-backend",
+        choices=("software", "bluesim"),
+        default=None,
+        help=(
+            "dfsim backend for -d: 'software' (default, Rust DAM dataflow simulator) or "
+            "'bluesim' (independent unplaced Bluesim operators wrapped in DAM contexts; "
+            "can also be selected via HWSIM_DFSIM_BACKEND=bluesim)"
+        ),
+    )
+    parser.add_argument(
         "--dfsim-real-hex",
         action="store_true",
         help=(
@@ -1337,6 +1406,7 @@ def main() -> None:
             real_hex=args.dfsim_real_hex,
             skip_fabric_capacity_check=args.skip_fabric_capacity_check,
             chiplets=chiplets,
+            backend=args.dfsim_backend,
         ) and ok
         if ok:
             stage_gantt(out_dir)
