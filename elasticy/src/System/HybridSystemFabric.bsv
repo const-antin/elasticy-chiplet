@@ -21,15 +21,7 @@ import HybridUpperVCSetup::*;
 // Overflow falls back to end-to-end mode with source-managed retry.
 // The hierarchy adds one local-contending gateway, not fabric-wide sources.
 typedef TMul#(HybridMeshPorts, HybridDestinationConnections) HybridSystemSourceSlots;
-`ifdef DAM_SPLIT_LOWER
 typedef HETERO_IC_WIDTH HybridLocalWidth;
-`elsif DAM_PARTITION_LOCAL
-typedef HETERO_IC_WIDTH HybridLocalWidth;
-`elsif HYBRID_HIERARCHICAL
-typedef TSub#(HETERO_IC_WIDTH,1) HybridLocalWidth;
-`else
-typedef HETERO_IC_WIDTH HybridLocalWidth;
-`endif
 
 (* synthesize *)
 module mkHybridSystemPending(HybridSetupPending#(HybridSystemSourceSlots));
@@ -123,7 +115,7 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
         end
     end
 `ifdef HYBRID_FABRIC_INLINE_UPPER
-    Location upper_location=Location{x:offset.x+fromInteger(valueOf(HybridLocalWidth)),y:offset.y};
+    Location upper_location=Location{x:offset.x,y:offset.y};
     let upper_setup <- mkHybridSystemUpperSetup(upper_location);
     let upper_router <- mkHybridUpperVCNodeWithSetup(upper_location,upper_setup);
     Vector#(12,HybridSourceEndpoint) upper_sources=newVector;
@@ -133,10 +125,6 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
         upper_destinations[p] <- mkHybridSystemDestination(upper_location,fromInteger(p));
     end
     let upper_transport <- mkHybridUpperTransportNodeWithEndpoints(upper_router,upper_sources,upper_destinations);
-    // Only row zero of the reserved column is a placeable resource. Aliases in
-    // other rows fill the fixed interface matrix, never additional endpoints.
-    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
-        transport[y][valueOf(HybridLocalWidth)]=transport[y][0];
     let hierarchy <- mkHybridLargeHierarchyConnections(routers,upper_router);
     // Keep the stable boundary ABI. Only lane zero on each side carries
     // package traffic; other lanes face unused local-mesh perimeter ports.
@@ -160,7 +148,7 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
             for(Integer x=0;x<valueOf(HybridLocalWidth);x=x+1)
                 transport[y][x].set_location(Location{x:new_offset.x+fromInteger(x),y:new_offset.y+fromInteger(y)});
 `ifdef HYBRID_FABRIC_INLINE_UPPER
-        upper_transport.set_location(Location{x:new_offset.x+fromInteger(valueOf(HybridLocalWidth)),y:new_offset.y});
+        upper_transport.set_location(Location{x:new_offset.x,y:new_offset.y});
 `endif
     endmethod
     interface nodes = transport;

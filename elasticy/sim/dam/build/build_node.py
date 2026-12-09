@@ -481,11 +481,11 @@ def main():
     if hierarchical:
         if design is not None and (partitioned_hier or args.composed_service == 'upper'):
             chip0 = design.chiplets()[0]
-            physical_width, physical_height = chip0.width - 1, chip0.height
+            physical_width, physical_height = chip0.width, chip0.height
         elif args.composed_service or lower:
             physical_width, physical_height = 2*args.physical_grid_n+1, 2*args.physical_grid_n+2
         else:
-            physical_width, physical_height = width-1, height
+            physical_width, physical_height = width, height
         common += ['-D','HYBRID_HIERARCHICAL','-D',f'HYBRID_LOCAL_WIDTH={physical_width}',
                    '-D',f'HYBRID_LOCAL_HEIGHT={physical_height}']
     if args.composed_service:

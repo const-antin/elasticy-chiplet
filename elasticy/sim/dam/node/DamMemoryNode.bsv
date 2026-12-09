@@ -46,7 +46,7 @@ module mkDamMemoryNode(Empty);
     rule location(isValid(frame.wget) && opcode==4 && !located);
         let xy <- node_location;
         chiplet <= (xy[63:32]/fromInteger(`HYBRID_LOCAL_HEIGHT))*fromInteger(valueOf(CHIPS_X))
-                   +xy[31:0]/fromInteger(`HYBRID_LOCAL_WIDTH+1);
+                   +xy[31:0]/fromInteger(`HYBRID_LOCAL_WIDTH);
         located<=True;location_ack.send;
     endrule
     rule configure(isValid(frame.wget) && opcode==1 && located);

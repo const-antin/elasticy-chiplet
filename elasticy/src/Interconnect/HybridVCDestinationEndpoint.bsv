@@ -108,7 +108,8 @@ module mkHybridDestinationEndpoint#(Location initial_location, PortID input_port
                                   HybridCounter epoch, HybridCounter count);
         return HybridControl {tag:tag,key:k,setup_id:0,mode_epoch:epoch,count:count,
             age:0,allocation_epoch:0,vc:0,target:k.source,waiter:here,request_ctr:0,
-            private_possible:False,upgrade:False,reverse_path:True};
+            private_possible:False,upgrade:False,reverse_path:True,
+            target_upper:hybridUpper(k.source),waiter_upper:hybridUpper(here)};
     endfunction
 
     rule receive_management;
@@ -482,7 +483,8 @@ module mkHybridDestinationEndpoint#(Location initial_location, PortID input_port
                                   HybridCounter epoch, HybridCounter count);
         return HybridControl {tag:tag,key:k,setup_id:0,mode_epoch:epoch,count:count,
             age:0,allocation_epoch:0,vc:0,target:k.source,waiter:here,request_ctr:0,
-            private_possible:False,upgrade:False,reverse_path:True};
+            private_possible:False,upgrade:False,reverse_path:True,
+            target_upper:hybridUpper(k.source),waiter_upper:hybridUpper(here)};
     endfunction
 
     rule receive_management;

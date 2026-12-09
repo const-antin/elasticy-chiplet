@@ -89,8 +89,13 @@ pub fn load_fabric_from_json(path: &Path) -> CgraFabric {
                 v.parse::<f64>()
                     .expect("HWSIM_INTERCHIP_TRAFFIC_COST must be numeric")
             });
-            let comm_offset = (fabric.tile_type_at(0, local_width - 1) == TileType::Collective)
-                .then_some((0, local_width - 1));
+            let comm_offset = if fabric.tile_type_at(0, 0) == TileType::Collective {
+                Some((0, 0))
+            } else if fabric.tile_type_at(0, local_width - 1) == TileType::Collective {
+                Some((0, local_width - 1))
+            } else {
+                None
+            };
             fabric.chiplets = Some(ChipletTopology {
                 grid_x,
                 grid_y,
@@ -176,15 +181,15 @@ mod tests {
             .join("chiplet-2x2-n4-dam2x2.json");
         let loaded = load_fabric_from_json(&path);
         assert_eq!(loaded.rows(), 20);
-        assert_eq!(loaded.cols(), 20);
+        assert_eq!(loaded.cols(), 18);
         let topo = loaded.chiplets.as_ref().expect("chiplet topology populated");
         assert_eq!((topo.grid_x, topo.grid_y), (2, 2));
-        assert_eq!((topo.local_width, topo.local_height), (10, 10));
-        assert_eq!(topo.comm_offset, Some((0, 9)));
+        assert_eq!((topo.local_width, topo.local_height), (9, 10));
+        assert_eq!(topo.comm_offset, Some((0, 0)));
         assert_eq!(loaded.chiplet_at((0, 0)), (0, 0));
-        assert_eq!(loaded.chiplet_at((9, 9)), (0, 0));
-        assert_eq!(loaded.chiplet_at((0, 10)), (0, 1));
-        assert_eq!(loaded.chiplet_at((10, 10)), (1, 1));
+        assert_eq!(loaded.chiplet_at((9, 8)), (0, 0));
+        assert_eq!(loaded.chiplet_at((0, 9)), (0, 1));
+        assert_eq!(loaded.chiplet_at((10, 9)), (1, 1));
     }
 
 }

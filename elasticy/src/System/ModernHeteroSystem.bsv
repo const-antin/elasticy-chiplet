@@ -464,9 +464,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     end
 
 `ifdef DAM_LOCAL_UPPER
-    // Logical chiplet site (0,0); the reserved-column address distinguishes
-    // the upper PSG endpoint from the local mesh gateway in route headers.
-    Location comm_location=Location{x:abs_x(fromInteger(valueOf(HETERO_IC_WIDTH)-1)),y:abs_y(0)};
+    // Logical chiplet site (0,0): COMM sits directly in the top-left corner,
+    // saving a full reserved column per chiplet.
+    Location comm_location=Location{x:abs_x(0),y:abs_y(0)};
 `ifdef HYBRID_PSG_TILES
     let comm_unit <- mkCollectiveTile(comm_location);
 `else
@@ -1234,7 +1234,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
 `endif
 `ifdef DAM_LOCAL_UPPER
-        Location relocated_comm=Location{x:truncate(x)+fromInteger(valueOf(HETERO_IC_WIDTH)-1),y:truncate(y)};
+        Location relocated_comm=Location{x:truncate(x),y:truncate(y)};
         comm_unit.set_location(relocated_comm);
 `ifndef HYBRID_PSG_TILES
         for(Integer p=0;p<valueOf(COMM_PORTS);p=p+1) comm_bridges[p].set_location(relocated_comm);

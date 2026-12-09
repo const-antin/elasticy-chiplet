@@ -27,9 +27,11 @@ function Location hybridStep(Location here, Location target, Bool reverse_path);
 endfunction
 
 function HybridControl setupReverse(HybridControl c, Location here, HybridControlTag tag);
+    let route = hybridRoute(here, c.key.source, True);
     c.tag = tag;
     c.reverse_path = True;
     c.target = hybridStep(here, c.key.source, True);
+    c.target_upper = (route == HGateway);
     return c;
 endfunction
 
@@ -113,6 +115,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
         rule source_arm (commands[p].first.tag == HArm);
             let c = commands[p].first;
             c.target = c.waiter;
+            c.target_upper = c.waiter_upper;
             c.reverse_path = False;
             outputs[2].enq(c);
             commands[p].deq;
@@ -152,14 +155,17 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
                         continuation: reply });
                 end else begin
                     c.target = hybridStep(here, c.key.target, False);
+                    c.target_upper = (hybridRoute(here, c.key.target, False) == HGateway);
                     outputs[0].enq(c);
                 end
             end else begin
                 // A failed setup never waits at its own source, so that
                 // address unambiguously denotes source-managed retry.
                 c.waiter = c.key.source;
+                c.waiter_upper = hybridUpper(c.key.source);
                 if (pending.can_enq(c.key)) begin
                     c.waiter = here;
+                    c.waiter_upper = False;
                     pending.enq(HybridPending {key: c.key, setup_id: c.setup_id, age: c.age,
                         incoming: unpack(fromInteger(d)), armed: False, control: c});
                 end

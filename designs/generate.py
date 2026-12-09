@@ -67,8 +67,7 @@ def chiplet_grid(n: int, chips_x: int, chips_y: int, hierarchical: bool = False)
     """Replicate the local (2n+1)x(2n+2) tile, IO ring and all."""
     local = monolithic_grid(n, n)
     if hierarchical:
-        for row in local: row.append('Rsv')
-        local[0][-1]='COMM'  # Dedicated collective PSG, logical (0,0).
+        local[0][0] = 'COMM'  # Dedicated collective PSG at top-left (0,0), saving a column.
     w, h = len(local[0]), len(local)
     return [[local[r % h][c % w] for c in range(chips_x * w)] for r in range(chips_y * h)]
 
@@ -95,7 +94,7 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
                 f'monolithic GRID_N={grid_n * chips_x} fabric; local motif n={grid_n}.')
     else:
         grid = chiplet_grid(grid_n, chips_x, chips_y, hierarchical)
-        w, h = 2 * grid_n + 1 + int(hierarchical), 2 * grid_n + 2
+        w, h = 2 * grid_n + 1, 2 * grid_n + 2
         if (dam_x, dam_y) == (1, 1):
             partition = {'col_widths': [w] * chips_x, 'row_heights': [h] * chips_y}
             default_name = f'chiplet-{chips_x}x{chips_y}-n{grid_n}' + ('-hierarchical' if hierarchical else '')
@@ -105,8 +104,7 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
             if grid_n % dam_x != 0 or grid_n % dam_y != 0:
                 raise ValueError(f'grid_n={grid_n} must be divisible by dam_grid={dam_x}x{dam_y}')
             sub_nx, sub_ny = grid_n // dam_x, grid_n // dam_y
-            sub_cols = [2 * sub_nx + (1 if cx == 0 else 0) + (int(hierarchical) if cx == dam_x - 1 else 0)
-                        for cx in range(dam_x)]
+            sub_cols = [2 * sub_nx + (1 if cx == 0 else 0) for cx in range(dam_x)]
             sub_rows = [2 * sub_ny + (1 if cy == 0 else 0) + (1 if cy == dam_y - 1 else 0)
                         for cy in range(dam_y)]
             partition = {'col_widths': sub_cols * chips_x, 'row_heights': sub_rows * chips_y}

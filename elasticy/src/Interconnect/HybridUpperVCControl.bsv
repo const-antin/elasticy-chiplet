@@ -98,7 +98,7 @@ module mkHybridUpperControlPlane#(Location initial_location, Bool reverse_path)(
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                let route = hybridRoute(here, f.target, reverse_path);
+                let route = hybridUpperControlRoute(here, f.target, f.target_upper, reverse_path);
                 Bool can_take = False;
                 if (o < valueOf(HybridMeshPorts))
                     can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;
@@ -269,7 +269,7 @@ module mkHybridUpperControlPlane#(Location initial_location, Bool reverse_path)(
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                let route = hybridRoute(here, f.target, reverse_path);
+                let route = hybridUpperControlRoute(here, f.target, f.target_upper, reverse_path);
                 Bool can_take = False;
                 if (o < valueOf(HybridMeshPorts))
                     can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;

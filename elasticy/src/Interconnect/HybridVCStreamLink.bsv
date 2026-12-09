@@ -243,7 +243,8 @@ module mkHybridStreamLink#(Bool local_output)(HybridStreamLink);
         opening.wset(f);
         HybridControl c=HybridControl {tag:HEndpointRequest,key:f.key,setup_id:0,
             mode_epoch:0,count:0,age:0,allocation_epoch:0,vc:0,target:f.key.target,
-            waiter:here,request_ctr:f.request_ctr,private_possible:local_output,upgrade:False,reverse_path:False};
+            waiter:here,request_ctr:f.request_ctr,private_possible:local_output,upgrade:False,reverse_path:False,
+            target_upper:hybridUpper(f.key.target),waiter_upper:hybridUpper(here)};
         rq.enq(c); c.tag=HInitialMode; pending_mode<=tagged Valid c;
     endmethod
     method Bool ready(HybridDataFlit f)=allowed(f);

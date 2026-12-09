@@ -711,7 +711,7 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             for chip in design.chiplets():
                 config['nodes'].append({'model': str(upper_model / 'node'),
                                         'class': 'upper',
-                                        'x': chip.x0 + chip.width - 1, 'y': chip.y0,
+                                        'x': chip.x0, 'y': chip.y0,
                                         'width': 1, 'height': 1,
                                         'chiplet': chip.id,
                                         'chiplet_origin': [chip.x0, chip.y0]})

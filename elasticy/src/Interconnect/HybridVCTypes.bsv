@@ -116,6 +116,8 @@ typedef struct {
     Bool private_possible;
     Bool upgrade;
     Bool reverse_path;
+    Bool target_upper;
+    Bool waiter_upper;
 } HybridControl deriving (Bits, Eq, FShow);
 
 function HybridDirection hybridFlatRoute(Location here, Location target, Bool reverse_path);
@@ -134,10 +136,10 @@ function HybridDirection hybridFlatRoute(Location here, Location target, Bool re
     return result;
 endfunction
 
-// A dedicated address column distinguishes upper routers from ordinary local
-// routers. The PSG's logical location is (0,0); its transport address is
-// (chip_x * stride_x + local_width, chip_y * stride_y). No local endpoint or
-// control-plane identity is aliased to the upper router.
+// Each chiplet's upper router / COMM collective sits at its top-left corner
+// (chip_x * HYBRID_LOCAL_WIDTH, chip_y * HYBRID_LOCAL_HEIGHT), directly above
+// the local gateway router at (0,0) with no extra address column. Local vs
+// upper control-plane identity is carried explicitly by target_upper/waiter_upper.
 `ifdef HYBRID_HIERARCHICAL
 `ifndef HYBRID_LOCAL_WIDTH
 `define HYBRID_LOCAL_WIDTH 9
@@ -146,13 +148,15 @@ endfunction
 `define HYBRID_LOCAL_HEIGHT 10
 `endif
 function Bool hybridUpper(Location loc);
-    return loc.x % fromInteger(`HYBRID_LOCAL_WIDTH + 1) == fromInteger(`HYBRID_LOCAL_WIDTH)
+    return loc.x % fromInteger(`HYBRID_LOCAL_WIDTH) == 0
         && loc.y % fromInteger(`HYBRID_LOCAL_HEIGHT) == 0;
 endfunction
 function Location hybridOrigin(Location loc);
-    return Location {x:(loc.x / fromInteger(`HYBRID_LOCAL_WIDTH + 1)) * fromInteger(`HYBRID_LOCAL_WIDTH + 1),
+    return Location {x:(loc.x / fromInteger(`HYBRID_LOCAL_WIDTH)) * fromInteger(`HYBRID_LOCAL_WIDTH),
                      y:(loc.y / fromInteger(`HYBRID_LOCAL_HEIGHT)) * fromInteger(`HYBRID_LOCAL_HEIGHT)};
 endfunction
+`else
+function Bool hybridUpper(Location loc) = False;
 `endif
 
 function HybridDirection hybridRoute(Location here, Location target, Bool reverse_path);
@@ -160,12 +164,56 @@ function HybridDirection hybridRoute(Location here, Location target, Bool revers
     let origin=hybridOrigin(here);
     let remote=hybridOrigin(target);
     HybridDirection route=HLocal;
+    if (origin != remote || hybridUpper(target)) begin
+        route=here==origin ? HGateway : hybridFlatRoute(here,origin,reverse_path);
+    end else if (here != target) begin
+        route=hybridFlatRoute(here,target,reverse_path);
+    end
+    return route;
+`else
+    return hybridFlatRoute(here,target,reverse_path);
+`endif
+endfunction
+
+function HybridDirection hybridUpperRoute(Location here, Location target, Bool reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    let origin=hybridOrigin(here);
+    let remote=hybridOrigin(target);
+    HybridDirection route=HLocal;
     if (here != target) begin
-        if (hybridUpper(here)) begin
-            route=origin==remote ? HGateway : hybridFlatRoute(origin,remote,reverse_path);
-        end else if (origin != remote || hybridUpper(target)) begin
-            route=here==origin ? HGateway : hybridFlatRoute(here,origin,reverse_path);
-        end else route=hybridFlatRoute(here,target,reverse_path);
+        route=origin==remote ? HGateway : hybridFlatRoute(origin,remote,reverse_path);
+    end
+    return route;
+`else
+    return hybridFlatRoute(here,target,reverse_path);
+`endif
+endfunction
+
+function HybridDirection hybridControlRoute(Location here, Location target, Bool target_upper, Bool reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    let origin=hybridOrigin(here);
+    let remote=hybridOrigin(target);
+    HybridDirection route=HLocal;
+    if (origin != remote || target_upper) begin
+        route=here==origin ? HGateway : hybridFlatRoute(here,origin,reverse_path);
+    end else if (here != target) begin
+        route=hybridFlatRoute(here,target,reverse_path);
+    end
+    return route;
+`else
+    return hybridFlatRoute(here,target,reverse_path);
+`endif
+endfunction
+
+function HybridDirection hybridUpperControlRoute(Location here, Location target, Bool target_upper, Bool reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    let origin=hybridOrigin(here);
+    let remote=hybridOrigin(target);
+    HybridDirection route=HLocal;
+    if (origin != remote) begin
+        route=hybridFlatRoute(origin,remote,reverse_path);
+    end else if (!target_upper || here != target) begin
+        route=HGateway;
     end
     return route;
 `else
@@ -176,9 +224,25 @@ endfunction
 function Location hybridNextHop(Location here, Location target, Bool reverse_path);
     Location next=here;
     let route=hybridRoute(here,target,reverse_path);
+    case (route)
+        HNorth: next.y=here.y-1;
+        HSouth: next.y=here.y+1;
+        HWest: next.x=here.x-1;
+        HEast: next.x=here.x+1;
 `ifdef HYBRID_HIERARCHICAL
-    let dx=hybridUpper(here) ? fromInteger(`HYBRID_LOCAL_WIDTH+1) : 1;
-    let dy=hybridUpper(here) ? fromInteger(`HYBRID_LOCAL_HEIGHT) : 1;
+        HGateway: next=hybridOrigin(here);
+`endif
+        default: next=here;
+    endcase
+    return next;
+endfunction
+
+function Location hybridUpperNextHop(Location here, Location target, Bool reverse_path);
+    Location next=here;
+    let route=hybridUpperRoute(here,target,reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    XLoc dx=fromInteger(`HYBRID_LOCAL_WIDTH);
+    YLoc dy=fromInteger(`HYBRID_LOCAL_HEIGHT);
 `else
     XLoc dx=1;
     YLoc dy=1;
@@ -189,10 +253,7 @@ function Location hybridNextHop(Location here, Location target, Bool reverse_pat
         HWest: next.x=here.x-dx;
         HEast: next.x=here.x+dx;
 `ifdef HYBRID_HIERARCHICAL
-        HGateway: begin
-            next=hybridOrigin(here);
-            if (!hybridUpper(here)) next.x=next.x+fromInteger(`HYBRID_LOCAL_WIDTH);
-        end
+        HGateway: next=hybridOrigin(here);
 `endif
         default: next=here;
     endcase
@@ -318,6 +379,8 @@ typedef struct {
     Bool private_possible;
     Bool upgrade;
     Bool reverse_path;
+    Bool target_upper;
+    Bool waiter_upper;
 } HybridControl deriving (Bits, Eq, FShow);
 
 function HybridDirection hybridFlatRoute(Location here, Location target, Bool reverse_path);
@@ -336,10 +399,10 @@ function HybridDirection hybridFlatRoute(Location here, Location target, Bool re
     return result;
 endfunction
 
-// A dedicated address column distinguishes upper routers from ordinary local
-// routers. The PSG's logical location is (0,0); its transport address is
-// (chip_x * stride_x + local_width, chip_y * stride_y). No local endpoint or
-// control-plane identity is aliased to the upper router.
+// Each chiplet's upper router / COMM collective sits at its top-left corner
+// (chip_x * HYBRID_LOCAL_WIDTH, chip_y * HYBRID_LOCAL_HEIGHT), directly above
+// the local gateway router at (0,0) with no extra address column. Local vs
+// upper control-plane identity is carried explicitly by target_upper/waiter_upper.
 `ifdef HYBRID_HIERARCHICAL
 `ifndef HYBRID_LOCAL_WIDTH
 `define HYBRID_LOCAL_WIDTH 9
@@ -348,13 +411,15 @@ endfunction
 `define HYBRID_LOCAL_HEIGHT 10
 `endif
 function Bool hybridUpper(Location loc);
-    return loc.x % fromInteger(`HYBRID_LOCAL_WIDTH + 1) == fromInteger(`HYBRID_LOCAL_WIDTH)
+    return loc.x % fromInteger(`HYBRID_LOCAL_WIDTH) == 0
         && loc.y % fromInteger(`HYBRID_LOCAL_HEIGHT) == 0;
 endfunction
 function Location hybridOrigin(Location loc);
-    return Location {x:(loc.x / fromInteger(`HYBRID_LOCAL_WIDTH + 1)) * fromInteger(`HYBRID_LOCAL_WIDTH + 1),
+    return Location {x:(loc.x / fromInteger(`HYBRID_LOCAL_WIDTH)) * fromInteger(`HYBRID_LOCAL_WIDTH),
                      y:(loc.y / fromInteger(`HYBRID_LOCAL_HEIGHT)) * fromInteger(`HYBRID_LOCAL_HEIGHT)};
 endfunction
+`else
+function Bool hybridUpper(Location loc) = False;
 `endif
 
 function HybridDirection hybridRoute(Location here, Location target, Bool reverse_path);
@@ -362,12 +427,56 @@ function HybridDirection hybridRoute(Location here, Location target, Bool revers
     let origin=hybridOrigin(here);
     let remote=hybridOrigin(target);
     HybridDirection route=HLocal;
+    if (origin != remote || hybridUpper(target)) begin
+        route=here==origin ? HGateway : hybridFlatRoute(here,origin,reverse_path);
+    end else if (here != target) begin
+        route=hybridFlatRoute(here,target,reverse_path);
+    end
+    return route;
+`else
+    return hybridFlatRoute(here,target,reverse_path);
+`endif
+endfunction
+
+function HybridDirection hybridUpperRoute(Location here, Location target, Bool reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    let origin=hybridOrigin(here);
+    let remote=hybridOrigin(target);
+    HybridDirection route=HLocal;
     if (here != target) begin
-        if (hybridUpper(here)) begin
-            route=origin==remote ? HGateway : hybridFlatRoute(origin,remote,reverse_path);
-        end else if (origin != remote || hybridUpper(target)) begin
-            route=here==origin ? HGateway : hybridFlatRoute(here,origin,reverse_path);
-        end else route=hybridFlatRoute(here,target,reverse_path);
+        route=origin==remote ? HGateway : hybridFlatRoute(origin,remote,reverse_path);
+    end
+    return route;
+`else
+    return hybridFlatRoute(here,target,reverse_path);
+`endif
+endfunction
+
+function HybridDirection hybridControlRoute(Location here, Location target, Bool target_upper, Bool reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    let origin=hybridOrigin(here);
+    let remote=hybridOrigin(target);
+    HybridDirection route=HLocal;
+    if (origin != remote || target_upper) begin
+        route=here==origin ? HGateway : hybridFlatRoute(here,origin,reverse_path);
+    end else if (here != target) begin
+        route=hybridFlatRoute(here,target,reverse_path);
+    end
+    return route;
+`else
+    return hybridFlatRoute(here,target,reverse_path);
+`endif
+endfunction
+
+function HybridDirection hybridUpperControlRoute(Location here, Location target, Bool target_upper, Bool reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    let origin=hybridOrigin(here);
+    let remote=hybridOrigin(target);
+    HybridDirection route=HLocal;
+    if (origin != remote) begin
+        route=hybridFlatRoute(origin,remote,reverse_path);
+    end else if (!target_upper || here != target) begin
+        route=HGateway;
     end
     return route;
 `else
@@ -378,9 +487,25 @@ endfunction
 function Location hybridNextHop(Location here, Location target, Bool reverse_path);
     Location next=here;
     let route=hybridRoute(here,target,reverse_path);
+    case (route)
+        HNorth: next.y=here.y-1;
+        HSouth: next.y=here.y+1;
+        HWest: next.x=here.x-1;
+        HEast: next.x=here.x+1;
 `ifdef HYBRID_HIERARCHICAL
-    let dx=hybridUpper(here) ? fromInteger(`HYBRID_LOCAL_WIDTH+1) : 1;
-    let dy=hybridUpper(here) ? fromInteger(`HYBRID_LOCAL_HEIGHT) : 1;
+        HGateway: next=hybridOrigin(here);
+`endif
+        default: next=here;
+    endcase
+    return next;
+endfunction
+
+function Location hybridUpperNextHop(Location here, Location target, Bool reverse_path);
+    Location next=here;
+    let route=hybridUpperRoute(here,target,reverse_path);
+`ifdef HYBRID_HIERARCHICAL
+    XLoc dx=fromInteger(`HYBRID_LOCAL_WIDTH);
+    YLoc dy=fromInteger(`HYBRID_LOCAL_HEIGHT);
 `else
     XLoc dx=1;
     YLoc dy=1;
@@ -391,10 +516,7 @@ function Location hybridNextHop(Location here, Location target, Bool reverse_pat
         HWest: next.x=here.x-dx;
         HEast: next.x=here.x+dx;
 `ifdef HYBRID_HIERARCHICAL
-        HGateway: begin
-            next=hybridOrigin(here);
-            if (!hybridUpper(here)) next.x=next.x+fromInteger(`HYBRID_LOCAL_WIDTH);
-        end
+        HGateway: next=hybridOrigin(here);
 `endif
         default: next=here;
     endcase

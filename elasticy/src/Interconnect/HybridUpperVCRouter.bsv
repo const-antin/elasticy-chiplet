@@ -238,7 +238,7 @@ module mkHybridUpperVCRouterCore#(Location initial_location)(HybridUpperVCRouter
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridRoute(location, f.key.target, False);
+                HybridDirection route = hybridUpperRoute(location, f.key.target, False);
                 HybridVCID next_vc=f.vc;
                 Bool stream_ready=True;
                 if(f.private_mode) begin
@@ -628,7 +628,7 @@ module mkHybridUpperVCRouterCore#(Location initial_location)(HybridUpperVCRouter
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridRoute(location, f.key.target, False);
+                HybridDirection route = hybridUpperRoute(location, f.key.target, False);
                 Bool executable = False;
                 if (o < valueOf(HybridMeshPorts))
                     executable = route == unpack(fromInteger(o)) && permissions[o][f.vc] == 1;

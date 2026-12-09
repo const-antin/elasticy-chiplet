@@ -24,13 +24,15 @@ interface HybridUpperSetupNode#(numeric type pending_capacity);
 endinterface
 
 function Location upperHybridStep(Location here, Location target, Bool reverse_path);
-    return hybridNextHop(here,target,reverse_path);
+    return hybridUpperNextHop(here,target,reverse_path);
 endfunction
 
 function HybridControl upperSetupReverse(HybridControl c, Location here, HybridControlTag tag);
+    let route = hybridUpperRoute(here, c.key.source, True);
     c.tag = tag;
     c.reverse_path = True;
     c.target = upperHybridStep(here, c.key.source, True);
+    c.target_upper = (route != HGateway);
     return c;
 endfunction
 
@@ -114,6 +116,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         rule source_arm (commands[p].first.tag == HArm);
             let c = commands[p].first;
             c.target = c.waiter;
+            c.target_upper = c.waiter_upper;
             c.reverse_path = False;
             outputs[2].enq(c);
             commands[p].deq;
@@ -135,7 +138,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
 
     for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1) begin
         rule setup (inputs[0].first.tag == HSetup &&
-                    hybridRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
             let c = inputs[0].first;
             let reservation <- banks[d].reserve(c.key, c.setup_id);
             if (reservation matches tagged Valid .r) begin
@@ -153,14 +156,17 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
                         continuation: reply });
                 end else begin
                     c.target = upperHybridStep(here, c.key.target, False);
+                    c.target_upper = (hybridUpperRoute(here, c.key.target, False) != HGateway);
                     outputs[0].enq(c);
                 end
             end else begin
                 // A failed setup never waits at its own source, so that
                 // address unambiguously denotes source-managed retry.
                 c.waiter = c.key.source;
+                c.waiter_upper = hybridUpper(c.key.source);
                 if (pending.can_enq(c.key)) begin
                     c.waiter = here;
+                    c.waiter_upper = True;
                     pending.enq(HybridPending {key: c.key, setup_id: c.setup_id, age: c.age,
                         incoming: unpack(fromInteger(d)), armed: False, control: c});
                 end
@@ -170,7 +176,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         endrule
 
         rule reverse_commit (inputs[1].first.tag == HCommit &&
-                    hybridRoute(here, inputs[1].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[1].first.key.source, True) == unpack(fromInteger(d)));
             let c = inputs[1].first;
             let reservation = banks[d].lookup(c.key, c.setup_id);
             let reply = upperSetupReverse(c, here, HCommit);
@@ -187,7 +193,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         endrule
 
         rule reverse_fallback (inputs[1].first.tag == HFallback &&
-                    hybridRoute(here, inputs[1].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[1].first.key.source, True) == unpack(fromInteger(d)));
             let c = inputs[1].first;
             banks[d].rollback(c.key, c.setup_id);
             outputs[1].enq(upperSetupReverse(c, here, HFallback));
@@ -195,7 +201,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         endrule
 
         rule cleanup (inputs[0].first.tag == HCancel &&
-                    hybridRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
             let c = inputs[0].first;
             pending.cancel_through(c.key, c.setup_id);
             let reservation = banks[d].lookup(c.key, c.setup_id);

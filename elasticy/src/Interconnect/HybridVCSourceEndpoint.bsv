@@ -50,7 +50,8 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     rule close_request(active && ended && !close_sent && !stage.notEmpty && drained);
         outgoing.enq(HybridControl {tag:HCloseRequest,key:key,setup_id:0,
             mode_epoch:0,count:admitted,age:0,allocation_epoch:0,vc:0,target:key.target,
-            waiter:here,request_ctr:ctr,private_possible:False,upgrade:False,reverse_path:False});
+            waiter:here,request_ctr:ctr,private_possible:False,upgrade:False,reverse_path:False,
+            target_upper:hybridUpper(key.target),waiter_upper:hybridUpper(here)});
         close_sent<=True;
     endrule
     rule receive;
@@ -81,7 +82,8 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
             target_port:target_port,generation:generation};
         outgoing.enq(HybridControl {tag:HEndpointTerminate,key:k,setup_id:0,mode_epoch:0,count:0,
             age:0,allocation_epoch:0,vc:0,target:target,waiter:here,request_ctr:request_ctr,
-            private_possible:False,upgrade:False,reverse_path:False});
+            private_possible:False,upgrade:False,reverse_path:False,
+            target_upper:hybridUpper(target),waiter_upper:hybridUpper(here)});
     endmethod
     method Bool idle=!active;
     method Bool can_put=active && !ended && stage.notFull;
@@ -177,7 +179,8 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
             mode_epoch:life.epoch, count:life.boundary, age:age,
             allocation_epoch:first_epoch, vc:first_vc, target:key.target,
             waiter:here, request_ctr:ctr, private_possible:life.is_private,
-            upgrade:False, reverse_path:False };
+            upgrade:False, reverse_path:False,
+            target_upper:hybridUpper(key.target), waiter_upper:hybridUpper(here) };
     endfunction
 
     rule mode_notification (mode_pending matches tagged Valid .c);
@@ -230,7 +233,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
                             retry_pending <= True;
                             retry_delay <= 64;
                         end else begin
-                            let a = c; a.tag = HArm; a.target = c.waiter;
+                            let a = c; a.tag = HArm; a.target = c.waiter; a.target_upper = c.waiter_upper;
                             arm_pending <= tagged Valid a;
                         end
                     end
@@ -297,9 +300,10 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         HybridControl c = HybridControl {tag:HSetup, key:k, setup_id:1,
             mode_epoch:0, count:0, age:request_age, allocation_epoch:0, vc:0,
             target:here, waiter:here, request_ctr:request_ctr,
-            private_possible:False, upgrade:False, reverse_path:False};
+            private_possible:False, upgrade:False, reverse_path:False,
+            target_upper:hybridUpper(here), waiter_upper:hybridUpper(here)};
         commands.enq(c);
-        c.tag = HEndpointRequest; c.target = target; outgoing.enq(c);
+        c.tag = HEndpointRequest; c.target = target; c.target_upper = hybridUpper(target); outgoing.enq(c);
         life.open(generation);
         key <= k; age <= request_age; ctr <= request_ctr; attempt <= 1;
         active_attempt <= True; retry_pending <= False; retry_delay <= 0;
@@ -312,7 +316,8 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
             target_port:target_port,generation:life.generation};
         outgoing.enq(HybridControl{tag:HEndpointTerminate,key:k,setup_id:0,
             mode_epoch:0,count:0,age:0,allocation_epoch:0,vc:0,target:target,
-            waiter:here,request_ctr:request_ctr,private_possible:False,upgrade:False,reverse_path:False});
+            waiter:here,request_ctr:request_ctr,private_possible:False,upgrade:False,reverse_path:False,
+            target_upper:hybridUpper(target),waiter_upper:hybridUpper(here)});
     endmethod
     method Bool can_put = life.can_send && stage.notFull;
     method Action put(ChannelMessageBits payload) if (life.can_send && stage.notFull);
