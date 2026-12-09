@@ -107,6 +107,16 @@ in `hwsim`); `partition` cuts each chiplet further into DAM contexts whose inter
 unthrottled on-chip wires with intra-chiplet PMU spill lanes and a shared per-chiplet off-chip
 credit pool.
 
+### Off-chip memory (`offchip_memory`)
+
+A design can optionally configure its off-chip memory model via `"offchip_memory"`:
+
+- **Credit-limited (default when omitted or `"backend": "credits"`):**
+  `{"backend": "credits", "read_refill": 2, "write_refill": 1, "refill_period": 1}`
+- **Ramulator2 HBM/DRAM timing (`"backend": "ramulator"`):**
+  `{"backend": "ramulator", "preset": "hbm3", "channels": 16, "org": "HBM3_16Gb_8hi", "rate": "HBM3_6400Mbps", "refresh": "per-bank", "address_order": "bank-column-sid", "fabric_period_fs": 1000000}`
+  (`channels` is a power of two in `1..64` per chiplet, e.g. `16` = 1 HBM3 stack, `32` = 2 stacks).
+
 A run that asks for a `(grid_n, chips)` combination with no checked-in design
 gets one generated on demand into a gitignored cache; the design's fingerprint
 is hashed into the DAM node-cache key, so a changed fabric can never reuse a

@@ -75,7 +75,8 @@ def chiplet_grid(n: int, chips_x: int, chips_y: int, hierarchical: bool = False)
 def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
           name: str | None = None, hierarchical: bool | None = None,
           dam_grid: tuple[int, int] = (1, 1),
-          inter_chiplet: dict | None = None) -> Design:
+          inter_chiplet: dict | None = None,
+          offchip_memory: dict | None = None) -> Design:
     dam_x, dam_y = dam_grid
     if grid_n < 1 or chips_x < 1 or chips_y < 1 or dam_x < 1 or dam_y < 1:
         raise SystemExit('grid_n, chip counts, and dam_grid must be positive')
@@ -123,6 +124,8 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
         payload['chiplets'] = chiplets
     if inter_chiplet is not None:
         payload['inter_chiplet'] = inter_chiplet
+    if offchip_memory is not None:
+        payload['offchip_memory'] = offchip_memory
     return Design(payload)
 
 
@@ -142,6 +145,24 @@ def main() -> None:
                         help='Inter-chiplet one-way latency in hardware cycles (1..128)')
     parser.add_argument('--inter-chiplet-bypass', action='store_true', default=None,
                         help='Bypass inter-chiplet bandwidth throttling')
+    parser.add_argument('--offchip-backend', choices=('credits', 'ramulator'), default=None,
+                        help='Off-chip memory model: credit-limited (default) or ramulator')
+    parser.add_argument('--offchip-read-refill', type=int, default=None,
+                        help='Credit-limited off-chip read refill per period')
+    parser.add_argument('--offchip-write-refill', type=int, default=None,
+                        help='Credit-limited off-chip write refill per period')
+    parser.add_argument('--offchip-refill-period', type=int, default=None,
+                        help='Credit-limited off-chip refill period in cycles')
+    parser.add_argument('--ramulator-preset', default=None,
+                        help='Ramulator DRAM preset (e.g. hbm3, hbm4, ddr5, lpddr5)')
+    parser.add_argument('--ramulator-channels', type=int, default=None,
+                        help='Ramulator channels per chiplet (power of 2 in 1..64; 16=1 HBM3 stack)')
+    parser.add_argument('--ramulator-org', default=None, help='Ramulator DRAM org preset')
+    parser.add_argument('--ramulator-rate', default=None, help='Ramulator DRAM timing preset')
+    parser.add_argument('--ramulator-refresh', choices=('auto', 'per-bank', 'all-bank'), default=None)
+    parser.add_argument('--ramulator-address-order', choices=('bank-column-sid', 'bank-sid-column'), default=None)
+    parser.add_argument('--ramulator-fabric-period-fs', type=int, default=None,
+                        help='Fabric clock period in fs for Ramulator (default 1000000 = 1 GHz)')
     parser.add_argument('--io-edges', default=','.join(EDGES),
                         help='chip edges carrying IO units (default top,left,bottom)')
     parser.add_argument('--name')
@@ -169,8 +190,33 @@ def main() -> None:
         inter_chiplet['latency_cycles'] = args.inter_chiplet_latency
     if args.inter_chiplet_bypass:
         inter_chiplet['bypass'] = True
+    offchip_memory = {}
+    ram_fields = (
+        ('preset', args.ramulator_preset), ('channels', args.ramulator_channels),
+        ('org', args.ramulator_org), ('rate', args.ramulator_rate),
+        ('refresh', args.ramulator_refresh), ('address_order', args.ramulator_address_order),
+        ('fabric_period_fs', args.ramulator_fabric_period_fs),
+    )
+    cred_fields = (
+        ('read_refill', args.offchip_read_refill),
+        ('write_refill', args.offchip_write_refill),
+        ('refill_period', args.offchip_refill_period),
+    )
+    has_ram = any(v is not None for _, v in ram_fields)
+    has_cred = any(v is not None for _, v in cred_fields)
+    if args.offchip_backend == 'ramulator' or has_ram:
+        offchip_memory['backend'] = 'ramulator'
+        for k, v in ram_fields:
+            if v is not None:
+                offchip_memory[k] = v
+    elif args.offchip_backend == 'credits' or has_cred:
+        offchip_memory['backend'] = 'credits'
+        for k, v in cred_fields:
+            if v is not None:
+                offchip_memory[k] = v
     design = build(args.mode, args.grid_n, chips_x, chips_y, edges, args.name, args.hierarchical,
-                   dam_grid=(dam_x, dam_y), inter_chiplet=inter_chiplet or None)
+                   dam_grid=(dam_x, dam_y), inter_chiplet=inter_chiplet or None,
+                   offchip_memory=offchip_memory or None)
     if args.output:
         args.output.write_text(design.to_json())
         print(f'wrote {args.output}')

@@ -65,6 +65,7 @@ Fabric geometry, chiplet boundaries, and DAM simulation partitioning are defined
 ```
 
 When `latency_cycles > 1`, the DAM builder automatically passes `--boundary-pipeline-latency` so hybrid boundary skid buffers are sized for the configured inter-chiplet latency.
+- **`offchip_memory`** *(optional)*: Selects either **credit-limited off-chip bandwidth** (default when omitted or `"backend": "credits"`, with `read_refill`, `write_refill`, `refill_period`) or **Ramulator2 DRAM timing** (`"backend": "ramulator"`, with `preset`, `channels` per chiplet — e.g. `16` = 1 HBM3 stack, `32` = 2 stacks — `org`, `rate`, `refresh`, `address_order`, `fabric_period_fs`).
 
 ### Generating a design
 

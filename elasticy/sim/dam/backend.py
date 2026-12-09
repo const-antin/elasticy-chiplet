@@ -580,6 +580,30 @@ def merge_logs(run_dir: Path, output: Path, count: int):
     return errors
 
 
+def _export_design_ramulator_config(offchip: dict, run_dir: Path, root: Path,
+                                    design_source: Path | None = None) -> Path:
+    """Resolve or generate a Ramulator JSON config from design.offchip_memory."""
+    if 'config' in offchip:
+        p = Path(offchip['config']).expanduser()
+        if not p.is_absolute() and design_source is not None:
+            p = (design_source.parent / p).resolve()
+        return p
+    run_dir.mkdir(parents=True, exist_ok=True)
+    out = run_dir / 'ramulator-memory.json'
+    cmd = [sys.executable, str(root / 'sim/ramulator_io/memory_config.py'),
+           '--preset', offchip.get('preset', 'hbm3'), '--out', str(out)]
+    for key, flag in (('channels', '--channels'), ('org', '--org'), ('rate', '--rate'),
+                      ('refresh', '--refresh'), ('address_order', '--address-order')):
+        if key in offchip:
+            cmd += [flag, str(offchip[key])]
+    env = dict(os.environ)
+    if 'RAMULATOR_ROOT' in env:
+        py = str(Path(env['RAMULATOR_ROOT']).resolve() / 'python')
+        env['PYTHONPATH'] = py + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+    subprocess.run(cmd, env=env, check=True)
+    return out
+
+
 def run_config(config_path: Path, *, timeout_secs: float = 600,
                log_path: Path | None = None, elasticy_root: Path | None = None,
                force_rebuild: bool = False):
@@ -591,18 +615,6 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
     if not math.isfinite(timeout_secs) or timeout_secs <= 0:
         raise ValueError('DAM wall-clock limit must be positive')
     root = elasticy_root or Path(__file__).resolve().parents[2]
-    if os.environ.get('DAM_IO_RAMULATOR') == '1':
-        import importlib.util
-        source=root/'sim/ramulator_io/contract.py'
-        spec=importlib.util.spec_from_file_location('io_hbm_contract',source)
-        contract=importlib.util.module_from_spec(spec);spec.loader.exec_module(contract)
-        gate=os.environ.get('ELASTICY_RAMULATOR_GATE')
-        if not gate:raise ValueError('Pass IO Ramulator multi-reader tests and set ELASTICY_RAMULATOR_GATE before running a layer')
-        for name in ('ELASTICY_RAMULATOR_CONFIG','ELASTICY_IO_LAYOUT','RAMULATOR_ROOT'):
-            if name not in os.environ:raise ValueError(f'{name} is required for IO Ramulator')
-        contract.require_pass(gate,root,os.environ['ELASTICY_RAMULATOR_CONFIG'],
-                              int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000')), os.environ['RAMULATOR_ROOT'],
-                              frontend_tiles=min(2,int(os.environ.get('DAM_LOCAL_MEMORY_READ_TILES','2'))))
     config_path = config_path.resolve()
     config = json.loads(config_path.read_text())
     n, nx, ny = (config[key] for key in ('grid_n', 'grid_x', 'grid_y'))
@@ -616,6 +628,52 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             config[key] = str((config_path.parent / path).resolve())
     if force_rebuild and 'model' in config:
         raise ValueError('force_rebuild requires an automatically built model')
+    saved_env: dict[str, str | None] = {}
+    def _set_env(name: str, value: str) -> None:
+        if name not in saved_env:
+            saved_env[name] = os.environ.get(name)
+        os.environ[name] = value
+    try:
+        design_preview = None
+        if 'model' not in config:
+            design_preview, _ = resolve_design(config)
+            offchip = design_preview.offchip_memory or {}
+            if offchip.get('backend') == 'ramulator':
+                if os.environ.get('DAM_IO_RAMULATOR') != '1':
+                    _set_env('DAM_IO_RAMULATOR', '1')
+                if 'fabric_period_fs' in offchip and 'RAMULATOR_FABRIC_PERIOD_FS' not in os.environ:
+                    _set_env('RAMULATOR_FABRIC_PERIOD_FS', str(offchip['fabric_period_fs']))
+                if 'local_memory_read_tiles' in offchip and 'DAM_LOCAL_MEMORY_READ_TILES' not in os.environ:
+                    _set_env('DAM_LOCAL_MEMORY_READ_TILES', str(offchip['local_memory_read_tiles']))
+                if 'ELASTICY_RAMULATOR_CONFIG' not in os.environ:
+                    exported = _export_design_ramulator_config(
+                        offchip, Path(config['run_dir']), root, design_preview.source)
+                    _set_env('ELASTICY_RAMULATOR_CONFIG', str(exported))
+        if os.environ.get('DAM_IO_RAMULATOR') == '1':
+            import importlib.util
+            source=root/'sim/ramulator_io/contract.py'
+            spec=importlib.util.spec_from_file_location('io_hbm_contract',source)
+            contract=importlib.util.module_from_spec(spec);spec.loader.exec_module(contract)
+            gate=os.environ.get('ELASTICY_RAMULATOR_GATE')
+            if not gate:raise ValueError('Pass IO Ramulator multi-reader tests and set ELASTICY_RAMULATOR_GATE before running a layer')
+            for name in ('ELASTICY_RAMULATOR_CONFIG','ELASTICY_IO_LAYOUT','RAMULATOR_ROOT'):
+                if name not in os.environ:raise ValueError(f'{name} is required for IO Ramulator')
+            contract.require_pass(gate,root,os.environ['ELASTICY_RAMULATOR_CONFIG'],
+                                  int(os.environ.get('RAMULATOR_FABRIC_PERIOD_FS','1000000')), os.environ['RAMULATOR_ROOT'],
+                                  frontend_tiles=min(2,int(os.environ.get('DAM_LOCAL_MEMORY_READ_TILES','2'))))
+        return _run_config_body(config, config_path, root, n, nx, ny,
+                                timeout_secs=timeout_secs, log_path=log_path,
+                                force_rebuild=force_rebuild)
+    finally:
+        for name, old in saved_env.items():
+            if old is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = old
+
+
+def _run_config_body(config: dict, config_path: Path, root: Path, n: int, nx: int, ny: int, *,
+                     timeout_secs: float, log_path: Path | None, force_rebuild: bool):
     if 'model' in config:
         if config.get('hierarchical'):
             raise ValueError('hierarchical models require the explicit design/node plan')
@@ -739,6 +797,13 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
         if design.uses_external_offchip_pool():
             # Each multi-node chip(let) has one off-chip interface: the driver
             # arbitrates one token bucket per chip(let) (GH #49).
+            offchip = design.offchip_memory or {}
+            if offchip.get('backend', 'credits') == 'credits':
+                for src_key, dst_key in (('read_refill', 'offchip_read_refill'),
+                                         ('write_refill', 'offchip_write_refill'),
+                                         ('refill_period', 'offchip_refill_period')):
+                    if src_key in offchip and dst_key not in config:
+                        config[dst_key] = offchip[src_key]
             for key, name in (('offchip_read_refill', 'DAM_OFFCHIP_READ_REFILL'),
                               ('offchip_write_refill', 'DAM_OFFCHIP_WRITE_REFILL'),
                               ('offchip_refill_period', 'DAM_OFFCHIP_REFILL_PERIOD')):

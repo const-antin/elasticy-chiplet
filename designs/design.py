@@ -24,6 +24,9 @@ from pathlib import Path
 TILE_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'COMM', 'Rsv')
 UNIT_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'COMM')
 MODES = ('non-chiplet', 'chiplet')
+OFFCHIP_BACKENDS = ('credits', 'ramulator')
+RAMULATOR_PRESETS = ('hbm1', 'hbm2', 'hbm3', 'hbm4', 'ddr3', 'ddr4', 'ddr5',
+                     'gddr6', 'gddr7', 'lpddr5', 'lpddr6')
 # Absolute router coordinates are carried in fixed-width hardware fields.
 MAX_COORD = 128
 # PMU spill lanes: the NoC mesh edge, then the five BFS control channels
@@ -123,6 +126,7 @@ class Design:
             self.chiplet_col_widths = [len(self.grid[0])] if self.grid and self.grid[0] else []
             self.chiplet_row_heights = [len(self.grid)] if self.grid else []
         self.inter_chiplet = dict(data['inter_chiplet']) if data.get('inter_chiplet') is not None else None
+        self.offchip_memory = dict(data['offchip_memory']) if data.get('offchip_memory') is not None else None
         self.generator = data.get('generator')
         self.validate()
 
@@ -152,6 +156,8 @@ class Design:
             extra += ',\n  "chiplets": ' + chiplets
         if self.inter_chiplet is not None:
             extra += ',\n  "inter_chiplet": ' + json.dumps(self.inter_chiplet)
+        if self.offchip_memory is not None:
+            extra += ',\n  "offchip_memory": ' + json.dumps(self.offchip_memory)
         return '{' + head + ',\n  "grid": [\n    ' + rows + '\n  ],\n  "partition": ' + partition + extra + '\n}\n'
 
     # ------------------------------------------------------------- validation
@@ -182,6 +188,7 @@ class Design:
                               f'{MAX_COORD}x{MAX_COORD} hardware coordinate space')
         self._validate_chiplets(width, len(self.grid))
         self._validate_inter_chiplet()
+        self._validate_offchip_memory()
         self._validate_pmu_grid()
         # Embedded MMU PMUs must have an unambiguous local backbone anchor.
         from neighbor_topology import topology
@@ -237,6 +244,57 @@ class Design:
                 raise DesignError(f'{self.name}: inter_chiplet.latency_cycles must be 1..128, got {v!r}')
         if 'bypass' in self.inter_chiplet and type(self.inter_chiplet['bypass']) is not bool:
             raise DesignError(f'{self.name}: inter_chiplet.bypass must be a boolean')
+
+    def _validate_offchip_memory(self) -> None:
+        if self.offchip_memory is None:
+            return
+        if not isinstance(self.offchip_memory, dict):
+            raise DesignError(f'{self.name}: offchip_memory must be an object')
+        backend = self.offchip_memory.get('backend', 'credits')
+        if backend not in OFFCHIP_BACKENDS:
+            raise DesignError(f'{self.name}: offchip_memory.backend must be one of '
+                              f'{OFFCHIP_BACKENDS}, got {backend!r}')
+        if backend == 'credits':
+            allowed = {'backend', 'read_refill', 'write_refill', 'refill_period'}
+            unknown = set(self.offchip_memory) - allowed
+            if unknown:
+                raise DesignError(f'{self.name}: unknown credit offchip_memory keys {sorted(unknown)}')
+            for key in ('read_refill', 'write_refill'):
+                if key in self.offchip_memory:
+                    v = self.offchip_memory[key]
+                    if type(v) is not int or v < 0:
+                        raise DesignError(f'{self.name}: offchip_memory.{key} must be a non-negative integer, got {v!r}')
+            if 'refill_period' in self.offchip_memory:
+                v = self.offchip_memory['refill_period']
+                if type(v) is not int or v < 1:
+                    raise DesignError(f'{self.name}: offchip_memory.refill_period must be >= 1, got {v!r}')
+            return
+        allowed = {'backend', 'preset', 'channels', 'org', 'rate', 'refresh',
+                   'address_order', 'fabric_period_fs', 'local_memory_read_tiles', 'config'}
+        unknown = set(self.offchip_memory) - allowed
+        if unknown:
+            raise DesignError(f'{self.name}: unknown ramulator offchip_memory keys {sorted(unknown)}')
+        if 'preset' in self.offchip_memory and self.offchip_memory['preset'] not in RAMULATOR_PRESETS:
+            raise DesignError(f'{self.name}: offchip_memory.preset must be one of {RAMULATOR_PRESETS}')
+        if 'channels' in self.offchip_memory:
+            c = self.offchip_memory['channels']
+            if type(c) is not int or c < 1 or c > 64 or (c & (c - 1)):
+                raise DesignError(f'{self.name}: offchip_memory.channels must be a power of two in 1..64, got {c!r}')
+        if 'refresh' in self.offchip_memory and self.offchip_memory['refresh'] not in ('auto', 'per-bank', 'all-bank'):
+            raise DesignError(f'{self.name}: offchip_memory.refresh must be auto, per-bank, or all-bank')
+        if 'address_order' in self.offchip_memory and self.offchip_memory['address_order'] not in ('bank-column-sid', 'bank-sid-column'):
+            raise DesignError(f'{self.name}: offchip_memory.address_order must be bank-column-sid or bank-sid-column')
+        if 'fabric_period_fs' in self.offchip_memory:
+            v = self.offchip_memory['fabric_period_fs']
+            if type(v) is not int or v < 1:
+                raise DesignError(f'{self.name}: offchip_memory.fabric_period_fs must be a positive integer')
+        if 'local_memory_read_tiles' in self.offchip_memory:
+            v = self.offchip_memory['local_memory_read_tiles']
+            if type(v) is not int or not (1 <= v <= 64):
+                raise DesignError(f'{self.name}: offchip_memory.local_memory_read_tiles must be 1..64')
+        for key in ('org', 'rate', 'config'):
+            if key in self.offchip_memory and not isinstance(self.offchip_memory[key], str):
+                raise DesignError(f'{self.name}: offchip_memory.{key} must be a string')
 
     def _validate_pmu_grid(self) -> None:
         """The PMU neighbor mesh is a rectangle, and each node owns a sub-rectangle.
