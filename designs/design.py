@@ -127,6 +127,8 @@ class Design:
             self.chiplet_row_heights = [len(self.grid)] if self.grid else []
         self.inter_chiplet = dict(data['inter_chiplet']) if data.get('inter_chiplet') is not None else None
         self.offchip_memory = dict(data['offchip_memory']) if data.get('offchip_memory') is not None else None
+        self._explicit_clock_ghz = 'clock_ghz' in data and data['clock_ghz'] is not None
+        self.clock_ghz = float(data['clock_ghz']) if self._explicit_clock_ghz else 1.0
         self.generator = data.get('generator')
         self.validate()
 
@@ -147,7 +149,8 @@ class Design:
             for row in self.grid)
         body = {k: v for k, v in (
             ('name', self.name), ('description', self.description), ('mode', self.mode),
-            ('generator', self.generator)) if v}
+            ('clock_ghz', self.clock_ghz if self._explicit_clock_ghz else None),
+            ('generator', self.generator)) if v is not None and v != ''}
         head = json.dumps(body, indent=2)[1:-1].rstrip().rstrip(',')
         partition = json.dumps({'col_widths': self.col_widths, 'row_heights': self.row_heights})
         extra = ''
@@ -164,6 +167,8 @@ class Design:
     def validate(self) -> None:
         if self.mode not in MODES:
             raise DesignError(f'{self.name}: mode must be one of {MODES}, got {self.mode!r}')
+        if not (isinstance(self.clock_ghz, (int, float)) and self.clock_ghz > 0 and self.clock_ghz < 1000):
+            raise DesignError(f'{self.name}: clock_ghz must be a positive number < 1000, got {self.clock_ghz!r}')
         if not self.grid or not self.grid[0]:
             raise DesignError(f'{self.name}: grid must have at least one row and column')
         width = len(self.grid[0])
@@ -453,6 +458,12 @@ class Design:
     def uses_io_pmu(self) -> bool:
         """IO-PMU neighbor slots apply to unpartitioned whole-chiplet nodes."""
         return self.mode == 'chiplet' and not self.is_partitioned_chiplet()
+
+    def fabric_period_fs(self) -> int:
+        """Fabric clock period in femtoseconds (1 GHz = 1_000_000 fs)."""
+        if self.offchip_memory and 'fabric_period_fs' in self.offchip_memory:
+            return int(self.offchip_memory['fabric_period_fs'])
+        return max(1, round(1_000_000.0 / self.clock_ghz))
 
     def origins(self) -> tuple[list[int], list[int]]:
         def prefix(sizes):

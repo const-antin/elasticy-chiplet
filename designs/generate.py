@@ -76,7 +76,8 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
           name: str | None = None, hierarchical: bool | None = None,
           dam_grid: tuple[int, int] = (1, 1),
           inter_chiplet: dict | None = None,
-          offchip_memory: dict | None = None) -> Design:
+          offchip_memory: dict | None = None,
+          clock_ghz: float | None = None) -> Design:
     dam_x, dam_y = dam_grid
     if grid_n < 1 or chips_x < 1 or chips_y < 1 or dam_x < 1 or dam_y < 1:
         raise SystemExit('grid_n, chip counts, and dam_grid must be positive')
@@ -120,6 +121,8 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
            **({'hierarchical': True} if hierarchical else {})}
     payload = {'name': name or default_name, 'description': note, 'mode': mode,
                'grid': grid, 'partition': partition, 'generator': gen}
+    if clock_ghz is not None:
+        payload['clock_ghz'] = clock_ghz
     if chiplets is not None:
         payload['chiplets'] = chiplets
     if inter_chiplet is not None:
@@ -166,6 +169,8 @@ def main() -> None:
     parser.add_argument('--io-edges', default=','.join(EDGES),
                         help='chip edges carrying IO units (default top,left,bottom)')
     parser.add_argument('--name')
+    parser.add_argument('--clock-ghz', type=float, default=None,
+                        help='Fabric clock frequency in GHz (default 1.0)')
     parser.add_argument('--hierarchical', action=argparse.BooleanOptionalAction, default=None,
                         help='Add an upper router and dedicated collective COMM PSG per chiplet '
                              '(default: on for partitioned chiplets)')
@@ -216,7 +221,7 @@ def main() -> None:
                 offchip_memory[k] = v
     design = build(args.mode, args.grid_n, chips_x, chips_y, edges, args.name, args.hierarchical,
                    dam_grid=(dam_x, dam_y), inter_chiplet=inter_chiplet or None,
-                   offchip_memory=offchip_memory or None)
+                   offchip_memory=offchip_memory or None, clock_ghz=args.clock_ghz)
     if args.output:
         args.output.write_text(design.to_json())
         print(f'wrote {args.output}')

@@ -641,14 +641,16 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
             if offchip.get('backend') == 'ramulator':
                 if os.environ.get('DAM_IO_RAMULATOR') != '1':
                     _set_env('DAM_IO_RAMULATOR', '1')
-                if 'fabric_period_fs' in offchip and 'RAMULATOR_FABRIC_PERIOD_FS' not in os.environ:
-                    _set_env('RAMULATOR_FABRIC_PERIOD_FS', str(offchip['fabric_period_fs']))
+                if 'RAMULATOR_FABRIC_PERIOD_FS' not in os.environ:
+                    _set_env('RAMULATOR_FABRIC_PERIOD_FS', str(design_preview.fabric_period_fs()))
                 if 'local_memory_read_tiles' in offchip and 'DAM_LOCAL_MEMORY_READ_TILES' not in os.environ:
                     _set_env('DAM_LOCAL_MEMORY_READ_TILES', str(offchip['local_memory_read_tiles']))
                 if 'ELASTICY_RAMULATOR_CONFIG' not in os.environ:
                     exported = _export_design_ramulator_config(
                         offchip, Path(config['run_dir']), root, design_preview.source)
                     _set_env('ELASTICY_RAMULATOR_CONFIG', str(exported))
+            elif os.environ.get('DAM_IO_RAMULATOR') == '1' and 'RAMULATOR_FABRIC_PERIOD_FS' not in os.environ:
+                _set_env('RAMULATOR_FABRIC_PERIOD_FS', str(design_preview.fabric_period_fs()))
         if os.environ.get('DAM_IO_RAMULATOR') == '1':
             import importlib.util
             source=root/'sim/ramulator_io/contract.py'
