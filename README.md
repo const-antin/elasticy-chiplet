@@ -17,7 +17,7 @@ flowchart LR
 | `designs/` | Single-source-of-truth fabric JSONs (`monolithic-*`, `chiplet-*`), generator, BSV layout emitter, and neighbor-topology checks ([designs/README.md](designs/README.md)) |
 | `example/programs/` | STeP Python workload programs |
 | `hwsim/` | Rust compiler, chiplet-aware placer, and dataflow simulator (`dfsim`) |
-| `elasticy/` | Bluespec hardware (`src/`), Ramulator2 HBM model (`ramulator2/`), and DAM multi-context Bluesim runner ([elasticy/sim/dam/README.md](elasticy/sim/dam/README.md)) |
+| `elasticy/` | Bluespec hardware (`src/`), HBM3/DRAM Ramulator2 bridge (`sim/ramulator_io/`), and DAM multi-context Bluesim runner ([elasticy/sim/dam/README.md](elasticy/sim/dam/README.md)) |
 | `scripts/` | End-to-end flow runner (`run_flow.py`), DAM backend glue, instruction encoder, and bootstrap script |
 | `tests/` | Integration and regression test suites |
 | `step_tl/` | STeP frontend submodule |
@@ -40,7 +40,7 @@ cd elasticy-chiplet
 | `step_tl` protos | `make step-tl-proto` (requires `protoc`) |
 | `step_perf` | `cd step_tl/step-perf && maturin build -i python3.11 && pip install target/wheels/step_perf-*.whl --force-reinstall` |
 | `hwsim` | Rust toolchain (`cargo build -p hwsim`) |
-| `elasticy` | `bsc` (Bluespec compiler) on `PATH` + Ramulator2 built |
+| `elasticy` | `bsc` (Bluespec compiler) on `PATH` (optional Ramulator2 via `elasticy/sim/ramulator_io/build_ramulator.py`) |
 
 ## Fabric Designs & Chiplet Architecture
 
