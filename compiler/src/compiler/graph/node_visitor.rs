@@ -74,8 +74,8 @@ pub trait NodeVisitor {
         visit_hypernode   => Hypernode,
         visit_cache_read_addr_gen => CacheReadAddrGen,
         visit_cache_write_addr_gen => CacheWriteAddrGen,
-        visit_kv_cache_read => KvCacheRead,
-        visit_kv_cache_write => KvCacheWrite,
+        visit_indexed_range_reader => IndexedRangeReader,
+        visit_indexed_range_writer => IndexedRangeWriter,
         visit_row_wise_append => RowWiseAppend,
         visit_col_wise_append => ColWiseAppend,
     );

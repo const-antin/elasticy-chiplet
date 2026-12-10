@@ -89,7 +89,7 @@ module mkFoldedReadBody#(Integer d1, Integer d2, Integer sd1, Integer sd2,
                          Integer seq_len, Integer expectedTiles,
                          Integer throttle, String label)(Test);
 
-    let kv_read <- mkKvCacheRead(0);
+    let kv_read <- mkIndexedRangeReader(0);
 
     FIFOF#(ChannelMessageBits) idxQ <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ <- mkSizedFIFOF(4);
@@ -139,10 +139,10 @@ module mkFoldedReadBody#(Integer d1, Integer d2, Integer sd1, Integer sd2,
         endcase
     endrule
 
-    KVReadCfg cfg = KVReadCfg{
+    IndexedRangeReadCfg cfg = IndexedRangeReadCfg{
         output_idx: 0,
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         tensor_shape: shape2(d1, d2),
         out_shape:    shape2(d1, d2),
         stride:       shape2(sd1, sd2),
@@ -157,7 +157,7 @@ module mkFoldedReadBody#(Integer d1, Integer d2, Integer sd1, Integer sd2,
             $display("[%s] out_shape=[0,%0d,%0d] stride=[0,%0d,%0d] seq_len=%0d -> expect %0d tiles",
                      label, d1, d2, sd1, sd2, seq_len, expectedTiles);
             $display("[%s] consumer throttle: accept 1 cycle in %0d", label, throttle);
-            kv_read.set_new_config(tagged Valid (tagged Tag_KVRead cfg),
+            kv_read.set_new_config(tagged Valid (tagged Tag_IndexedRangeRead cfg),
                                    StreamID{ id: 0, compute_type: ComputeType_IO });
         endaction
         delay(5);
@@ -284,7 +284,7 @@ endfunction
 
 (* synthesize *)
 module mkKvReadNonTilePayloadIgnoredTest(Test);
-    let kv_read <- mkKvCacheRead(0);
+    let kv_read <- mkIndexedRangeReader(0);
 
     FIFOF#(ChannelMessageBits) idxQ <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ <- mkSizedFIFOF(4);
@@ -312,15 +312,15 @@ module mkKvReadNonTilePayloadIgnoredTest(Test);
         end
     endrule
 
-    KVReadCfg cfg = KVReadCfg{
-        output_idx: 0, idx_in_idx: 0, seq_len_in_idx: 1,
+    IndexedRangeReadCfg cfg = IndexedRangeReadCfg{
+        output_idx: 0, idx_in_idx: 0, len_in_idx: 1,
         tensor_shape: shape2(2, 1), out_shape: shape2(2, 1), stride: shape2(16, 1),
         transposed: False, file_path_id: -1, trigger_rank: 0, row_offset: 257
     };
 
     mkAutoFSM(seq
         action
-            kv_read.set_new_config(tagged Valid (tagged Tag_KVRead cfg),
+            kv_read.set_new_config(tagged Valid (tagged Tag_IndexedRangeRead cfg),
                                    StreamID{ id: 0, compute_type: ComputeType_IO });
         endaction
         delay(5);

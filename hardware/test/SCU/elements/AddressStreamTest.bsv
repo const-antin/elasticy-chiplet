@@ -81,7 +81,7 @@ module mkAddressStreamFailure#(Integer scenario)(Empty);
     endrule
     AddressStreamCfg c = defaultAddressStreamCfg();
     if(scenario==0) c.bits_per_beat = 0;
-    if(scenario==1 || scenario==2) c.start = tagged KV {idx_in_idx:0,seq_len_in_idx:1,row_stride:0,position_stride:0,last_only:False,trigger_rank:2};
+    if(scenario==1 || scenario==2) c.start = tagged IndexedRange {idx_in_idx:0,len_in_idx:1,row_stride:0,position_stride:0,last_only:False,trigger_rank:2};
     if(scenario==3) begin c.direction=tagged Write {input_idx:0}; c.shape[7]=2; end
     if(scenario==4) begin c.base=maxBound; c.shape[7]=2; c.stride[7]=8; end
     if(scenario==5) begin c.direction=tagged Write {input_idx:0}; c.shape[7]=1; end
@@ -124,7 +124,7 @@ module mkAddressStreamConfigTest(Empty);
     rule check;
         AddressStreamCfg c = defaultAddressStreamCfg();
         c.direction = tagged Write {input_idx:3};
-        c.start = tagged KV {idx_in_idx:2,seq_len_in_idx:1,row_stride:0,position_stride:0,last_only:True,trigger_rank:0};
+        c.start = tagged IndexedRange {idx_in_idx:2,len_in_idx:1,row_stride:0,position_stride:0,last_only:True,trigger_rank:0};
         match {.ins,.outs} = decodeIOUnitIndices(tagged Tag_AddressStream c);
         if(ins[0] != tagged Valid 2 || ins[1] != tagged Valid 1 || ins[2] != tagged Valid 3 || isValid(outs[0]))
             $fatal(1,"FAIL unified port decode");
@@ -141,27 +141,27 @@ module mkAddressStreamConfigTest(Empty);
         c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_MetaDataGen metadata));
         if(c.bits_per_beat != 32 || c.shape[5] != 6 || c.shape[6] != 1 || c.shape[7] != 1 || c.stride[5] != 4 || !c.scalar_metadata)
             $fatal(1,"FAIL metadata width normalization");
-        KVReadCfg kvread = KVReadCfg {output_idx:0,idx_in_idx:1,seq_len_in_idx:2,tensor_shape:shape,out_shape:shape,
+        IndexedRangeReadCfg kvread = IndexedRangeReadCfg {output_idx:0,idx_in_idx:1,len_in_idx:2,tensor_shape:shape,out_shape:shape,
             stride:replicate(0),transposed:False,file_path_id:0,trigger_rank:2,row_offset:10};
-        c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_KVRead kvread));
-        if(c.start matches tagged KV .k) begin
+        c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_IndexedRangeRead kvread));
+        if(c.start matches tagged IndexedRange .k) begin
             if(k.row_stride != 60*bytes || k.position_stride != 6*bytes) $fatal(1,"FAIL KV logical tile byte normalization");
         end else $fatal(1,"FAIL KV start normalization");
-        KVWriteCfg kvwrite = KVWriteCfg {idx_in_idx:0,seq_len_in_idx:1,wdata_in_idx:2,row_offset:10,repeat_count:2,
+        IndexedRangeWriteCfg kvwrite = IndexedRangeWriteCfg {idx_in_idx:0,len_in_idx:1,wdata_in_idx:2,row_offset:10,repeat_count:2,
             file_path_id:0,base_addr_byte:32,per_head_stride_byte:4096};
-        c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_KVWrite kvwrite));
-        if(c.start matches tagged KV .k) begin
+        c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_IndexedRangeWrite kvwrite));
+        if(c.start matches tagged IndexedRange .k) begin
             if(k.row_stride != 10*bytes || k.position_stride != bytes || c.base != 32 || c.stride[7] != 4096)
                 $fatal(1,"FAIL legacy KV write byte normalization");
         end else $fatal(1,"FAIL KV write start normalization");
         kvread.row_offset = 64'h8000000000000000;
-        if(isValid(normalizeAddressStreamCfg(tagged Tag_KVRead kvread)))
+        if(isValid(normalizeAddressStreamCfg(tagged Tag_IndexedRangeRead kvread)))
             $fatal(1,"FAIL overflowing KV read row stride accepted");
         kvwrite.row_offset = 64'h8000000000000000;
-        if(isValid(normalizeAddressStreamCfg(tagged Tag_KVWrite kvwrite)))
+        if(isValid(normalizeAddressStreamCfg(tagged Tag_IndexedRangeWrite kvwrite)))
             $fatal(1,"FAIL overflowing KV write row stride accepted");
         kvread.row_offset = 0; kvread.out_shape[6]=maxBound; kvread.out_shape[7]=maxBound;
-        if(isValid(normalizeAddressStreamCfg(tagged Tag_KVRead kvread)))
+        if(isValid(normalizeAddressStreamCfg(tagged Tag_IndexedRangeRead kvread)))
             $fatal(1,"FAIL overflowing logical tile size accepted");
         old.scale_row=maxBound; old.scale_col=maxBound;
         if(bytes>4 && isValid(normalizeAddressStreamCfg(tagged Tag_AR_Random old)))
@@ -228,12 +228,12 @@ module mkAddressStreamModesTest(Empty);
     AddressStreamCfg addr = pulse;
     addr.start = tagged Address {input_idx: 1, scale: 32};
     AddressStreamCfg kv = pulse;
-    kv.start = tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: 1000, position_stride: 100, last_only: False, trigger_rank: 0};
+    kv.start = tagged IndexedRange {idx_in_idx: 0, len_in_idx: 1, row_stride: 1000, position_stride: 100, last_only: False, trigger_rank: 0};
     AddressStreamCfg writer = kv;
     writer.direction = tagged Write {input_idx: 3};
     writer.shape[7] = 2; writer.stride[7] = 500;
     writer.bits_per_beat = 64; writer.write_advance_rank = tagged Valid 2;
-    writer.start = tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: 1000, position_stride: 100, last_only: True, trigger_rank: 0};
+    writer.start = tagged IndexedRange {idx_in_idx: 0, len_in_idx: 1, row_stride: 1000, position_stride: 100, last_only: True, trigger_rank: 0};
     AddressStreamCfg selector = defaultAddressStreamCfg();
     selector.bits_per_beat = 128;
     StreamID sid = StreamID {id: 7, compute_type: ComputeType_IO};

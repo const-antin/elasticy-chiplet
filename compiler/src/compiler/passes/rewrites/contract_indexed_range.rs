@@ -3,9 +3,9 @@
 //! CacheWriteAddrGen}`) into single "KV$" mega-nodes, right after parsing and before
 //! downtiling.
 //!
-//! Read side:  `CacheReadAddrGen -> AddressReaderRef (RandomOffChipLoad)`       -> `KvCacheRead`
+//! Read side:  `CacheReadAddrGen -> AddressReaderRef (RandomOffChipLoad)`       -> `IndexedRangeReader`
 //! Write side: `CacheWriteAddrGen -> RepeatStatic -> RandomAddressWriter (RandomOffChipStore)`
-//!             -> `KvCacheWrite`
+//!             -> `IndexedRangeWriter`
 //!
 //! Both passes only remove a chain when the intermediate channel(s) have exactly the expected
 //! single consumer, so any other producer/consumer of those nodes is left untouched.
@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 
 use crate::compiler::graph::nodes::{
-    AddressReaderRef, CacheReadAddrGen, CacheWriteAddrGen, KvCacheRead, KvCacheWrite, Node,
+    AddressReaderRef, CacheReadAddrGen, CacheWriteAddrGen, IndexedRangeReader, IndexedRangeWriter, Node,
     RandomAddressWriter, RepeatStatic,
 };
 use crate::compiler::graph::tile::SymTileDim;
@@ -41,17 +41,17 @@ fn drop_fused(nodes: Vec<Box<dyn Node>>, removed: &HashSet<usize>) -> Vec<Box<dy
         .collect()
 }
 
-pub struct ContractKvReads;
+pub struct ContractIndexedRangeReads;
 
-impl ContractKvReads {
-    /// `CacheReadAddrGen -> AddressReaderRef` => `KvCacheRead`.
+impl ContractIndexedRangeReads {
+    /// `CacheReadAddrGen -> AddressReaderRef` => `IndexedRangeReader`.
     pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         let consumer_of = consumer_index_map(&nodes);
 
         struct Fusion {
             cache_read_idx: usize,
             load_idx: usize,
-            fused: KvCacheRead,
+            fused: IndexedRangeReader,
         }
 
         let mut fusions = Vec::new();
@@ -71,7 +71,7 @@ impl ContractKvReads {
             let Ok(owner) = crate::compiler::graph::nodes::merged_chiplet_placement(
                 [node.get_meta(), nodes[j].get_meta()]) else { continue; };
 
-            let mut fused = KvCacheRead::new(
+            let mut fused = IndexedRangeReader::new(
                 cache_read.idx,
                 cache_read.seq_len,
                 cache_read.row_offset,
@@ -87,7 +87,7 @@ impl ContractKvReads {
                 load.par_offset,
             );
             fused.bsv_base_byte = load.bsv_random_base_byte.unwrap_or(0);
-            // `KvCacheRead::new` defaults `meta` (including `context`), so without this the
+            // `IndexedRangeReader::new` defaults `meta` (including `context`), so without this the
             // fused node loses whatever phase/color `apply_protobuf_colors` assigned to
             // `cache_read`/`load` and instead gets a fresh one from `propagate_contexts`'s BFS
             // over its idx/seq_len address-generation inputs -- which routes through shared
@@ -136,7 +136,7 @@ const BF16_BYTES: u32 = 2;
 /// alone made a single-tile write stride 2 bytes regardless of the real head dimension,
 /// stacking every head on top of the previous one.
 ///
-/// `ContractKvWrites` runs right after parsing and *before* downtiling (see
+/// `ContractIndexedRangeWrites` runs right after parsing and *before* downtiling (see
 /// `bin/pnr.rs`), so `tile_size` is still the logical/untiled tile the parser recorded and
 /// `tensor_shape_tiled` still counts logical tiles — the two multiply to the true element
 /// extent. Anything non-static is a hard error rather than a silent `0`: a wrong stride is
@@ -174,10 +174,10 @@ fn per_head_stride_byte_of(store: &RandomAddressWriter) -> u32 {
     tile_elems * tile_count * BF16_BYTES
 }
 
-pub struct ContractKvWrites;
+pub struct ContractIndexedRangeWrites;
 
-impl ContractKvWrites {
-    /// `CacheWriteAddrGen -> RepeatStatic -> RandomAddressWriter` => `KvCacheWrite`.
+impl ContractIndexedRangeWrites {
+    /// `CacheWriteAddrGen -> RepeatStatic -> RandomAddressWriter` => `IndexedRangeWriter`.
     pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         let consumer_of = consumer_index_map(&nodes);
 
@@ -185,7 +185,7 @@ impl ContractKvWrites {
             cache_write_idx: usize,
             repeat_idx: Option<usize>,
             store_idx: usize,
-            fused: KvCacheWrite,
+            fused: IndexedRangeWriter,
         }
 
         let mut fusions = Vec::new();
@@ -219,7 +219,7 @@ impl ContractKvWrites {
 
             let per_head_stride_byte = per_head_stride_byte_of(store);
 
-            let mut fused = KvCacheWrite::new(
+            let mut fused = IndexedRangeWriter::new(
                 cache_write.idx,
                 cache_write.seq_len,
                 cache_write.row_offset,
@@ -234,8 +234,8 @@ impl ContractKvWrites {
                 store.scale_col,
                 per_head_stride_byte,
             );
-            // See the matching comment in `ContractKvReads::run`: preserve the original
-            // chain's context instead of losing it to `KvCacheWrite::new`'s meta default.
+            // See the matching comment in `ContractIndexedRangeReads::run`: preserve the original
+            // chain's context instead of losing it to `IndexedRangeWriter::new`'s meta default.
             fused.meta.context = nodes[k].get_meta().context
                 .or(repeat_idx.and_then(|r| nodes[r].get_meta().context))
                 .or(node.get_meta().context);
@@ -302,11 +302,11 @@ mod tests {
     }
 
     fn fused_stride(tensor_shape_tiled: Vec<SymTileDim>) -> u32 {
-        let fused = ContractKvWrites::run(kv_write_chain(tensor_shape_tiled));
+        let fused = ContractIndexedRangeWrites::run(kv_write_chain(tensor_shape_tiled));
         fused
             .iter()
-            .find_map(|n| n.as_any().downcast_ref::<KvCacheWrite>())
-            .expect("chain should fuse into a KvCacheWrite")
+            .find_map(|n| n.as_any().downcast_ref::<IndexedRangeWriter>())
+            .expect("chain should fuse into a IndexedRangeWriter")
             .per_head_stride_byte
     }
 
@@ -316,9 +316,9 @@ mod tests {
         let repeat = nodes.remove(1);
         let repeat = repeat.as_any().downcast_ref::<RepeatStatic>().unwrap();
         assert!(nodes[1].rewrite_source(repeat.output, vec![repeat.input]));
-        let fused = ContractKvWrites::run(nodes);
+        let fused = ContractIndexedRangeWrites::run(nodes);
         assert_eq!(fused.len(), 1);
-        let write = fused[0].as_any().downcast_ref::<KvCacheWrite>().unwrap();
+        let write = fused[0].as_any().downcast_ref::<IndexedRangeWriter>().unwrap();
         assert_eq!(write.repeat_count, 1);
         assert_eq!(write.row_offset, 8);
     }
@@ -330,14 +330,14 @@ mod tests {
         let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut nodes = make();
         nodes[1].get_meta_mut().chiplet_placement = owner;
-        let fused = ContractKvWrites::run(nodes);
+        let fused = ContractIndexedRangeWrites::run(nodes);
         assert_eq!(fused.len(), 1);
         assert_eq!(fused[0].get_meta().chiplet_placement, owner);
         for conflicting in [ChipletPlacement { domain: 7, shard: 3, grid_rows: 0, grid_cols: 0 }, ChipletPlacement { domain: 8, shard: 2, grid_rows: 0, grid_cols: 0 }] {
             let mut nodes = make();
             nodes[0].get_meta_mut().chiplet_placement = owner;
             nodes[2].get_meta_mut().chiplet_placement = Some(conflicting);
-            let result = ContractKvWrites::run(nodes);
+            let result = ContractIndexedRangeWrites::run(nodes);
             assert_eq!(result.len(), 3, "conflicting ownership cannot be represented by one fused node");
             assert_eq!(result[0].get_meta().chiplet_placement, owner);
             assert_eq!(result[2].get_meta().chiplet_placement, Some(conflicting));
@@ -354,7 +354,7 @@ mod tests {
             gen.meta.chiplet_placement = owner;
             let mut reader = AddressReaderRef::new(addr, ChannelID::new(), 0, 1, Scalar::FP32(0.0));
             if conflict { reader.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 2, grid_rows: 0, grid_cols: 0 }); }
-            let result = ContractKvReads::run(vec![Box::new(gen), Box::new(reader)]);
+            let result = ContractIndexedRangeReads::run(vec![Box::new(gen), Box::new(reader)]);
             assert_eq!(result.len(), if conflict { 2 } else { 1 });
             assert_eq!(result[0].get_meta().chiplet_placement, owner);
         }

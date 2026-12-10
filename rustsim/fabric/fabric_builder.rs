@@ -672,10 +672,10 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
         // yet, so fall back to a degenerate zero-shape reader/writer, the
         // IO-unit analog of the no-op Counter fallback used for BSV-only
         // MetaCfg types above (FilterLastTile, StepParallelize, ...).
-        IOCfg::KVRead { output_idx, .. } => {
+        IOCfg::IndexedRangeRead { output_idx, .. } => {
             panic!("KVRead is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
-        IOCfg::KVWrite { .. } => {
+        IOCfg::IndexedRangeWrite { .. } => {
             panic!("KVWrite is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
         // Real BSV `mkAR_Const` answers with a compile-time-known constant

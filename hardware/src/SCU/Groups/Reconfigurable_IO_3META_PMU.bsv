@@ -699,7 +699,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
                 tagged Pulse .p:trigger0=tagged Valid p.input_idx;
                 tagged IndexedPulse .p:trigger0=tagged Valid p.input_idx;
                 tagged Address .p:trigger0=tagged Valid p.input_idx;
-                tagged KV .k:begin trigger0=tagged Valid k.idx_in_idx;trigger1=tagged Valid k.seq_len_in_idx;end
+                tagged IndexedRange .k:begin trigger0=tagged Valid k.idx_in_idx;trigger1=tagged Valid k.len_in_idx;end
                 default:noAction;
             endcase
         input_trigger0<=trigger0;input_trigger1<=trigger1;

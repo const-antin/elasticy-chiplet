@@ -61,10 +61,10 @@ function Maybe#(ReconfigurableIOUnitConfig) fixture7();
 return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged Self, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Nil)))))))), 0), base: 0, bits_per_beat: 32, transposed: False, file_path_id: 17, scalar_metadata: True, write_advance_rank: tagged Invalid });
 endfunction
 function Maybe#(ReconfigurableIOUnitConfig) fixture8();
-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: (32 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: False, trigger_rank: 2}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 + 0), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 18, scalar_metadata: False, write_advance_rank: tagged Invalid });
+return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Read {output_idx: 3}, start: tagged IndexedRange {idx_in_idx: 0, len_in_idx: 1, row_stride: (32 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: False, trigger_rank: 2}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons((6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: (0 + 0), bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 18, scalar_metadata: False, write_advance_rank: tagged Invalid });
 endfunction
 function Maybe#(ReconfigurableIOUnitConfig) fixture9();
-return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 2}, start: tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: (65536 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: True, trigger_rank: 0}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2048, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 16384, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 19, scalar_metadata: False, write_advance_rank: tagged Invalid });
+return tagged Valid (tagged Tag_AddressStream AddressStreamCfg{ direction: tagged Write {input_idx: 2}, start: tagged IndexedRange {idx_in_idx: 0, len_in_idx: 1, row_stride: (65536 * (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8))), position_stride: (6 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), last_only: True, trigger_rank: 0}, shape: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(4, Cons(2, Cons(3, Nil)))))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(2048, Cons((3 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Cons((1 * fromInteger((256 * valueOf(SizeOf#(Scalar)) + 7) / 8)), Nil)))))))), 0), base: 16384, bits_per_beat: fromInteger(256 * valueOf(SizeOf#(Scalar))), transposed: False, file_path_id: 19, scalar_metadata: False, write_advance_rank: tagged Invalid });
 endfunction
 function Maybe#(ReconfigurableIOUnitConfig) fixture10();
 return tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 3, value: fromInteger(7), count: 2 });
@@ -154,14 +154,14 @@ module mkUnifiedAddressFixture(Empty);
         if (metadata.shape[5] != 0 || metadata.shape[6] != 1 || metadata.shape[7] != 3 || metadata.bits_per_beat != 32)
             $fatal(1, "metadata scalar shape/width");
         let kvRead = stream(fixture8());
-        if (kvRead.start matches tagged KV .k) begin
+        if (kvRead.start matches tagged IndexedRange .k) begin
             if (k.row_stride != 32*6*bytes || k.position_stride != 6*bytes)
                 $fatal(1, "KV read logical tile units");
         end else $fatal(1, "KV read start");
         let kvWrite = stream(fixture9());
         if (kvWrite.shape[5]*kvWrite.shape[6]*kvWrite.shape[7] != 24)
             $fatal(1, "KV write physical beat count");
-        if (kvWrite.start matches tagged KV .k) begin
+        if (kvWrite.start matches tagged IndexedRange .k) begin
             if (k.row_stride != 65536*6*bytes || k.position_stride != 6*bytes || !k.last_only)
                 $fatal(1, "KV write logical tile units");
             // Request idx=2, len=4: six consecutive physical beats in each

@@ -1198,7 +1198,7 @@ fn parse_to_nodes_graph_inner(
                                 println!("[BinaryMap] CacheWriteAddrGen (U64, U64) -> U64 - generates write addresses for cache, offset_per_idx: {}", cag.offset_per_idx);
                                 // Dedicated node (see compiler::graph::nodes::CacheWriteAddrGen)
                                 // instead of a generic Map+Operation, so
-                                // passes::rewrites::contract_kv_cache::ContractKvWrites can pattern-match
+                                // passes::rewrites::contract_indexed_range::ContractIndexedRangeWrites can pattern-match
                                 // on the concrete type. Bypasses the shared Map push below.
                                 nodes.push(Box::new(CacheWriteAddrGen::new_with_tile_size(
                                     input_1,
@@ -2485,7 +2485,7 @@ fn parse_to_nodes_graph_inner(
                 let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Dedicated node (see compiler::graph::nodes::CacheReadAddrGen) instead of a
-                // generic Map+Operation, so passes::rewrites::contract_kv_cache::ContractKvReads can
+                // generic Map+Operation, so passes::rewrites::contract_indexed_range::ContractIndexedRangeReads can
                 // pattern-match on the concrete type.
                 nodes.push(Box::new(CacheReadAddrGen::new_with_tile_size(
                     idx_channel,
@@ -3879,7 +3879,7 @@ mod test {
     fn random_store_without_done_stream_survives_parser_sweep_and_contracts() {
         use crate::compiler::{
             graph::nodes::ChipletPlacement,
-            passes::rewrites::contract_kv_cache::ContractKvWrites,
+            passes::rewrites::contract_indexed_range::ContractIndexedRangeWrites,
         };
         use step_perf_ir_proto::{
             data_type::Type,
@@ -4002,12 +4002,12 @@ op_type: Some(op_type),
             "a side-effecting random store without a done stream must survive the dead sweep",
         );
 
-        let contracted = ContractKvWrites::run(parsed);
+        let contracted = ContractIndexedRangeWrites::run(parsed);
         let kv_write = contracted
             .iter()
             .find(|node| {
                 node.as_any()
-                    .downcast_ref::<crate::compiler::graph::nodes::KvCacheWrite>()
+                    .downcast_ref::<crate::compiler::graph::nodes::IndexedRangeWriter>()
                     .is_some()
             })
             .expect("the surviving no-done store chain must contract into one KV$write");
@@ -7020,7 +7020,7 @@ mod topk_tests {
     #[ignore = "requires QWEN_EXPORTED_PROGRAM from the Python Qwen reproduction"]
     fn qwen_exported_topk_moe_lowers() {
         use crate::compiler::graph::function::Operation as FnOp;
-        use crate::compiler::passes::{rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites},
+        use crate::compiler::passes::{rewrites::contract_indexed_range::{ContractIndexedRangeReads, ContractIndexedRangeWrites},
             rewrites::binarymap_to_append::BinaryMapToAppendPass, rewrites::push_transpose::PushTranspose};
         use crate::phased_pnr::{apply_protobuf_colors, push_straddling_broadcast_to_consumer, PhaseSpec};
         let path = std::env::var("QWEN_EXPORTED_PROGRAM").expect("exported Qwen program required");
@@ -7032,8 +7032,8 @@ mod topk_tests {
         // before physical tiling, and KV append/read patterns contracted.
         let (mut nodes, groups) = load_graph_before_downtile_with_groups(&path);
         apply_protobuf_colors(&mut nodes, &groups);
-        nodes = ContractKvReads::run(nodes);
-        nodes = ContractKvWrites::run(nodes);
+        nodes = ContractIndexedRangeReads::run(nodes);
+        nodes = ContractIndexedRangeWrites::run(nodes);
         nodes = BinaryMapToAppendPass::run(nodes);
         nodes = PushTranspose::push_transpose(nodes);
         let mut ids: Vec<_> = groups.values().copied().collect();

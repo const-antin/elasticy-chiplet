@@ -355,7 +355,7 @@ mod kv_cache_metadata_tests {
             Box::new(nodes::SelectGen::new_with_tile_size(
                 seq_len, 2, scalar_tile, vec![SymTileDim::Static(1)], true,
             )),
-            Box::new(nodes::KvCacheRead::new(
+            Box::new(nodes::IndexedRangeReader::new(
                 idx, seq_len, 0, output, 3,
                 Some([SymTileDim::Static(32), SymTileDim::Static(16)]),
                 false, vec![SymTileDim::Static(0)], vec![SymTileDim::Static(0)],
@@ -376,7 +376,7 @@ mod kv_cache_metadata_tests {
         let (graph, _) = metadata_driven_reader();
         let lowered = Downtiler::downtile(graph, 16);
         let reader = lowered.iter().find_map(|node| {
-            node.as_any().downcast_ref::<nodes::KvCacheRead>()
+            node.as_any().downcast_ref::<nodes::IndexedRangeReader>()
         }).unwrap();
         assert_eq!(reader.tile_size, Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
         assert_eq!(reader.out_shape_tiled, vec![
@@ -393,7 +393,7 @@ mod kv_cache_metadata_tests {
                 vec![SymTileDim::Static(1)], true,
             )) as Box<dyn Node>
         }).collect();
-        graph.push(Box::new(nodes::KvCacheWrite::new(
+        graph.push(Box::new(nodes::IndexedRangeWriter::new(
             channels[0], channels[1], 0, 1, channels[2], 4,
             Some([SymTileDim::Static(32), SymTileDim::Static(16)]),
             vec![SymTileDim::Static(8), SymTileDim::Static(1)],
@@ -401,7 +401,7 @@ mod kv_cache_metadata_tests {
         )));
         let lowered = Downtiler::downtile(graph, 16);
         let writer = lowered.iter().find_map(|node| {
-            node.as_any().downcast_ref::<nodes::KvCacheWrite>()
+            node.as_any().downcast_ref::<nodes::IndexedRangeWriter>()
         }).unwrap();
         assert_eq!(writer.tile_size, Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
         assert_eq!(writer.tensor_shape_tiled, vec![
@@ -1288,13 +1288,13 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
         {
             // Append consumes select-derived control/index streams, but emits tensor data.
             continue;
-        } else if consumer.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
+        } else if consumer.as_any().downcast_ref::<nodes::IndexedRangeReader>().is_some()
             || consumer.as_any().downcast_ref::<nodes::AddressReader>().is_some()
             || consumer.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
             || consumer.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some()
             || consumer.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
             || consumer.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
-            || consumer.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::IndexedRangeWriter>().is_some()
         {
             // Reader/writer control can share a channel graph with select tokens, but tensor
             // data beyond the I/O boundary is not select-carrying for downtiler skip logic.
@@ -1473,8 +1473,8 @@ impl<'a> Downtiler<'a> {
                 || n.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
                 || n.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
-                || n.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
-                || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
+                || n.as_any().downcast_ref::<nodes::IndexedRangeReader>().is_some()
+                || n.as_any().downcast_ref::<nodes::IndexedRangeWriter>().is_some()
                 || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
                 || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
                 || n.as_any().downcast_ref::<nodes::FilterLastTile>().is_some();
@@ -2379,13 +2379,13 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
-    /// [`nodes::KvCacheRead`]: same shape/stride downtile math as [`Downtiler::visit_address_reader`]
+    /// [`nodes::IndexedRangeReader`]: same shape/stride downtile math as [`Downtiler::visit_address_reader`]
     /// (the "linear" address reader) — `downtile_address_reader_shapes` + stride rescale +
     /// transposed-read axis swap + per-lane `par_offset` slicing. Unlike `AddressReader`, this
     /// node has real `idx`/`seq_len` inputs, so channel adaptation goes through the standard
     /// `begin_visit`/`wire_copy` path instead of `AddressReader`'s input-less manual wiring.
-    fn visit_kv_cache_read(&mut self, node: &nodes::KvCacheRead) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "KvCacheRead");
+    fn visit_indexed_range_reader(&mut self, node: &nodes::IndexedRangeReader) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "IndexedRangeReader");
         let logical_tile = node.get_tile_size().unwrap();
         let physical_scaled = self.scale_shape(&logical_tile);
         let logical_physical_scale = physical_scaled[0].clone() * physical_scaled[1].clone();
@@ -3921,23 +3921,23 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
-    /// [`nodes::KvCacheWrite`]: same downtile math as [`Downtiler::visit_address_writer`] (the
+    /// [`nodes::IndexedRangeWriter`]: same downtile math as [`Downtiler::visit_address_writer`] (the
     /// "linear" address writer) — crop tile_size, extend `tensor_shape_tiled` by the physical
-    /// tiling dims, `begin_visit`/`wire_copy` per parallel lane. `KvCacheWrite` carries
+    /// tiling dims, `begin_visit`/`wire_copy` per parallel lane. `IndexedRangeWriter` carries
     /// `scale_row`/`scale_col` (like [`nodes::RandomAddressWriter`], not a `par_offset` field),
     /// so those are set from the scaled tile dims instead.
-    fn visit_kv_cache_write(&mut self, node: &nodes::KvCacheWrite) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "KvCacheWrite");
+    fn visit_indexed_range_writer(&mut self, node: &nodes::IndexedRangeWriter) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "IndexedRangeWriter");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
         let scale_row = match &new_dim[0] {
             SymTileDim::Static(val) => *val,
-            SymTileDim::Dynamic(_) => panic!("Dynamic scaling not supported for KvCacheWrite"),
+            SymTileDim::Dynamic(_) => panic!("Dynamic scaling not supported for IndexedRangeWriter"),
         };
         let scale_col = match &new_dim[1] {
             SymTileDim::Static(val) => *val,
-            SymTileDim::Dynamic(_) => panic!("Dynamic scaling not supported for KvCacheWrite"),
+            SymTileDim::Dynamic(_) => panic!("Dynamic scaling not supported for IndexedRangeWriter"),
         };
 
         let (ctx, mut result) = self.begin_visit(node, cropped.clone());

@@ -658,8 +658,8 @@ pub enum IOCfg {
     SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32, is_meta: bool },
 
     // KV cache read/write
-    KVRead  { output_idx: i32, idx_in_idx: i32, seq_len_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32, row_offset: u64 },
-    KVWrite { idx_in_idx: i32, seq_len_in_idx: i32, wdata_in_idx: i32, row_offset: u64, repeat_count: u32, file_path_id: i32, base_addr_byte: u32, per_head_stride_byte: u32 },
+    IndexedRangeRead  { output_idx: i32, idx_in_idx: i32, len_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32, row_offset: u64 },
+    IndexedRangeWrite { idx_in_idx: i32, len_in_idx: i32, wdata_in_idx: i32, row_offset: u64, repeat_count: u32, file_path_id: i32, base_addr_byte: u32, per_head_stride_byte: u32 },
 
     /// A source that emits exactly one config-literal value then an end
     /// token -- for compile-time-known constant metadata (e.g. a `Scan`'s
@@ -795,12 +795,12 @@ pub fn collect_io_cfg_for_group(
             });
             continue;
         }
-        if let Some(kr) = n.as_any().downcast_ref::<nodes::KvCacheRead>() {
+        if let Some(kr) = n.as_any().downcast_ref::<nodes::IndexedRangeReader>() {
             let oo = port_or(&kr.get_outputs()[0]);
             let idx_i = in_port_or(&kr.idx);
             let seq_i = in_port_or(&kr.seq_len);
-            m.insert(id, IOCfg::KVRead{
-                output_idx: oo, idx_in_idx: idx_i, seq_len_in_idx: seq_i,
+            m.insert(id, IOCfg::IndexedRangeRead{
+                output_idx: oo, idx_in_idx: idx_i, len_in_idx: seq_i,
                 tensor_shape: kr.tensor_shape_tiled.clone(),
                 out_shape: kr.out_shape_tiled.clone(),
                 stride: kr.stride_tiled.clone(),
@@ -811,12 +811,12 @@ pub fn collect_io_cfg_for_group(
             });
             continue;
         }
-        if let Some(kw) = n.as_any().downcast_ref::<nodes::KvCacheWrite>() {
+        if let Some(kw) = n.as_any().downcast_ref::<nodes::IndexedRangeWriter>() {
             let idx_i = in_port_or(&kw.idx);
             let seq_i = in_port_or(&kw.seq_len);
             let wdata_i = in_port_or(&kw.wdata);
-            m.insert(id, IOCfg::KVWrite{
-                idx_in_idx: idx_i, seq_len_in_idx: seq_i, wdata_in_idx: wdata_i,
+            m.insert(id, IOCfg::IndexedRangeWrite{
+                idx_in_idx: idx_i, len_in_idx: seq_i, wdata_in_idx: wdata_i,
                 row_offset: kw.row_offset,
                 repeat_count: kw.repeat_count as u32,
                 file_path_id: kw.file_path_id as i32,

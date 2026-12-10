@@ -162,7 +162,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     // End is an ordered response descriptor, never an external memory request.
     rule start_trigger (running && pending!=0 && !selfStart && !walkActive && metadataReady);
         let a=control[0].first;
-        Bool pair=case(cfg.start) matches tagged KV .*:True;default:False;endcase;
+        Bool pair=case(cfg.start) matches tagged IndexedRange .*:True;default:False;endcase;
         PrefetchTrigger b=a;
         if(pair) b=control[1].first;
         if(a.sid!=descriptor.sid || (pair && b.sid!=descriptor.sid)) $fatal(1,"prefetch trigger SID mismatch");
@@ -192,7 +192,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                     if(!isValid(a.value)) $fatal(1,"invalid Address value");
                     base=base+zeroExtend(fromMaybe(0,a.value))*zeroExtend(p.scale);
                 end
-                tagged KV .k: begin
+                tagged IndexedRange .k: begin
                     if(!isValid(a.value) || !isValid(b.value)) $fatal(1,"invalid KV controls");
                     let len=fromMaybe(0,b.value);
                     base=base+zeroExtend(fromMaybe(0,a.value))*zeroExtend(k.row_stride);
@@ -264,7 +264,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         end else if(carry) begin
             if(remaining>1) begin
                 remaining<=remaining-1;
-                if(cfg.start matches tagged KV .k) begin
+                if(cfg.start matches tagged IndexedRange .k) begin
                     if(runBase>maxBound-k.position_stride) $fatal(1,"prefetch KV overflow");
                     runBase<=runBase+k.position_stride;
                 end
@@ -338,7 +338,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             case (cfg.start) matches
                 tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
                 tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
-                tagged KV .k: if (!k.last_only) begin
+                tagged IndexedRange .k: if (!k.last_only) begin
                     trigger = k.trigger_rank; merge = True;
                     if (remaining == 1) begin
                         if (inputSt == maxBound || inputLt == maxBound) $fatal(1, "AddressStream KV stop overflow");
@@ -391,7 +391,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             end else if(last) begin
                 if(remaining>1) begin
                     remaining<=remaining-1;
-                    if(cfg.start matches tagged KV .k) begin
+                    if(cfg.start matches tagged IndexedRange .k) begin
                         if(runBase>maxBound-k.position_stride) $fatal(1,"prefetch KV overflow");
                         runBase<=runBase+k.position_stride;
                     end
@@ -453,14 +453,14 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             tagged Pulse .p:port=tagged Valid p.input_idx;
             tagged IndexedPulse .p:port=tagged Valid p.input_idx;
             tagged Address .p:port=tagged Valid p.input_idx;
-            tagged KV .k:port=tagged Valid k.idx_in_idx;
+            tagged IndexedRange .k:port=tagged Valid k.idx_in_idx;
             default: begin end
         endcase
         return port;
     endmethod
     method Maybe#(LocalPortID) trigger_port1;
         Maybe#(LocalPortID) port=tagged Invalid;
-        if(cfg.start matches tagged KV .k) port=tagged Valid k.seq_len_in_idx;
+        if(cfg.start matches tagged IndexedRange .k) port=tagged Valid k.len_in_idx;
         return port;
     endmethod
     method Action storage_space(UInt#(32) freeSlots);available<=freeSlots;endmethod

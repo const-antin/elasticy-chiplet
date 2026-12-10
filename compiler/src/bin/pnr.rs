@@ -20,7 +20,7 @@ use compiler::compiler::passes::rewrites::push_transpose::PushTranspose;
 use compiler::compiler::passes::{
     rewrites::binarymap_to_append::BinaryMapToAppendPass,
     rewrites::broadcast_to_tree::BroadcastToTreePass,
-    rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites},
+    rewrites::contract_indexed_range::{ContractIndexedRangeReads, ContractIndexedRangeWrites},
     downtiler::Downtiler,
     rewrites::eager_merge_to_tree::EagerMergeToTreePass,
     rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
@@ -92,8 +92,8 @@ fn run_pipeline(
 
     {
         // Contract KV cache nodes
-        nodes = ContractKvReads::run(nodes);
-        nodes = ContractKvWrites::run(nodes);
+        nodes = ContractIndexedRangeReads::run(nodes);
+        nodes = ContractIndexedRangeWrites::run(nodes);
 
         // Fuse BinaryMap: RowWiseAppend/ColWiseAppend nodes whose SetOffset input into standalone
         // 3-input RowWiseAppend/ColWiseAppend nodes (tensor, vector, index). See passes::binarymap_to_append.

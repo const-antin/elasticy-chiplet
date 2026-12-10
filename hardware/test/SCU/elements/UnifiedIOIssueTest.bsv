@@ -102,7 +102,7 @@ module mkUnifiedIOIssueTest(Empty);
             if(mode==3) c.start=tagged Address{input_idx:0,scale:7200};
             if(mode>=4) begin
                 if(mode==5) c.shape[7]=450;
-                c.start=tagged KV{idx_in_idx:0,seq_len_in_idx:1,row_stride:7200,position_stride:mode==4 ? 7200 : 3600,last_only:mode==4,trigger_rank:0};
+                c.start=tagged IndexedRange{idx_in_idx:0,len_in_idx:1,row_stride:7200,position_stride:mode==4 ? 7200 : 3600,last_only:mode==4,trigger_rank:0};
             end
             io.write_config(PrefetchDescriptor{order:0,stream:c,sid:sid,phase:0,quota:1024});
         endaction

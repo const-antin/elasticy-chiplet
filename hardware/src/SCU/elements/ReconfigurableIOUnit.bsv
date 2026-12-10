@@ -82,21 +82,21 @@ module mkAR_Random#(Bit#(4) stage_position)(AR_Random);
  method Bool all_outputs_end_token_dequeued = engine.done;
 endmodule
 
-interface KvCacheReadUnit;
+interface IndexedRangeReaderUnit;
  interface RecvCommit#(ChannelMessageBits) recv_idx;
  interface RecvCommit#(ChannelMessageBits) recv_seq_len;
  interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
  method Bool all_outputs_end_token_dequeued();
 endinterface
-module mkKvCacheRead#(Bit#(4) stage_position)(KvCacheReadUnit);
+module mkIndexedRangeReader#(Bit#(4) stage_position)(IndexedRangeReaderUnit);
  let engine <- mkFileAddressStream;
  interface recv_idx = engine.recv_control0;
  interface recv_seq_len = engine.recv_control1;
  interface send_data = engine.send_data;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
   Maybe#(AddressStreamCfg) c = tagged Invalid;
-  if (cfg matches tagged Valid .v &&& v matches tagged Tag_KVRead .*) c <- resolveAddressStreamConfig(v);
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_IndexedRangeRead .*) c <- resolveAddressStreamConfig(v);
   engine.set_config(c, sid);
  endmethod
  method Bool all_outputs_end_token_dequeued = engine.done;
@@ -136,21 +136,21 @@ module mkAW_Random#(Bit#(4) stage_position)(AW_Random);
  method Bool all_outputs_end_token_dequeued = engine.done;
 endmodule
 
-interface KvCacheWriteUnit;
+interface IndexedRangeWriterUnit;
  interface RecvCommit#(ChannelMessageBits) recv_idx;
  interface RecvCommit#(ChannelMessageBits) recv_seq_len;
  interface RecvCommit#(ChannelMessageBits) recv_wdata;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
  method Bool all_outputs_end_token_dequeued();
 endinterface
-module mkKvCacheWrite#(Bit#(4) stage_position)(KvCacheWriteUnit);
+module mkIndexedRangeWriter#(Bit#(4) stage_position)(IndexedRangeWriterUnit);
  let engine <- mkFileAddressStream;
  interface recv_idx = engine.recv_control0;
  interface recv_seq_len = engine.recv_control1;
  interface recv_wdata = engine.recv_data;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
   Maybe#(AddressStreamCfg) c = tagged Invalid;
-  if (cfg matches tagged Valid .v &&& v matches tagged Tag_KVWrite .*) c <- resolveAddressStreamConfig(v);
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_IndexedRangeWrite .*) c <- resolveAddressStreamConfig(v);
   engine.set_config(c, StreamID {id: 0, compute_type: ComputeType_IO});
  endmethod
  method Bool all_outputs_end_token_dequeued = engine.done;
@@ -533,21 +533,21 @@ module mkAR_Random#(Bit#(4) stage_position)(AR_Random);
  method Bool all_outputs_end_token_dequeued = engine.done;
 endmodule
 
-interface KvCacheReadUnit;
+interface IndexedRangeReaderUnit;
  interface RecvCommit#(ChannelMessageBits) recv_idx;
  interface RecvCommit#(ChannelMessageBits) recv_seq_len;
  interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
  method Bool all_outputs_end_token_dequeued();
 endinterface
-module mkKvCacheRead#(Bit#(4) stage_position)(KvCacheReadUnit);
+module mkIndexedRangeReader#(Bit#(4) stage_position)(IndexedRangeReaderUnit);
  let engine <- mkFileAddressStream;
  interface recv_idx = engine.recv_control0;
  interface recv_seq_len = engine.recv_control1;
  interface send_data = engine.send_data;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
   Maybe#(AddressStreamCfg) c = tagged Invalid;
-  if (cfg matches tagged Valid .v &&& v matches tagged Tag_KVRead .*) c <- resolveAddressStreamConfig(v);
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_IndexedRangeRead .*) c <- resolveAddressStreamConfig(v);
   engine.set_config(c, sid);
  endmethod
  method Bool all_outputs_end_token_dequeued = engine.done;
@@ -587,21 +587,21 @@ module mkAW_Random#(Bit#(4) stage_position)(AW_Random);
  method Bool all_outputs_end_token_dequeued = engine.done;
 endmodule
 
-interface KvCacheWriteUnit;
+interface IndexedRangeWriterUnit;
  interface RecvCommit#(ChannelMessageBits) recv_idx;
  interface RecvCommit#(ChannelMessageBits) recv_seq_len;
  interface RecvCommit#(ChannelMessageBits) recv_wdata;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
  method Bool all_outputs_end_token_dequeued();
 endinterface
-module mkKvCacheWrite#(Bit#(4) stage_position)(KvCacheWriteUnit);
+module mkIndexedRangeWriter#(Bit#(4) stage_position)(IndexedRangeWriterUnit);
  let engine <- mkFileAddressStream;
  interface recv_idx = engine.recv_control0;
  interface recv_seq_len = engine.recv_control1;
  interface recv_wdata = engine.recv_data;
  method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
   Maybe#(AddressStreamCfg) c = tagged Invalid;
-  if (cfg matches tagged Valid .v &&& v matches tagged Tag_KVWrite .*) c <- resolveAddressStreamConfig(v);
+  if (cfg matches tagged Valid .v &&& v matches tagged Tag_IndexedRangeWrite .*) c <- resolveAddressStreamConfig(v);
   engine.set_config(c, StreamID {id: 0, compute_type: ComputeType_IO});
  endmethod
  method Bool all_outputs_end_token_dequeued = engine.done;

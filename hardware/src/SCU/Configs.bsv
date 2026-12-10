@@ -562,14 +562,14 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_MetaDataGen .x: begin
             output_indices[0] = tagged Valid x.output_idx;
         end
-        tagged Tag_KVRead .x: begin
+        tagged Tag_IndexedRangeRead .x: begin
             input_indices[0] = tagged Valid x.idx_in_idx;
-            input_indices[1] = tagged Valid x.seq_len_in_idx;
+            input_indices[1] = tagged Valid x.len_in_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
-        tagged Tag_KVWrite .x: begin
+        tagged Tag_IndexedRangeWrite .x: begin
             input_indices[0] = tagged Valid x.idx_in_idx;
-            input_indices[1] = tagged Valid x.seq_len_in_idx;
+            input_indices[1] = tagged Valid x.len_in_idx;
             input_indices[2] = tagged Valid x.wdata_in_idx;
         end
 `ifndef RTL_FREEZE
@@ -587,9 +587,9 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
                 tagged Pulse .p: input_indices[0] = tagged Valid p.input_idx;
                 tagged IndexedPulse .p: input_indices[0] = tagged Valid p.input_idx;
                 tagged Address .a: input_indices[0] = tagged Valid a.input_idx;
-                tagged KV .k: begin
+                tagged IndexedRange .k: begin
                     input_indices[0] = tagged Valid k.idx_in_idx;
-                    input_indices[1] = tagged Valid k.seq_len_in_idx;
+                    input_indices[1] = tagged Valid k.len_in_idx;
                 end
                 default: begin end
             endcase
@@ -805,7 +805,7 @@ typedef struct { LocalPortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int
 typedef struct {
     LocalPortID output_idx;
     LocalPortID idx_in_idx;
-    LocalPortID seq_len_in_idx;
+    LocalPortID len_in_idx;
     Vector#(8, UInt#(32)) tensor_shape;
     Vector#(8, UInt#(32)) out_shape;
     Vector#(8, UInt#(32)) stride;
@@ -813,18 +813,18 @@ typedef struct {
     Int#(32) file_path_id;
     StopToken trigger_rank;
     UInt#(64) row_offset;
-} KVReadCfg deriving (Bits, FShow, Eq);
+} IndexedRangeReadCfg deriving (Bits, FShow, Eq);
 
 typedef struct {
     LocalPortID idx_in_idx;
-    LocalPortID seq_len_in_idx;
+    LocalPortID len_in_idx;
     LocalPortID wdata_in_idx;
     UInt#(64) row_offset;
     UInt#(8) repeat_count;
     Int#(32) file_path_id;
     UInt#(32) base_addr_byte;
     UInt#(32) per_head_stride_byte;
-} KVWriteCfg deriving (Bits, FShow, Eq);
+} IndexedRangeWriteCfg deriving (Bits, FShow, Eq);
 
 
 // Addresses and strides are bytes. Zero shape entries are inactive, including
@@ -843,9 +843,9 @@ typedef union tagged {
     struct { LocalPortID input_idx; UInt#(64) scale; StopToken trigger_rank; } IndexedPulse;
     // Read: seq_len walks at position_stride spacing. last_only selects just
     // max(seq_len-1,0), for cache append writes. Zero seq_len emits no reads.
-    struct { LocalPortID idx_in_idx; LocalPortID seq_len_in_idx;
+    struct { LocalPortID idx_in_idx; LocalPortID len_in_idx;
              UInt#(64) row_stride; UInt#(64) position_stride;
-             Bool last_only; StopToken trigger_rank; } KV;
+             Bool last_only; StopToken trigger_rank; } IndexedRange;
 } AddressStreamStart deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -917,8 +917,8 @@ typedef union tagged {
     AW_RandCfg      Tag_AW_Random;
     SelectGenCfg    Tag_SelectGen;
     MetaDataGenCfg  Tag_MetaDataGen;
-    KVReadCfg       Tag_KVRead;
-    KVWriteCfg      Tag_KVWrite;
+    IndexedRangeReadCfg       Tag_IndexedRangeRead;
+    IndexedRangeWriteCfg      Tag_IndexedRangeWrite;
 `ifndef RTL_FREEZE
     AR_ConstCfg     Tag_AR_Const;
 `endif
@@ -1006,17 +1006,17 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
             c.base = zeroExtend(unpack(pack(x.base_addr))); c.file_path_id = x.file_path_id;
             supported = x.scale_row > 0 && x.scale_col > 0 && blockBytes <= zeroExtend(UInt#(64)'(maxBound));
         end
-        tagged Tag_KVRead .x: begin
+        tagged Tag_IndexedRangeRead .x: begin
             c.direction = tagged Read {output_idx: x.output_idx}; c.shape = x.out_shape;
             for (Integer d=0; d<8; d=d+1) c.stride[d] = zeroExtend(x.stride[d])*bytes;
             UInt#(128) logicalBytes = addressStreamLogicalTileBytes(x.out_shape);
             UInt#(192) rowBytes = zeroExtend(x.row_offset)*zeroExtend(logicalBytes);
             supported = logicalBytes <= zeroExtend(UInt#(64)'(maxBound)) && rowBytes <= zeroExtend(UInt#(64)'(maxBound));
-            c.start = tagged KV {idx_in_idx: x.idx_in_idx, seq_len_in_idx: x.seq_len_in_idx,
+            c.start = tagged IndexedRange {idx_in_idx: x.idx_in_idx, len_in_idx: x.len_in_idx,
                 row_stride: truncate(rowBytes), position_stride: truncate(logicalBytes), last_only: False, trigger_rank: x.trigger_rank};
             c.transposed = x.transposed; c.file_path_id = x.file_path_id;
         end
-        tagged Tag_KVWrite .x: begin
+        tagged Tag_IndexedRangeWrite .x: begin
             // Legacy config omits physical tile shape: row/position spacing
             // assumes ONE physical beat per logical tile. Multi-beat heads
             // still advance on st>=2 with contiguous beat offsets. Exact
@@ -1026,7 +1026,7 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
             c.write_advance_rank = tagged Valid 2;
             c.base = zeroExtend(x.base_addr_byte); c.file_path_id = x.file_path_id;
             UInt#(128) rowBytes = zeroExtend(x.row_offset)*zeroExtend(bytes);
-            c.start = tagged KV {idx_in_idx: x.idx_in_idx, seq_len_in_idx: x.seq_len_in_idx,
+            c.start = tagged IndexedRange {idx_in_idx: x.idx_in_idx, len_in_idx: x.len_in_idx,
                 row_stride: truncate(rowBytes), position_stride: bytes, last_only: True, trigger_rank: 0};
             supported = x.repeat_count != 0 && rowBytes <= zeroExtend(UInt#(64)'(maxBound));
         end

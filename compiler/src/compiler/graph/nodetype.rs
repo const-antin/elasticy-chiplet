@@ -97,11 +97,11 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::IO)
     }
 
-    fn visit_kv_cache_read(&mut self, _node: &nodes::KvCacheRead) -> Box<dyn Any> {
+    fn visit_indexed_range_reader(&mut self, _node: &nodes::IndexedRangeReader) -> Box<dyn Any> {
         Box::new(NodeType::IO)
     }
 
-    fn visit_kv_cache_write(&mut self, _node: &nodes::KvCacheWrite) -> Box<dyn Any> {
+    fn visit_indexed_range_writer(&mut self, _node: &nodes::IndexedRangeWriter) -> Box<dyn Any> {
         Box::new(NodeType::IO)
     }
 

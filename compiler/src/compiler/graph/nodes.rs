@@ -5121,7 +5121,7 @@ impl Debug for Hypernode {
 
 // ---------------------------------------------------------------------------
 // KV-cache address generation, and the fused KV$ read/write mega-nodes that
-// `passes::contract_kv_cache` builds out of them.
+// `passes::contract_indexed_range` builds out of them.
 // ---------------------------------------------------------------------------
 
 /// Standalone node for `step_perf_ir_proto::CacheReadAddrGen` (previously embedded as a
@@ -5277,13 +5277,13 @@ impl Node for CacheWriteAddrGen {
 
 /// Fused "KV$read" mega-node: a [`CacheReadAddrGen`] whose output feeds directly into an
 /// [`AddressReaderRef`] (the node the parser currently builds for `RandomOffChipLoad`).
-/// Built by `passes::rewrites::contract_kv_cache::ContractKvReads`.
+/// Built by `passes::rewrites::contract_indexed_range::ContractIndexedRangeReads`.
 ///
 /// Carries `idx` / `seq_len` / `row_offset` (the address-generation inputs) plus every
 /// `AddressReaderRef` field *except* its `input`, since the read address is now generated
 /// internally instead of arriving on a wire.
 #[derive(Clone)]
-pub struct KvCacheRead {
+pub struct IndexedRangeReader {
     // --- CacheReadAddrGen side ---
     pub idx: EdgeID,
     pub seq_len: EdgeID,
@@ -5305,7 +5305,7 @@ pub struct KvCacheRead {
     pub bsv_base_byte: u64,
 }
 
-impl KvCacheRead {
+impl IndexedRangeReader {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         idx: EdgeID,
@@ -5343,8 +5343,8 @@ impl KvCacheRead {
     }
 }
 
-impl Node for KvCacheRead {
-    impl_default_functions!(visit_kv_cache_read);
+impl Node for IndexedRangeReader {
+    impl_default_functions!(visit_indexed_range_reader);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.idx, self.seq_len]
@@ -5368,7 +5368,7 @@ impl Node for KvCacheRead {
     }
 }
 
-impl Debug for KvCacheRead {
+impl Debug for IndexedRangeReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -5558,13 +5558,13 @@ impl Node for ColWiseAppend {
 /// Fused "KV$write" mega-node: a [`CacheWriteAddrGen`] whose output feeds a [`RepeatStatic`]
 /// (replicating the single write address across `repeat_count` head-copies of the write data),
 /// whose output in turn feeds the `waddr` port of a [`RandomAddressWriter`] (the node the parser
-/// builds for `RandomOffChipStore`). Built by `passes::rewrites::contract_kv_cache::ContractKvWrites`.
+/// builds for `RandomOffChipStore`). Built by `passes::rewrites::contract_indexed_range::ContractIndexedRangeWrites`.
 ///
 /// Carries `idx` / `seq_len` / `row_offset` (address generation), `repeat_count` (from
 /// `RepeatStatic`), and every `RandomAddressWriter` field except its `waddr` input slot (now
 /// internal) — `wdata` remains an external input.
 #[derive(Clone)]
-pub struct KvCacheWrite {
+pub struct IndexedRangeWriter {
     // --- CacheWriteAddrGen side ---
     pub idx: EdgeID,
     pub seq_len: EdgeID,
@@ -5585,7 +5585,7 @@ pub struct KvCacheWrite {
     pub per_head_stride_byte: u32,
 }
 
-impl KvCacheWrite {
+impl IndexedRangeWriter {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         idx: EdgeID,
@@ -5622,8 +5622,8 @@ impl KvCacheWrite {
     }
 }
 
-impl Node for KvCacheWrite {
-    impl_default_functions!(visit_kv_cache_write);
+impl Node for IndexedRangeWriter {
+    impl_default_functions!(visit_indexed_range_writer);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.idx, self.seq_len, self.wdata]
@@ -5648,7 +5648,7 @@ impl Node for KvCacheWrite {
     }
 }
 
-impl Debug for KvCacheWrite {
+impl Debug for IndexedRangeWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,

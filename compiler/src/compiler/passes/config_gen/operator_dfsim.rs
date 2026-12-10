@@ -92,8 +92,8 @@ pub fn export(
             || node.as_any().is::<nodes::RandomAddressReader>()
             || node.as_any().is::<nodes::AddressWriter>()
             || node.as_any().is::<nodes::RandomAddressWriter>()
-            || node.as_any().is::<nodes::KvCacheRead>()
-            || node.as_any().is::<nodes::KvCacheWrite>()
+            || node.as_any().is::<nodes::IndexedRangeReader>()
+            || node.as_any().is::<nodes::IndexedRangeWriter>()
             || node.as_any().is::<nodes::SelectGen>()
             || node.as_any().is::<nodes::Literal>()
         {
@@ -147,7 +147,7 @@ pub fn export(
                 });
                 let is_write = node.as_any().is::<nodes::AddressWriter>()
                     || node.as_any().is::<nodes::RandomAddressWriter>()
-                    || node.as_any().is::<nodes::KvCacheWrite>();
+                    || node.as_any().is::<nodes::IndexedRangeWriter>();
                 files.push(json!({"tensor_grid":tensor_grid,"id":c.file,"write":is_write,"tile_shape":dims,"metadata":c.scalar_metadata}));
             }
             if node.as_any().is::<nodes::AddressWriter>() {

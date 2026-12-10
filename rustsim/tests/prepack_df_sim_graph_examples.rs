@@ -2200,9 +2200,9 @@ fn flash_decode_fixture_df_sim_channel_counts() {
     // Both passes are no-ops on a graph without cache nodes, so this is
     // unconditional rather than gated.
     {
-        use crate::compiler::passes::rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites};
-        nodes = ContractKvReads::run(nodes);
-        nodes = ContractKvWrites::run(nodes);
+        use crate::compiler::passes::rewrites::contract_indexed_range::{ContractIndexedRangeReads, ContractIndexedRangeWrites};
+        nodes = ContractIndexedRangeReads::run(nodes);
+        nodes = ContractIndexedRangeWrites::run(nodes);
     }
     // FD_TILE: the hardware tile size to downtile to. The L3 fixture is built
     // with 4x4 tiles, but the L4 region test

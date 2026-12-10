@@ -3217,7 +3217,7 @@ mod tests {
         use crate::compiler::passes::{
             rewrites::binarymap_to_append::BinaryMapToAppendPass,
             rewrites::broadcast_to_tree::BroadcastToTreePass,
-            rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites},
+            rewrites::contract_indexed_range::{ContractIndexedRangeReads, ContractIndexedRangeWrites},
             downtiler::Downtiler,
             rewrites::eager_merge_to_tree::EagerMergeToTreePass,
             rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
@@ -3235,8 +3235,8 @@ mod tests {
             load_graph_before_downtile_with_groups_and_options(pb, GraphLoadOptions::default());
         apply_protobuf_colors(&mut nodes, &op_groups);
 
-        nodes = ContractKvReads::run(nodes);
-        nodes = ContractKvWrites::run(nodes);
+        nodes = ContractIndexedRangeReads::run(nodes);
+        nodes = ContractIndexedRangeWrites::run(nodes);
         nodes = BinaryMapToAppendPass::run(nodes);
         nodes = PushTranspose::push_transpose(nodes);
 

@@ -64,7 +64,7 @@ use crate::compiler::{
             InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
             RandomAddressReader, RandomAddressWriter, Repeat, RepeatRef,
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
-            KvCacheRead as GraphKvCacheRead, KvCacheWrite as GraphKvCacheWrite,
+            IndexedRangeReader as GraphIndexedRangeReader, IndexedRangeWriter as GraphIndexedRangeWriter,
             RowWiseAppend as GraphRowWiseAppend, ColWiseAppend as GraphColWiseAppend,
             SelectGen, TiledReshape, TiledRetileStreamify, Reshape,
             Literal as GraphLiteral,
@@ -92,8 +92,8 @@ use crate::compiler::{
             Filter as DfFilter,
             scan_tuple_predicate,
             Flatten as DfFlatten,
-            KvCacheRead as DfKvCacheRead,
-            KvCacheWrite as DfKvCacheWrite,
+            IndexedRangeReader as DfIndexedRangeReader,
+            IndexedRangeWriter as DfIndexedRangeWriter,
             ParallelSync as DfParallelSync,
             Parallelize as DfParallelize,
             Partition as DfPartition,
@@ -829,20 +829,20 @@ pub fn attach_prepack_df_simulation<'a>(
             }
             continue;
         }
-        if let Some(kr) = n.as_any().downcast_ref::<GraphKvCacheRead>() {
+        if let Some(kr) = n.as_any().downcast_ref::<GraphIndexedRangeReader>() {
             let i_idx = dam_of(&slots, kr.idx);
             let i_seq = dam_of(&slots, kr.seq_len);
             let o = dam_of(&slots, kr.output);
             df_nodes.push(json!({
                 "graph_node_id": id,
-                "operator": "KvCacheRead",
+                "operator": "IndexedRangeReader",
                 "in_channels": [i_idx, i_seq],
                 "out_channels": [o],
             }));
             let r_idx = take_recv(&mut slots, kr.idx)?;
             let r_seq = take_recv(&mut slots, kr.seq_len)?;
             let snd = take_send(&mut slots, kr.output)?;
-            program_builder.add_child(DfKvCacheRead::new(
+            program_builder.add_child(DfIndexedRangeReader::new(
                 r_idx,
                 r_seq,
                 snd,
@@ -862,7 +862,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 df_nodes.push(json!({
                     "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
                     "operator": "OrphanOutPrinter",
-                    "note": "KvCacheRead output has no graph consumer",
+                    "note": "IndexedRangeReader output has no graph consumer",
                     "in_channels": [o],
                     "out_channels": [],
                 }));
@@ -1009,20 +1009,20 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
-        if let Some(kw) = n.as_any().downcast_ref::<GraphKvCacheWrite>() {
+        if let Some(kw) = n.as_any().downcast_ref::<GraphIndexedRangeWriter>() {
             let i_idx = dam_of(&slots, kw.idx);
             let i_seq = dam_of(&slots, kw.seq_len);
             let i_wdata = dam_of(&slots, kw.wdata);
             df_nodes.push(json!({
                 "graph_node_id": id,
-                "operator": "KvCacheWrite",
+                "operator": "IndexedRangeWriter",
                 "in_channels": [i_idx, i_seq, i_wdata],
                 "out_channels": [],
             }));
             let r_idx = take_recv(&mut slots, kw.idx)?;
             let r_seq = take_recv(&mut slots, kw.seq_len)?;
             let r_wdata = take_recv(&mut slots, kw.wdata)?;
-            program_builder.add_child(DfKvCacheWrite::new(
+            program_builder.add_child(DfIndexedRangeWriter::new(
                 r_idx,
                 r_seq,
                 r_wdata,

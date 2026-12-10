@@ -175,7 +175,7 @@ module mkAddressStream(AddressStream);
             if (last) begin
                 if (remaining[0] > 1) begin
                     remaining[0] <= remaining[0]-1;
-                    if (cfg.start matches tagged KV .k) begin
+                    if (cfg.start matches tagged IndexedRange .k) begin
                         if (runBase[0] > maxBound-k.position_stride) streamFault(0, "AddressStream address overflow");
                         runBase[0] <= runBase[0]+k.position_stride;
                     end
@@ -186,7 +186,7 @@ module mkAddressStream(AddressStream);
 
 
     rule start_control (enabled && !active[1] && !reconfiguring && !controlEnded &&& c0 matches tagged Valid .m0);
-        Bool needsPair = case (cfg.start) matches tagged KV .*: True; default: False; endcase;
+        Bool needsPair = case (cfg.start) matches tagged IndexedRange .*: True; default: False; endcase;
         Bool pairReady = !needsPair || isValid(c1);
         ChannelMessage m1 = fromMaybe(?, c1);
         if (pairReady) begin
@@ -213,7 +213,7 @@ module mkAddressStream(AddressStream);
                         if (!isValid(value0)) streamFault(4, "AddressStream invalid address payload");
                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(a.scale);
                     end
-                    tagged KV .k: begin
+                    tagged IndexedRange .k: begin
                         if (!isValid(value0) || !isValid(value1)) streamFault(5, "AddressStream invalid KV payload");
                         UInt#(64) len = fromMaybe(0,value1);
                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(k.row_stride);
@@ -274,7 +274,7 @@ module mkAddressStream(AddressStream);
                 case (cfg.start) matches
                     tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
                     tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
-                    tagged KV .k: if (!k.last_only) begin
+                    tagged IndexedRange .k: if (!k.last_only) begin
                         trigger = k.trigger_rank; merge = True;
                         if (remaining[0] == 1) begin
                             if (inputSt == maxBound || inputLt == maxBound) streamFault(12, "AddressStream KV stop overflow");
@@ -672,7 +672,7 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
             if (last) begin
                 if (remaining[0] > 1) begin
                     remaining[0] <= remaining[0]-1;
-                    if (cfg.start matches tagged KV .k) begin
+                    if (cfg.start matches tagged IndexedRange .k) begin
                         if (runBase[0] > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
                         runBase[0] <= runBase[0]+k.position_stride;
                     end
@@ -700,7 +700,7 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
         if (carry) begin
             if (remaining[0] > 1) begin
                 remaining[0] <= remaining[0]-1;
-                if (cfg.start matches tagged KV .k) begin
+                if (cfg.start matches tagged IndexedRange .k) begin
                     if (runBase[0] > maxBound-k.position_stride) $fatal(1, "AddressStream address overflow");
                     runBase[0] <= runBase[0]+k.position_stride;
                 end
@@ -709,7 +709,7 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
     endrule
 
     rule start_control (enabled && metadataReady && !active[1] && !reconfiguring && !controlEnded &&& c0 matches tagged Valid .m0);
-        Bool needsPair = case (cfg.start) matches tagged KV .*: True; default: False; endcase;
+        Bool needsPair = case (cfg.start) matches tagged IndexedRange .*: True; default: False; endcase;
         Bool pairReady = !needsPair || isValid(c1);
         ChannelMessage m1 = fromMaybe(?, c1);
         if (pairReady) begin
@@ -736,7 +736,7 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
                         if (!isValid(value0)) $fatal(1, "AddressStream invalid address payload");
                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(a.scale);
                     end
-                    tagged KV .k: begin
+                    tagged IndexedRange .k: begin
                         if (!isValid(value0) || !isValid(value1)) $fatal(1, "AddressStream invalid KV payload");
                         UInt#(64) len = fromMaybe(0,value1);
                         base = base + zeroExtend(fromMaybe(0,value0))*zeroExtend(k.row_stride);
@@ -803,7 +803,7 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
                 case (cfg.start) matches
                     tagged Pulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
                     tagged IndexedPulse .p: begin trigger = p.trigger_rank; addSt = inputSt; addLt = inputLt; merge = True; end
-                    tagged KV .k: if (!k.last_only) begin
+                    tagged IndexedRange .k: if (!k.last_only) begin
                         trigger = k.trigger_rank; merge = True;
                         if (remaining[0] == 1) begin
                             if (inputSt == maxBound || inputLt == maxBound) $fatal(1, "AddressStream KV stop overflow");

@@ -351,7 +351,7 @@ impl Context for LinearAddressReader {
 
 // ---------------------------------------------------------------------------
 // Shared burst-emission loop: BSV `mkAR_Dynamic`'s "emit full burst" body,
-// reused by both [`DynamicAddressReader`] and `KvCacheRead` (the latter drives
+// reused by both [`DynamicAddressReader`] and `IndexedRangeReader` (the latter drives
 // one burst per ragged inner-loop address instead of per input-channel pulse).
 // ---------------------------------------------------------------------------
 

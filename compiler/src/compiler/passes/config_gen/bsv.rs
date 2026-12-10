@@ -503,8 +503,8 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
         || n.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
         || n.as_any().downcast_ref::<nodes::SelectGen>().is_some()
-        || n.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
-        || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
+        || n.as_any().downcast_ref::<nodes::IndexedRangeReader>().is_some()
+        || n.as_any().downcast_ref::<nodes::IndexedRangeWriter>().is_some()
         || n.as_any().downcast_ref::<nodes::Literal>().is_some()
     }
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() || n.as_any().downcast_ref::<nodes::Shuffle>().is_some() }
@@ -1574,14 +1574,14 @@ module mkUnifiedAddressFixture(Empty);
         if (metadata.shape[5] != 0 || metadata.shape[6] != 1 || metadata.shape[7] != 3 || metadata.bits_per_beat != 32)
             $fatal(1, "metadata scalar shape/width");
         let kvRead = stream(fixture8());
-        if (kvRead.start matches tagged KV .k) begin
+        if (kvRead.start matches tagged IndexedRange .k) begin
             if (k.row_stride != 32*6*bytes || k.position_stride != 6*bytes)
                 $fatal(1, "KV read logical tile units");
         end else $fatal(1, "KV read start");
         let kvWrite = stream(fixture9());
         if (kvWrite.shape[5]*kvWrite.shape[6]*kvWrite.shape[7] != 24)
             $fatal(1, "KV write physical beat count");
-        if (kvWrite.start matches tagged KV .k) begin
+        if (kvWrite.start matches tagged IndexedRange .k) begin
             if (k.row_stride != 65536*6*bytes || k.position_stride != 6*bytes || !k.last_only)
                 $fatal(1, "KV write logical tile units");
             // Request idx=2, len=4: six consecutive physical beats in each

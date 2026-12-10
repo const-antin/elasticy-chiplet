@@ -1102,7 +1102,7 @@ mod tests {
     fn actual_gpt_shared_input_uses_all_receiving_shards() {
         use crate::compiler::passes::{
             binarymap_to_append::BinaryMapToAppendPass,
-            contract_kv_cache::{ContractKvReads, ContractKvWrites},
+            contract_indexed_range::{ContractIndexedRangeReads, ContractIndexedRangeWrites},
             downtiler::Downtiler,
             eager_merge_to_tree::EagerMergeToTreePass,
             exp_silu_pass::SiluToExpPass,
@@ -1121,8 +1121,8 @@ mod tests {
         let (mut nodes, groups) =
             load_graph_before_downtile_with_groups_and_options(&pb, GraphLoadOptions::default());
         apply_protobuf_colors(&mut nodes, &groups);
-        nodes = ContractKvReads::run(nodes);
-        nodes = ContractKvWrites::run(nodes);
+        nodes = ContractIndexedRangeReads::run(nodes);
+        nodes = ContractIndexedRangeWrites::run(nodes);
         nodes = BinaryMapToAppendPass::run(nodes);
         nodes = PushTranspose::push_transpose(nodes);
         let mut contexts: Vec<_> = nodes.iter().filter_map(|n| n.get_meta().context).collect();

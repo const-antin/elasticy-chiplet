@@ -49,8 +49,8 @@ enum IoNode<'a> {
     Write(&'a nodes::AddressWriter),
     RandomWrite(&'a nodes::RandomAddressWriter),
     Select(&'a nodes::SelectGen),
-    KvRead(&'a nodes::KvCacheRead),
-    KvWrite(&'a nodes::KvCacheWrite),
+    IndexedRangeRead(&'a nodes::IndexedRangeReader),
+    IndexedRangeWrite(&'a nodes::IndexedRangeWriter),
 }
 
 fn dims(ds: &[SymTileDim]) -> Vec<usize> {
@@ -120,9 +120,9 @@ pub fn collect(
         } else if let Some(n) = any.downcast_ref() {
             IoNode::Select(n)
         } else if let Some(n) = any.downcast_ref() {
-            IoNode::KvRead(n)
+            IoNode::IndexedRangeRead(n)
         } else if let Some(n) = any.downcast_ref() {
-            IoNode::KvWrite(n)
+            IoNode::IndexedRangeWrite(n)
         } else {
             continue;
         };
@@ -142,7 +142,7 @@ pub fn collect(
             bits,
             transposed: false,
             file: 0,
-            tensor_reader: matches!(kind, IoNode::Linear(_) | IoNode::Dynamic(_) | IoNode::Random(_) | IoNode::KvRead(_)),
+            tensor_reader: matches!(kind, IoNode::Linear(_) | IoNode::Dynamic(_) | IoNode::Random(_) | IoNode::IndexedRangeRead(_)),
             scalar_metadata: matches!(kind, IoNode::Select(_)),
             write_advance_rank: None,
         };
@@ -264,8 +264,8 @@ pub fn collect(
                 }
                 c.file = sg.file_path_id.try_into().unwrap();
             }
-            IoNode::KvRead(kr) => {
-                let (output_idx, idx_in_idx, seq_len_in_idx, trigger_rank) = (
+            IoNode::IndexedRangeRead(kr) => {
+                let (output_idx, idx_in_idx, len_in_idx, trigger_rank) = (
                     out_port(kr.output),
                     in_port(kr.idx),
                     in_port(kr.seq_len),
@@ -284,13 +284,13 @@ pub fn collect(
                 // appends two physical subtile axes inside each logical tile.
                 let physical_beats = physical_beats(&dims(&kr.tensor_shape_tiled));
                 let logical_bytes = format!("({physical_beats} * {bytes})");
-                c.start = format!("tagged KV {{idx_in_idx: {idx_in_idx}, seq_len_in_idx: {seq_len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: False, trigger_rank: {trigger_rank}}}", kr.row_offset);
+                c.start = format!("tagged IndexedRange {{idx_in_idx: {idx_in_idx}, len_in_idx: {len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: False, trigger_rank: {trigger_rank}}}", kr.row_offset);
                 c.base = format!("({} + {})", kr.bsv_base_byte, c.base);
                 c.transposed = kr.transposed_read;
                 c.file = kr.file_path_id.try_into().unwrap();
             }
-            IoNode::KvWrite(kw) => {
-                let (idx_in_idx, seq_len_in_idx, wdata_in_idx) =
+            IoNode::IndexedRangeWrite(kw) => {
+                let (idx_in_idx, len_in_idx, wdata_in_idx) =
                     (in_port(kw.idx), in_port(kw.seq_len), in_port(kw.wdata));
                 c.direction = write(wdata_in_idx);
                 assert!(kw.repeat_count > 0, "KVWrite repeat_count must be positive");
@@ -306,13 +306,13 @@ pub fn collect(
                 // stride fields are already bytes.
                 let physical_beats = physical_beats(&c.shape);
                 let logical_bytes = format!("({physical_beats} * {bytes})");
-                c.start = format!("tagged KV {{idx_in_idx: {idx_in_idx}, seq_len_in_idx: {seq_len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: True, trigger_rank: 0}}", kw.row_offset);
+                c.start = format!("tagged IndexedRange {{idx_in_idx: {idx_in_idx}, len_in_idx: {len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: True, trigger_rank: 0}}", kw.row_offset);
             }
         }
         let reader_tensor = match kind {
             IoNode::Linear(r) => Some(&r.tensor_shape_tiled),
             IoNode::Dynamic(r) => Some(&r.tensor_shape_tiled),
-            IoNode::KvRead(r) => Some(&r.tensor_shape_tiled),
+            IoNode::IndexedRangeRead(r) => Some(&r.tensor_shape_tiled),
             _ => None,
         };
         if let Some(tensor) = reader_tensor {
@@ -509,7 +509,7 @@ pub(crate) mod tests {
             vec![],
             true,
         );
-        let kr = nodes::KvCacheRead::new(
+        let kr = nodes::IndexedRangeReader::new(
             edge(),
             edge(),
             32,
@@ -524,7 +524,7 @@ pub(crate) mod tests {
             2,
             0,
         );
-        let kw = nodes::KvCacheWrite::new(
+        let kw = nodes::IndexedRangeWriter::new(
             edge(),
             edge(),
             65536,

@@ -34,11 +34,11 @@ import TestBase::*;
 //     now closed explicitly with standalone mkEndTokenInner messages, and the
 //     rules they have to satisfy are worth knowing, because both are
 //     conjunctions and neither is obvious:
-//       * mkKvCacheRead.handle_control_end_tokens (ReconfigurableIOUnit.bsv:1069)
+//       * mkIndexedRangeReader.handle_control_end_tokens (ReconfigurableIOUnit.bsv:1069)
 //         fires only when idx_msg AND seq_len_msg are BOTH Tag_EndToken. Close
 //         one channel and not the other and rg_input_ended is never set, so the
 //         unit never forwards its end token and simply idles forever.
-//       * mkKvCacheWrite needs all THREE channels: check_fully_ended is
+//       * mkIndexedRangeWriter needs all THREE channels: check_fully_ended is
 //         rg_control_ended (idx AND seq_len) && rg_wdata_ended (wdata).
 //     All three end-token tests failed on exactly this before the tokens were
 //     added, and pass with them. That is empirical, not inferred.
@@ -47,15 +47,15 @@ import TestBase::*;
 // ============================================================================
 // Tests for the KvCacheRead / KvCacheWrite IOUnit sub-units (Task 9).
 //
-// mkKvCacheReadRaggedBurstTest / mkKvCacheReadMultiTileBurstTest exercise
-// mkKvCacheRead standalone (manual datain/accept rule pairs against
+// mkIndexedRangeReaderRaggedBurstTest / mkIndexedRangeReaderMultiTileBurstTest exercise
+// mkIndexedRangeReader standalone (manual datain/accept rule pairs against
 // FIFOF#(ChannelMessageBits), matching test/SCU/Operators/DeparallelizeTest.bsv's
 // pattern -- mkConnection(FIFOF#(ChannelMessage), RecvCommit#(ChannelMessageBits))
 // has no matching Connectable instance in this bsc version).
 //
-// mkKvCacheWriteRepeatCountTest exercises mkKvCacheWrite standalone the same way.
+// mkIndexedRangeWriterRepeatCountTest exercises mkIndexedRangeWriter standalone the same way.
 //
-// mkKvCacheReadCreditGatingTest / mkKvCacheWriteCreditGatingTest exercise the
+// mkIndexedRangeReaderCreditGatingTest / mkIndexedRangeWriterCreditGatingTest exercise the
 // full mkReconfigurableIOUnit wrapper, since offchip_read/write_credit_wanted
 // only exist on that top-level interface.
 // ============================================================================
@@ -65,7 +65,7 @@ import TestBase::*;
 // the wire, and it is what both DUTs match on -- see
 // ReconfigurableIOUnit.bsv:1001-1004 ("nothing in this codebase ever
 // constructs Tag_Scalar. Match what's actually on the wire") and the identical
-// guard in mkKvCacheWrite. grep confirms src/ only ever *consumes* Tag_Scalar
+// guard in mkIndexedRangeWriter. grep confirms src/ only ever *consumes* Tag_Scalar
 // (ReconfigurableIOUnit.bsv:1251,1646) and never constructs it.
 //
 // This file originally sent Tag_Scalar, so start_request's inner
@@ -112,8 +112,8 @@ endfunction
 //   tile 3   (final):      st = 2 + 2 - 1 = 3, t_st = 0 + 2 = 2, et = 1
 // ============================================================================
 (* synthesize *)
-module mkKvCacheReadRaggedBurstTest(Test);
-    let kv_read <- mkKvCacheRead(0);
+module mkIndexedRangeReaderRaggedBurstTest(Test);
+    let kv_read <- mkIndexedRangeReader(0);
 
     FIFOF#(ChannelMessageBits) idxQ <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ <- mkSizedFIFOF(4);
@@ -143,10 +143,10 @@ module mkKvCacheReadRaggedBurstTest(Test);
     osh[6] = 1;
     osh[7] = 1;
 
-    KVReadCfg cfg = KVReadCfg{
+    IndexedRangeReadCfg cfg = IndexedRangeReadCfg{
         output_idx: 0,
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         tensor_shape: replicate(0),
         out_shape: osh,
         stride: replicate(0),
@@ -158,7 +158,7 @@ module mkKvCacheReadRaggedBurstTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig);
-        kv_read.set_new_config(tagged Valid (tagged Tag_KVRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
+        kv_read.set_new_config(tagged Valid (tagged Tag_IndexedRangeRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         didConfig <= True;
     endrule
 
@@ -229,8 +229,8 @@ endmodule
 // last tile of the very last burst.
 // ============================================================================
 (* synthesize *)
-module mkKvCacheReadMultiTileBurstTest(Test);
-    let kv_read <- mkKvCacheRead(0);
+module mkIndexedRangeReaderMultiTileBurstTest(Test);
+    let kv_read <- mkIndexedRangeReader(0);
 
     FIFOF#(ChannelMessageBits) idxQ <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ <- mkSizedFIFOF(4);
@@ -260,10 +260,10 @@ module mkKvCacheReadMultiTileBurstTest(Test);
     osh[6] = 2;
     osh[7] = 2;
 
-    KVReadCfg cfg = KVReadCfg{
+    IndexedRangeReadCfg cfg = IndexedRangeReadCfg{
         output_idx: 0,
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         tensor_shape: replicate(0),
         out_shape: osh,
         stride: replicate(0),
@@ -275,7 +275,7 @@ module mkKvCacheReadMultiTileBurstTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig);
-        kv_read.set_new_config(tagged Valid (tagged Tag_KVRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
+        kv_read.set_new_config(tagged Valid (tagged Tag_IndexedRangeRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         didConfig <= True;
     endrule
 
@@ -289,7 +289,7 @@ module mkKvCacheReadMultiTileBurstTest(Test);
 
     // Expected (st, et, t_st) per tile across 2 bursts of 4 (row-major over a
     // 2x2 grid, dim6 outer / dim7 inner), following dfsim kv_cache.rs +
-    // address_readers.rs::emit_dynamic_burst (see mkKvCacheReadRaggedBurstTest's
+    // address_readers.rs::emit_dynamic_burst (see mkIndexedRangeReaderRaggedBurstTest's
     // header for the formulas). Base walk st = [0,1,0,2] per burst; lt_stop = 0
     // and every tile is "in the last logical tile" (both active dims are inner),
     // trigger_rank = 0, req = (st 3, et 1, t_st 2).
@@ -364,8 +364,8 @@ endmodule
 // last ragged address was indistinguishable from the others.
 // ============================================================================
 (* synthesize *)
-module mkKvCacheReadRaggedStopBumpTest(Test);
-    let kv_read <- mkKvCacheRead(0);
+module mkIndexedRangeReaderRaggedStopBumpTest(Test);
+    let kv_read <- mkIndexedRangeReader(0);
 
     FIFOF#(ChannelMessageBits) idxQ <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ <- mkSizedFIFOF(4);
@@ -396,10 +396,10 @@ module mkKvCacheReadRaggedStopBumpTest(Test);
     osh[6] = 1;
     osh[7] = 1;
 
-    KVReadCfg cfg = KVReadCfg{
+    IndexedRangeReadCfg cfg = IndexedRangeReadCfg{
         output_idx: 0,
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         tensor_shape: replicate(0),
         out_shape: osh,
         stride: replicate(0),
@@ -411,7 +411,7 @@ module mkKvCacheReadRaggedStopBumpTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig);
-        kv_read.set_new_config(tagged Valid (tagged Tag_KVRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
+        kv_read.set_new_config(tagged Valid (tagged Tag_IndexedRangeRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         didConfig <= True;
     endrule
 
@@ -481,8 +481,8 @@ endmodule
 // fifth wdata tile NOT being accepted until a fresh request arrives.
 // ============================================================================
 (* synthesize *)
-module mkKvCacheWriteRepeatCountTest(Test);
-    let kv_write <- mkKvCacheWrite(0);
+module mkIndexedRangeWriterRepeatCountTest(Test);
+    let kv_write <- mkIndexedRangeWriter(0);
 
     FIFOF#(ChannelMessageBits) idxQ   <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ   <- mkSizedFIFOF(4);
@@ -519,9 +519,9 @@ module mkKvCacheWriteRepeatCountTest(Test);
         wdataAcceptCount <= wdataAcceptCount + 1;
     endrule
 
-    KVWriteCfg cfg = KVWriteCfg{
+    IndexedRangeWriteCfg cfg = IndexedRangeWriteCfg{
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         wdata_in_idx: 2,
         row_offset: 8,
         repeat_count: 2,
@@ -541,7 +541,7 @@ module mkKvCacheWriteRepeatCountTest(Test);
 
     mkAutoFSM(seq
         action
-            kv_write.set_new_config(tagged Valid (tagged Tag_KVWrite cfg));
+            kv_write.set_new_config(tagged Valid (tagged Tag_IndexedRangeWrite cfg));
         endaction
         delay(5); // let the init rule open the backing file
         action
@@ -629,8 +629,8 @@ endmodule
 // silently lost (wdata_msg is a plain Wire; unread, it is simply gone).
 // ============================================================================
 (* synthesize *)
-module mkKvCacheWriteLateRequestEndTokenTest(Test);
-    let kv_write <- mkKvCacheWrite(0);
+module mkIndexedRangeWriterLateRequestEndTokenTest(Test);
+    let kv_write <- mkIndexedRangeWriter(0);
 
     FIFOF#(ChannelMessageBits) idxQ   <- mkSizedFIFOF(4);
     FIFOF#(ChannelMessageBits) seqQ   <- mkSizedFIFOF(4);
@@ -665,9 +665,9 @@ module mkKvCacheWriteLateRequestEndTokenTest(Test);
     // file_path_id 92 is unmapped, so pathForId returns "" and $fopen cleanly
     // yields InvalidFile -- no repo file is touched (see task-9's note about
     // 0.hex). repeat_count=1: one logical tile per request.
-    KVWriteCfg cfg = KVWriteCfg{
+    IndexedRangeWriteCfg cfg = IndexedRangeWriteCfg{
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         wdata_in_idx: 2,
         row_offset: 8,
         repeat_count: 1,
@@ -687,7 +687,7 @@ module mkKvCacheWriteLateRequestEndTokenTest(Test);
 
     mkAutoFSM(seq
         action
-            kv_write.set_new_config(tagged Valid (tagged Tag_KVWrite cfg));
+            kv_write.set_new_config(tagged Valid (tagged Tag_IndexedRangeWrite cfg));
         endaction
         delay(5); // let the init rule run
         action
@@ -763,7 +763,7 @@ endmodule
 // True (after the whole ragged request has drained).
 // ============================================================================
 (* synthesize *)
-module mkKvCacheReadCreditGatingTest(Test);
+module mkIndexedRangeReaderCreditGatingTest(Test);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkFIFOF);
 
@@ -786,10 +786,10 @@ module mkKvCacheReadCreditGatingTest(Test);
     osh[6] = 1;
     osh[7] = 1;
 
-    KVReadCfg cfg = KVReadCfg{
+    IndexedRangeReadCfg cfg = IndexedRangeReadCfg{
         output_idx: 0,
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         tensor_shape: replicate(0),
         out_shape: osh,
         stride: replicate(0),
@@ -803,7 +803,7 @@ module mkKvCacheReadCreditGatingTest(Test);
 
     mkAutoFSM(seq
         action
-            dut.set_new_config(tagged Valid (tagged Tag_KVRead cfg), my_sid);
+            dut.set_new_config(tagged Valid (tagged Tag_IndexedRangeRead cfg), my_sid);
         endaction
         delay(5);
         action
@@ -822,7 +822,7 @@ module mkKvCacheReadCreditGatingTest(Test);
         action
             ins[1].enq(mkIdxTileInner(2, 0, 0, msg_id));
         endaction
-        // End-of-stream is now its own message, and mkKvCacheRead's
+        // End-of-stream is now its own message, and mkIndexedRangeReader's
         // handle_control_end_tokens (ReconfigurableIOUnit.bsv:1069) fires only
         // when idx_msg AND seq_len_msg are BOTH Tag_EndToken -- so both input
         // channels must be closed or rg_input_ended is never set, and the unit
@@ -861,7 +861,7 @@ endmodule
 // read-side test, but for offchip_write_credit_wanted/grant.
 // ============================================================================
 (* synthesize *)
-module mkKvCacheWriteCreditGatingTest(Test);
+module mkIndexedRangeWriterCreditGatingTest(Test);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) ins <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outs <- replicateM(mkFIFOF);
 
@@ -874,9 +874,9 @@ module mkKvCacheWriteCreditGatingTest(Test);
         dut.offchip_write_credit_grant(True);
     endrule
 
-    KVWriteCfg cfg = KVWriteCfg{
+    IndexedRangeWriteCfg cfg = IndexedRangeWriteCfg{
         idx_in_idx: 0,
-        seq_len_in_idx: 1,
+        len_in_idx: 1,
         wdata_in_idx: 2,
         row_offset: 4,
         repeat_count: 1,
@@ -889,7 +889,7 @@ module mkKvCacheWriteCreditGatingTest(Test);
 
     mkAutoFSM(seq
         action
-            dut.set_new_config(tagged Valid (tagged Tag_KVWrite cfg), my_sid);
+            dut.set_new_config(tagged Valid (tagged Tag_IndexedRangeWrite cfg), my_sid);
         endaction
         delay(5);
         action
@@ -909,7 +909,7 @@ module mkKvCacheWriteCreditGatingTest(Test);
             // This single-beat logical tile terminates at st=2.
             ins[2].enq(mkTileInner(256'h1234, 2, 0, msg_id));
         endaction
-        // mkKvCacheWrite gates all_outputs_end_token_dequeued on
+        // mkIndexedRangeWriter gates all_outputs_end_token_dequeued on
         // check_fully_ended = rg_control_ended && rg_wdata_ended, and those come
         // from two separate rules: handle_control_end_tokens needs idx AND
         // seq_len both Tag_EndToken, handle_wdata_end_token needs wdata too. So

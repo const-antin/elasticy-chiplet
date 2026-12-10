@@ -84,7 +84,7 @@ impl<'a> PushTranspose<'a> {
         let transposed_nodes = nodes
             .into_iter()
             .map(|mut node| {
-                // Sink nodes (e.g. OffChipStore, KvCacheWrite) have no outputs
+                // Sink nodes (e.g. OffChipStore, IndexedRangeWriter) have no outputs
                 // and need no transpose bookkeeping -- pass them through
                 // unchanged rather than dropping them. Filtering them out here
                 // previously deleted every zero-output node from the graph on

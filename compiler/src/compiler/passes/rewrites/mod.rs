@@ -1,7 +1,7 @@
 pub mod annotate_buffer_token_promotion;
 pub mod binarymap_to_append;
 pub mod broadcast_to_tree;
-pub mod contract_kv_cache;
+pub mod contract_indexed_range;
 pub mod eager_merge_to_tree;
 pub mod eliminate_singleton_broadcast;
 pub mod eliminate_streamify;

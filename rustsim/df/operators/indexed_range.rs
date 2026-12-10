@@ -20,10 +20,10 @@ use crate::compiler::{
     scalar::Scalar,
 };
 
-// --- KvCacheRead (2 inputs: idx, seq_len) --------------------------------
+// --- IndexedRangeReader (2 inputs: idx, seq_len) --------------------------------
 
 #[context_macro]
-pub struct KvCacheRead {
+pub struct IndexedRangeReader {
     label: Option<String>,
     idx: Receiver<Message>,
     seq_len: Receiver<Message>,
@@ -40,7 +40,7 @@ pub struct KvCacheRead {
     par_offset: usize,
 }
 
-impl KvCacheRead {
+impl IndexedRangeReader {
     pub fn new(
         idx: Receiver<Message>,
         seq_len: Receiver<Message>,
@@ -114,11 +114,11 @@ impl KvCacheRead {
     }
 }
 
-impl Context for KvCacheRead {
+impl Context for IndexedRangeReader {
     fn init(&mut self) {}
 
     fn run(&mut self) {
-        let tag = self.label.as_deref().unwrap_or("KvCacheRead");
+        let tag = self.label.as_deref().unwrap_or("IndexedRangeReader");
         // KV-cache tile shapes are always statically known, so the `Dynamic` fallback
         // extent is never exercised; see `AddressReaderRef`'s dfsim mapping for the
         // config-driven version used by non-fused readers.
@@ -198,10 +198,10 @@ impl Context for KvCacheRead {
     }
 }
 
-// --- KvCacheWrite (3 inputs: idx, seq_len, wdata) -------------------------
+// --- IndexedRangeWriter (3 inputs: idx, seq_len, wdata) -------------------------
 
 #[context_macro]
-pub struct KvCacheWrite {
+pub struct IndexedRangeWriter {
     label: Option<String>,
     idx: Receiver<Message>,
     seq_len: Receiver<Message>,
@@ -217,7 +217,7 @@ pub struct KvCacheWrite {
     scale_col: Option<usize>,
 }
 
-impl KvCacheWrite {
+impl IndexedRangeWriter {
     pub fn new(
         idx: Receiver<Message>,
         seq_len: Receiver<Message>,
@@ -287,7 +287,7 @@ impl KvCacheWrite {
     }
 }
 
-impl Context for KvCacheWrite {
+impl Context for IndexedRangeWriter {
     fn init(&mut self) {}
 
     fn run(&mut self) {
@@ -295,7 +295,7 @@ impl Context for KvCacheWrite {
         // the raw idx/seq_len/wdata streams even when they don't End in lockstep.
         // Each stream is drained independently (whichever has data is dequeued,
         // in no fixed order) and we quit once every stream has produced its own End.
-        let tag = self.label.as_deref().unwrap_or("KvCacheWrite");
+        let tag = self.label.as_deref().unwrap_or("IndexedRangeWriter");
         let mut idx_done = false;
         let mut seq_len_done = false;
         let mut wdata_done = false;
