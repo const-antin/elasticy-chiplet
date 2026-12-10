@@ -24,12 +24,32 @@ TEN_HOURS_SECS = 10 * 3600
 
 def ensure_step_tl_protos() -> None:
     proto_out = REPO_ROOT / "step_tl" / "src" / "proto"
-    if (proto_out / "ops_pb2.py").is_file():
-        return
     proto_dir = REPO_ROOT / "step_tl" / "step_perf_ir" / "proto"
     proto_out.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
+    # Prefer grpc_tools.protoc (modern libprotoc matching Python protobuf runtime)
+    # over an older system protoc (e.g. Ubuntu 22.04's 3.12).
+    has_grpc_protoc = (
+        subprocess.run(
+            [sys.executable, "-c", "import grpc_tools.protoc"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    )
+    if has_grpc_protoc:
+        cmd = [
+            sys.executable,
+            "-m",
+            "grpc_tools.protoc",
+            "-I.",
+            f"--python_out={proto_out}",
+            "graph.proto",
+            "ops.proto",
+            "datatype.proto",
+            "func.proto",
+        ]
+    else:
+        cmd = [
             "protoc",
             "--experimental_allow_proto3_optional",
             f"--python_out={proto_out}",
@@ -37,10 +57,8 @@ def ensure_step_tl_protos() -> None:
             "ops.proto",
             "datatype.proto",
             "func.proto",
-        ],
-        cwd=proto_dir,
-        check=True,
-    )
+        ]
+    subprocess.run(cmd, cwd=proto_dir, check=True)
 
 
 def run_cmd(cmd: list[str], *, env: dict[str, str], timeout: int, cwd: Path = REPO_ROOT) -> tuple[int, str]:
@@ -140,14 +158,14 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     # 2. Build pnr binary and export operator-dfsim/graph.json + OperatorConfigs.bsv
     rc, _ = run_cmd(
         ["cargo", "build", "--release", "--bin", "pnr", "-p", "hwsim"],
-        cwd=REPO_ROOT / "compiler",
+        cwd=REPO_ROOT / "hwsim",
         env=env,
         timeout=timeout,
     )
     if rc != 0:
         raise RuntimeError(f"cargo build pnr failed with exit code {rc}")
 
-    target_dir = Path(env.get("CARGO_TARGET_DIR", str(REPO_ROOT / "compiler" / "target")))
+    target_dir = Path(env.get("CARGO_TARGET_DIR", str(REPO_ROOT / "hwsim" / "target")))
     pnr_bin = target_dir / "release" / "pnr"
     step_dir = out_dir / "step"
     hwsim_dir = out_dir / "hwsim"
@@ -174,7 +192,7 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     rc, _ = run_cmd(
         [
             sys.executable,
-            str(REPO_ROOT / "hardware" / "sim" / "operators" / "run.py"),
+            str(REPO_ROOT / "elasticy" / "sim" / "operators" / "run.py"),
             str(graph_json),
             "--data-dir",
             str(step_dir),
@@ -268,7 +286,6 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env.setdefault("PYO3_USE_ABI3_FORWARD_COMPATIBILITY", "1")
-    env.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
     t0 = time.monotonic()
     try:
