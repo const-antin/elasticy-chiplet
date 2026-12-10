@@ -572,10 +572,12 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[1] = tagged Valid x.seq_len_in_idx;
             input_indices[2] = tagged Valid x.wdata_in_idx;
         end
+`ifndef RTL_FREEZE
         tagged Tag_AR_Const .x: begin
             // AR_Const: no input, 1 output (a config-literal constant)
             output_indices[0] = tagged Valid x.output_idx;
         end
+`endif
         tagged Tag_AddressStream .x: begin
             case (x.direction) matches
                 tagged Read .r: output_indices[0] = tagged Valid r.output_idx;
@@ -691,6 +693,7 @@ typedef enum {
     TOPK_MULTIHOT,
     ISEQUAL_U64,
     SUB_U64,
+    COLWISE_SUM_BF16,
     UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
@@ -790,7 +793,9 @@ Int#(32) ragged_file_path_id;
 // Emits `count` copies of a config-literal Tile, followed by an end token.
 // Used for compile-time metadata such as a Scan trip count without memory
 // requests. Select needs one copy per invocation per control context.
+`ifndef RTL_FREEZE
 typedef struct { LocalPortID output_idx; Tile value; UInt#(16) count; } AR_ConstCfg deriving (Bits, FShow, Eq);
+`endif
 typedef struct { LocalPortID output_idx; LocalPortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { LocalPortID output_idx; LocalPortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
@@ -857,7 +862,9 @@ typedef struct {
     Bool transposed;
     Int#(32) file_path_id;
     Vector#(8, Bool) ragged;
+`ifndef RTL_FREEZE
     Vector#(64, UInt#(32)) ragged_extents;
+`endif
     Maybe#(StopToken) write_advance_rank;
 } AddressStreamCfg deriving (Bits, FShow, Eq);
 
@@ -866,12 +873,17 @@ function AddressStreamCfg defaultAddressStreamCfg();
         start: tagged Self, shape: replicate(0), stride: replicate(0),
         base: 0, bits_per_beat: fromInteger(valueOf(SizeOf#(Tile))),
         scalar_metadata: False, transposed: False, file_path_id: 0, ragged: replicate(False),
-        ragged_extents: genWith(addressStreamDefaultExtent), write_advance_rank: tagged Invalid};
+`ifndef RTL_FREEZE
+        ragged_extents: genWith(addressStreamDefaultExtent),
+`endif
+        write_advance_rank: tagged Invalid};
 endfunction
 
+`ifndef RTL_FREEZE
 function UInt#(32) addressStreamDefaultExtent(Integer i);
     return fromInteger(i+1);
 endfunction
+`endif
 
 function Bool addressStreamReads(AddressStreamCfg cfg);
     return case (cfg.direction) matches
@@ -922,7 +934,9 @@ typedef union tagged {
     MetaDataGenCfg  Tag_MetaDataGen;
     KVReadCfg       Tag_KVRead;
     KVWriteCfg      Tag_KVWrite;
+`ifndef RTL_FREEZE
     AR_ConstCfg     Tag_AR_Const;
+`endif
     AddressStreamCfg Tag_AddressStream;
 `ifdef DAM_PHASED_CONFIG
     PhasedAddressStreamCfg Tag_PhasedAddressStream;
@@ -1034,6 +1048,9 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
         end
         default: supported = False;
     endcase
+`ifdef RTL_FREEZE
+    for (Integer d=0; d<8; d=d+1) supported = supported && !c.ragged[d];
+`endif
     return supported ? tagged Valid c : tagged Invalid;
 endfunction
 
@@ -1135,3 +1152,28 @@ typedef struct {
 // Plain bufferize only: not supported in combination with
 // accum/parallel/repeat/passthrough.
 function Bool isReleaseOnEndTokenRank(StopToken r) = (r == maxBound);
+
+// Freeze rejects arithmetic for which no implementation is delivered.
+function Bool supportedCUBinaryOpcode(Opcode op);
+ return op == ADD_BF16 || op == SUB_BF16 || op == MUL_BF16 || op == DIV_BF16 || op == ADD_U64 || op == SUB_U64 || op == ISEQUAL_U64;
+endfunction
+function Bool supportedCUUnaryOpcode(Opcode op);
+ return op == ROWWISE_SUM_BF16 || op == COLWISE_SUM_BF16 || op == ID || op == MULTIHOT_TO_U64 || op == U64_TO_MULTIHOT || op == MUL_CONST_U64 || op == TO_CONST_U64;
+endfunction
+function Bool supportedCUConfig(Maybe#(ReconfigurableComputeUnitConfig) cfg);
+ case (cfg) matches
+  tagged Valid (tagged Tag_UnaryMap .v): return supportedCUUnaryOpcode(v.opc);
+  tagged Valid (tagged Tag_BinaryMap .v): return supportedCUBinaryOpcode(v.opc);
+  // Accum is a first-input fold; its legacy init field is not applied.
+  tagged Valid (tagged Tag_Accum .v): return supportedCUBinaryOpcode(v.opc) && v.init == 0;
+  tagged Valid (tagged Tag_AccumBigTile .v): return supportedCUBinaryOpcode(v.opc);
+  default: return True;
+ endcase
+endfunction
+function Bool supportedMMUConfig(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
+ case (cfg) matches
+  tagged Invalid: return True;
+  tagged Valid (tagged Tag_BinaryMap .v): return v.opc == MATMUL_BF16 || v.opc == MATMUL_T_BF16;
+  default: return False;
+ endcase
+endfunction

@@ -10,6 +10,9 @@ import Configs::*;
 import SpecialFIFOs::*;
 import CommitIfc::*;
 import ALU::*;
+`ifdef PIPELINE_ALUS
+import PipelinedReduction::*;
+`endif
 import AccumBigTile::*;
 
 import Accum::*;
@@ -66,8 +69,15 @@ module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs,
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
+`ifdef RTL_FREEZE
+    , SharedALU shared_alu
+`endif
+`ifdef PIPELINE_ALUS
+    , BF16ReductionPort reduction
+`endif
 ) (ReconfigurableComputeUnit_IFC);
 
+`ifndef RTL_FREEZE
     // NOTE: BSV interface methods are single-ported resources. Since we feed
     // `compute_binary` into multiple operators, we instantiate separate ALUs
     // to avoid "needs more than 1 ports" elaboration errors.
@@ -75,16 +85,39 @@ module mkReconfigurableComputeUnit#(
     ALU alu_unary <- mkALU();
     ALU alu_binary <- mkALU();
     ALU alu_accumbigtile <- mkALU();
+`endif
     PulseWire reconfiguring <- mkPulseWire;
 
     // Operators (always instantiated; config selects which one is active)
     let row_wise_append <- mkRowWiseAppend(id);
     let col_wise_append <- mkColWiseAppend(id);
     let tiledretilestreamify <- mkTiledRetileStreamify(id);
+`ifdef RTL_FREEZE
+    function ActionValue#(Tile) unaryCompute(Tile x, Opcode op);
+        return shared_alu.compute(x,0,op);
+    endfunction
+    Vector#(4,Wire#(Bool)) alu_requests <- replicateM(mkDWire(False));
+    rule advertise_arithmetic;
+        shared_alu.request(alu_requests[0] || alu_requests[1] || alu_requests[2] || alu_requests[3]);
+    endrule
+    let accum <- mkAccum(shared_alu.compute, id, alu_requests[0]);
+    let accumbigtile <- mkAccumBigTile(shared_alu.compute, id, alu_requests[1]);
+    let unarymap <- mkUnaryMap(unaryCompute, id, alu_requests[2]
+`ifdef PIPELINE_ALUS
+        , reduction
+`endif
+    );
+    let binarymap <- mkBinaryMap(shared_alu.compute, id, alu_requests[3]);
+`else
     let accum <- mkAccum(alu_accum.compute_binary, id);
     let accumbigtile <- mkAccumBigTile(alu_accumbigtile.compute_binary, id);
-    let unarymap <- mkUnaryMap(alu_unary.compute_unary, id);
+    let unarymap <- mkUnaryMap(alu_unary.compute_unary, id
+`ifdef PIPELINE_ALUS
+        , reduction
+`endif
+    );
     let binarymap <- mkBinaryMap(alu_binary.compute_binary, id);
+`endif
 
     // Logical -> physical port selectors (MetaUnit-style)
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));

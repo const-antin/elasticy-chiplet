@@ -51,7 +51,9 @@ function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(Recon
     actionvalue
         Maybe#(AddressStreamCfg) result = normalizeAddressStreamCfg(oldCfg);
         Bool literal = case (oldCfg) matches
+`ifndef RTL_FREEZE
             tagged Tag_AR_Const .*: True;
+`endif
             default: False;
         endcase;
         if (!isValid(result) && !literal)
@@ -78,7 +80,9 @@ function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(Recon
                     Int#(32) newline <- $fgetc(f);
                     if (newline == 13) newline <- $fgetc(f);
                     if (newline != 10 && newline != -1) $fatal(1, "Malformed ragged extent line");
+`ifndef RTL_FREEZE
                     c.ragged_extents[i] = unpack(value);
+`endif
                 end
             end
             $fclose(f);

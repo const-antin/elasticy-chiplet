@@ -26,8 +26,15 @@ endinterface
 
 module mkBinaryMap#(
     // Interface to ALU
+`ifdef RTL_FREEZE
+    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+`else
     function Tile compute_binary(Tile x, Tile y, Opcode opc),
+`endif
     Bit#(4) stage_position
+`ifdef RTL_FREEZE
+    , Wire#(Bool) alu_requested
+`endif
     ) (BinaryMap_IFC);
 
     Vector#(2, Wire#(ChannelMessage)) input_messages <- replicateM(mkWire);
@@ -43,6 +50,14 @@ module mkBinaryMap#(
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+
+`ifdef RTL_FREEZE
+    rule request_arithmetic (!reconfiguring && configured == CONFIGURED);
+        if (input_messages[0].body matches tagged Tag_Data {.a,.sa,.la} &&& a matches tagged Tag_Tile .x
+            &&& input_messages[1].body matches tagged Tag_Data {.b,.sb,.lb} &&& b matches tagged Tag_Tile .y)
+            alu_requested <= True;
+    endrule
+`endif
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_messages[0].body matches tagged Tag_Data .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Data .inner_tuple2) begin
@@ -63,7 +78,11 @@ module mkBinaryMap#(
             end
 
             if (data1 matches tagged Tag_Tile .tile1 &&& data2 matches tagged Tag_Tile .tile2) begin
+                `ifdef RTL_FREEZE
+                let out <- compute_binary(tile1, tile2, opc);
+`else
                 let out = compute_binary(tile1, tile2, opc);
+`endif
                 let out_st = tokens_from_input_1 ? st2 : st1;
                 // Select marks the final scan iteration on its loop-carried input.
                 // Preserve that logical boundary while taking physical st from

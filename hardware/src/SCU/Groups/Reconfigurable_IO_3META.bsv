@@ -52,6 +52,7 @@ interface ReconfigurableIO_3META;
     method Action write_config(ReconfigurableIO_3META_Config cfg, Bool ready);
     method Action start();
     method Bool is_finished();
+    method Bool error;
 
     (* always_ready *)
     method Bool offchip_read_credit_wanted();
@@ -456,7 +457,9 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     // (Defined after attach_out/accept_deq: bsc requires rules named in a
     // preempts pragma -- other than the one it annotates -- to already be
     // textually defined at that point.)
+`ifndef SYNTHESIS
     (* descending_urgency = "apply_scheduler_config, dbg_done_status" *)
+`endif
     // The always-enabled credit snapshot reads the address engine's config.
     // Configuration must win their conflict or the snapshot starves it forever.
     (* preempts = "apply_scheduler_config, (snapshot_credit_wants, attach_out, accept_deq)" *)
@@ -500,6 +503,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         location_locked <= True;
         scheduler.start();
     endmethod
+    method Bool error = io1.error;
     method Bool is_finished() = transport_idle_wire && scheduler.is_finished();
 
     method Action transport_idle(Bool idle);

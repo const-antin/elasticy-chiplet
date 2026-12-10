@@ -310,6 +310,11 @@ def main():
         if args.transport_mode != 'hybrid' or not hierarchical:
             parser.error('Streaming setup currently requires hierarchical hybrid transport')
         inputs['streaming_setup'] = True
+    pipeline_alus = os.environ.get('DAM_PIPELINE_ALUS', '0')
+    if pipeline_alus not in ('0', '1'):
+        parser.error('DAM_PIPELINE_ALUS must be 0 or 1')
+    if pipeline_alus == '1':
+        inputs['pipeline_alus'] = True
     ramulator_root = None
     if os.environ.get('DAM_IO_RAMULATOR') == '1':
         if args.cache_memory or args.l2_node or (design and design.mode != 'chiplet'):
@@ -494,9 +499,11 @@ def main():
             common += ['-D', 'RAMULATOR_IO', '-D', 'DAM_CREDIT_ONLY_MEMORY']
     if streaming_setup == '1':
         common += ['-D', 'HYBRID_STREAMING_SETUP']
+    if pipeline_alus == '1':
+        common += ['-D', 'PIPELINE_ALUS']
     if args.transport_mode == 'hybrid':
-        common += ['-D', 'HYBRID_VC', '-D',
-                   f'HYBRID_BOUNDARY_EXTRA_SLOTS={1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency}']
+        extra_slots = (1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency) if streaming_setup == '1' else 2*args.boundary_pipeline_latency
+        common += ['-D', 'HYBRID_VC', '-D', f'HYBRID_BOUNDARY_EXTRA_SLOTS={extra_slots}']
     if args.composed_service:
         name='DamUpperNode' if args.composed_service=='upper' else 'DamMemoryNode'
         source=ROOT/(name+'.bsv');top='mk'+name

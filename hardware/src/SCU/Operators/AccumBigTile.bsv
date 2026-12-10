@@ -31,8 +31,15 @@ typedef enum {
 
 module mkAccumBigTile#(
     // Interface to ALU
+`ifdef RTL_FREEZE
+    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+`else
     function Tile compute_binary(Tile x, Tile y, Opcode opc),
+`endif
     Bit#(4) stage_position
+`ifdef RTL_FREEZE
+    , Wire#(Bool) alu_requested
+`endif
     ) (AccumBigTile_IFC);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -62,6 +69,14 @@ module mkAccumBigTile#(
     Wire#(Bool) input_from_pmu_used_a <- mkDWire(False);
     Wire#(Bool) input_from_pmu_used_b <- mkDWire(False);
 
+`ifdef RTL_FREEZE
+    rule request_arithmetic (!reconfiguring && configured == CONFIGURED && state == AccumBigTile_Accum);
+        if (input_from_ext matches tagged Valid .a &&& a.body matches tagged Tag_Data {.ad,.as_,.al} &&& ad matches tagged Tag_Tile .x
+            &&& input_from_pmu matches tagged Valid .b &&& b.body matches tagged Tag_Data {.bd,.bs,.bl} &&& bd matches tagged Tag_Tile .y)
+            alu_requested <= True;
+    endrule
+`endif
+
     rule compute if (configured == CONFIGURED && !reconfiguring);
         if (input_from_ext matches tagged Valid .cur &&& state == AccumBigTile_Fill) begin
             if (cur.body matches tagged Tag_Data .inner_tuple) begin
@@ -89,7 +104,11 @@ module mkAccumBigTile#(
             input_from_pmu matches tagged Valid .acc &&&
             state == AccumBigTile_Accum) begin
             if (cur.body matches tagged Tag_Data .cur_inner &&& acc.body matches tagged Tag_Data .acc_inner) begin
+                `ifdef RTL_FREEZE
+                let out <- compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
+`else
                 let out = compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
+`endif
 
                 let st = tpl_2(cur_inner);
                 if (st >= rank) begin

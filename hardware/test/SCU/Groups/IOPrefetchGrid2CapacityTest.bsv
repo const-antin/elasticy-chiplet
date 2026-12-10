@@ -1,5 +1,6 @@
 import SpecialFIFOs::*;
 import NeighborInterconnect::*;
+import SynthNeighborMesh::*;
 import ModernHeteroSystemImports::*;
 import Assert::*;
 import PMUSpillPort::*;

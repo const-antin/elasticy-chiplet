@@ -14,8 +14,8 @@ import HybridVCRegisteredBoundary::*;
 interface HybridRegisteredEdge;
     interface Put#(HybridDataFlit) data_in;
     interface SendCommit#(HybridDataFlit) data_out;
-    interface Vector#(3,Put#(HybridControl)) control_in;
-    interface Vector#(3,SendCommit#(HybridControl)) control_out;
+    interface Vector#(3,Put#(HybridControlWord)) control_in;
+    interface Vector#(3,SendCommit#(HybridControlWord)) control_out;
     method Action permissions(Bit#(4) mask);
     method Action feedback_in(Bit#(TAdd#(HybridDataVCs,3)) mask);
     method Bit#(TAdd#(HybridDataVCs,3)) feedback_out;
@@ -46,8 +46,8 @@ module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
                 (control_available[c] != 0 || feedback[valueOf(HybridDataVCs)+c] == 1));
         physical.control_permissions.put(mask);
     endrule
-    Vector#(3,Put#(HybridControl)) ci = newVector;
-    Vector#(3,SendCommit#(HybridControl)) co = newVector;
+    Vector#(3,Put#(HybridControlWord)) ci = newVector;
+    Vector#(3,SendCommit#(HybridControlWord)) co = newVector;
     for (Integer c=0; c<3; c=c+1) begin
         rule account_control;
             Bool inc = feedback[valueOf(HybridDataVCs)+c] == 1;
@@ -60,26 +60,26 @@ module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
         endrule
         if (valueOf(HybridBoundaryControlExtra) == 0) begin
             ci[c] = interface Put;
-                method Action put(HybridControl value);
+                method Action put(HybridControlWord value);
                     physical.control_in[c].enq(value);
                     control_received[c].send;
                 endmethod
             endinterface;
         end else begin
-            FIFOF#(HybridControl) buffer <- mkSizedFIFOF(valueOf(HybridBoundaryControlExtra));
+            FIFOF#(HybridControlWord) buffer <- mkSizedFIFOF(valueOf(HybridBoundaryControlExtra));
             rule drain_control;
                 physical.control_in[c].enq(buffer.first);
                 buffer.deq;
             endrule
             ci[c] = interface Put;
-                method Action put(HybridControl value);
+                method Action put(HybridControlWord value);
                     buffer.enq(value);
                     control_received[c].send;
                 endmethod
             endinterface;
         end
         co[c] = interface SendCommit;
-            method HybridControl dataout = physical.control_out[c].dataout;
+            method HybridControlWord dataout = physical.control_out[c].dataout;
             method Action ack;
                 physical.control_out[c].ack;
                 control_sent[c].send;

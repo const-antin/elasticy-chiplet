@@ -27,9 +27,11 @@ endinterface
 
 // Composition adds no payload or management FIFO. Existing bounded component
 // queues are connected directly; bindings are ACKed only when applied.
-module mkOrdinaryHybridVCNodeWithSetup#(Location here, OrdinaryHybridSetupNode#(pending_capacity) setup)
+module mkOrdinaryHybridVCNodeWithSetupAndPhase#(Integer phase, Location here, OrdinaryHybridSetupNode#(pending_capacity) setup)
     (OrdinaryHybridVCNode#(pending_capacity));
-    OrdinaryHybridVCRouterCore router <- mkOrdinaryHybridVCRouterCore(here);
+    OrdinaryHybridVCRouterCore router;
+    if (phase%2==0) router <- mkOrdinaryHybridVCRouterCore(here);
+    else router <- mkOrdinaryHybridVCRouterBypassCore(here);
     OrdinaryHybridControlRouter management <- mkOrdinaryHybridControlRouter(here);
     Vector#(3, Wire#(Bit#(4))) endpoint_ready <- replicateM(mkDWire(0));
     for(Integer c=0;c<3;c=c+1) begin
@@ -48,7 +50,7 @@ module mkOrdinaryHybridVCNodeWithSetup#(Location here, OrdinaryHybridSetupNode#(
     end
     rule apply_binding;
         let update=setup.binding_update.dataout;
-        router.set_binding(update.incoming,update.vc,update.binding);
+        router.set_binding(update.incoming,update.vc,update.change);
         setup.binding_update.ack;
     endrule
     Vector#(3, Put#(Bit#(4))) permission_ports=newVector;
@@ -66,6 +68,14 @@ module mkOrdinaryHybridVCNodeWithSetup#(Location here, OrdinaryHybridSetupNode#(
     interface endpoint_permissions=permission_ports;
     interface source_commands=setup.source_commands;
     interface source_events=setup.source_events;
+endmodule
+
+// Compatibility constructor for isolated routers and explicitly pipelined nodes.
+// Mesh compositions use WithSetupAndPhase and alternate phase on adjacent nodes.
+module mkOrdinaryHybridVCNodeWithSetup#(Location here, OrdinaryHybridSetupNode#(pending_capacity) setup)
+    (OrdinaryHybridVCNode#(pending_capacity));
+    let node <- mkOrdinaryHybridVCNodeWithSetupAndPhase(0,here,setup);
+    return node;
 endmodule
 
 module mkOrdinaryHybridVCNode#(Location here)(OrdinaryHybridVCNode#(pending_capacity))

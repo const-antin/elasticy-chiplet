@@ -8,7 +8,6 @@ import CommitIfc::*;
 import Types::*;
 import Parameters::*;
 import HybridVCTypes::*;
-
 typedef TAdd#(4, 5) HybridControlPorts;
 
 // Separate bounded networks, not merely priority tags in a shared FIFO.
@@ -17,8 +16,8 @@ typedef TAdd#(4, 5) HybridControlPorts;
 interface OrdinaryHybridControlPlane;
     // Optional once before enqueuing control; constructor remains the fallback.
     method Action set_location(Location location);
-    interface Vector#(4, FIFOF#(HybridControl)) mesh_in;
-    interface Vector#(4, SendCommit#(HybridControl)) mesh_out;
+    interface Vector#(4, FIFOF#(HybridControlWord)) mesh_in;
+    interface Vector#(4, SendCommit#(HybridControlWord)) mesh_out;
     interface Vector#(5, FIFOF#(HybridControl)) local_in;
     interface Vector#(5, SendCommit#(HybridControl)) local_out;
     // Supply permission masks every cycle; omitted calls permit no transfer.
@@ -39,7 +38,7 @@ function UInt#(32) ordinary_hybridControlPort(HybridControl f);
     case (f.tag)
         HGrant, HFenceResponse, HCloseResponse, HEndpointResponse:
             port = zeroExtend(f.key.source_port);
-        HFenceRequest, HCloseRequest, HEndpointRequest, HInitialMode, HEndpointTerminate:
+        HEndpointRequest, HInitialMode, HEndpointTerminate:
             port = zeroExtend(f.key.target_port.pid);
         default: port = 4;
     endcase
@@ -51,11 +50,11 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
     Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
     Location here=fromMaybe(initial_location,relocated);
     staticAssert(valueOf(HybridControlDepth) >= 2, "Hybrid control queues need depth >= 2 for sustained service");
-    Vector#(HybridControlPorts, FIFOF#(HybridControl)) queues <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
-    Vector#(HybridControlPorts, RWire#(HybridControl)) heads <- replicateM(mkRWire);
+    Vector#(HybridControlPorts, FIFOF#(HybridControlPayload)) queues <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
+    Vector#(HybridControlPorts, RWire#(HybridControlPayload)) heads <- replicateM(mkRWire);
     Vector#(HybridControlPorts, Vector#(HybridControlPorts, Wire#(Bool))) eligible <- replicateM(replicateM(mkDWire(False)));
     Vector#(HybridControlPorts, RWire#(UInt#(4))) chosen <- replicateM(mkRWire);
-    Vector#(HybridControlPorts, RWire#(HybridControl)) outputs <- replicateM(mkRWire);
+    Vector#(HybridControlPorts, RWire#(HybridControlPayload)) outputs <- replicateM(mkRWire);
     Vector#(HybridControlPorts, PulseWire) accepted <- replicateM(mkPulseWire);
     Vector#(4, PulseWire) mesh_dequeued <- replicateM(mkPulseWire);
     Vector#(HybridControlPorts, Reg#(UInt#(4))) turn <- replicateM(mkReg(0));
@@ -63,12 +62,13 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
     Wire#(Bit#(5)) local_permissions <- mkDWire(0);
     for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1) begin
         rule snapshot;
-            let f = queues[i].first;
+            let word = queues[i].first;
+            HybridControl f = unpack(zeroExtend(word));
             UInt#(32) source_port = zeroExtend(f.key.source_port);
             UInt#(32) target_port = zeroExtend(f.key.target_port.pid);
-            if (source_port >= fromInteger(valueOf(MaxEndpointPorts)) || target_port >= fromInteger(valueOf(MaxEndpointPorts))) begin
-                $display("FATAL hybrid control endpoint port outside endpoint address range"); $finish(1);
-            end else heads[i].wset(f);
+            if (source_port >= 4 || target_port >= 4) begin
+                $display("FATAL hybrid control endpoint port outside four-port unit"); $finish(1);
+            end else heads[i].wset(word);
         endrule
         rule dequeue;
             Bool take = False;
@@ -85,7 +85,7 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
         for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1) begin
             rule candidate;
                 let head = heads[i].wget;
-                let f = fromMaybe(?, head);
+                HybridControl f = unpack(zeroExtend(fromMaybe(?, head)));
                 let route = hybridControlRoute(here, f.target, f.target_upper, reverse_path);
                 Bool can_take = False;
                 if (o < valueOf(4))
@@ -107,31 +107,67 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
             if (candidates != 0) chosen[o].wset(countZerosLSB(candidates));
         endrule
         rule select_payload (chosen[o].wget matches tagged Valid .index);
-            Vector#(HybridControlPorts, HybridControl) values = newVector;
+            Vector#(HybridControlPorts, HybridControlPayload) values = newVector;
             for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1) values[i] = fromMaybe(?, heads[i].wget);
             outputs[o].wset(values[index]);
         endrule
         rule rotate (accepted[o] &&& chosen[o].wget matches tagged Valid .index);
-            turn[o] <= index == fromInteger(valueOf(HybridControlPorts)-1) ? 0 : index + 1;
+            turn[o] <= index == fromInteger(valueOf(HybridControlPorts) - 1) ? 0 : index + 1;
         endrule
     end
-    Vector#(HybridControlPorts, SendCommit#(HybridControl)) sends = newVector;
+    Vector#(HybridControlPorts, SendCommit#(HybridControlPayload)) sends = newVector;
     for (Integer o = 0; o < valueOf(HybridControlPorts); o = o + 1)
         sends[o] = interface SendCommit;
-            method HybridControl dataout if (isValid(outputs[o].wget));
+            method HybridControlPayload dataout if (isValid(outputs[o].wget));
                 return fromMaybe(?, outputs[o].wget);
             endmethod
             method Action ack;
                 accepted[o].send;
             endmethod
         endinterface;
+    // Strip only the reserved external padding. Meaningful encoded bits
+    // remain opaque through storage and arbitration, with no tag repacking.
+    Vector#(4, FIFOF#(HybridControlWord)) mesh_queues = newVector;
+    Vector#(4, SendCommit#(HybridControlWord)) mesh_sends = newVector;
+    for (Integer p=0; p<valueOf(4); p=p+1) begin
+        mesh_queues[p] = interface FIFOF;
+            method Action enq(HybridControlWord value); queues[p].enq(truncate(value)); endmethod
+            method HybridControlWord first = zeroExtend(queues[p].first);
+            method Action deq; queues[p].deq; endmethod
+            method Action clear; queues[p].clear; endmethod
+            method Bool notEmpty = queues[p].notEmpty;
+            method Bool notFull = queues[p].notFull;
+        endinterface;
+        mesh_sends[p] = interface SendCommit;
+            method HybridControlWord dataout = zeroExtend(sends[p].dataout);
+            method Action ack; sends[p].ack; endmethod
+        endinterface;
+    end
+    // Decode only at controller-local ports; transit payloads stay opaque.
+    Vector#(5, FIFOF#(HybridControl)) local_queues = newVector;
+    Vector#(5, SendCommit#(HybridControl)) local_sends = newVector;
+    for (Integer p=0; p<5; p=p+1) begin
+        Integer lp = p + valueOf(4);
+        local_queues[p] = interface FIFOF;
+            method Action enq(HybridControl value); queues[lp].enq(truncate(pack(value))); endmethod
+            method HybridControl first = unpack(zeroExtend(queues[lp].first));
+            method Action deq; queues[lp].deq; endmethod
+            method Action clear; queues[lp].clear; endmethod
+            method Bool notEmpty = queues[lp].notEmpty;
+            method Bool notFull = queues[lp].notFull;
+        endinterface;
+        local_sends[p] = interface SendCommit;
+            method HybridControl dataout = unpack(zeroExtend(sends[lp].dataout));
+            method Action ack; sends[lp].ack; endmethod
+        endinterface;
+    end
     method Action set_location(Location location) if(!isValid(relocated));
         relocated<=tagged Valid location;
     endmethod
-    interface mesh_in = take(queues);
-    interface local_in = drop(queues);
-    interface mesh_out = take(sends);
-    interface local_out = drop(sends);
+    interface mesh_in = mesh_queues;
+    interface local_in = local_queues;
+    interface mesh_out = mesh_sends;
+    interface local_out = local_sends;
     method Action mesh_ready(Bit#(4) mask); mesh_permissions <= mask; endmethod
     method Action local_ready(Bit#(5) mask); local_permissions <= mask; endmethod
     method Bit#(4) mesh_returned;

@@ -11,7 +11,12 @@ import SpecialFIFOs::*;
 import CommitIfc::*;
 import Types::*;
 import BinaryMap::*;
+`ifndef RTL_FREEZE
 import GemmNode::*;
+`endif
+`ifdef PIPELINE_ALUS
+import PipelinedMatmulMap::*;
+`endif
 
 typedef enum {
     BinaryMap_Selected,
@@ -24,6 +29,20 @@ typedef enum {
 `define DEBUG_RECONFIGURABLEMATMULUNIT 0
 `define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEMATMULUNIT != 0 ? $display args : noAction)
 
+`ifdef RTL_FREEZE
+// Combinational golden reference for arithmetic regressions (and used when
+// RTL_FREEZE is built without PIPELINE_ALUS).
+(* noinline *)
+function Tile gemmTile(Tile a, Tile b, Bool transposeB);
+ Tile transposed = 0;
+ for (Integer i=0;i<16;i=i+1)
+  for (Integer j=0;j<16;j=j+1) begin
+   Bit#(16) lane = b[(j*16+i)*16+15:(j*16+i)*16];
+   transposed[(i*16+j)*16+15:(i*16+j)*16] = lane;
+  end
+ return matmul_t_tile(a, transposeB ? b : transposed);
+endfunction
+`else
 module mkMatmulALU(ALU);
     method Tile compute_unary(Tile x, Opcode opc);
         return ?;
@@ -32,7 +51,8 @@ module mkMatmulALU(ALU);
     method Tile compute_binary(Tile x, Tile y, Opcode opc);
         return ?;
     endmethod
-endmodule 
+endmodule
+`endif
 
 interface ReconfigurableMatmulUnit;
     method Action set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
@@ -47,11 +67,28 @@ module mkReconfigurableMatmulUnit#(
     Bit#(4) id
 ) (ReconfigurableMatmulUnit);
 
-    ALU alu <- mkMatmulALU();
+`ifndef RTL_FREEZE
     ALU gemm_prod_alu <- mkALU();
     ALU gemm_acc_alu  <- mkALU();
+`endif
     PulseWire reconfiguring <- mkPulseWire;
 
+`ifdef PIPELINE_ALUS
+    let binarymap <- mkPipelinedMatmulMap;
+`elsif RTL_FREEZE
+    function ActionValue#(Tile) computeGemm(Tile a, Tile b, Opcode op);
+        actionvalue
+            return gemmTile(a, b, op == MATMUL_T_BF16);
+        endactionvalue
+    endfunction
+    Wire#(Bool) unused_demand <- mkDWire(False);
+    let binarymap <- mkBinaryMap(computeGemm, id, unused_demand);
+`else
+    ALU alu <- mkMatmulALU();
+    let binarymap <- mkBinaryMap(alu.compute_binary, id);
+`endif
+
+`ifndef RTL_FREEZE
     function Tile gemm_product(Tile a, Tile b);
         return gemm_prod_alu.compute_binary(a, b, MUL_BF16);
     endfunction
@@ -61,8 +98,8 @@ module mkReconfigurableMatmulUnit#(
     endfunction
 
     // Operators (always instantiated; config selects which one is active)
-    let binarymap <- mkBinaryMap(alu.compute_binary, id);
     let gemmnode <- mkGemmNode(gemm_product, gemm_accum, id);
+`endif
 
     // Logical->physical selectors (MetaUnit-style)
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
@@ -106,16 +143,22 @@ module mkReconfigurableMatmulUnit#(
         // BinaryMap: logical 0,1
         if (demuxed_inputs[0] matches tagged Valid .m) begin
             binarymap.recv[0].datain(m);
+`ifndef RTL_FREEZE
             gemmnode.recv_a.datain(m);
+`endif
         end
         if (demuxed_inputs[1] matches tagged Valid .m) begin
             binarymap.recv[1].datain(m);
+`ifndef RTL_FREEZE
             gemmnode.recv_b.datain(m);
+`endif
         end
+`ifndef RTL_FREEZE
         // GemmNode: logical 2 (C input)
         if (demuxed_inputs[2] matches tagged Valid .m) begin
             gemmnode.recv_c.datain(m);
         end
+`endif
     endrule
 
     function Maybe#(Tuple2#(ChannelMessageBits, Action)) findOutput(Integer i);
@@ -123,6 +166,7 @@ module mkReconfigurableMatmulUnit#(
         if (i == 0) begin
             if (binarymap.send.dataout() matches tagged Valid .v)
                 r = tagged Valid tuple2(pack(v), binarymap.send.ack);
+`ifndef RTL_FREEZE
             else if (gemmnode.send_a.dataout() matches tagged Valid .v)
                 r = tagged Valid tuple2(pack(v), gemmnode.send_a.ack);
         end else if (i == 1) begin
@@ -131,6 +175,7 @@ module mkReconfigurableMatmulUnit#(
         end else if (i == 2) begin
             if (gemmnode.send_c.dataout() matches tagged Valid .v)
                 r = tagged Valid tuple2(pack(v), gemmnode.send_c.ack);
+`endif
         end
         return r;
     endfunction
@@ -207,9 +252,14 @@ module mkReconfigurableMatmulUnit#(
 
     rule dequeue_inputs if (!reconfiguring);
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
+`ifndef RTL_FREEZE
         deq_from[0] = binarymap.recv[0].accept || gemmnode.recv_a.accept;
         deq_from[1] = binarymap.recv[1].accept || gemmnode.recv_b.accept;
         deq_from[2] = gemmnode.recv_c.accept;
+`else
+        deq_from[0] = binarymap.recv[0].accept;
+        deq_from[1] = binarymap.recv[1].accept;
+`endif
 
         Vector#(NUM_PORTS, Bool) to_deq = replicate(False);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
@@ -240,21 +290,30 @@ module mkReconfigurableMatmulUnit#(
         case (cfg) matches
             tagged Valid (tagged Tag_BinaryMap .bm_cfg): begin
                 binarymap.set_new_config_raw(tagged Valid bm_cfg);
+`ifndef RTL_FREEZE
                 gemmnode.set_new_config_raw(tagged Invalid);
+`endif
             end
             tagged Valid (tagged Tag_GemmNode .gn_cfg): begin
                 binarymap.set_new_config_raw(tagged Invalid);
+`ifndef RTL_FREEZE
                 gemmnode.set_new_config_raw(tagged Valid gn_cfg);
+`endif
             end
             default: begin
                 binarymap.set_new_config_raw(tagged Invalid);
+`ifndef RTL_FREEZE
                 gemmnode.set_new_config_raw(tagged Invalid);
+`endif
             end
         endcase
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
         return binarymap.all_outputs_end_token_dequeued()
-            && gemmnode.all_outputs_end_token_dequeued();
+`ifndef RTL_FREEZE
+            && gemmnode.all_outputs_end_token_dequeued()
+`endif
+            ;
     endmethod
 endmodule 

@@ -109,9 +109,11 @@ endinterface
 
 // Composition adds no payload or management FIFO. Existing bounded component
 // queues are connected directly; bindings are ACKed only when applied.
-module mkHybridVCNodeWithSetup#(Location here, HybridSetupNode#(pending_capacity) setup)
+module mkHybridVCNodeWithSetupAndPhase#(Integer phase, Location here, HybridSetupNode#(pending_capacity) setup)
     (HybridVCNode#(pending_capacity));
-    HybridVCRouterCore router <- mkHybridVCRouterCore(here);
+    HybridVCRouterCore router;
+    if (phase%2==0) router <- mkHybridVCRouterCore(here);
+    else router <- mkHybridVCRouterBypassCore(here);
     HybridControlRouter management <- mkHybridControlRouter(here);
     Vector#(3, Wire#(Bit#(4))) endpoint_ready <- replicateM(mkDWire(0));
     for(Integer c=0;c<3;c=c+1) begin
@@ -130,7 +132,7 @@ module mkHybridVCNodeWithSetup#(Location here, HybridSetupNode#(pending_capacity
     end
     rule apply_binding;
         let update=setup.binding_update.dataout;
-        router.set_binding(update.incoming,update.vc,update.binding);
+        router.set_binding(update.incoming,update.vc,update.change);
         setup.binding_update.ack;
     endrule
     Vector#(3, Put#(Bit#(4))) permission_ports=newVector;
@@ -150,6 +152,14 @@ module mkHybridVCNodeWithSetup#(Location here, HybridSetupNode#(pending_capacity
     interface source_events=setup.source_events;
 endmodule
 
+// Compatibility constructor for isolated routers and explicitly pipelined nodes.
+// Mesh compositions use WithSetupAndPhase and alternate phase on adjacent nodes.
+module mkHybridVCNodeWithSetup#(Location here, HybridSetupNode#(pending_capacity) setup)
+    (HybridVCNode#(pending_capacity));
+    let node <- mkHybridVCNodeWithSetupAndPhase(0,here,setup);
+    return node;
+endmodule
+
 module mkHybridVCNode#(Location here)(HybridVCNode#(pending_capacity))
     provisos(Add#(1, spare, pending_capacity));
     HybridSetupNode#(pending_capacity) setup <- mkHybridSetupNode(here);
@@ -157,5 +167,4 @@ module mkHybridVCNode#(Location here)(HybridVCNode#(pending_capacity))
     return node;
 endmodule
 endpackage
-
 `endif

@@ -47,6 +47,9 @@ BDPI_SRCS := $(wildcard dpi/*.c)
 
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
+ifeq ($(PIPELINE_ALUS),1)
+  override BSC_DEFS += -D PIPELINE_ALUS
+endif
 
 # Backend selection excludes the unused implementation before dependency discovery.
 MEMORY_BACKEND ?= $(if $(findstring USE_CACHE_MEMORY,$(BSC_DEFS)),cache,pmu)

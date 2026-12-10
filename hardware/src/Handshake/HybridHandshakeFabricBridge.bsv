@@ -44,7 +44,6 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
     Reg#(Bool) location_set <- mkReg(False);
     Location here=fromMaybe(initial_location,relocated);
     PortID pid=fromInteger(port);
-    Reg#(HybridCounter) age <- mkReg(0);
     FIFOF#(DataWithPTarget) send_buffer <- mkBypassFIFOF;
     // The legacy bridge also had one metadata-only original-control stage.
     // Register the tag before dispatch so BSC does not conjoin the implicit
@@ -61,7 +60,6 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
     rule account_buffer;
         if (staged != admitted) buffered <= staged;
     endrule
-    rule tick(age!=maxBound); age<=age+1; endrule
     // The original handshake bypasses responses into its request-producing
     // rule. Drain a response before considering a new open on the same source;
     // the reverse urgency creates a combinational scheduling cycle.
@@ -71,8 +69,7 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
         pending_control.enq(control);
     endrule
     rule dispatch_request(pending_control.first matches tagged Tag_Request .r);
-        if(age==maxBound) begin $display("FATAL hybrid request age overflow"); $finish(1); end
-        source.open(r.target_location,r.request_id,r.ctr,age);
+        source.open(r.target_location,r.request_id,r.ctr,0);
         pending_control.deq;
     endrule
     rule dispatch_termination(pending_control.first matches tagged Tag_Terminate .r);

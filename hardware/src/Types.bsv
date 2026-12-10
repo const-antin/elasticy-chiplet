@@ -1,6 +1,9 @@
 import Parameters::*;
 import Vector::*;
 import FloatingPoint::*;
+`ifdef RTL_FREEZE
+import BF16Arithmetic::*;
+`endif
 import Reconfigurable_Any::*;
 import PMUTypes::*;
 typedef SizeOf#(Scalar) SCALAR_W;       // bits per Scalar (e.g., Int#(32))
@@ -34,7 +37,11 @@ function Tile add_tile (Tile a, Tile b);
     for (Integer i = 0; i < n; i = i + 1) begin
       Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
       Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+      `ifdef RTL_FREEZE
+      out[((i+1)*w)-1 : (i*w)] = bf16Add(pack(ax), pack(bx));
+`else
       out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
+`endif
     end
     return out;
   end
@@ -47,7 +54,11 @@ function Tile sub_tile (Tile a, Tile b);
   for (Integer i = 0; i < n; i = i + 1) begin
     Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
     Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
-    out[((i+1)*w)-1 : (i*w)] = pack(ax - bx);
+    `ifdef RTL_FREEZE
+      out[((i+1)*w)-1 : (i*w)] = bf16Sub(pack(ax), pack(bx));
+`else
+      out[((i+1)*w)-1 : (i*w)] = pack(ax - bx);
+`endif
   end
   return out;
 endfunction
@@ -59,7 +70,11 @@ function Tile mul_tile (Tile a, Tile b);
   for (Integer i = 0; i < n; i = i + 1) begin
     Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
     Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
-    out[((i+1)*w)-1 : (i*w)] = pack(ax * bx);
+    `ifdef RTL_FREEZE
+      out[((i+1)*w)-1 : (i*w)] = bf16Mul(pack(ax), pack(bx));
+`else
+      out[((i+1)*w)-1 : (i*w)] = pack(ax * bx);
+`endif
   end
   return out;
 endfunction
@@ -71,7 +86,11 @@ function Tile div_tile (Tile a, Tile b);
   for (Integer i = 0; i < n; i = i + 1) begin
     Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
     Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
-    out[((i+1)*w)-1 : (i*w)] = pack(ax / bx);
+    `ifdef RTL_FREEZE
+      out[((i+1)*w)-1 : (i*w)] = bf16Div(pack(ax), pack(bx));
+`else
+      out[((i+1)*w)-1 : (i*w)] = pack(ax / bx);
+`endif
   end
   return out;
 endfunction
@@ -82,7 +101,11 @@ function Tile negate_tile (Tile a);
   Tile out = 0;
   for (Integer i = 0; i < n; i = i + 1) begin
     Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    `ifdef RTL_FREEZE
+    out[((i+1)*w)-1 : (i*w)] = pack(ax) ^ 16'h8000;
+`else
     out[((i+1)*w)-1 : (i*w)] = pack(-ax);
+`endif
   end
   return out;
 endfunction
@@ -94,14 +117,22 @@ function Tile matmul_t_tile(Tile a, Tile b);
   Tile out = 0;
   for (Integer i = 0; i < ts; i = i + 1) begin
     for (Integer j = 0; j < ts; j = j + 1) begin
+`ifdef RTL_FREEZE
+      Bit#(16) sum = bf16Dot(a[i*256+255:i*256],b[j*256+255:j*256]);
+`else
       Scalar sum = 0;
       for (Integer k = 0; k < ts; k = k + 1) begin
         Integer ia = (i*ts + k);
         Integer ib = (j*ts + k); // b^T
         Scalar av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
         Scalar bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
+        `ifdef RTL_FREEZE
+        sum = unpack(bf16Add(pack(sum), bf16Mul(pack(av),pack(bv))));
+`else
         sum = sum + (av * bv);
+`endif
       end
+`endif
       Integer oi = (i*ts + j);
       out[((oi+1)*w)-1 : (oi*w)] = pack(sum);
     end

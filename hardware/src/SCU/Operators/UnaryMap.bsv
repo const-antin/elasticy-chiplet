@@ -11,6 +11,10 @@ import StmtFSM::*;
 import FShow::*;
 import CommitIfc::*;
 import Connectable::*;
+`ifdef PIPELINE_ALUS
+import PipelinedReduction::*;
+import PipelinedBF16::*;
+`endif
 `ifndef SYNTHESIS
 import PathForId::*;
 `endif
@@ -31,8 +35,18 @@ endinterface
 
 module mkUnaryMap#(
     // ALU Interface
+`ifdef RTL_FREEZE
+    function ActionValue#(Tile) compute_unary(Tile x, Opcode opc),
+`else
     function Tile compute_unary(Tile x, Opcode opc),
+`endif
     Bit#(4) stage_position
+`ifdef RTL_FREEZE
+    , Wire#(Bool) alu_requested
+`endif
+`ifdef PIPELINE_ALUS
+    , BF16ReductionPort reduction
+`endif
     ) (UnaryMap_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -80,15 +94,62 @@ module mkUnaryMap#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& opc != TOPK_MULTIHOT);
+`ifdef PIPELINE_ALUS
+    Bool reducing = opc == ROWWISE_SUM_BF16 || opc == COLWISE_SUM_BF16;
+    rule request_reduction (!reconfiguring && configured == CONFIGURED && reducing);
+        Bool dataOrEnd = False;
+        if (input_message.body matches tagged Tag_Data {tagged Tag_Tile .t,.st,.lt}) dataOrEnd = True;
+        if (input_message.body matches tagged Tag_EndToken) dataOrEnd = True;
+        reduction.request(dataOrEnd);
+    endrule
+    rule feed_reduction (!reconfiguring && configured == CONFIGURED && reducing);
+        if (input_message.body matches tagged Tag_Data {tagged Tag_Tile .tile,.st,.lt}) begin
+            reduction.enq(tile, opc == COLWISE_SUM_BF16,
+                MatmulToken {id:input_message.id, st:st, t_st:lt, end_token:False});
+            dequeued.send;
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            reduction.enq(0, False, MatmulToken {id:input_message.id, st:0, t_st:0, end_token:True});
+            dequeued.send;
+        end
+    endrule
+    rule show_reduction (!reconfiguring && configured == CONFIGURED && reducing);
+        output_message <= fmap(unpack, reduction.result);
+    endrule
+`endif
+`ifdef RTL_FREEZE
+    rule request_arithmetic (!reconfiguring && configured == CONFIGURED && opc != TOPK_MULTIHOT
+`ifdef PIPELINE_ALUS
+        && !reducing
+`endif
+        && opc != MUL_CONST_U64 && opc != TO_CONST_U64);
+        if (input_message.body matches tagged Tag_Data {.d,.st,.lt} &&& d matches tagged Tag_Tile .t)
+            alu_requested <= True;
+    endrule
+`endif
+
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& opc != TOPK_MULTIHOT
+`ifdef PIPELINE_ALUS
+        &&& !reducing
+`endif
+        );
         if (input_message.body matches tagged Tag_Data .inner_tuple) begin
             let data = tpl_1(inner_tuple);
             let st = tpl_2(inner_tuple);
             let t_st = tpl_3(inner_tuple);
             if (data matches tagged Tag_Tile .in_tile) begin
+`ifdef RTL_FREEZE
+                Tile out = ?;
+                if (opc == MUL_CONST_U64 || opc == TO_CONST_U64)
+                    out = compute_u64_unary(in_tile, opc, truncate(constant));
+                else begin
+                    let computed <- compute_unary(in_tile, opc);
+                    out = computed;
+                end
+`else
                 let out = (opc == MUL_CONST_U64 || opc == TO_CONST_U64)
                     ? compute_u64_unary(in_tile, opc, truncate(constant))
                     : compute_unary(in_tile, opc);
+`endif
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile out, st, t_st),
                     id: input_message.id
@@ -186,6 +247,9 @@ module mkUnaryMap#(
 
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
+`ifdef PIPELINE_ALUS
+        reduction.clear;
+`endif
 `ifndef SYNTHESIS
         if(mock_file!=InvalidFile) $fclose(mock_file);
         File next_mock_file=InvalidFile;
@@ -249,7 +313,12 @@ module mkUnaryMap#(
             if (opc == TOPK_MULTIHOT && topk_ready[1]) begin
                 topk_ready[1] <= False;
             end
+`ifdef PIPELINE_ALUS
+            if (reducing) reduction.deq;
+            else dequeued.send();
+`else
             dequeued.send();
+`endif
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);

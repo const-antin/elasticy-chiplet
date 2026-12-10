@@ -1,6 +1,10 @@
 package Reconfigurable_COMPUTE_DIRECT;
 
 import Types::*;
+import ALU::*;
+`ifdef PIPELINE_ALUS
+import PipelinedReduction::*;
+`endif
 import Parameters::*;
 import ConfigReg::*;
 import Vector::*;
@@ -52,6 +56,11 @@ interface ReconfigurableCOMPUTE_DIRECT;
     method Bool reconfig_applied();
 endinterface
 
+`ifdef RTL_FREEZE
+// Grants arbitrate arithmetic fairly; downstream priority also lets End-only
+// rules drain when BSC conservatively conflicts their conditional ALU calls.
+(* descending_urgency = "cu2_accum_run_accum, cu2_accumbigtile_compute, cu2_unarymap_compute, cu2_binarymap_compute, cu1_accum_run_accum, cu1_accumbigtile_compute, cu1_unarymap_compute, cu1_binarymap_compute" *)
+`endif
 (* synthesize *)
 module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE_DIRECT);
 
@@ -110,8 +119,30 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     PulseWire reconfig_applied_pulse <- mkPulseWire;
 
     /****** Internal Units ******/
-    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 0);
-    let cu2 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
+`ifdef RTL_FREEZE
+    SharedALU shared_alu <- mkSharedALU;
+    let alu_ports <- mkCUALUPorts(shared_alu);
+`endif
+`ifdef PIPELINE_ALUS
+    let reduction_server <- mkBF16SumShared;
+    let reductions = reduction_server.ports;
+`endif
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 0
+`ifdef RTL_FREEZE
+        , alu_ports[0]
+`endif
+`ifdef PIPELINE_ALUS
+        , reductions[0]
+`endif
+    );
+    let cu2 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1
+`ifdef RTL_FREEZE
+        , alu_ports[1]
+`endif
+`ifdef PIPELINE_ALUS
+        , reductions[1]
+`endif
+    );
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
 
     // An operator acknowledges End when it enqueues into the next stage.

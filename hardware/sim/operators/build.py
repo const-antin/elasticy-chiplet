@@ -38,6 +38,7 @@ def common(build, scalar_bits=4, pmu_sets=128, source_root=None):
             '-D', f'SIM_SCALAR_BITS={scalar_bits}', '-D', f'PMU_SETS={pmu_sets}',
             '-D', 'CHIPLET_SYSTEM', '-D', 'CHIPLET_GRID_N=1', '-D', 'CHIPLET_GRID_X=1', '-D', 'CHIPLET_GRID_Y=1',
             '-D', 'DAM_RUNTIME_KNOBS', '-D', 'OPERATOR_DFSIM',
+            *(('-D', 'PIPELINE_ALUS') if os.environ.get('DAM_PIPELINE_ALUS') == '1' else ()),
             '-p', ':'.join(['+', str(build), *paths])]
 
 
@@ -58,6 +59,8 @@ def build_operator(kind, scalar_bits=4, pmu_sets=128):
                     compiler=subprocess.check_output([bsc, '-v'], text=True),
                     cxx_version=subprocess.check_output([cxx, '--version'], text=True),
                     files={str(p):digest(p) for p in files})
+    if os.environ.get('DAM_PIPELINE_ALUS') == '1':
+        identity['pipeline_alus'] = True
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = ROOT/'artifacts/models'; cache.mkdir(parents=True, exist_ok=True)
     build = cache/key

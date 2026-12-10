@@ -22,8 +22,8 @@ interface HybridMeshEdge;
     interface HybridDataIngress data_in;
     interface SendCommit#(HybridDataFlit) data_out;
     interface Put#(Bit#(HybridDataVCs)) data_permissions;
-    interface Vector#(3,FIFOF#(HybridControl)) control_in;
-    interface Vector#(3,SendCommit#(HybridControl)) control_out;
+    interface Vector#(3,FIFOF#(HybridControlWord)) control_in;
+    interface Vector#(3,SendCommit#(HybridControlWord)) control_out;
     interface Put#(Bit#(3)) control_permissions;
     method Bit#(3) control_returned;
 endinterface
@@ -40,8 +40,8 @@ interface HybridMeshEdges#(numeric type width,numeric type height);
 endinterface
 
 function HybridMeshEdge hybridMeshEdge(HybridVCNode#(slots) node,Integer d,Wire#(Bit#(3)) permissions);
-    Vector#(3,FIFOF#(HybridControl)) incoming=newVector;
-    Vector#(3,SendCommit#(HybridControl)) outgoing=newVector;
+    Vector#(3,FIFOF#(HybridControlWord)) incoming=newVector;
+    Vector#(3,SendCommit#(HybridControlWord)) outgoing=newVector;
     for(Integer c=0;c<3;c=c+1) begin
         incoming[c]=node.control.planes[c].mesh_in[d];
         outgoing[c]=node.control.planes[c].mesh_out[d];
@@ -143,8 +143,8 @@ module mkHybridVCMeshConnections#(Vector#(height,Vector#(width,HybridVCNode#(slo
 endmodule
 `ifdef HYBRID_HIERARCHICAL
 function HybridMeshEdge hybridUpperMeshEdge(HybridUpperVCNode#(slots) node,Integer d,Wire#(Bit#(3)) permissions);
-    Vector#(3,FIFOF#(HybridControl)) incoming=newVector;
-    Vector#(3,SendCommit#(HybridControl)) outgoing=newVector;
+    Vector#(3,FIFOF#(HybridControlWord)) incoming=newVector;
+    Vector#(3,SendCommit#(HybridControlWord)) outgoing=newVector;
     for(Integer c=0;c<3;c=c+1) begin
         incoming[c]=node.control.planes[c].mesh_in[d];
         outgoing[c]=node.control.planes[c].mesh_out[d];

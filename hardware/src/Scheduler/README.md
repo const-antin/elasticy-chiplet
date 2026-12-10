@@ -56,7 +56,7 @@ The primary scheduler interface, defined in `Scheduler.bsv`:
 
 ## Dependencies
 
-- **BSV libraries**: `Vector`, `FIFO`, `FIFOF`, `GetPut`, `RegFile`, `StmtFSM`, `DReg`
+- **BSV libraries**: `Vector`, `FIFO`, `FIFOF`, `GetPut`, `RegFile`, `BRAMCore`, `StmtFSM`, `DReg`
 - **Project packages**: `Types`, `Parameters`, `InterconnectTypes`, `Configs`, `Reconfigurable_Any`, `HandshakeTypes`, `ModernHeteroSystemImports`
 
 ## Design Decisions
@@ -67,3 +67,21 @@ The primary scheduler interface, defined in `Scheduler.bsv`:
 - **Transactional local dispatch**: `next_config.get()` atomically selects and marks a configuration busy only when the owning group can apply it. Backpressure therefore cannot lose a one-cycle configuration notification.
 - **Pending-request flushing**: When a stream is newly mapped to a resource, any requests that arrived before the mapping was established are buffered in `pending_request` RegFiles. The `flush_pending_requests` state machine drains these one port per cycle after scheduling.
 - **Generic over config type**: `mkSchedulerCore` uses typeclasses (`HasStreamID`, `HasPlacement`, `HasOrderIndex`, `ToReconfigurableAnyConfig`) so the same logic handles IO, CU, MMU, and PMU configurations without code duplication.
+
+## Configuration RAM
+
+All four concrete schedulers use the shared core's single-port synchronous
+`mkBRAMCore1` configuration table. Writes occur only before `start`; runtime
+reads share that port. The table stores the configuration payload alone, with
+resettable per-slot validity bits outside RAM. It needs no memory initialization.
+
+An eligible ready head triggers a one-cycle RAM read, followed by capture into
+a single-entry response FIFO. The head stays in the ready queue while the
+response waits for the owning group. Only `next_config.get()` consumes both,
+marks the resource busy, advances ordering, and starts pending-request flushing.
+One outstanding read and one buffered configuration bound the added storage;
+consumer stalls cannot overwrite the response or commit dispatch early.
+
+Run `python3 elasticy/test/RTLFreezeArithmetic/run.py TestSchedulerReady TestSchedulerBRAM`
+from the repository root to check ordered contexts and every configured slot
+of IO, CU, MMU, and PMU schedulers under consumer backpressure and request traffic.

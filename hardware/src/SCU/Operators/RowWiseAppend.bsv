@@ -11,21 +11,20 @@ import FShow::*;
 // Replace one scalar row of a physical tensor tile with row zero of the
 // physical vector tile. Tiles are packed in row-major scalar order.
 function Tile replaceTileRow(Tile tensor, Tile vector, UInt#(32) row_idx);
-    Integer scalar_bits = valueOf(SizeOf#(Scalar));
-    Integer tile_size = valueOf(TILE_SIZE);
-    Tile result = tensor;
-    for (Integer row = 0; row < tile_size; row = row + 1) begin
-        for (Integer col = 0; col < tile_size; col = col + 1) begin
-            if (row_idx == fromInteger(row)) begin
-                Integer dst = row * tile_size + col;
-                Integer src = col;
-                Bit#(SizeOf#(Scalar)) scalar =
-                    vector[((src + 1) * scalar_bits) - 1 : src * scalar_bits];
-                result[((dst + 1) * scalar_bits) - 1 : dst * scalar_bits] = scalar;
-            end
-        end
-    end
-    return result;
+    Integer n = valueOf(TILE_SIZE);
+    Vector#(TILE_SIZE_SQUARE, Bit#(SizeOf#(Scalar))) t = unpack(tensor);
+    Vector#(TILE_SIZE_SQUARE, Bit#(SizeOf#(Scalar))) v = unpack(vector);
+    Vector#(TILE_SIZE, Bool) selected = newVector;
+    for (Integer i = 0; i < n; i = i + 1)
+        selected[i] = row_idx == fromInteger(i);
+
+    // Build independent scalar outputs, not a chain of conditional updates
+    // to the whole tile. An out-of-range index selects no replacement.
+    Vector#(TILE_SIZE_SQUARE, Bit#(SizeOf#(Scalar))) result = newVector;
+    for (Integer row = 0; row < n; row = row + 1)
+        for (Integer col = 0; col < n; col = col + 1)
+            result[row * n + col] = selected[row] ? v[col] : t[row * n + col];
+    return pack(result);
 endfunction
 
 // Append a logical vector as one row of each logical matrix. The index is a

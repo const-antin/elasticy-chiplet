@@ -1,5 +1,8 @@
 package PMUSpillPort;
 import Parameters::*;
+`ifdef RTL_FREEZE
+import FreezeAXI::*;
+`endif
 import PMUTypes::*;
 import Vector::*;
 import GetPut::*;
@@ -9,6 +12,11 @@ import CacheTypes::*;
 import CacheImports::*;
 `endif
 interface PMUSpillEndpoint;
+`ifdef RTL_FREEZE
+    interface Vector#(4, FreezeAXIMaster) memory_masters;
+    method Bool memory_pending();
+    method Bool memory_error();
+`endif
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) bfs_out_req_space;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) bfs_out_rsp_space;
     interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  bfs_out_dealloc;

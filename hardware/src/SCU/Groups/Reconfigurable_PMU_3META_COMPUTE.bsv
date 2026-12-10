@@ -1,7 +1,10 @@
 package Reconfigurable_PMU_3META_COMPUTE;
 
 import Types::*; import Parameters::*;
-import ConfigReg::*;
+import ConfigReg::*; import ALU::*;
+`ifdef PIPELINE_ALUS
+import PipelinedReduction::*;
+`endif
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
@@ -53,7 +56,11 @@ endfunction
 
 // GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
 
+`ifdef RTL_FREEZE
+typedef 5 NUM_STAGES;
+`else
 typedef 15 NUM_STAGES;
+`endif
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
@@ -200,6 +207,20 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         pmu1.offchip_read_credit_grant(oc_rd_grant_w);
         pmu1.offchip_write_credit_grant(oc_wr_grant_w);
     endrule
+`ifdef RTL_FREEZE
+    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1],internal_fifos[2],id,1);
+    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2],internal_fifos[3],id,2);
+    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3],internal_fifos[4],id,3);
+    SharedALU shared_alu <- mkSharedALU;
+`ifdef PIPELINE_ALUS
+    let reduction <- mkBF16SumSingle;
+`endif
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4],internal_fifos[5],id,4, shared_alu
+`ifdef PIPELINE_ALUS
+        , reduction
+`endif
+    );
+`else
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1],internal_fifos[2],id,1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2],internal_fifos[3],id,2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[4],internal_fifos[5],id,4);
@@ -208,12 +229,28 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     let mu6 <- mkReconfigurableMetaUnit(internal_fifos[10],internal_fifos[11],id,10);
     let mu7 <- mkReconfigurableMetaUnit(internal_fifos[13],internal_fifos[14],id,13);
     let mu8 <- mkReconfigurableMetaUnit(internal_fifos[14],internal_fifos[15],id,14);
+`ifdef PIPELINE_ALUS
+    let red1 <- mkBF16SumSingle;
+    let red2 <- mkBF16SumSingle;
+    let red3 <- mkBF16SumSingle;
+    let red4 <- mkBF16SumSingle;
+    let red5 <- mkBF16SumSingle;
+    let red6 <- mkBF16SumSingle;
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3],internal_fifos[4],id,3, red1);
+    let cu2 <- mkReconfigurableComputeUnit(internal_fifos[5],internal_fifos[6],id,5, red2);
+    let cu3 <- mkReconfigurableComputeUnit(internal_fifos[7],internal_fifos[8],id,7, red3);
+    let cu4 <- mkReconfigurableComputeUnit(internal_fifos[9],internal_fifos[10],id,9, red4);
+    let cu5 <- mkReconfigurableComputeUnit(internal_fifos[11],internal_fifos[12],id,11, red5);
+    let cu6 <- mkReconfigurableComputeUnit(internal_fifos[12],internal_fifos[13],id,12, red6);
+`else
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3],internal_fifos[4],id,3);
     let cu2 <- mkReconfigurableComputeUnit(internal_fifos[5],internal_fifos[6],id,5);
     let cu3 <- mkReconfigurableComputeUnit(internal_fifos[7],internal_fifos[8],id,7);
     let cu4 <- mkReconfigurableComputeUnit(internal_fifos[9],internal_fifos[10],id,9);
     let cu5 <- mkReconfigurableComputeUnit(internal_fifos[11],internal_fifos[12],id,11);
     let cu6 <- mkReconfigurableComputeUnit(internal_fifos[12],internal_fifos[13],id,12);
+`endif
+`endif
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
     function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
@@ -266,6 +303,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         && mu1.all_outputs_end_token_dequeued()
         && mu2.all_outputs_end_token_dequeued()
         && mu3.all_outputs_end_token_dequeued()
+`ifndef RTL_FREEZE
         && mu4.all_outputs_end_token_dequeued()
         && mu5.all_outputs_end_token_dequeued()
         && mu6.all_outputs_end_token_dequeued()
@@ -276,7 +314,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         && cu4.all_outputs_end_token_dequeued()
         && cu5.all_outputs_end_token_dequeued()
         && cu6.all_outputs_end_token_dequeued()
-
+`endif
         && cu1.all_outputs_end_token_dequeued());
         scheduler.put_done();
         done_sent <= True;
@@ -514,7 +552,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     // (Defined after attach_out/accept_deq: bsc requires rules named in a
     // preempts pragma -- other than the one it annotates -- to already be
     // textually defined at that point.)
+`ifndef SYNTHESIS
     (* descending_urgency = "apply_scheduler_config, dbg_done_status" *)
+`endif
     (* preempts = "apply_scheduler_config, (attach_out, accept_deq)" *)
     rule apply_scheduler_config if (transport_idle_wire);
         let cfg <- scheduler.next_config.get();
@@ -525,6 +565,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         mu1.set_new_config(cfg.mu1, new_id.sid);
         mu2.set_new_config(cfg.mu2, new_id.sid);
         mu3.set_new_config(cfg.mu3, new_id.sid);
+`ifdef RTL_FREEZE
+        cu1.set_new_config(cfg.cu1);
+`else
         if (cfg.scan matches tagged Valid .sc) begin
             cu1.set_new_config(cfg.cu1);
             mu4.set_new_config(sc.mu4,new_id.sid);
@@ -550,6 +593,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
             cu5.set_new_config(tagged Invalid);
             cu6.set_new_config(tagged Invalid);
         end
+`endif
         // A passthrough bufferize is a fixed "ingress" absorber for a
         // credit-less cross-chip stream: its producer (the source-side egress)
         // forwards data to this static location with no request/response, so the
@@ -606,6 +650,11 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
     interface PMUSpillEndpoint spill_port;
+`ifdef RTL_FREEZE
+            interface memory_masters = pmu1.memory_masters;
+            method Bool memory_pending = pmu1.memory_pending;
+            method Bool memory_error = pmu1.memory_error;
+`endif
             interface bfs_out_req_space = pmu1.pmu_out_req_space;
             interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
             interface bfs_out_dealloc = pmu1.pmu_out_dealloc;

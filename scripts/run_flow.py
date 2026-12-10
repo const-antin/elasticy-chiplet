@@ -808,7 +808,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
                    dam_timeout_secs: float = 600, dam_scalar_bits: int = 1,
                    dam_opt_level: int = 2, dam_link_mode: str = 'ordinary',
                    dam_force_rebuild: bool = False,
-                   cache_memory: bool = False) -> tuple[bool, Path | None]:
+                   cache_memory: bool = False,
+                   pipeline_alus: bool = False) -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
     Returns (success, bluesim_log_path).  The log is written to
@@ -883,6 +884,8 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
             return False, bluesim_log
 
     cache_defs = [f'MEMORY_BACKEND={"cache" if cache_memory else "pmu"}']
+    if pipeline_alus:
+        cache_defs += ['PIPELINE_ALUS=1']
     if cache_memory:
         cache_cfg = os.environ.get('CACHE_CFG', 'CACHE_CFG_PMU_MATCH CACHE_NO_FETCH_WA')
         cache_defs += ['BSC_DEFS=' + ' '.join('-D ' + name for name in cache_cfg.replace(',', ' ').split()),
@@ -892,7 +895,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     if chiplets:
         # Run from the program directory: both instructions and metadata are local.
         # Compile the production model; experimental generated patches are never used.
-        tag = f'chiplets_{chiplets.grid_x}x{chiplets.grid_y}_n{chiplets.grid_n}_{"cache" if cache_memory else "pmu"}'
+        tag = f'chiplets_{chiplets.grid_x}x{chiplets.grid_y}_n{chiplets.grid_n}_{"cache" if cache_memory else "pmu"}{"_pipelined" if pipeline_alus else ""}'
         binary_dir = elasticy_dir / 'build' / 'bin' / tag
         build = [*native_make(), 'b_compile', 'b_link',
                  'TOPFILE=src/System/ChipletSystem.bsv', 'TOPMODULE=mkChipletSystemTest',
@@ -1259,6 +1262,14 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--pipeline-alus",
+        action="store_true",
+        help=(
+            "Enable pipelined BF16 matmul and BF16 row/column reductions "
+            "(-D PIPELINE_ALUS / DAM_PIPELINE_ALUS=1). Off by default."
+        ),
+    )
+    parser.add_argument(
         "--skip-fabric-capacity-check",
         action="store_true",
         help=(
@@ -1397,6 +1408,8 @@ def main() -> None:
         if ok:
             stage_gantt(out_dir)
 
+    if args.pipeline_alus:
+        os.environ["DAM_PIPELINE_ALUS"] = "1"
     if run_all or args.d:
         ran_dfsim = True
         ok = stage_dfsim(
@@ -1429,7 +1442,8 @@ def main() -> None:
             backend=args.elasticy_backend, dam_max_cycles=args.dam_max_cycles,
             dam_timeout_secs=args.dam_timeout_secs, dam_scalar_bits=args.dam_scalar_bits,
             dam_opt_level=args.dam_opt_level, dam_link_mode=args.dam_link_mode,
-            dam_force_rebuild=args.dam_force_rebuild)
+            dam_force_rebuild=args.dam_force_rebuild,
+            pipeline_alus=args.pipeline_alus)
         ok = e_ok and ok
         elasticy_ok = e_ok
 

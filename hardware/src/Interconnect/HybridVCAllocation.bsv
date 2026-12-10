@@ -3,270 +3,266 @@ import Vector::*;
 import HybridVCTypes::*;
 import HybridVCProtocol::*;
 
-typedef struct {
-    HybridVCID vc;
-    HybridCounter allocation_epoch;
-} HybridVCReservation deriving (Bits, Eq, FShow);
+typedef struct { HybridVCID vc; }
+    HybridVCReservation deriving (Bits, Eq, FShow);
+typedef struct { HybridBinding binding; Bool committed; }
+    HybridAllocation deriving (Bits, Eq, FShow);
 
-typedef struct {
-    HybridBinding binding;
-    HybridCounter setup_id;
-    Bool committed;
-} HybridAllocation deriving (Bits, Eq, FShow);
+typedef struct { HybridSourceID source; HybridAttempt ticket; }
+    HybridWakeupOffer deriving (Bits, Eq, FShow);
 
 interface HybridAllocationBank#(numeric type private_vcs);
-    method ActionValue#(Maybe#(HybridVCReservation)) reserve(
-        HybridConnectionKey owner, HybridCounter setup_id);
-    method Action commit(HybridConnectionKey owner, HybridCounter setup_id,
-        HybridVCID next_vc, HybridCounter next_allocation_epoch);
-    method Action rollback(HybridConnectionKey owner, HybridCounter setup_id);
-    method Action free_vc(HybridConnectionKey owner, HybridCounter allocation_epoch, Bool data_empty);
+    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt);
+    method Action commit(HybridConnectionKey owner, HybridAttempt attempt, HybridVCID next_vc);
+    method Action rollback(HybridConnectionKey owner, HybridAttempt attempt);
     method Maybe#(HybridBinding) binding(HybridVCID vc);
-    method Maybe#(HybridVCReservation) lookup(HybridConnectionKey owner, HybridCounter setup_id);
-    method Action cleanup(HybridConnectionKey owner, HybridCounter setup_id);
+    method Maybe#(HybridVCReservation) lookup(HybridConnectionKey owner, HybridAttempt attempt);
+    method Action cleanup(HybridConnectionKey owner, HybridAttempt attempt);
     method Bool available;
+    method Action offer(HybridSourceID source, HybridAttempt ticket);
+    method Action cancel_offer(HybridSourceID source, HybridAttempt ticket);
 endinterface
 
-// Each instance owns exactly one directional ingress's private banks. It has
-// no knowledge of availability at other routers. Caller separately queues a
-// failed request and rolls back its prefix before waking the source transport.
+// One bank per directional ingress. A transaction has at most one reservation
+// here; its identity is unchanged at subsequent hops. No allocation epochs.
 module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
     provisos (Add#(1, spare, private_vcs), Add#(private_vcs, rest, HybridPrivateVCs));
     Vector#(private_vcs, Reg#(Maybe#(HybridAllocation))) slots <- replicateM(mkReg(tagged Invalid));
-    Vector#(private_vcs, Reg#(HybridCounter)) epochs <- replicateM(mkReg(0));
 
-    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridCounter attempt);
+    Reg#(Maybe#(HybridWakeupOffer)) wakeup <- mkReg(tagged Invalid);
+
+    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt);
         Maybe#(HybridVCReservation) result = tagged Invalid;
-        Bool existing_owner = False;
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (slots[i] matches tagged Valid .allocation &&& allocation.binding.owner == owner) begin
-                existing_owner = True;
-                if (allocation.setup_id == attempt)
-                    result = tagged Valid HybridVCReservation {
-                        vc: fromInteger(i), allocation_epoch: allocation.binding.allocation_epoch };
+        Bool found = False;
+        let id = hybridTransaction(owner,attempt);
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner.connection == id.connection) begin
+                found = True;
+                if (a.binding.owner == id)
+                    result = tagged Valid HybridVCReservation {vc:fromInteger(i)};
             end
-        Bool allocated = existing_owner;
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (!allocated && !isValid(slots[i])) begin
-                allocated = True;
-                if (epochs[i] == maxBound) begin
-                    $display("FATAL hybrid allocation epoch overflow"); $finish(1);
-                end else begin
-                    let next_epoch = epochs[i] + 1;
-                    epochs[i] <= next_epoch;
-                    slots[i] <= tagged Valid HybridAllocation {
-                        binding: HybridBinding {owner: owner, allocation_epoch: next_epoch,
-                            next_vc: 0, next_allocation_epoch: 0},
-                        setup_id: attempt, committed: False };
-                    result = tagged Valid HybridVCReservation {
-                        vc: fromInteger(i), allocation_epoch: next_epoch };
-                end
+        Bool offered=False;
+        if (wakeup matches tagged Valid .w)
+            offered=w.source==id.connection.source && attempt==w.ticket+1;
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
+            if (!found && !isValid(slots[i]) && (!isValid(wakeup) || offered)) begin
+                found = True;
+                slots[i] <= tagged Valid HybridAllocation {
+                    binding:HybridBinding {owner:id,next_vc:0},committed:False};
+                result = tagged Valid HybridVCReservation {vc:fromInteger(i)};
+                if (offered) wakeup <= tagged Invalid;
             end
         return result;
     endmethod
-    method Action commit(HybridConnectionKey owner, HybridCounter attempt,
-        HybridVCID next_vc, HybridCounter next_epoch);
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&& a.setup_id == attempt) begin
-                if (a.committed && (a.binding.next_vc != next_vc ||
-                                    a.binding.next_allocation_epoch != next_epoch)) begin
+    method Action commit(HybridConnectionKey owner, HybridAttempt attempt, HybridVCID next_vc);
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner == hybridTransaction(owner,attempt)) begin
+                if (a.committed && a.binding.next_vc != next_vc) begin
                     $display("FATAL inconsistent hybrid allocation commit"); $finish(1);
                 end else begin
                     HybridAllocation updated = a;
                     updated.committed = True;
                     updated.binding.next_vc = next_vc;
-                    updated.binding.next_allocation_epoch = next_epoch;
                     slots[i] <= tagged Valid updated;
                 end
             end
     endmethod
-    method Action rollback(HybridConnectionKey owner, HybridCounter attempt);
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&&
-                a.setup_id == attempt &&& !a.committed)
+    method Action rollback(HybridConnectionKey owner, HybridAttempt attempt);
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner == hybridTransaction(owner,attempt) &&& !a.committed)
                 slots[i] <= tagged Invalid;
-    endmethod
-    method Action free_vc(HybridConnectionKey owner, HybridCounter e, Bool empty);
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&&
-                a.binding.allocation_epoch == e) begin
-                if (!empty) begin
-                    $display("FATAL release before hybrid data drain"); $finish(1);
-                end else slots[i] <= tagged Invalid;
-            end
     endmethod
     method Maybe#(HybridBinding) binding(HybridVCID vc);
         Maybe#(HybridBinding) result = tagged Invalid;
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
             if (vc == fromInteger(i) &&& slots[i] matches tagged Valid .a &&& a.committed)
                 result = tagged Valid a.binding;
         return result;
     endmethod
     method Bool available;
         Bool free = False;
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            free = free || !isValid(slots[i]);
-        return free;
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1) free = free || !isValid(slots[i]);
+        return free && !isValid(wakeup);
     endmethod
-    method Maybe#(HybridVCReservation) lookup(HybridConnectionKey owner, HybridCounter attempt);
+    // A notification reserves the next admission opportunity until its owner
+    // retries or cancels. New arrivals cannot perpetually overtake a waiter.
+    method Action offer(HybridSourceID source, HybridAttempt ticket) if (!isValid(wakeup));
+        wakeup <= tagged Valid HybridWakeupOffer {source:source,ticket:ticket};
+    endmethod
+    method Action cancel_offer(HybridSourceID source, HybridAttempt ticket);
+        if (wakeup matches tagged Valid .w &&& w.source==source &&& w.ticket==ticket)
+            wakeup <= tagged Invalid;
+    endmethod
+    method Maybe#(HybridVCReservation) lookup(HybridConnectionKey owner, HybridAttempt attempt);
         Maybe#(HybridVCReservation) result = tagged Invalid;
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&& a.setup_id == attempt)
-                result = tagged Valid HybridVCReservation {vc: fromInteger(i), allocation_epoch: a.binding.allocation_epoch};
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner == hybridTransaction(owner,attempt))
+                result = tagged Valid HybridVCReservation {vc:fromInteger(i)};
         return result;
     endmethod
-    // Caller acknowledges data-router unbind (including its drain checks) first.
-    method Action cleanup(HybridConnectionKey owner, HybridCounter attempt);
-        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
-            if (slots[i] matches tagged Valid .a &&& a.binding.owner == owner &&& a.setup_id == attempt)
+    // Only after the data router acknowledged an identity-matched, drained unbind.
+    method Action cleanup(HybridConnectionKey owner, HybridAttempt attempt);
+        for (Integer i=0; i<valueOf(private_vcs); i=i+1)
+            if (slots[i] matches tagged Valid .a &&& a.binding.owner == hybridTransaction(owner,attempt))
                 slots[i] <= tagged Invalid;
     endmethod
 endmodule
 
+// Queue capacity is local even when the enclosing generic interface carries a
+// larger topology parameter. Pointers have a distinct null code (31).
+typedef TMin#(capacity,HybridPendingConnections) HybridLocalPendingSlots#(numeric type capacity);
+typedef Bit#(5) HybridPendingIndex;
+typedef UInt#(TLog#(HybridMeshPorts)) HybridMeshDirIndex;
 typedef struct {
-    HybridConnectionKey key;
-    HybridCounter setup_id;
-    HybridCounter age;
-    HybridDirection incoming;
+    HybridSourceID source;
+    HybridAttempt setup_id;
+    HybridMeshDirIndex direction;
+    Bool valid;
     Bool armed;
-    HybridControl control;
-} HybridPending deriving (Bits, Eq, FShow);
-
-typedef struct {
-    UInt#(TMax#(1, TLog#(capacity))) slot;
-    HybridPending request;
-} HybridPendingChoice#(numeric type capacity) deriving (Bits);
+    HybridPendingIndex next;
+    HybridPendingIndex previous;
+} HybridPendingEntry deriving (Bits, Eq, FShow);
 
 interface HybridPendingQueue#(numeric type capacity);
-    method Bool can_enq(HybridConnectionKey key);
-    method Bool contains(HybridConnectionKey key);
+    method Bool can_enq(HybridSourceID source);
+    method Bool contains(HybridSourceID source);
     method Action enq(HybridPending request);
     method ActionValue#(HybridPending) oldest;
-    method Action cancel(HybridConnectionKey key);
-    method UInt#(TLog#(TAdd#(capacity, 1))) count;
+    method UInt#(5) count;
     method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
-    method Action arm(HybridConnectionKey key, HybridCounter setup_id);
-    method Action remove(HybridConnectionKey key, HybridCounter setup_id);
-    method Action cancel_through(HybridConnectionKey key, HybridCounter setup_id);
+    method Bit#(HybridMeshPorts) armed_directions;
+    method Action arm(HybridSourceID source, HybridAttempt setup_id);
+    method Action remove(HybridSourceID source, HybridAttempt setup_id);
+    method Action cancel(HybridSourceID source, HybridAttempt setup_id);
 endinterface
 
 module mkHybridPendingQueue(HybridPendingQueue#(capacity))
     provisos (Add#(1, spare, capacity));
-    Vector#(capacity, Reg#(Maybe#(HybridPending))) entries <- replicateM(mkReg(tagged Invalid));
-    function Maybe#(HybridPendingChoice#(capacity)) pickOlder(
-        Maybe#(HybridPendingChoice#(capacity)) left,
-        Maybe#(HybridPendingChoice#(capacity)) right);
-        Maybe#(HybridPendingChoice#(capacity)) result = right;
-        if (left matches tagged Valid .l) begin
-            result = left;
-            if (right matches tagged Valid .r) begin
-                let a = l.request;
-                let b = r.request;
-                if (b.age < a.age ||
-                    (b.age == a.age && pack(b.key) < pack(a.key)) ||
-                    (b.age == a.age && pack(b.key) == pack(a.key) &&
-                     r.slot < l.slot))
-                    result = right;
-            end
+    if (valueOf(HybridPendingConnections) > 20 || valueOf(HybridPendingConnections) < 1)
+        error("Hybrid pending pool must have 1..20 local entries");
+    HybridPendingEntry empty = HybridPendingEntry {source:unpack(0),setup_id:0,
+        direction:0,valid:False,armed:False,next:31,previous:31};
+    Reg#(Vector#(HybridLocalPendingSlots#(capacity),HybridPendingEntry)) entries <- mkReg(replicate(empty));
+    Reg#(Vector#(HybridMeshPorts,HybridPendingIndex)) heads <- mkReg(replicate(31));
+    Reg#(Vector#(HybridMeshPorts,HybridPendingIndex)) tails <- mkReg(replicate(31));
+    Reg#(UInt#(5)) used <- mkReg(0);
+    Reg#(HybridMeshDirIndex) turn <- mkReg(0);
+
+    function HybridPending requestOf(HybridPendingEntry e);
+        return HybridPending {source:e.source,setup_id:e.setup_id,
+            incoming:unpack(zeroExtend(pack(e.direction))),armed:e.armed};
+    endfunction
+    function Maybe#(HybridPendingIndex) select(Bit#(HybridMeshPorts) available, Bool require_armed);
+        Maybe#(HybridPendingIndex) result = tagged Invalid;
+        for (Integer off=0;off<valueOf(HybridMeshPorts);off=off+1) begin
+            UInt#(4) sum = zeroExtend(turn) + fromInteger(off);
+            HybridMeshDirIndex d = truncate(sum >= fromInteger(valueOf(HybridMeshPorts)) ? sum - fromInteger(valueOf(HybridMeshPorts)) : sum);
+            let index = heads[d];
+            if (!isValid(result) && available[d] == 1 && index != 31 &&
+                (!require_armed || entries[index].armed))
+                result = tagged Valid index;
         end
         return result;
     endfunction
-    Vector#(capacity, Maybe#(HybridPendingChoice#(capacity))) oldest_choices = newVector;
-    UInt#(TLog#(TAdd#(capacity, 1))) occupancy = 0;
-    for (Integer i = 0; i < valueOf(capacity); i = i + 1) begin
-        oldest_choices[i] = tagged Invalid;
-        if (entries[i] matches tagged Valid .candidate) begin
-            occupancy = occupancy + 1;
-            oldest_choices[i] = tagged Valid HybridPendingChoice {
-                slot: fromInteger(i), request: candidate };
-        end
-    end
-    let oldest_winner = fold(pickOlder, oldest_choices);
-    method Bool can_enq(HybridConnectionKey key);
-        Bool space = occupancy < fromInteger(valueOf(capacity));
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == key) space = True;
-        return space;
+    function Action unlink(HybridPendingIndex index);
+        action
+            let e = entries[index];
+            Vector#(HybridLocalPendingSlots#(capacity),HybridPendingEntry) next = entries;
+            Vector#(HybridMeshPorts,HybridPendingIndex) h = heads;
+            Vector#(HybridMeshPorts,HybridPendingIndex) t = tails;
+            if (e.previous == 31) h[e.direction] = e.next;
+            else next[e.previous].next = e.next;
+            if (e.next == 31) t[e.direction] = e.previous;
+            else next[e.next].previous = e.previous;
+            next[index] = empty;
+            entries <= next;
+            heads <= h;
+            tails <= t;
+            used <= used - 1;
+            turn <= e.direction == fromInteger(valueOf(HybridMeshPorts) - 1) ? 0 : e.direction + 1;
+        endaction
+    endfunction
+    function Action erase(HybridSourceID source, HybridAttempt attempt);
+        action
+            Maybe#(HybridPendingIndex) found = tagged Invalid;
+            for (Integer i=0;i<valueOf(HybridLocalPendingSlots#(capacity));i=i+1)
+                if (entries[i].valid && entries[i].source == source && entries[i].setup_id == attempt)
+                    found = tagged Valid fromInteger(i);
+            if (found matches tagged Valid .index) unlink(index);
+        endaction
+    endfunction
+
+    method Bool can_enq(HybridSourceID source);
+        Bool room = used < fromInteger(valueOf(HybridLocalPendingSlots#(capacity)));
+        for (Integer i=0;i<valueOf(HybridLocalPendingSlots#(capacity));i=i+1)
+            room = room || (entries[i].valid && entries[i].source == source);
+        return room;
     endmethod
-    method Bool contains(HybridConnectionKey key);
+    method Bool contains(HybridSourceID source);
         Bool found = False;
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == key) found = True;
+        for (Integer i=0;i<valueOf(HybridLocalPendingSlots#(capacity));i=i+1)
+            found = found || (entries[i].valid && entries[i].source == source);
         return found;
     endmethod
     method Action enq(HybridPending request);
-        Bool found = False;
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == request.key) begin
-                found = True;
-                if (request.setup_id > e.setup_id) begin
-                    // Preserve age even if an internal attempt number changes.
-                    HybridPending updated = e;
-                    updated.setup_id = request.setup_id;
-                    updated.incoming = request.incoming;
-                    updated.armed = request.armed;
-                    updated.control = request.control;
-                    updated.control.age = e.age;
-                    entries[i] <= tagged Valid updated;
-                end
+        Vector#(HybridLocalPendingSlots#(capacity),HybridPendingEntry) next = entries;
+        Vector#(HybridMeshPorts,HybridPendingIndex) h = heads;
+        Vector#(HybridMeshPorts,HybridPendingIndex) t = tails;
+        Maybe#(HybridPendingIndex) duplicate = tagged Invalid;
+        Maybe#(HybridPendingIndex) vacant = tagged Invalid;
+        for (Integer i=0;i<valueOf(HybridLocalPendingSlots#(capacity));i=i+1) begin
+            if (entries[i].valid && entries[i].source == request.source)
+                duplicate = tagged Valid fromInteger(i);
+            if (!isValid(vacant) && !entries[i].valid) vacant = tagged Valid fromInteger(i);
+        end
+        if (request.incoming == HLocal) begin
+            $display("FATAL local direction in hybrid pending pool"); $finish(1);
+        end else if (duplicate matches tagged Valid .index) begin
+            if (entries[index].setup_id != request.setup_id) begin
+                $display("FATAL hybrid waiter identity replaced without retirement"); $finish(1);
             end
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (!found && !isValid(entries[i])) begin
-                found = True;
-                entries[i] <= tagged Valid request;
-            end
-        if (!found) begin
-            $display("FATAL hybrid pending queue overflow: admission contract violated"); $finish(1);
+        end else if (vacant matches tagged Valid .index) begin
+            HybridMeshDirIndex d = unpack(truncate(pack(request.incoming)));
+            next[index] = HybridPendingEntry {source:request.source,setup_id:request.setup_id,
+                direction:d,valid:True,armed:request.armed,next:31,previous:t[d]};
+            if (t[d] == 31) h[d] = index;
+            else next[t[d]].next = index;
+            t[d] = index;
+            entries <= next;
+            heads <= h;
+            tails <= t;
+            used <= used + 1;
+        end else begin
+            $display("FATAL hybrid pending pool enqueued without admission"); $finish(1);
         end
     endmethod
-    method ActionValue#(HybridPending) oldest if (isValid(oldest_winner));
-        let choice = fromMaybe(?, oldest_winner);
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (choice.slot == fromInteger(i)) entries[i] <= tagged Invalid;
-        return choice.request;
+    method ActionValue#(HybridPending) oldest if (isValid(select('1,False)));
+        let index = fromMaybe(?,select('1,False));
+        let request = requestOf(entries[index]);
+        unlink(index);
+        return request;
     endmethod
-    method Action cancel(HybridConnectionKey key);
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == key)
-                entries[i] <= tagged Invalid;
+    method UInt#(5) count = used;
+    method Bit#(HybridMeshPorts) armed_directions;
+        Bit#(HybridMeshPorts) mask=0;
+        for (Integer d=0;d<valueOf(HybridMeshPorts);d=d+1)
+            mask[d]=pack(heads[d]!=31 && entries[heads[d]].armed);
+        return mask;
     endmethod
-    method UInt#(TLog#(TAdd#(capacity, 1))) count = occupancy;
     method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
-        Vector#(capacity, Maybe#(HybridPendingChoice#(capacity))) eligible_choices = newVector;
         Maybe#(HybridPending) result = tagged Invalid;
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1) begin
-            eligible_choices[i] = tagged Invalid;
-            if (entries[i] matches tagged Valid .e &&& e.armed) begin
-                Bool free = False;
-                for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
-                    free = free || (e.incoming == unpack(fromInteger(d)) && available[d] == 1);
-                if (free)
-                    eligible_choices[i] = tagged Valid HybridPendingChoice {
-                        slot: fromInteger(i), request: e };
-            end
-        end
-        let selected = fold(pickOlder, eligible_choices);
-        if (selected matches tagged Valid .choice)
-            result = tagged Valid choice.request;
+        if (select(available,True) matches tagged Valid .index)
+            result = tagged Valid requestOf(entries[index]);
         return result;
     endmethod
-    method Action arm(HybridConnectionKey key, HybridCounter attempt);
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == key &&& e.setup_id == attempt) begin
-                HybridPending updated = e;
-                updated.armed = True;
-                entries[i] <= tagged Valid updated;
-            end
+    method Action arm(HybridSourceID source, HybridAttempt attempt);
+        Vector#(HybridLocalPendingSlots#(capacity),HybridPendingEntry) next = entries;
+        for (Integer i=0;i<valueOf(HybridLocalPendingSlots#(capacity));i=i+1)
+            if (entries[i].valid && entries[i].source == source && entries[i].setup_id == attempt)
+                next[i].armed = True;
+        entries <= next;
     endmethod
-    method Action remove(HybridConnectionKey key, HybridCounter attempt);
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == key &&& e.setup_id == attempt)
-                entries[i] <= tagged Invalid;
-    endmethod
-    method Action cancel_through(HybridConnectionKey key, HybridCounter attempt);
-        for (Integer i = 0; i < valueOf(capacity); i = i + 1)
-            if (entries[i] matches tagged Valid .e &&& e.key == key &&& e.setup_id <= attempt)
-                entries[i] <= tagged Invalid;
-    endmethod
+    method Action remove(HybridSourceID source, HybridAttempt attempt); erase(source,attempt); endmethod
+    method Action cancel(HybridSourceID source, HybridAttempt attempt); erase(source,attempt); endmethod
 endmodule
 endpackage

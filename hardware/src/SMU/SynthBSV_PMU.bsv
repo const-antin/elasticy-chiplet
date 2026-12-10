@@ -1,3 +1,367 @@
+`ifdef RTL_FREEZE
+package SynthBSV_PMU;
+
+import Parameters::*;
+`ifdef RTL_FREEZE
+import FreezeAXI::*;
+`endif
+import PMUTypes::*;
+import Types::*;
+import Configs::*;
+import BSV_PMU::*;
+import CommitIfc::*;
+import Vector::*;
+import FIFOF::*;
+import SpecialFIFOs::*;
+import GetPut::*;
+import ConfigReg::*;
+
+// Bufferize storage_limit accounting (GH #75) for one configuration, derived
+// by the RMU. Admission is decided inside this boundary, next to the PMU: at
+// full rate a stream's final storage read lands in the cycle the stream two
+// behind arrives, so the refund must be visible to admission in that cycle.
+typedef struct {
+    UInt#(32) limit;
+    UInt#(32) unit;
+    // Retile streams count tiles; each final-pass tile read returns one.
+    Bool tiles;
+    // A stored stream closes at this stop level.
+    StopToken rank;
+    Bool accum;
+    // Shuffle, passthrough and external-loop accumulation ignore the limit.
+    Bool exempt;
+    // Shuffle and external-loop accumulation also take no refunds.
+    Bool refunds;
+    // Trace only: the short-stream pool may hold one filling reservation over.
+    Bool pool;
+} SynthPMUCapacityConfig deriving (Bits, Eq, FShow);
+
+// One transaction contains ordinary, small-pool, and optional shuffle setup.
+// Configuration remains internal to the PMU's schedule; exporting its separate
+// register-writing methods creates cyclic rule/method ordering requirements.
+typedef struct {
+    Maybe#(StopToken) new_rank;
+    Maybe#(UInt#(8)) new_evict_priority;
+    Maybe#(StopToken) new_accum_rank;
+    UInt#(16) internal_repeat;
+    StopToken repeat_rank_in;
+    Bool repeat_promotes_in;
+    Maybe#(ParallelConfig) parallel_cfg;
+    Bool accum_reduces_t_st_level;
+    Bool token_promotes_t_st_level;
+    Bool passthrough_in;
+    Bool small_enabled;
+    UInt#(32) small_slots;
+    UInt#(16) small_repeats;
+    UInt#(16) small_length;
+    Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset)) shuffle_setup;
+    SynthPMUCapacityConfig capacity;
+} SynthPMUConfig deriving (Bits, Eq, FShow);
+
+interface SynthBSV_PMU_IFC;
+`ifdef RTL_FREEZE
+    interface Vector#(4, FreezeAXIMaster) memory_masters;
+    method Bool memory_pending();
+    method Bool memory_error();
+`endif
+    interface RecvCommit#(ChannelMessageBits) data_in;
+    interface RecvCommit#(ChannelMessageBits) token_in;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) token_out;
+    interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) out_req_space;
+    interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) out_rsp_space;
+    interface Vector#(NUM_DIRS, Get#(PMUDeallocBits)) out_dealloc;
+    interface Vector#(NUM_DIRS, Get#(PMUUpdBits)) out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUAccumCompletionBits)) out_accum_ack;
+    interface Vector#(NUM_DIRS, Get#(PMUReqDataBits)) out_req_data;
+    interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) in_req_space;
+    interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) in_rsp_space;
+    interface Vector#(NUM_DIRS, Put#(PMUDeallocBits)) in_dealloc;
+    interface Vector#(NUM_DIRS, Put#(PMUUpdBits)) in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUAccumCompletionBits)) in_accum_ack;
+    interface Vector#(NUM_DIRS, Put#(PMUReqDataBits)) in_req_data;
+    interface Get#(PMUNocBits) noc_out;
+    interface Put#(PMUNocBits) noc_in;
+    method Action configure(SynthPMUConfig cfg);
+    method Action configuration_applied();
+    method Bool streams_empty();
+    method Action print_stats();
+    method Bool has_remote_output();
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs);
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
+endinterface
+
+// Fixed-width runtime ports permit one generated PMU implementation to serve
+// independent instances, each retaining all existing memory banks/features.
+(* synthesize *)
+module mkSynthBSV_PMU#(
+        PMUCoord px,
+        PMUCoord py,
+        Bit#(NUM_DIRS) neighbor_bits,
+        Bit#(4) stage_position)(SynthBSV_PMU_IFC);
+`ifdef RTL_FREEZE
+    Reg#(Bool) rg_internal_error <- mkReg(False);
+    Vector#(1,PulseWire) pw_internal_errors <- replicateM(mkPulseWireOR);
+    Bool internal_error_now = False;
+    for (Integer fault = 0; fault < valueOf(1); fault = fault + 1)
+        internal_error_now = internal_error_now || pw_internal_errors[fault];
+    rule latch_internal_error(internal_error_now);
+        rg_internal_error <= True;
+    endrule
+`endif
+    let pmu <- mkBSV_PMU(px, py, unpack(neighbor_bits), stage_position);
+    FIFOF#(SynthPMUConfig) pending <- mkSizedFIFOF(1);
+    FIFOF#(Bool) applied <- mkSizedFIFOF(1);
+    Reg#(Bool) ordinary_applied <- mkReg(False);
+    PulseWire configuring <- mkPulseWire;
+    // Do not derive exported stream gating from FIFO occupancy: applying a
+    // request changes that occupancy and would order accept() before the same
+    // config rule that must precede the PMU's internal datapath rules.
+    Reg#(Bool) transaction_busy <- mkReg(False);
+    Bool blocked = transaction_busy || configuring;
+
+    // Stream ports cross this boundary unbuffered, exactly as the PMU's own
+    // Commit interfaces behave inline. A FIFO here costs a cycle on every
+    // token round trip and holds one more tile than the storage_limit
+    // contract allows for transport. Each method only touches a wire and an
+    // internal rule talks to the PMU in the same cycle. BSC cannot break a
+    // scheduling cycle through an exported method, and a value method that
+    // reads PMU state outranks every rule it conflicts with (one such rule
+    // could never fire). Between rules it can do both, as it does for these
+    // paths when the PMU is inlined.
+    RWire#(ChannelMessageBits) w_data_offer <- mkRWire;
+    RWire#(ChannelMessageBits) w_token_offer <- mkRWire;
+    Wire#(ChannelMessageBits) w_data_presented <- mkDWire(?);
+    Wire#(Bool) w_data_accepted <- mkDWire(False);
+    Wire#(Bool) w_token_accepted <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessageBits)) w_data_out <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(ChannelMessageBits)) w_token_out <- mkDWire(tagged Invalid);
+    PulseWire pw_data_ack <- mkPulseWire;
+    PulseWire pw_token_ack <- mkPulseWire;
+
+    // Storage-limit accounting (GH #75). Live stored chunks, including the one
+    // being filled. A reference accepted by a reader keeps its reservation until
+    // the final deallocating storage read; accepting a reference is not
+    // consumption. Admission is per whole stream: a stream reserves on its
+    // first stored tile, and once reserved its remainder is never stalled.
+    // Retile streams reserve per tile, and start only if a whole unit fits.
+    //
+    // This must stay inside the synthesis boundary: the PMU's final-read and
+    // retirement pulses are combinational here, whereas exporting them creates
+    // a method -> configuration -> load-rule -> method scheduling cycle, and a
+    // registered copy costs a cycle at every stream boundary at limit 2.
+    Reg#(SynthPMUCapacityConfig) capacity_cfg <- mkConfigReg(SynthPMUCapacityConfig {
+        limit: 0, unit: 1, tiles: False, rank: 0, accum: False,
+        exempt: True, refunds: False, pool: False });
+    Reg#(UInt#(32)) rank_count <- mkConfigReg(0);
+    Reg#(Bool) capacity_filling <- mkConfigReg(False);
+    PulseWire pw_rank_inc <- mkPulseWire;
+    PulseWire pw_rank_reset <- mkPulseWire;
+    Wire#(UInt#(32)) w_rank_dec_amt <- mkDWire(0);
+    PulseWire capacity_stalled <- mkPulseWire;
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule canon_rank_count;
+        if (pw_rank_reset)
+            rank_count <= 0;
+        else begin
+            UInt#(32) next_count = rank_count + (pw_rank_inc ? 1 : 0) - w_rank_dec_amt;
+            rank_count <= next_count;
+`ifdef STORAGE_CAPACITY_TRACE
+            let c = capacity_cfg;
+            if (pw_rank_inc || w_rank_dec_amt != 0 || capacity_stalled)
+                $display("[%0t] STORAGE_CAPACITY[%0d,%0d] reserve=%0d retire=%0d live=%0d limit=%0d stalled=%0d pool=%0d unit=%0d",
+                         $time, px, py, pack(pw_rank_inc), w_rank_dec_amt,
+                         next_count, c.limit, pack(capacity_stalled), pack(c.pool), c.unit);
+            if (w_rank_dec_amt > rank_count + (pw_rank_inc ? 1 : 0)
+                || (pw_rank_inc && next_count > c.limit && next_count - c.limit > (c.pool ? 1 : 0)))
+
+`ifdef RTL_FREEZE
+                        pw_internal_errors[0].send();
+`else
+                        $fatal(1, "STORAGE_CAPACITY invariant failed");
+`endif
+
+`endif
+        end
+    endrule
+
+    function Bool isTile(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        if (cm.body matches tagged Tag_Data {.d, .*, .*} &&& d matches tagged Tag_Tile .*)
+            return True;
+        else
+            return False;
+    endfunction
+
+    // A tile waiting on capacity is not presented, so it stays in the
+    // producer's FIFO.
+    function Bool capacityAvailable();
+        let c = capacity_cfg;
+        // The active pool's free-slot FIFO is its capacity gate. An extra gate
+        // here serializes scalar fill against same-cycle reclaim. If
+        // reservation fell back to general storage, retain this gate.
+        // A stream already filling holds its reservation to its stop.
+        // A final storage read this cycle frees its slot this cycle.
+        UInt#(32) live_now = rank_count
+            - ((!c.tiles && pmu.capacity_final_read) ? 1 : 0);
+        return c.exempt || pmu.capacity_pool_active || capacity_filling
+            || live_now + c.unit <= c.limit;
+    endfunction
+
+    function Action reserve(ChannelMessageBits bits) = action
+        let c = capacity_cfg;
+        ChannelMessage cm = unpack(bits);
+        if (!c.exempt) begin
+            Bool is_tile = isTile(bits);
+            if (is_tile && (c.tiles || !capacity_filling))
+                pw_rank_inc.send();
+            // Accumulation addends belong to the same live result. Its input
+            // closes at npDrain(ar), matching the PMU, not at the lower
+            // fill/subpiece rank. ET never reserves an empty chunk.
+            Bool boundary = !is_tile;
+            if (cm.body matches tagged Tag_Data {.*, .st, .*})
+                boundary = st >= c.rank;
+            capacity_filling <= !boundary;
+        end
+    endaction;
+
+    // The RMU offers only this unit's tiles and End tokens on data_in.
+    rule present_data (!blocked &&& w_data_offer.wget matches tagged Valid .bits);
+        if (!isTile(bits) || capacityAvailable()) begin
+            pmu.data_in.datain(bits);
+            w_data_presented <= bits;
+        end else
+            capacity_stalled.send();
+    endrule
+    // The reservation is taken when the PMU accepts the presented tile.
+    rule reserve_accepted (!blocked && pmu.data_in.accept());
+        reserve(w_data_presented);
+    endrule
+    rule present_token (!blocked &&& w_token_offer.wget matches tagged Valid .bits);
+        pmu.token_in.datain(bits);
+    endrule
+    rule sample_data_accept (!blocked && pmu.data_in.accept());
+        w_data_accepted <= True;
+    endrule
+    rule sample_token_accept (!blocked && pmu.token_in.accept());
+        w_token_accepted <= True;
+    endrule
+    // Sample only when an output is valid. An unconditional sampler conflicts
+    // with phase7_accum_drain_rsp over the token-out state and, being enabled
+    // every cycle, would starve it.
+    rule sample_data_out (!blocked &&& pmu.data_out.dataout() matches tagged Valid .bits);
+        w_data_out <= tagged Valid bits;
+    endrule
+    rule sample_token_out (!blocked &&& pmu.token_out.dataout() matches tagged Valid .bits);
+        w_token_out <= tagged Valid bits;
+    endrule
+    rule forward_data_ack (!blocked && pw_data_ack);
+        pmu.data_out.ack();
+    endrule
+    rule forward_token_ack (!blocked && pw_token_ack);
+        pmu.token_out.ack();
+    endrule
+    rule refund_retired_chunks (!blocked && capacity_cfg.refunds);
+        // Parallel accumulation may span several stored row groups in one
+        // logical result. The PMU admits one such matrix at a time.
+        let c = capacity_cfg;
+        if (pmu.capacity_matrix_retired && c.accum)
+            w_rank_dec_amt <= rank_count;
+        else if (c.tiles)
+            w_rank_dec_amt <= zeroExtend(pmu.capacity_parallel_tiles_read);
+        else if (!c.accum || !pmu.capacity_parallel)
+            w_rank_dec_amt <= pmu.capacity_chunks_retired;
+    endrule
+
+    rule apply_ordinary (transaction_busy && !ordinary_applied);
+        let c = pending.first;
+        pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
+        pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
+            c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
+            c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
+        if (isValid(c.shuffle_setup)) ordinary_applied <= True;
+        else begin
+            pending.deq;
+            applied.enq(True);
+        end
+    endrule
+    rule apply_shuffle (transaction_busy && ordinary_applied);
+        let c = pending.first;
+        match {.rank, .buckets, .offset} = fromMaybe(?, c.shuffle_setup);
+        pmu.configure_shuffle(rank, buckets, offset);
+        pending.deq;
+        applied.enq(True);
+        ordinary_applied <= False;
+    endrule
+
+    method Action configure(SynthPMUConfig cfg) if (!transaction_busy);
+        pending.enq(cfg);
+        transaction_busy <= True;
+        configuring.send();
+        capacity_cfg <= cfg.capacity;
+        pw_rank_reset.send();
+        capacity_filling <= False;
+    endmethod
+    method Action configuration_applied();
+        applied.deq;
+        transaction_busy <= False;
+    endmethod
+    interface RecvCommit data_in;
+        method Action datain(ChannelMessageBits bits) = w_data_offer.wset(bits);
+        method Bool accept() = w_data_accepted;
+    endinterface
+    interface RecvCommit token_in;
+        method Action datain(ChannelMessageBits bits) = w_token_offer.wset(bits);
+        method Bool accept() = w_token_accepted;
+    endinterface
+    interface SendCommit data_out;
+        method Maybe#(ChannelMessageBits) dataout() = w_data_out;
+        method Action ack() = pw_data_ack.send();
+    endinterface
+    interface SendCommit token_out;
+        method Maybe#(ChannelMessageBits) dataout() = w_token_out;
+        method Action ack() = pw_token_ack.send();
+    endinterface
+`ifdef RTL_FREEZE
+    interface memory_masters = pmu.memory_masters;
+    method Bool memory_pending = pmu.memory_pending;
+    method Bool memory_error = pmu.memory_error || rg_internal_error;
+`endif
+    interface out_req_space = pmu.out_req_space;
+    interface out_rsp_space = pmu.out_rsp_space;
+    interface out_dealloc = pmu.out_dealloc;
+    interface out_upd = pmu.out_upd;
+    interface out_accum_ack = pmu.out_accum_ack;
+    interface out_req_data = pmu.out_req_data;
+    interface in_req_space = pmu.in_req_space;
+    interface in_rsp_space = pmu.in_rsp_space;
+    interface in_dealloc = pmu.in_dealloc;
+    interface in_upd = pmu.in_upd;
+    interface in_accum_ack = pmu.in_accum_ack;
+    interface in_req_data = pmu.in_req_data;
+    interface noc_out = pmu.noc_out;
+    interface noc_in = pmu.noc_in;
+    method Bool streams_empty() = !transaction_busy
+`ifdef RTL_FREEZE
+        && !pmu.memory_pending
+`endif
+        ;
+    method Action print_stats() = pmu.print_stats();
+    method Bool has_remote_output() = pmu.has_remote_output();
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(NUM_DIRS) cross_dirs) = pmu.set_spill_origin(x, y, cross_dirs);
+    method Bool offchip_read_credit_wanted() = pmu.offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted() = pmu.offchip_write_credit_wanted();
+    method Action offchip_read_credit_grant(Bool g) = pmu.offchip_read_credit_grant(g);
+    method Action offchip_write_credit_grant(Bool g) = pmu.offchip_write_credit_grant(g);
+endmodule
+
+endpackage
+`else
 package SynthBSV_PMU;
 
 import Parameters::*;
@@ -472,3 +836,4 @@ module mkSynthBSV_PMU#(
 endmodule
 
 endpackage
+`endif

@@ -1,3 +1,1168 @@
+`ifdef RTL_FREEZE
+import Interconnect::*;
+`ifndef HYBRID_VC
+import VCInterconnect::*;
+`endif
+import NeighborInterconnect::*;
+import SynthNeighborMesh::*;
+import PMUSpillPort::*;
+import Types::*;
+import InterconnectTypes::*;
+import Vector::*;
+import BuildVector::*;
+import FIFOF::*;
+import Configs::*;
+import Reconfigurable_COMPUTE_DIRECT::*;
+import Reconfigurable_MATMUL_2BUF_1BUF::*;
+import Reconfigurable_PMU_3META_COMPUTE::*;
+import Reconfigurable_IO_3META::*;
+import Routing::*;
+import SpecialFIFOs::*;
+import FIFONto1::*;
+import Connectable::*;
+import StmtFSM::*;
+import Reconfigurable_Any::*;
+`ifndef RTL_FREEZE
+import SerDesInstruction::*;
+`else
+import FreezeAXI::*;
+import FreezeHostEndpoint::*;
+import FreezeResourceCells::*;
+`endif
+import GetPut::*;
+import DReg::*;
+import ConfigReg::*;
+import RWire::*;
+import Parameters::*;
+import CommitToFIFO::*;
+import CommitIfc::*;
+import HandshakeTypes::*;
+`ifndef HYBRID_VC
+import HandshakeFabricBridge::*;
+`endif
+import ModernHeteroSystemImports::*;
+`ifdef NODE_LAYOUT
+import NodeLayout::*;
+`endif
+`ifndef HYBRID_VC
+import SynthInterconnect::*;
+`endif
+import SynthInvalidationArbiter::*;
+import PMUTypes::*;
+import OffChipCredit::*;
+import AddressStream::*;
+`ifdef HYBRID_VC
+import HybridSystemFabric::*;
+import HybridVCMesh::*;
+import HybridVCTransportNode::*;
+import HybridHandshakeFabricBridge::*;
+`endif
+
+// Includes the count header; keep DAM runtime instruction capacity in sync.
+typedef 1024 NUM_MAX_INSTRUCTIONS;
+
+interface ModernHeteroSystem;
+    // One external memory connection per IO group, indexed like io_units.
+    // Use SYNTHESIS or ADDRESS_STREAM_EXTERNAL_MEMORY to disable the file backend.
+    interface Vector#(NUM_IO, Get#(AddressRequest)) memory_requests;
+    interface Vector#(NUM_IO, Put#(Tile)) memory_responses;
+    // A simulation node may be a slice of a chip. Its scheduler corner is
+    // independent of its router origin. set_location retains whole-chip semantics.
+`ifndef RTL_FREEZE
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y);
+`endif
+    method Action set_location(UInt#(32) x, UInt#(32) y);
+`ifndef RTL_FREEZE
+    method Location location;
+`endif
+`ifndef RTL_FREEZE
+    interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
+`else
+    interface FreezeHostEndpoint host;
+    interface Vector#(NUM_SPILL_ENDPOINTS, Vector#(4, FreezeAXIMaster)) pmu_memory;
+    method Bool memory_pending;
+    method Bool memory_error;
+`endif
+    method Action write_config(AnyGroupConfig cfg);
+    method Action start();
+    method Bool is_finished();
+`ifndef RTL_FREEZE
+    method Bool is_initialized;
+    (* always_ready *)
+    method Bool is_any_active;
+    method Action print_all_pmu_stats();
+`endif
+`ifdef OFFCHIP_EXTERNAL_POOL
+    // One chip cut into DAM nodes has ONE off-chip interface, but each node
+    // instantiated its own token bucket, so aggregate bandwidth scaled with the
+    // node count (GH #49). Here the node reports its clients' wants and consumes
+    // grants arbitrated chip-wide. Client j is IO j for j < NUM_IO, else
+    // PMU (j - NUM_IO), matching the local hub's numbering.
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_write_wants;
+    method Action offchip_grants(Bit#(OFFCHIP_HUB_MAX_CLIENTS) reads,
+                                 Bit#(OFFCHIP_HUB_MAX_CLIENTS) writes);
+`endif
+    // One chip cut into DAM nodes shares one PMU spill network. The node's
+    // neighbor-grid origin and which sides have adjacent nodes (bit0 left,
+    // bit1 right, bit2 top, bit3 bottom) arrive with the location.
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(4) peers);
+`ifndef RTL_FREEZE
+    interface Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_edge_left;
+    interface Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_edge_right;
+    interface Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_edge_top;
+    interface Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_edge_bottom;
+    // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
+    // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
+`ifdef HYBRID_VC
+    interface Vector#(HETERO_IC_HEIGHT, HybridMeshEdge) hybrid_edge_left;
+    interface Vector#(HETERO_IC_HEIGHT, HybridMeshEdge) hybrid_edge_right;
+    interface Vector#(HETERO_IC_WIDTH, HybridMeshEdge) hybrid_edge_top;
+    interface Vector#(HETERO_IC_WIDTH, HybridMeshEdge) hybrid_edge_bottom;
+`else
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_left;
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_right;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_top;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_bottom;
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_left;
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_right;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_top;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_bottom;
+`endif
+`endif
+endinterface
+
+Integer n_io  = valueOf(NUM_IO);
+Integer n_cu  = valueOf(NUM_CU);
+Integer n_mmu = valueOf(NUM_MMU);
+Integer n_pmu = valueOf(NUM_PMU);
+Integer n_ports = valueOf(NUM_PORTS);
+Integer n_resources = valueOf(NUM_RESOURCES);
+
+// x_off/y_off place this tile into the larger multi-chip absolute coordinate grid.
+// Interconnect array indices stay local (0..width/height-1); unit identities, bridge
+// locations, scheduler reconfig targets, and router coordinates are all absolute.
+(* synthesize *)
+module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSystem);
+
+    Reg#(Bool) location_set <- mkReg(False);
+    Reg#(Maybe#(Location)) runtime_location <- mkConfigReg(tagged Invalid);
+
+`ifndef NODE_LAYOUT
+    Integer n = valueOf(GRID_N);
+`endif
+
+    // Add the chip offset to a locally-computed coordinate to get its absolute coordinate.
+    function XLoc abs_x(XLoc lx) = lx + truncate(x_off);
+    function YLoc abs_y(YLoc ly) = ly + truncate(y_off);
+    Integer n_io  = valueOf(NUM_IO);
+    Integer n_cu  = valueOf(NUM_CU);
+    Integer n_mu  = valueOf(NUM_MU);
+    Integer n_mmu = valueOf(NUM_MMU);
+    Integer n_pmu = valueOf(NUM_PMU);
+    Integer n_ports = valueOf(NUM_PORTS);
+    Integer n_resources = valueOf(NUM_RESOURCES);
+    Integer n_oci = valueOf(OFFCHIP_CREDIT_CLIENTS);
+
+`ifdef HYBRID_VC
+`ifndef RTL_FREEZE
+    HybridSystemFabric hybrid_interconnect <- mkHybridSystemFabric(Location{x:truncate(x_off),y:truncate(y_off)});
+`endif
+`else
+    VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
+`endif
+    NeighborMeshIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT) noc_mesh <- mkNeighborMesh_PMUGrid;
+`ifndef RTL_FREEZE
+    InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
+`endif
+
+`ifndef RTL_FREEZE
+    Reg#(Bool) rg_act_inject <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_io <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_pmu <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_mmu <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_cu <- mkDReg(False);
+
+`endif
+`ifndef RTL_FREEZE
+    // Shared off-chip credits: sample IO+PMU wants each cycle; arbiter debits pools and drives grants.
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
+
+    function Bool fnOcReadWant(UInt#(8) j);
+        Bool b = False;
+        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
+            if (j == fromInteger(x))
+                b = readReg(oc_rd_want[x]);
+        return b;
+    endfunction
+    function Bool fnOcWriteWant(UInt#(8) j);
+        Bool wb = False;
+        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
+            if (j == fromInteger(x))
+                wb = readReg(oc_wr_want[x]);
+        return wb;
+    endfunction
+    function UInt#(32) fnOcReadCost(UInt#(8) j);
+        return fromInteger(valueOf(OFFCHIP_READ_BURST_CREDITS));
+    endfunction
+    function UInt#(32) fnOcWriteCost(UInt#(8) j);
+        return fromInteger(valueOf(OFFCHIP_WRITE_OC_TILE_CREDITS));
+    endfunction
+
+`ifdef OFFCHIP_EXTERNAL_POOL
+    // Grants land one cycle after the wants that earned them, which is inside
+    // the latency the local hub already had: it samples wants into ConfigRegs
+    // and publishes grants through more ConfigRegs, so want->grant was never
+    // same-cycle here either.
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) ext_rd_grant <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) ext_wr_grant <- replicateM(mkConfigReg(False));
+    function Bool ocReadGranted(Integer j) = readReg(ext_rd_grant[j]);
+    function Bool ocWriteGranted(Integer j) = readReg(ext_wr_grant[j]);
+`else
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
+        n_oci,
+        fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
+        fromInteger(valueOf(OFFCHIP_WRITE_REFILL_PER_CYCLE)),
+        fromInteger(valueOf(OFFCHIP_READ_BUCKET_MAX)),
+        fromInteger(valueOf(OFFCHIP_WRITE_BUCKET_MAX)),
+        fnOcReadWant,
+        fnOcReadCost,
+        fnOcWriteWant,
+        fnOcWriteCost
+    );
+    function Bool ocReadGranted(Integer j) = oc_hub.read_granted(fromInteger(j));
+    function Bool ocWriteGranted(Integer j) = oc_hub.write_granted(fromInteger(j));
+`endif
+
+`endif
+`ifdef NODE_LAYOUT
+    // Grid positions read from the design's tile map (designs/emit_bsv.py).
+    // These are local to the node; set_location adds the chip-wide offset, so
+    // one compiled class serves every mesh position with the same local shape.
+    function XLoc io_x(Integer i)   = fromInteger(layout_io_x(i));
+    function YLoc io_y(Integer i)   = fromInteger(layout_io_y(i));
+    function XLoc mmu_x(Integer i)  = fromInteger(layout_mmu_x(i));
+    function YLoc mmu_y(Integer i)  = fromInteger(layout_mmu_y(i));
+    function XLoc mu_x(Integer i)   = fromInteger(layout_mu_x(i));
+    function YLoc mu_y(Integer i)   = fromInteger(layout_mu_y(i));
+    function XLoc cu_x(Integer i)   = fromInteger(layout_cu_x(i));
+    function YLoc cu_y(Integer i)   = fromInteger(layout_cu_y(i));
+    // PMU index order follows the neighbour mesh row-major, so that the
+    // (i % NUM_PMUS_X, i / NUM_PMUS_X) arithmetic below still names the right
+    // mesh cell; designs/emit_bsv.py enforces that ordering.
+    function XLoc pmu_gx(Integer i) = fromInteger(layout_pmu_x(i));
+    function YLoc pmu_gy(Integer i) = fromInteger(layout_pmu_y(i));
+`else
+    // Grid position helpers (derived from GRID_N)
+    function XLoc io_x(Integer i);
+        if (i < n)       return fromInteger(2*i + 1);
+        else if (i < 2*n) return 0;
+        else              return fromInteger(2*(i - 2*n) + 1);
+    endfunction
+    function YLoc io_y(Integer i);
+        if (i < n)        return 0;
+        else if (i < 2*n) return fromInteger(2*(i - n) + 1);
+        else              return fromInteger(2*n + 1);
+    endfunction
+
+    function XLoc mmu_x(Integer i);  return fromInteger(2*(i % n) + 1);  endfunction
+    function YLoc mmu_y(Integer i);  return fromInteger(2*(i / n) + 1);  endfunction
+
+    function XLoc mu_x(Integer i);   return fromInteger(2*(i % n) + 1);  endfunction
+    function YLoc mu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
+
+    function XLoc cu_x(Integer i);   return fromInteger(2*(i % n) + 2);  endfunction
+    function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
+`endif
+
+    // Memory-neighbor coordinates never change compiler placement coordinates.
+`ifdef NODE_LAYOUT
+    function Integer spill_x(Integer e) = layout_neighbor_endpoint_x(e);
+    function Integer spill_y(Integer e) = layout_neighbor_endpoint_y(e);
+    function Integer spill_slot(Integer x, Integer y) = layout_neighbor_slot_endpoint(y * valueOf(NEIGHBOR_WIDTH) + x);
+    function Bit#(4) spill_flags(Integer e) = fromInteger(layout_neighbor_flags(e));
+    function Bit#(4) spill_cross_flags(Integer e) = fromInteger(layout_neighbor_cross_flags(e));
+`else
+    // Each MMU and its PMUs form a 3x2 cell, A B P0 / C P1 . , mirroring the
+    // tiles: P0 east of the MMU, P1 south of it, the MMU's buffers together.
+    // The bottom row's extra PMU sits under P1. Same map as neighbor_topology.
+    function Integer spill_x(Integer e);
+        if (e < valueOf(NUM_PMU)) begin
+            Integer y = e / valueOf(NUM_PMUS_X);
+            return 3 * (e % valueOf(NUM_PMUS_X)) + ((y % 2 == 0 && y < 2 * n) ? 2 : 1);
+        end else begin
+            Integer m = (e - valueOf(NUM_PMU)) / 3;
+            Integer b = (e - valueOf(NUM_PMU)) % 3;
+            return 3 * (m % n) + (b == 1 ? 1 : 0);
+        end
+    endfunction
+    function Integer spill_y(Integer e);
+        if (e < valueOf(NUM_PMU)) return e / valueOf(NUM_PMUS_X);
+        else begin
+            Integer m = (e - valueOf(NUM_PMU)) / 3;
+            Integer b = (e - valueOf(NUM_PMU)) % 3;
+            return 2 * (m / n) + (b == 2 ? 1 : 0);
+        end
+    endfunction
+    function Integer spill_slot(Integer x, Integer y);
+        Integer found = -1;
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+            if (spill_x(e) == x && spill_y(e) == y) found = e;
+        return found;
+    endfunction
+    function Bit#(4) spill_flags(Integer e);
+        Integer x = spill_x(e); Integer y = spill_y(e);
+        return {pack(x + 1 < valueOf(NEIGHBOR_WIDTH) && spill_slot(x+1,y) >= 0),
+                pack(x > 0 && spill_slot(x-1,y) >= 0),
+                pack(y > 0 && spill_slot(x,y-1) >= 0),
+                pack(y + 1 < valueOf(NEIGHBOR_HEIGHT) && spill_slot(x,y+1) >= 0)};
+    endfunction
+    // Chiplets and GRID_N builds keep a node-local spill network.
+    function Bit#(4) spill_cross_flags(Integer e) = 0;
+`endif
+
+`ifdef RTL_FREEZE
+    Vector#(NUM_IO,FreezeIOCell) io_cells = newVector;
+`endif
+    // IO units (off-chip credit client ids 0 .. n_io-1)
+    Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
+`ifdef RTL_FREEZE
+        if ((io_x(fromInteger(i))+io_y(fromInteger(i)))%2==0) begin
+            io_cells[i] <- mkFreezeIOCell(Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) });
+        end else begin
+            io_cells[i] <- mkFreezeIOCellBypass(Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) });
+        end
+        io_units[i] = io_cells[i].unit;
+`else
+        io_units[i] <- mkReconfigurableIO_3META(Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) });
+`endif
+    end
+
+`ifdef RTL_FREEZE
+    Vector#(NUM_CU,FreezeCUCell) cu_cells = newVector;
+`endif
+    // CU (Compute) units
+    Vector#(NUM_CU, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) begin
+`ifdef RTL_FREEZE
+        if ((cu_x(fromInteger(i))+cu_y(fromInteger(i)))%2==0) begin
+            cu_cells[i] <- mkFreezeCUCell(Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
+        end else begin
+            cu_cells[i] <- mkFreezeCUCellBypass(Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
+        end
+        compute_units[i] = cu_cells[i].unit;
+`else
+        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
+`endif
+    end
+
+`ifdef RTL_FREEZE
+    Vector#(NUM_MMU,FreezeMMUCell) mmu_cells = newVector;
+`endif
+    // MMU (Matmul) units
+    Vector#(NUM_MMU, ReconfigurableMATMUL_2BUF_1BUF) matmul_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
+        Vector#(3, Location) memory_locations = newVector;
+        Vector#(3, Bit#(4)) memory_flags = newVector;
+        for (Integer b = 0; b < 3; b = b + 1) begin
+            Integer e = valueOf(NUM_PMU) + 3*i + b;
+            memory_locations[b] = Location {x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e))};
+            memory_flags[b] = spill_flags(e);
+        end
+`ifdef RTL_FREEZE
+        if ((mmu_x(fromInteger(i))+mmu_y(fromInteger(i)))%2==0) begin
+            mmu_cells[i] <- mkFreezeMMUCell(
+                Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) },
+                memory_locations, memory_flags);
+        end else begin
+            mmu_cells[i] <- mkFreezeMMUCellBypass(
+                Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) },
+                memory_locations, memory_flags);
+        end
+        matmul_units[i] = mmu_cells[i].unit;
+`else
+        matmul_units[i] <- mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors(
+            Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) },
+            memory_locations, memory_flags);
+`endif
+    end
+
+`ifdef RTL_FREEZE
+    Vector#(NUM_PMU,FreezePMUCell) pmu_cells = newVector;
+`endif
+    // PMU units
+    Vector#(NUM_PMU, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
+`ifdef RTL_FREEZE
+        if ((pmu_gx(fromInteger(i))+pmu_gy(fromInteger(i)))%2==0) begin
+            pmu_cells[i] <- mkFreezePMUCell(
+                Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+                Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) },
+                spill_flags(i));
+        end else begin
+            pmu_cells[i] <- mkFreezePMUCellBypass(
+                Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+                Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) },
+                spill_flags(i));
+        end
+        pmu_units[i] = pmu_cells[i].unit;
+`else
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
+            Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+            Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) },
+            spill_flags(i));
+`endif
+    end
+`ifdef RTL_FREEZE
+    let host_node <- mkHybridSystemTransportNode(Location{x:abs_x(0),y:abs_y(0)});
+    FreezeHostEndpoint freeze_host <- mkFreezeHostEndpoint(host_node,location_set);
+    Vector#(HETERO_IC_HEIGHT,Vector#(HETERO_IC_WIDTH,
+        HybridSystemMeshNode)) freeze_nodes = newVector;
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        freeze_nodes[y]=newVector;
+        for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+            Integer io=-1; Integer cu=-1; Integer mmu=-1; Integer pmu=-1;
+            for(Integer i=0;i<valueOf(NUM_IO);i=i+1)
+                if(io_x(i)==fromInteger(x) && io_y(i)==fromInteger(y)) io=i;
+            for(Integer i=0;i<valueOf(NUM_CU);i=i+1)
+                if(cu_x(i)==fromInteger(x) && cu_y(i)==fromInteger(y)) cu=i;
+            for(Integer i=0;i<valueOf(NUM_MMU);i=i+1)
+                if(mmu_x(i)==fromInteger(x) && mmu_y(i)==fromInteger(y)) mmu=i;
+            for(Integer i=0;i<valueOf(NUM_PMU);i=i+1)
+                if(pmu_gx(fromInteger(i))==fromInteger(x) && pmu_gy(fromInteger(i))==fromInteger(y)) pmu=i;
+            if(io>=0) freeze_nodes[y][x]=io_cells[io].transport;
+            else if(cu>=0) freeze_nodes[y][x]=cu_cells[cu].transport;
+            else if(mmu>=0) freeze_nodes[y][x]=mmu_cells[mmu].transport;
+            else if(pmu>=0) freeze_nodes[y][x]=pmu_cells[pmu].transport;
+            else if(x==0 && y==0) freeze_nodes[y][x]=meshNode(host_node);
+            else begin
+                HybridTransportNode#(HybridSystemSourceSlots) empty_node;
+                if ((x+y)%2==0) empty_node <- mkHybridSystemTransportNode(
+                    Location{x:abs_x(fromInteger(x)),y:abs_y(fromInteger(y))});
+                else empty_node <- mkHybridSystemTransportNodeBypass(
+                    Location{x:abs_x(fromInteger(x)),y:abs_y(fromInteger(y))});
+                freeze_nodes[y][x]=meshNode(empty_node);
+            end
+        end
+    end
+    HybridSystemMeshFabric hybrid_interconnect <- mkHybridSystemFabricWithNodes(freeze_nodes);
+`endif
+`ifdef RTL_FREEZE
+    // Legacy always-enabled credit inputs remain in group interfaces. External
+    // adapters ignore these in freeze mode; satisfy the pins without a hub.
+    for(Integer i=0;i<valueOf(NUM_IO);i=i+1) begin
+        rule freeze_io_credit_tieoff;
+            io_units[i].offchip_read_credit_grant(False);
+            io_units[i].offchip_write_credit_grant(False);
+        endrule
+    end
+    for(Integer i=0;i<valueOf(NUM_PMU);i=i+1) begin
+        rule freeze_pmu_credit_tieoff;
+            pmu_units[i].offchip_read_credit_grant(False);
+            pmu_units[i].offchip_write_credit_grant(False);
+        endrule
+    end
+`endif
+    Vector#(NUM_SPILL_ENDPOINTS, PMUSpillEndpoint) spill_units = newVector;
+    for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1)
+        spill_units[i] = pmu_units[i].spill_port;
+    for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
+        for (Integer b = 0; b < 3; b = b + 1)
+            spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_units[i].spill_ports[b];
+
+`ifndef RTL_FREEZE
+    // One rule per client: sampling all wants in a single rule makes BSC schedule/codegen a
+    // cross-product across every PMU (huge VP muxes, multi-GB compile RAM).
+    // No fire_when_enabled on samples: they write oc_*_want; offchip_credit_arb reads it —
+    // fire_when_enabled on samples can starve the arb (grants stuck, IO/PMU credit-gated).
+    for (Integer j = 0; j < n_io; j = j + 1) begin
+        rule oc_sample_io_offchip_want;
+            oc_rd_want[j] <= io_units[j].offchip_read_credit_wanted();
+            oc_wr_want[j] <= io_units[j].offchip_write_credit_wanted();
+        endrule
+    end
+    for (Integer i = 0; i < n_pmu; i = i + 1) begin
+        rule oc_sample_pmu_offchip_want;
+            oc_rd_want[n_io + i] <= pmu_units[i].offchip_read_credit_wanted();
+            oc_wr_want[n_io + i] <= pmu_units[i].offchip_write_credit_wanted();
+        endrule
+    end
+    // Three embedded PMUs share one external credit client per MMU. Fair
+    // local selection preserves the existing eight-client DAM grant envelope.
+    for (Integer m = 0; m < n_mmu; m = m + 1) begin
+        Reg#(UInt#(2)) read_rr <- mkReg(0);
+        Reg#(UInt#(2)) write_rr <- mkReg(0);
+        rule oc_sample_mmu_offchip_want;
+            Bool rd = False; Bool wr = False;
+            for (Integer b = 0; b < 3; b = b + 1) begin
+                rd = rd || matmul_units[m].spill_ports[b].offchip_read_credit_wanted();
+                wr = wr || matmul_units[m].spill_ports[b].offchip_write_credit_wanted();
+            end
+            oc_rd_want[n_io+n_pmu+m] <= rd;
+            oc_wr_want[n_io+n_pmu+m] <= wr;
+        endrule
+        rule oc_drive_mmu_grants;
+            Bool rd_found = False; Bool wr_found = False;
+            UInt#(2) rd_choice = 0; UInt#(2) wr_choice = 0;
+            for (Integer offset = 0; offset < 3; offset = offset + 1) begin
+                UInt#(3) ri = zeroExtend(read_rr) + fromInteger(offset);
+                UInt#(3) wi = zeroExtend(write_rr) + fromInteger(offset);
+                if (ri >= 3) ri = ri - 3;
+                if (wi >= 3) wi = wi - 3;
+                for (Integer b = 0; b < 3; b = b + 1) begin
+                    if (!rd_found && ri == fromInteger(b) && matmul_units[m].spill_ports[b].offchip_read_credit_wanted()) begin
+                        rd_found = True; rd_choice = fromInteger(b);
+                    end
+                    if (!wr_found && wi == fromInteger(b) && matmul_units[m].spill_ports[b].offchip_write_credit_wanted()) begin
+                        wr_found = True; wr_choice = fromInteger(b);
+                    end
+                end
+            end
+            Bool rg = ocReadGranted(n_io+n_pmu+m) && rd_found;
+            Bool wg = ocWriteGranted(n_io+n_pmu+m) && wr_found;
+            for (Integer b = 0; b < 3; b = b + 1) begin
+                matmul_units[m].spill_ports[b].offchip_read_credit_grant(rg && rd_choice == fromInteger(b));
+                matmul_units[m].spill_ports[b].offchip_write_credit_grant(wg && wr_choice == fromInteger(b));
+            end
+            if (rg) read_rr <= rd_choice == 2 ? 0 : rd_choice + 1;
+            if (wg) write_rr <= wr_choice == 2 ? 0 : wr_choice + 1;
+        endrule
+    end
+    // Slots [n_oci .. OFFCHIP_HUB_MAX_CLIENTS) stay False (Reg reset). Do not add per-index
+    // clear rules: each would write oc_*_want and conflict with offchip_credit_arb reading
+    // the full vector — dozens of fire_when_enabled clears starve the arbiter (grants stuck
+    // false; IO read path never opens in sim).
+
+    for (Integer i = 0; i < n_io; i = i + 1) begin
+        rule oc_drive_io_grants;
+            io_units[i].offchip_read_credit_grant(ocReadGranted(i));
+            io_units[i].offchip_write_credit_grant(ocWriteGranted(i));
+        endrule
+    end
+    for (Integer i = 0; i < n_pmu; i = i + 1) begin
+        rule oc_drive_pmu_grants;
+            pmu_units[i].offchip_read_credit_grant(ocReadGranted(n_io + i));
+            pmu_units[i].offchip_write_credit_grant(ocWriteGranted(n_io + i));
+        endrule
+    end
+
+    Reg#(UInt#(64)) oc_cnt_rd_stall <- mkReg(0);
+    Reg#(UInt#(64)) oc_cnt_wr_stall <- mkReg(0);
+    Reg#(UInt#(64)) oc_cnt_rd_grant <- mkReg(0);
+    Reg#(UInt#(64)) oc_cnt_wr_grant <- mkReg(0);
+    Reg#(UInt#(32)) oc_mon_cc <- mkReg(0);
+    rule oc_credit_monitor;
+        oc_mon_cc <= oc_mon_cc + 1;
+        UInt#(64) rd_s = 0; UInt#(64) wr_s = 0;
+        UInt#(64) rd_g = 0; UInt#(64) wr_g = 0;
+        for (Integer j = 0; j < n_oci; j = j + 1) begin
+            Bool rw = readReg(oc_rd_want[j]);
+            Bool ww = readReg(oc_wr_want[j]);
+            Bool rg = ocReadGranted(j);
+            Bool wg = ocWriteGranted(j);
+            if (rw && !rg) rd_s = rd_s + 1;
+            if (ww && !wg) wr_s = wr_s + 1;
+            if (rg) rd_g = rd_g + 1;
+            if (wg) wr_g = wr_g + 1;
+        end
+        oc_cnt_rd_stall <= oc_cnt_rd_stall + rd_s;
+        oc_cnt_wr_stall <= oc_cnt_wr_stall + wr_s;
+        oc_cnt_rd_grant <= oc_cnt_rd_grant + rd_g;
+        oc_cnt_wr_grant <= oc_cnt_wr_grant + wr_g;
+        if (oc_mon_cc % 1024 == 0)
+            $display("[OC_CREDIT] cc=%0d rd_grants=%0d rd_stalls=%0d wr_grants=%0d wr_stalls=%0d",
+                oc_mon_cc, oc_cnt_rd_grant, oc_cnt_rd_stall, oc_cnt_wr_grant, oc_cnt_wr_stall);
+    endrule
+
+    // Wire units into the VC interconnect through per-(unit,port) handshake bridges.
+    // Each bridge carries data transparently and additionally injects/intercepts the
+    // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
+`endif
+`ifdef HYBRID_VC
+`ifndef RTL_FREEZE
+    Vector#(NUM_IO, Vector#(NUM_PORTS, HybridHandshakeBridge)) io_bridges = newVector;
+    Vector#(NUM_CU, Vector#(NUM_PORTS, HybridHandshakeBridge)) cu_bridges = newVector;
+    Vector#(NUM_MMU, Vector#(NUM_PORTS, HybridHandshakeBridge)) mmu_bridges = newVector;
+    Vector#(NUM_PMU, Vector#(NUM_PORTS, HybridHandshakeBridge)) pmu_bridges = newVector;
+    for(Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
+        Location loc=Location{x:abs_x(io_x(i)),y:abs_y(io_y(i))};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            io_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                io_units[i].sends[p],io_units[i].recvs[p],io_units[i].public_output_handshakes[p],
+                io_units[i].get_port_responses[p],io_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[io_y(i)][io_x(i)].sources[p],
+                hybrid_interconnect.nodes[io_y(i)][io_x(i)].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && io_bridges[i][p].idle;
+            io_units[i].transport_idle(idle);
+        endrule
+    end
+    for(Integer i=0; i<valueOf(NUM_CU); i=i+1) begin
+        Location loc=Location{x:abs_x(cu_x(i)),y:abs_y(cu_y(i))};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            cu_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                compute_units[i].sends[p],compute_units[i].recvs[p],compute_units[i].public_output_handshakes[p],
+                compute_units[i].get_port_responses[p],compute_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[cu_y(i)][cu_x(i)].sources[p],
+                hybrid_interconnect.nodes[cu_y(i)][cu_x(i)].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && cu_bridges[i][p].idle;
+            compute_units[i].transport_idle(idle);
+        endrule
+    end
+    for(Integer i=0; i<valueOf(NUM_MMU); i=i+1) begin
+        Location loc=Location{x:abs_x(mmu_x(i)),y:abs_y(mmu_y(i))};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            mmu_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                matmul_units[i].sends[p],matmul_units[i].recvs[p],matmul_units[i].public_output_handshakes[p],
+                matmul_units[i].get_port_responses[p],matmul_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[mmu_y(i)][mmu_x(i)].sources[p],
+                hybrid_interconnect.nodes[mmu_y(i)][mmu_x(i)].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && mmu_bridges[i][p].idle;
+            matmul_units[i].transport_idle(idle);
+        endrule
+    end
+    for(Integer i=0; i<valueOf(NUM_PMU); i=i+1) begin
+        XLoc x=pmu_gx(fromInteger(i)); YLoc y=pmu_gy(fromInteger(i));
+        Location loc=Location{x:abs_x(x),y:abs_y(y)};
+        for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+            pmu_bridges[i][p] <- mkHybridHandshakeFabricBridge(loc,p,
+                pmu_units[i].sends[p],pmu_units[i].recvs[p],pmu_units[i].public_output_handshakes[p],
+                pmu_units[i].get_port_responses[p],pmu_units[i].scheduler_requests[p],
+                hybrid_interconnect.nodes[y][x].sources[p],hybrid_interconnect.nodes[y][x].destinations[p]);
+        rule transport_idle;
+            Bool idle=True;
+            for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) idle=idle && pmu_bridges[i][p].idle;
+            pmu_units[i].transport_idle(idle);
+        endrule
+    end
+`endif
+`ifndef RTL_FREEZE
+    // Metadata snapshots count committed arrivals, including identical payloads.
+    // A stalled flit never changes these counters and cannot mask a deadlock.
+    Vector#(HETERO_IC_HEIGHT,Vector#(HETERO_IC_WIDTH,PulseWire)) hybrid_progress <- replicateM(replicateM(mkPulseWire));
+    for(Integer y=0; y<valueOf(HETERO_IC_HEIGHT); y=y+1)
+        for(Integer x=0; x<valueOf(HETERO_IC_WIDTH); x=x+1) begin
+            Vector#(NUM_PORTS,Reg#(HybridDeliveryStats)) previous <- replicateM(mkReg(unpack(0)));
+            rule detect_hybrid_progress;
+                Bool changed=False;
+                for(Integer p=0; p<valueOf(NUM_PORTS); p=p+1) begin
+                    let now=hybrid_interconnect.nodes[y][x].delivered(fromInteger(p));
+                    previous[p]<=now;
+                    changed=changed || now!=previous[p];
+                end
+                if(changed) hybrid_progress[y][x].send;
+            endrule
+        end
+    rule collect_hybrid_progress;
+        Bool changed=False;
+        for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
+            for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1)
+                changed=changed || hybrid_progress[y][x];
+        if(changed) rg_act_inject<=True;
+    endrule
+`endif
+`else
+    Vector#(NUM_IO, Vector#(NUM_PORTS, HandshakeFabricBridge)) io_bridges = newVector;
+    for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
+        io_bridges[i] = newVector;
+        Location loc = Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) };
+        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            io_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
+                io_units[i].sends[p], io_units[i].recvs[p],
+                io_units[i].public_output_handshakes, io_units[i].get_port_responses[p],
+                vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
+                vc_interconnect.get[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
+        end
+    end
+    Vector#(NUM_CU, Vector#(NUM_PORTS, HandshakeFabricBridge)) cu_bridges = newVector;
+    for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
+        cu_bridges[i] = newVector;
+        Location loc = Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) };
+        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            cu_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
+                compute_units[i].sends[p], compute_units[i].recvs[p],
+                compute_units[i].public_output_handshakes, compute_units[i].get_port_responses[p],
+                vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
+                vc_interconnect.get[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
+        end
+    end
+    Vector#(NUM_MMU, Vector#(NUM_PORTS, HandshakeFabricBridge)) mmu_bridges = newVector;
+    for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
+        mmu_bridges[i] = newVector;
+        Location loc = Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) };
+        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            mmu_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
+                matmul_units[i].sends[p], matmul_units[i].recvs[p],
+                matmul_units[i].public_output_handshakes, matmul_units[i].get_port_responses[p],
+                vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
+                vc_interconnect.get[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p]);
+        end
+    end
+    Vector#(NUM_PMU, Vector#(NUM_PORTS, HandshakeFabricBridge)) pmu_bridges = newVector;
+    for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
+        pmu_bridges[i] = newVector;
+        Location loc = Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) };
+        for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            pmu_bridges[i][p] <- mkHandshakeFabricBridge(loc, p,
+                pmu_units[i].sends[p], pmu_units[i].recvs[p],
+                pmu_units[i].public_output_handshakes, pmu_units[i].get_port_responses[p],
+                vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
+                vc_interconnect.get[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p]);
+        end
+    end
+
+    // IC activity probes for deadlock detection: activity = a port's observable
+    // state CHANGED since the last cycle, not mere flit presence (a flit parked
+    // at a blocked egress port -- GH #2's stuck MMU-bound data -- presents the
+    // same value forever and would read as permanently "active", defeating the
+    // watchdog). Every unit/port of every type is covered, not just index 0:
+    // sampling only unit-index-0 previously let a placement that simply never
+    // routes any live stream through that one tile go dark to the watchdog for
+    // its whole steady-state run, even while the rest of the fabric was
+    // genuinely still making progress (the tc=1024 false "DEADLOCK DETECTED").
+    Vector#(NUM_IO,  Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_io  <- replicateM(replicateM(mkReg(tagged Invalid)));
+    Vector#(NUM_PMU, Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_pmu <- replicateM(replicateM(mkReg(tagged Invalid)));
+    Vector#(NUM_MMU, Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_mmu <- replicateM(replicateM(mkReg(tagged Invalid)));
+    Vector#(NUM_CU,  Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_cu  <- replicateM(replicateM(mkReg(tagged Invalid)));
+    rule detect_io_egress;
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[io_y(fromInteger(i))][io_x(fromInteger(i))][p].dataout();
+                rg_prev_probe_io[i][p] <= cur;
+                if (cur != rg_prev_probe_io[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
+            rg_act_egress_io <= True;
+    endrule
+    rule detect_pmu_egress;
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p].dataout();
+                rg_prev_probe_pmu[i][p] <= cur;
+                if (cur != rg_prev_probe_pmu[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
+            rg_act_egress_pmu <= True;
+    endrule
+    rule detect_mmu_egress;
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p].dataout();
+                rg_prev_probe_mmu[i][p] <= cur;
+                if (cur != rg_prev_probe_mmu[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
+            rg_act_egress_mmu <= True;
+    endrule
+    rule detect_cu_egress;
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p].dataout();
+                rg_prev_probe_cu[i][p] <= cur;
+                if (cur != rg_prev_probe_cu[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
+            rg_act_egress_cu <= True;
+    endrule
+
+`endif
+    // Every occupied memory endpoint participates, including embedded MMU PMUs.
+    for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1) begin
+        mkConnection(spill_units[e].bfs_noc_out, noc_mesh.inject[spill_y(e)][spill_x(e)]);
+        mkConnection(noc_mesh.eject[spill_y(e)][spill_x(e)], spill_units[e].bfs_noc_in);
+    end
+    for (Integer y = 0; y < valueOf(NEIGHBOR_HEIGHT); y = y + 1) begin
+        for (Integer x = 0; x < valueOf(NEIGHBOR_WIDTH); x = x + 1) begin
+            Integer e = spill_slot(x,y);
+            for (Integer axis = 0; axis < 2; axis = axis + 1) begin
+                Integer nx = x + (axis == 0 ? 1 : 0);
+                Integer ny = y + (axis == 1 ? 1 : 0);
+                Integer other = spill_slot(nx,ny);
+                Integer dir = axis == 0 ? 3 : 0;
+                Integer rev = axis == 0 ? 2 : 1;
+                if (nx < valueOf(NEIGHBOR_WIDTH) && ny < valueOf(NEIGHBOR_HEIGHT) && e >= 0 && other >= 0) begin
+                    mkConnection(spill_units[e].bfs_out_req_space[dir], spill_units[other].bfs_in_req_space[rev]);
+                    mkConnection(spill_units[other].bfs_out_req_space[rev], spill_units[e].bfs_in_req_space[dir]);
+                    mkConnection(spill_units[e].bfs_out_rsp_space[dir], spill_units[other].bfs_in_rsp_space[rev]);
+                    mkConnection(spill_units[other].bfs_out_rsp_space[rev], spill_units[e].bfs_in_rsp_space[dir]);
+                    mkConnection(spill_units[e].bfs_out_dealloc[dir], spill_units[other].bfs_in_dealloc[rev]);
+                    mkConnection(spill_units[other].bfs_out_dealloc[rev], spill_units[e].bfs_in_dealloc[dir]);
+                    mkConnection(spill_units[e].bfs_out_upd[dir], spill_units[other].bfs_in_upd[rev]);
+                    mkConnection(spill_units[e].bfs_out_accum_ack[dir], spill_units[other].bfs_in_accum_ack[rev]);
+                    mkConnection(spill_units[other].bfs_out_upd[rev], spill_units[e].bfs_in_upd[dir]);
+                    mkConnection(spill_units[other].bfs_out_accum_ack[rev], spill_units[e].bfs_in_accum_ack[dir]);
+                    mkConnection(spill_units[e].bfs_out_req_data[dir], spill_units[other].bfs_in_req_data[rev]);
+                    mkConnection(spill_units[other].bfs_out_req_data[rev], spill_units[e].bfs_in_req_data[dir]);
+                end
+            end
+        end
+    end
+`ifndef RTL_FREEZE
+    // An endpoint in an edge slot talks to the adjacent node through that
+    // side's direction; its in-node links never use it.
+    module mkSpillEdge#(SpillLane#(PMUNocBits) noc_lane, Integer x, Integer y, Integer dir)(SpillEdge);
+        Integer e = spill_slot(x, y);
+        String name = "(" + integerToString(x) + "," + integerToString(y) + ") dir " + integerToString(dir);
+        SpillLane#(PMUReqSpaceBits) req_space_lane;
+        SpillLane#(PMURspSpaceBits) rsp_space_lane;
+        SpillLane#(PMUDeallocBits) dealloc_lane;
+        SpillLane#(PMUUpdBits) upd_lane;
+        SpillLane#(PMUAccumCompletionBits) accum_ack_lane;
+        SpillLane#(PMUReqDataBits) req_data_lane;
+        if (e >= 0) begin
+            req_space_lane <- mkSpillLane(spill_units[e].bfs_in_req_space[dir], spill_units[e].bfs_out_req_space[dir]);
+            rsp_space_lane <- mkSpillLane(spill_units[e].bfs_in_rsp_space[dir], spill_units[e].bfs_out_rsp_space[dir]);
+            dealloc_lane <- mkSpillLane(spill_units[e].bfs_in_dealloc[dir], spill_units[e].bfs_out_dealloc[dir]);
+            upd_lane <- mkSpillLane(spill_units[e].bfs_in_upd[dir], spill_units[e].bfs_out_upd[dir]);
+            accum_ack_lane <- mkSpillLane(spill_units[e].bfs_in_accum_ack[dir], spill_units[e].bfs_out_accum_ack[dir]);
+            req_data_lane <- mkSpillLane(spill_units[e].bfs_in_req_data[dir], spill_units[e].bfs_out_req_data[dir]);
+        end else begin
+            req_space_lane <- mkUnusedSpillLane(name);
+            rsp_space_lane <- mkUnusedSpillLane(name);
+            dealloc_lane <- mkUnusedSpillLane(name);
+            upd_lane <- mkUnusedSpillLane(name);
+            accum_ack_lane <- mkUnusedSpillLane(name);
+            req_data_lane <- mkUnusedSpillLane(name);
+        end
+        interface noc = noc_lane;
+        interface req_space = req_space_lane;
+        interface rsp_space = rsp_space_lane;
+        interface dealloc = dealloc_lane;
+        interface upd = upd_lane;
+        interface accum_ack = accum_ack_lane;
+        interface req_data = req_data_lane;
+    endmodule
+    Integer nw = valueOf(NEIGHBOR_WIDTH);
+    Integer nh = valueOf(NEIGHBOR_HEIGHT);
+    Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_lefts = newVector;
+    Vector#(NEIGHBOR_HEIGHT, SpillEdge) spill_rights = newVector;
+    Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_tops = newVector;
+    Vector#(NEIGHBOR_WIDTH, SpillEdge) spill_bottoms = newVector;
+    // PMUDir: N is +y (towards the bottom node), S is -y.
+    for (Integer y = 0; y < nh; y = y + 1) begin
+        spill_lefts[y] <- mkSpillEdge(noc_mesh.edge_left[y], 0, y, 2);
+        spill_rights[y] <- mkSpillEdge(noc_mesh.edge_right[y], nw - 1, y, 3);
+    end
+    for (Integer x = 0; x < nw; x = x + 1) begin
+        spill_tops[x] <- mkSpillEdge(noc_mesh.edge_top[x], x, 0, 1);
+        spill_bottoms[x] <- mkSpillEdge(noc_mesh.edge_bottom[x], x, nh - 1, 0);
+    end
+
+`endif
+`ifdef RTL_FREEZE
+    // Standalone chip boundaries advertise no receiving capacity, as in the
+    // outer freeze wrapper. Keeping this local avoids unused boundary methods.
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        rule freeze_edges_y;
+            hybrid_interconnect.edges.left[y].data_permissions.put(0);
+            hybrid_interconnect.edges.right[y].data_permissions.put(0);
+            hybrid_interconnect.edges.left[y].control_permissions.put(0);
+            hybrid_interconnect.edges.right[y].control_permissions.put(0);
+        endrule
+    end
+    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+        rule freeze_edges_x;
+            hybrid_interconnect.edges.top[x].data_permissions.put(0);
+            hybrid_interconnect.edges.bottom[x].data_permissions.put(0);
+            hybrid_interconnect.edges.top[x].control_permissions.put(0);
+            hybrid_interconnect.edges.bottom[x].control_permissions.put(0);
+        endrule
+    end
+`endif
+
+    function Get#(AddressRequest) io_memory_requests(ReconfigurableIO_3META io) = io.memory_requests;
+    function Put#(Tile) io_memory_responses(ReconfigurableIO_3META io) = io.memory_responses;
+
+    // Location is a one-time transaction propagated before any configuration.
+    // Constructor arguments above remain static: no Reg is passed through a
+    // synthesized module boundary (which Bluesim does not support).
+    function Action relocate(UInt#(32) x, UInt#(32) y, UInt#(32) scheduler_x, UInt#(32) scheduler_y);
+      action
+        if (x > fromInteger(64 - valueOf(HETERO_IC_WIDTH)) ||
+            y > fromInteger(64 - valueOf(HETERO_IC_HEIGHT))) begin
+            $display("FAIL: chiplet location exceeds coordinate capacity (%0d,%0d)", x, y);
+            $finish(1);
+        end
+        runtime_location <= tagged Valid Location { x: truncate(x), y: truncate(y) };
+        location_set <= True;
+`ifdef HYBRID_VC
+        hybrid_interconnect.set_location(Location{x:truncate(x),y:truncate(y)});
+`else
+        vc_interconnect.set_topology(x, y, scheduler_x, scheduler_y);
+`endif
+        for (Integer i=0; i<valueOf(NUM_IO); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(io_x(i)), y: truncate(y) + to_yloc(io_y(i)) };
+            io_units[i].set_location(loc);
+`ifdef RTL_FREEZE
+            io_cells[i].set_bridge_location(loc);
+`else
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                io_bridges[i][p].set_location(loc);
+`endif
+        end
+        for (Integer i=0; i<valueOf(NUM_CU); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(cu_x(i)), y: truncate(y) + to_yloc(cu_y(i)) };
+            compute_units[i].set_location(loc);
+`ifdef RTL_FREEZE
+            cu_cells[i].set_bridge_location(loc);
+`else
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                cu_bridges[i][p].set_location(loc);
+`endif
+        end
+        for (Integer i=0; i<valueOf(NUM_MMU); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(mmu_x(i)), y: truncate(y) + to_yloc(mmu_y(i)) };
+            matmul_units[i].set_location(loc);
+`ifdef RTL_FREEZE
+            mmu_cells[i].set_bridge_location(loc);
+`else
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                mmu_bridges[i][p].set_location(loc);
+`endif
+        end
+        for (Integer i=0; i<valueOf(NUM_PMU); i=i+1) begin
+            Location loc = Location { x: truncate(x) + to_xloc(pmu_gx(fromInteger(i))), y: truncate(y) + to_yloc(pmu_gy(fromInteger(i))) };
+            pmu_units[i].set_location(loc);
+`ifdef RTL_FREEZE
+            pmu_cells[i].set_bridge_location(loc);
+`else
+            for (Integer p=0; p<valueOf(NUM_PORTS); p=p+1)
+                pmu_bridges[i][p].set_location(loc);
+`endif
+        end
+      endaction
+    endfunction
+
+`ifdef RTL_FREEZE
+    Vector#(NUM_SPILL_ENDPOINTS, Vector#(4, FreezeAXIMaster)) pmu_masters = newVector;
+    for (Integer e=0; e<valueOf(NUM_SPILL_ENDPOINTS); e=e+1)
+        pmu_masters[e] = spill_units[e].memory_masters;
+`endif
+
+`ifndef RTL_FREEZE
+    interface decoder = instruction_decoder;
+`else
+    interface host = freeze_host;
+    interface pmu_memory = pmu_masters;
+    method Bool memory_pending;
+        Bool pending = False;
+        for (Integer e=0; e<valueOf(NUM_SPILL_ENDPOINTS); e=e+1) pending = pending || spill_units[e].memory_pending;
+        return pending;
+    endmethod
+    method Bool memory_error;
+        Bool failed = False;
+        for (Integer e=0; e<valueOf(NUM_SPILL_ENDPOINTS); e=e+1) failed = failed || spill_units[e].memory_error;
+        for (Integer i=0; i<valueOf(NUM_IO); i=i+1) failed = failed || io_units[i].error;
+        return failed;
+    endmethod
+`endif
+
+    method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
+        relocate(x, y, x, y);
+    endmethod
+`ifndef RTL_FREEZE
+    method Action set_topology(UInt#(32) x, UInt#(32) y, UInt#(32) corner_x, UInt#(32) corner_y) if (!location_set);
+        relocate(x, y, corner_x, corner_y);
+    endmethod
+    method Location location = fromMaybe(Location { x: truncate(x_off), y: truncate(y_off) }, runtime_location);
+
+`endif
+    method Action write_config(AnyGroupConfig cfg) if (location_set);
+        case (cfg) matches
+            tagged Tag_IO_3META .c:
+                for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(c, c.ready);
+            tagged Tag_COMPUTE_DIRECT .c:
+                for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].write_config(c, c.ready);
+            tagged Tag_MATMUL_2BUF_1BUF .c:
+                for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].write_config(c, c.ready);
+            tagged Tag_PMU_3META_COMPUTE .c:
+                for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) pmu_units[i].write_config(c, c.ready);
+            tagged Tag_META_CHAIN_3 .c:
+                noAction;
+        endcase
+    endmethod
+
+    method Action start() if (location_set);
+        for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].start();
+        for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].start();
+        for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].start();
+        for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) pmu_units[i].start();
+    endmethod
+
+    method Bool is_finished();
+        Bool b = True;
+        for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) b = b && io_units[i].is_finished();
+        for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) b = b && compute_units[i].is_finished();
+        for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) b = b && matmul_units[i].is_finished();
+        for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) b = b && pmu_units[i].is_finished();
+        return b;
+    endmethod
+
+    interface memory_requests = map(io_memory_requests, io_units);
+    interface memory_responses = map(io_memory_responses, io_units);
+
+`ifndef RTL_FREEZE
+`ifdef HYBRID_VC
+    interface hybrid_edge_left = hybrid_interconnect.edges.left;
+    interface hybrid_edge_right = hybrid_interconnect.edges.right;
+    interface hybrid_edge_top = hybrid_interconnect.edges.top;
+    interface hybrid_edge_bottom = hybrid_interconnect.edges.bottom;
+`else
+    interface data_edge_left   = vc_interconnect.data_edge_left;
+    interface data_edge_right  = vc_interconnect.data_edge_right;
+    interface data_edge_top    = vc_interconnect.data_edge_top;
+    interface data_edge_bottom = vc_interconnect.data_edge_bottom;
+    interface credit_edge_left   = vc_interconnect.credit_edge_left;
+    interface credit_edge_right  = vc_interconnect.credit_edge_right;
+    interface credit_edge_top    = vc_interconnect.credit_edge_top;
+    interface credit_edge_bottom = vc_interconnect.credit_edge_bottom;
+`endif
+
+    method Bool is_initialized = location_set;
+
+`endif
+    method Action set_spill_origin(PMUCoord x, PMUCoord y, Bit#(4) peers);
+        noc_mesh.set_origin(x, y);
+        // Lane side order to PMUDir bits {E, W, S, N}.
+        Bit#(4) dirs = {peers[1], peers[0], peers[2], peers[3]};
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+            spill_units[e].set_spill_origin(x, y, spill_cross_flags(e) & dirs);
+    endmethod
+`ifndef RTL_FREEZE
+    interface spill_edge_left = spill_lefts;
+    interface spill_edge_right = spill_rights;
+    interface spill_edge_top = spill_tops;
+    interface spill_edge_bottom = spill_bottoms;
+
+    method Bool is_any_active = rg_act_inject || rg_act_egress_io || rg_act_egress_pmu
+                             || rg_act_egress_mmu || rg_act_egress_cu;
+
+    method Action print_all_pmu_stats();
+        for (Integer e = 0; e < valueOf(NUM_SPILL_ENDPOINTS); e = e + 1)
+            spill_units[e].print_pmu_stats();
+    endmethod
+
+`endif
+`ifdef OFFCHIP_EXTERNAL_POOL
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_read_wants;
+        Bit#(OFFCHIP_HUB_MAX_CLIENTS) w = 0;
+        for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1)
+            w[j] = pack(readReg(oc_rd_want[j]));
+        return w;
+    endmethod
+    method Bit#(OFFCHIP_HUB_MAX_CLIENTS) offchip_write_wants;
+        Bit#(OFFCHIP_HUB_MAX_CLIENTS) w = 0;
+        for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1)
+            w[j] = pack(readReg(oc_wr_want[j]));
+        return w;
+    endmethod
+    method Action offchip_grants(Bit#(OFFCHIP_HUB_MAX_CLIENTS) reads,
+                                 Bit#(OFFCHIP_HUB_MAX_CLIENTS) writes);
+        for (Integer j = 0; j < valueOf(OFFCHIP_HUB_MAX_CLIENTS); j = j + 1) begin
+            ext_rd_grant[j] <= unpack(reads[j]);
+            ext_wr_grant[j] <= unpack(writes[j]);
+        end
+    endmethod
+`endif
+
+
+endmodule
+
+`ifndef RTL_FREEZE
+// [timeout_minutes=0.00001]
+module mkModernHeteroSystemTest (Empty);
+
+    ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
+    rule initialize_location (!sys.is_initialized);
+        sys.set_location(0, 0);
+    endrule
+
+    Reg#(Bool) rg_executing <- mkReg(False);
+    Reg#(UInt#(32)) rg_cycle <- mkReg(0);
+    Reg#(UInt#(32)) rg_idle_cycles <- mkReg(0);
+    UInt#(32) deadlock_threshold = 5000;
+    UInt#(32) status_interval = 10000;
+
+    Bool all_done = sys.is_finished;
+
+    rule count_cycles;
+        rg_cycle <= rg_cycle + 1;
+    endrule
+
+    rule periodic_status if (rg_executing && !all_done && rg_cycle % status_interval == 0);
+        $display("STATUS cycle %0d: finished=%b", rg_cycle, all_done);
+    endrule
+
+    rule deadlock_watchdog if (rg_executing && !all_done);
+        if (sys.is_any_active)
+            rg_idle_cycles <= 0;
+        else
+            rg_idle_cycles <= rg_idle_cycles + 1;
+
+        // if (rg_idle_cycles >= deadlock_threshold) begin
+        //     $display("DEADLOCK DETECTED at cycle %0d: %0d consecutive cycles with no interconnect activity",
+        //              rg_cycle, rg_idle_cycles);
+        //     $display("  sched_io.is_finished:      %b", sys.sched_io.is_finished);
+        //     $display("  sched_compute.is_finished:  %b", sys.sched_compute.is_finished);
+        //     $display("  sched_matmul.is_finished:   %b", sys.sched_matmul.is_finished);
+        //     $display("  sched_pmu.is_finished:      %b", sys.sched_pmu.is_finished);
+        //     $finish(1);
+        // end
+    endrule
+
+    mkAutoFSM(seq
+        while (sys.decoder.hasMore) action
+            let cfg <- sys.decoder.readInstruction();
+            sys.write_config(cfg);
+        endaction
+
+        action
+            sys.start();
+            rg_executing <= True;
+        endaction
+
+        await(all_done);
+
+        repeat (1000) noAction;
+
+`ifndef SYNTHESIS
+        action
+            sys.print_all_pmu_stats();
+        endaction
+`endif
+
+        $display("Test complete at cycle %0d", rg_cycle);
+
+        $finish(0);
+    endseq);
+
+endmodule
+
+`endif
+`else
 // Split lower and partitioned-chiplet local workers retain hierarchical routing,
 // but own no inline upper endpoint (a dedicated DamUpperNode owns COMM per chiplet).
 `ifdef HYBRID_HIERARCHICAL
@@ -50,6 +1215,7 @@ import Interconnect::*;
 import VCInterconnect::*;
 `endif
 import NeighborInterconnect::*;
+import SynthNeighborMesh::*;
 `ifdef HYBRID_PSG_TILES
 import OrdinaryTile::*;
 import OrdinaryMemoryTiles::*;
@@ -1540,3 +2706,4 @@ module mkModernHeteroSystemTest (Empty);
 endmodule
 
 `endif // DAM_SPLIT_LOWER standalone test excluded
+`endif

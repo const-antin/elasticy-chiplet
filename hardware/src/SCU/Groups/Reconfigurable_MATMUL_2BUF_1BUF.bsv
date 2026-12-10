@@ -2,6 +2,9 @@ package Reconfigurable_MATMUL_2BUF_1BUF;
 
 import Types::*; import Parameters::*;
 import ConfigReg::*; import ALU::*;
+`ifdef PIPELINE_ALUS
+import PipelinedReduction::*;
+`endif
 import Vector::*; import List::*;
 import ReconfigurableScalarUnit::*;
 import ReconfigurableMatmulUnit::*;
@@ -152,7 +155,20 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
     let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, coord_x(0), coord_y(0), 0, unpack(neighbor_flags_bits[0]));
     let pmu2 <- mkMemoryUnit(internal_fifos[1], internal_fifos[2], id, coord_x(1), coord_y(1), 1, unpack(neighbor_flags_bits[1]));
     let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[2], internal_fifos[3], id, 2);
-    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 3);
+`ifdef RTL_FREEZE
+    SharedALU shared_alu <- mkSharedALU;
+`endif
+`ifdef PIPELINE_ALUS
+    let reduction <- mkBF16SumSingle;
+`endif
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 3
+`ifdef RTL_FREEZE
+        , shared_alu
+`endif
+`ifdef PIPELINE_ALUS
+        , reduction
+`endif
+    );
     let pmu3 <- mkMemoryUnit(internal_fifos[4], internal_fifos[5], id, coord_x(2), coord_y(2), 4, unpack(neighbor_flags_bits[2]));
     Vector#(3, Reg#(Bool)) spill_completion <- replicateM(mkReg(True));
     Vector#(3, MemoryUnit) buffers = newVector;
@@ -452,7 +468,9 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
     // (Defined after attach_out/accept_deq: bsc requires rules named in a
     // preempts pragma -- other than the one it annotates -- to already be
     // textually defined at that point.)
+`ifndef SYNTHESIS
     (* descending_urgency = "apply_scheduler_config, dbg_done_status" *)
+`endif
     (* preempts = "apply_scheduler_config, (attach_out, accept_deq)" *)
     rule apply_scheduler_config if (transport_idle_wire);
         let cfg <- scheduler.next_config.get();
@@ -484,6 +502,11 @@ module mkReconfigurableMATMUL_2BUF_1BUF_Impl#(Location location,
 
     function PMUSpillEndpoint spill_endpoint(Integer b);
         return interface PMUSpillEndpoint;
+`ifdef RTL_FREEZE
+            interface memory_masters = buffers[b].memory_masters;
+            method Bool memory_pending = buffers[b].memory_pending;
+            method Bool memory_error = buffers[b].memory_error;
+`endif
             interface bfs_out_req_space = buffers[b].pmu_out_req_space;
             interface bfs_out_rsp_space = buffers[b].pmu_out_rsp_space;
             interface bfs_out_dealloc = buffers[b].pmu_out_dealloc;

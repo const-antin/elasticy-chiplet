@@ -13,12 +13,16 @@ interface HybridBoundaryLink;
     method Bool transferred;
 endinterface
 
-// Exactly the legacy single boundary payload slot. A receiver reservation is
+// One elastic boundary slot, bypassed when bandwidth is available. With a
+// single-entry receiving bank, forcing an extra staging cycle would consume
+// its sole reservation and halve sustained throughput. Bypass lets reserve
+// and delivery occur together; denied bandwidth retains the reserved flit.
+// A receiver reservation is
 // metadata, not a second payload queue. Once staged, a flit never waits for
 // its VC's consumer: only the separately configured boundary bandwidth.
 module mkHybridBoundaryLink#(SendCommit#(HybridDataFlit) source,
                             HybridDataIngress destination)(HybridBoundaryLink);
-    FIFOF#(HybridDataFlit) pending <- mkPipelineFIFOF;
+    FIFOF#(HybridDataFlit) pending <- mkBypassFIFOF;
     Wire#(Bool) permission <- mkDWire(False);
     PulseWire transfer_done <- mkPulseWire;
     rule stage;

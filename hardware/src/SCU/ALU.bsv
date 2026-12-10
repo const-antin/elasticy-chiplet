@@ -18,6 +18,101 @@ function Tile compute_u64_unary(Tile x, Opcode opc, Bit#(16) constant);
         return x;
 endfunction
 
+// Keep the shift and mux at mask width, then pad to Tile. Use an upper-bit
+// zero test instead of a tile-wide numerical range comparison (DC VER-37).
+function Tile u64ToMultihot(Tile x);
+    Bit#(TSub#(SizeOf#(Tile), 8)) upper = truncateLSB(x);
+    Bool inRange = reduceOr(upper) == 0;
+    Bit#(256) mask = inRange ? (256'b1 << x[7:0]) : 0;
+    return zeroExtend(mask);
+endfunction
+
+`ifdef RTL_FREEZE
+import BF16Arithmetic::*;
+// When PIPELINE_ALUS is enabled, row/column reductions use PipelinedReduction
+// and never enter this combinational datapath.
+(* noinline *)
+function Tile computeTile(Tile x, Tile y, Opcode op);
+ Tile result = 0;
+ case (op)
+  ADD_BF16, SUB_BF16, MUL_BF16, DIV_BF16: begin
+   Bit#(2) kind = op == ADD_BF16 ? 0 : op == SUB_BF16 ? 1 : op == MUL_BF16 ? 2 : 3;
+   for (Integer i=0;i<16;i=i+1)
+    result[i*256+255:i*256] = bf16VectorBinary(x[i*256+255:i*256],y[i*256+255:i*256],kind);
+  end
+  ID: result = x;
+  ADD_U64: begin
+   Bit#(64) a = truncate(x); Bit#(64) b = truncate(y);
+   result = zeroExtend(a+b);
+  end
+  SUB_U64: begin
+   Bit#(64) a = truncate(x); Bit#(64) b = truncate(y);
+   result = zeroExtend(a-b);
+  end
+  ISEQUAL_U64: begin
+   Bit#(64) a = truncate(x); Bit#(64) b = truncate(y);
+   result = a == b ? 1 : 2;
+  end
+  MULTIHOT_TO_U64: begin
+   Bool found = False;
+   for (Integer i=0;i<128;i=i+1)
+    if (!found && x[i] == 1) begin result=fromInteger(i); found=True; end
+  end
+  U64_TO_MULTIHOT: result = u64ToMultihot(x);
+`ifndef PIPELINE_ALUS
+  ROWWISE_SUM_BF16, COLWISE_SUM_BF16: begin
+   for (Integer i=0;i<16;i=i+1) begin
+    Bit#(256) column = 0;
+    for (Integer j=0;j<16;j=j+1) begin
+     Bit#(16) lane = x[(j*16+i)*16+15:(j*16+i)*16];
+     column[j*16+15:j*16] = lane;
+    end
+    Bit#(256) row = x[i*256+255:i*256];
+    Bit#(16) sum = bf16Sum(op == ROWWISE_SUM_BF16 ? row : column);
+    for (Integer j=0;j<16;j=j+1)
+     if (op == ROWWISE_SUM_BF16) result[(i*16+j)*16+15:(i*16+j)*16] = sum;
+     else result[(j*16+i)*16+15:(j*16+i)*16] = sum;
+   end
+  end
+`endif
+ endcase
+ return result;
+endfunction
+interface SharedALU;
+ method Action request(Bool active);
+ method ActionValue#(Tile) compute(Tile x, Tile y, Opcode op);
+endinterface
+(* synthesize *)
+module mkSharedALU(SharedALU);
+ // A write makes calls mutually conflicting: at most one CU operator fires.
+ Reg#(Bool) occupied <- mkReg(False);
+ method Action request(Bool active); noAction; endmethod
+ method ActionValue#(Tile) compute(Tile x, Tile y, Opcode op);
+  occupied <= !occupied;
+  return computeTile(x,y,op);
+ endmethod
+endmodule
+// Request-aware, work-conserving round robin. Operand demand is advertised
+// independently of guarded compute calls, so a lost grant consumes no input.
+module mkCUALUPorts#(SharedALU alu)(Vector#(2,SharedALU));
+ Vector#(2,Wire#(Bool)) requests <- replicateM(mkDWire(False));
+ Reg#(Bool) preferSecond <- mkReg(False);
+ Vector#(2,SharedALU) ports = newVector;
+ for (Integer i=0;i<2;i=i+1) begin
+  ports[i] = interface SharedALU;
+   method Action request(Bool active); requests[i] <= active; endmethod
+   method ActionValue#(Tile) compute(Tile x, Tile y, Opcode op)
+       if (requests[i] && (!requests[1-i] || preferSecond == (i == 1)));
+    let result <- alu.compute(x,y,op);
+    preferSecond <= (i == 0);
+    return result;
+   endmethod
+  endinterface;
+ end
+ return ports;
+endmodule
+`endif
+
 // One maximum tree over a held dense 256-entry BF16 tile. No score registers
 // or floating-point arithmetic units are required.
 typedef Vector#(256, Bit#(16)) TopKScores;
@@ -61,7 +156,9 @@ interface ALU;
     method Tile compute_binary(Tile x, Tile y, Opcode opc);
 endinterface
 
+`ifndef RTL_FREEZE
 (* synthesize *)
+`endif
 module mkALU(ALU);
     method Tile compute_unary(Tile x, Opcode opc);
         // Routing metadata must be computed even when tensor arithmetic is mocked.
@@ -87,9 +184,7 @@ module mkALU(ALU);
             result=mask==0 ? 0 : zeroExtend(pack(pos));
         end
         else if (opc == U64_TO_MULTIHOT) begin
-            UInt#(8) index = unpack(truncate(x));
-            Bit#(256) mask=256'b1 << index;
-            result = x < 256 ? zeroExtend(mask) : 0;
+            result = u64ToMultihot(x);
         end
         return result;
     endmethod

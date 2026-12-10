@@ -3,6 +3,7 @@ import FIFO::*;
 import FIFOF::*;
 import GetPut::*;
 import RegFile::*;
+import BRAMCore::*;
 import Types::*;
 import StmtFSM::*;
 import Parameters::*;
@@ -17,6 +18,15 @@ import HandshakeTypes::*;
 `define DEBUG_SCHEDULER_DISPLAY(args) (`DEBUG_SCHEDULER != 0 ? $display args : noAction)
 
 typedef Tuple3#(GlobalPortID, UInt#(16), OrderIndex) SchedulerReadyEntry;
+
+// Destination SID/port come from the dispatched context and bank index;
+// target location is this scheduler's active location. Only requester state
+// needs storage: 12 + 8 + 2 bits, plus the Maybe validity bit = 23 bits.
+typedef struct {
+    Location location;
+    RequestCtrType ctr;
+    PortID requester_port;
+} PendingRequest deriving (Bits, Eq, FShow);
 
 
 // A single-resource, embedded scheduler: one instance lives inside each
@@ -68,16 +78,25 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
 
     FIFOF#(RequestChannel) request_from_ic <- mkFIFOF;
 
-    RegFile#(UInt#(TLog#(num_slots)), Maybe#(config_type)) configs <- mkRegFileFull;
-    RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
+    // Config writes are pre-start only; runtime reads use the same synchronous
+    // RAM port. Keep validity separately so uninitialized RAM is never read.
+    BRAM_PORT#(UInt#(TLog#(num_slots)), config_type) configs
+        <- mkBRAMCore1(valueOf(num_slots), False);
+    Vector#(num_slots, Reg#(Bool)) config_valid <- replicateM(mkReg(False));
+
+    // Exactly one read may be outstanding. The ready head remains queued
+    // until next_config.get commits, including while the owner is stalled.
+    Reg#(Bool) config_read_pending <- mkReg(False);
+    FIFOF#(config_type) fetched_config <- mkSizedFIFOF(1);
+    RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFile(0, fromInteger(valueOf(num_slots) - 1));
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
 
     // One pending ready entry per local configuration slot.
     FIFOF#(SchedulerReadyEntry) ready_fifo <- mkSizedFIFOF(valueOf(num_slots));
 
-    Vector#(num_ports, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
-        <- replicateM(mkRegFileFull);
+    Vector#(num_ports, RegFile#(UInt#(TLog#(num_slots)), Maybe#(PendingRequest))) pending_request
+        <- replicateM(mkRegFile(0, fromInteger(valueOf(num_slots) - 1)));
 
     // Sized for the worst case: one flush burst (at most num_ports entries)
     // plus immediate-forward traffic from handle_request in flight at once.
@@ -128,10 +147,25 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
         if (ready_fifo.notEmpty) begin
             GlobalPortID next_node = tpl_1(ready_fifo.first);
             UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
-            valid = isValid(configs.sub(sid_slot));
+            valid = config_valid[sid_slot];
         end
         return valid;
     endfunction
+
+    rule fetch_head_config if (started &&& !resource_busy &&& !isValid(flush_state)
+                               &&& !isValid(promote_state) &&& ready_fifo.notEmpty
+                               &&& order_eligible(tpl_3(ready_fifo.first))
+                               &&& !head_is_allocated() &&& head_config_is_valid()
+                               &&& !config_read_pending &&& !fetched_config.notEmpty);
+        UInt#(TLog#(num_slots)) sid_slot = truncate(tpl_1(ready_fifo.first).sid.id);
+        configs.put(False, sid_slot, ?);
+        config_read_pending <= True;
+    endrule
+
+    rule capture_head_config if (config_read_pending);
+        fetched_config.enq(configs.read);
+        config_read_pending <= False;
+    endrule
 
     // Stale duplicates do not represent a configuration transfer, so they
     // are discarded internally.  A real dispatch is performed only by the
@@ -139,7 +173,8 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
     rule drop_stale_ready if (started &&& !resource_busy &&& !isValid(flush_state)
                               &&& !isValid(promote_state) &&& ready_fifo.notEmpty
                               &&& order_eligible(tpl_3(ready_fifo.first))
-                              &&& head_is_allocated());
+                              &&& head_is_allocated()
+                              &&& !config_read_pending &&& !fetched_config.notEmpty);
         SchedulerReadyEntry entry = ready_fifo.first;
         GlobalPortID next_node = tpl_1(entry);
         ready_fifo.deq;
@@ -150,13 +185,19 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
         let slot = tpl_1(fs);
         let port = tpl_2(fs);
         if (pending_request[port].sub(slot) matches tagged Valid .rq &&& delivery_fifo.notFull) begin
-            delivery_fifo.enq(tuple2(port, rq));
+            RequestType request = RequestType {
+                request_id: GlobalPortID { sid: fromMaybe(?, presently_mapped), pid: port },
+                location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port,
+                target_location: active_location };
+            delivery_fifo.enq(tuple2(port, request));
             pending_request[port].upd(slot, tagged Invalid);
         end
-        if (port == fromInteger(valueOf(num_ports) - 1))
-            flush_state <= tagged Invalid;
-        else
-            flush_state <= tagged Valid tuple2(slot, port + 1);
+        if (!isValid(pending_request[port].sub(slot)) || delivery_fifo.notFull) begin
+            if (port == fromInteger(valueOf(num_ports) - 1))
+                flush_state <= tagged Invalid;
+            else
+                flush_state <= tagged Valid tuple2(slot, port + 1);
+        end
     endrule
 
     rule promote_order_waiting if (promote_state matches tagged Valid .scan_idx &&& !isValid(flush_state));
@@ -192,7 +233,9 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
                     end
                 end else begin
                     request_from_ic.deq;
-                    pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
+                    pending_request[id.pid].upd(sid_slot, tagged Valid PendingRequest {
+                        location: rq_type.location, ctr: rq_type.ctr,
+                        requester_port: rq_type.requester_port });
                     if (!is_ready) begin
                         marked_as_ready.upd(sid_slot, True);
                         let z = sid_order_index.sub(sid_slot);
@@ -247,7 +290,8 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
             end else begin
             UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
             `DEBUG_SCHEDULER_DISPLAY(("write_config id %0d [SCHED_CONFIG] loc=(%0d,%0d) type=%0d sid=%0d slot=%0d order=%0d ready=%0d bits=%h", id, active_location.x, active_location.y, pack(getStreamID(cfg).compute_type), getStreamID(cfg).id, id, getOrderIndex(cfg), is_ready, pack(cfg)));
-            configs.upd(id, tagged Valid cfg);
+            configs.put(True, id, cfg);
+            config_valid[id] <= True;
             marked_as_ready.upd(id, is_ready);
             let z = getOrderIndex(cfg);
             sid_order_index.upd(id, z);
@@ -292,12 +336,13 @@ module mkSchedulerCoreForPorts#(Location location, Vector#(num_ports, Bool) port
             if (started &&& !resource_busy &&& !isValid(flush_state)
                 &&& !isValid(promote_state) &&& ready_fifo.notEmpty
                 &&& order_eligible(tpl_3(ready_fifo.first))
-                &&& !head_is_allocated() &&& head_config_is_valid());
+                &&& !head_is_allocated() &&& fetched_config.notEmpty);
             SchedulerReadyEntry entry = ready_fifo.first;
             GlobalPortID next_node = tpl_1(entry);
             OrderIndex z = tpl_3(entry);
             UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
-            config_type cfg = fromMaybe(?, configs.sub(sid_slot));
+            config_type cfg = fetched_config.first;
+            fetched_config.deq;
 
             ready_fifo.deq;
             marked_as_ready.upd(sid_slot, False);

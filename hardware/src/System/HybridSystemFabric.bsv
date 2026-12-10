@@ -20,7 +20,13 @@ import HybridUpperVCSetup::*;
 // This is setup metadata, separate from the 20-entry connection tables.
 // Overflow falls back to end-to-end mode with source-managed retry.
 // The hierarchy adds one local-contending gateway, not fabric-wide sources.
+`ifdef HYBRID_STREAMING_SETUP
 typedef TMul#(HybridMeshPorts, HybridDestinationConnections) HybridSystemSourceSlots;
+`else
+// These are local connection/waiter bounds, not the global number of sources.
+// Keep the public type name to avoid changing fabric interface composition.
+typedef 20 HybridSystemSourceSlots;
+`endif
 typedef HETERO_IC_WIDTH HybridLocalWidth;
 
 (* synthesize *)
@@ -58,18 +64,26 @@ endmodule
 module mkHybridSystemDestination#(Location here, PortID port)
     (HybridDestinationEndpoint#(HybridSystemSourceSlots));
     let destination <- mkHybridDestinationEndpoint(here, port,
-        min(14, valueOf(HybridDestinationSlots)));
+`ifdef HYBRID_STREAMING_SETUP
+        min(14, valueOf(HybridDestinationSlots))
+`else
+        min(2, valueOf(HybridDestinationSlots))
+`endif
+    );
     return destination;
 endmodule
 
 // Compile the repeated router/endpoint wiring once instead of flattening its
 // internal rules and schedule into every site of the chiplet. This boundary
 // adds no registers, FIFOs, credits, or protocol stages.
-(* synthesize *)
-module mkHybridSystemTransport#(Location here)
+module mkHybridSystemTransportWithPhase#(Integer phase, Location here)
     (HybridTransportNode#(HybridSystemSourceSlots));
     let setup <- mkHybridSystemSetup(here);
+`ifdef HYBRID_STREAMING_SETUP
     let router <- mkHybridVCNodeWithSetup(here, setup);
+`else
+    let router <- mkHybridVCNodeWithSetupAndPhase(phase, here, setup);
+`endif
     Vector#(4,HybridSourceEndpoint) sources = newVector;
     Vector#(4,HybridDestinationEndpoint#(HybridSystemSourceSlots)) destinations = newVector;
     for(Integer p=0; p<4; p=p+1) begin
@@ -79,6 +93,36 @@ module mkHybridSystemTransport#(Location here)
     let transport <- mkHybridTransportNodeWithEndpoints(router,sources,destinations);
     return transport;
 endmodule
+
+(* synthesize *)
+module mkHybridSystemTransport#(Location here)
+    (HybridTransportNode#(HybridSystemSourceSlots));
+    let transport <- mkHybridSystemTransportWithPhase(0, here);
+    return transport;
+endmodule
+
+(* synthesize *)
+module mkHybridSystemTransportBypass#(Location here)
+    (HybridTransportNode#(HybridSystemSourceSlots));
+    let transport <- mkHybridSystemTransportWithPhase(1, here);
+    return transport;
+endmodule
+
+`ifdef RTL_FREEZE
+(* synthesize *)
+module mkHybridSystemTransportNode#(Location here)
+    (HybridTransportNode#(HybridSystemSourceSlots));
+    let node <- mkHybridSystemTransportWithPhase(0, here);
+    return node;
+endmodule
+
+(* synthesize *)
+module mkHybridSystemTransportNodeBypass#(Location here)
+    (HybridTransportNode#(HybridSystemSourceSlots));
+    let node <- mkHybridSystemTransportWithPhase(1, here);
+    return node;
+endmodule
+`endif
 
 `ifdef HYBRID_HIERARCHICAL
 `ifndef DAM_SPLIT_LOWER
@@ -97,6 +141,44 @@ interface HybridSystemFabric;
 `endif
 endinterface
 
+`ifdef RTL_FREEZE
+// Mesh-facing projection. Application endpoints stay inside occupied cells.
+interface HybridSystemMeshNode;
+    method Action set_location(Location location);
+    interface HybridVCNode#(HybridSystemSourceSlots) fabric;
+endinterface
+function HybridSystemMeshNode meshNode(HybridTransportNode#(HybridSystemSourceSlots) node);
+    return interface HybridSystemMeshNode;
+        method Action set_location(Location location); node.set_location(location); endmethod
+        interface fabric=node.fabric;
+    endinterface;
+endfunction
+interface HybridSystemMeshFabric;
+    method Action set_location(Location offset);
+    interface HybridMeshEdges#(HETERO_IC_WIDTH,HETERO_IC_HEIGHT) edges;
+endinterface
+
+// Connect existing nodes without constructing replacements or additional state.
+module mkHybridSystemFabricWithNodes#(Vector#(HETERO_IC_HEIGHT,
+    Vector#(HETERO_IC_WIDTH,HybridSystemMeshNode)) transport)
+    (HybridSystemMeshFabric);
+    Vector#(HETERO_IC_HEIGHT,Vector#(HETERO_IC_WIDTH,
+        HybridVCNode#(HybridSystemSourceSlots))) routers = newVector;
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        routers[y]=newVector;
+        for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1)
+            routers[y][x]=transport[y][x].fabric;
+    end
+    let mesh <- mkHybridVCMeshConnections(routers);
+    method Action set_location(Location new_offset);
+        for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1)
+            for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1)
+                transport[y][x].set_location(Location{x:new_offset.x+fromInteger(x),y:new_offset.y+fromInteger(y)});
+    endmethod
+    interface edges=mesh;
+endmodule
+`endif
+
 module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
     Vector#(HETERO_IC_HEIGHT, Vector#(HybridLocalWidth,
         HybridVCNode#(HybridSystemSourceSlots))) routers = newVector;
@@ -109,7 +191,9 @@ module mkHybridSystemFabric#(Location offset)(HybridSystemFabric);
         transport[y] = newVector;
         for(Integer x=0; x<valueOf(HybridLocalWidth); x=x+1) begin
             Location here = Location{x:offset.x+fromInteger(x), y:offset.y+fromInteger(y)};
-            let local_transport <- mkHybridSystemTransport(here);
+            let local_transport <- ((x + y) % 2 == 0)
+                ? mkHybridSystemTransport(here)
+                : mkHybridSystemTransportBypass(here);
             transport[y][x] = local_transport;
             routers[y][x] = local_transport.fabric;
         end

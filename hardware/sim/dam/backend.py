@@ -197,6 +197,11 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
                 not (design.generator or {}).get('hierarchical') or l2_node):
             raise ValueError('Streaming setup requires hierarchical hybrid transport')
         identity['streaming_setup'] = True
+    pipeline_alus = os.environ.get('DAM_PIPELINE_ALUS', '0')
+    if pipeline_alus not in ('0', '1'):
+        raise ValueError('DAM_PIPELINE_ALUS must be 0 or 1')
+    if pipeline_alus == '1':
+        identity['pipeline_alus'] = True
 
     # Same reason as in build_node.py: only present when set, so enabling the
     # trace does not rehash every model ever cached.
@@ -312,6 +317,11 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
         raise ValueError('DAM_HYBRID_STREAMING_SETUP must be 0 or 1')
     if bool(metadata.get('streaming_setup', False)) != (streaming_setup == '1'):
         raise ValueError('Model streaming setup mode differs from requested transport')
+    pipeline_alus = os.environ.get('DAM_PIPELINE_ALUS', '0')
+    if pipeline_alus not in ('0', '1'):
+        raise ValueError('DAM_PIPELINE_ALUS must be 0 or 1')
+    if bool(metadata.get('pipeline_alus', False)) != (pipeline_alus == '1'):
+        raise ValueError('Model pipeline_alus mode differs from requested configuration')
     hybrid = transport_mode == 'hybrid'
     # The L2 node declares a nominal 1x1 with no spill slice: it has no tiles,
     # so nothing derives its geometry, and the grid_n formula would describe a

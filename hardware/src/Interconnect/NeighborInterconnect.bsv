@@ -1,4 +1,6 @@
 import FIFOF::*;
+import NeighborArbiter::*;
+import RWire::*;
 import Vector::*;
 import Connectable::*;
 import GetPut::*;
@@ -83,8 +85,8 @@ interface SpillEdge;
     interface SpillLane#(PMURspSpaceBits) rsp_space;
     interface SpillLane#(PMUDeallocBits)  dealloc;
     interface SpillLane#(PMUUpdBits)      upd;
-    interface SpillLane#(PMUAccumCompletionBits)      accum_ack;
     interface SpillLane#(PMUReqDataBits)  req_data;
+    interface SpillLane#(PMUAccumCompletionBits) accum_ack;
 endinterface
 
 interface NeighborMeshIfc#(numeric type width, numeric type height);
@@ -100,163 +102,163 @@ endinterface
 // Router ports: top (-y), bottom (+y), left (-x), right (+x), local.
 typedef 5 NeighborPorts;
 
-// Keep the priority expression behind a synthesis boundary. Inlining its
-// nested comparisons into every queue guard in a full mesh makes elaboration
-// grow far faster than the number of routers.
-interface NeighborArbiter;
-    method Tuple2#(Bool, UInt#(3)) choose(Vector#(NeighborPorts, Bool) requests, UInt#(3) start);
-endinterface
+// Legal XY turns are structural so a single-entry queue's replacement-ready
+// signal cannot depend on an impossible reverse/Y-to-X path.
+function Bool legalNeighborTurn(Integer incoming, Integer outgoing);
+    return incoming==4 || outgoing==4 ||
+        (incoming==0 && outgoing==1) || (incoming==1 && outgoing==0) ||
+        (incoming==2 && (outgoing==3 || outgoing==0 || outgoing==1)) ||
+        (incoming==3 && (outgoing==2 || outgoing==0 || outgoing==1));
+endfunction
 
-(* synthesize *)
-module mkNeighborArbiter(NeighborArbiter);
-    method Tuple2#(Bool, UInt#(3)) choose(Vector#(NeighborPorts, Bool) requests, UInt#(3) start);
-        UInt#(4) best = fromInteger(valueOf(NeighborPorts));
-        UInt#(3) chosen = 0;
-        for (Integer i = 0; i < valueOf(NeighborPorts); i = i + 1) begin
-            UInt#(4) rank = (fromInteger(i) + fromInteger(valueOf(NeighborPorts)) - extend(start))
-                % fromInteger(valueOf(NeighborPorts));
-            if (requests[i] && rank < best) begin
-                best = rank;
-                chosen = fromInteger(i);
-            end
-        end
-        return tuple2(best < fromInteger(valueOf(NeighborPorts)), chosen);
-    endmethod
-endmodule
-
-// Two-entry queues whose SendCommit/try_put ends face a DAM lane; the mesh
-// fills `departures` and drains `arrivals` directly, like any router input.
-interface EdgeQueues;
-    interface FIFOF#(PMUNocBits) arrivals;
-    interface FIFOF#(PMUNocBits) departures;
-    interface SpillLane#(PMUNocBits) lane;
-endinterface
-
-module mkEdgeQueues(EdgeQueues);
-    // A bypass FIFO pushes before it pops, so a lane arrival is routed in the
-    // cycle it lands and a crossing costs only the lane's own cycle, like any
-    // mesh link. An ordinary FIFO orders try_put's space check against the
-    // mesh's pop the other way round, stalling the whole mesh on arrivals.
-    FIFOF#(PMUNocBits) in_q <- mkSizedBypassFIFOF(2);
-    // Bypass: a flit the mesh routes out this cycle can leave on the lane.
-    FIFOF#(PMUNocBits) out_q <- mkSizedBypassFIFOF(2);
-    // CommitIfc's ack is always ready, so it only signals the dequeue.
-    PulseWire acked <- mkPulseWire;
-    rule depart (acked);
-        out_q.deq;
-    endrule
-    interface arrivals = in_q;
-    interface departures = out_q;
-    interface SpillLane lane;
-        interface SendCommit out;
-            method PMUNocBits dataout() if (out_q.notEmpty) = out_q.first;
-            method Action ack() = acked.send;
-        endinterface
+function SpillLane#(PMUNocBits) neighborLane(FIFOF#(PMUNocBits) incoming,
+                                            SendCommit#(PMUNocBits) outgoing);
+    return interface SpillLane;
+        interface out=outgoing;
         method ActionValue#(Bool) try_put(PMUNocBits value);
-            if (in_q.notFull) in_q.enq(value);
-            return in_q.notFull;
+            if (incoming.notFull) incoming.enq(value);
+            return incoming.notFull;
         endmethod
-    endinterface
-endmodule
+    endinterface;
+endfunction
 
-// Every slot is a 5-port XY crossbar router. Each input's head flit wants
-// exactly one output, and each output takes one of its requesters
-// round-robin. One rule moves every router's flits for the cycle: all queue
-// states are read before any move, as in synchronous hardware, so a router
-// forwards on all five outputs at once. Per-link rules instead form
-// scheduling cycles between neighbours that force some links to take turns.
-module mkNeighborMesh(NeighborMeshIfc#(width, height));
-    Integer w = valueOf(width);
-    Integer h = valueOf(height);
-    Integer ports = valueOf(NeighborPorts);
+// Alternate bypass and pipeline input FIFOs in a checkerboard. Each input
+// retains one slot: bypass cuts backward readiness, pipeline cuts forward data.
+// Both combinational paths span at most two router stages. The phase is an
+// elaboration-time property, independent of runtime coordinate relocation.
+// A 3-wide synthesis cell must flip phase in the next horizontal cell.
+module mkNeighborMeshWithPhase#(Integer phase)(NeighborMeshIfc#(width,height));
+    Integer w=valueOf(width);
+    Integer h=valueOf(height);
     Reg#(PMUCoord) origin_x <- mkConfigReg(0);
     Reg#(PMUCoord) origin_y <- mkConfigReg(0);
-    // Local injection and arrival queues bypass, so a router takes a PMU's
-    // flit and hands one over in the cycle it routes it; each hop is one
-    // registered link queue. Arrivals are as deep as the bus's destination
-    // queues.
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) injected <- replicateM(replicateM(mkSizedBypassFIFOF(2)));
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) arrivals <- replicateM(replicateM(mkSizedBypassFIFOF(8)));
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_top <- replicateM(replicateM(mkSizedFIFOF(2)));
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_bottom <- replicateM(replicateM(mkSizedFIFOF(2)));
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_left <- replicateM(replicateM(mkSizedFIFOF(2)));
-    Vector#(height, Vector#(width, FIFOF#(PMUNocBits))) from_right <- replicateM(replicateM(mkSizedFIFOF(2)));
-    Vector#(height, EdgeQueues) lefts <- replicateM(mkEdgeQueues);
-    Vector#(height, EdgeQueues) rights <- replicateM(mkEdgeQueues);
-    Vector#(width, EdgeQueues) tops <- replicateM(mkEdgeQueues);
-    Vector#(width, EdgeQueues) bottoms <- replicateM(mkEdgeQueues);
-    Vector#(height, Vector#(width, Vector#(NeighborPorts, Reg#(UInt#(3))))) next <-
+    Vector#(height,Vector#(width,Vector#(5,FIFOF#(PMUNocBits)))) inputs = newVector;
+    for (Integer y=0;y<h;y=y+1) begin
+        inputs[y] = newVector;
+        for (Integer x=0;x<w;x=x+1) begin
+            inputs[y][x] = newVector;
+            for (Integer d=0;d<5;d=d+1) begin
+                if (d<4 && (x+y+phase)%2==0)
+                    inputs[y][x][d] <- mkBypassFIFOF;
+                else
+                    inputs[y][x][d] <- mkPipelineFIFOF;
+            end
+        end
+    end
+    Vector#(height,Vector#(width,FIFOF#(PMUNocBits))) arrivals <-
+        replicateM(replicateM(mkPipelineFIFOF));
+    Vector#(height,Vector#(width,Vector#(5,RWire#(PMUNocBits)))) heads <-
+        replicateM(replicateM(replicateM(mkRWire)));
+    Vector#(height,Vector#(width,Vector#(5,RWire#(UInt#(3))))) selected <-
+        replicateM(replicateM(replicateM(mkRWire)));
+    Vector#(height,Vector#(width,Vector#(5,RWire#(PMUNocBits)))) offers <-
+        replicateM(replicateM(replicateM(mkRWire)));
+    Vector#(height,Vector#(width,Vector#(5,PulseWire))) accepted <-
+        replicateM(replicateM(replicateM(mkPulseWire)));
+    Vector#(height,Vector#(width,Vector#(5,Reg#(UInt#(3))))) turn <-
         replicateM(replicateM(replicateM(mkConfigReg(0))));
-    Vector#(height, Vector#(width, Vector#(NeighborPorts, NeighborArbiter))) arbiters <-
-        replicateM(replicateM(replicateM(mkNeighborArbiter)));
 
-    // A router's inputs by port; a boundary router's outer side is its lane.
-    function FIFOF#(PMUNocBits) inbound(Integer x, Integer y, Integer port) =
-        port == 0 ? (y == 0 ? tops[x].arrivals : from_top[y][x]) :
-        port == 1 ? (y == h-1 ? bottoms[x].arrivals : from_bottom[y][x]) :
-        port == 2 ? (x == 0 ? lefts[y].arrivals : from_left[y][x]) :
-        port == 3 ? (x == w-1 ? rights[y].arrivals : from_right[y][x]) :
-        injected[y][x];
-    // Where an output leads: the facing input of the next router, a lane, or
-    // this slot's arrival queue.
-    function FIFOF#(PMUNocBits) outbound(Integer x, Integer y, Integer port) =
-        port == 0 ? (y == 0 ? tops[x].departures : from_bottom[y-1][x]) :
-        port == 1 ? (y == h-1 ? bottoms[x].departures : from_top[y+1][x]) :
-        port == 2 ? (x == 0 ? lefts[y].departures : from_right[y][x-1]) :
-        port == 3 ? (x == w-1 ? rights[y].departures : from_left[y][x+1]) :
-        arrivals[y][x];
-    // X first, then Y, over chip-wide coordinates.
-    function UInt#(3) direction(Integer x, Integer y, PMUNocBits bits);
-        PMUNocMsg msg = unpack(bits);
-        PMUCoord rx = origin_x + fromInteger(x);
-        PMUCoord ry = origin_y + fromInteger(y);
-        return msg.hdr.target_x > rx ? 3 : msg.hdr.target_x < rx ? 2 :
-               msg.hdr.target_y > ry ? 1 : msg.hdr.target_y < ry ? 0 : 4;
+    function UInt#(3) direction(Integer x,Integer y,PMUNocBits bits);
+        PMUNocMsg msg=unpack(bits);
+        PMUCoord rx=origin_x+fromInteger(x);
+        PMUCoord ry=origin_y+fromInteger(y);
+        return msg.hdr.target_x>rx ? 3 : msg.hdr.target_x<rx ? 2 :
+               msg.hdr.target_y>ry ? 1 : msg.hdr.target_y<ry ? 0 : 4;
     endfunction
 
-    rule route;
-        for (Integer y = 0; y < h; y = y + 1)
-            for (Integer x = 0; x < w; x = x + 1) begin
-                Vector#(NeighborPorts, Bool) taken = replicate(False);
-                for (Integer o = 0; o < ports; o = o + 1) begin
-                    // The requester nearest after the one this output last took.
-                    Vector#(NeighborPorts, Bool) requests = replicate(False);
-                    for (Integer i = 0; i < ports; i = i + 1) begin
-                        requests[i] = inbound(x, y, i).notEmpty &&
-                            direction(x, y, inbound(x, y, i).first) == fromInteger(o);
-                    end
-                    match {.valid, .chosen} = arbiters[y][x][o].choose(requests, next[y][x][o]);
-                    if (valid && outbound(x, y, o).notFull) begin
-                        PMUNocBits flit = ?;
-                        for (Integer i = 0; i < ports; i = i + 1)
-                            if (chosen == fromInteger(i)) begin
-                                flit = inbound(x, y, i).first;
-                                taken[i] = True;
-                            end
-                        outbound(x, y, o).enq(flit);
-                        next[y][x][o] <= chosen == fromInteger(ports - 1) ? 0 : chosen + 1;
+    Vector#(height,Vector#(width,Vector#(5,SendCommit#(PMUNocBits)))) outputs=newVector;
+    Vector#(height,Vector#(width,Put#(PMUNocBits))) injected=newVector;
+    for (Integer y=0;y<h;y=y+1) begin
+        outputs[y]=newVector;
+        injected[y]=newVector;
+        for (Integer x=0;x<w;x=x+1) begin
+            outputs[y][x]=newVector;
+            injected[y][x]=toPut(inputs[y][x][4]);
+            for (Integer i=0;i<5;i=i+1) begin
+                rule snapshot;
+                    heads[y][x][i].wset(inputs[y][x][i].first);
+                endrule
+                rule dequeue;
+                    Bool take=False;
+                    for (Integer o=0;o<5;o=o+1)
+                        if (legalNeighborTurn(i,o))
+                            take=take || (accepted[y][x][o] &&
+                                selected[y][x][o].wget==tagged Valid fromInteger(i));
+                    if (take) inputs[y][x][i].deq;
+                endrule
+            end
+            rule arbitrate;
+                Vector#(5,Maybe#(UInt#(3))) destinations=replicate(tagged Invalid);
+                Vector#(5,UInt#(3)) pointers=newVector;
+                for (Integer i=0;i<5;i=i+1) begin
+                    pointers[i]=turn[y][x][i];
+                    if (heads[y][x][i].wget matches tagged Valid .f) begin
+                        let d=direction(x,y,f);
+                        Bool legal=False;
+                        for (Integer o=0;o<5;o=o+1)
+                            if (legalNeighborTurn(i,o)) legal=legal || d==fromInteger(o);
+                        if (!legal) begin
+                            $display("FATAL PMU neighbor invalid XY turn x=%0d y=%0d in=%0d out=%0d",x,y,i,d);
+                            $finish(1);
+                        end else destinations[i]=tagged Valid d;
                     end
                 end
-                for (Integer i = 0; i < ports; i = i + 1)
-                    if (taken[i]) inbound(x, y, i).deq;
+                let grants=neighborGrants(destinations,pointers);
+                for (Integer o=0;o<5;o=o+1)
+                    if (grants[o] matches tagged Valid .i) selected[y][x][o].wset(i);
+            endrule
+            for (Integer o=0;o<5;o=o+1) begin
+                rule select_payload (selected[y][x][o].wget matches tagged Valid .i);
+                    Vector#(5,PMUNocBits) values=newVector;
+                    for (Integer j=0;j<5;j=j+1) values[j]=fromMaybe(?,heads[y][x][j].wget);
+                    offers[y][x][o].wset(values[i]);
+                endrule
+                rule rotate (accepted[y][x][o] &&& selected[y][x][o].wget matches tagged Valid .i);
+                    turn[y][x][o]<=i==4 ? 0 : i+1;
+                endrule
+                outputs[y][x][o]=interface SendCommit;
+                    method PMUNocBits dataout if (isValid(offers[y][x][o].wget));
+                        return fromMaybe(?,offers[y][x][o].wget);
+                    endmethod
+                    method Action ack; accepted[y][x][o].send; endmethod
+                endinterface;
             end
-    endrule
-
-    function SpillLane#(PMUNocBits) laneOf(EdgeQueues q) = q.lane;
-    interface inject = map(map(toPut), injected);
-    interface eject = map(map(toGet), arrivals);
-    interface edge_left = map(laneOf, lefts);
-    interface edge_right = map(laneOf, rights);
-    interface edge_top = map(laneOf, tops);
-    interface edge_bottom = map(laneOf, bottoms);
-    method Action set_origin(PMUCoord x, PMUCoord y);
-        origin_x <= x;
-        origin_y <= y;
-    endmethod
+            rule eject_local;
+                arrivals[y][x].enq(outputs[y][x][4].dataout);
+                outputs[y][x][4].ack;
+            endrule
+            for (Integer d=0;d<4;d=d+1) begin
+                Integer nx=x+(d==2 ? -1 : d==3 ? 1 : 0);
+                Integer ny=y+(d==0 ? -1 : d==1 ? 1 : 0);
+                Integer opposite=d%2==0 ? d+1 : d-1;
+                if (nx>=0 && nx<w && ny>=0 && ny<h)
+                    rule link;
+                        inputs[ny][nx][opposite].enq(outputs[y][x][d].dataout);
+                        outputs[y][x][d].ack;
+                    endrule
+            end
+        end
+    end
+    Vector#(height,SpillLane#(PMUNocBits)) lefts=newVector, rights=newVector;
+    Vector#(width,SpillLane#(PMUNocBits)) tops=newVector, bottoms=newVector;
+    for (Integer y=0;y<h;y=y+1) begin
+        lefts[y]=neighborLane(inputs[y][0][2],outputs[y][0][2]);
+        rights[y]=neighborLane(inputs[y][w-1][3],outputs[y][w-1][3]);
+    end
+    for (Integer x=0;x<w;x=x+1) begin
+        tops[x]=neighborLane(inputs[0][x][0],outputs[0][x][0]);
+        bottoms[x]=neighborLane(inputs[h-1][x][1],outputs[h-1][x][1]);
+    end
+    interface inject=injected;
+    interface eject=map(map(toGet),arrivals);
+    interface edge_left=lefts;
+    interface edge_right=rights;
+    interface edge_top=tops;
+    interface edge_bottom=bottoms;
+    method Action set_origin(PMUCoord x,PMUCoord y); origin_x<=x; origin_y<=y; endmethod
 endmodule
 
-(* synthesize *)
-module mkNeighborMesh_PMUGrid(NeighborMeshIfc#(NEIGHBOR_WIDTH, NEIGHBOR_HEIGHT));
-    let mesh <- mkNeighborMesh;
+module mkNeighborMesh(NeighborMeshIfc#(width,height));
+    let mesh <- mkNeighborMeshWithPhase(0);
     return mesh;
 endmodule

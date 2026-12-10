@@ -1,5 +1,6 @@
 package HybridVCTransportNode;
 import Vector::*;
+import ConfigReg::*;
 import FIFOF::*;
 import GetPut::*;
 import CommitIfc::*;
@@ -34,8 +35,10 @@ interface HybridTransportNode#(numeric type source_slots);
     method Bool endpoints_idle;
     // Cumulative committed destination arrivals, including ordered end tokens.
     // Eight counters/node add512 metadata bits, never payload capacity.
+`ifndef RTL_FREEZE
     method Vector#(4,HybridDeliveryStats) delivery_stats;
     method HybridDeliveryStats delivered(PortID port);
+`endif
 endinterface
 
 // No extra storage. Accept pre-instantiated components so callers can choose
@@ -44,11 +47,21 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
     Vector#(4,HybridSourceEndpoint) source,
     Vector#(4,HybridDestinationEndpoint#(source_slots)) destination)
     (HybridTransportNode#(source_slots));
-    Vector#(4,Reg#(HybridDeliveryStats)) counts <- replicateM(mkReg(HybridDeliveryStats{private_tokens:0,e2e_tokens:0}));
+`ifndef RTL_FREEZE
+    Vector#(4,Reg#(HybridDeliveryStats)) counts <- replicateM(mkConfigReg(HybridDeliveryStats{private_tokens:0,e2e_tokens:0}));
+`endif
     rule destination_permissions;
         Bit#(4) mask=0;
-        for(Integer p=0;p<4;p=p+1) mask[p]=pack(destination[p].ready);
+        Bit#(4) markers=0;
+        Vector#(4,Maybe#(HybridConnectionID)) owners=newVector;
+        for(Integer p=0;p<4;p=p+1) begin
+            mask[p]=pack(destination[p].ready);
+            markers[p]=pack(destination[p].marker_ready);
+            owners[p]=destination[p].active_connection;
+        end
         node.data.destination_ready(mask);
+        node.data.destination_markers(markers);
+        node.data.destination_owners(owners);
     endrule
     for(Integer c=0;c<3;c=c+1) begin
         rule endpoint_permissions;
@@ -71,8 +84,10 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
             let flit=node.data.local_out[p].dataout;
             destination[p].put(flit);
             node.data.local_out[p].ack;
+`ifndef RTL_FREEZE
             let next=counts[p];
-            if(flit.private_mode) begin
+            if(flit.kind!=HData) noAction;
+            else if(flit.private_mode) begin
                 if(next.private_tokens==maxBound) begin $display("FATAL hybrid private delivery counter overflow"); $finish(1); end
                 next.private_tokens=next.private_tokens+1;
             end else begin
@@ -80,6 +95,7 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
                 next.e2e_tokens=next.e2e_tokens+1;
             end
             counts[p]<=next;
+`endif
         endrule
         rule setup_request;
             node.source_commands[p].enq(source[p].setup_commands.first);
@@ -127,11 +143,13 @@ module mkHybridTransportNodeWithEndpoints#(HybridVCNode#(source_slots) node,
         for(Integer p=0;p<4;p=p+1) result=result && source[p].idle && destination[p].idle;
         return result;
     endmethod
+`ifndef RTL_FREEZE
     method Vector#(4,HybridDeliveryStats) delivery_stats = readVReg(counts);
     method HybridDeliveryStats delivered(PortID port);
         Vector#(4,HybridDeliveryStats) values=readVReg(counts);
         return values[port];
     endmethod
+`endif
 endmodule
 
 module mkHybridTransportNodeWithFabric#(Location here, HybridVCNode#(source_slots) node,

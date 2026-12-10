@@ -23,8 +23,15 @@ interface Accum_IFC;
 endinterface
 
 module mkAccum#(
+`ifdef RTL_FREEZE
+    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+`else
     function Tile compute_binary(Tile x, Tile y, Opcode opc),
+`endif
     Bit#(4) stage_position
+`ifdef RTL_FREEZE
+    , Wire#(Bool) alu_requested
+`endif
     ) (Accum_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -48,6 +55,13 @@ module mkAccum#(
     Reg#(GlobalPortID) rg_pending_end_id <- mkRegU;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
+`ifdef RTL_FREEZE
+    rule request_arithmetic (!reconfiguring && configured == CONFIGURED && !rg_pending_end_token && !retile_mode && isValid(acc));
+        if (input_message.body matches tagged Tag_Data {.d,.st,.lt} &&& d matches tagged Tag_Tile .t)
+            alu_requested <= True;
+    endrule
+`endif
+
     rule run_accum if (!reconfiguring &&& configured == CONFIGURED &&& !rg_pending_end_token);
         // Only operate on our selected input port)
         if (input_message.body matches tagged Tag_Data .inner_tuple) begin
@@ -58,7 +72,12 @@ module mkAccum#(
                 UInt#(32) shift_bits = fromInteger(valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE)) * zeroExtend(col_ptr);
                 new_acc = fromMaybe(0, acc) | ((in_tile & ((1 << (valueOf(SizeOf#(Scalar))*valueOf(TILE_SIZE))) - 1)) << shift_bits);
             end else if (isValid(acc)) begin
+`ifdef RTL_FREEZE
+                let computed <- compute_binary(acc.Valid, in_tile, opc);
+                new_acc = computed;
+`else
                 new_acc = compute_binary(acc.Valid, in_tile, opc);
+`endif
             end else begin
                 new_acc = in_tile;
             end
