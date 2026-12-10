@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Visualize step_perf golden simulation: STeP IR DAG + AW trace overlay.
 
-Builds a graph from the compiled ``.pb`` (same dagre layout as ``hwsim/tools/visualize_df_sim.py``)
+Builds a graph from the compiled ``.pb`` (same dagre layout as ``compiler/tools/visualize_df_sim.py``)
 and overlays ``step_perf_aw_trace.jsonl`` on OffChipStore (and related) sink nodes.
 
 Usage:
@@ -28,7 +28,7 @@ if str(_scripts) not in sys.path:
 
 from example_out_layout import step_dir  # noqa: E402
 
-_hwsim_tools = _repo / "hwsim" / "tools"
+_hwsim_tools = _repo / "compiler" / "tools"
 if str(_hwsim_tools) not in sys.path:
     sys.path.insert(0, str(_hwsim_tools))
 

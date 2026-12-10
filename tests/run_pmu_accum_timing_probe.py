@@ -14,7 +14,7 @@ import tempfile
 
 def run(out):
     root = Path(__file__).resolve().parents[1]
-    hardware = root / "elasticy"
+    hardware = root / "hardware"
     fixture = root / "tests/fixtures/pmu_accum_timing"
     out.mkdir(parents=True, exist_ok=True)
     for path in fixture.glob("*.hex"):

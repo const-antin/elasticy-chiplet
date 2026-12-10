@@ -41,7 +41,7 @@ for prog in dynamic_combined_elasticy dynamic_combined_elasticy_fa; do
   PC=$OD/hwsim/graph/PackedConfigs.bsv
   [ -f "$PC" ] || { echo "  $prog: NO CONFIG (pnr failed)"; continue; }
   retag "$PC"
-  RD=$OUT/run_$prog; mkdir -p $RD; cp $R/elasticy/1.hex $R/elasticy/2.hex $R/elasticy/3.hex $RD/
+  RD=$OUT/run_$prog; mkdir -p $RD; cp $R/hardware/1.hex $R/hardware/2.hex $R/hardware/3.hex $RD/
   cd $R/elasticy && make lightning TOPFILE="$PC" TOPMODULE=mkPackedConfigsSmoke > $OUT/enc_$prog.log 2>&1
   cp instructions.hex $RD/
   echo "  $prog: cfg=$(stat -f %z $PC)B hex=$(md5 -q $RD/instructions.hex|cut -c1-8) encErrs=$(grep -cE '^Error' $OUT/enc_$prog.log)"
@@ -49,7 +49,7 @@ done
 
 # --- phase 3: both sims concurrent ---
 for prog in dynamic_combined_elasticy dynamic_combined_elasticy_fa; do
-  RD=$OUT/run_$prog; [ -f $RD/instructions.hex ] && ( cd $RD && $R/elasticy/build/bin/mkModernHeteroSystemTest_b_sim > $OUT/sim_$prog.log 2>&1 ) &
+  RD=$OUT/run_$prog; [ -f $RD/instructions.hex ] && ( cd $RD && $R/hardware/build/bin/mkModernHeteroSystemTest_b_sim > $OUT/sim_$prog.log 2>&1 ) &
 done
 wait
 

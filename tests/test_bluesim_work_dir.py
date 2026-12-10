@@ -13,7 +13,7 @@ class BluesimWorkDirTest(unittest.TestCase):
     def test_real_sidecars_and_current_instructions_are_preserved(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            elasticy = root / 'elasticy'
+            elasticy = root / 'hardware'
             elasticy.mkdir()
             (elasticy / 'instructions.hex').write_text('1234\n')
             out = root / 'out'
@@ -30,7 +30,7 @@ class BluesimWorkDirTest(unittest.TestCase):
     def test_simulation_uses_program_data_directory(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            elasticy = root / 'elasticy'
+            elasticy = root / 'hardware'
             elasticy.mkdir()
             (elasticy / 'instructions.hex').write_text('1234\n')
             out = root / 'out'

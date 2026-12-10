@@ -10,7 +10,7 @@ spec = importlib.util.spec_from_file_location('cross_sim', root/'scripts/analyze
 analysis = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = analysis
 spec.loader.exec_module(analysis)
-hardware = root/'elasticy'
+hardware = root/'hardware'
 with tempfile.TemporaryDirectory(prefix='address-write-trace-') as directory:
     out = Path(directory)
     paths = sorted({str(p.parent) for p in (hardware/'src').rglob('*.bsv')})

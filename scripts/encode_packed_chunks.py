@@ -156,8 +156,8 @@ def encode(packed, out_dir, bsc_defs='', *, chunk_size=128, jobs=2, make_cmd=Non
     started = time.monotonic()
     # b_compile_mono omits make's validator; preserve that check explicitly.
     with (run_dir / 'validation.log').open('w') as log:
-        subprocess.run(['python3', str(ROOT/'elasticy/res/validate_program.py'), str(packed)],
-                       cwd=ROOT/'elasticy', env=environment, stdout=log,
+        subprocess.run(['python3', str(ROOT/'hardware/res/validate_program.py'), str(packed)],
+                       cwd=ROOT/'hardware', env=environment, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
 
     def encode_part(number):
@@ -169,7 +169,7 @@ def encode(packed, out_dir, bsc_defs='', *, chunk_size=128, jobs=2, make_cmd=Non
         path.write_text(source)
         start = time.monotonic()
         with (directory / 'build.log').open('w') as log:
-            common = [*make_cmd, '-C', str(ROOT/'elasticy'),
+            common = [*make_cmd, '-C', str(ROOT/'hardware'),
                       f'TOPFILE={path}', f'TOPMODULE=mk{name}']
             if backend == 'constants':
                 command = [*common, 'v_compile',

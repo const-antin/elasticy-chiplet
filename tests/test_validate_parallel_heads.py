@@ -7,7 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 def validator():
-    spec=importlib.util.spec_from_file_location('parallel_validator',ROOT/'elasticy/res/validate_program.py')
+    spec=importlib.util.spec_from_file_location('parallel_validator',ROOT/'hardware/res/validate_program.py')
     value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 def errors(n=4,m=1,rows=256,cols=4,mode='Linear_To_Blocked',storage=4096):
@@ -39,6 +39,6 @@ def test_matrix_capacity_diagnostic_tracks_physical_256_entry_table():
     assert any('512' in error and '256-entry layout table' in error for error in failures)
 
 def test_validator_head_capacity_matches_hardware_parameter():
-    text=(ROOT/'elasticy/src/Parameters.bsv').read_text()
+    text=(ROOT/'hardware/src/Parameters.bsv').read_text()
     physical=int(re.search(r'typedef\s+(\d+)\s+MAX_PARALLEL_HEADS;',text).group(1))
     assert validator().MAX_PARALLEL_HEADS==physical==256

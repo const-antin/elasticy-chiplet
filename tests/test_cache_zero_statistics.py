@@ -4,7 +4,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_every_statistics_division_uses_nonzero_divisor():
     for name, helper in [("L1Cache", "cacheStatsDenominator"), ("L2Cache", "l2StatsDenominator"), ("OffChipMemory", "offChipStatsDenominator")]:
-        text = (ROOT / "elasticy/src/Cache" / (name + ".bsv")).read_text()
+        text = (ROOT / "hardware/src/Cache" / (name + ".bsv")).read_text()
         assert "(* noinline *)\nfunction UInt#(32) " + helper in text
         assert "return count == 0 ? 1 : count;" in text
         for block in re.findall(r"method Action displayStats\b.*?endmethod", text[text.index("module mk"):], re.S):

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-hardware = root / 'elasticy'
+hardware = root / 'hardware'
 with tempfile.TemporaryDirectory(prefix='address-write-file-') as directory:
     out = Path(directory)
     paths = sorted({str(p.parent) for p in (hardware / 'src').rglob('*.bsv')})

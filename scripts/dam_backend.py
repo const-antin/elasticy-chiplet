@@ -21,7 +21,7 @@ def run(out_dir: Path, chiplets, *, repo_root: Path,
         max_cycles: int = 1_000_000, timeout_secs: float = 600,
         scalar_bits: int = 1, opt_level: int = 2, link_mode: str = 'ordinary',
         force_rebuild: bool = False, cache_memory: bool = False):
-    elasticy = (repo_root / 'elasticy').resolve()
+    elasticy = (repo_root / 'hardware').resolve()
     backend = load_backend(elasticy)
     data_dir = (out_dir / 'step').resolve()
     data_dir.mkdir(parents=True, exist_ok=True)

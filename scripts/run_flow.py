@@ -44,7 +44,7 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  Joins the default no-flag flow only when --fpga is set. Requires -p
                  output (PackedConfigs.bsv). Absorbs the former
                  design/scripts/rtl_collection.mk and software/Makefile recipes.
-  --fabric PATH   fabric JSON file for the hwsim stages, e.g. hwsim/fabrics/mini_fabric.json. (default: hwsim/fabrics/default.json)
+  --fabric PATH   fabric JSON file for the hwsim stages, e.g. compiler/fabrics/mini_fabric.json. (default: compiler/fabrics/default.json)
   --chiplets      Use a chiplet fabric. --chiplet-grid-x/y/n set chiplet columns,
                   rows and local GRID_N (defaults 2/2/1), for both PnR and Bluesim.
                   --chiplet-traffic-cost sets legacy placement cost (default 5;
@@ -55,7 +55,7 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                   elasticy with BSC_DEFS="-D FPGA" (GRID_N=2 → 5x6, TILE_SIZE=1, SCALAR_W=8),
                   Phase B running mkTopFPGAFSMTest. Mirrors elasticy's `make test_topfpgafsm_fpga`.
                   Requires a separate legacy elasticy checkout on its `fpga` branch
-                  (aborts if elasticy/ has uncommitted changes on another branch).
+                  (aborts if hardware/ has uncommitted changes on another branch).
                   -c/-s/-d/-p are unchanged; -a/-v are skipped because get_time() is 0 under
                   -D FPGA, so [AW_TRACE] cycles are all 0 (see TopFPGAFSM's cycle_count).
   Gantt charts (step/step_perf_gantt.html, hwsim/dfsim_gantt.html) are built automatically
@@ -469,7 +469,7 @@ def refresh_dfsim_viz(out_dir: Path) -> bool:
     hwsim_out = hwsim_dir(out_dir)
     trace_file = hwsim_out / "dfsim_trace.jsonl"
     graph_file = hwsim_out / "dfsim_graph.json"
-    viz_script = REPO_ROOT / "hwsim" / "tools" / "visualize_df_sim.py"
+    viz_script = REPO_ROOT / "compiler" / "tools" / "visualize_df_sim.py"
     viz_html = hwsim_out / "dfsim_viz.html"
 
     if not viz_script.exists():
@@ -578,7 +578,7 @@ def stage_dfsim(
 
     from parallel_kernel_contract import compiler_environment
     dfsim_env.update(compiler_environment(pb_path, dfsim_env))
-    rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=dfsim_env)
+    rc = run(cmd, cwd=REPO_ROOT / "compiler", env=dfsim_env)
     if rc == 0 and hardware:
         print(f"  [dfsim] hardware results: {dfsim_env['HWSIM_OPERATOR_DIR']}")
     if rc == 0 and not hardware:
@@ -624,7 +624,7 @@ def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
     from parallel_kernel_contract import compiler_environment
     pnr_env = {**pnr_python_env(), **(chiplets.environment() if chiplets else {})}
     pnr_env.update(compiler_environment(pb_path, pnr_env))
-    rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=pnr_env)
+    rc = run(cmd, cwd=REPO_ROOT / "compiler", env=pnr_env)
     if rc == 0:
         from parallel_kernel_contract import verify_fifo_report
         verify_fifo_report(pb_path, hwsim_out / "io-prefetch.json")
@@ -666,7 +666,7 @@ def prepare_bluesim_data(out_dir: Path) -> Path:
     for path in step_dir(out_dir).glob('*.hex'):
         if path.name != 'instructions.hex':
             shutil.copy2(path, run_dir / path.name)
-    shutil.copy2(REPO_ROOT / 'elasticy/instructions.hex', run_dir / 'instructions.hex')
+    shutil.copy2(REPO_ROOT / 'hardware/instructions.hex', run_dir / 'instructions.hex')
     return run_dir
 
 
@@ -741,7 +741,7 @@ def _elasticy_branch() -> str:
     """Current branch of the elasticy submodule ('HEAD' when detached)."""
     return subprocess.run(
         ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        cwd=REPO_ROOT / "elasticy", capture_output=True, text=True,
+        cwd=REPO_ROOT / "hardware", capture_output=True, text=True,
     ).stdout.strip()
 
 
@@ -753,7 +753,7 @@ def ensure_elasticy_branch(branch: str) -> bool:
     commit the submodule happens to be pinned at. Refuses to switch a dirty
     working tree rather than risk clobbering local edits.
     """
-    component = (REPO_ROOT / "elasticy").resolve()
+    component = (REPO_ROOT / "hardware").resolve()
     git_root = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         cwd=component, capture_output=True, text=True,
@@ -773,7 +773,7 @@ def ensure_elasticy_branch(branch: str) -> bool:
 
     dirty = subprocess.run(
         ["git", "status", "--porcelain"],
-        cwd=REPO_ROOT / "elasticy", capture_output=True, text=True,
+        cwd=REPO_ROOT / "hardware", capture_output=True, text=True,
     ).stdout.strip()
     if dirty:
         print(
@@ -784,7 +784,7 @@ def ensure_elasticy_branch(branch: str) -> bool:
         return False
 
     print(f"[run_flow] elasticy: '{current}' → checking out '{branch}'")
-    return run(["git", "checkout", branch], cwd=REPO_ROOT / "elasticy") == 0
+    return run(["git", "checkout", branch], cwd=REPO_ROOT / "hardware") == 0
 
 
 def encode_instructions(packed_bsv, output_dir, build_args, env):
@@ -819,12 +819,12 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     *fpga* builds both phases with ``BSC_DEFS="-D FPGA"`` and swaps Phase B to
     the TopFPGAFSM deployment shell, mirroring elasticy's ``test_topfpgafsm_fpga``
     target.  ``-D FPGA`` selects the mini-fabric / narrow-datapath arm of
-    elasticy/src/Parameters.bsv (GRID_N=2, TILE_SIZE=1, SCALAR_W=8), so the
+    hardware/src/Parameters.bsv (GRID_N=2, TILE_SIZE=1, SCALAR_W=8), so the
     fabric hwsim placed onto must be the matching mini fabric.
 
     Phase B uses ``b_sim`` (run the already-built binary) in the default mode,
     but ``lightning`` (build + run) under --fpga: build dirs are keyed by
-    BSC_DEFS (elasticy/res/Include_Makefile.mk), so the FPGA configuration
+    BSC_DEFS (hardware/res/Include_Makefile.mk), so the FPGA configuration
     lives in its own tree and has to be compiled rather than reused.
     """
     print("\n[stage: elasticy]" + ("  (FPGA mode)" if fpga else ""))
@@ -840,7 +840,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
         return False, None
 
-    elasticy_dir = REPO_ROOT / "elasticy"
+    elasticy_dir = REPO_ROOT / "hardware"
     bluesim_log = hwsim_out / "elasticy_bluesim.log"
     defs = ['BSC_DEFS=-D FPGA'] if fpga else []
     if chiplets:
@@ -931,7 +931,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
         # scan, and the build dies with S0003 "Cannot find the binary file".
         # b_compile_mono uses one invocation with -u and compiles them on
         # demand. See the note above the cache_elab_* targets in
-        # elasticy/Makefile.
+        # hardware/Makefile.
         compile_target = "b_compile_mono" if cache_memory else "b_compile"
         rc = run(
             [*native_make(), compile_target, "b_link",
@@ -1030,7 +1030,7 @@ def stage_fpga_collect(out_dir: Path, program: str, phase_a_done: bool) -> bool:
       installed copy, keeping the staging vdir intact for incrementality.
     """
     print("\n[stage: fpga-collect]")
-    elasticy_dir = REPO_ROOT / "elasticy"
+    elasticy_dir = REPO_ROOT / "hardware"
     packed_bsv = hwsim_dir(out_dir) / "graph" / "PackedConfigs.bsv"
     if not packed_bsv.exists():
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
@@ -1203,7 +1203,7 @@ def main() -> None:
         help=(
             "FPGA mode: place onto the mini fabric and build elasticy with "
             "BSC_DEFS='-D FPGA' (GRID_N=2, TILE_SIZE=1, SCALAR_W=8), with Phase B "
-            "running the TopFPGAFSM shell. Implies --fabric hwsim/fabrics/mini_fabric.json. "
+            "running the TopFPGAFSM shell. Implies --fabric compiler/fabrics/mini_fabric.json. "
             "Skips -a/-v: under -D FPGA get_time() is 0, so [AW_TRACE] cycles are all 0 "
             "and cross-sim correlation would be silently wrong."
         ),
@@ -1214,7 +1214,7 @@ def main() -> None:
         default=None,
         metavar="PATH",
         help=(
-            "CGRA fabric JSON for the pnr/dfsim stages (e.g. hwsim/fabrics/mini_fabric.json). "
+            "CGRA fabric JSON for the pnr/dfsim stages (e.g. compiler/fabrics/mini_fabric.json). "
             "Omit to let hwsim auto-size a fabric to fit the packed tile demand. "
             "Must match elasticy's GRID_N or the emitted PackedConfigs.bsv will reference "
             "tiles that do not exist in the elaborated hardware."
@@ -1344,7 +1344,7 @@ def main() -> None:
     # tiles the hardware does not have.
     fabric = args.fabric
     if args.fpga:
-        mini = REPO_ROOT / "hwsim" / "fabrics" / "mini_fabric.json"
+        mini = REPO_ROOT / "compiler" / "fabrics" / "mini_fabric.json"
         if fabric is not None and fabric.expanduser().resolve() != mini:
             print(
                 f"[run_flow] error: --fpga requires {mini} but --fabric {fabric} was given.\n"
@@ -1447,7 +1447,7 @@ def main() -> None:
                                 phase_a_done=elasticy_ok) and ok
 
     # Cross-sim analysis correlates per-event cycle counts, but elasticy's
-    # get_time() is hardwired to 0 under -D FPGA (elasticy/src/DebugFlags.bsv),
+    # get_time() is hardwired to 0 under -D FPGA (hardware/src/DebugFlags.bsv),
     # so every [AW_TRACE] line reports CC:0. The report would not error, it
     # would just be uniformly wrong — skip it rather than emit a bad one.
     # FPGA cycle counts live in TopFPGAFSM's cycle_count register instead.

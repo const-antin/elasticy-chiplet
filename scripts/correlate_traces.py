@@ -47,7 +47,7 @@ from typing import Any, Optional
 
 # ════════════════════════════════════════════════════════════════════════════
 # Shape reconstruction
-#   Vendored verbatim from hwsim/tools/visualize_df_sim.py:reconstruct_shape and
+#   Vendored verbatim from compiler/tools/visualize_df_sim.py:reconstruct_shape and
 #   elasticy/visualize_interconnect.py (identical algorithm in both). Kept inline
 #   to keep this analyzer decoupled — no cross-directory sys.path imports.
 # ════════════════════════════════════════════════════════════════════════════

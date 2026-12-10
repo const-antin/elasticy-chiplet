@@ -41,7 +41,7 @@ def main():
 
     if args.compile_groups:
         for group in ('IO_3META', 'COMPUTE_DIRECT', 'MATMUL_0PRE_0POST', 'PMU_3META_COMPUTE'):
-            source = root / f'elasticy/src/SCU/Groups/Reconfigurable_{group}.bsv'
+            source = root / f'hardware/src/SCU/Groups/Reconfigurable_{group}.bsv'
             run('compile-' + group, common + ['-u', str(source)])
             print('PASS compiled ' + group, flush=True)
         return

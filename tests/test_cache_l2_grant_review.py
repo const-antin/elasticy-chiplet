@@ -17,13 +17,13 @@ def test_foreign_v6_or_main_source_is_rejected(tmp_path):
 def test_versioned_patch_recreates_all_three_executed_sources(tmp_path):
     data=json.loads((ASSET/'evidence.json').read_text())
     for name,identities in data['source_overlay'].items():
-        rel='elasticy/sim/dam/node/'+name
+        rel='hardware/sim/dam/node/'+name
         original=(ASSET/'original-v7'/name).read_bytes()
         assert hashlib.sha256(original).hexdigest()==identities['before']
         target=tmp_path/rel;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(original)
     subprocess.run(['git','apply','--unsafe-paths',str(ASSET/'v7-grant-decode.patch')],cwd=tmp_path,check=True)
     for name,identities in data['source_overlay'].items():
-        assert hashlib.sha256((tmp_path/'elasticy/sim/dam/node'/name).read_bytes()).hexdigest()==identities['after']
+        assert hashlib.sha256((tmp_path/'hardware/sim/dam/node'/name).read_bytes()).hexdigest()==identities['after']
 
 def test_native_six_masks_are_exact_not_grant_counts():
     data=json.loads((ASSET/'bridge-green-result.json').read_text())

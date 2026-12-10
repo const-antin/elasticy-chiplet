@@ -29,7 +29,7 @@ def main():
     stamp.write_text(json.dumps(signature))
     paths = {str(p.parent) for p in (root / 'elasticy/src').rglob('*.bsv')}
     paths.update(str(p.parent) for p in args.bsc_contrib.rglob('*.bsv'))
-    paths.add(str(root / 'elasticy/test/System'))
+    paths.add(str(root / 'hardware/test/System'))
     common = [shutil.which('bsc') or 'bsc', '+RTS', '-K256M', '-RTS', '-sim', '-cpp',
               '-Xcpp', '-Wno-invalid-pp-token', '-aggressive-conditions',
               '-show-schedule', '-show-elab-progress', '-bdir', str(out),
@@ -38,7 +38,7 @@ def main():
         common += ['-D', 'LONG_WIRE_SHORT']
     if args.backend == 'hybrid':
         common += ['-D', 'HYBRID_VC']
-    env = dict(os.environ, LC_ALL='C', CXX=str(root / 'elasticy/res/bsc_cxx_wrapper.sh'))
+    env = dict(os.environ, LC_ALL='C', CXX=str(root / 'hardware/res/bsc_cxx_wrapper.sh'))
 
     def run(label, command):
         print(label, flush=True)

@@ -89,7 +89,7 @@ def test_pnr_and_dfsim_receive_options(tmp_path, monkeypatch):
 
 def test_chiplet_elasticy_uses_fresh_instructions_and_production_top(tmp_path, monkeypatch):
     root = tmp_path / 'repo'
-    elasticy = root / 'elasticy'
+    elasticy = root / 'hardware'
     elasticy.mkdir(parents=True)
     out = root / 'example/out/test'
     graph = flow.hwsim_dir(out) / 'graph'

@@ -78,7 +78,7 @@ def main():
     parser.add_argument("--target-dir", type=Path, default=Path("/tmp/hybrid-dam-runtime-target"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    dam = root / "elasticy/sim/dam"
+    dam = root / "hardware/sim/dam"
     out = args.build_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     paths = {str(p.parent) for tree in (root / "elasticy/src", args.bsc_contrib)
@@ -92,7 +92,7 @@ def main():
               "-bdir", str(out), "-simdir", str(out), "-info-dir", str(out),
               "-p", "+:" + ":".join(sorted(paths))]
     env = dict(os.environ, LC_ALL="C", CARGO_TARGET_DIR=str(args.target_dir),
-               CXX=str(root / "elasticy/res/bsc_cxx_wrapper.sh"))
+               CXX=str(root / "hardware/res/bsc_cxx_wrapper.sh"))
 
     def run(label, command, timeout=300):
         begin = time.monotonic()

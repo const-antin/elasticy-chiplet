@@ -3,7 +3,7 @@ import pytest
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location("chiplet_validator",
-    Path(__file__).resolve().parents[2] / "elasticy/res/validate_program.py")
+    Path(__file__).resolve().parents[2] / "hardware/res/validate_program.py")
 validator = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(validator)
 

@@ -11,7 +11,7 @@ import generate
 from design import Design, DesignError
 
 HERE = Path(__file__).resolve().parent
-HWSIM_DEFAULT = HERE.parent / 'hwsim/fabrics/default.json'
+HWSIM_DEFAULT = HERE.parent / 'compiler/fabrics/default.json'
 
 
 def mono():
@@ -357,9 +357,9 @@ def test_same_class_in_different_designs_emits_identical_local_bytes():
 # ------------------------------------------------- program validator agreement
 
 def validator_module(monkeypatch=None):
-    """elasticy/res/validate_program.py keeps its own fabric model."""
+    """hardware/res/validate_program.py keeps its own fabric model."""
     import importlib.util
-    path = HERE.parent / 'elasticy/res/validate_program.py'
+    path = HERE.parent / 'hardware/res/validate_program.py'
     spec = importlib.util.spec_from_file_location('validate_program', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

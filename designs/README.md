@@ -9,6 +9,7 @@ designs/
   generate.py                emits a design from the standard elasticy motif
   monolithic-n4-4x4.json     DEFAULT: one chip, 4x4 DAM nodes, local motif n=1
   chiplet-4x4-n1.json        4x4 genuinely separate chiplets (historical layout)
+  chiplet-2x2-n4-dam2x2.json 2x2 GRID_N=4 chiplets, each partitioned into 2x2 DAM contexts
 ```
 
 ## Format
@@ -23,8 +24,8 @@ designs/
 }
 ```
 
-`grid` uses the same tile codes as `hwsim/fabrics/*.json` (`IO`, `MMU`, `PMU`,
-`CU`, `MU`, `Rsv`), so hwsim loads a design directly and the placer and the
+`grid` uses the same tile codes as `compiler/fabrics/*.json` (`IO`, `MMU`, `PMU`,
+`CU`, `MU`, `COMM`, `Rsv`), so the compiler (`compiler/`) loads a design directly and the placer and the
 compiled nodes can never disagree about the fabric. `Rsv` is switch-only: the
 router exists and forwards traffic, but no unit is attached.
 
@@ -48,7 +49,7 @@ in size.
 | Placement | flat fabric | chiplet-aware annealing |
 
 In non-chiplet mode the composite is exactly the monolithic fabric: a 4x4 mesh
-of `n=1` nodes reproduces `hwsim/fabrics/default.json` tile for tile (12 IO,
+of `n=1` nodes reproduces `compiler/fabrics/default.json` tile for tile (12 IO,
 16 MMU, 36 PMU, 16 CU, 10 Rsv), because the IO row and column belong to the
 *chip*, not to every node. Interior nodes are the bare `2n x 2n` motif with no
 IO and no blanks; only nodes on a chip edge carry IO units.
@@ -103,7 +104,7 @@ python3 -m pytest designs/test_design.py
 A `chiplet` design can optionally declare `"chiplets": {"col_widths": [...], "row_heights": [...]}`
 alongside `"partition"`. Each `chiplets` block is a physical chiplet (package boundary: throttled
 bandwidth, independent off-chip credit pool, no PMU spill across the edge, chiplet-aware placement
-in `hwsim`); `partition` cuts each chiplet further into DAM contexts whose internal seams act as
+in `compiler/`); `partition` cuts each chiplet further into DAM contexts whose internal seams act as
 unthrottled on-chip wires with intra-chiplet PMU spill lanes and a shared per-chiplet off-chip
 credit pool.
 

@@ -11,8 +11,8 @@ import run_flow as flow
 
 def test_dam_stage_keeps_encoder_but_skips_monolithic_build(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
-    (repo / 'elasticy').mkdir(parents=True)
-    (repo / 'elasticy/instructions.hex').write_text('00000000\n')
+    (repo / 'hardware').mkdir(parents=True)
+    (repo / 'hardware/instructions.hex').write_text('00000000\n')
     out = repo / 'out'
     graph = out / 'hwsim/graph'
     graph.mkdir(parents=True)
@@ -36,7 +36,7 @@ def test_dam_dispatch_rejects_incompatible_modes_before_build(tmp_path, monkeypa
 
 def test_parent_prepares_inputs_and_delegates_to_elasticy(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
-    elasticy = repo / 'elasticy'
+    elasticy = repo / 'hardware'
     elasticy.mkdir(parents=True)
     (elasticy / 'instructions.hex').write_text('00000000\n')
     calls = []
@@ -60,15 +60,15 @@ def test_parent_prepares_inputs_and_delegates_to_elasticy(tmp_path, monkeypatch)
 
 
 def test_backend_loads_from_elasticy_checkout():
-    root = Path(__file__).resolve().parents[2] / 'elasticy'
+    root = Path(__file__).resolve().parents[2] / 'hardware'
     backend = dam.load_backend(root)
     assert Path(backend.__file__) == root / 'sim/dam/backend.py'
 
 
 def test_nondefault_scalar_width_reaches_encoder_and_runtime(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
-    (repo / 'elasticy').mkdir(parents=True)
-    (repo / 'elasticy/instructions.hex').write_text('00000000\n')
+    (repo / 'hardware').mkdir(parents=True)
+    (repo / 'hardware/instructions.hex').write_text('00000000\n')
     out = repo / 'out'
     (out / 'hwsim/graph').mkdir(parents=True)
     (out / 'hwsim/graph/PackedConfigs.bsv').touch()
@@ -87,8 +87,8 @@ def test_nondefault_scalar_width_reaches_encoder_and_runtime(tmp_path, monkeypat
 
 def test_scalar_variants_use_separate_encoder_build_directories(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
-    (repo / 'elasticy').mkdir(parents=True)
-    (repo / 'elasticy/instructions.hex').write_text('00000000\n')
+    (repo / 'hardware').mkdir(parents=True)
+    (repo / 'hardware/instructions.hex').write_text('00000000\n')
     out = repo / 'out'
     (out / 'hwsim/graph').mkdir(parents=True)
     (out / 'hwsim/graph/PackedConfigs.bsv').touch()

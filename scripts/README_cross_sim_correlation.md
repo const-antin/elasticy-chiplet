@@ -23,7 +23,7 @@ reconstructed shape + per-level token counts), classifying every channel as
   ```
   BSC_DEFS="-D DEBUG_INTERCONNECT"
   ```
-  (hook: `elasticy/res/Include_Makefile.mk`). Without it the analyzer reports
+  (hook: `hardware/res/Include_Makefile.mk`). Without it the analyzer reports
   `debug_interconnect_enabled: false` and everything looks `dfsim_only`.
 - Use the repo venv (`emit_dfsim_reader_hex.py` needs numpy): run all Python via
   `.venv/bin/python`.

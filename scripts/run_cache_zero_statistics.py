@@ -50,7 +50,7 @@ def tool_environment(bsc, cxx, cc, library):
 def run(out, bsc, cxx, cc, library):
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    hardware = ROOT / "elasticy"
+    hardware = ROOT / "hardware"
     harness = hardware / "test/Cache/ZeroStatisticsHarness.bsv"
     stimulus = hardware / "test/Cache/zero_statistics_stimulus.cpp"
     sources = sorted({*hardware.joinpath("src").rglob("*.bsv"),

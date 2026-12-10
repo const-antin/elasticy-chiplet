@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-root = Path(__file__).resolve().parents[1] / 'elasticy'
+root = Path(__file__).resolve().parents[1] / 'hardware'
 out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / 'build/topk-validation'
 paths = ':'.join(map(str, sorted({p.parent for p in (root/'src').rglob('*.bsv')} | {root/'test'})))+':+'
 env = dict(os.environ, LC_ALL='C', LANG='C', GHCRTS='-K3G', CXX=str(root/'res/bsc_cxx_wrapper.sh'))

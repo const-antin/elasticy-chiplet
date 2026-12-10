@@ -31,7 +31,7 @@ def main():
     stamp.write_text(signature)
     paths = {str(f.parent) for f in (root / 'elasticy/src').rglob('*.bsv')}
     paths.update(str(f.parent) for f in a.bsc_contrib.rglob('*.bsv'))
-    paths.add(str(root / 'elasticy/test/System'))
+    paths.add(str(root / 'hardware/test/System'))
     common = [shutil.which('bsc') or 'bsc', '+RTS', '-K256M', '-RTS',
               '-sim', '-cpp', '-Xcpp', '-Wno-invalid-pp-token',
               '-aggressive-conditions', '-show-schedule', '-show-elab-progress',
@@ -45,7 +45,7 @@ def main():
         start = time.monotonic()
         with log.open('w') as f:
             result = subprocess.run(command, cwd=out, env=dict(os.environ, LC_ALL='C',
-                                    CXX=str(root / 'elasticy/res/bsc_cxx_wrapper.sh')),
+                                    CXX=str(root / 'hardware/res/bsc_cxx_wrapper.sh')),
                                     stdout=f, stderr=subprocess.STDOUT, timeout=a.timeout)
         output = log.read_text()
         print(f'{label}: {time.monotonic() - start:.1f}s, log={log}', flush=True)

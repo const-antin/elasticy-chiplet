@@ -1,8 +1,8 @@
-[submodule "elasticy/bsc-contrib"]
-	path = elasticy/bsc-contrib
+[submodule "hardware/bsc-contrib"]
+	path = hardware/bsc-contrib
 	url = https://github.com/B-Lang-org/bsc-contrib.git
-[submodule "hwsim/step_perf_ir"]
-	path = hwsim/step_perf_ir
+[submodule "compiler/step_perf_ir"]
+	path = compiler/step_perf_ir
 	url = https://github.com/stanford-ppl/step_perf_ir.git
 [submodule "step_tl"]
 	path = step_tl

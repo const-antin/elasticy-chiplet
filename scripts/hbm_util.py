@@ -19,7 +19,7 @@ def _read_peak():
     monorepo ships OFFCHIP_READ_REFILL_PER_CYCLE = 1 while docs/flashdecode/BASELINE_STATS.md
     records 2, so a hardcoded 2 would halve every utilization figure.
     """
-    source = REPO / 'elasticy/src/System/ModernHeteroSystemImports.bsv'
+    source = REPO / 'hardware/src/System/ModernHeteroSystemImports.bsv'
     try:
         m = re.search(r'typedef\s+(\d+)\s+OFFCHIP_READ_REFILL_PER_CYCLE',
                       source.read_text())
@@ -34,7 +34,7 @@ opts = {a.split('=')[0]: a.split('=')[1] for a in sys.argv[1:]
 if not args:
     sys.exit('usage: hbm_util.py LOG [--fabric=PATH] [--peak=N]')
 
-fabric_path = Path(opts.get('--fabric', REPO / 'hwsim/fabrics/default.json'))
+fabric_path = Path(opts.get('--fabric', REPO / 'compiler/fabrics/default.json'))
 fab = json.load(open(fabric_path))
 grid = fab['grid']
 io = {(x, y) for y, row in enumerate(grid) for x, t in enumerate(row) if t == 'IO'}

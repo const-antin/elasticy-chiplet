@@ -140,14 +140,14 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     # 2. Build pnr binary and export operator-dfsim/graph.json + OperatorConfigs.bsv
     rc, _ = run_cmd(
         ["cargo", "build", "--release", "--bin", "pnr", "-p", "hwsim"],
-        cwd=REPO_ROOT / "hwsim",
+        cwd=REPO_ROOT / "compiler",
         env=env,
         timeout=timeout,
     )
     if rc != 0:
         raise RuntimeError(f"cargo build pnr failed with exit code {rc}")
 
-    target_dir = Path(env.get("CARGO_TARGET_DIR", str(REPO_ROOT / "hwsim" / "target")))
+    target_dir = Path(env.get("CARGO_TARGET_DIR", str(REPO_ROOT / "compiler" / "target")))
     pnr_bin = target_dir / "release" / "pnr"
     step_dir = out_dir / "step"
     hwsim_dir = out_dir / "hwsim"
@@ -174,7 +174,7 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     rc, _ = run_cmd(
         [
             sys.executable,
-            str(REPO_ROOT / "elasticy" / "sim" / "operators" / "run.py"),
+            str(REPO_ROOT / "hardware" / "sim" / "operators" / "run.py"),
             str(graph_json),
             "--data-dir",
             str(step_dir),

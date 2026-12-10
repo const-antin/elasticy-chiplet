@@ -77,7 +77,7 @@ def _build_and_run(*, common, source, top, name, verdicts, out, env):
 
 def run(out, bsc_contrib=None):
     root = Path(__file__).resolve().parents[1]
-    hardware = root / "elasticy"
+    hardware = root / "hardware"
     bsc = os.environ.get("BSC") or shutil.which("bsc")
     if not bsc:
         raise SystemExit("bsc is required for this hardware regression")

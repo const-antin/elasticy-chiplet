@@ -82,7 +82,7 @@ def test_queued_source_mutation_rejects_without_child(tmp_path,monkeypatch):
     assert not spawned
 
 def test_port_retires_after_payload_copy_preserves_crreg_order():
-    text=(ROOT/'elasticy/src/SMU/CachePMU.bsv').read_text()
+    text=(ROOT/'hardware/src/SMU/CachePMU.bsv').read_text()
     response=text.split('rule read_response',1)[1].split('endrule',1)[0]
     assert response.index('data_out_q.enq')<response.index('rg_pt_retired[0] <=')
     assert 'rg_pt_retired[1]' in text.split('rule store_tile',1)[1].split('endrule',1)[0]

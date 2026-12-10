@@ -19,7 +19,7 @@ from test_emit_dfsim_reader_hex import emitter
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    hardware = root / "elasticy"
+    hardware = root / "hardware"
     bsc = shutil.which("bsc")
     if bsc is None:
         raise SystemExit("bsc is required for this hardware regression")

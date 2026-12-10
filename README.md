@@ -1,13 +1,13 @@
 # elasticy-chiplet
 
-End-to-end compiler, hardware, and cycle-accurate simulator repository for multi-chiplet **Elasticy** fabrics. It combines **hwsim** (placement, routing, and dataflow simulation), **elasticy** (Bluespec RTL + DAM multi-context simulator), **designs** (fabric & chiplet topology definitions), and **step_tl** (STeP frontend as a submodule).
+End-to-end compiler, hardware, and cycle-accurate simulator repository for multi-chiplet **Elasticy** fabrics. It combines **compiler/** (STeP lowering, placement, routing, and BSV config codegen), **rustsim/** (pure-Rust / DAM software operator and fabric simulators), **hardware/** (Bluespec RTL, placed DAM multi-context simulator, unplaced OOC Bluesim DAM simulator, and Ramulator2 bridge), **designs/** (fabric & chiplet topology definitions), and **step_tl/** (STeP frontend as a submodule).
 
 ```mermaid
 flowchart LR
   A["STeP program\n(Python)"] --> B["graph.pb"]
-  B --> C["hwsim PnR\n(Rust)"]
+  B --> C["compiler/ (PnR)\n(Rust)"]
   C --> D["PackedConfigs.bsv"]
-  D --> E["elasticy / DAM\n(Bluesim)"]
+  D --> E["hardware/ (DAM)\n(Bluesim)"]
 ```
 
 ## Repository Layout
@@ -16,8 +16,9 @@ flowchart LR
 |------|----------|
 | `designs/` | Single-source-of-truth fabric JSONs (`monolithic-*`, `chiplet-*`), generator, BSV layout emitter, and neighbor-topology checks ([designs/README.md](designs/README.md)) |
 | `example/programs/` | STeP Python workload programs |
-| `hwsim/` | Rust compiler, chiplet-aware placer, and dataflow simulator (`dfsim`) |
-| `elasticy/` | Bluespec hardware (`src/`), HBM3/DRAM Ramulator2 bridge (`sim/ramulator_io/`), and DAM multi-context Bluesim runner ([elasticy/sim/dam/README.md](elasticy/sim/dam/README.md)) |
+| `compiler/` | Rust STeP compiler, downtiler, chiplet-aware placer/router, and BSV config codegen (`bin/pnr`) |
+| `rustsim/` | Pure-Rust / DAM software operator simulator (`df/`, `prepack_df_sim.rs`) and Rust fabric simulator (`fabric/`) |
+| `hardware/` | Bluespec hardware (`src/`), placed DAM multi-context simulator (`sim/dam/`), unplaced OOC Bluesim DAM simulator (`sim/operators/`), and Ramulator2 memory bridge (`sim/ramulator_io/`) |
 | `scripts/` | End-to-end flow runner (`run_flow.py`), DAM backend glue, instruction encoder, and bootstrap script |
 | `tests/` | Integration and regression test suites |
 | `step_tl/` | STeP frontend submodule |
@@ -39,8 +40,8 @@ cd elasticy-chiplet
 | Python | Conda env from `step_tl/environment.yml` |
 | `step_tl` protos | `make step-tl-proto` (requires `protoc`) |
 | `step_perf` | `cd step_tl/step-perf && maturin build -i python3.11 && pip install target/wheels/step_perf-*.whl --force-reinstall` |
-| `hwsim` | Rust toolchain (`cargo build -p hwsim`) |
-| `elasticy` | `bsc` (Bluespec compiler) on `PATH` (optional Ramulator2 via `elasticy/sim/ramulator_io/build_ramulator.py`) |
+| `compiler` / `rustsim` | Rust toolchain (`cargo build --manifest-path compiler/Cargo.toml --bin pnr`) |
+| `hardware` | `bsc` (Bluespec compiler) on `PATH` (optional Ramulator2 via `hardware/sim/ramulator_io/build_ramulator.py`) |
 
 ## Fabric Designs & Chiplet Architecture
 
@@ -102,10 +103,10 @@ Combine single-character flags freely (no flags = all stages except `-d`):
 |------|-------|
 | `-c` | **c**ompile: STeP Python → `graph.pb` + `.npy` |
 | `-s` | **s**imulate: `step_perf` → `golden.json` + `step_perf_viz.html` |
-| `-p` | **p**lace-and-route: `hwsim` → `PackedConfigs.bsv` + `placement.html` |
-| `-d` | **d**fsim: DAM dataflow simulation during PnR |
-| `-x` | he**x**: `.npy` → `.hex` for elasticy IO |
-| `-e` | **e**lasticy: cycle-accurate Bluesim / DAM simulation |
+| `-p` | **p**lace-and-route: `compiler/` (`bin/pnr`) → `PackedConfigs.bsv` + `placement.html` |
+| `-d` | **d**fsim: unplaced OOC Bluesim DAM (`hardware/sim/operators/`) or software `rustsim/df/` (`HWSIM_DFSIM_BACKEND=software`) |
+| `-x` | he**x**: `.npy` → `.hex` for hardware IO |
+| `-e` | **e**lasticy: placed cycle-accurate Bluesim / DAM simulation (`hardware/sim/dam/`) |
 
 Common options: `--seed 42`, `--out-dir <path>`, `--design <name|path>`, `--chiplet-credits C`, `--chiplet-period P`, `--chiplet-latency-cycles L`, `--chiplet-bypass`, `--no-hierarchical`, `--elasticy-backend dam`.
 
@@ -128,12 +129,12 @@ After `-p`, open `hwsim/placement.html` in a browser to inspect chiplet boundari
 
 ## DAM Multi-Context Backend
 
-Use `--elasticy-backend dam` to compose cached per-class Bluesim node models instead of compiling one monolithic binary per system size. Models are cached under `elasticy/sim/dam/artifacts/node-cache/` with SHA-256 integrity checks.
+Use `--elasticy-backend dam` to compose cached per-class Bluesim node models instead of compiling one monolithic binary per system size. Models are cached under `hardware/sim/dam/artifacts/node-cache/` with SHA-256 integrity checks.
 
 - Defaults to **hybrid VC transport**, **1-bit scalars** (`--dam-scalar-bits 4` for 4-bit), and C++ `-O2` (`--dam-opt-level 0..3`).
 - Control compilation with `CXX=clang++`, `DAM_BUILD_JOBS=<N>`, `--dam-max-cycles`, and `--dam-timeout-secs`.
 - Logs merge into `hwsim/elasticy_bluesim.log`, with per-node logs and `report.json` under `hwsim/dam/run-*/`.
-- See [elasticy/sim/dam/README.md](elasticy/sim/dam/README.md) for standalone usage.
+- See [hardware/sim/dam/README.md](hardware/sim/dam/README.md) for standalone usage.
 
 ## Instruction Encoding
 
@@ -152,5 +153,6 @@ make example-protos     # compile example/programs to protobufs
 ## Submodules
 
 - `step_tl` is pinned to a commit in [stanford-ppl/step_tl](https://github.com/stanford-ppl/step_tl) (managing its own `step_perf_ir` and `step-perf` dependencies).
-- `hwsim` and `elasticy` are ordinary directories in this repository.
+- `compiler/step_perf_ir` and `hardware/bsc-contrib` are git submodules initialized by `./scripts/bootstrap.sh`.
+- `compiler/`, `rustsim/`, and `hardware/` are ordinary directories in this repository.
 - Run `./scripts/bootstrap.sh` after changing revisions to sync pinned dependencies.
