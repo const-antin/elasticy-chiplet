@@ -268,6 +268,7 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env.setdefault("PYO3_USE_ABI3_FORWARD_COMPATIBILITY", "1")
+    env.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
     t0 = time.monotonic()
     try:
