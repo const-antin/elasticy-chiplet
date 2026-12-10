@@ -36,3 +36,29 @@ prost-build = "0.11"
 # rustc 1.92 MIR inliner crashes on symbolica at opt-level=3.
 [profile.release.package.symbolica]
 opt-level = 0
+
+# Rustsim / dfsim operator integration tests (sources live under rustsim/tests/)
+
+[[test]]
+name = "accum_end_flush"
+path = "../rustsim/tests/accum_end_flush.rs"
+
+[[test]]
+name = "binary_map_stop_tokens"
+path = "../rustsim/tests/binary_map_stop_tokens.rs"
+
+[[test]]
+name = "parallelize_flattened_lanes"
+path = "../rustsim/tests/parallelize_flattened_lanes.rs"
+
+[[test]]
+name = "parallelize_terminal_boundary"
+path = "../rustsim/tests/parallelize_terminal_boundary.rs"
+
+[[test]]
+name = "reconvergence_fifo"
+path = "../rustsim/tests/reconvergence_fifo.rs"
+
+[[test]]
+name = "repeat_one_operand"
+path = "../rustsim/tests/repeat_one_operand.rs"
