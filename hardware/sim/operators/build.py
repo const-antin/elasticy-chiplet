@@ -79,7 +79,7 @@ def build_operator(kind, scalar_bits=4, pmu_sets=128):
         try:
             with (build/'build.log').open('w') as log:
                 run([bsc, *flags, '-u', '-aggressive-conditions', '-g', 'mkOperator', str(build/'Operator.bsv')], log, cwd=build)
-                run([cxx, '-std=c++17', '-O2', '-fPIC', '-c', str(ROOT/'bridge.cpp'), '-o', 'bridge.o'], log)
+                run([cxx, '-std=c++17', '-O2', '-fPIC', '-c', str(ROOT/'bridge.cpp'), '-o', 'bridge.o'], log, cwd=build)
                 run([bsc, *flags, '-e', 'mkOperator', '-o', 'operator', '-parallel-sim-link', '4', '-Xc++', '-O2', 'bridge.o'], log, cwd=build)
                 helper = 'stackfix.dylib' if platform.system()=='Darwin' else 'stackfix.so'
                 extra = ['-arch','arm64e','-arch','arm64'] if platform.system()=='Darwin' and platform.machine()=='arm64' else []
