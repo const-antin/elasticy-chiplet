@@ -19,7 +19,7 @@ fn softplus_program() -> ir::ProgramGraph {
         col_size: Some(ir::f32::ColSize::ColStatic(48)),
     })) };
     let op = |id, op_type| ir::Operation { id, op_type: Some(op_type),
-        parallel_factor: 1, group_id: 7, ..Default::default() };
+        group_id: 7, ..Default::default() };
     ir::ProgramGraph {
         name: "softplus_shape_probe".into(), phases: vec![],
         operators: vec![
@@ -51,7 +51,7 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
     let map = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     assert!(format!("{:?}", map.func.operations).contains("Softplus"));
     assert_eq!(map.tile_size, Some([Static(32), Static(48)]));
-    let graph = Downtiler::downtile_heterogeneous(graph, 16);
+    let graph = Downtiler::downtile(graph, 16);
     let map = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     assert!(format!("{:?}", map.func.operations).contains("Softplus"));
     assert_eq!(map.tile_size, Some([Static(16), Static(16)]));

@@ -205,9 +205,6 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Matmul)
     }
 
-    fn visit_systolic_array(&mut self, _node: &nodes::SystolicArray) -> Box<dyn Any> {
-        Box::new(NodeType::Matmul)
-    }
 
     fn visit_filter(&mut self, _node: &nodes::Filter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)

@@ -78,8 +78,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         comp_bw=1024,
         write_back_mu=True,
         par_dispatch=par,
-        load_parallel_factor=par,
-        matmul_parallel_factor=par,
     )
     # Hard barrier: fold the trailing (m_tiles, n_tiles) grid of
     # output tiles into a single Buffer. The Bufferize cannot emit its
@@ -114,14 +112,11 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         comp_bw=1024,
         write_back_mu=True,
         par_dispatch=par,
-        load_parallel_factor=par,
-        matmul_parallel_factor=par,
     )
     OffChipStore(
         graph=step_graph,
         input=out,
         par_dispatch=par,
-        parallel_factor=par,
         store_file_name="output",
         group_id=PHASE_LIN2,
     )

@@ -230,7 +230,7 @@ pub fn write_post_passes_dot(
         let (g, _n_ins) = insert_rank1_bufferize_before_reassemble_data_inputs(nodes);
         nodes = g;
     }
-    let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+    let mut graph = Downtiler::downtile(nodes, hardware_tile_size);
     graph = SiluToExpPass::run(graph);
     graph = ExpToTaylorPass::run(graph);
     let max_fan = 3;
@@ -270,7 +270,7 @@ mod tests {
             let (g, _n_ins) = insert_rank1_bufferize_before_reassemble_data_inputs(nodes);
             nodes = g;
         }
-        let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        let mut graph = Downtiler::downtile(nodes, hardware_tile_size);
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
         let max_fan = 3;

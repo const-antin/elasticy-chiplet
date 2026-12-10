@@ -268,7 +268,6 @@ mod chiplet_metadata_tests {
     use super::*;
     use crate::compiler::graph::nodes::ChipletPlacement;
     use crate::compiler::passes::downtiler::Downtiler;
-    use crate::compiler::passes::rewrites::expand_systolic_array::ExpandSystolicArrayPass;
 
     #[test]
     fn chiplet_ownership_retile_accum_axes_reach_common_metadata_stamping() {
@@ -319,9 +318,9 @@ mod chiplet_metadata_tests {
         check(&nodes);
         let nodes = finish_pre_downtile_load(nodes);
         check(&nodes);
-        let nodes = Downtiler::downtile_uniform(nodes, 16, 2);
+        let nodes = Downtiler::downtile(nodes, 16);
         check(&nodes);
-        check(&ExpandSystolicArrayPass::run(nodes));
+        check(&nodes);
     }
 
     #[test]
@@ -3044,16 +3043,8 @@ fn parse_to_nodes_graph_inner(
             }
         }
 
-        // Operation-level parallel_factor (proto field 48) onto new nodes
-        let pf = if operation.parallel_factor == 0 {
-            1
-        } else {
-            operation.parallel_factor
-        };
         for node in &mut nodes[nodes_before..] {
-            let meta = node.get_meta_mut();
-            meta.parallel_factor = pf;
-            meta.chiplet_placement = operation.chiplet_placement.as_ref().map(|p|
+            node.get_meta_mut().chiplet_placement = operation.chiplet_placement.as_ref().map(|p|
                 crate::compiler::graph::nodes::ChipletPlacement { domain: p.domain, shard: p.shard, grid_rows: p.grid_rows, grid_cols: p.grid_cols });
         }
 
@@ -3439,8 +3430,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
-    let par_factor = 4;
-    nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+    nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
     // Cleanup passes: replace silu/exp with Taylor expansions
     nodes = SiluToExpPass::run(nodes);
@@ -3485,8 +3475,6 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
         }
     }
 
-    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes for packing + BSV codegen.
-    nodes = crate::compiler::passes::rewrites::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
 
     nodes
 }
@@ -3967,8 +3955,7 @@ mod test {
             id,
             group_id: 0,
             out_stream_shape: vec![],
-            parallel_factor: 1,
-            op_type: Some(op_type),
+op_type: Some(op_type),
             chiplet_placement: Some(step_perf_ir_proto::ChipletPlacement {
                 domain: 7,
                 shard: 2, grid_rows: 0, grid_cols: 0 }),
@@ -4466,7 +4453,7 @@ mod test {
         ];
 
         // Downtile with par_factor=2
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -4579,7 +4566,7 @@ mod test {
             Scalar::FP32(0.0),
         )));
 
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -4842,7 +4829,7 @@ mod test {
             Box::new(writer),
         ];
 
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -4964,7 +4951,7 @@ mod test {
 
         // tile == hw_tile (4x4 with hw=4) => no retiling => exercises visit_scan directly,
         // same as `scan_lowers_to_select_map_broadcast_and_runs_in_df_sim`.
-        let nodes = Downtiler::downtile_heterogeneous(graph, hardware_tile_size);
+        let nodes = Downtiler::downtile(graph, hardware_tile_size);
 
         let select_count = nodes.iter().filter(|n| n.as_any().downcast_ref::<Select>().is_some()).count();
         assert_eq!(select_count, 1, "Scan should lower into exactly one Select node");
@@ -5279,7 +5266,7 @@ mod test {
         ];
 
         // Downtile
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         // Cleanup passes
         nodes = SiluToExpPass::run(nodes);
@@ -6020,8 +6007,7 @@ mod test {
             out_stream_shape: vec![],
             group_id: 0,
             name: name.to_string(),
-            parallel_factor: 1,
-            chiplet_placement: None,
+chiplet_placement: None,
         };
 
         // load -> Bufferize(rank 1) -> Streamify(repeat_factor) -> store.
@@ -6159,8 +6145,7 @@ mod test {
             out_stream_shape: vec![],
             group_id: 0,
             name: name.to_string(),
-            parallel_factor: 1,
-            chiplet_placement: None,
+chiplet_placement: None,
         };
         let load = |id: u32, name: &str| {
             op(id, name, OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
@@ -6280,20 +6265,17 @@ mod test {
             col_size: Some(f32::ColSize::ColStatic(16)),
         })) });
         let mut operators = vec![
-            Operation { id: 0, parallel_factor: 1,
-                op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+            Operation { id: 0,op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
                     tensor_shape_tiled: vec![8], dtype: dtype.clone(), npy_path: "unused.npy".into(),
                 })), ..Default::default() },
-            Operation { id: 1, parallel_factor: 1,
-                op_type: Some(OpType::Parallelize(step_perf_ir_proto::Parallelize {
+            Operation { id: 1,op_type: Some(OpType::Parallelize(step_perf_ir_proto::Parallelize {
                     input_id: 0, input_stream_idx: Some(0), parallelize_rank: 0,
                     num_consumers: 4, switch_cycles: vec![1;4], input_dtype: dtype.clone(),
                     ..Default::default()
                 })), ..Default::default() },
         ];
         for lane in 0..4 {
-            operators.push(Operation { id: lane+2, parallel_factor: 1,
-                op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+            operators.push(Operation { id: lane+2,op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
                     input_id: 1, stream_idx: Some(lane), tensor_shape_tiled: vec![2],
                     tile_row: 16, tile_col: 16, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
                 })), ..Default::default() });
@@ -6314,8 +6296,7 @@ mod test {
         }
         // Explicit user-authored PromoteOuter remains supported.
         let mut explicit = graph.clone();
-        explicit.operators.insert(2, Operation { id: 100, parallel_factor: 1,
-            op_type: Some(OpType::PromoteOuter(step_perf_ir_proto::PromoteOuter {
+        explicit.operators.insert(2, Operation { id: 100,op_type: Some(OpType::PromoteOuter(step_perf_ir_proto::PromoteOuter {
                 input_id: 1, stream_idx: Some(0), dtype: dtype.clone(),
                 ..Default::default()
             })), ..Default::default() });
@@ -6347,21 +6328,18 @@ mod test {
             row_size: Some(f32::RowSize::RowStatic(1)),
             col_size: Some(f32::ColSize::ColStatic(64)),
         })) });
-        let source = |id| Operation { id, parallel_factor: 1,
-            op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
+        let source = |id| Operation { id,op_type: Some(OpType::MetadataGen(step_perf_ir_proto::MetadataGen {
                 tensor_shape_tiled: vec![2], dtype: dtype.clone(), npy_path: "unused.npy".into(),
             })), ..Default::default() };
         let graph = ProgramGraph { name: "reassemble_boundary".into(), phases: vec![], operators: vec![
             source(0), source(1),
-            Operation { id: 2, parallel_factor: 1,
-                out_stream_shape: vec![DimShape { r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(4)) }],
+            Operation { id: 2,out_stream_shape: vec![DimShape { r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(4)) }],
                 op_type: Some(OpType::StaticReassemble(step_perf_ir_proto::StaticReassemble {
                     input_id_list: vec![0, 1], input_stream_idx_list: vec![0, 0],
                     merge_rank: 0, switch_cycles: vec![1, 1], input_dtype: dtype.clone(),
                     write_back_mu: false,
                 })), ..Default::default() },
-            Operation { id: 3, parallel_factor: 1,
-                op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+            Operation { id: 3,op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
                     input_id: 2, stream_idx: Some(0), tensor_shape_tiled: vec![4],
                     tile_row: 1, tile_col: 64, dtype, par_dispatch: 1, store_path: None,
                 })), ..Default::default() },
@@ -6392,8 +6370,7 @@ mod test {
             let mut shape = vec![16, 1, 1, 1, 1];
             if with_invocation { shape.insert(0, 1); }
             let graph = ProgramGraph { name: "linear_invocation".into(), phases: vec![], operators: vec![
-                Operation { id: 0, parallel_factor: 1,
-                    out_stream_shape: shape.iter().map(|&d| DimShape {
+                Operation { id: 0,out_stream_shape: shape.iter().map(|&d| DimShape {
                         r#type: Some(step_perf_ir_proto::dim_shape::Type::Static(d)),
                     }).collect(),
                     op_type: Some(OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
@@ -6402,8 +6379,7 @@ mod test {
                         stride: vec![1, 1, 1, 16, 1], tile_row: 16, tile_col: 16,
                         dtype: dtype.clone(), ..Default::default()
                     })), ..Default::default() },
-                Operation { id: 1, parallel_factor: 1,
-                    op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                Operation { id: 1,op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
                         input_id: 0, stream_idx: Some(0), tensor_shape_tiled: shape.clone(),
                         tile_row: 16, tile_col: 16, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
                     })), ..Default::default() },
@@ -6439,9 +6415,8 @@ mod test {
                 })
             };
             let graph = ProgramGraph { name: "reader_shape".into(), phases: vec![], operators: vec![
-                Operation { id: 0, op_type: Some(source), parallel_factor: 1, ..Default::default() },
-                Operation { id: 1, parallel_factor: 1,
-                    op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                Operation { id: 0, op_type: Some(source),..Default::default() },
+                Operation { id: 1,op_type: Some(OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
                         input_id: 0, stream_idx: Some(0), tensor_shape_tiled: vec![1, 2, 3],
                         tile_row: 1, tile_col: 1, dtype: dtype.clone(), par_dispatch: 1, store_path: None,
                     })), ..Default::default() },
@@ -6481,8 +6456,7 @@ mod test {
             out_stream_shape: vec![],
             group_id: 0,
             name: "test_select_gen".to_string(),
-            parallel_factor: 1,
-            chiplet_placement: None,
+chiplet_placement: None,
         };
 
         // Create FilterLastTile operation that consumes output of producer
@@ -6497,8 +6471,7 @@ mod test {
             out_stream_shape: vec![],
             group_id: 0,
             name: "test_filter_last_tile".to_string(),
-            parallel_factor: 1,
-            chiplet_placement: None,
+chiplet_placement: None,
         };
 
         // Sink for FilterLastTile's output -- without a real consumer, the
@@ -6529,8 +6502,7 @@ mod test {
             out_stream_shape: vec![],
             group_id: 0,
             name: "test_off_chip_store".to_string(),
-            parallel_factor: 1,
-            chiplet_placement: None,
+chiplet_placement: None,
         };
 
         let program_graph = ProgramGraph {
@@ -6569,7 +6541,7 @@ mod test {
         println!("Parsed {} top-level nodes", nodes.len());
 
         use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        let downtiled = Downtiler::downtile(nodes, 4);
         println!("Downtiled to {} nodes", downtiled.len());
 
         let select_count = downtiled.iter()
@@ -6715,7 +6687,7 @@ mod test {
         let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
         let nodes = load_graph_before_downtile(path);
         use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        let downtiled = Downtiler::downtile(nodes, 4);
         let (packed_nodes, packed_groups) = run_packing(downtiled);
 
         std::env::set_var("HWSIM_ANNEAL_SECS", "2");
@@ -6764,7 +6736,7 @@ mod test {
         println!("Parsed {} top-level nodes", nodes.len());
 
         use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        let downtiled = Downtiler::downtile(nodes, 4);
         println!("Downtiled to {} nodes", downtiled.len());
 
         let select_count = downtiled.iter()
@@ -6826,7 +6798,7 @@ mod test {
         println!("Parsed {} top-level nodes", nodes.len());
 
         use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        let downtiled = Downtiler::downtile(nodes, 4);
 
         let select_contexts: Vec<usize> = downtiled.iter()
             .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
@@ -6893,7 +6865,7 @@ mod test {
         let nodes = load_graph_before_downtile(path);
 
         use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile_heterogeneous(nodes, 2);
+        let downtiled = Downtiler::downtile(nodes, 2);
 
         let select_contexts: Vec<usize> = downtiled.iter()
             .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
@@ -6936,7 +6908,7 @@ mod test {
         let nodes = load_graph_before_downtile(&path);
 
         use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        let downtiled = Downtiler::downtile(nodes, 4);
 
         let select_contexts: Vec<usize> = downtiled.iter()
             .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
@@ -7042,7 +7014,7 @@ mod shuffle_tests {
         use step_perf_ir_proto::{operation::OpType, elemto_elem_func::ElemElemFn, data_type::Type, *};
         let mask = Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 128 })) });
         let scalar = Some(DataType { r#type: Some(Type::U64(U64 { row_size: Some(u64::RowSize::RowStatic(1)), col_size: Some(u64::ColSize::ColStatic(1)) })) });
-        let op = |id, kind| Operation { id, op_type: Some(kind), parallel_factor: 1, ..Default::default() };
+        let op = |id, kind| Operation { id, op_type: Some(kind),..Default::default() };
         let graph = ProgramGraph { operators: vec![
             op(1, OpType::SelectGen(SelectGen { dtype: mask.clone(), is_multihot: true, tensor_shape_tiled: vec![1], ..Default::default() })),
             op(2, OpType::Unarymap(UnaryMap { input_id: 1, dtype_a: mask.clone(), dtype_b: scalar.clone(), func: Some(ElemtoElemFunc { elem_elem_fn: Some(ElemElemFn::MultihotToU64(MultihotToU64 {})) }), ..Default::default() })),
@@ -7052,7 +7024,7 @@ mod shuffle_tests {
         let graph = parse_to_nodes_graph(&graph);
         let ops: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).map(|n| crate::compiler::passes::config_gen::config::opcode_tok(&n.func.operations[0].0)).collect();
         assert_eq!(ops, vec!["MULTIHOT_TO_U64", "U64_TO_MULTIHOT"]);
-        let down = Downtiler::downtile_heterogeneous(graph, 16);
+        let down = Downtiler::downtile(graph, 16);
         for map in down.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()) {
             assert_eq!(map.tile_size, Some([SymTileDim::Static(1), SymTileDim::Static(1)]));
         }
@@ -7071,7 +7043,7 @@ mod shuffle_tests {
             Box::new(Printer::new(output)), Box::new(Printer::new(masks)),
         ];
         assert!(compute_select_channels(&nodes).contains(&output));
-        let nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        let nodes = Downtiler::downtile(nodes, 16);
         let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
         assert_eq!((sh.rank, sh.logical_rank), (1, 1));
         assert_eq!(sh.tile_size, Some(tile));
@@ -7081,9 +7053,9 @@ mod shuffle_tests {
     fn shuffle_parser_preserves_two_outputs_and_downtiles_only_data_rank() {
         use step_perf_ir_proto::{operation::OpType, data_type::Type, *};
         let dtype = Some(DataType { r#type: Some(Type::F32(F32 { row_size: Some(f32::RowSize::RowStatic(32)), col_size: Some(f32::ColSize::ColStatic(16)) })) });
-        let op = Operation { id: 3, name: "shuffle".into(), parallel_factor: 1, op_type: Some(OpType::Shuffle(step_perf_ir_proto::Shuffle { input_id: 1, index_id: 2, rank: 2, input_dtype: dtype.clone(), index_dtype: Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 4 })) }), ..Default::default() })), ..Default::default() };
-        let load = |id, dtype, row, col| Operation { id, parallel_factor: 1, op_type: Some(OpType::LinearOffChipLoad(LinearOffChipLoad { dtype, tile_row: row, tile_col: col, n_byte: 4, tensor_shape_tiled: vec![2], out_shape_tiled: vec![2], stride: vec![1], par_dispatch: 1, ..Default::default() })), ..Default::default() };
-        let graph = ProgramGraph { name: "shuffle".into(), operators: vec![load(1, dtype.clone(), 32, 16), Operation { id: 2, parallel_factor: 1, op_type: Some(OpType::SelectGen(SelectGen { dtype: Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 4 })) }), is_multihot: true, tensor_shape_tiled: vec![2], npy_path: "unused.npy".into() })), ..Default::default() }, op, Operation { id: 4, op_type: Some(OpType::OffChipStore(OffChipStore { input_id: 3, stream_idx: Some(0), dtype: dtype.clone(), ..Default::default() })), ..Default::default() }, Operation { id: 5, op_type: Some(OpType::ConsumerContext(ConsumerContext { input_id: 3, stream_idx: Some(1), dtype: dtype.clone(), ..Default::default() })), ..Default::default() }], ..Default::default() };
+        let op = Operation { id: 3, name: "shuffle".into(),op_type: Some(OpType::Shuffle(step_perf_ir_proto::Shuffle { input_id: 1, index_id: 2, rank: 2, input_dtype: dtype.clone(), index_dtype: Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 4 })) }), ..Default::default() })), ..Default::default() };
+        let load = |id, dtype, row, col| Operation { id,op_type: Some(OpType::LinearOffChipLoad(LinearOffChipLoad { dtype, tile_row: row, tile_col: col, n_byte: 4, tensor_shape_tiled: vec![2], out_shape_tiled: vec![2], stride: vec![1], par_dispatch: 1, ..Default::default() })), ..Default::default() };
+        let graph = ProgramGraph { name: "shuffle".into(), operators: vec![load(1, dtype.clone(), 32, 16), Operation { id: 2,op_type: Some(OpType::SelectGen(SelectGen { dtype: Some(DataType { r#type: Some(Type::MultiHot(MultiHot { width: 4 })) }), is_multihot: true, tensor_shape_tiled: vec![2], npy_path: "unused.npy".into() })), ..Default::default() }, op, Operation { id: 4, op_type: Some(OpType::OffChipStore(OffChipStore { input_id: 3, stream_idx: Some(0), dtype: dtype.clone(), ..Default::default() })), ..Default::default() }, Operation { id: 5, op_type: Some(OpType::ConsumerContext(ConsumerContext { input_id: 3, stream_idx: Some(1), dtype: dtype.clone(), ..Default::default() })), ..Default::default() }], ..Default::default() };
         let nodes = parse_to_nodes_graph(&graph);
         let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
         assert_eq!(sh.get_outputs().len(), 2);
@@ -7092,7 +7064,7 @@ mod shuffle_tests {
         let selectors = compute_select_channels(&nodes);
         assert!(selectors.contains(&sh.index)); assert!(selectors.contains(&sh.index_output));
         assert!(!selectors.contains(&sh.output)); assert!(!compute_token_channels(&nodes).contains(&sh.index_output));
-        let nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        let nodes = Downtiler::downtile(nodes, 16);
         let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
         assert_eq!((sh.rank, sh.logical_rank, sh.num_buckets), (4, 2, 4));
         assert_eq!(sh.tile_size, Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
@@ -7125,7 +7097,7 @@ mod topk_tests {
             },
             _ => None,
         }).expect("export must contain TopK");
-        let nodes = Downtiler::downtile_heterogeneous(load_graph_before_downtile(&path), 16);
+        let nodes = Downtiler::downtile(load_graph_before_downtile(&path), 16);
         let maps: Vec<_> = nodes.iter().enumerate().filter_map(|(i,n)|
             n.as_any().downcast_ref::<Map>().map(|m| (i,m))).collect();
         assert_eq!(maps.len(), 1, "one physical TopK, no replicated maps");
@@ -7170,7 +7142,7 @@ mod topk_tests {
             name: format!("color_{id}"), group_ids: vec![id]
         }).collect();
         push_straddling_broadcast_to_consumer(&mut nodes, &phases);
-        let nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        let nodes = Downtiler::downtile(nodes, 16);
         let topks: Vec<_> = nodes.iter().enumerate().filter_map(|(i,n)| {
             let m = n.as_any().downcast_ref::<Map>()?;
             matches!(m.func.operations[0].0, FnOp::TopKMultihot {..}).then_some((i,m))
@@ -7186,7 +7158,7 @@ mod topk_tests {
         let dtype=Some(DataType {r#type:Some(Type::F32(F32 {
             row_size:Some(f32::RowSize::RowStatic(rows)),col_size:Some(f32::ColSize::ColStatic(cols))}))});
         let mask=Some(DataType {r#type:Some(Type::MultiHot(MultiHot {width:mask_width}))});
-        let op=|id,kind| step_perf_ir_proto::Operation {id,parallel_factor:1,op_type:Some(kind),..Default::default()};
+        let op=|id,kind| step_perf_ir_proto::Operation {id,op_type:Some(kind),..Default::default()};
         ProgramGraph {operators:vec![
             op(1,OpType::LinearOffChipLoad(LinearOffChipLoad {dtype:dtype.clone(),tile_row:rows,tile_col:cols,n_byte:4,
                 tensor_shape_tiled:vec![2],out_shape_tiled:vec![2],stride:vec![1],par_dispatch:1,..Default::default()})),
@@ -7201,7 +7173,7 @@ mod topk_tests {
             let nodes=parse_to_nodes_graph(&graph(1,cols,k,width,width));
             let map=nodes.iter().find_map(|n|n.as_any().downcast_ref::<Map>()).unwrap();
             assert!(compute_select_channels(&nodes).contains(&map.output));
-            let nodes=Downtiler::downtile_heterogeneous(nodes,16);
+            let nodes=Downtiler::downtile(nodes,16);
             let maps:Vec<_>=nodes.iter().enumerate().filter_map(|(i,n)|n.as_any().downcast_ref::<Map>().map(|m|(i,m))).collect();
             assert_eq!(maps.len(),1,"top-k must remain one hardware operator");
             let (idx,m)=maps[0];
@@ -7222,7 +7194,7 @@ mod topk_tests {
         let Ok(dir)=std::env::var("TOPK_TEST_HEX_DIR") else {return;};
         use crate::compiler::passes::prepack_df_sim::{attach_prepack_df_simulation,PrepackDfSimConfig};
         let source=if std::env::var("TOPK_DENSE").is_ok() {graph(16,16,1,256,256)} else {graph(1,64,4,60,60)};
-        let mut nodes=Downtiler::downtile_heterogeneous(parse_to_nodes_graph(&source),16);
+        let mut nodes=Downtiler::downtile(parse_to_nodes_graph(&source),16);
         let mut adapters: Vec<Box<dyn crate::compiler::graph::nodes::Node>>=vec![];
         for n in &mut nodes {
             if let Some(reader)=n.as_any_mut().downcast_mut::<crate::compiler::graph::nodes::AddressReader>() {
@@ -7268,7 +7240,7 @@ mod topk_tests {
     }
     #[test]
     fn topk_dense_input_skips_gather_and_preserves_high_selector_bits() {
-        let nodes=Downtiler::downtile_heterogeneous(parse_to_nodes_graph(&graph(16,16,1,256,256)),16);
+        let nodes=Downtiler::downtile(parse_to_nodes_graph(&graph(16,16,1,256,256)),16);
         assert!(!nodes.iter().any(|n|n.as_any().is::<crate::compiler::graph::nodes::AccumRetile>()));
         let cases:serde_json::Value=serde_json::from_str(include_str!("../tests/data/topk_multihot.json")).unwrap();
         let rows=cases[12]["rows"].as_array().unwrap();

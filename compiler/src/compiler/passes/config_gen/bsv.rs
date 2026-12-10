@@ -521,7 +521,6 @@ impl ConvertPackedToDynamicBluespecPass {
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() || n.as_any().downcast_ref::<nodes::Shuffle>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
-        if n.as_any().downcast_ref::<nodes::SystolicArray>().is_some() { return true; }
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() { return map_is_matmul(m); }
         false
     }
@@ -1153,7 +1152,7 @@ mod tests {
             operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float),
                 BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1,
         }, tile_a.clone());
-        let graph = Downtiler::downtile_uniform(vec![Box::new(reader(a, 0, tile_a)),
+        let graph = Downtiler::downtile(vec![Box::new(reader(a, 0)),
             Box::new(reader(b, 1, tile_b)), Box::new(matmul)], 16, 1);
         let ids: Vec<_> = (0..graph.len()).collect();
         let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
@@ -1187,7 +1186,7 @@ mod tests {
             let buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                 vec![input], vec![feedback], vec![feedback], vec![output], rank,
                 vec![], false, None, nodes::next_id(), tile);
-            let graph = Downtiler::downtile_uniform(vec![Box::new(reader), Box::new(buffer)], 16, 1);
+            let graph = Downtiler::downtile(vec![Box::new(reader), Box::new(buffer)]);
             let ids: Vec<_> = (0..graph.len()).collect();
             let configs = collect_pmu_cfg_for_group(&graph, &ids, &HashMap::new(), &HashMap::new(), 0);
             assert_eq!(configs.len(), 1);
@@ -1500,7 +1499,7 @@ mod tests {
             let hardware = std::env::var("HWSIM_REAL_GRAPH_TILE").ok()
                 .map(|v| v.parse::<usize>().unwrap()).unwrap_or(16);
             let nodes = crate::simple_step_perf_parser::load_graph_before_downtile(&path);
-            let nodes = super::super::downtiler::Downtiler::downtile_heterogeneous(nodes, hardware);
+            let nodes = super::super::downtiler::Downtiler::downtile(nodes, hardware);
             let outputs = nodes.iter().flat_map(|n| n.get_outputs().into_iter().map(|ch| (ch, 0))).collect();
             let inputs = nodes.iter().flat_map(|n| n.get_inputs().into_iter().enumerate().map(|(i,ch)| (ch, i as u32))).collect();
             let configs = super::super::address_stream::collect(&nodes,

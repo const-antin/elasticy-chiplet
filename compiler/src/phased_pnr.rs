@@ -3675,7 +3675,6 @@ mod tests {
             rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
             rewrites::exp_silu_pass::SiluToExpPass,
             rewrites::exp_taylor_pass::ExpToTaylorPass,
-            rewrites::expand_systolic_array::ExpandSystolicArrayPass,
             packing::run_packing,
             rewrites::partition_to_tree::PartitionToTreePass,
             rewrites::reassemble_to_tree::ReassembleToTreePass,
@@ -3704,7 +3703,7 @@ mod tests {
             .collect();
         push_straddling_broadcast_to_consumer(&mut nodes, &placeholder);
 
-        nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        nodes = Downtiler::downtile(nodes, 16);
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
         nodes = PartitionToTreePass::run(nodes, 3);
@@ -3715,7 +3714,7 @@ mod tests {
         // after the final fan-out restructuring, before packing.
         nodes = EliminateSingletonBroadcastPass::run(nodes);
         propagate_contexts(&mut nodes);
-        let graph = ExpandSystolicArrayPass::run(nodes);
+        let graph = nodes;
 
         let (all_nodes, safe_packed) = run_packing(graph);
         let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);

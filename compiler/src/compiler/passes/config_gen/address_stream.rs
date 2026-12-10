@@ -169,7 +169,7 @@ pub fn collect(
                 c.base = parallel_base(
                     ar.par_offset,
                     &ar.stride_tiled,
-                    ar.meta.parallel_factor,
+                    1,
                     &bytes,
                 );
                 c.transposed = ar.transposed_read;
@@ -189,7 +189,7 @@ pub fn collect(
                 c.base = parallel_base(
                     ar.par_offset,
                     &ar.stride_tiled,
-                    ar.meta.parallel_factor,
+                    1,
                     &bytes,
                 );
                 c.transposed = ar.transposed_read;
@@ -233,17 +233,6 @@ pub fn collect(
                 c.base = format!("({} * {bytes})", aw.par_offset);
                 // visit_address_writer slices the final axis but does not
                 // retain a stride vector. Restore its interleaved lane step.
-                if aw.meta.parallel_factor > 1 {
-                    let d = c
-                        .stride
-                        .len()
-                        .checked_sub(1)
-                        .expect("parallel writer needs an axis");
-                    c.stride[d] = format!("({} * {bytes})", aw.meta.parallel_factor);
-                    for s in &mut c.stride[..d] {
-                        *s = format!("({} * {s})", aw.meta.parallel_factor);
-                    }
-                }
                 c.file = aw.file_path_id.try_into().unwrap();
             }
             IoNode::RandomWrite(aw) => {
@@ -296,7 +285,7 @@ pub fn collect(
                 c.base = parallel_base(
                     kr.par_offset,
                     &kr.stride_tiled,
-                    kr.meta.parallel_factor,
+                    1,
                     &bytes,
                 );
                 // CacheReadAddrGen emits logical tile indices. The downtiler
@@ -503,7 +492,7 @@ pub(crate) mod tests {
         random.transposed_read = true;
         // Exercise the real producer: scales retain the original 2x3 even
         // though tensor_shape_tiled is swapped for the reader's output.
-        let random = super::super::downtiler::Downtiler::downtile_heterogeneous(
+        let random = super::super::downtiler::Downtiler::downtile(
             vec![Box::new(random)], 16,
         ).remove(0);
         let mut aw = nodes::AddressWriter::new(edge(), 13, sym(&[2, 1, 3]), Scalar::FP32(0.));
@@ -518,7 +507,7 @@ pub(crate) mod tests {
         );
         rw.tile_size = Some([SymTileDim::Static(32), SymTileDim::Static(48)]);
         rw.transposed_write = true;
-        let rw = super::super::downtiler::Downtiler::downtile_heterogeneous(
+        let rw = super::super::downtiler::Downtiler::downtile(
             vec![Box::new(rw)], 16,
         ).remove(0);
         let sg = nodes::SelectGen::new_with_tile_size(
@@ -830,7 +819,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let nodes = crate::simple_step_perf_parser::parse_to_nodes_graph(&graph);
-        let lowered = crate::compiler::passes::downtiler::Downtiler::downtile_heterogeneous(nodes, 16);
+        let lowered = crate::compiler::passes::downtiler::Downtiler::downtile(nodes, 16);
         let outputs = lowered
             .iter()
             .flat_map(|n| n.get_outputs().into_iter().map(|ch| (ch, 0)))
@@ -879,7 +868,7 @@ pub(crate) mod tests {
         ar.ragged = vec![false, false];
         ar.transposed_read = true;
         ar.meta.parallel_factor = 2;
-        let lowered = crate::compiler::passes::downtiler::Downtiler::downtile_heterogeneous(
+        let lowered = crate::compiler::passes::downtiler::Downtiler::downtile(
             vec![Box::new(ar)],
             16,
         );

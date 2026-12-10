@@ -26,6 +26,6 @@ def build_graph(seed: int = 42) -> MultiDiGraph:
         comp_bw=1024, write_back_mu=True, grid_rows=4, grid_cols=4,
         share_weight_readers=True, spatial_activation_reads=True,
     )
-    OffChipStore(graph, result, par_dispatch=1, parallel_factor=1,
+    OffChipStore(graph, result, par_dispatch=1,
                  store_file_name="output")
     return infer_broadcast(graph)

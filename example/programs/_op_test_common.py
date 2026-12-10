@@ -114,7 +114,6 @@ def address_reader(
         tile_row=tile_row,
         tile_col=tile_col,
         par_dispatch=PAR_DISPATCH,
-        parallel_factor=1,
     )
 
 
@@ -130,7 +129,6 @@ def address_writer(
         input=stream,
         par_dispatch=PAR_DISPATCH,
         store_file_name=store_file_name,
-        parallel_factor=1,
     )
 
 

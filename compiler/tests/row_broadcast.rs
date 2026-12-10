@@ -26,7 +26,7 @@ fn row_broadcast_preserves_physical_row_boundaries_on_either_operand() {
             }, [Static(rows_count),Static(cols)])));
             graph.push(Box::new(AddressWriter::new_with_tile_size(out, 2,
                 [Static(rows_count),Static(cols)], vec![Static(2)], Scalar::FP32(0.0))));
-            let graph = Downtiler::downtile_heterogeneous(graph,16);
+            let graph = Downtiler::downtile(graph,16);
             let mut builder = dam::simulation::ProgramBuilder::default();
             attach_prepack_df_simulation(&mut builder,&graph,PrepackDfSimConfig::default()).unwrap();
             assert!(run_prepack_df_simulation(builder).unwrap().is_some());
@@ -55,7 +55,7 @@ fn singleton_logical_repeat_then_flatten_preserves_stream_boundaries() {
             BaseOp::Variable(1,ValueType::Float)),vec![0])],n_inputs:2,n_outputs:1,
     },tile.clone())));
     graph.push(Box::new(AddressWriter::new_with_tile_size(out,2,tile,vec![Static(2)],Scalar::FP32(0.0))));
-    let graph = Downtiler::downtile_heterogeneous(graph,16);
+    let graph = Downtiler::downtile(graph,16);
     let mut builder = dam::simulation::ProgramBuilder::default();
     attach_prepack_df_simulation(&mut builder,&graph,PrepackDfSimConfig::default()).unwrap();
     assert!(run_prepack_df_simulation(builder).unwrap().is_some());

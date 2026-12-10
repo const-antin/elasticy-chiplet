@@ -479,7 +479,7 @@ fn downtiled_matmul_t_no_retile_when_tiles_match() {
     ];
 
     // tile == hw_tile (4×4 with hw=4) => outer dims 1×1 => no retile
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let retile_count: usize = downtiled
         .iter()
@@ -640,7 +640,7 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
         Box::new(printer_prior),
     ];
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     // (1) One Select, with one context per hardware sub-tile of the state.
     let selects: Vec<&Select> = downtiled
@@ -800,7 +800,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
         Box::new(printer_prior),
     ];
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     // (1) One Select, one context per chunk.
     let selects: Vec<&Select> = downtiled
@@ -937,7 +937,7 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
         Box::new(printer_prior),
     ];
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let selects: Vec<&Select> = downtiled
         .iter()
@@ -1062,7 +1062,7 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
         Box::new(printer_prior),
     ];
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let selects: Vec<&Select> = downtiled
         .iter()
@@ -1207,7 +1207,7 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
     ];
 
     // tile == hw_tile (4×4 with hw=4) => no retiling => exercises visit_scan directly.
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let select_count = downtiled
         .iter()
@@ -1308,7 +1308,7 @@ fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
     ];
 
     // tile=16 with hw=4 => outer 4×4 => retile needed
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let retile_bufs: Vec<&Bufferize> = downtiled
         .iter()
@@ -1425,7 +1425,7 @@ fn scan_loop_latency_sweep() {
             Box::new(input1), Box::new(input2), Box::new(ctr_reader),
             Box::new(scan), Box::new(printer), Box::new(printer_prior),
         ];
-        Downtiler::downtile_heterogeneous(graph, 4)
+        Downtiler::downtile(graph, 4)
     }
 
     std::env::set_var("HWSIM_DF_SIM_TIMEOUT_SECS", "10");
@@ -1506,7 +1506,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
     let graph: Vec<Box<dyn Node>> = vec![
         Box::new(input1), Box::new(ctr_reader), Box::new(scan), Box::new(printer), Box::new(printer_prior),
     ];
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let (packed_nodes, packed_groups) = run_packing(downtiled);
     assert!(!packed_groups.is_empty(), "Scan lowering should pack into at least one group");
@@ -1616,7 +1616,7 @@ fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
     let graph: Vec<Box<dyn Node>> = vec![
         Box::new(input1), Box::new(ctr_reader), Box::new(scan), Box::new(printer), Box::new(printer_prior),
     ];
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     let (packed_nodes, packed_groups) = run_packing(downtiled);
 
@@ -1805,7 +1805,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
         std::fs::write("/tmp/flash_attention_line9_conceptual.dot", dg.to_string()).unwrap();
     }
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     {
         use crate::compiler::dot::graph_dot::DotGenerator;
@@ -2050,7 +2050,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
         std::fs::write("/tmp/flash_attention_line9_full_conceptual.dot", dg.to_string()).unwrap();
     }
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+    let downtiled = Downtiler::downtile(graph, 4);
 
     {
         use crate::compiler::dot::graph_dot::DotGenerator;
@@ -2109,7 +2109,7 @@ fn counter_2d_survives_downtiling_with_both_ports_rewired() {
     let graph: Vec<Box<dyn Node>> =
         vec![Box::new(ctr), Box::new(p_row), Box::new(p_col)];
 
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 1);
+    let downtiled = Downtiler::downtile(graph, 1);
 
     let counters: Vec<&Counter2D> = downtiled
         .iter()
@@ -2213,7 +2213,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(4);
-    let downtiled = Downtiler::downtile_heterogeneous(nodes, tile);
+    let downtiled = Downtiler::downtile(nodes, tile);
 
     // Print the lowered topology so the trace's channel ids can be attributed
     // to operators without a second run.
@@ -2352,7 +2352,7 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
     }
 
     // ---- opt-in: no index requested => no port created ----
-    let plain = Downtiler::downtile_heterogeneous(build(false), 4);
+    let plain = Downtiler::downtile(build(false), 4);
     let plain_selects: Vec<&Select> = plain
         .iter()
         .filter_map(|n| n.as_any().downcast_ref::<Select>())
@@ -2365,7 +2365,7 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
     );
 
     // ---- requested: the port survives lowering onto the Select ----
-    let downtiled = Downtiler::downtile_heterogeneous(build(true), 4);
+    let downtiled = Downtiler::downtile(build(true), 4);
     let selects: Vec<&Select> = downtiled
         .iter()
         .filter_map(|n| n.as_any().downcast_ref::<Select>())
@@ -2441,7 +2441,7 @@ fn maskcol_shaped_op_downtiling_characterisation() {
     );
 
     let graph: Vec<Box<dyn Node>> = vec![Box::new(lit), Box::new(mask), Box::new(printer)];
-    let downtiled = Downtiler::downtile_heterogeneous(graph, 16);
+    let downtiled = Downtiler::downtile(graph, 16);
 
     let masks: Vec<&Map> = downtiled
         .iter()

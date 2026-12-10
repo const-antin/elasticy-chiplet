@@ -56,7 +56,7 @@ use crate::compiler::{
             AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
             Bufferize, Counter as GraphCounter, Counter2D as GraphCounter2D, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
-            ExpandRef as GraphExpandRef, Filter as GraphFilter, FilterLastTile, Flatten, Map, MatmulT, Node, SystolicArray,
+            ExpandRef as GraphExpandRef, Filter as GraphFilter, FilterLastTile, Flatten, Map, MatmulT, Node,
             ParallelSync as GraphParallelSync, Parallelize as IrParallelize,
             StepParallelize as GraphStepParallelize,
             StepDeparallelize as GraphStepDeparallelize,
@@ -122,7 +122,6 @@ use crate::compiler::{
     },
 };
 
-use crate::compiler::df::operators::large_gemm::LargeGemmNode;
 use super::prepack_reader_plan::{validate_reader_shape, ReaderPlanError};
 
 /// `Tile.data` for [`SyntheticTileBurst`] on an orphan edge: plain zeros are invalid on
@@ -538,8 +537,6 @@ fn prepack_unhandled_kind(n: &dyn Node) -> &'static str {
         "Accum"
     } else if n.as_any().downcast_ref::<MatmulT>().is_some() {
         "MatmulT"
-    } else if n.as_any().downcast_ref::<SystolicArray>().is_some() {
-        "SystolicArray"
     } else {
         "unrecognized"
     }
@@ -1209,56 +1206,6 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
-        if let Some(mm) = n.as_any().downcast_ref::<MatmulT>() {
-            panic!("Use SystolicArray instead of MatmulT");
-            // [`LargeGemmNode`] does not model the systolic partial-sum / cascade edges yet; keep
-            // those IR channels wired as before (printers / synthetic feed) and drain `recv_c`
-            // separately so the graph remains runnable in prepack df-sim.
-            continue;
-        }
-
-        if let Some(sa) = n.as_any().downcast_ref::<SystolicArray>() {
-            let p = sa.n;
-            if inps.len() != 2 * p || outs.len() != p {
-                return Err(PrepackDfSimError::UnsupportedTopology {
-                    node_type: "SystolicArray",
-                    node_id: id,
-                    inputs: inps.len(),
-                    outputs: outs.len(),
-                });
-            }
-            let in_ch_a: Vec<u64> = sa.a_inputs.iter().map(|e| dam_of(&slots, *e)).collect();
-            let in_ch_w: Vec<u64> = sa.w_inputs.iter().map(|e| dam_of(&slots, *e)).collect();
-            let out_ch_c: Vec<u64> = sa.c_outputs.iter().map(|e| dam_of(&slots, *e)).collect();
-            let in_channels_flat: Vec<u64> = in_ch_a.iter().chain(in_ch_w.iter()).copied().collect();
-            df_nodes.push(json!({
-                "graph_node_id": id,
-                "operator": "SystolicArray",
-                "n": p,
-                "in_channels": in_channels_flat,
-                "out_channels": out_ch_c,
-            }));
-
-            let mut recv_a = Vec::with_capacity(p);
-            for &e in &sa.a_inputs {
-                recv_a.push(take_recv(&mut slots, e)?);
-            }
-            let mut recv_w = Vec::with_capacity(p);
-            for &e in &sa.w_inputs {
-                recv_w.push(take_recv(&mut slots, e)?);
-            }
-            let mut send_c = Vec::with_capacity(p);
-            for &e in &sa.c_outputs {
-                send_c.push(take_send(&mut slots, e)?);
-            }
-
-            program_builder.add_child(LargeGemmNode::new(
-                recv_a,
-                recv_w,
-                send_c,
-            ));
-            continue;
-        }
 
         if let Some(m) = n.as_any().downcast_ref::<Map>() {
             match m.inputs.len() {
@@ -2812,7 +2759,7 @@ mod tests {
 
         // Step 2: Run through downtiler
         let hardware_tile_size = 16;
-        nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
+        nodes = Downtiler::downtile(nodes, hardware_tile_size);
         assert!(
             !nodes.is_empty(),
             "Downtiler should produce non-empty graph"

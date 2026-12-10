@@ -45,7 +45,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         graph=step_graph,
         input=linear,
         par_dispatch=1,
-        parallel_factor=1,
         store_file_name="output",
     )
     return infer_broadcast(step_graph)

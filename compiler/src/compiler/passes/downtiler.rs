@@ -58,7 +58,7 @@ mod size_hint_tests {
                     [Static(rows), Static(cols)], vec![Static(2), Static(16)],
                     vec![Static(16), Static(1)], vec![Static(2), Static(16)],
                     transposed, Scalar::FP32(0.0));
-                let lowered = Downtiler::downtile_heterogeneous(vec![Box::new(reader)],16);
+                let lowered = Downtiler::downtile(vec![Box::new(reader)],16);
                 let r = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReader>()).unwrap();
                 let shape = crate::compiler::graph::tile::to_usize_vec(&r.out_shape_tiled).unwrap();
                 let stride = crate::compiler::graph::tile::to_usize_vec(&r.stride_tiled).unwrap();
@@ -133,7 +133,7 @@ mod size_hint_tests {
                 vec![Static(1)], vec![Static(1)], vec![Static(1)], false, Scalar::FP32(0.0));
             let repeat = nodes::RepeatStatic::new_with_tile_size(input, count, output, tile);
             let graph: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(repeat)];
-            let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+            let lowered = Downtiler::downtile(graph, 16);
             let buffers: Vec<_> = lowered.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()).collect();
             assert_eq!(buffers.len(), 1);
             assert_eq!(buffers[0].rank, 2);
@@ -242,7 +242,7 @@ mod kv_cache_metadata_tests {
 
     #[test]
     fn shuffle_scalar_addresses_trigger_every_weight_tile() {
-        let lowered = Downtiler::downtile_heterogeneous(scalar_triggered_reader(false), 16);
+        let lowered = Downtiler::downtile(scalar_triggered_reader(false), 16);
         let reader = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReaderRef>()).unwrap();
         assert_eq!(reader.trigger_rank, 0, "scalar address st0 must trigger a full tile load");
         assert_eq!(reader.out_shape_tiled, vec![Static(0), Static(2), Static(1)]);
@@ -250,7 +250,7 @@ mod kv_cache_metadata_tests {
 
     #[test]
     fn shuffle_transposed_weight_reader_swaps_physical_walk_axes() {
-        let lowered = Downtiler::downtile_heterogeneous(scalar_triggered_reader(true), 16);
+        let lowered = Downtiler::downtile(scalar_triggered_reader(true), 16);
         let reader = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::AddressReaderRef>()).unwrap();
         assert_eq!(reader.out_shape_tiled, vec![Static(0), Static(1), Static(2)]);
         assert_eq!(reader.tensor_shape_tiled, vec![Static(0), Static(1), Static(2)]);
@@ -267,7 +267,7 @@ mod kv_cache_metadata_tests {
             Box::new(nodes::RepeatRef::new_with_tile_size(data, count, output, 0, scalar.clone())),
         ];
         assert!(compute_select_channels(&graph).contains(&output));
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::Bufferize>()));
         let repeat = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::RepeatRef>()).unwrap();
         assert_eq!(repeat.rank, 2);
@@ -290,7 +290,7 @@ mod kv_cache_metadata_tests {
             vec![Static(1), Static(3), Static(1), Static(1)], false, Scalar::FP32(0.0));
         let repeat = nodes::RepeatRef::new_with_tile_size(input, reference, output, 0, tile);
         let graph: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(count), Box::new(repeat)];
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         let repeat = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::RepeatRef>())
             .expect("lowered reference replay");
         let replay = lowered.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>())
@@ -324,7 +324,7 @@ mod kv_cache_metadata_tests {
         let control = compute_select_channels(&graph);
         assert!(!control.contains(&output));
         assert!(!control.contains(&prior));
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::Scan>()));
         assert_eq!(lowered.iter().filter(|n| n.as_any().is::<nodes::Select>()).count(), 1);
     }
@@ -374,7 +374,7 @@ mod kv_cache_metadata_tests {
     #[test]
     fn kv_cache_read_with_metadata_inputs_gets_physical_tile_axes() {
         let (graph, _) = metadata_driven_reader();
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         let reader = lowered.iter().find_map(|node| {
             node.as_any().downcast_ref::<nodes::KvCacheRead>()
         }).unwrap();
@@ -399,7 +399,7 @@ mod kv_cache_metadata_tests {
             vec![SymTileDim::Static(8), SymTileDim::Static(1)],
             0, Scalar::U64(0), None, None, 0,
         )));
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         let writer = lowered.iter().find_map(|node| {
             node.as_any().downcast_ref::<nodes::KvCacheWrite>()
         }).unwrap();
@@ -1430,49 +1430,16 @@ impl<'a> Downtiler<'a> {
         }
     }
 
-    /// Backward-compatible entry point: sets every node to the same
-    /// `par_factor`, then downtiles.
+    /// Downtile all nodes in `graph` to `hardware_tile_size`.
+    /// Parallelism is represented explicitly in STeP rather than via a per-node factor.
     pub fn downtile(
-        mut graph: Vec<Box<dyn Node>>,
-        hardware_tile_size: usize,
-        par_factor: usize,
-    ) -> Vec<Box<dyn Node>> {
-        for node in &mut graph {
-            node.get_meta_mut().parallel_factor = par_factor as u32;
-        }
-        Self::downtile_heterogeneous(graph, hardware_tile_size)
-    }
-
-    /// Downtile using per-node `NodeMeta::parallel_factor` (heterogeneous).
-    pub fn downtile_heterogeneous(
         graph: Vec<Box<dyn Node>>,
         hardware_tile_size: usize,
     ) -> Vec<Box<dyn Node>> {
-        Self::downtile_heterogeneous_with_mapping(graph, hardware_tile_size).0
+        Self::downtile_with_mapping(graph, hardware_tile_size).0
     }
 
-    /// Convenience alias for `downtile` (backward compat).
-    pub fn downtile_uniform(
-        graph: Vec<Box<dyn Node>>,
-        hardware_tile_size: usize,
-        par_factor: usize,
-    ) -> Vec<Box<dyn Node>> {
-        Self::downtile(graph, hardware_tile_size, par_factor)
-    }
-
-    /// Backward-compatible entry point with mapping.
     pub fn downtile_with_mapping(
-        mut graph: Vec<Box<dyn Node>>,
-        hardware_tile_size: usize,
-        par_factor: usize,
-    ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
-        for node in &mut graph {
-            node.get_meta_mut().parallel_factor = par_factor as u32;
-        }
-        Self::downtile_heterogeneous_with_mapping(graph, hardware_tile_size)
-    }
-
-    pub fn downtile_heterogeneous_with_mapping(
         mut graph: Vec<Box<dyn Node>>,
         hardware_tile_size: usize,
     ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
@@ -1792,8 +1759,8 @@ impl<'a> Downtiler<'a> {
         }
     }
 
-    fn get_node_par_factor(&self, node: &dyn Node) -> usize {
-        node.get_meta().parallel_factor.max(1) as usize
+    fn get_node_par_factor(&self, _node: &dyn Node) -> usize {
+        1
     }
 
     /// Accept full hardware tiles and subtiles that divide a hardware tile.
@@ -1831,7 +1798,7 @@ impl<'a> Downtiler<'a> {
         self.nodes
             .iter()
             .find(|n| n.get_outputs().contains(&ch))
-            .map(|n| n.get_meta().parallel_factor.max(1) as usize)
+            .map(|_| 1usize)
     }
 
     /// Look up the per-partition channel IDs for `input` in `channel_map`,
@@ -2980,301 +2947,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                                            (for the Ref stream for ExpandRef, we will use the output of Bufferize for the input (a))
                     - Streamify:      [LM // PM, LN // PN, LK // PK] (tile size: [PN, PK])
                  */
-
-                // MatmulT with par > 1: systolic array using adapted channels from ctx.
-                let p = ctx.pf;
-                let a_all = &ctx.adapted_inputs[0];
-                let b_all = &ctx.adapted_inputs[1];
-                let out_all = &ctx.output_channels[0];
-
-                if p > 1 {
-                    let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
-                    let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
-
-                    let a_tile = self.get_original_shape_of_input(node.inputs[0]).unwrap();
-                    let b_tile = self.get_original_shape_of_input(node.inputs[1]).unwrap();
-                    let b_transposed = b_tile[1] != a_tile[1];
-
-                    let repeat_n = if b_transposed {
-                        &b_shape[b_shape.len() - 3]
-                    } else {
-                        &b_shape[b_shape.len() - 4]
-                    };
-                    let repeat_m = &a_shape[a_shape.len() - 4];
-
-                    let a_self_loop_repeat = match repeat_n {
-                        SymTileDim::Static(n) => u16::try_from(*n/p).expect("PMU repeat count exceeds u16"),
-                        SymTileDim::Dynamic(_) => {
-                            panic!("Dynamic weight dims not supported in parallel MatmulT");
-                        }
-                    };
-                    let b_self_loop_repeat = match repeat_m {
-                        SymTileDim::Static(m) => u16::try_from(*m/p).expect("PMU repeat count exceeds u16"),
-                        SymTileDim::Dynamic(_) => {
-                            panic!("Dynamic M dim not supported in parallel MatmulT");
-                        }
-                    };
-
-                    let mut all_nodes: Vec<Box<dyn Node>> = vec![];
-
-                    // Retile is needed when a logical tile (in hw-tile
-                    // units) spans more than p hw-tiles in either dimension.
-                    // The retile groups the flat row-major hw-tile stream
-                    // into p × p blocks matching the systolic array geometry.
-                    let needs_a_retile = match (&a_tile[0], &a_tile[1]) {
-                        (SymTileDim::Static(m), SymTileDim::Static(k)) =>
-                            *m > p || *k > p,
-                        _ => false,
-                    };
-                    let needs_b_retile = match (&b_tile[0], &b_tile[1]) {
-                        (SymTileDim::Static(n), SymTileDim::Static(k)) =>
-                            *n > p || *k > p,
-                        _ => false,
-                    };
-
-                    let needs_input_retile = needs_a_retile || needs_b_retile;
-
-                    // --- A: chunk-and-replay Bufferize, optionally fused with a gather retile ---
-                    //
-                    // When `needs_a_retile`, a single fused `Bufferize` per lane performs:
-                    //   external `data_input` → retile (gather, rank=1) → internal bridge →
-                    //   PMU chunk-and-replay (rank=3, `self_loop_repeat = a_self_loop_repeat`)
-                    //   → systolic input.
-                    // When `!needs_a_retile`, this is the same single chunk-and-replay node as before.
-                    let mut a_formatted: Vec<ChannelID> = vec![];
-                    for lane in 0..p {
-                        let a_tok_loop = ChannelID::new();
-                        let a_rpt_out = ChannelID::new();
-                        // Replayed/retiled A operand still carries the matmul's A input edge.
-                        crate::compiler::graph::channel_provenance::inherit(a_all[lane], a_rpt_out);
-                        let mut a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                            vec![a_all[lane]], vec![a_tok_loop], vec![a_tok_loop],
-                            vec![a_rpt_out], 3, vec![], false, None, next_id(),
-                            Downtiler::crop_shape(&a_shape),
-                        );
-                        a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
-                        a_buf.self_loop_repeat = a_self_loop_repeat;
-                        if needs_a_retile {
-                            a_buf.retile = Some(RetileConfig {
-                                n_heads: p as u16,
-                                burst: 1,
-                                source_tile: 1,
-                                target_tile: p as u16,
-                                inverse: false,
-                                rank: 1,
-                            });
-                            // a_shape outer fold = [M_outer, K_outer, M_inner, K_inner].
-                            // M (rows) is split across the p lanes (rows_per_mgroup=p);
-                            // K (cols) is the chunk dim (cols_per_chunk=1). Forward
-                            // gather → Linear_To_Blocked.
-                            // K (cols / n axis) is split across the p lanes by the
-                            // upstream Parallelize, so each lane sees only K_outer/p
-                            // tiles → divide. M (rows) is bundled by rows_per_mgroup=p,
-                            // not split, so it stays full.
-                            let m_outer = &a_shape[a_shape.len() - 4];
-                            let k_outer = &a_shape[a_shape.len() - 3];
-                            if let (Some(tr), Some(tc)) = (
-                                Downtiler::outer_dim_u16(m_outer, "A-gather rows (M_outer)"),
-                                Downtiler::outer_dim_div_u16(k_outer, p, "A-gather cols (K_outer/p)"),
-                            ) {
-                                a_buf.retile_tile_dims = Some([tr, tc]);
-                                a_buf.parallel_reorder = Some(nodes::ParallelReorder {
-                                    rows_per_mgroup: p as u16,
-                                    cols_per_chunk: 1,
-                                    linear_to_blocked: true,
-                                });
-                            }
-                        }
-                        all_nodes.push(Box::new(a_buf) as Box<dyn Node>);
-                        a_formatted.push(a_rpt_out);
-                    }
-
-                    // --- B: chunk-and-replay Bufferize, optionally fused with a gather retile ---
-                    let mut b_formatted: Vec<ChannelID> = vec![];
-                    for lane in 0..p {
-                        let b_tok_loop = ChannelID::new();
-                        let b_rpt_out = ChannelID::new();
-                        // Replayed/retiled B operand still carries the matmul's B input edge.
-                        crate::compiler::graph::channel_provenance::inherit(b_all[lane], b_rpt_out);
-                        let mut b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                            vec![b_all[lane]], vec![b_tok_loop], vec![b_tok_loop],
-                            vec![b_rpt_out], 4, vec![], false, None, next_id(),
-                            Downtiler::crop_shape(&b_shape),
-                        );
-                        b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
-                        b_buf.self_loop_repeat = b_self_loop_repeat;
-                        if needs_b_retile {
-                            b_buf.retile = Some(RetileConfig {
-                                n_heads: p as u16,
-                                burst: 1,
-                                source_tile: 1,
-                                target_tile: p as u16,
-                                inverse: false,
-                                rank: 1,
-                            });
-                            // b_shape outer fold = [N_outer, K_outer, ...] (untransposed)
-                            // or [K_outer, N_outer, ...] (transposed) — same indexing
-                            // convention used for `repeat_n`. N (rows) is split across
-                            // the p lanes (rows_per_mgroup=p); K (cols) is the chunk dim.
-                            // Forward gather → Linear_To_Blocked.
-                            let (n_outer, k_outer) = if b_transposed {
-                                (&b_shape[b_shape.len() - 3], &b_shape[b_shape.len() - 4])
-                            } else {
-                                (&b_shape[b_shape.len() - 4], &b_shape[b_shape.len() - 3])
-                            };
-                            // K (cols / n axis) is split across the p lanes; N (rows) is
-                            // bundled by rows_per_mgroup=p, not split.
-                            if let (Some(tr), Some(tc)) = (
-                                Downtiler::outer_dim_u16(n_outer, "B-gather rows (N_outer)"),
-                                Downtiler::outer_dim_div_u16(k_outer, p, "B-gather cols (K_outer/p)"),
-                            ) {
-                                b_buf.retile_tile_dims = Some([tr, tc]);
-                                b_buf.parallel_reorder = Some(nodes::ParallelReorder {
-                                    rows_per_mgroup: p as u16,
-                                    cols_per_chunk: 1,
-                                    linear_to_blocked: true,
-                                });
-                            }
-                        }
-                        all_nodes.push(Box::new(b_buf) as Box<dyn Node>);
-                        b_formatted.push(b_rpt_out);
-                    }
-
-                    let systolic_outs: Vec<ChannelID> =
-                        (0..p).map(|_| ChannelID::new()).collect();
-                    // Each systolic lane output carries the matmul's output edge.
-                    for (m, &so) in systolic_outs.iter().enumerate() {
-                        if let Some(&dst) = out_all.get(m) {
-                            crate::compiler::graph::channel_provenance::inherit(dst, so);
-                        }
-                    }
-
-                    let systolic = nodes::SystolicArray::new_with_tile_size(
-                        a_formatted.clone(),
-                        b_formatted.clone(),
-                        systolic_outs.clone(),
-                        p,
-                        cropped.clone(),
-                    );
-                    all_nodes.push(Box::new(systolic) as Box<dyn Node>);
-
-                    // --- Output accumulation, optionally fused with scatter retile ---
-                    //
-                    // When `needs_input_retile`, a single fused `Bufferize` per lane performs:
-                    //   systolic_out → PMU accum (rank=2, accum_rank=5, self_loop_repeat=1)
-                    //   → internal bridge → retile (scatter, rank=1, inverse=true) → out_all[m].
-                    // Otherwise this is the same accumulating partial-sum node as before,
-                    // writing directly to out_all[m].
-                    let scatter_n_heads = if needs_input_retile {
-                        match repeat_n {
-                            SymTileDim::Static(n) => u16::try_from(*n / p).expect("scatter head count exceeds u16"),
-                            SymTileDim::Dynamic(_) => {
-                                panic!("Dynamic N dim not supported in scatter retile")
-                            }
-                        }
-                    } else {
-                        0
-                    };
-                    for m in 0..p {
-                        let bufferize_loop = ChannelID::new();
-                        let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                            vec![systolic_outs[m]],
-                            vec![bufferize_loop],
-                            vec![bufferize_loop],
-                            vec![out_all[m]],
-                            2,
-                            vec![],
-                            false,
-                            None,
-                            next_id(),
-                            [
-                                new_dim[new_dim.len() - 2].clone()
-                                    * new_dim[new_dim.len() - 1].clone(),
-                                SymTileDim::Static(self.hardware_tile_size),
-                            ],
-                        );
-                        partial_sum.evict_priority = Some(partial_sum.rank as u8 + 3);
-                        partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
-                        partial_sum.storage_limit = Some(10);
-                        if needs_input_retile {
-                            // The systolic gather closes each accumulated chain after p
-                            // physical tiles, independent of the full output matrix size.
-                            if matches!((&a_tile, &b_tile),
-                                ([Static(_), Static(_)], [Static(_), Static(_)])) {
-                                partial_sum.size_hint = u16::try_from(p).ok();
-                            }
-                            partial_sum.retile = Some(RetileConfig {
-                                n_heads: scatter_n_heads,
-                                burst: 1,
-                                source_tile: p as u16,
-                                target_tile: 1,
-                                inverse: true,
-                                rank: 1,
-                            });
-                            // BSV ParallelConfig for the accum+B2L scatter, expressed
-                            // in the PMU chain-walk read's own units (NOT the logical
-                            // matrix grid; GH issue #7).
-                            //
-                            // Each lane's C slice is [M_outer × N_outer/p] tiles (the
-                            // Parallelize splits N across the p lanes). The gemm output
-                            // inherits its stop-token structure from the A-gather, whose
-                            // forward retile closes a group every `n_heads = p` tiles --
-                            // so the accumulator stores the reduced slice as linked
-                            // CHAINS of exactly p tiles (one chain per st>=rank close).
-                            // The PMU read walks those chains in identity order:
-                            //   cols_per_chunk  = dfsim scatter n_heads = N_outer/p
-                            //                     (st=1 block tail every cpc tiles)
-                            //   rows_per_mgroup = chain_len / cpc = p / (N_outer/p)
-                            //                     (chunk-columns that continue a chain)
-                            //   n = 1 (no head interleave), m = chains per matrix
-                            //     = (M_outer*N_outer/p) / p
-                            // Codegen divides retile_tile_dims by (rpm, cpc) to get
-                            // (m, n), so emit dims = [M_outer, N_outer/p]:
-                            //   m = M_outer / rpm = M_outer*N_outer/p^2, n = cpc/cpc = 1.
-                            //
-                            // dfsim itself never reads these fields (its retile is
-                            // driven by RetileConfig::{n_heads, burst} with dynamic
-                            // row counting), so this only affects the packed BSV.
-                            //
-                            // `new_dim` is derived from `node.get_tile_size() = [M, K]`
-                            // (A-input dimensions), so new_dim[-3] = K_outer, NOT N_outer.
-                            // The correct N_outer is `repeat_n` (the N dimension of the
-                            // matmul output, already computed above).
-                            let m_outer = &new_dim[new_dim.len() - 4];
-                            let sh = scatter_n_heads as usize; // N_outer / p
-                            if sh == 0 || p % sh != 0 {
-                                eprintln!(
-                                    "downtiler: scatter chain length p={p} not divisible by \
-                                     cols_per_chunk={sh}, skipping parallel cfg for Bufferize {}",
-                                    partial_sum.get_id()
-                                );
-                            } else if let (Some(tr), Some(tc)) = (
-                                Downtiler::outer_dim_u16(m_outer, "scatter rows (M_outer)"),
-                                Downtiler::outer_dim_div_u16(repeat_n, p, "scatter cols (N_outer/p)"),
-                            ) {
-                                let rpm = u16::try_from(p / sh).expect("scatter row-group count exceeds u16"); // chain_len(p) / cpc
-                                if (tr as usize) % (rpm as usize) != 0 {
-                                    eprintln!(
-                                        "downtiler: scatter rows M_outer={tr} not divisible by \
-                                         rows_per_mgroup={rpm}, skipping parallel cfg for Bufferize {}",
-                                        partial_sum.get_id()
-                                    );
-                                } else {
-                                    partial_sum.retile_tile_dims = Some([tr, tc]);
-                                    partial_sum.parallel_reorder = Some(nodes::ParallelReorder {
-                                        rows_per_mgroup: rpm,
-                                        cols_per_chunk: scatter_n_heads,
-                                        linear_to_blocked: false,
-                                    });
-                                }
-                            }
-                        }
-                        all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
-                    }
-
-                    result.extend(all_nodes);
-                    return Box::new(result);
-                }
 
                 // par == 1: single-copy MatmulT (run per par_idx, which is just 0)
                 for par_idx in 0..ctx.pf {
@@ -5340,7 +5012,7 @@ mod tests {
             Box::new(output) as Box<dyn Node>,
         ];
 
-        let graph = Downtiler::downtile_uniform(nodes, tile_size, 1);
+        let graph = Downtiler::downtile(nodes, tile_size);
 
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&graph, None);
@@ -5423,7 +5095,7 @@ mod tests {
             Box::new(output) as Box<dyn Node>,
         ];
 
-        let graph = Downtiler::downtile_uniform(nodes, tile_size, 1);
+        let graph = Downtiler::downtile(nodes, tile_size);
 
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&graph, None);
@@ -5883,7 +5555,7 @@ mod par_tests {
         std::fs::write("matmul_before_par_downtile.dot", dot_before.to_string()).unwrap();
 
         // Downtile with par_factor=2
-        let graph = Downtiler::downtile_uniform(nodes, tile_size, par_factor);
+        let graph = Downtiler::downtile(nodes, tile_size);
         let chunks: Vec<_> = graph.iter()
             .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Bufferize>())
             .filter(|b| b.rank == 2).collect();
@@ -5966,7 +5638,7 @@ mod par_tests {
             Box::new(writer),
         ];
 
-        let graph = Downtiler::downtile_uniform(nodes, tile_size, par_factor);
+        let graph = Downtiler::downtile(nodes, tile_size);
 
         let mut dot_after = DotGenerator::new(false);
         dot_after.generate_dot_graph(&graph, None);
@@ -5990,7 +5662,7 @@ mod par_tests {
         let retile = RetileStreamify::new_with_tile_size(
             input, output, false, None,
             [SymTileDim::Static(2064), SymTileDim::Static(128)]);
-        Downtiler::downtile_uniform(vec![Box::new(reader), Box::new(retile)], 16, 1);
+        Downtiler::downtile(vec![Box::new(reader), Box::new(retile)]);
     }
 
     #[test]
@@ -6005,8 +5677,8 @@ mod par_tests {
             let retile = RetileStreamify::new_with_tile_size(
                 input, output, false, None,
                 [SymTileDim::Static(heads * 16), SymTileDim::Static(128)]);
-            let graph = Downtiler::downtile_uniform(
-                vec![Box::new(reader), Box::new(retile)], 16, 1);
+            let graph = Downtiler::downtile(
+                vec![Box::new(reader), Box::new(retile)]);
             let buffer = graph.iter().filter_map(|n|
                 n.as_any().downcast_ref::<crate::compiler::graph::nodes::Bufferize>())
                 .find(|b| b.parallel_reorder.is_some())
@@ -6060,7 +5732,7 @@ mod par_tests {
 
         let nodes: Vec<Box<dyn Node>> = vec![Box::new(a), Box::new(retile), Box::new(writer)];
 
-        let graph = Downtiler::downtile_uniform(nodes, hardware_tile_size, par_factor);
+        let graph = Downtiler::downtile(nodes, hardware_tile_size);
 
         println!("Downtiled graph has {} nodes", graph.len());
         for (i, node) in graph.iter().enumerate() {
@@ -6110,7 +5782,7 @@ mod par_tests {
             )),
         ];
 
-        let graph = Downtiler::downtile_uniform(nodes, hardware_tile_size, 1);
+        let graph = Downtiler::downtile(nodes, hardware_tile_size);
 
         let rw = graph
             .iter()

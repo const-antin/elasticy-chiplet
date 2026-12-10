@@ -50,7 +50,7 @@ fn check(split_row: bool, cols: usize) {
         )),
         Box::new(Printer::new_with_tile_size(target, dst_tile.map(Static))),
     ];
-    let mut lowered = Downtiler::downtile_uniform(nodes, 16, 1);
+    let mut lowered = Downtiler::downtile(nodes, 16);
     let sink = lowered
         .iter()
         .position(|n| n.as_any().is::<Printer>())
@@ -115,7 +115,7 @@ fn row_accum_retile_preserves_inner_column_boundaries() {
                     [Static(64), Static(cols)],
                 )),
             ];
-            let mut lowered = Downtiler::downtile_uniform(nodes, 16, 1);
+            let mut lowered = Downtiler::downtile(nodes, 16);
             let sink = lowered
                 .iter()
                 .position(|n| n.as_any().is::<Printer>())
@@ -181,9 +181,9 @@ fn column_matrix_retile_preserves_payload_order_across_matrices() {
     use std::sync::{Arc, Mutex};
     let input = ChannelID::new();
     let output = ChannelID::new();
-    let lowered = Downtiler::downtile_uniform(
+    let lowered = Downtiler::downtile(
         vec![
-            Box::new(reader(input, [64, 128], &[2])),
+            Box::new(reader(input, [64)),
             Box::new(RetileStreamify::new_with_tile_size(
                 input,
                 output,

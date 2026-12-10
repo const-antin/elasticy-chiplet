@@ -305,7 +305,7 @@ fn lowered_gemm_core_is_seeded_and_codegen_keeps_all_five_slots() {
             // A logical reduction after GEMM lowers to its own output PMU.
             Box::new(Accum::new_with_tile_size(vec![ch[4]], ch[5], f(Operation::Add(var(0), var(1))), 1, Scalar::FP32(0.0), tile.clone())),
         ];
-        let nodes = Downtiler::downtile_uniform(graph, 16, 1);
+        let nodes = Downtiler::downtile(graph, 16);
         if size == 16 && std::env::var_os("HWSIM_MATMUL_KEEP_SINGLETON_BUFFERS").is_none() {
             let count = |is: fn(&dyn std::any::Any) -> bool| nodes.iter().filter(|n| is(n.as_any())).count();
             assert_eq!(count(|n| n.is::<Promote>()), 2, "one-pass operand replays lower to Promote");

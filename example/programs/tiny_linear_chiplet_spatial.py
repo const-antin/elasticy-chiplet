@@ -42,7 +42,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
                             spatial_activation_reads=True, chiplet_domain=0,
                             chiplet_float_output=True)
     owner = result.chiplet_placement
-    store = OffChipStore(graph, result, par_dispatch=1, parallel_factor=1,
+    store = OffChipStore(graph, result, par_dispatch=1,
                          store_file_name='output')
     if owner is not None:
         store.on_chiplet(domain=owner.domain, shard=owner.shard)

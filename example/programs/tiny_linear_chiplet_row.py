@@ -27,6 +27,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     result = Linear_TP_Row(graph, x, weight, LinearTileConfig(16, 16, n),
                            1024, True, tp_degree=4, chiplet_domain=0)
     owner = result.chiplet_placement
-    OffChipStore(graph, result, par_dispatch=1, parallel_factor=1,
+    OffChipStore(graph, result, par_dispatch=1,
                  store_file_name='output').on_chiplet(domain=owner.domain, shard=owner.shard)
     return infer_broadcast(graph)

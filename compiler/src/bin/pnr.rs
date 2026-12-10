@@ -26,7 +26,6 @@ use compiler::compiler::passes::{
     rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
     rewrites::exp_silu_pass::SiluToExpPass,
     rewrites::exp_taylor_pass::ExpToTaylorPass,
-    rewrites::expand_systolic_array::ExpandSystolicArrayPass,
     packing::{run_packing_for_phases, write_packing_dot, write_packing_summary},
     rewrites::partition_to_tree::PartitionToTreePass,
     placer::{self},
@@ -143,7 +142,7 @@ fn run_pipeline(
             println!("[scan-fold] buffered {n} Scan rescale operand edge(s) pre-downtile (passthrough)");
         }
 
-        nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, hardware_tile_size);
         nodes = compiler::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
@@ -205,7 +204,7 @@ fn run_pipeline(
     // packing (must happen after propagate_contexts so phase tags carry
     // through) -- mirrors derive_phases_from_color_dag's own ordering
     // requirement, now moot since packing happens exactly once, here.
-    let mut graph = ExpandSystolicArrayPass::run(nodes);
+    let mut graph = nodes;
 
     // Small immutable inputs can be loaded before QKV into bounded handoff
     // buffers, freeing their IO sites while the KV FIFOs remain reserved.

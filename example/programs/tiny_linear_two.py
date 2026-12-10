@@ -51,8 +51,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         comp_bw=1024,
         write_back_mu=True,
         par_dispatch=1,
-        load_parallel_factor=1,
-        matmul_parallel_factor=1,
     )
     layer2 = Linear(
         step_graph=step_graph,
@@ -62,14 +60,11 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         comp_bw=1024,
         write_back_mu=True,
         par_dispatch=1,
-        load_parallel_factor=1,
-        matmul_parallel_factor=1,
     )
     OffChipStore(
         graph=step_graph,
         input=layer2,
         par_dispatch=1,
-        parallel_factor=1,
         store_file_name="output",
     )
     return infer_broadcast(step_graph)

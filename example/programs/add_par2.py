@@ -41,7 +41,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         tile_row=_ROWS,
         tile_col=_COLS,
         par_dispatch=1,
-        parallel_factor=1,
     )
     load_b = LinearOffChipLoad(
         underlying=b,
@@ -50,7 +49,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         tile_row=_ROWS,
         tile_col=_COLS,
         par_dispatch=1,
-        parallel_factor=1,
     )
 
     step_graph: MultiDiGraph = MultiDiGraph()
@@ -61,13 +59,11 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         map_fn.Add(),
         write_back_mu=True,
         compute_bw=1024,
-        parallel_factor=2,
     )
     OffChipStore(
         graph=step_graph,
         input=summed,
         par_dispatch=1,
         store_file_name="output",
-        parallel_factor=1,
     )
     return infer_broadcast(step_graph)

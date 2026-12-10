@@ -1136,7 +1136,7 @@ mod tests {
             })
             .collect();
         push_straddling_broadcast_to_consumer(&mut nodes, &phases);
-        nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        nodes = Downtiler::downtile(nodes, 16);
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
         nodes = PartitionToTreePass::run(nodes, 3);

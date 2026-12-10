@@ -41,7 +41,6 @@ pub trait NodeVisitor {
         visit_fnblock     => FnBlock,
         visit_map         => Map,
         visit_matmul_t    => MatmulT,
-        visit_systolic_array => SystolicArray,
         visit_filter      => Filter,
         visit_take_last   => TakeLast,
         visit_partition   => Partition,

@@ -364,16 +364,6 @@ impl NodeVisitor for EliminateStreamify{
         Box::new(())
     }
 
-    fn visit_systolic_array(
-        &mut self,
-        node: &crate::compiler::graph::nodes::SystolicArray,
-    ) -> Box<dyn std::any::Any> {
-        let outs = node.get_outputs();
-        for input in node.get_inputs() {
-            self.input_channel_to_output_channel.insert(input, outs.clone());
-        }
-        Box::new(())
-    }
 
     fn visit_random_address_writer(
         &mut self,

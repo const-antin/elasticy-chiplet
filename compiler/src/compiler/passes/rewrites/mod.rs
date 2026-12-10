@@ -7,7 +7,6 @@ pub mod eliminate_singleton_broadcast;
 pub mod eliminate_streamify;
 pub mod exp_silu_pass;
 pub mod exp_taylor_pass;
-pub mod expand_systolic_array;
 pub mod fold_static_token_loops;
 pub mod io_prefetch;
 pub mod partition_to_tree;

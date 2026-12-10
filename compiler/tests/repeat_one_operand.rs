@@ -69,7 +69,7 @@ fn operand_buffer_count(m: usize, n: usize) -> usize {
                 BaseOp::Variable(1,ValueType::Float)), vec![0])], n_inputs:2,n_outputs:1,
         }, [Static(m),Static(n)])),
     ];
-    Downtiler::downtile_heterogeneous(graph, 16).iter()
+    Downtiler::downtile(graph, 16).iter()
         .filter(|node| node.as_any().is::<Bufferize>()).count()
 }
 

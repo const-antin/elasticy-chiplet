@@ -50,8 +50,6 @@ pub struct NodeMeta {
     /// Populated during parsing and extended by the downtiler.
     pub out_shape: Option<Vec<SymTileDim>>,
     pub merge_isolated_region: bool,
-    /// Copied from protobuf `Operation.parallel_factor` (default 1 when unset on wire).
-    pub parallel_factor: u32,
 }
 
 impl Default for NodeMeta {
@@ -63,7 +61,6 @@ impl Default for NodeMeta {
             placement_group: None,
             out_shape: None,
             merge_isolated_region: false,
-            parallel_factor: 1,
         }
     }
 }
@@ -202,30 +199,8 @@ pub trait Node: Any + Debug + Send + Sync {
         panic!("Node {:?} does not support mutable meta", self);
     }
 
-    /// Producer `parallel_factor` for each input, in the same order as [`Node::get_inputs`].
-    ///
-    /// Build `lookup` once per graph with [`channel_parallelism_lookup`]. Missing channels
-    /// (e.g. dummy / unconnected) default to `1`.
-    fn input_parallel_factors(&self, lookup: &HashMap<ChannelID, u32>) -> Vec<u32> {
-        self.get_inputs()
-            .iter()
-            .map(|ch| lookup.get(ch).copied().unwrap_or(1))
-            .collect()
-    }
 }
 
-/// Maps each output channel to the **`parallel_factor`** of the node that produces it
-/// ([`NodeMeta::parallel_factor`] on the producer).
-pub fn channel_parallelism_lookup(nodes: &[Box<dyn Node>]) -> HashMap<ChannelID, u32> {
-    let mut map = HashMap::new();
-    for n in nodes {
-        let pf = n.get_meta().parallel_factor;
-        for ch in n.get_outputs() {
-            map.insert(ch, pf);
-        }
-    }
-    map
-}
 
 impl Clone for Box<dyn Node> {
     fn clone(&self) -> Self {
@@ -240,7 +215,6 @@ static DEFAULT_META: NodeMeta = NodeMeta {
     placement_group: None,
     out_shape: None,
     merge_isolated_region: false,
-    parallel_factor: 1,
 };
 
 /// File IO:
@@ -2442,85 +2416,6 @@ impl Node for MatmulT {
 /// Internal `MatmulT` mesh wiring is lowered in [`crate::compiler::passes::hop_lower`] and
 /// [`crate::compiler::passes::prepack_df_sim`], not repeated as `n²` IR tiles after downtiling.
 #[derive(Debug, Clone)]
-pub struct SystolicArray {
-    /// Systolic extent: `n` rows and `n` columns of PEs; each port vector has length `n`.
-    pub n: usize,
-    pub a_inputs: Vec<EdgeID>,
-    pub w_inputs: Vec<EdgeID>,
-    pub c_outputs: Vec<EdgeID>,
-    pub id: usize,
-    pub meta: NodeMeta,
-    pub tile_size: Option<[SymTileDim; 2]>,
-}
-
-impl SystolicArray {
-    pub fn new(a_inputs: Vec<EdgeID>, w_inputs: Vec<EdgeID>, c_outputs: Vec<EdgeID>, n: usize) -> Self {
-        debug_assert_eq!(a_inputs.len(), n);
-        debug_assert_eq!(w_inputs.len(), n);
-        debug_assert_eq!(c_outputs.len(), n);
-        Self {
-            n,
-            a_inputs,
-            w_inputs,
-            c_outputs,
-            id: next_id(),
-            meta: NodeMeta::default(),
-            tile_size: None,
-        }
-    }
-
-    pub fn new_with_tile_size(
-        a_inputs: Vec<EdgeID>,
-        w_inputs: Vec<EdgeID>,
-        c_outputs: Vec<EdgeID>,
-        n: usize,
-        tile_size: [SymTileDim; 2],
-    ) -> Self {
-        debug_assert_eq!(a_inputs.len(), n);
-        debug_assert_eq!(w_inputs.len(), n);
-        debug_assert_eq!(c_outputs.len(), n);
-        Self {
-            n,
-            a_inputs,
-            w_inputs,
-            c_outputs,
-            id: next_id(),
-            meta: NodeMeta::default(),
-            tile_size: Some(tile_size),
-        }
-    }
-}
-
-impl Node for SystolicArray {
-    impl_default_functions!(visit_systolic_array);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        self.a_inputs
-            .iter()
-            .chain(self.w_inputs.iter())
-            .copied()
-            .collect()
-    }
-
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        self.c_outputs.clone()
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.a_inputs, old_source, new_sources)
-            || rewrite_vec!(self.w_inputs, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.c_outputs, old_target, new_targets)
-    }
-
-    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
-        self.tile_size.clone()
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct Parallelize {
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
@@ -2539,7 +2434,6 @@ pub struct Parallelize {
 impl Parallelize {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
         let mut meta = NodeMeta::default();
-        meta.parallel_factor = outputs.len().max(1) as u32;
         Self {
             input,
             outputs,
@@ -2561,7 +2455,6 @@ impl Parallelize {
         logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
         let mut meta = NodeMeta::default();
-        meta.parallel_factor = outputs.len().max(1) as u32;
         Self {
             input,
             outputs,
@@ -5015,7 +4908,6 @@ pub struct Deparallelize {
 impl Deparallelize {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
         let mut meta = NodeMeta::default();
-        meta.parallel_factor = inputs.len().max(1) as u32;
         Self {
             inputs,
             output,
@@ -5032,7 +4924,6 @@ impl Deparallelize {
         logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
         let mut meta = NodeMeta::default();
-        meta.parallel_factor = inputs.len().max(1) as u32;
         Self {
             inputs,
             output,
@@ -5098,7 +4989,6 @@ impl ParallelismRescale {
         physical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
         let mut meta = NodeMeta::default();
-        meta.parallel_factor = to_parallel_factor;
         Self {
             input,
             output,

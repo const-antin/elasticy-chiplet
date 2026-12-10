@@ -30,7 +30,7 @@ fn multi_tile_scan_retains_a_full_round_of_feedback() {
                 [Static(1), Static(1)], vec![Static(1)], true)),
             Box::new(scan),
         ];
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         let select = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Select>()).unwrap();
         assert_eq!(select.num_contexts, contexts);
         let carry = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Bufferize>()
@@ -77,7 +77,7 @@ fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
             Box::new(nodes::AddressWriter::new_with_tile_size(output, 92, tile.clone(), shape.clone(), Scalar::FP32(0.0))),
             Box::new(nodes::AddressWriter::new_with_tile_size(prior, 93, tile, shape, Scalar::FP32(0.0))),
         ];
-        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let lowered = Downtiler::downtile(graph, 16);
         let select = lowered.iter().find_map(|n| n.as_any().downcast_ref::<nodes::Select>()).unwrap();
         let carry = lowered.iter().any(|n| n.as_any().downcast_ref::<nodes::Bufferize>()
             .is_some_and(|b| b.passthrough && b.data_outputs.contains(&select.feedback_input)));
