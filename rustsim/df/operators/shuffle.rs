@@ -20,8 +20,11 @@ fn shuffle_group(
     let mut buckets = std::collections::BTreeMap::<usize, Vec<TaggedTile>>::new();
     for &(mut tile, mask_lo, mask_hi) in storage {
         if num_buckets <= 128 {
+            // Match BSV_PMU.bsv: validate the 128-bit local window (`mask_lo`)
+            // against `num_buckets`; bits outside the local 128-bit window
+            // (e.g. bit 128 drop sentinel / another shuffle's offset window) are ignored.
             assert!(
-                mask_hi == 0 && (num_buckets == 128 || mask_lo >> num_buckets == 0),
+                num_buckets == 128 || mask_lo >> num_buckets == 0,
                 "Shuffle mask exceeds bucket count"
             );
         } else if num_buckets < 256 {
@@ -167,8 +170,9 @@ impl Context for Shuffle {
                     _ => panic!("Shuffle incomplete tile item"),
                 };
                 // A dropped item is consumed but incurs no storage write.
-                if index.tile.data != 0 || index.tile.upper != 0 {
-                    storage.push((tile, index.tile.data, index.tile.upper));
+                let mask_hi = if self.num_buckets > 128 { index.tile.upper } else { 0 };
+                if index.tile.data != 0 || mask_hi != 0 {
+                    storage.push((tile, index.tile.data, mask_hi));
                     self.time.incr_cycles(1);
                 }
                 if tile.st >= self.rank - 1 {
