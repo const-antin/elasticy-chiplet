@@ -96,6 +96,47 @@ python3 scripts/run_flow.py tiny_linear_chiplet_row -cpxe \
   --elasticy-backend dam
 ```
 
+### Example: Qwen MoE on a `GRID_N=4` Elasticy Fabric
+
+The `dynamic_combined_elasticy_qwen_real` program (`example/programs/dynamic_combined_elasticy_qwen_real.py`) models a full Qwen1.5-MoE-A2.7B layer (hidden 2048, 16 heads, 60 routed experts top-4 + shared expert) on a monolithic `GRID_N=4` fabric (`designs/monolithic-n4-2x2.json`, partitioned into 2×2 = 4 DAM contexts).
+
+1. **Rust software dataflow simulator (`rustsim/df`)** — unplaced functional/dataflow simulation:
+
+```bash
+python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cd \
+  --dfsim-backend software \
+  --dfsim-real-hex \
+  --dfsim-timeout-secs 0
+```
+
+2. **Unplaced Bluesim (`hardware/sim/operators/`)** — independent cycle-accurate Bluesim operators wrapped in DAM contexts:
+
+```bash
+# Quick end-to-end run with default operator settings
+python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cd \
+  --dfsim-backend bluesim
+
+# Fast timing run (1-bit scalars, mocked tensor IO, trace disabled, 16 threads)
+HWSIM_OPERATOR_EXPORT_ONLY=1 python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cd \
+  --dfsim-backend bluesim
+python3 hardware/sim/operators/run.py \
+  example/out/dynamic_combined_elasticy_qwen_real/compiler/operator-dfsim/graph.json \
+  --data-dir example/out/dynamic_combined_elasticy_qwen_real/step \
+  --scalar-bits 1 --tensor-io mock --trace off --threads 16 --max-cycles 5000000
+```
+
+3. **Placed Bluesim using 4 DAM contexts (`hardware/sim/dam/`)** — full place-and-route and cycle-accurate fabric simulation on `GRID_N=4` split into 2×2 DAM contexts:
+
+```bash
+python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cpe \
+  --design monolithic-n4-2x2 \
+  --elasticy-backend dam \
+  --dam-scalar-bits 1 \
+  --dam-max-cycles 5000000
+```
+
+> All three modes can also be invoked via the CI wrapper `scripts/ci_qwen_lagos.py --mode {rust-dfsim,bluesim-ooc,placed-dam-n4} --out-dir <dir>`.
+
 ### Stage Flags
 
 Combine single-character flags freely (no flags = all stages except `-d`):
