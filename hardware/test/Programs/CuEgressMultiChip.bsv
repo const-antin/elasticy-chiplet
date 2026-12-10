@@ -63,7 +63,7 @@ Vector#(8, Bool)      ragged5 = replicate(False);
 ReconfigurableIO_3META_Config config_io = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0,
         tensor_shape: shape5, out_shape: shape5, stride: stride5,
-        transposed: False, file_path_id: 0, ragged: ragged5, ragged_file_path_id: 0}),
+        transposed: False, file_path_id: 0}),
     mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(3) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),

@@ -215,8 +215,7 @@ impl IoUnit {
 /// trailing active dims just closed" computation as the regular stop token
 /// (see `nd_loop_step`), but with the innermost two active dims -- which form
 /// the physical tile -- masked out, so it only counts closures of the outer,
-/// logical-tensor dims. Ragged extents are ignored here, mirroring BSV
-/// (`logicalTileStop` always passes an all-False ragged vector).
+/// logical-tensor dims.
 fn logical_tile_stop(idx: [u32; 8], out_shape: &[u32; 8]) -> TileSt {
     let active: Vec<usize> = (0..8).filter(|&d| out_shape[d] > 0).collect();
     if active.len() <= 2 {
@@ -242,27 +241,12 @@ fn nd_loop_step(
     idx: [u32; 8],
     out_shape: &[u32; 8],
     stride: &[i64; 8],
-    ragged: Option<(&[bool; 8], &[Option<Vec<u32>>; 8])>,
 ) -> Option<(i64, u8, u8, [u32; 8])> {
     let active: Vec<usize> = (0..8).filter(|&d| out_shape[d] > 0).collect();
     if active.is_empty() {
         return None;
     }
-    let extent_at = |pos: usize| -> u32 {
-        let d = active[pos];
-        if let Some((ragged, ragged_extents)) = ragged {
-            if ragged[d] && pos > 0 {
-                let parent_idx = idx[active[pos - 1]] as usize;
-                if let Some(v) = ragged_extents[d]
-                    .as_ref()
-                    .and_then(|t| t.get(parent_idx).copied())
-                {
-                    return v;
-                }
-            }
-        }
-        out_shape[d]
-    };
+    let extent_at = |pos: usize| -> u32 { out_shape[active[pos]] };
     let addr: i64 = (0..8).map(|d| idx[d] as i64 * stride[d]).sum();
     let mut st = 0u8;
     for pos in (0..active.len()).rev() {
@@ -361,7 +345,6 @@ impl Module for IoUnit {
                     idx,
                     &c.out_shape,
                     &c.stride,
-                    Some((&c.ragged, &c.ragged_extents)),
                 ) else {
                     return;
                 };
@@ -427,7 +410,7 @@ impl Module for IoUnit {
                     return;
                 }
                 let idx = self.idx.read();
-                let Some((addr, st, end, next)) = nd_loop_step(idx, &c.out_shape, &c.stride, None)
+                let Some((addr, st, end, next)) = nd_loop_step(idx, &c.out_shape, &c.stride)
                 else {
                     self.flag.write(false);
                     return;
@@ -708,8 +691,6 @@ mod tests {
             output_idx: 0,
             out_shape: shape(&[2, 3]), // 2x3 = 6 elements
             stride: strides(&[10, 1]),
-            ragged: [false; 8],
-            ragged_extents: Default::default(),
         })));
 
         let mut got = Vec::new();
@@ -767,38 +748,6 @@ mod tests {
                 "done only after the 4th element"
             );
         }
-    }
-
-    #[test]
-    fn ragged_dimension_overrides_inner_extent_per_outer_index() {
-        let mut sim = Simulation::new();
-        let (unit, _inputs, outputs) = build(&mut sim);
-        let mut ragged_extents: [Option<Vec<u32>>; 8] = Default::default();
-        ragged_extents[1] = Some(vec![1, 3]); // outer idx 0 -> inner extent 1; outer idx 1 -> inner extent 3
-        let mut ragged = [false; 8];
-        ragged[1] = true;
-        unit.reconfigure(Some(ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
-            output_idx: 0,
-            out_shape: shape(&[2, 3]), // static bound 3, overridden per outer idx
-            stride: strides(&[10, 1]),
-            ragged,
-            ragged_extents,
-        })));
-
-        let mut got = Vec::new();
-        for _ in 0..4 {
-            sim.run_until(10, || outputs[0].not_empty());
-            let msg = outputs[0].first();
-            outputs[0].deq();
-            outputs[0].commit();
-            if let ChannelMessageBody::Inner((Data::Tile(t), st, end, _)) = msg.body {
-                got.push((t.vals[0], st, end));
-            }
-        }
-        // Outer idx 0: only 1 inner element (ragged extent 1, closing both
-        // dims at once -> st=1, not 2, since dim0's own extent is 2 and it
-        // hasn't closed). Outer idx 1: 3 inner elements, last one closes both.
-        assert_eq!(got, vec![(0, 1, 0), (10, 0, 0), (11, 0, 0), (12, 2, 1)]);
     }
 
     fn drain(

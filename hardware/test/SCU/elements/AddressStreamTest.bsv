@@ -134,8 +134,8 @@ module mkAddressStreamConfigTest(Empty);
         UInt#(64) bytes = fromInteger(valueOf(SizeOf#(Tile))/8);
         if(!isValid(normalized) || c.transposed || c.base != 3 || c.stride[6] != bytes || c.stride[7] != 3*bytes)
             $fatal(1,"FAIL random transpose normalization");
-        AR_LinearCfg linear = AR_LinearCfg {output_idx:0,tensor_shape:replicate(0),out_shape:replicate(0),stride:replicate(0),transposed:False,file_path_id:0,ragged:replicate(True),ragged_file_path_id:1};
-        if(!isValid(normalizeAddressStreamCfg(tagged Tag_AR_Linear linear))) $fatal(1,"FAIL ragged normalization");
+        AR_LinearCfg linear = AR_LinearCfg {output_idx:0,tensor_shape:replicate(0),out_shape:replicate(0),stride:replicate(0),transposed:False,file_path_id:0};
+        if(!isValid(normalizeAddressStreamCfg(tagged Tag_AR_Linear linear))) $fatal(1,"FAIL linear normalization");
         Vector#(8, UInt#(32)) shape = replicate(0); shape[6]=2; shape[7]=3;
         MetaDataGenCfg metadata = MetaDataGenCfg {output_idx:0,tensor_shape:shape,file_path_id:0};
         c = fromMaybe(?,normalizeAddressStreamCfg(tagged Tag_MetaDataGen metadata));
@@ -187,74 +187,6 @@ endmodule
 
 `ifndef ADDRESS_STREAM_CONFIG_ONLY
 // Hand-enumerated leaves: [2,2,1] / [1,0] has just [0,0,0].
-// Nested [3,2,2] / [0,2,1] has only [1,1,0] and [1,1,1].
-// The empty outer suffix must close on the final real leaf, including lt.
-module mkAddressStreamRaggedBoundary#(Integer scenario)(Empty);
-    AddressStream dut <- mkAddressStream;
-    ChannelMessageBits eof = pack(ChannelMessage {id: GlobalPortID {sid: StreamID {id:7,compute_type:ComputeType_IO},pid:0},body:tagged Tag_EndToken});
-    FIFOF#(ChannelMessageBits) q0 <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) q1 <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) qd <- mkFIFOF;
-    Reg#(UInt#(16)) cycles <- mkReg(0);
-    Reg#(UInt#(32)) n <- mkReg(0);
-    rule watchdog; cycles<=cycles+1; if(cycles==400) $fatal(1,"FAIL ragged boundary timeout"); endrule
-    rule drive0; dut.recv_control0.datain(q0.first); endrule
-    rule drive1; dut.recv_control1.datain(q1.first); endrule
-    rule driveData; dut.recv_data.datain(qd.first); endrule
-    rule pop0(dut.recv_control0.accept); q0.deq; endrule
-    rule pop1(dut.recv_control1.accept); q1.deq; endrule
-    rule popData(dut.recv_data.accept); qd.deq; endrule
-    rule no_phantom(scenario >= 4 && dut.request_ready); $fatal(1,"FAIL empty subtree requested memory"); endrule
-    AddressStreamCfg c = defaultAddressStreamCfg();
-    c.shape[5]=2; c.shape[6]=2; c.shape[7]=1;
-    c.stride[5]=100; c.stride[6]=10; c.stride[7]=1;
-    c.ragged[5]=True; c.ragged_extents=replicate(0); c.ragged_extents[0]=1;
-    if(scenario==1) c.start=tagged Pulse {input_idx:0,trigger_rank:2};
-    if(scenario==2) c.start=tagged KV {idx_in_idx:0,seq_len_in_idx:1,row_stride:0,position_stride:0,last_only:False,trigger_rank:2};
-    if(scenario>=3) begin
-        c.shape[5]=3; c.shape[7]=2; c.ragged[6]=True;
-        c.ragged_extents[0]=0; c.ragged_extents[1]=scenario>=4 ? 1 : 2; c.ragged_extents[2]=1;
-    end
-    if(scenario==5) c.direction=tagged Write {input_idx:0};
-    mkAutoFSM(seq
-        dut.set_config(tagged Valid c, StreamID {id:7,compute_type:ComputeType_IO});
-        if(scenario==1 || scenario==2) q0.enq(testData(0,4,2));
-        if(scenario==2) q1.enq(testData(1,0,0));
-        if(scenario==5) qd.enq(eof);
-        while(n < (scenario>=4 ? 0 : (scenario==3 ? 2 : 1))) seq
-            action let r <- dut.request.get;
-                if(r.address != (scenario==3 ? 110+zeroExtend(n) : 0)) $fatal(1,"FAIL ragged leaf address");
-            endaction
-            dut.response.put(1);
-            delay(3);
-            action
-                StopToken st = scenario==1 ? 5 : (scenario==2 ? 6 : (scenario==3 && n==0 ? 0 : 3));
-                TileSt lt = scenario==1 ? 3 : (scenario==2 ? 4 : 1);
-                if(dut.send_data.dataout != tagged Valid testData(1,st,lt))
-                    $fatal(1,"FAIL ragged boundary scenario=%0d beat=%0d expected st=%0d lt=%0d",scenario,n,st,lt);
-                dut.send_data.ack; n<=n+1;
-            endaction
-        endseq
-        if(scenario==1 || scenario==2) q0.enq(eof);
-        if(scenario==2) q1.enq(eof);
-        if(scenario!=5) seq
-            await(isValid(dut.send_data.dataout));
-            action
-                if(dut.send_data.dataout != tagged Valid eof) $fatal(1,"FAIL extra ragged leaf");
-                dut.send_data.ack;
-            endaction
-        endseq
-        await(dut.done);
-        $display("PASS AddressStream ragged boundary scenario %0d",scenario);
-    endseq);
-endmodule
-(* synthesize *) module mkAddressStreamRaggedLogicalTest(Empty); let m <- mkAddressStreamRaggedBoundary(0); endmodule
-(* synthesize *) module mkAddressStreamRaggedPulseTest(Empty); let m <- mkAddressStreamRaggedBoundary(1); endmodule
-(* synthesize *) module mkAddressStreamRaggedKVTest(Empty); let m <- mkAddressStreamRaggedBoundary(2); endmodule
-(* synthesize *) module mkAddressStreamNestedRaggedTest(Empty); let m <- mkAddressStreamRaggedBoundary(3); endmodule
-(* synthesize *) module mkAddressStreamEmptyRaggedReadTest(Empty); let m <- mkAddressStreamRaggedBoundary(4); endmodule
-(* synthesize *) module mkAddressStreamEmptyRaggedWriteTest(Empty); let m <- mkAddressStreamRaggedBoundary(5); endmodule
-
 // Catches dropped control handshakes, read requests coupled to unused ports,
 // wrong address scaling, premature write completion and KV repeat truncation.
 (* synthesize *)
@@ -302,13 +234,6 @@ module mkAddressStreamModesTest(Empty);
     writer.shape[7] = 2; writer.stride[7] = 500;
     writer.bits_per_beat = 64; writer.write_advance_rank = tagged Valid 2;
     writer.start = tagged KV {idx_in_idx: 0, seq_len_in_idx: 1, row_stride: 1000, position_stride: 100, last_only: True, trigger_rank: 0};
-    AddressStreamCfg ragged = defaultAddressStreamCfg();
-    ragged.shape[6] = 3; ragged.shape[7] = 3;
-    ragged.stride[6] = 100; ragged.stride[7] = 8;
-    ragged.ragged[6] = True;
-    ragged.ragged_extents[0] = 1; ragged.ragged_extents[1] = 0; ragged.ragged_extents[2] = 2;
-    AddressStreamCfg trailing = ragged;
-    trailing.ragged_extents[2] = 0;
     AddressStreamCfg selector = defaultAddressStreamCfg();
     selector.bits_per_beat = 128;
     StreamID sid = StreamID {id: 7, compute_type: ComputeType_IO};
@@ -377,21 +302,6 @@ module mkAddressStreamModesTest(Empty);
         action if(dut.done) $fatal(1,"write done before controls end"); endaction
         q0.enq(testEOF()); q1.enq(testEOF()); await(dut.done);
         action if(isValid(dut.send_data.dataout)) $fatal(1,"writer produced output"); n<=0; endaction
-        dut.set_config(tagged Valid ragged,sid);
-        while(n<3) seq
-            action let r <- dut.request.get;
-                UInt#(64) expected = case(n) 0:0; 1:200; default:208; endcase;
-                if(r.address != expected) $fatal(1,"ragged address ",fshow(r));
-            endaction
-            dut.response.put(45);
-            action checkOutput(45,n==0 ? 1 : (n==2 ? 2 : 0),0); n<=n+1; endaction
-        endseq
-        await(isValid(dut.send_data.dataout)); checkEOF(); await(dut.done);
-        dut.set_config(tagged Valid trailing,sid);
-        action let r <- dut.request.get; if(r.address != 0) $fatal(1,"trailing empty address"); endaction
-        dut.response.put(46);
-        checkOutput(46,2,0);
-        await(isValid(dut.send_data.dataout)); checkEOF(); await(dut.done);
         dut.set_config(tagged Valid selector,sid);
         action let r <- dut.request.get; if(r.bits != 128 || r.address != 0) $fatal(1,"selector request"); endaction
         dut.response.put('1);
@@ -404,7 +314,7 @@ module mkAddressStreamModesTest(Empty);
         await(isValid(dut.send_data.dataout)); checkEOF(); await(dut.done);
         dut.set_config(tagged Invalid,sid);
         action if(!dut.done || isValid(dut.send_data.dataout)) $fatal(1,"deallocation"); endaction
-        $display("PASS AddressStream pulse/address/KV/write/ragged/unused ports");
+        $display("PASS AddressStream pulse/address/KV/write/unused ports");
     endseq);
 endmodule
 `endif

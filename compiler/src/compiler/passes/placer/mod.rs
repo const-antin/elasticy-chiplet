@@ -442,7 +442,7 @@ fn proven_input_shape(nodes: &[Box<dyn Node>], channel: ChannelID,
     let producer = producers.next()?;
     if producers.next().is_some() { return None; }
     if let Some(reader) = producer.as_any().downcast_ref::<AddressReader>() {
-        if reader.out_shape_tiled.is_empty() || reader.ragged.iter().any(|&r| r) {
+        if reader.out_shape_tiled.is_empty() {
             return None;
         }
         return reader.out_shape_tiled.iter().map(|d| match d {

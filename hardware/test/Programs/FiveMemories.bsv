@@ -46,7 +46,7 @@ ReconfigurableIO_3META_Config reader = ReconfigurableIO_3META_Config {
         out_shape: vecFromListPad(Cons(fromInteger(32), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
         transposed: False, 
-        file_path_id: fromInteger(0), ragged: replicate(False) }
+        file_path_id: fromInteger(0)}
         ),
     mu1: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}, 
     mu2: tagged Invalid /* no meta node in group */,

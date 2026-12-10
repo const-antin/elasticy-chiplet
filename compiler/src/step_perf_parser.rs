@@ -31,9 +31,8 @@ fn dim_shapes_to_sym(shapes: &[DimShape]) -> Vec<SymTileDim> {
 /// (before streamify elimination, topological sort, and shape propagation).
 #[derive(Clone, Debug, Default)]
 pub struct GraphLoadOptions {
-    /// For each entry, replaces tiled shapes and stride on that `LinearOffChipLoad` id,
-    /// refreshes that operation's `out_stream_shape`, and optionally marks tensor axes as ragged
-    /// (see [`LinearLoadShapeOverride::tensor_ragged`]). Empty = no rewriting.
+    /// For each entry, replaces tiled shapes and stride on that `LinearOffChipLoad` id
+    /// and refreshes that operation's `out_stream_shape`. Empty = no rewriting.
     pub linear_load_shape_overrides: Vec<LinearLoadShapeOverride>,
 }
 
@@ -41,16 +40,12 @@ pub struct GraphLoadOptions {
 /// (e.g. activations load `0`, or another load such as `25`).
 ///
 /// Each vector entry in [`GraphLoadOptions::linear_load_shape_overrides`] is independent: its own
-/// `tensor_shape_tiled`, `out_shape_tiled`, and optional ragged mask.
+/// `tensor_shape_tiled` and `out_shape_tiled`.
 #[derive(Clone, Debug)]
 pub struct LinearLoadShapeOverride {
     pub op_id: u32,
     pub tensor_shape_tiled: Vec<u32>,
     pub out_shape_tiled: Vec<u32>,
-    /// Per-axis ragged flag, one per `out_shape_tiled` dimension.
-    /// Codegen emits `ragged: True` for each `true` entry.
-    /// Must match `out_shape_tiled.len()` when non-empty; empty means all axes static.
-    pub tensor_ragged: Vec<bool>,
 }
 
 impl LinearLoadShapeOverride {
@@ -59,7 +54,6 @@ impl LinearLoadShapeOverride {
             op_id,
             tensor_shape_tiled,
             out_shape_tiled,
-            tensor_ragged: Vec::new(),
         }
     }
 }
@@ -86,14 +80,6 @@ pub fn apply_linear_load_shape_override(
 ) -> Result<(), String> {
     use step_perf_ir_proto::dim_shape::Type as DimType;
     use step_perf_ir_proto::operation::OpType;
-
-    if !o.tensor_ragged.is_empty() && o.tensor_ragged.len() != o.out_shape_tiled.len() {
-        return Err(format!(
-            "tensor_ragged length {} must equal out_shape_tiled length {}",
-            o.tensor_ragged.len(),
-            o.out_shape_tiled.len()
-        ));
-    }
 
     let stride = row_major_stride_tiled(&o.tensor_shape_tiled);
     if stride.len() != o.tensor_shape_tiled.len() {
@@ -143,39 +129,6 @@ pub fn apply_linear_load_shape_overrides(
         apply_linear_load_shape_override(program_graph, o)?;
     }
     Ok(())
-}
-
-/// After [`parse_to_nodes_graph`], copies [`LinearLoadShapeOverride::tensor_ragged`] into
-/// [`AddressReader::ragged`] for the matching `op_id`/`file_path_id`. Packed codegen reads
-/// `ragged` directly to emit per-axis `ragged: True/False` in Bluespec.
-fn apply_address_reader_tensor_ragged_overrides(
-    nodes: &mut NodeVec,
-    overrides: &[LinearLoadShapeOverride],
-) {
-    for o in overrides {
-        if o.tensor_ragged.is_empty() {
-            continue;
-        }
-        let id = o.op_id as usize;
-        for n in nodes.iter_mut() {
-            let Some(ar) = n.as_any_mut().downcast_mut::<AddressReader>() else {
-                continue;
-            };
-            if ar.file_path_id != id {
-                continue;
-            }
-            if ar.ragged.len() != o.tensor_ragged.len() {
-                panic!(
-                    "AddressReader op id {}: ragged len {} != override tensor_ragged len {}",
-                    o.op_id,
-                    ar.ragged.len(),
-                    o.tensor_ragged.len()
-                );
-            }
-            ar.ragged = o.tensor_ragged.clone();
-            break;
-        }
-    }
 }
 
 /// `RandomOffChipLoad` is parsed from `tile_row` / `tile_col`, `tensor_shape_tiled`, etc.
@@ -3386,8 +3339,7 @@ pub fn load_graph_before_downtile_with_options(
         apply_linear_load_shape_overrides(&mut program_graph, &options.linear_load_shape_overrides)
             .unwrap_or_else(|e| panic!("linear_load_shape_overrides: {e}"));
     }
-    let mut nodes = parse_to_nodes_graph(&program_graph);
-    apply_address_reader_tensor_ragged_overrides(&mut nodes, &options.linear_load_shape_overrides);
+    let nodes = parse_to_nodes_graph(&program_graph);
     finish_pre_downtile_load(nodes)
 }
 
@@ -3416,8 +3368,7 @@ pub fn load_graph_before_downtile_with_groups_and_options(
         .map(|op| (op.id, op.group_id))
         .collect();
 
-    let mut nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
-    apply_address_reader_tensor_ragged_overrides(&mut nodes, &options.linear_load_shape_overrides);
+    let nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
     (finish_pre_downtile_load(nodes), op_group)
 }
 
@@ -5741,7 +5692,6 @@ op_type: Some(op_type),
                 op_id: 0,
                 tensor_shape_tiled: tensor_shape.clone(),
                 out_shape_tiled: out_shape.clone(),
-                tensor_ragged: vec![],
             },
         )
         .expect("override with identical shapes should succeed");
@@ -5765,7 +5715,6 @@ op_type: Some(op_type),
                 op_id: u32::MAX,
                 tensor_shape_tiled: tensor_shape.clone(),
                 out_shape_tiled: out_shape.clone(),
-                tensor_ragged: vec![],
             },
         )
         .is_err());
@@ -5800,7 +5749,6 @@ op_type: Some(op_type),
                 op_id: 25,
                 tensor_shape_tiled: tensor_shape.clone(),
                 out_shape_tiled: out_shape.clone(),
-                tensor_ragged: vec![],
             },
         )
         .expect("override with identical shapes should succeed");
@@ -5841,7 +5789,6 @@ op_type: Some(op_type),
                 op_id: id,
                 tensor_shape_tiled: ts,
                 out_shape_tiled: os,
-                tensor_ragged: vec![],
             });
         }
         super::apply_linear_load_shape_overrides(&mut g, &overrides).expect("both overrides");
@@ -5899,7 +5846,6 @@ op_type: Some(op_type),
                     op_id: X_LOAD_OP_ID,
                     tensor_shape_tiled: tensor_shape.clone(),
                     out_shape_tiled: out_shape.clone(),
-                    tensor_ragged: vec![],
                 }],
             },
         );
@@ -5922,52 +5868,6 @@ op_type: Some(op_type),
             })
             .collect();
         assert_eq!(got, tensor_shape);
-    }
-
-    #[test]
-    fn linear_load_tensor_ragged_sets_flag_on_marked_axes() {
-        use crate::compiler::graph::nodes::AddressReader;
-        use step_perf_ir_proto::operation::OpType;
-
-        let path = "examples/attention_layernorm.pb";
-        let g = super::decode_program_graph(path);
-        let op = g.operators.iter().find(|o| o.id == 0).expect("op 0");
-        let (ts, os) = match &op.op_type {
-            Some(OpType::LinearOffChipLoad(l)) => {
-                (l.tensor_shape_tiled.clone(), l.out_shape_tiled.clone())
-            }
-            _ => unreachable!(),
-        };
-        assert!(
-            os.len() >= 2,
-            "example graph should have at least 2 out dims for op 0"
-        );
-        let mut tensor_ragged = vec![false; os.len()];
-        tensor_ragged[0] = true;
-
-        let nodes = load_graph_before_downtile_with_options(
-            path,
-            GraphLoadOptions {
-                linear_load_shape_overrides: vec![LinearLoadShapeOverride {
-                    op_id: 0,
-                    tensor_shape_tiled: ts,
-                    out_shape_tiled: os,
-                    tensor_ragged,
-                }],
-            },
-        );
-
-        let ar = nodes
-            .iter()
-            .find_map(|n| {
-                n.as_any()
-                    .downcast_ref::<AddressReader>()
-                    .filter(|ar| ar.file_path_id == 0)
-            })
-            .expect("AddressReader op 0");
-        assert!(ar.ragged[0], "axis 0 should be ragged");
-        assert!(!ar.ragged[1], "axis 1 should not be ragged");
-        assert!(!ar.ragged[2], "axis 2 should not be ragged");
     }
 
     /// A `Streamify` whose declared `repeat_factor` is `[1]` must still lower

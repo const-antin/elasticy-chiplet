@@ -596,8 +596,8 @@ pub fn collect_meta_cfg_for_group(
 /// when the last tiled axis has extent > 1, prepend a leading singleton dim so
 /// the BSV stop-token walk (`mkAR_Linear` derive_meta / stopOf) matches dfsim's
 /// `LinearAddressReader`. dfsim only touches out_shape; the BSV reader indexes
-/// out_shape / stride / tensor_shape / ragged together, so all four are shifted
-/// (leading dim: out_shape=1, tensor_shape=1, stride=0, ragged=false).
+/// out_shape / stride / tensor_shape together, so all three are shifted
+/// (leading dim: out_shape=1, tensor_shape=1, stride=0).
 /// True exactly when `normalize_ar_linear_shapes` prepends a leading singleton
 /// to this reader's shapes.
 ///
@@ -626,10 +626,9 @@ pub fn normalize_ar_linear_shapes(
     tensor_shape: Vec<SymTileDim>,
     out_shape: Vec<SymTileDim>,
     stride: Vec<SymTileDim>,
-    ragged: Vec<bool>,
-) -> (Vec<SymTileDim>, Vec<SymTileDim>, Vec<SymTileDim>, Vec<bool>) {
+) -> (Vec<SymTileDim>, Vec<SymTileDim>, Vec<SymTileDim>) {
     if !ar_linear_prepended_leading_dim(&out_shape) {
-        return (tensor_shape, out_shape, stride, ragged);
+        return (tensor_shape, out_shape, stride);
     }
     let prepend = |v: Vec<SymTileDim>, head: SymTileDim| {
         let mut nv = Vec::with_capacity(v.len() + 1);
@@ -637,21 +636,17 @@ pub fn normalize_ar_linear_shapes(
         nv.extend(v);
         nv
     };
-    let mut new_ragged = Vec::with_capacity(ragged.len() + 1);
-    new_ragged.push(false);
-    new_ragged.extend(ragged);
     (
         prepend(tensor_shape, SymTileDim::Static(1)),
         prepend(out_shape, SymTileDim::Static(1)),
         prepend(stride, SymTileDim::Static(0)),
-        new_ragged,
     )
 }
 
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
-    ARLinear   { output_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, ragged: Vec<bool>, ragged_file_path_id: i32 },
+    ARLinear   { output_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32 },
     ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32 },
     ARRandom   { output_idx: i32, addr_in_idx: i32, transposed: bool, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
@@ -731,8 +726,6 @@ pub fn collect_io_cfg_for_group(
                 stride: ar.stride_tiled.clone(),
                 transposed:  ar.transposed_read,
                 file_path_id: ar.file_path_id as i32,
-                ragged: ar.ragged.clone(),
-                ragged_file_path_id: ar.ragged_file_path_id,
             });
             continue;
         }

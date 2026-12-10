@@ -236,11 +236,6 @@ pub struct AddressReader {
     /// Tile offset along the parallelized dimension for interleaved parallel access.
     /// Copy i starts at tile `par_offset` and strides by `par_factor` in the parallelized dim.
     pub par_offset: usize,
-    /// Per-axis flag: `true` means the dimension has variable (ragged) length at runtime.
-    /// Length must match `out_shape_tiled`. Codegen emits `ragged: True/False` per axis.
-    pub ragged: Vec<bool>,
-    /// File path id for the ragged extents hex file.  -1 means no file (use defaults).
-    pub ragged_file_path_id: i32,
 }
 
 impl AddressReader {
@@ -259,8 +254,6 @@ impl AddressReader {
             stride_tiled: Vec::new(),
             dtype,
             par_offset: 0,
-            ragged: Vec::new(),
-            ragged_file_path_id: -1,
         }
     }
 
@@ -295,7 +288,6 @@ impl AddressReader {
         transposed: bool,
         dtype: Scalar,
     ) -> Self {
-        let n = out_shape_tiled.len();
         Self {
             output,
             id: next_id(),
@@ -309,8 +301,6 @@ impl AddressReader {
             out_shape_tiled,
             dtype,
             par_offset: 0,
-            ragged: vec![false; n],
-            ragged_file_path_id: -1,
         }
     }
 

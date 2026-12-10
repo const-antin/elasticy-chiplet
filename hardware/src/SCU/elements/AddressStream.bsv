@@ -383,8 +383,6 @@ module mkAddressStream(AddressStream);
                 streamFault(17, "AddressStream invalid bits_per_beat");
             if (c.transposed && c.bits_per_beat != fromInteger(valueOf(SizeOf#(Tile))))
                 streamFault(18, "AddressStream transpose requires full Tile");
-            for (Integer d=0; d<8; d=d+1)
-                if (c.ragged[d]) streamFault(19+d, "AddressStream ragged extent tables removed; use KV streams");
             cfg <= c; enabled <= True; finished <= False;
             Bool selfStart = c.start == tagged Self;
             active[1] <= selfStart; controlEnded <= selfStart; dataEnded <= addressStreamReads(c);
@@ -476,48 +474,20 @@ endfunction
 typedef Vector#(64, UInt#(7)) AddressStreamSuffixPrefix;
 typedef Vector#(8, AddressStreamSuffixPrefix) AddressStreamSuffixes;
 
-function Bool addressStreamRagged(AddressStreamCfg c);
-    Bool result = False;
-    for (Integer d=0; d<8; d=d+1) result = result || c.ragged[d];
-    return result;
+function Bool addressStreamRagged(AddressStreamCfg _c);
+    return False;
 endfunction
 
-// prefix[n-1] is one plus the last coordinate below n whose entire suffix
-// has a leaf, or zero if none does. A child can have nonzero extent but no
-// leaves; consulting its prefix recursively removes those empty subtrees.
-function AddressStreamSuffixPrefix addressStreamSuffixPrefix(AddressStreamCfg c, Integer d, AddressStreamSuffixPrefix child);
-    AddressStreamSuffixPrefix result = replicate(0);
-    UInt#(7) last = 0;
-    for (Integer i=0; i<64; i=i+1) begin
-        UInt#(32) limit = c.shape[d+1] == 0 ? 1 : c.shape[d+1];
-        if (c.shape[d+1] != 0 && c.ragged[d]) limit = min(limit,c.ragged_extents[i]);
-        UInt#(6) childIndex = truncate(min(limit,64)-1);
-        if (limit != 0 && child[childIndex] != 0) last = fromInteger(i+1);
-        result[i] = last;
-    end
-    return result;
+function AddressStreamSuffixPrefix addressStreamSuffixPrefix(AddressStreamCfg _c, Integer _d, AddressStreamSuffixPrefix _child);
+    return replicate(0);
 endfunction
 
-function Vector#(8, UInt#(32)) addressStreamExtents(AddressStreamCfg c, Vector#(8, UInt#(32)) idx, AddressStreamSuffixes suffixes);
-    Vector#(8, UInt#(32)) ext = c.shape;
-    for (Integer d=1; d<8; d=d+1)
-        if (c.ragged[d-1] && c.shape[d] != 0)
-            ext[d] = min(c.shape[d], c.ragged_extents[UInt#(6)'(truncate(idx[d-1]))]);
-    if (addressStreamRagged(c))
-        for (Integer d=0; d<8; d=d+1) if (ext[d] != 0) begin
-            UInt#(7) last = suffixes[d][UInt#(6)'(truncate(min(ext[d],64)-1))];
-            // A dimension exceeding 64 cannot index the ragged table (this
-            // is validated at configuration), so its children are identical.
-            if (ext[d] <= 64 || last == 0) ext[d] = zeroExtend(last);
-        end
-    return ext;
+function Vector#(8, UInt#(32)) addressStreamExtents(AddressStreamCfg c, Vector#(8, UInt#(32)) _idx, AddressStreamSuffixes _suffixes);
+    return c.shape;
 endfunction
 
-function Bool addressStreamEmpty(AddressStreamCfg c, Vector#(8, UInt#(32)) idx, AddressStreamSuffixes suffixes);
-    let ext = addressStreamExtents(c,idx,suffixes);
-    Bool empty = False;
-    for (Integer d=0; d<8; d=d+1) empty = empty || (c.shape[d] != 0 && ext[d] == 0);
-    return empty;
+function Bool addressStreamEmpty(AddressStreamCfg _c, Vector#(8, UInt#(32)) _idx, AddressStreamSuffixes _suffixes);
+    return False;
 endfunction
 
 // Structured simulation events consumed by analyze_cross_sim_io.py.
@@ -950,10 +920,8 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
                 $fatal(1, "AddressStream invalid bits_per_beat");
             if (c.transposed && c.bits_per_beat != fromInteger(valueOf(SizeOf#(Tile))))
                 $fatal(1, "AddressStream transpose requires full Tile");
-            for (Integer d=0; d<7; d=d+1)
-                if (c.ragged[d] && c.shape[d] > 64) $fatal(1, "AddressStream ragged table index exceeds 63");
             cfg <= c; enabled <= True; finished <= False;
-            metadataReady <= !addressStreamRagged(c); suffixDim <= 7;
+            metadataReady <= True; suffixDim <= 7;
             Bool selfStart = c.start == tagged Self;
             active[1] <= selfStart; controlEnded <= selfStart; dataEnded <= addressStreamReads(c);
             runBase[1] <= c.base; inputSt <= 0; inputLt <= 0;

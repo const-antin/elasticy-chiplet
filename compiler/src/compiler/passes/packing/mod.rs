@@ -17,7 +17,6 @@ pub mod annealer;
 #[cfg(test)]
 mod pmu_internal_ports_tests;
 #[cfg(test)]
-#[path = "packing_regression_tests.rs"]
 mod regression_tests;
 
 fn compatible_chiplet_owners<'a>(

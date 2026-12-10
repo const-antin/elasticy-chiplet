@@ -36,8 +36,7 @@ def run_fixture(tmp_path):
     source.write_text('AddressStreamCfg{ direction: tagged Write {input_idx: 0}, '
                       'start: tagged Self, shape: vecFromListPad('
                       'Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Cons(1, Cons(2, Nil)))))))), 0), '
-                      'stride: unused, file_path_id: 3858, scalar_metadata: False, '
-                      'ragged: vecFromListPad(replicate(False), False), ragged_extents: unused }\n')
+                      'stride: unused, file_path_id: 3858, scalar_metadata: False }\n')
     nodes = [dict(index=i, location_acknowledged=True, configs_written=5350,
                   last_status=3, start_cycle=6000, simulated_cycles=6120,
                   sent=1, received=1) for i in range(64)]

@@ -171,11 +171,6 @@ pub const NUM_THREADS: usize = 2;
 /// `ReconfigFragmentBits` — payload width of a reconfig fragment.
 pub const RECONFIG_FRAGMENT_BITS: usize = 8;
 
-/// Ragged regfile geometry.
-pub const NUM_RAGGED_STREAM_IDS: usize = 32;
-pub const RAGGED_ENTRIES: usize = 64;
-pub const RAGGED_WIDTH: usize = 16;
-
 /// SelectGen regfile geometry.
 pub const NUM_SELECTGEN_STREAM_IDS: usize = 32;
 pub const SELECTGEN_ENTRIES: usize = 128;

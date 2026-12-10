@@ -36,7 +36,7 @@ endfunction
 
 // IO 0: read activations, parallelize to 2 PMUs (id 0, 1)
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(4, Cons(0, Cons(1, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(4, Cons(0, Cons(1, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 0}),
     mu1: tagged Valid (tagged Tag_Parallelize ParallelizeConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid), par_factor: 2, grid_rows: 4, grid_cols: 4 }),
     mu2: tagged Invalid,
     mu3: tagged Invalid,
@@ -49,7 +49,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
 
 // IO 1: read weights (no parallelize, single target to PMU 2)
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(1, Cons(4, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 1, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(1, Cons(4, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 1}),
     mu1: tagged Invalid,
     mu2: tagged Invalid,
     mu3: tagged Invalid,

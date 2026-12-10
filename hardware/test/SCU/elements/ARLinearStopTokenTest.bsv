@@ -38,9 +38,7 @@ module mkARLinearStopTokenTest(Empty);
         out_shape: out_shape_v,
         stride: stride_v,
         transposed: True,
-        file_path_id: fromInteger(3),
-        ragged: replicate(False), ragged_file_path_id: -1,
-        ragged_file_path_id: -1
+        file_path_id: fromInteger(3)
     };
 
     Bit#(4) stage_position = 3;

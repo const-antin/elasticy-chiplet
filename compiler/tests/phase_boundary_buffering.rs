@@ -74,10 +74,7 @@ fn ordinary_buffer_reuse_requires_proven_whole_stream_framing() {
     nodes[2].as_any_mut().downcast_mut::<Bufferize>().unwrap().size_hint = Some(40);
     assert!(!pmu_holds_whole_stream(&nodes, 2), "contradictory chunk size is not proof");
     nodes[2].as_any_mut().downcast_mut::<Bufferize>().unwrap().size_hint = Some(320);
-    nodes[0].as_any_mut().downcast_mut::<AddressReader>().unwrap().ragged = vec![true, false, false];
-    assert!(!pmu_holds_whole_stream(&nodes, 2), "dynamic reader framing is not proof");
     let reader = nodes[0].as_any_mut().downcast_mut::<AddressReader>().unwrap();
-    reader.ragged.clear();
     reader.out_shape_tiled = vec![SymTileDim::Static(32), SymTileDim::Static(32)];
     nodes[2].as_any_mut().downcast_mut::<Bufferize>().unwrap().size_hint = Some(1024);
     assert!(!pmu_holds_whole_stream(&nodes, 2), "whole-stream chunk leaves no allocator slack");

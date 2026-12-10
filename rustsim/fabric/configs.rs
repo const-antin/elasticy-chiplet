@@ -1178,27 +1178,16 @@ frag_enum_variants!(ReconfigurableMemoryUnitConfig {
 /// `Scalar` is `sum(idx[d] * stride[d])`, and its stop token counts how many
 /// trailing active dimensions are simultaneously on their last index (1 =
 /// innermost dim closing, 2 = next dim out also closing, ...).
-///
-/// `ragged[d]`, when set, overrides dimension `d`'s extent per the *previous*
-/// active dimension's current index, via `ragged_extents[d]` — a simplified,
-/// Rust-native stand-in for BSV's runtime-loaded per-stream-id ragged-extent
-/// regfile (`NUM_RAGGED_STREAM_IDS`/`RAGGED_ENTRIES`/`RAGGED_WIDTH`): the table
-/// is supplied directly in the config rather than loaded into shared hardware
-/// state, since this port has no separate "compiler load a regfile" step.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ArLinearConfig {
     pub output_idx: usize,
     pub out_shape: [u32; 8],
     pub stride: [i64; 8],
-    pub ragged: [bool; 8],
-    pub ragged_extents: [Option<Vec<u32>>; 8],
 }
 frag_struct!(ArLinearConfig {
     output_idx,
     out_shape,
-    stride,
-    ragged,
-    ragged_extents
+    stride
 });
 
 /// `AW_LinearCfg` — the dual sink: drains exactly `Π(tensor_shape)` elements
@@ -1396,11 +1385,7 @@ mod fragment_codec_tests {
     }
 
     #[test]
-    fn ar_linear_config_with_ragged_extents_roundtrips() {
-        let mut ragged_extents: [Option<Vec<u32>>; 8] = Default::default();
-        ragged_extents[1] = Some(vec![1, 3, 5]);
-        let mut ragged = [false; 8];
-        ragged[1] = true;
+    fn ar_linear_config_roundtrips() {
         let mut out_shape = [0u32; 8];
         out_shape[0] = 2;
         out_shape[1] = 3;
@@ -1411,8 +1396,6 @@ mod fragment_codec_tests {
             output_idx: 5,
             out_shape,
             stride,
-            ragged,
-            ragged_extents,
         });
     }
 

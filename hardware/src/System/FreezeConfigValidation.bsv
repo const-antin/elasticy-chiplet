@@ -16,7 +16,6 @@ function Bool validFreezeIO(Maybe#(ReconfigurableIOUnitConfig) cfg);
                 if (normalized matches tagged Valid .n) begin
                     valid = valid && n.bits_per_beat > 0 && n.bits_per_beat <= 4096 && (n.bits_per_beat & 7) == 0;
                     valid = valid && (!n.transposed || n.bits_per_beat == 4096);
-                    for (Integer d=0;d<8;d=d+1) valid = valid && !n.ragged[d];
                     match {.ins,.outs} = decodeIOUnitIndices(tagged Tag_AddressStream n);
                     for (Integer i=0;i<valueOf(NUM_PORTS);i=i+1)
                         for (Integer j=i+1;j<valueOf(NUM_PORTS);j=j+1)

@@ -282,9 +282,6 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         if(present[d.order]==1) $fatal(1,"duplicate prefetch order");
         if(!addressStreamReads(d.stream))
             $fatal(1,"prefetch issue requires a read");
-        for(Integer n=0;n<7;n=n+1)
-            if(d.stream.ragged[n] && d.stream.shape[n]>64) $fatal(1,"prefetch ragged index exceeds table");
-        if(addressStreamRagged(d.stream)) preparation.enq(d.order);
         if(d.stream.bits_per_beat==0 || d.stream.bits_per_beat>fromInteger(valueOf(SizeOf#(Tile))))
             $fatal(1,"invalid prefetch useful width");
         if(d.stream.transposed && d.stream.bits_per_beat!=fromInteger(valueOf(SizeOf#(Tile))))

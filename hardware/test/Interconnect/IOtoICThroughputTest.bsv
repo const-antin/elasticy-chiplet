@@ -108,8 +108,7 @@ module mkIOtoICThroughputTest(Empty);
             tensor_shape: vecFromListPad(Cons(fromInteger(valueOf(NUM_TILES)), Nil), 0),
             out_shape: vecFromListPad(Cons(fromInteger(valueOf(NUM_TILES)), Nil), 0),
             stride: vecFromListPad(Cons(1, Nil), 0),
-            transposed: False, file_path_id: 0,
-            ragged: vecFromListPad(Cons(False, Nil), False)
+            transposed: False, file_path_id: 0
         }),
         mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
         id: StreamID { id: 0, compute_type: ComputeType_IO },
@@ -236,8 +235,7 @@ module mkIOtoICToPMUThroughputTest(Empty);
             tensor_shape: vecFromListPad(Cons(fromInteger(valueOf(NUM_TILES)), Nil), 0),
             out_shape: vecFromListPad(Cons(fromInteger(valueOf(NUM_TILES)), Nil), 0),
             stride: vecFromListPad(Cons(1, Nil), 0),
-            transposed: False, file_path_id: 0,
-            ragged: vecFromListPad(Cons(False, Nil), False)
+            transposed: False, file_path_id: 0
         }),
         mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
         id: StreamID { id: 0, compute_type: ComputeType_IO },

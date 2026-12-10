@@ -58,37 +58,6 @@ function ActionValue#(Maybe#(AddressStreamCfg)) resolveAddressStreamConfig(Recon
         endcase;
         if (!isValid(result) && !literal)
             $fatal(1, "Invalid or unrepresentable legacy address configuration");
-        `ifndef SYNTHESIS
-        if (oldCfg matches tagged Tag_AR_Linear .x &&& x.ragged_file_path_id >= 0 &&& result matches tagged Valid .initialCfg) begin
-            AddressStreamCfg c = initialCfg;
-            let f <- openAddressImage(x.ragged_file_path_id, False);
-            // Keep each entry's EOF predicate independent. Accumulating an
-            // eof flag across this unrolled loop makes full IO elaboration
-            // spend minutes comparing nested predicates. Repeated fgetc at
-            // EOF returns -1 and leaves the remaining default extents intact.
-            for (Integer i=0; i<64; i=i+1) begin
-                Bit#(32) value = 0;
-                Int#(32) ch <- $fgetc(f);
-                if (ch != -1) begin
-                    for (Integer k=0; k<8; k=k+1) begin
-                        if (k != 0) ch <- $fgetc(f);
-                        if (!((ch>=48 && ch<=57)||(ch>=65 && ch<=70)||(ch>=97 && ch<=102)))
-                            $fatal(1, "Malformed ragged extent hex");
-                        Bit#(4) digit = truncate(pack(ch<=57 ? ch-48 : (ch<=70 ? ch-55 : ch-87)));
-                        value = (value << 4) | zeroExtend(digit);
-                    end
-                    Int#(32) newline <- $fgetc(f);
-                    if (newline == 13) newline <- $fgetc(f);
-                    if (newline != 10 && newline != -1) $fatal(1, "Malformed ragged extent line");
-`ifndef RTL_FREEZE
-                    c.ragged_extents[i] = unpack(value);
-`endif
-                end
-            end
-            $fclose(f);
-            result = tagged Valid c;
-        end
-        `endif
         return result;
     endactionvalue
 endfunction

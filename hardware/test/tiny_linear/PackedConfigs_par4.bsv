@@ -36,7 +36,7 @@ endfunction
 
 // IO 0: read data, parallelize to 4 PMUs
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(4, Cons(0, Cons(1, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(1, Cons(1, Nil)))), 0), out_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(1, Cons(1, Nil))))), 0), stride: vecFromListPad(Cons(4, Cons(0, Cons(1, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 0}),
     mu1: tagged Valid (tagged Tag_Parallelize ParallelizeConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Cons(tagged Valid 2, Cons(tagged Valid 3, Nil)))), tagged Invalid), par_factor: 4, grid_rows: 4, grid_cols: 4 }),
     mu2: tagged Invalid,
     mu3: tagged Invalid,

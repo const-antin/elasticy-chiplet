@@ -787,8 +787,6 @@ Vector#(8, UInt#(32)) out_shape;
 Vector#(8, UInt#(32)) stride;
 Bool transposed;
 Int#(32) file_path_id;
-Vector#(8, Bool) ragged;
-Int#(32) ragged_file_path_id;
 } AR_LinearCfg deriving (Bits, FShow, Eq);
 // Emits `count` copies of a config-literal Tile, followed by an end token.
 // Used for compile-time metadata such as a Scan trip count without memory
@@ -861,10 +859,6 @@ typedef struct {
     Bool scalar_metadata;
     Bool transposed;
     Int#(32) file_path_id;
-    Vector#(8, Bool) ragged;
-`ifndef RTL_FREEZE
-    Vector#(64, UInt#(32)) ragged_extents;
-`endif
     Maybe#(StopToken) write_advance_rank;
 } AddressStreamCfg deriving (Bits, FShow, Eq);
 
@@ -872,18 +866,9 @@ function AddressStreamCfg defaultAddressStreamCfg();
     return AddressStreamCfg {direction: tagged Read {output_idx: 0},
         start: tagged Self, shape: replicate(0), stride: replicate(0),
         base: 0, bits_per_beat: fromInteger(valueOf(SizeOf#(Tile))),
-        scalar_metadata: False, transposed: False, file_path_id: 0, ragged: replicate(False),
-`ifndef RTL_FREEZE
-        ragged_extents: genWith(addressStreamDefaultExtent),
-`endif
+        scalar_metadata: False, transposed: False, file_path_id: 0,
         write_advance_rank: tagged Invalid};
 endfunction
-
-`ifndef RTL_FREEZE
-function UInt#(32) addressStreamDefaultExtent(Integer i);
-    return fromInteger(i+1);
-endfunction
-`endif
 
 function Bool addressStreamReads(AddressStreamCfg cfg);
     return case (cfg.direction) matches
@@ -963,7 +948,6 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
             for (Integer d=0; d<8; d=d+1) begin
                 c.stride[d] = zeroExtend(x.stride[d])*bytes;
             end
-            c.ragged = x.ragged;
             c.transposed = x.transposed; c.file_path_id = x.file_path_id;
         end
         tagged Tag_AR_Dynamic .x: begin
@@ -1048,9 +1032,6 @@ function Maybe#(AddressStreamCfg) normalizeAddressStreamCfg(ReconfigurableIOUnit
         end
         default: supported = False;
     endcase
-`ifdef RTL_FREEZE
-    for (Integer d=0; d<8; d=d+1) supported = supported && !c.ragged[d];
-`endif
     return supported ? tagged Valid c : tagged Invalid;
 endfunction
 

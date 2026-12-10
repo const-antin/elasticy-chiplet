@@ -20,9 +20,6 @@ pub struct AddressStream {
     pub tensor_reader: bool,
     /// Control sources preserve shape-derived stops but carry no tile boundary.
     pub scalar_metadata: bool,
-    pub ragged: Vec<bool>,
-    pub ragged_file: i32,
-    pub ragged_extents: Option<Vec<u32>>,
     pub write_advance_rank: Option<usize>,
 }
 
@@ -61,8 +58,8 @@ fn dims(ds: &[SymTileDim]) -> Vec<usize> {
         .map(|d| match d {
             SymTileDim::Static(v) => *v,
             // Match the established BSV specialization of a dynamic invocation
-            // placeholder to one. Runtime KV lengths live in start.KV, and ragged
-            // extents in the embedded table, not in this static shape vector.
+            // placeholder to one. Runtime KV lengths live in start.KV, not in
+            // this static shape vector.
             SymTileDim::Dynamic(_) => 1,
         })
         .collect()
@@ -147,9 +144,6 @@ pub fn collect(
             file: 0,
             tensor_reader: matches!(kind, IoNode::Linear(_) | IoNode::Dynamic(_) | IoNode::Random(_) | IoNode::KvRead(_)),
             scalar_metadata: matches!(kind, IoNode::Select(_)),
-            ragged: vec![],
-            ragged_file: -1,
-            ragged_extents: None,
             write_advance_rank: None,
         };
         let read = |p| format!("tagged Read {{output_idx: {p}}}");
@@ -174,8 +168,6 @@ pub fn collect(
                 );
                 c.transposed = ar.transposed_read;
                 c.file = ar.file_path_id.try_into().unwrap();
-                c.ragged = ar.ragged.clone();
-                c.ragged_file = ar.ragged_file_path_id;
             }
             IoNode::Dynamic(ar) => {
                 let (output_idx, pulse_in_idx, trigger_rank) =
@@ -339,10 +331,6 @@ pub fn collect(
             c.shape.iter().all(|&d| u32::try_from(d).is_ok()),
             "AddressStream extent exceeds UInt32"
         );
-        assert!(
-            c.ragged.is_empty() || c.ragged.len() == c.shape.len(),
-            "AddressStream ragged rank mismatch"
-        );
         validate_transpose(c.transposed, &tile, hardware_tile);
         result.insert(n.get_id(), BsvIo::Stream(c));
     }
@@ -383,9 +371,6 @@ fn align_reader_axes(c: &mut AddressStream, tensor: &[usize]) {
         "reader has unmatched non-singleton storage axes"
     );
     for d in removable {
-        if c.ragged.len() == c.stride.len() {
-            c.ragged.remove(d);
-        }
         c.stride.remove(d);
     }
 }
@@ -415,9 +400,6 @@ fn preserve_declared_linear_rank(c: &mut AddressStream, declared: Option<&[SymTi
         declared, c.shape);
     c.shape.splice(0..0, std::iter::repeat(1).take(extra));
     c.stride.splice(0..0, std::iter::repeat("0".to_string()).take(extra));
-    if !c.ragged.is_empty() {
-        c.ragged.splice(0..0, std::iter::repeat(false).take(extra));
-    }
 }
 
 fn validate_transpose(transposed: bool, tile: &[usize], hardware_tile: usize) {
@@ -476,10 +458,6 @@ pub(crate) mod tests {
         ar.stride_tiled = sym(&[3, 3, 1]);
         ar.par_offset = 1;
         ar.transposed_read = true;
-        let mut ragged = ar.clone();
-        ragged.id = nodes::next_id();
-        ragged.ragged = vec![true, false, false];
-        ragged.ragged_file_path_id = 77;
         let mut dyn_ar = nodes::AddressReaderRef::new(edge(), edge(), 11, 2, Scalar::FP32(0.));
         dyn_ar.tile_size = Some(tile());
         dyn_ar.tensor_shape_tiled = sym(&[1, 2, 3]);
@@ -563,7 +541,6 @@ pub(crate) mod tests {
         );
         let graph: Vec<Box<dyn Node>> = vec![
             Box::new(ar),
-            Box::new(ragged),
             Box::new(dyn_ar),
             random,
             Box::new(aw),
@@ -588,14 +565,7 @@ pub(crate) mod tests {
             })
             .collect();
         let ids: Vec<_> = (0..graph.len()).collect();
-        let mut lowered = collect(&graph, &ids, &outputs, &inputs, &HashMap::new(), 0, 16);
-        embed_ragged_extents(
-            &mut lowered,
-            &HashMap::from([(
-                77,
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsv/ragged.hex"),
-            )]),
-        );
+        let lowered = collect(&graph, &ids, &outputs, &inputs, &HashMap::new(), 0, 16);
         graph.iter().map(|n| lowered[&n.get_id()].clone()).collect()
     }
 
@@ -607,7 +577,7 @@ pub(crate) mod tests {
         for (index, (before, after)) in original.iter().zip(&mocked).enumerate() {
             let mut expected = before.clone();
             if let BsvIo::Stream(c) = &mut expected {
-                if [0, 1, 2, 3, 9].contains(&index) { c.file = -1; }
+                if [0, 1, 2, 8].contains(&index) { c.file = -1; }
             }
             assert_eq!(format!("{after:?}"), format!("{expected:?}"), "fixture {index}");
         }
@@ -656,15 +626,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn linear_declared_rank_shifts_ragged_flags_without_inventing_axes() {
-        let BsvIo::Stream(mut c) = fixtures().remove(1) else { panic!() };
+    fn linear_declared_rank_shifts_strides_without_inventing_axes() {
+        let BsvIo::Stream(mut c) = fixtures().remove(0) else { panic!() };
         let original = c.clone();
         preserve_declared_linear_rank(&mut c, None);
         assert_eq!(c.shape, original.shape);
         preserve_declared_linear_rank(&mut c, Some(&sym(&[2, 1, 3])));
         assert_eq!(c.shape, original.shape);
         preserve_declared_linear_rank(&mut c, Some(&sym(&[1, 2, 1, 3])));
-        assert_eq!(c.ragged, [false, true, false, false]);
+        assert_eq!(c.shape, [1, 2, 1, 3]);
         assert_eq!(c.stride[1..], original.stride);
     }
 
@@ -692,33 +662,28 @@ pub(crate) mod tests {
         );
         assert_eq!(cs[0].bits, "fromInteger(256 * valueOf(SizeOf#(Scalar)))");
         assert!(cs[0].transposed);
-        assert_eq!(cs[1].ragged, [true, false, false]);
-        assert_eq!(cs[2].shape, [1, 2, 3]); // real leading singleton retained
-        assert!(cs[2].start.contains("input_idx: 0, trigger_rank: 2"));
-        assert_eq!(cs[3].base, "4096"); // already bytes, not file lines
-        assert_eq!(cs[3].shape, [3, 2]);
-        assert!(cs[3].start.contains("scale: (6 * fromInteger"));
-        assert_eq!(cs[4].direction, "tagged Write {input_idx: 0}");
-        assert_eq!(cs[5].base, "1099511627776"); // no legacy i32 narrowing
-        assert!(cs[5].start.contains("input_idx: 1"));
-        assert_eq!(cs[6].shape, [2, 1, 2, 3]); // physical shape from 32x48 / 16
-        assert_eq!(cs[6].stride, ["(1 * 16)", "(1 * 16)", "0", "0"]);
-        assert_eq!(cs[7].shape, [1, 3]); // metadata preserves scalar graph rank
-        assert!(cs[8].shape.is_empty()); // actual scalar, one beat
-        assert_eq!(cs[7].bits, "32");
-        assert_eq!(cs[9].shape, [1, 2, 3]);
-        assert!(cs[9].start.contains("row_stride: (32 * (6 * fromInteger"));
-        assert_eq!(cs[10].base, "16384");
-        assert_eq!(cs[10].shape, [4, 2, 3]); // 24 beats, not four
-        assert_eq!(cs[10].stride[0], "2048");
-        assert!(cs[10]
+        assert_eq!(cs[1].shape, [1, 2, 3]); // real leading singleton retained
+        assert!(cs[1].start.contains("input_idx: 0, trigger_rank: 2"));
+        assert_eq!(cs[2].base, "4096"); // already bytes, not file lines
+        assert_eq!(cs[2].shape, [3, 2]);
+        assert!(cs[2].start.contains("scale: (6 * fromInteger"));
+        assert_eq!(cs[3].direction, "tagged Write {input_idx: 0}");
+        assert_eq!(cs[4].base, "1099511627776"); // no legacy i32 narrowing
+        assert!(cs[4].start.contains("input_idx: 1"));
+        assert_eq!(cs[5].shape, [2, 1, 2, 3]); // physical shape from 32x48 / 16
+        assert_eq!(cs[5].stride, ["(1 * 16)", "(1 * 16)", "0", "0"]);
+        assert_eq!(cs[6].shape, [1, 3]); // metadata preserves scalar graph rank
+        assert!(cs[7].shape.is_empty()); // actual scalar, one beat
+        assert_eq!(cs[6].bits, "32");
+        assert_eq!(cs[8].shape, [1, 2, 3]);
+        assert!(cs[8].start.contains("row_stride: (32 * (6 * fromInteger"));
+        assert_eq!(cs[9].base, "16384");
+        assert_eq!(cs[9].shape, [4, 2, 3]); // 24 beats, not four
+        assert_eq!(cs[9].stride[0], "2048");
+        assert!(cs[9]
             .start
             .contains("row_stride: (65536 * (6 * fromInteger"));
-        assert!(cs[10].start.contains("position_stride: (6 * fromInteger"));
-        assert_eq!(
-            &cs[1].ragged_extents.as_ref().unwrap()[..4],
-            &[0, 3, u32::MAX, 4]
-        );
+        assert!(cs[9].start.contains("position_stride: (6 * fromInteger"));
     }
 
     #[test]
@@ -757,7 +722,7 @@ pub(crate) mod tests {
         // Ordinary RandomAddressReader remains unmerged; only a reference
         // read inherits the stop ranks of its triggering tensor stream.
         let fs = fixtures();
-        let BsvIo::Stream(random) = &fs[3] else { panic!("expected random stream"); };
+        let BsvIo::Stream(random) = &fs[2] else { panic!("expected random stream"); };
         assert!(random.start.starts_with("tagged Address {"));
     }
 
@@ -865,7 +830,6 @@ pub(crate) mod tests {
         ar.tensor_shape_tiled = sym(&[1, 1]);
         ar.out_shape_tiled = sym(&[1, 1]);
         ar.stride_tiled = sym(&[1, 1]);
-        ar.ragged = vec![false, false];
         ar.transposed_read = true;
         ar.meta.parallel_factor = 2;
         let lowered = crate::compiler::passes::downtiler::Downtiler::downtile(
@@ -894,65 +858,5 @@ pub(crate) mod tests {
     #[should_panic(expected = "narrow transposed beat")]
     fn unified_address_stream_rejects_lossy_narrow_transpose() {
         validate_transpose(true, &[16, 1], 16);
-    }
-}
-
-/// Resolve file IDs at generation time; the hardware never opens a ragged file.
-/// The mapping is explicit because graph nodes contain IDs, not host paths.
-pub fn embed_ragged_extents(
-    configs: &mut HashMap<usize, BsvIo>,
-    files: &HashMap<i32, std::path::PathBuf>,
-) {
-    for cfg in configs.values_mut() {
-        let BsvIo::Stream(c) = cfg else { continue };
-        if c.ragged_file < 0 {
-            continue;
-        }
-        let path = files.get(&c.ragged_file).unwrap_or_else(|| {
-            panic!(
-                "ragged file ID {} is unbound; set HWSIM_RAGGED_FILES to a JSON ID-to-path object",
-                c.ragged_file
-            )
-        });
-        let contents = std::fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("ragged file {}: {e}", path.display()));
-        c.ragged_extents = Some(parse_ragged_hex(&contents));
-    }
-}
-
-fn parse_ragged_hex(contents: &str) -> Vec<u32> {
-    let mut entries = Vec::new();
-    for line in contents.lines() {
-        let line = line.split("//").next().unwrap().split('#').next().unwrap();
-        for word in line.split_whitespace() {
-            entries.push(
-                u32::from_str_radix(word.strip_prefix("0x").unwrap_or(word), 16).unwrap_or_else(
-                    |_| panic!("ragged extent is not an unsigned 32-bit hex word: {word}"),
-                ),
-            );
-        }
-    }
-    assert!(
-        !entries.is_empty() && entries.len() <= 64,
-        "ragged extent table must contain 1..=64 entries"
-    );
-    // Same i+1 defaults as Configs.bsv for unspecified entries.
-    entries.extend((entries.len()..64).map(|i| (i + 1) as u32));
-    entries
-}
-
-#[cfg(test)]
-mod ragged_tests {
-    use super::*;
-    #[test]
-    fn unified_address_stream_embeds_unsigned_ragged_hex() {
-        let values = parse_ragged_hex("00000000\n00000003 // extent\nffffffff\n");
-        assert_eq!(&values[..4], &[0, 3, u32::MAX, 4]);
-        assert_eq!(values.len(), 64);
-    }
-    #[test]
-    #[should_panic(expected = "unsigned 32-bit")]
-    fn unified_address_stream_rejects_ragged_overflow() {
-        parse_ragged_hex("100000000");
     }
 }

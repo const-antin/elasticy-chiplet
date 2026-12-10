@@ -59,24 +59,7 @@ module mkAddressStreamFileTest(Empty);
         action
             if (replies.first != 'hdeadbeef00112233445566778899aabb) $fatal(1, "selector high bits lost");
             replies.deq;
-        endaction
-        action
-            let f <- $fopen("125.hex", "w");
-            $fwrite(f, "00000003\n00000001\n");
-            $fclose(f);
-        endaction
-        action
-            Vector#(8, Bool) ragged = replicate(False); ragged[0] = True;
-            ReconfigurableIOUnitConfig legacy = tagged Tag_AR_Linear AR_LinearCfg {
-                output_idx: 0, tensor_shape: replicate(0), out_shape: replicate(0), stride: replicate(0),
-                transposed: False, file_path_id: -1, ragged: ragged, ragged_file_path_id: 125};
-            let resolved <- resolveAddressStreamConfig(legacy);
-            if (!isValid(resolved) || fromMaybe(?, resolved).ragged_extents[0] != 3 || fromMaybe(?, resolved).ragged_extents[1] != 1)
-                $fatal(1, "legacy ragged file ignored");
-            for (Integer i=2; i<64; i=i+1)
-                if (fromMaybe(?, resolved).ragged_extents[i] != fromInteger(i+1))
-                    $fatal(1, "legacy ragged EOF changed default extent %0d", i);
-            $display("PASS AddressStreamFile addressed read/write/selector width/ragged table");
+            $display("PASS AddressStreamFile addressed read/write/selector width");
         endaction
     endseq);
 endmodule

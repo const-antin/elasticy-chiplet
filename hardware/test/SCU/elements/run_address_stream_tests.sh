@@ -9,7 +9,7 @@ bsc -cpp -Xcpp -Wno-invalid-pp-token -u -sim -steps-warn-interval 1000000 \
   -bdir "$address_build" -simdir "$address_build" -info-dir "$address_build" \
   -p "$address_paths" test/SCU/elements/AddressStreamTest.bsv >"$address_build/compile.log" 2>&1 || { cat "$address_build/compile.log"; exit 1; }
 address_failed=0
-for address_top in mkAddressStreamTest mkAddressStreamModesTest mkAddressStreamConfigTest mkAddressStreamInvalidBitsTest mkAddressStreamControlEOFTest mkAddressStreamStopUnderflowTest mkAddressStreamPrematureEOFTest mkAddressStreamAddressOverflowTest mkAddressStreamExcessWriteTest mkAddressStreamRaggedLogicalTest mkAddressStreamRaggedPulseTest mkAddressStreamRaggedKVTest mkAddressStreamNestedRaggedTest mkAddressStreamNarrowTransposeTest mkAddressStreamEmptyRaggedReadTest mkAddressStreamEmptyRaggedWriteTest; do
+for address_top in mkAddressStreamTest mkAddressStreamModesTest mkAddressStreamConfigTest mkAddressStreamInvalidBitsTest mkAddressStreamControlEOFTest mkAddressStreamStopUnderflowTest mkAddressStreamPrematureEOFTest mkAddressStreamAddressOverflowTest mkAddressStreamExcessWriteTest mkAddressStreamNarrowTransposeTest; do
   bsc -sim -Xc++ -O0 -e "$address_top" -bdir "$address_build" -simdir "$address_build" \
     -o "$address_build/$address_top" >"$address_build/$address_top.link.log" 2>&1 || { cat "$address_build/$address_top.link.log"; exit 1; }
   "$address_build/$address_top" >"$address_build/$address_top.log" 2>&1 || true

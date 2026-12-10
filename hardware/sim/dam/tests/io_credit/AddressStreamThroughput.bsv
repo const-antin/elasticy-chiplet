@@ -66,7 +66,7 @@ import CommitIfc::*;
   if(mode==7)begin c.start=tagged Address{input_idx:0,scale:64};c.write_advance_rank=tagged Valid 1;end
   if(mode==2)c.start=tagged Address{input_idx:0,scale:8};
   if(mode==3 || mode==4)c.start=tagged KV{idx_in_idx:0,seq_len_in_idx:1,row_stride:64,position_stride:8,last_only:mode==4,trigger_rank:0};
-  if(mode==5)begin c.shape[6]=8;c.shape[7]=16;c.stride[6]=128;c.ragged[6]=True;c.ragged_extents=replicate(16);end
+  if(mode==5)begin c.shape[6]=8;c.shape[7]=16;c.stride[6]=128;end
   dut.set_config(tagged Valid c,sid);running<=True;
  endrule
  rule driveControls (running && controlled && controls<=commandCount);

@@ -1155,8 +1155,6 @@ mod tests {
                         s[0] = 1;
                         s
                     },
-                    ragged: [false; 8],
-                    ragged_extents: Default::default(),
                 })),
                 mu1: Some(Mu::Promote(crate::compiler::elasticy::configs::PromoteConfig {
                     input_idx: 0,

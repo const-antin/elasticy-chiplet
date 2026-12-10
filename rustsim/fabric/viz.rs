@@ -123,8 +123,6 @@ mod tests {
                     s[0] = 1;
                     s
                 },
-                ragged: [false; 8],
-                ragged_extents: Default::default(),
             })),
             mu1: Some(Mu::Printer(PrinterConfig { input_idx: 0 })),
             mu2: None,

@@ -36,7 +36,7 @@ class AddressImageTest(unittest.TestCase):
                 self.assertEqual((out/f'{file_id}.hex').read_text(), f'{file_id:08x}\n')
             self.assertFalse((out/'0.hex').exists(), 'ID 512 must not wrap to zero')
 
-    def test_existing_addressed_io_and_ragged_semantics(self):
+    def test_existing_addressed_io_semantics(self):
         bsc = os.environ.get('BSC') or shutil.which('bsc')
         for native_paths in [False, True]:
             with self.subTest(native_paths=native_paths), tempfile.TemporaryDirectory(prefix='dam-file-io-', dir='/tmp') as directory:
@@ -61,7 +61,7 @@ class AddressImageTest(unittest.TestCase):
                     result = subprocess.run(command, cwd=out, env=dict(os.environ, LC_ALL='C'),
                                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
                     self.assertEqual(result.returncode, 0, result.stdout[-12000:])
-                self.assertIn('PASS AddressStreamFile addressed read/write/selector width/ragged table', result.stdout)
+                self.assertIn('PASS AddressStreamFile addressed read/write/selector width', result.stdout)
 
 if __name__ == '__main__':
     unittest.main()

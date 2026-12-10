@@ -606,21 +606,11 @@ fn reader_table(file_path_id: i32, tensor_shape: &[usize]) -> Vec<i64> {
 
 pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
     let io_unit_cfg = match cfg {
-        IOCfg::ARLinear { output_idx, tensor_shape: _, out_shape, stride, transposed: _, file_path_id: _, ragged, ragged_file_path_id: _ } => {
+        IOCfg::ARLinear { output_idx, tensor_shape: _, out_shape, stride, transposed: _, file_path_id: _ } => {
             ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
                 output_idx: *output_idx as usize,
                 out_shape: sym_tile_dims_to_array(out_shape),
                 stride: sym_tile_dims_to_i64_array(stride),
-                ragged: {
-                    let mut arr = [false; 8];
-                    for (i, r) in ragged.iter().enumerate() {
-                        if i < 8 {
-                            arr[i] = *r;
-                        }
-                    }
-                    arr
-                },
-                ragged_extents: Default::default(),
             })
         }
         IOCfg::ARDynamic { output_idx, pulse_in_idx, tensor_shape: _, out_shape, stride, transposed: _, file_path_id: _, trigger_rank } => {

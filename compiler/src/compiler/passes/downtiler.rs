@@ -2319,8 +2319,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let mut result: Vec<Box<dyn Node>> = Vec::new();
         for par_idx in 0..pf {
             let mut my_reader = node.clone();
-            let orig_out_len = my_reader.out_shape_tiled.len();
-            let orig_tensor_len = my_reader.tensor_shape_tiled.len();
             my_reader.tile_size = Some(cropped.clone());
             (my_reader.out_shape_tiled, my_reader.tensor_shape_tiled) =
                 self.downtile_address_reader_shapes(
@@ -2328,14 +2326,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     &my_reader.tensor_shape_tiled,
                     &logical_tile,
                 );
-            let out_extra = my_reader.out_shape_tiled.len().saturating_sub(orig_out_len);
-            let tensor_extra = my_reader
-                .tensor_shape_tiled
-                .len()
-                .saturating_sub(orig_tensor_len);
-            my_reader
-                .ragged
-                .extend(vec![false; out_extra.max(tensor_extra)]);
             my_reader.stride_tiled = my_reader
                 .stride_tiled
                 .iter()
@@ -2375,12 +2365,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 my_reader.tensor_shape_tiled,
                 my_reader.out_shape_tiled,
                 my_reader.stride_tiled,
-                my_reader.ragged,
             ) = crate::compiler::passes::config_gen::config::normalize_ar_linear_shapes(
                 my_reader.tensor_shape_tiled,
                 my_reader.out_shape_tiled,
                 my_reader.stride_tiled,
-                my_reader.ragged,
             );
 
             for (k, orig_out) in orig_outputs.iter().enumerate() {

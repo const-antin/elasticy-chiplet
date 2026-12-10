@@ -111,9 +111,6 @@ pub fn export(
                 .ok_or_else(|| format!("No IO config for node {id}"))?;
             if let address_stream::BsvIo::Stream(c) = cfg {
                 metadata_io = c.scalar_metadata;
-                if c.ragged_file >= 0 {
-                    return Err(format!("Ragged file IO at node {id} is not supported yet"));
-                }
                 if c.file < 0 {
                     return Err(format!("IO node {id} has no real input/output file"));
                 }

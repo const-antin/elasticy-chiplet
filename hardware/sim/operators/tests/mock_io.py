@@ -24,7 +24,6 @@ def main():
  c_{i}.direction={direction}; c_{i}.start=tagged Self;
  c_{i}.shape[7]=8; c_{i}.stride[7]={bits//8};
  c_{i}.bits_per_beat={bits}; c_{i}.file_path_id={i}; c_{i}.scalar_metadata={'True' if metadata else 'False'};
- c_{i}.ragged_extents=genWith(addressStreamDefaultExtent);
  c_{i}.write_advance_rank=tagged Invalid;
  Maybe#(ReconfigurableIOUnitConfig) cfg_{i}=tagged Valid (tagged Tag_AddressStream c_{i});
  Bit#(16384) bits_{i}=zeroExtend(pack(cfg_{i}));

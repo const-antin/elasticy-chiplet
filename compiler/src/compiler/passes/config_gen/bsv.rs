@@ -339,17 +339,11 @@ pub(crate) fn emit_io_union(c: &super::address_stream::BsvIo) -> (String, bool) 
                 full.extend(items);
                 format!("vecFromListPad({}, {})", bsv_list(&full), zero)
             };
-            assert!(c.ragged_file < 0 || c.ragged_extents.is_some(),
-                "AddressStream ragged file {} needs an extent-table binding", c.ragged_file);
-            let extents = c.ragged_extents.as_ref().map(|values|
-                format!("vecFromListPad({}, 0)", bsv_list(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>())))
-                .unwrap_or_else(|| "genWith(addressStreamDefaultExtent)".into());
             let rank = c.write_advance_rank.map(|r| format!("tagged Valid {r}"))
                 .unwrap_or_else(|| "tagged Invalid".into());
-            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, scalar_metadata: {}, ragged: {}, ragged_extents: {}, write_advance_rank: {} }})",
+            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, scalar_metadata: {}, write_advance_rank: {} }})",
                 c.direction, c.start, pad(c.shape.iter().map(|d| d.to_string()).collect(), "0"),
-                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file, bsv_bool(c.scalar_metadata),
-                pad(c.ragged.iter().map(|&r| bsv_bool(r)).collect(), "False"), extents, rank),
+                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file, bsv_bool(c.scalar_metadata), rank),
              c.start == "tagged Self" && c.direction.starts_with("tagged Read"))
         }
     }
@@ -427,18 +421,13 @@ pub struct ConvertPackedToDynamicBluespecPass {
     pub tile_size: usize,
     pub name: String,
     pub channel_map: HashMap<ChannelID, i32>,
-    /// Host paths used only while embedding ragged extent tables into configs.
-    pub ragged_files: HashMap<i32, std::path::PathBuf>,
 }
 
 impl ConvertPackedToDynamicBluespecPass {
     pub fn new(tile_size: usize, name: String) -> Self {
         let gen_bsv_path = Path::new(&name);
         if !gen_bsv_path.exists() { std::fs::create_dir(gen_bsv_path).unwrap(); }
-        let ragged_files = std::env::var("HWSIM_RAGGED_FILES").ok().map(|json|
-            serde_json::from_str(&json).expect("HWSIM_RAGGED_FILES must be a JSON ID-to-path object"))
-            .unwrap_or_default();
-        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new(), ragged_files }
+        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
     }
 
     fn ensure_templates_exist(&self, templates: &[String]) {
@@ -757,7 +746,6 @@ impl ConvertPackedToDynamicBluespecPass {
             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, op_out, op_in);
             let comp_by = collect_compute_cfg_for_group(nodes, node_ids, op_out, op_in);
             let mut io_by = super::address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
-            super::address_stream::embed_ragged_extents(&mut io_by, &self.ragged_files);
             if std::env::var("HWSIM_BSV_MOCK_TENSOR_READERS").as_deref() == Ok("1") {
                 for io in io_by.values_mut() { super::address_stream::mock_tensor_reader(io); }
             }
@@ -1564,12 +1552,9 @@ module mkUnifiedAddressFixture(Empty);
         let linear = stream(fixture0());
         if (linear.base != bytes || linear.stride[5] != 3*bytes || linear.shape[5] != 2)
             $fatal(1, "linear byte/shape lowering");
-        let ragged = stream(fixture1());
-        if (!ragged.ragged[5] || ragged.ragged_extents[0] != 0 || ragged.ragged_extents[2] != maxBound)
-            $fatal(1, "unsigned embedded ragged table");
-        let randomWrite = stream(fixture5());
+        let randomWrite = stream(fixture4());
         if (randomWrite.base != 1099511627776) $fatal(1, "byte base narrowed");
-        let selector = stream(fixture6());
+        let selector = stream(fixture5());
         if (selector.shape[6] != 2 || selector.shape[7] != 3 || selector.bits_per_beat != 128)
             $fatal(1, "selector physical shape");
         // Two file words, six physical beats apiece: 0,0,0,0,0,0,
@@ -1585,15 +1570,15 @@ module mkUnifiedAddressFixture(Empty);
                 else begin pos[d] = pos[d]+1; carry = False; end
             end
         end
-        let metadata = stream(fixture7());
+        let metadata = stream(fixture6());
         if (metadata.shape[5] != 0 || metadata.shape[6] != 1 || metadata.shape[7] != 3 || metadata.bits_per_beat != 32)
             $fatal(1, "metadata scalar shape/width");
-        let kvRead = stream(fixture9());
+        let kvRead = stream(fixture8());
         if (kvRead.start matches tagged KV .k) begin
             if (k.row_stride != 32*6*bytes || k.position_stride != 6*bytes)
                 $fatal(1, "KV read logical tile units");
         end else $fatal(1, "KV read start");
-        let kvWrite = stream(fixture10());
+        let kvWrite = stream(fixture9());
         if (kvWrite.shape[5]*kvWrite.shape[6]*kvWrite.shape[7] != 24)
             $fatal(1, "KV write physical beat count");
         if (kvWrite.start matches tagged KV .k) begin
@@ -1619,8 +1604,8 @@ module mkUnifiedAddressFixture(Empty);
     endrule
     mkAutoFSM(seq
         await(checked);
-        selectorCore.set_config(tagged Valid stream(fixture6()), StreamID {id: 7, compute_type: ComputeType_IO});
-        writerCore.set_config(tagged Valid stream(fixture10()), StreamID {id: 8, compute_type: ComputeType_IO});
+        selectorCore.set_config(tagged Valid stream(fixture5()), StreamID {id: 7, compute_type: ComputeType_IO});
+        writerCore.set_config(tagged Valid stream(fixture9()), StreamID {id: 8, compute_type: ComputeType_IO});
         while(readBeat < 12) seq
             action
                 let req <- selectorCore.request.get;
