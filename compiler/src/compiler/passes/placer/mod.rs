@@ -9,12 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::compiler::graph::nodes::Node;
 use crate::compiler::passes::nodetype::NodeType;
 
-#[path = "chiplet_placer.rs"]
+#[path = "chiplet.rs"]
 mod chiplet_placer;
-#[path = "scan_placement.rs"]
 mod scan_placement;
 pub use scan_placement::{extract_scan_recurrences, apply_scan_refinement, ScanRecurrence};
-#[path = "scan_traffic.rs"]
 pub mod scan_traffic;
 
 // Re-export fabric types and functions for backward compatibility
@@ -462,7 +460,7 @@ fn proven_input_shape(nodes: &[Box<dyn Node>], channel: ChannelID,
 /// shape estimates and multi-chunk windows are deliberately not certificates.
 pub fn pmu_holds_whole_stream(nodes: &[Box<dyn Node>], nid: usize) -> bool {
     use crate::compiler::graph::nodes::Bufferize;
-    use crate::compiler::passes::codegen_config::STOP_TOKEN_MAX;
+    use crate::compiler::passes::config_gen::config::STOP_TOKEN_MAX;
     let Some(b) = nodes[nid].as_any().downcast_ref::<Bufferize>() else { return false; };
     if b.passthrough { return false; }
     if b.rank == STOP_TOKEN_MAX as usize { return true; }
@@ -3121,7 +3119,7 @@ mod tests {
 
     #[test]
     fn trace_volume_objective_prefers_verified_mamba_swap() {
-        let f: serde_json::Value = serde_json::from_str(include_str!("../../../tests/data/mamba_recurrence_volumes.json")).unwrap();
+        let f: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/data/mamba_recurrence_volumes.json")).unwrap();
         let positions: Vec<Vec<usize>> = serde_json::from_value(f["positions"].clone()).unwrap();
         let edges: Vec<Vec<u64>> = serde_json::from_value(f["edges"].clone()).unwrap();
         let groups: Vec<_> = positions.iter().map(|p| GroupInfo { id:p[0], tile_type:TileType::PMU, chiplet_placement:None }).collect();

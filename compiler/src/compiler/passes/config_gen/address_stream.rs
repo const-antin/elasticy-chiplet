@@ -1,5 +1,5 @@
 //! BSV-only IO lowering. The Rust simulator deliberately retains its IOCfg ABI.
-use super::codegen_config::scalar_to_bf16_bits;
+use super::config::scalar_to_bf16_bits;
 use crate::compiler::graph::{
     nodes::{self, Node},
     tile::SymTileDim,

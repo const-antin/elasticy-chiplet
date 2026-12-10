@@ -909,7 +909,7 @@ pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
             // check on the post-attention residual `ADD`, which corrupted
             // the downstream Bufferize/Accum reduction boundaries and
             // starved the MLP path (1-2 tiles where 16 were due).
-            (None, None) if crate::compiler::passes::codegen_config::map_is_matmul(m) => {
+            (None, None) if crate::compiler::passes::config_gen::config::map_is_matmul(m) => {
                 match (
                     descends_from_take_last(nodes, m.inputs[0]),
                     descends_from_take_last(nodes, m.inputs[1]),
@@ -2409,7 +2409,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 my_reader.out_shape_tiled,
                 my_reader.stride_tiled,
                 my_reader.ragged,
-            ) = crate::compiler::passes::codegen_config::normalize_ar_linear_shapes(
+            ) = crate::compiler::passes::config_gen::config::normalize_ar_linear_shapes(
                 my_reader.tensor_shape_tiled,
                 my_reader.out_shape_tiled,
                 my_reader.stride_tiled,

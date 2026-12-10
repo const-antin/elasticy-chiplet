@@ -4,7 +4,7 @@ use dam::channel::ChannelID;
 use crate::compiler::graph::nodes::Node;
 use crate::compiler::passes::nodetype::NodeType;
 use crate::compiler::passes::packing::node_to_nodetype;
-use crate::compiler::passes::codegen_config::internal_pmu_token_channels;
+use crate::compiler::passes::config_gen::config::internal_pmu_token_channels;
 
 /// COMM slots have independent four-port operators behind twelve external lanes.
 /// Metadata and collective nodes share the SAME ten physical slots.

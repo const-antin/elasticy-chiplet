@@ -1,4 +1,4 @@
-#[path = "chiplet_placer/parallel_local.rs"]
+#[path = "chiplet_parallel.rs"]
 mod parallel_local;
 use super::*;
 use crate::compiler::graph::nodes::ChipletPlacement;

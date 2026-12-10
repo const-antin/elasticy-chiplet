@@ -157,7 +157,7 @@ pub(crate) fn expanded_scan_fixture(kind: usize) -> NodeVec {
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
-    use crate::compiler::passes::{port_assignment,packed_codegen::ConvertPackedToDynamicBluespecPass};
+    use crate::compiler::passes::{port_assignment,config_gen::bsv::ConvertPackedToDynamicBluespecPass};
     #[test]
     fn scan_pmu_expanded_m_l_o_fit_real_four_lane_stages() {
         for kind in 0..3 {

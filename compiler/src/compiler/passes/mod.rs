@@ -1,8 +1,7 @@
 pub mod annotate_buffer_token_promotion;
 pub mod binarymap_to_append;
 pub mod broadcast_to_tree;
-pub mod bsv_address_stream;
-pub mod codegen_config;
+pub mod config_gen;
 pub mod contract_kv_cache;
 pub mod downtiler;
 pub mod eager_merge_to_tree;
@@ -18,8 +17,6 @@ pub mod io_prefetch;
 pub mod large_gemm;
 pub mod local_stream_ids;
 pub mod nodetype;
-pub mod operator_dfsim;
-pub mod packed_codegen;
 pub mod packing;
 pub mod partition_to_tree;
 pub mod placer;

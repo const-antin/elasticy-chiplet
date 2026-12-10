@@ -433,7 +433,7 @@ impl<'a> Problem<'a> {
                     // block the very passthrough FIFO needed by its producer.
                     // PMU credit loops are different: codegen folds them into
                     // the PMU's own controller, so they use no pipeline lane.
-                    let tokens = crate::compiler::passes::codegen_config::internal_pmu_token_channels(
+                    let tokens = crate::compiler::passes::config_gen::config::internal_pmu_token_channels(
                         self.ctx.graph,
                         &ordered,
                     );
@@ -564,7 +564,7 @@ impl<'a> Problem<'a> {
             }
             let mut cached = self.token_channels.borrow_mut();
             let channels = cached.entry(g.nodes.clone()).or_insert_with(||
-                crate::compiler::passes::codegen_config::internal_pmu_token_channels(
+                crate::compiler::passes::config_gen::config::internal_pmu_token_channels(
                     self.ctx.graph, &g.nodes));
             internal_tokens.extend(channels.iter().copied());
             for (stage, &n) in g.nodes.iter().enumerate() {
@@ -1185,7 +1185,7 @@ mod tests {
                 "feedback_out":layout.output_lanes[&feedback],"final_out":layout.output_lanes[&final_ch],
                 "outputs":layout.output_lanes.values().collect::<Vec<_>>()});
             std::fs::write(format!("{dir}/layout.json"),serde_json::to_string_pretty(&meta).unwrap()).unwrap();
-            let mut codegen=crate::compiler::passes::packed_codegen::ConvertPackedToDynamicBluespecPass::new(16,dir.clone());
+            let mut codegen=crate::compiler::passes::config_gen::bsv::ConvertPackedToDynamicBluespecPass::new(16,dir.clone());
             codegen.convert_to_bluespec(&nodes,&result.groups,&HashMap::from([(0,(0,0))]));
             let emitted=std::fs::read_to_string(format!("{dir}/PackedConfigs.bsv")).unwrap();
             assert!(emitted.contains("scan: tagged Valid ScanPMUConfig"));

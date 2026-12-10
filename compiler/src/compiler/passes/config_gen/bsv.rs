@@ -11,7 +11,7 @@ use crate::compiler::{
     graph::{nodes, nodes::Node},
     passes::nodetype::NodeType,
     passes::port_assignment,
-    passes::codegen_config::*,
+    passes::config_gen::config::*,
 };
 
 const MAX_PORTS: u32 = 4;
@@ -324,8 +324,8 @@ pub(crate) fn emit_compute_union(c: &ComputeCfg) -> String {
 }
 
 
-pub(crate) fn emit_io_union(c: &super::bsv_address_stream::BsvIo) -> (String, bool) {
-    use super::bsv_address_stream::BsvIo;
+pub(crate) fn emit_io_union(c: &super::address_stream::BsvIo) -> (String, bool) {
+    use super::address_stream::BsvIo;
     match c {
         BsvIo::Literal { output, value, count } => (
             format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: fromInteger({}), count: {} }})",
@@ -618,12 +618,12 @@ impl ConvertPackedToDynamicBluespecPass {
         // DAM node models compile with CHIPLET_SYSTEM, whose
         // MAX_STREAM_IDS_PER_TYPE defaults to 16; explicit overrides must
         // also be supplied to the hardware build as CHIPLET_STREAM_SLOTS.
-        let chiplet_mode = super::fabric::chiplet_mode_enabled()
-            || super::fabric::design_path().is_some();
+        let chiplet_mode = super::super::fabric::chiplet_mode_enabled()
+            || super::super::fabric::design_path().is_some();
         let stream_capacity = std::env::var("HWSIM_STREAM_SLOTS")
             .map(|s| s.parse::<u32>().expect("HWSIM_STREAM_SLOTS must be a positive integer"))
             .unwrap_or(if chiplet_mode { crate::compiler::elasticy::params::MAX_STREAM_IDS_PER_TYPE as u32 } else { 105 });
-        let local_sids = super::local_stream_ids::allocate_local_stream_ids(
+        let local_sids = super::super::local_stream_ids::allocate_local_stream_ids(
             groups.len(), placement, stream_capacity)
             .unwrap_or_else(|error| panic!("cannot emit scheduler stream IDs: {error}"));
         let global_to_typed_sid: HashMap<usize, u32> = local_sids.into_iter().enumerate().collect();
@@ -757,10 +757,10 @@ impl ConvertPackedToDynamicBluespecPass {
             let op_in=comm.as_ref().map(|c| &c.local_inputs).unwrap_or(&in_lane);
             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, op_out, op_in);
             let comp_by = collect_compute_cfg_for_group(nodes, node_ids, op_out, op_in);
-            let mut io_by = super::bsv_address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
-            super::bsv_address_stream::embed_ragged_extents(&mut io_by, &self.ragged_files);
+            let mut io_by = super::address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
+            super::address_stream::embed_ragged_extents(&mut io_by, &self.ragged_files);
             if std::env::var("HWSIM_BSV_MOCK_TENSOR_READERS").as_deref() == Ok("1") {
-                for io in io_by.values_mut() { super::bsv_address_stream::mock_tensor_reader(io); }
+                for io in io_by.values_mut() { super::address_stream::mock_tensor_reader(io); }
             }
             let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, op_out, op_in, sid);
             let mmu_by  = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
@@ -1249,7 +1249,7 @@ mod tests {
             let cfgs = collect_io_cfg_for_group(&nodes, &[0], &lanes,
                 &HashMap::new(), &HashMap::new(), 0);
             assert!(matches!(&cfgs[&nodes[0].get_id()], IOCfg::SG { is_meta: m, output_idx: 2, .. } if *m == is_meta));
-            let bsv_cfgs = super::super::bsv_address_stream::collect(&nodes, &[0], &lanes,
+            let bsv_cfgs = super::super::address_stream::collect(&nodes, &[0], &lanes,
                 &HashMap::new(), &HashMap::new(), 0, 16);
             let (bsv, is_source) = emit_io_union(&bsv_cfgs[&nodes[0].get_id()]);
             assert!(is_source);
@@ -1301,7 +1301,7 @@ mod tests {
 
     #[test]
     fn migrated_payload_operators_only_emit_compute_configs() {
-        use super::super::packing::node_to_nodetype;
+        use crate::compiler::passes::packing::node_to_nodetype;
         let input = ChannelID::new();
         let vector = ChannelID::new();
         let index = ChannelID::new();
@@ -1479,7 +1479,7 @@ mod tests {
 
     #[test]
     fn unified_address_stream_bsv_fixture() {
-        use super::super::bsv_address_stream::{tests::fixtures, BsvIo};
+        use super::super::address_stream::{tests::fixtures, BsvIo};
         let mut cases = fixtures();
         cases.push(BsvIo::Literal { output: 3, value: 7, count: 2 });
         let mut pkg = String::from("package UnifiedAddressFixture;\nimport Configs::*;\nimport Parameters::*;\nimport Vector::*;\nimport List::*;\nimport AddressStream::*;\nimport Types::*;\nimport GetPut::*;\nimport CommitIfc::*;\nimport FIFOF::*;\nimport StmtFSM::*;\n");
@@ -1503,7 +1503,7 @@ mod tests {
             let nodes = super::super::downtiler::Downtiler::downtile_heterogeneous(nodes, hardware);
             let outputs = nodes.iter().flat_map(|n| n.get_outputs().into_iter().map(|ch| (ch, 0))).collect();
             let inputs = nodes.iter().flat_map(|n| n.get_inputs().into_iter().enumerate().map(|(i,ch)| (ch, i as u32))).collect();
-            let configs = super::super::bsv_address_stream::collect(&nodes,
+            let configs = super::super::address_stream::collect(&nodes,
                 &(0..nodes.len()).collect::<Vec<_>>(), &outputs, &inputs, &HashMap::new(), 0, hardware);
             assert!(configs.len() >= 2, "real program must exercise multiple IO nodes");
             let mut configs: Vec<_> = configs.into_iter().collect();

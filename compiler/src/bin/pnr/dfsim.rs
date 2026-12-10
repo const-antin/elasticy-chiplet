@@ -115,7 +115,7 @@ pub fn run_dfsim_only(
                     .unwrap()
                     .join("operator-dfsim")
             });
-        compiler::compiler::passes::operator_dfsim::export(graph, &directory, hardware_tile_size)
+        compiler::compiler::passes::config_gen::operator_dfsim::export(graph, &directory, hardware_tile_size)
             .unwrap_or_else(|e| {
                 eprintln!("Hardware dfsim: {e}");
                 process::exit(1)

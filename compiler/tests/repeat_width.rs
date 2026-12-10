@@ -1,7 +1,7 @@
 use dam::channel::ChannelID;
 use compiler::compiler::{
     graph::nodes::{Bufferize, Node, RepeatStatic},
-    passes::codegen_config::token_loop_repeat_static_count,
+    passes::config_gen::config::token_loop_repeat_static_count,
 };
 
 #[test]

@@ -3913,7 +3913,7 @@ pub fn run_bluespec_codegen(
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
 ) {
-    use crate::compiler::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
+    use crate::compiler::passes::config_gen::bsv::ConvertPackedToDynamicBluespecPass;
 
     let empty = std::collections::HashMap::new();
     let placement = placement.unwrap_or(&empty);
@@ -6624,7 +6624,7 @@ mod test {
             let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
             if m.inputs.len() != 2 { continue }
             if m.st_from_input == Some(0) {
-                trusts_input_0.push(crate::compiler::passes::codegen_config::opcode_tok(
+                trusts_input_0.push(crate::compiler::passes::config_gen::config::opcode_tok(
                     &m.func.operations[0].0,
                 ));
             }
@@ -6687,7 +6687,7 @@ mod test {
         let mut seen = 0;
         for n in graph.iter() {
             let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
-            let is_matmul = crate::compiler::passes::codegen_config::map_is_matmul(m);
+            let is_matmul = crate::compiler::passes::config_gen::config::map_is_matmul(m);
             seen += 1;
             if is_matmul {
                 assert_eq!(
@@ -7035,7 +7035,7 @@ mod shuffle_tests {
     }
     use super::*;
     use crate::compiler::graph::{nodes::{Node, Shuffle as GraphShuffle}, tile::SymTileDim};
-    use crate::compiler::passes::{downtiler::{compute_select_channels, compute_token_channels}, codegen_config::{collect_pmu_cfg_for_group, PMUCfg}};
+    use crate::compiler::passes::{downtiler::{compute_select_channels, compute_token_channels}, config_gen::config::{collect_pmu_cfg_for_group, PMUCfg}};
 
     #[test]
     fn shuffle_bucket_conversions_parse_as_real_unary_ops() {
@@ -7050,7 +7050,7 @@ mod shuffle_tests {
             op(4, OpType::ConsumerContext(ConsumerContext { input_id: 3, dtype: mask, ..Default::default() })),
         ], ..Default::default() };
         let graph = parse_to_nodes_graph(&graph);
-        let ops: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).map(|n| crate::compiler::passes::codegen_config::opcode_tok(&n.func.operations[0].0)).collect();
+        let ops: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).map(|n| crate::compiler::passes::config_gen::config::opcode_tok(&n.func.operations[0].0)).collect();
         assert_eq!(ops, vec!["MULTIHOT_TO_U64", "U64_TO_MULTIHOT"]);
         let down = Downtiler::downtile_heterogeneous(graph, 16);
         for map in down.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()) {
@@ -7108,7 +7108,7 @@ mod shuffle_tests {
 mod topk_tests {
     use super::*;
     use step_perf_ir_proto::{operation::OpType, elemto_elem_func::ElemElemFn, data_type::Type, *};
-    use crate::compiler::passes::codegen_config::{collect_compute_cfg_for_group,ComputeCfg};
+    use crate::compiler::passes::config_gen::config::{collect_compute_cfg_for_group,ComputeCfg};
     use crate::compiler::passes::downtiler::compute_select_channels;
     /// Cross-language entry point used by scripts/test_topk_step_lowering.py.
     /// Require a real Python export; never substitute a hand-built graph here.

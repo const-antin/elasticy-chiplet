@@ -225,7 +225,7 @@ pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::passes::{packing::hardware_groups_for_chiplets, codegen_config::{collect_pmu_cfg_for_group, PMUCfg, DISABLED_PMU_TOKEN_PORT}, port_assignment};
+    use crate::compiler::passes::{packing::hardware_groups_for_chiplets, config_gen::config::{collect_pmu_cfg_for_group, PMUCfg, DISABLED_PMU_TOKEN_PORT}, port_assignment};
     fn fixture() -> (NodeVec, PackedGroups) {
         let ch=ChannelID::new();
         let mut reader=AddressReader::new_with_tile_size(ch, 0,

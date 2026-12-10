@@ -1,7 +1,7 @@
 use dam::channel::ChannelID;
 use compiler::compiler::{
     graph::nodes::{Flatten, Node},
-    passes::codegen_config::{collect_meta_cfg_for_group, MetaCfg},
+    passes::config_gen::config::{collect_meta_cfg_for_group, MetaCfg},
 };
 use std::collections::HashMap;
 

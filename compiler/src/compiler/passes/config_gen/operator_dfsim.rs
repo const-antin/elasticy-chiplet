@@ -1,5 +1,5 @@
 //! Export pre-pack graph nodes as independent real BSV operators. No placement.
-use super::{bsv_address_stream, codegen_config::*, packed_codegen::*};
+use super::{address_stream, bsv::*, config::*};
 use crate::compiler::graph::nodes::{self, Node};
 use serde_json::json;
 use std::{collections::HashMap, path::Path};
@@ -97,7 +97,7 @@ pub fn export(
             || node.as_any().is::<nodes::SelectGen>()
             || node.as_any().is::<nodes::Literal>()
         {
-            let configs = bsv_address_stream::collect(
+            let configs = address_stream::collect(
                 &nodes,
                 &ids,
                 &output_map,
@@ -109,7 +109,7 @@ pub fn export(
             let cfg = configs
                 .get(&id)
                 .ok_or_else(|| format!("No IO config for node {id}"))?;
-            if let bsv_address_stream::BsvIo::Stream(c) = cfg {
+            if let address_stream::BsvIo::Stream(c) = cfg {
                 metadata_io = c.scalar_metadata;
                 if c.ragged_file >= 0 {
                     return Err(format!("Ragged file IO at node {id} is not supported yet"));
@@ -169,7 +169,7 @@ pub fn export(
                 input_ports = vec![Some(channel(&ins[0])), None, Some(channel(&ins[1]))];
             }
             (
-                if matches!(cfg, bsv_address_stream::BsvIo::Literal { .. }) {
+                if matches!(cfg, address_stream::BsvIo::Literal { .. }) {
                     "Literal"
                 } else {
                     "AddressStream"

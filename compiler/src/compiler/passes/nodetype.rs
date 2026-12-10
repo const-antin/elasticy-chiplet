@@ -383,7 +383,7 @@ mod tests {
         use crate::compiler::elasticy::fabric_builder::string_to_opcode;
         use crate::compiler::elasticy::types::Tile;
         use crate::compiler::graph::function::{BaseOp, Operation, ValueType};
-        use crate::compiler::passes::codegen_config::opcode_tok;
+        use crate::compiler::passes::config_gen::config::opcode_tok;
 
         let v = |i| BaseOp::Variable(i, ValueType::Float);
         assert_eq!(opcode_tok(&Operation::Lt(v(0), v(1))), "LT_BF16");

@@ -32,7 +32,7 @@ use crate::compiler::elasticy::types::{Location, StreamID};
 use crate::compiler::graph::tile::SymTileDim;
 
 // Re-export config enums from the codegen_config module
-use crate::compiler::passes::codegen_config::{
+use crate::compiler::passes::config_gen::config::{
     MetaCfg, IOCfg, ComputeCfg, PMUCfg, MMUCfg, ParallelCfg,
 };
 use crate::compiler::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN, NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y};
@@ -455,7 +455,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 input_idx: *input_idx as usize,
             })
         }
-        // FilterLastTile/StepParallelize/StepDeparallelize are BSV-only meta-units (see codegen_config::MetaCfg
+        // FilterLastTile/StepParallelize/StepDeparallelize are BSV-only meta-units (see config_gen::config::MetaCfg
         // docs / packed_codegen.rs emit_meta_union); rustsim's
         // ReconfigurableMetaUnitConfig has no corresponding variant yet, so
         // fall back to a no-op Counter like the other BSV-only meta types
@@ -677,7 +677,7 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
             })
         }
         // KVRead/KVWrite are Phase 4 BSV-only IO units (see
-        // codegen_config::IOCfg docs / packed_codegen.rs emit_io_union);
+        // config_gen::config::IOCfg docs / packed_codegen.rs emit_io_union);
         // rustsim's ReconfigurableIoUnitConfig has no corresponding variant
         // yet, so fall back to a degenerate zero-shape reader/writer, the
         // IO-unit analog of the no-op Counter fallback used for BSV-only
@@ -1315,7 +1315,7 @@ pub fn build_simulation_from_graph(
     placement_pos: &HashMap<usize, Location>,
     trace_path: Option<&str>,
 ) -> SimulationWithTracer {
-    use crate::compiler::passes::codegen_config::{
+    use crate::compiler::passes::config_gen::config::{
         collect_meta_cfg_for_group, collect_io_cfg_for_group, collect_compute_cfg_for_group,
         collect_pmu_cfg_for_group, collect_mmu_cfg_for_group,
     };

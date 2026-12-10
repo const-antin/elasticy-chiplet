@@ -67,7 +67,7 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
 #[test]
 #[should_panic(expected = "Softplus hardware lowering is not implemented")]
 fn softplus_cannot_silently_codegen_as_unknown_opcode() {
-    use compiler::compiler::{graph::nodes::Map, passes::codegen_config::opcode_tok};
+    use compiler::compiler::{graph::nodes::Map, passes::config_gen::config::opcode_tok};
     let graph = compiler::simple_step_perf_parser::parse_to_nodes_graph(&softplus_program());
     let map = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     opcode_tok(&map.func.operations[0].0);
@@ -77,7 +77,7 @@ fn softplus_cannot_silently_codegen_as_unknown_opcode() {
 fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
     use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
         compiler::{graph::nodes::Map, passes::{exp_taylor_pass::ExpToTaylorPass,
-            codegen_config::opcode_tok}}};
+            config_gen::config::opcode_tok}}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let source = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     let shape = source.tile_size.clone();

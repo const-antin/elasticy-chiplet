@@ -2,11 +2,11 @@
 //! token loop must not create a fifth lane or force packing to split it.
 use super::*;
 use crate::compiler::graph::{nodes, tile::SymTileDim};
-use crate::compiler::passes::codegen_config::{
+use crate::compiler::passes::config_gen::config::{
     collect_meta_cfg_for_group, collect_pmu_cfg_for_group,
     DISABLED_PMU_TOKEN_PORT, PMUCfg, internal_pmu_token_channels,
 };
-use crate::compiler::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
+use crate::compiler::passes::config_gen::bsv::ConvertPackedToDynamicBluespecPass;
 
 fn fixture(repeats: u16, folded: bool, passthrough: bool) -> (NodeVec, PackedGroups, Vec<ChannelID>) {
     let input = ChannelID::new();

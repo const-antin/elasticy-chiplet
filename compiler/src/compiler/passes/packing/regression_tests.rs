@@ -286,7 +286,7 @@ fn lowered_gemm_core_is_seeded_and_codegen_keeps_all_five_slots() {
     use crate::compiler::{
         graph::{nodes::{AddressReader, Bufferize, Map, Accum, Promote}, tile::SymTileDim::Static,
             function::{BaseOp, Operation, TypelessFunction, ValueType}},
-        scalar::Scalar, passes::{downtiler::Downtiler, fabric::CgraFabric, codegen_config::*},
+        scalar::Scalar, passes::{downtiler::Downtiler, fabric::CgraFabric, config_gen::config::*},
     };
     // At 16x16 both operand replays are one pass, so the downtiler lowers them
     // to Promote instead of operand PMUs (HWSIM_MATMUL_KEEP_SINGLETON_BUFFERS

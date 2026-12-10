@@ -1,7 +1,7 @@
 //! Pre-packing **decoupled** DAM simulation over [`crate::compiler::df`] message types.
 //!
 //! Runs on the same graph shape as packing (after downtiler + tree passes), **without**
-//! [`crate::compiler::passes::packed_codegen`] / fabric synthesis. Intended as a fast sanity check
+//! [`crate::compiler::passes::config_gen::bsv`] / fabric synthesis. Intended as a fast sanity check
 //! that the streaming graph can be scheduled in DAM before expensive backend steps.
 //!
 //! ## Environment hooks
