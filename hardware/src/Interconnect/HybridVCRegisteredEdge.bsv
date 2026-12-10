@@ -21,6 +21,8 @@ interface HybridRegisteredEdge;
     method Bit#(TAdd#(HybridDataVCs,3)) feedback_out;
     // Local adapter activity, not a remote lifecycle/rebinding fence.
     method Bool idle;
+    method Bool rx_idle;
+    method Bool tx_idle;
 endinterface
 
 module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
@@ -102,6 +104,14 @@ module mkHybridRegisteredEdge#(HybridMeshEdge physical)(HybridRegisteredEdge);
     method Action feedback_in(Bit#(TAdd#(HybridDataVCs,3)) mask); feedback <= mask; endmethod
     method Bit#(TAdd#(HybridDataVCs,3)) feedback_out;
         return {physical.control_returned,rx.returned};
+    endmethod
+    method Bool rx_idle = rx.idle;
+    method Bool tx_idle;
+        Bool empty = tx.idle;
+        for (Integer c=0; c<3; c=c+1)
+            empty = empty && !control_sent[c] && !control_received[c] &&
+                control_available[c] == fromInteger(valueOf(HybridBoundaryControlWindow));
+        return empty;
     endmethod
     method Bool idle;
         Bool empty = tx.idle && rx.idle;

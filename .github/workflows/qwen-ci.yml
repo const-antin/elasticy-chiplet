@@ -20,6 +20,7 @@ env:
   PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
   TMPDIR: /local/ssd/scratch/hossfeld/tmp
   CARGO_TARGET_DIR: /local/ssd/scratch/hossfeld/cargo-target
+  CARGO_HOME: /local/ssd/scratch/hossfeld/cargo-home
 
 jobs:
   qwen-rust-dfsim:

@@ -21,11 +21,19 @@ module mkDamHybridEdgeAt#(Integer port, Integer ports, Integer base,
     Vector#(5,PulseWire) did_send <- replicateM(mkPulseWire);
     // The delayed local-active observation is conservative at drain; current
     // transfers are also reported separately in the node's status/ACK masks.
-    Reg#(Bool) pending <- mkReg(False);
+    Reg#(Bool) pending_rx <- mkReg(False);
+    Reg#(Bool) pending_tx <- mkReg(False);
 
     Bit#(2112) command = fromMaybe(0,frame.wget);
-    rule observe_activity;
-        pending <= !link.idle;
+    // Keep RX and TX idle observation in separate rules so RX ingress
+    // (`queues.notEmpty < deliver.deq`) is not transitively ordered after
+    // TX (`send_data < tx.idle`), which conflicts with bypass routers where
+    // `mesh_in.put < mesh_out.dataout`.
+    rule observe_rx_activity;
+        pending_rx <= !link.rx_idle;
+    endrule
+    rule observe_tx_activity;
+        pending_tx <= !link.tx_idle;
     endrule
     rule permissions(isValid(frame.wget));
         Bit#(4) mask = 0;
@@ -81,7 +89,7 @@ module mkDamHybridEdgeAt#(Integer port, Integer ports, Integer base,
         for (Integer p=0; p<5; p=p+1) mask[p] = pack(did_send[p]);
         return mask;
     endmethod
-    method Bool active = pending;
+    method Bool active = pending_rx || pending_tx;
 endmodule
 module mkDamHybridEdge#(Integer port, HybridMeshEdge physical,
     RWire#(Bit#(2112)) frame)(DamEdgeReport);
