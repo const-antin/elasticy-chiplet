@@ -34,8 +34,6 @@ OUTPUT_STEM = "elasticy_attention_layernorm"
 DEFAULT_SEED = 42
 
 # Parallelization factor for the matmul stages; override with
-# ATTN_PARALLEL_FACTOR=1 to build the unparallelized graph.
-PARALLEL_FACTOR = int(os.environ.get("ATTN_PARALLEL_FACTOR", "2"))
 
 # ATTN_SMALL_DIMS=1 switches to the small problem size (n=64, tile_n=32)
 # so Bluesim runs finish quickly; default keeps the large dims below.
