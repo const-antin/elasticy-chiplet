@@ -57,7 +57,7 @@ fn fixture(repeats: u16, folded: bool, passthrough: bool) -> (NodeVec, PackedGro
 fn passthrough_singleton_reference_loop_is_removed_before_packing() {
     let (graph, _, _) = fixture(1, true, true);
     let count = graph.len();
-    let folded = crate::compiler::passes::fold_static_token_loops::fold_static_token_loops(graph);
+    let folded = crate::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(graph);
     assert_eq!(folded.len(), count - 1);
     assert!(!folded.iter().any(|n| n.as_any().is::<nodes::RepeatStatic>()),
         "a passthrough PMU cannot retire an external reference consumer");
@@ -112,7 +112,7 @@ fn internal_pmu_loop_releases_ports_through_packing_and_codegen() {
 #[test]
 fn annealing_keeps_supported_internal_pmu_credit_loops() {
     let (graph, _, tokens) = fixture(3, true, false);
-    let result = annealer::pack(&graph, &crate::compiler::passes::fabric::default_fabric(),
+    let result = annealer::pack(&graph, &crate::compiler::fabric::default_fabric(),
         &[], &annealer::PackingConfig::default()).unwrap();
     let pmu_group = result.groups.iter().find(|g| g.1.contains(&0)).unwrap();
     let internal = internal_pmu_token_channels(&graph, &pmu_group.1);

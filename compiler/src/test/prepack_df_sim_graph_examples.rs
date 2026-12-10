@@ -2200,7 +2200,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
     // Both passes are no-ops on a graph without cache nodes, so this is
     // unconditional rather than gated.
     {
-        use crate::compiler::passes::contract_kv_cache::{ContractKvReads, ContractKvWrites};
+        use crate::compiler::passes::rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites};
         nodes = ContractKvReads::run(nodes);
         nodes = ContractKvWrites::run(nodes);
     }

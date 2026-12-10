@@ -122,7 +122,7 @@ use crate::compiler::{
     },
 };
 
-use super::large_gemm::LargeGemmNode;
+use super::rewrites::large_gemm::LargeGemmNode;
 use super::prepack_reader_plan::{validate_reader_shape, ReaderPlanError};
 
 /// `Tile.data` for [`SyntheticTileBurst`] on an orphan edge: plain zeros are invalid on

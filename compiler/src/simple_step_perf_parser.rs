@@ -11,7 +11,7 @@ use crate::compiler::graph::tile::{to_symbolic, SymTileDim};
 use crate::compiler::scalar::Scalar;
 
 use crate::compiler::passes::{
-    broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass
+    rewrites::broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, rewrites::exp_silu_pass::SiluToExpPass, rewrites::exp_taylor_pass::ExpToTaylorPass, rewrites::partition_to_tree::PartitionToTreePass, rewrites::reassemble_to_tree::ReassembleToTreePass
 };
 
 use dam::channel::ChannelID;
@@ -237,7 +237,7 @@ fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
 
 fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
     nodes = rewrite_reshape_chunk1_to_promote(nodes);
-    nodes = crate::compiler::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    nodes = crate::compiler::passes::rewrites::eliminate_streamify::EliminateStreamify::run(nodes);
     // After Streamify is folded out of the token loop, each Bufferize's
     // `token_requests` edges are produced directly by Repeat\* nodes (for
     // user-authored Bufferize→Repeat chains). Mark those Bufferizes so the
@@ -245,7 +245,7 @@ fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
     // last tile of each replay. The downtiler's per-lane scatter buffers
     // are inserted later and leave the flag at its default `false`, so
     // their physical-only replay semantics are unchanged.
-    nodes = crate::compiler::passes::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
+    nodes = crate::compiler::passes::rewrites::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
     let mut nodes = topological_sort_nodes(nodes);
     propagate_out_shapes(&mut nodes);
     nodes
@@ -268,7 +268,7 @@ mod chiplet_metadata_tests {
     use super::*;
     use crate::compiler::graph::nodes::ChipletPlacement;
     use crate::compiler::passes::downtiler::Downtiler;
-    use crate::compiler::passes::expand_systolic_array::ExpandSystolicArrayPass;
+    use crate::compiler::passes::rewrites::expand_systolic_array::ExpandSystolicArrayPass;
 
     #[test]
     fn chiplet_ownership_retile_accum_axes_reach_common_metadata_stamping() {
@@ -365,7 +365,7 @@ mod chiplet_metadata_tests {
                 operations: vec![(Operation::RowWiseAppend(var(0), var(1)), vec![0])], n_inputs: 2, n_outputs: 1,
             });
             if conflict { append.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3, grid_rows: 0, grid_cols: 0 }); }
-            let nodes = crate::compiler::passes::binarymap_to_append::BinaryMapToAppendPass::run(vec![Box::new(offset) as Box<dyn Node>, Box::new(append)]);
+            let nodes = crate::compiler::passes::rewrites::binarymap_to_append::BinaryMapToAppendPass::run(vec![Box::new(offset) as Box<dyn Node>, Box::new(append)]);
             assert_eq!(nodes.len(), if conflict { 2 } else { 1 });
             assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
         }
@@ -1246,7 +1246,7 @@ fn parse_to_nodes_graph_inner(
                                 println!("[BinaryMap] CacheWriteAddrGen (U64, U64) -> U64 - generates write addresses for cache, offset_per_idx: {}", cag.offset_per_idx);
                                 // Dedicated node (see compiler::graph::nodes::CacheWriteAddrGen)
                                 // instead of a generic Map+Operation, so
-                                // passes::contract_kv_cache::ContractKvWrites can pattern-match
+                                // passes::rewrites::contract_kv_cache::ContractKvWrites can pattern-match
                                 // on the concrete type. Bypasses the shared Map push below.
                                 nodes.push(Box::new(CacheWriteAddrGen::new_with_tile_size(
                                     input_1,
@@ -2533,7 +2533,7 @@ fn parse_to_nodes_graph_inner(
                 let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Dedicated node (see compiler::graph::nodes::CacheReadAddrGen) instead of a
-                // generic Map+Operation, so passes::contract_kv_cache::ContractKvReads can
+                // generic Map+Operation, so passes::rewrites::contract_kv_cache::ContractKvReads can
                 // pattern-match on the concrete type.
                 nodes.push(Box::new(CacheReadAddrGen::new_with_tile_size(
                     idx_channel,
@@ -3454,7 +3454,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     // After BroadcastToTreePass (final Broadcast fan-out shape), before
     // packing: drop Broadcasts with <= 1 live consumer so they never
     // occupy a group slot. See the pass's module doc.
-    nodes = crate::compiler::passes::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass::run(nodes);
+    nodes = crate::compiler::passes::rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass::run(nodes);
 
     if std::env::var("HWSIM_PREPACK_DF_SIM").as_deref() == Ok("1") {
         let reader_hex_base_dir =
@@ -3486,7 +3486,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     }
 
     // Expand abstract SystolicArray nodes into n² MatmulT PE meshes for packing + BSV codegen.
-    nodes = crate::compiler::passes::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
+    nodes = crate::compiler::passes::rewrites::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
 
     nodes
 }
@@ -3940,7 +3940,7 @@ mod test {
     fn random_store_without_done_stream_survives_parser_sweep_and_contracts() {
         use crate::compiler::{
             graph::nodes::ChipletPlacement,
-            passes::contract_kv_cache::ContractKvWrites,
+            passes::rewrites::contract_kv_cache::ContractKvWrites,
         };
         use step_perf_ir_proto::{
             data_type::Type,
@@ -7148,8 +7148,8 @@ mod topk_tests {
     #[ignore = "requires QWEN_EXPORTED_PROGRAM from the Python Qwen reproduction"]
     fn qwen_exported_topk_moe_lowers() {
         use crate::compiler::graph::function::Operation as FnOp;
-        use crate::compiler::passes::{contract_kv_cache::{ContractKvReads, ContractKvWrites},
-            binarymap_to_append::BinaryMapToAppendPass, push_transpose::PushTranspose};
+        use crate::compiler::passes::{rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites},
+            rewrites::binarymap_to_append::BinaryMapToAppendPass, rewrites::push_transpose::PushTranspose};
         use crate::phased_pnr::{apply_protobuf_colors, push_straddling_broadcast_to_consumer, PhaseSpec};
         let path = std::env::var("QWEN_EXPORTED_PROGRAM").expect("exported Qwen program required");
         let source = decode_program_graph(&path);

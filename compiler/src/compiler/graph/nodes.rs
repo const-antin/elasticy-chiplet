@@ -5397,7 +5397,7 @@ impl Node for CacheWriteAddrGen {
 
 /// Fused "KV$read" mega-node: a [`CacheReadAddrGen`] whose output feeds directly into an
 /// [`AddressReaderRef`] (the node the parser currently builds for `RandomOffChipLoad`).
-/// Built by `passes::contract_kv_cache::ContractKvReads`.
+/// Built by `passes::rewrites::contract_kv_cache::ContractKvReads`.
 ///
 /// Carries `idx` / `seq_len` / `row_offset` (the address-generation inputs) plus every
 /// `AddressReaderRef` field *except* its `input`, since the read address is now generated
@@ -5678,7 +5678,7 @@ impl Node for ColWiseAppend {
 /// Fused "KV$write" mega-node: a [`CacheWriteAddrGen`] whose output feeds a [`RepeatStatic`]
 /// (replicating the single write address across `repeat_count` head-copies of the write data),
 /// whose output in turn feeds the `waddr` port of a [`RandomAddressWriter`] (the node the parser
-/// builds for `RandomOffChipStore`). Built by `passes::contract_kv_cache::ContractKvWrites`.
+/// builds for `RandomOffChipStore`). Built by `passes::rewrites::contract_kv_cache::ContractKvWrites`.
 ///
 /// Carries `idx` / `seq_len` / `row_offset` (address generation), `repeat_count` (from
 /// `RepeatStatic`), and every `RandomAddressWriter` field except its `waddr` input slot (now

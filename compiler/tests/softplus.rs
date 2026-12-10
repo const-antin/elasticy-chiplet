@@ -58,7 +58,7 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
     let reader = graph.iter().find_map(|n| n.as_any().downcast_ref::<AddressReader>()).unwrap();
     assert_eq!(compiler::compiler::df::operators::linear_address_reader_tile_count(
         &reader.out_shape_tiled, 1), 6);
-    let graph = compiler::compiler::passes::exp_taylor_pass::ExpToTaylorPass::run(graph);
+    let graph = compiler::compiler::passes::rewrites::exp_taylor_pass::ExpToTaylorPass::run(graph);
     let mut builder = dam::simulation::ProgramBuilder::default();
     attach_prepack_df_simulation(&mut builder, &graph, PrepackDfSimConfig::default()).unwrap();
     assert!(run_prepack_df_simulation(builder).unwrap().is_some());
@@ -76,7 +76,7 @@ fn softplus_cannot_silently_codegen_as_unknown_opcode() {
 #[test]
 fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
     use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
-        compiler::{graph::nodes::Map, passes::{exp_taylor_pass::ExpToTaylorPass,
+        compiler::{graph::nodes::Map, passes::{rewrites::exp_taylor_pass::ExpToTaylorPass,
             config_gen::config::opcode_tok}}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let source = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
@@ -96,7 +96,7 @@ fn softplus_taylor_polynomial_and_metadata() {
     use std::collections::HashMap;
     use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
         compiler::{graph::{nodes::{Map, Broadcast, Node}, function::{BaseOp, Operation, Value}},
-        passes::exp_taylor_pass::ExpToTaylorPass}};
+        passes::rewrites::exp_taylor_pass::ExpToTaylorPass}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let mut original = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap().clone();
     original.meta.context = Some(7);

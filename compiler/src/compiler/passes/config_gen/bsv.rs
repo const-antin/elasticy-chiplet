@@ -618,8 +618,8 @@ impl ConvertPackedToDynamicBluespecPass {
         // DAM node models compile with CHIPLET_SYSTEM, whose
         // MAX_STREAM_IDS_PER_TYPE defaults to 16; explicit overrides must
         // also be supplied to the hardware build as CHIPLET_STREAM_SLOTS.
-        let chiplet_mode = super::super::fabric::chiplet_mode_enabled()
-            || super::super::fabric::design_path().is_some();
+        let chiplet_mode = crate::compiler::fabric::chiplet_mode_enabled()
+            || crate::compiler::fabric::design_path().is_some();
         let stream_capacity = std::env::var("HWSIM_STREAM_SLOTS")
             .map(|s| s.parse::<u32>().expect("HWSIM_STREAM_SLOTS must be a positive integer"))
             .unwrap_or(if chiplet_mode { crate::compiler::elasticy::params::MAX_STREAM_IDS_PER_TYPE as u32 } else { 105 });

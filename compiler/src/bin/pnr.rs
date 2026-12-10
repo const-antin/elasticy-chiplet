@@ -16,21 +16,21 @@ use std::env;
 
 use compiler::compiler::dot::graph_dot::DotGenerator;
 use compiler::compiler::graph::nodes::Node;
-use compiler::compiler::passes::push_transpose::PushTranspose;
+use compiler::compiler::passes::rewrites::push_transpose::PushTranspose;
 use compiler::compiler::passes::{
-    binarymap_to_append::BinaryMapToAppendPass,
-    broadcast_to_tree::BroadcastToTreePass,
-    contract_kv_cache::{ContractKvReads, ContractKvWrites},
+    rewrites::binarymap_to_append::BinaryMapToAppendPass,
+    rewrites::broadcast_to_tree::BroadcastToTreePass,
+    rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
-    eager_merge_to_tree::EagerMergeToTreePass,
-    eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
-    exp_silu_pass::SiluToExpPass,
-    exp_taylor_pass::ExpToTaylorPass,
-    expand_systolic_array::ExpandSystolicArrayPass,
+    rewrites::eager_merge_to_tree::EagerMergeToTreePass,
+    rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
+    rewrites::exp_silu_pass::SiluToExpPass,
+    rewrites::exp_taylor_pass::ExpToTaylorPass,
+    rewrites::expand_systolic_array::ExpandSystolicArrayPass,
     packing::{run_packing_for_phases, write_packing_dot, write_packing_summary},
-    partition_to_tree::PartitionToTreePass,
+    rewrites::partition_to_tree::PartitionToTreePass,
     placer::{self},
-    reassemble_to_tree::ReassembleToTreePass,
+    rewrites::reassemble_to_tree::ReassembleToTreePass,
 };
 use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
@@ -144,7 +144,7 @@ fn run_pipeline(
         }
 
         nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
-        nodes = compiler::compiler::passes::fold_static_token_loops::fold_static_token_loops(nodes);
+        nodes = compiler::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -229,7 +229,7 @@ fn run_pipeline(
         declared_phases.insert(0,PhaseSpec{name:"constant_prefetch".into(),group_ids:vec![999]});
     }
 
-    if compiler::compiler::passes::scan_pmu::enabled() { graph=compiler::compiler::passes::scan_pmu::fold_controls(graph); }
+    if compiler::compiler::passes::rewrites::scan_pmu::enabled() { graph=compiler::compiler::passes::rewrites::scan_pmu::fold_controls(graph); }
 
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
@@ -254,9 +254,9 @@ fn run_pipeline(
         let required_budget = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_TILES").ok()
             .map(|s| s.parse().expect("required FIFO capacity must be an integer"))
             .unwrap_or(512);
-        let mut report = compiler::compiler::passes::io_prefetch::insert_required_fifos(
+        let mut report = compiler::compiler::passes::rewrites::io_prefetch::insert_required_fifos(
             &mut all_nodes, &mut safe_packed, &required, required_budget);
-        report.extend(compiler::compiler::passes::io_prefetch::insert_with_fifo_modes(
+        report.extend(compiler::compiler::passes::rewrites::io_prefetch::insert_with_fifo_modes(
             &mut all_nodes, &mut safe_packed, budget, &context_budgets, &fifo_contexts, &all_fifo_contexts));
         println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
         std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();

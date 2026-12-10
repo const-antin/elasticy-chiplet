@@ -3,7 +3,7 @@ use compiler::compiler::{
         nodes::{next_id, Bufferize, EdgeID, Node, Printer, RepeatStatic},
         tile::SymTileDim::Static,
     },
-    passes::fold_static_token_loops::fold_static_token_loops,
+    passes::rewrites::fold_static_token_loops::fold_static_token_loops,
 };
 fn graph(count: usize, observed: bool) -> Vec<Box<dyn Node>> {
     let token = EdgeID::new();

@@ -654,7 +654,7 @@ mod tests {
             assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
             return;
         }
-        let fabric=crate::compiler::passes::fabric::chiplet_fabric(2,2,2,5.0);
+        let fabric=crate::compiler::fabric::chiplet_fabric(2,2,2,5.0);
         let mut groups=Vec::new();let mut connections=Vec::new();let mut scans=Vec::new();
         let mut initial=PlacementState::new();let mut fixed=HashMap::new();
         for row in 0..2 {for col in 0..2 {
@@ -839,7 +839,7 @@ mod tests {
             })
             .collect();
         let mut problem = PlacementProblem {
-            fabric: crate::compiler::passes::fabric::chiplet_fabric(2, 1, 1, 5.0),
+            fabric: crate::compiler::fabric::chiplet_fabric(2, 1, 1, 5.0),
             cluster_membership: single_cluster(&groups),
             groups,
             connections: vec![Connection {
@@ -1117,7 +1117,7 @@ mod tests {
                 }),
             })
             .collect();
-        let mut fabric = crate::compiler::passes::fabric::chiplet_fabric(2, 1, 1, 5.0);
+        let mut fabric = crate::compiler::fabric::chiplet_fabric(2, 1, 1, 5.0);
         for shard in 0..2 {
             fabric
                 .chiplets

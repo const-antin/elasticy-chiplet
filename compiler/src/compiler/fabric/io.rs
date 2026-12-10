@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::compiler::passes::fabric::ChipletTopology;
+use crate::compiler::fabric::ChipletTopology;
 use crate::compiler::passes::placer::{CgraFabric, TileType};
 
 #[derive(Debug, Deserialize, Serialize)]

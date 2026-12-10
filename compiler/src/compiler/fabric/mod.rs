@@ -1,5 +1,7 @@
 //! CGRA fabric definitions and utilities.
 
+pub mod io;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -215,7 +217,7 @@ pub fn default_fabric() -> CgraFabric {
             "HWSIM_DESIGN and HWSIM_FABRIC cannot be combined");
         // Non-chiplet designs leave ChipletTopology as None (flat placement);
         // chiplet designs populate ChipletTopology from `chiplets` (or `partition`).
-        return crate::compiler::passes::fabric_io::load_fabric_from_json(&path);
+        return crate::compiler::fabric::io::load_fabric_from_json(&path);
     }
     if chiplet_mode_enabled() {
         assert!(std::env::var_os("HWSIM_FABRIC").is_none(), "HWSIM_FABRIC and chiplet mode cannot be combined");
@@ -228,13 +230,13 @@ pub fn default_fabric() -> CgraFabric {
     }
     let path = std::env::var_os("HWSIM_FABRIC")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(crate::compiler::passes::fabric_io::default_fabric_path);
-    crate::compiler::passes::fabric_io::load_fabric_from_json(&path)
+        .unwrap_or_else(crate::compiler::fabric::io::default_fabric_path);
+    crate::compiler::fabric::io::load_fabric_from_json(&path)
 }
 
 /// Hand-written copy of the default fabric. Kept in lock-step with
 /// `designs/monolithic-n4-4x4.json` and used as the regression oracle in
-/// `fabric_io::tests::json_matches_hardcoded_default`.
+/// `crate::compiler::fabric::io::tests::json_matches_hardcoded_default`.
 ///
 /// ```text
 ///   x=  0    1    2    3    4    5    6    7    8

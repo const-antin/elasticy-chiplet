@@ -7,7 +7,7 @@
 //! configuration and handshake control traffic stays on-chip; only data
 //! crosses a boundary, and only over the credit-less link.
 //!
-//! Usage mirrors [`super::fabric::Fabric`]:
+//! Usage mirrors [`crate::compiler::fabric::Fabric`]:
 //! - [`MultiChipSystem::place`] wires an ordinary group at an absolute
 //!   location; its egress `OutputHandshake`s resolve targets through its own
 //!   chip's scheduler corner.
@@ -219,7 +219,7 @@ impl MultiChipSystem {
     }
 
     /// Wire a placed unit's completion into its owning chip's scheduler (frees
-    /// the resource once the unit finishes) — see [`super::fabric::Fabric::wire_done`].
+    /// the resource once the unit finishes) — see [`crate::compiler::fabric::Fabric::wire_done`].
     pub fn wire_done(
         &self,
         sim: &mut Simulation,

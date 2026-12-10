@@ -9,13 +9,13 @@ use crate::compiler::{
         tile::SymTileDim,
     },
     passes::{
-        broadcast_to_tree::BroadcastToTreePass,
+        rewrites::broadcast_to_tree::BroadcastToTreePass,
         downtiler::Downtiler,
-        exp_silu_pass::SiluToExpPass,
-        exp_taylor_pass::ExpToTaylorPass,
-        partition_to_tree::PartitionToTreePass,
-        eager_merge_to_tree::EagerMergeToTreePass,
-        reassemble_to_tree::ReassembleToTreePass,
+        rewrites::exp_silu_pass::SiluToExpPass,
+        rewrites::exp_taylor_pass::ExpToTaylorPass,
+        rewrites::partition_to_tree::PartitionToTreePass,
+        rewrites::eager_merge_to_tree::EagerMergeToTreePass,
+        rewrites::reassemble_to_tree::ReassembleToTreePass,
     },
 };
 use crate::simple_step_perf_parser::load_graph_before_downtile_with_groups;

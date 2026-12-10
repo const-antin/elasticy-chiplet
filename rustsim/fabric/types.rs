@@ -262,7 +262,7 @@ pub enum ChannelMessageBody {
     /// (ingress) tile should forward this stream onward to, for the target
     /// `GlobalPortID` `gpid`. Emitted once, ahead of the data, by the
     /// upstream [`super::groups::EgressForwarder`] and consumed at the ingress
-    /// node's [`super::fabric::Demux`], which seeds the ingress's forward-port
+    /// node's [`crate::compiler::fabric::Demux`], which seeds the ingress's forward-port
     /// `OutputHandshake` cache with `gpid -> loc` so the ingress learns its
     /// onward *location* with **no scheduler `Request`/`Response` round trip on
     /// the data path** — that location round trip is the head-of-line block

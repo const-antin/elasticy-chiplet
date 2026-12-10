@@ -4,6 +4,7 @@ pub mod scalar;
 pub mod color_dag;
 pub mod passes;
 pub mod dot;
+pub mod fabric;
 pub mod graph;
 #[path = "../../../rustsim/fabric/mod.rs"]
 pub mod elasticy;

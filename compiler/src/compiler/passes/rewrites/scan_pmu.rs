@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Fixed four-lane pipeline: Memory, two Meta, then interleaved arithmetic,
 /// with two trailing Meta slots for state fanout and TakeLast.
-pub fn pipeline_types() -> Vec<super::nodetype::NodeType> {
-    use super::nodetype::NodeType::{PMU,Meta as M,ElementWise as C};
+pub fn pipeline_types() -> Vec<super::super::nodetype::NodeType> {
+    use super::super::nodetype::NodeType::{PMU,Meta as M,ElementWise as C};
     vec![PMU,M,M,C,M,C,M,C,M,C,M,C,C,M,M]
 }
 /// Scan-PMU is the only standalone PMU group. Legacy environment flags cannot disable it.

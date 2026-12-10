@@ -5,7 +5,7 @@
 //! Candidate legality uses the very same lane allocator as code generation.
 use super::*;
 use crate::compiler::graph::nodes::ChipletPlacement;
-use crate::compiler::passes::fabric::CgraFabric;
+use crate::compiler::fabric::CgraFabric;
 use rand::{Rng, SeedableRng};
 use std::collections::BTreeMap;
 
@@ -719,7 +719,7 @@ fn load_snapshot(p: &mut Problem, atomic: &[Group], value: &serde_json::Value) -
 /// retain phase-boundary legality established by phase_concat.
 pub fn scan_template_layout_options(nodes: &NodeVec, original: &PackedGroups,
     requested: &[(String, Vec<usize>)]) -> Vec<serde_json::Value> {
-    let mut p=Problem::new(nodes,&crate::compiler::passes::fabric::default_fabric(),&[]);
+    let mut p=Problem::new(nodes,&crate::compiler::fabric::default_fabric(),&[]);
     requested.iter().map(|(name,ids)| {
         let mut layouts=p.layouts(ids.clone());
         if original.iter().any(|(t,old,_)|t==name&&old==ids) {
@@ -732,7 +732,7 @@ pub fn scan_template_layout_options(nodes: &NodeVec, original: &PackedGroups,
 
 pub fn validate_scan_template_groups(nodes: &NodeVec, original: &PackedGroups,
     requested: &[(String, Vec<usize>)]) -> Result<PackedGroups,String> {
-    let mut p=Problem::new(nodes,&crate::compiler::passes::fabric::default_fabric(),&[]);
+    let mut p=Problem::new(nodes,&crate::compiler::fabric::default_fabric(),&[]);
     let mut seen=vec![false;nodes.len()]; let mut checked=Vec::new();
     for (name,ids) in requested {
         if ids.is_empty() || ids.iter().any(|&n|n>=nodes.len()) {return Err("empty/out-of-range template group".into());}
@@ -870,8 +870,8 @@ pub fn pack(
     // edge between them. Seed those sets explicitly: neighbor-only annealing
     // cannot discover disconnected operators that belong to the same PSG.
     let mut comm_used:HashSet<_>=groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
-    if super::super::scan_pmu::enabled() {
-        for ids in super::super::scan_pmu::recurrences(nodes) {
+    if super::super::rewrites::scan_pmu::enabled() {
+        for ids in super::super::rewrites::scan_pmu::recurrences(nodes) {
             if ids.iter().any(|n|comm_used.contains(n)) {continue;}
             let Some(mut group)=p.layouts(ids.clone()).into_iter().find(|g|p.templates[g.template].name=="PMU_SCAN") else {
                 eprintln!("Scan PMU: recurrence does not fit: {ids:?}"); continue;
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn scan_pmu_anchors_all_three_shapes_and_emits_native_configs() {
-        use crate::compiler::passes::scan_pmu::scan_fixture;
+        use crate::compiler::passes::rewrites::scan_pmu::scan_fixture;
         let previous=std::env::var_os("HWSIM_PMU_SCAN");
         std::env::set_var("HWSIM_PMU_SCAN","1");
         for kind in 0..3 {
@@ -1205,7 +1205,7 @@ mod tests {
         use crate::compiler::{graph::{nodes::{Bufferize,Map,Accum},tile::SymTileDim::Static,
             function::{BaseOp,Operation,TypelessFunction,ValueType}},scalar::Scalar};
         let previous=std::env::var_os("HWSIM_PMU_SCAN");std::env::set_var("HWSIM_PMU_SCAN","1");
-        let mut nodes:NodeVec=(0..3).flat_map(super::super::super::scan_pmu::expanded_scan_fixture).collect();
+        let mut nodes:NodeVec=(0..3).flat_map(super::super::super::super::rewrites::scan_pmu::expanded_scan_fixture).collect();
         for _ in 0..2 {
             let ch:Vec<_>=(0..8).map(|_|ChannelID::new()).collect();let tile=[Static(16),Static(16)];
             let v=|i|BaseOp::Variable(i,ValueType::Float);
@@ -1288,7 +1288,7 @@ mod tests {
             node.get_meta_mut().placement_group=Some(i/4);
             node.get_meta_mut().chiplet_placement=Some(ChipletPlacement { domain:0, shard:(i%2) as u32, ..Default::default() });
         }
-        let fabric=crate::compiler::passes::fabric::default_fabric();
+        let fabric=crate::compiler::fabric::default_fabric();
         let mut p=Problem::new(&nodes,&fabric,&[]);
         // Exercise both capacity overflow and carried reservations.
         for capacity in p.capacity.values_mut() { *capacity=2; }
@@ -1332,7 +1332,7 @@ mod tests {
         let mut nodes=chain(&[0,0]);
         let owner=ChipletPlacement {domain:0,shard:0,grid_rows:1,grid_cols:2};
         for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
-        let fabric=crate::compiler::passes::fabric::chiplet_fabric(2,1,1,1.0);
+        let fabric=crate::compiler::fabric::chiplet_fabric(2,1,1,1.0);
         let mut p=Problem::new(&nodes,&fabric,&[]);
         p.owner_capacity.insert((owner,TileType::IO),1);
         let groups:Vec<_>=(0..2).map(|n|p.layouts(vec![n]).into_iter()
@@ -1350,7 +1350,7 @@ mod tests {
         let mut nodes=chain(&[2,2]);
         let owner=ChipletPlacement {domain:1,shard:0,grid_rows:1,grid_cols:2};
         for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
-        let fabric=crate::compiler::passes::fabric::chiplet_fabric(2,1,4,1.0);
+        let fabric=crate::compiler::fabric::chiplet_fabric(2,1,4,1.0);
         let mut p=Problem::new(&nodes,&fabric,&[]);
         let hardware_capacity=p.capacity.clone();
         let local=p.owner_capacity[&(owner,TileType::PMU)];
@@ -1376,7 +1376,7 @@ mod tests {
         let mut nodes=chain(&[0,0,2,2]);
         let owner=ChipletPlacement {domain:1,shard:0,grid_rows:1,grid_cols:2};
         for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
-        let fabric=crate::compiler::passes::fabric::chiplet_fabric(2,1,4,1.0);
+        let fabric=crate::compiler::fabric::chiplet_fabric(2,1,4,1.0);
         let mut p=Problem::new(&nodes,&fabric,&[]);
         let local=p.owner_limit(p.phase[0],owner,TileType::IO);
         p.reserve_owned_capacity(&serde_json::json!({"1":{"IO":local-2}}).to_string()).unwrap();
@@ -1579,7 +1579,7 @@ mod tests {
         for n in nodes.iter_mut().take(2) {
             n.get_meta_mut().chiplet_placement = Some(owner);
         }
-        let fabric = crate::compiler::passes::fabric::chiplet_fabric(2, 2, 1, 0.0);
+        let fabric = crate::compiler::fabric::chiplet_fabric(2, 2, 1, 0.0);
         let result = pack(&nodes, &fabric, &[], &PackingConfig::default()).unwrap();
         assert_eq!(result.score.overflow, 0);
         for (_, ids, _) in result.groups {

@@ -56,7 +56,7 @@ pub struct OutputHandshake {
     /// `OutputRouter` this replaces — stale entries are harmless since a
     /// `GlobalPortID` always resolves to the same `Location` once mapped).
     /// An [`Rc`] so a cross-chip ingress node can *share* one cache across all
-    /// its forward-port handshakes and have the node's [`super::fabric::Demux`]
+    /// its forward-port handshakes and have the node's [`crate::compiler::fabric::Demux`]
     /// pre-seed it from a [`ChannelMessageBody::StreamTarget`] header (see
     /// [`ReadinessState`]); an ordinary port just owns a private one.
     cache: Rc<RefCell<HashMap<GlobalPortID, Location>>>,
@@ -141,7 +141,7 @@ impl OutputHandshake {
     }
 
     /// Cross-chip **ingress** constructor: takes its target `Location` from a
-    /// shared `cache` pre-seeded by the ingress node's [`super::fabric::Demux`]
+    /// shared `cache` pre-seeded by the ingress node's [`crate::compiler::fabric::Demux`]
     /// from a [`ChannelMessageBody::StreamTarget`] header (so location never
     /// rides a `Request` round trip — the head-of-line-block fix), but still
     /// issues a resolution `Request` to `sched_corner` as a **readiness gate**:

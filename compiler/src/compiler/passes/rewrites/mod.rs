@@ -1,0 +1,17 @@
+pub mod annotate_buffer_token_promotion;
+pub mod binarymap_to_append;
+pub mod broadcast_to_tree;
+pub mod contract_kv_cache;
+pub mod eager_merge_to_tree;
+pub mod eliminate_singleton_broadcast;
+pub mod eliminate_streamify;
+pub mod exp_silu_pass;
+pub mod exp_taylor_pass;
+pub mod expand_systolic_array;
+pub mod fold_static_token_loops;
+pub mod io_prefetch;
+pub mod large_gemm;
+pub mod partition_to_tree;
+pub mod push_transpose;
+pub mod reassemble_to_tree;
+pub mod scan_pmu;

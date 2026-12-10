@@ -1,5 +1,5 @@
 use super::*;
-fn optimize(nodes: &NodeVec, fabric: &crate::compiler::passes::fabric::CgraFabric) -> PackedGroups {
+fn optimize(nodes: &NodeVec, fabric: &crate::compiler::fabric::CgraFabric) -> PackedGroups {
     annealer::pack(nodes, fabric, &[], &annealer::PackingConfig::default())
         .unwrap()
         .groups
@@ -32,7 +32,7 @@ fn chiplet_packing_declines_incompatible_tags_including_untagged_bridge() {
             shard: 0, grid_rows: 0, grid_cols: 0 },
     ] {
         let nodes = chain(&[Some(a), None, Some(b)]);
-        let packed = optimize(&nodes, &crate::compiler::passes::fabric::default_fabric());
+        let packed = optimize(&nodes, &crate::compiler::fabric::default_fabric());
         for (_, nids, _) in &packed {
             assert!(
                 !(nids.contains(&0) && nids.contains(&2)),
@@ -48,7 +48,7 @@ fn chiplet_packing_keeps_unowned_groups_free_to_float() {
         domain: 0,
         shard: 0, grid_rows: 0, grid_cols: 0 };
     let nodes = chain(&[Some(a), None]);
-    let packed = optimize(&nodes, &crate::compiler::passes::fabric::default_fabric());
+    let packed = optimize(&nodes, &crate::compiler::fabric::default_fabric());
     assert_eq!(packed.len(), 2);
     let (groups, _) = crate::compiler::passes::placer::extract_problem(&nodes, &packed);
     assert!(groups.iter().any(|g| g.chiplet_placement == Some(a)));
@@ -83,7 +83,7 @@ fn packing_tries_another_host_when_first_exceeds_live_lanes() {
             grid_rows: 0, grid_cols: 0,
         });
     }
-    let packed = optimize(&nodes, &crate::compiler::passes::fabric::default_fabric());
+    let packed = optimize(&nodes, &crate::compiler::fabric::default_fabric());
     let host = packed.iter().find(|g| g.1.contains(&5)).unwrap();
     assert!(
         host.1.contains(&1),
@@ -97,7 +97,7 @@ fn packing_tries_another_host_when_first_exceeds_live_lanes() {
 fn standalone_metadata_uses_smallest_compatible_template_not_a_pmu() {
     for (count, primary) in [(1, NodeType::ElementWise), (2, NodeType::IO)] {
         let nodes = chain(&vec![None; count]);
-        let packed = optimize(&nodes, &crate::compiler::passes::fabric::default_fabric());
+        let packed = optimize(&nodes, &crate::compiler::fabric::default_fabric());
         assert_eq!(packed.len(), 1);
         assert_eq!(packed[0].2[0], primary);
         assert_eq!(packed[0].1.len(), count);
@@ -108,7 +108,7 @@ fn standalone_metadata_uses_smallest_compatible_template_not_a_pmu() {
 #[test]
 fn metadata_only_groups_can_share_a_tile_without_an_active_host() {
     let nodes = chain(&[None, None]);
-    let packed = optimize(&nodes, &crate::compiler::passes::fabric::default_fabric());
+    let packed = optimize(&nodes, &crate::compiler::fabric::default_fabric());
     assert_eq!(packed.len(), 1);
     assert_eq!(packed[0].1.len(), 2);
     port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
@@ -116,7 +116,7 @@ fn metadata_only_groups_can_share_a_tile_without_an_active_host() {
 
 #[test]
 fn packing_moves_metadata_off_full_io_and_cu_pools() {
-    use crate::compiler::passes::fabric::CgraFabric;
+    use crate::compiler::fabric::CgraFabric;
     let nodes = chain(&[None; 4]);
     let fabric = CgraFabric::new(vec![vec![TileType::PMU, TileType::PMU, TileType::CU]]);
     let packed = optimize(&nodes, &fabric);
@@ -131,7 +131,7 @@ fn packing_moves_metadata_off_full_io_and_cu_pools() {
 
 #[test]
 fn packing_respects_per_owner_capacity_and_keeps_tags() {
-    use crate::compiler::passes::fabric::chiplet_fabric;
+    use crate::compiler::fabric::chiplet_fabric;
     let owner = ChipletPlacement {
         domain: 0,
         shard: 0, grid_rows: 0, grid_cols: 0 };
@@ -161,7 +161,7 @@ fn packing_respects_per_owner_capacity_and_keeps_tags() {
 
 #[test]
 fn packing_does_not_overfill_an_alternative_pool() {
-    use crate::compiler::passes::fabric::CgraFabric;
+    use crate::compiler::fabric::CgraFabric;
     let nodes = chain(&[None; 2]);
     let packed = optimize(&nodes, &CgraFabric::new(vec![vec![TileType::CU]]));
     assert!(packed
@@ -171,7 +171,7 @@ fn packing_does_not_overfill_an_alternative_pool() {
 
 #[test]
 fn packing_counts_execution_contexts_separately() {
-    use crate::compiler::passes::fabric::CgraFabric;
+    use crate::compiler::fabric::CgraFabric;
     let mut nodes = chain(&[None; 2]);
     nodes[0].get_meta_mut().context = Some(7);
     nodes[1].get_meta_mut().context = Some(8);
@@ -191,7 +191,7 @@ fn packing_moves_compute_with_metadata_only_if_all_slots_fit() {
             function::{BaseOp, Operation, TypelessFunction, ValueType},
             nodes::Map,
         },
-        passes::fabric::CgraFabric,
+        fabric::CgraFabric,
     };
     let mid = ChannelID::new();
     let nodes: NodeVec = vec![
@@ -243,7 +243,7 @@ fn meta_chain_can_be_distributed_over_spare_slots() {
             Box::new(Flatten::new(ch[i], ch[i + 1], vec![0]))
         });
     }
-    let packed = optimize(&nodes, &crate::compiler::passes::fabric::default_fabric());
+    let packed = optimize(&nodes, &crate::compiler::fabric::default_fabric());
     assert_eq!(
         packed.len(),
         2,
@@ -260,7 +260,7 @@ fn three_buffers_share_the_matmul_accum_group() {
     use crate::compiler::{
         graph::{nodes::{Bufferize, Map, Accum}, tile::SymTileDim::Static,
             function::{BaseOp, Operation, TypelessFunction, ValueType}},
-        scalar::Scalar, passes::fabric::CgraFabric,
+        scalar::Scalar, fabric::CgraFabric,
     };
     let ch: Vec<_> = (0..8).map(|_| ChannelID::new()).collect();
     let tile = [Static(16), Static(16)];

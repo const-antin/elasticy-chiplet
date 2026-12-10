@@ -871,7 +871,7 @@ fn reuse_boundary_pmu_slots(
     packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
     reservations: &mut Vec<ReservedGroup>, boundary_groups: &[usize],
     capacity: &HashMap<TileType, usize>,
-    fabric: Option<&crate::compiler::passes::fabric::CgraFabric>,
+    fabric: Option<&crate::compiler::fabric::CgraFabric>,
 ) -> usize {
     use crate::compiler::graph::nodes::{Bufferize, Select};
     use crate::compiler::passes::port_assignment::CandidatePortChecker;
@@ -3194,7 +3194,7 @@ mod tests {
     #[test]
     fn boundary_reuse_cannot_borrow_another_chiplets_spare_mmu() {
         use crate::compiler::graph::nodes::{Bufferize,ChipletPlacement};
-        use crate::compiler::passes::fabric::{CgraFabric,ChipletTopology};
+        use crate::compiler::fabric::{CgraFabric,ChipletTopology};
         let owner=ChipletPlacement{domain:1,shard:0,grid_rows:1,grid_cols:2};
         let mut nodes:NodeVec=(0..3).map(|_|Box::new(Bufferize::new(ChannelID::new(),ChannelID::new(),15)) as Box<dyn Node>).collect();
         for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
@@ -3665,20 +3665,20 @@ mod tests {
     /// including) `phase_concat`: load, pre-passes, downtile, tree passes,
     /// pack, and bundle derivation. No annealing, no Symbolica, no codegen.
     fn load_packed_from_pb(pb: &str) -> (Vec<PhaseSpec>, PackedPhaseGraph) {
-        use crate::compiler::passes::push_transpose::PushTranspose;
+        use crate::compiler::passes::rewrites::push_transpose::PushTranspose;
         use crate::compiler::passes::{
-            binarymap_to_append::BinaryMapToAppendPass,
-            broadcast_to_tree::BroadcastToTreePass,
-            contract_kv_cache::{ContractKvReads, ContractKvWrites},
+            rewrites::binarymap_to_append::BinaryMapToAppendPass,
+            rewrites::broadcast_to_tree::BroadcastToTreePass,
+            rewrites::contract_kv_cache::{ContractKvReads, ContractKvWrites},
             downtiler::Downtiler,
-            eager_merge_to_tree::EagerMergeToTreePass,
-            eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
-            exp_silu_pass::SiluToExpPass,
-            exp_taylor_pass::ExpToTaylorPass,
-            expand_systolic_array::ExpandSystolicArrayPass,
+            rewrites::eager_merge_to_tree::EagerMergeToTreePass,
+            rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
+            rewrites::exp_silu_pass::SiluToExpPass,
+            rewrites::exp_taylor_pass::ExpToTaylorPass,
+            rewrites::expand_systolic_array::ExpandSystolicArrayPass,
             packing::run_packing,
-            partition_to_tree::PartitionToTreePass,
-            reassemble_to_tree::ReassembleToTreePass,
+            rewrites::partition_to_tree::PartitionToTreePass,
+            rewrites::reassemble_to_tree::ReassembleToTreePass,
         };
         use crate::simple_step_perf_parser::{
             load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,

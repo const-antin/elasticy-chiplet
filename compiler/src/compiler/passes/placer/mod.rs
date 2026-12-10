@@ -16,7 +16,7 @@ pub use scan_placement::{extract_scan_recurrences, apply_scan_refinement, ScanRe
 pub mod scan_traffic;
 
 // Re-export fabric types and functions for backward compatibility
-pub use crate::compiler::passes::fabric::{CgraFabric, TileType, node_type_to_tile_type, default_fabric, default_fabric_hardcoded, mini_fabric, build_fabric_for_demand};
+pub use crate::compiler::fabric::{CgraFabric, TileType, node_type_to_tile_type, default_fabric, default_fabric_hardcoded, mini_fabric, build_fabric_for_demand};
 
 /// Opt-in exact trace data. The CLI validates the graph pin before lowering;
 /// producer IDs additionally reject stale channel numbering after pass changes.
@@ -3070,7 +3070,7 @@ mod tests {
 
     #[test]
     fn chiplet_initial_placement_retains_carried_kv_endpoints_and_traffic() {
-        let mut fabric = crate::compiler::passes::fabric::chiplet_fabric(2, 2, 2, 5.0);
+        let mut fabric = crate::compiler::fabric::chiplet_fabric(2, 2, 2, 5.0);
         let anchor = fabric.tiles_of_type(TileType::IO)[0];
         fabric.grid[anchor.0][anchor.1] = TileType::Reserved;
         let groups = vec![GroupInfo { id: 0, tile_type: TileType::CU, chiplet_placement: None }];

@@ -14,7 +14,7 @@ pub fn is_comm(types: &[NodeType]) -> bool {
 }
 
 pub fn is_scan(types: &[NodeType]) -> bool {
-    types == super::scan_pmu::pipeline_types().as_slice()
+    types == super::rewrites::scan_pmu::pipeline_types().as_slice()
 }
 pub fn is_routed(types: &[NodeType]) -> bool {is_comm(types)||is_scan(types)}
 pub fn routed_layout(nodes: &[Box<dyn Node>], ids: &[usize], types: &[NodeType], cuts: &[ChannelID]) -> Option<CommLayout> {
@@ -78,7 +78,7 @@ pub fn comm_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
 /// edges entering the single Memory may wrap through the external feedback.
 /// No arbitrary backwards edge or free local crossbar is assumed.
 pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
-    let types=super::scan_pmu::pipeline_types();
+    let types=super::rewrites::scan_pmu::pipeline_types();
     if ids.len()>types.len() || ids.iter().filter(|&&n|node_to_nodetype(&nodes[n])==NodeType::PMU).count()>1 {return None;}
     let tokens=internal_pmu_token_channels(nodes,ids);
     let mut sources=HashMap::new();let mut sinks=HashMap::new();

@@ -1410,7 +1410,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let t = &json["chiplets"];
         let n = (t["local_width"].as_u64().unwrap() as usize - 1) / 2;
-        let fabric = crate::compiler::passes::fabric::chiplet_fabric(
+        let fabric = crate::compiler::fabric::chiplet_fabric(
             t["grid_x"].as_u64().unwrap() as usize,
             t["grid_y"].as_u64().unwrap() as usize,
             n,
@@ -1501,7 +1501,7 @@ mod tests {
             })
             .collect();
         PlacementProblem {
-            fabric: crate::compiler::passes::fabric::chiplet_fabric(2, 2, 1, 5.0),
+            fabric: crate::compiler::fabric::chiplet_fabric(2, 2, 1, 5.0),
             cluster_membership: single_cluster(&groups),
             groups,
             connections: vec![],
@@ -1520,7 +1520,7 @@ mod tests {
         assert!(nodes.iter().all(|n| n.get_meta().chiplet_placement
             .is_some_and(|o| o.domain == 9 && (o.grid_rows, o.grid_cols) == (2, 3))));
         // The 4-way downtiler needs additional IO at the owned output reassembly.
-        let fabric = crate::compiler::passes::fabric::chiplet_fabric(3, 2, 6, 5.0);
+        let fabric = crate::compiler::fabric::chiplet_fabric(3, 2, 6, 5.0);
         let packed = crate::compiler::passes::packing::annealer::pack(
             &nodes, &fabric, &[], &crate::compiler::passes::packing::annealer::PackingConfig {
                 seed: 42, iterations: 0,
@@ -1553,7 +1553,7 @@ mod tests {
     #[test]
     fn regular_grid_seed_lowers_parallel_neighbor_wirelength() {
         let mut p = problem(64);
-        p.fabric = crate::compiler::passes::fabric::chiplet_fabric(8, 8, 1, 5.0);
+        p.fabric = crate::compiler::fabric::chiplet_fabric(8, 8, 1, 5.0);
         for r in 0..8 { for c in 0..8 {
             let src = (r * 8 + c) * 2 + 1;
             for dst in [if r < 7 { Some(src + 16) } else { None },
@@ -1581,7 +1581,7 @@ mod tests {
     #[test]
     fn regular_grid_all_eight_rectangular_symmetries_preserve_owners_and_local_sites() {
         let mut p = problem(6);
-        p.fabric = crate::compiler::passes::fabric::chiplet_fabric(3, 3, 1, 5.0);
+        p.fabric = crate::compiler::fabric::chiplet_fabric(3, 3, 1, 5.0);
         hint(&mut p, 0, 2, 3);
         let state = initial(&p, &mut rand::rngs::StdRng::seed_from_u64(42));
         let grid = regular_grids(&p)[0];
@@ -1635,7 +1635,7 @@ mod tests {
     #[test]
     fn regular_grid_multiple_domains_retry_origins_in_same_context() {
         let mut p = problem(4);
-        p.fabric = crate::compiler::passes::fabric::chiplet_fabric(4, 2, 1, 5.0);
+        p.fabric = crate::compiler::fabric::chiplet_fabric(4, 2, 1, 5.0);
         let mut extra = p.groups.clone();
         for g in &mut extra { g.id += 8; g.chiplet_placement.as_mut().unwrap().domain = 1; }
         p.groups.extend(extra);
@@ -1694,7 +1694,7 @@ mod tests {
     #[test]
     fn greedy_initial_places_full_grid_with_owned_and_floating_groups() {
         let mut p = problem(64);
-        p.fabric = crate::compiler::passes::fabric::chiplet_fabric(8,8,4,5.0);
+        p.fabric = crate::compiler::fabric::chiplet_fabric(8,8,4,5.0);
         let types = [TileType::IO, TileType::MMU, TileType::CU, TileType::PMU];
         p.groups = (0..2048).map(|id| GroupInfo {
             id, tile_type: types[id % 4],
@@ -1716,7 +1716,7 @@ mod tests {
     #[should_panic(expected="maximum available 0")]
     fn bound_owner_rejects_reserved_sites_before_exhaustive_search() {
         let mut p=problem(1);
-        p.fabric=crate::compiler::passes::fabric::chiplet_fabric(2,1,1,5.0);
+        p.fabric=crate::compiler::fabric::chiplet_fabric(2,1,1,5.0);
         let owner=ChipletPlacement {domain:0,shard:0,grid_rows:0,grid_cols:0};
         p.fabric.chiplets.as_mut().unwrap().bindings.insert(owner,(0,0));
         for pos in p.fabric.tiles_of_type(TileType::PMU) {
@@ -1731,7 +1731,7 @@ mod tests {
     #[test]
     fn greedy_owner_binding_accounts_for_reserved_sites_of_other_tile_types() {
         let mut p=problem(2);
-        p.fabric=crate::compiler::passes::fabric::chiplet_fabric(2,1,2,5.0);
+        p.fabric=crate::compiler::fabric::chiplet_fabric(2,1,2,5.0);
         let full_io=p.fabric.tiles_of_type(TileType::IO).iter()
             .filter(|&&pos|p.fabric.chiplet_at(pos)==(0,1)).count();
         let missing=p.fabric.tiles_of_type(TileType::IO).into_iter()

@@ -3,9 +3,9 @@
 //! are separate from hardware grouping.
 use crate::{
     compiler::{
+        fabric::{node_type_to_tile_type, TileType},
         graph::nodes::Node,
         passes::{
-            fabric::{node_type_to_tile_type, TileType},
             nodetype::{NodeType, NodeTypeVisitor},
             port_assignment,
         },
@@ -48,7 +48,7 @@ pub struct GroupTemplate {
 /// start with IO / PMU / Matmul / ElementWise and absorb Meta, so they cover
 /// every `NodeType`.
 pub fn hardware_groups() -> Vec<GroupTemplate> {
-    hardware_groups_for_chiplets(crate::compiler::passes::fabric::chiplet_mode_enabled())
+    hardware_groups_for_chiplets(crate::compiler::fabric::chiplet_mode_enabled())
 }
 
 pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
@@ -67,7 +67,7 @@ pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
         },
         GroupTemplate {
             name: "PMU_SCAN".into(),
-            types: super::scan_pmu::pipeline_types(),
+            types: super::rewrites::scan_pmu::pipeline_types(),
             connections: (-1..15).map(|i| (i, i + 1, cap)).collect(),
         },
         GroupTemplate {
@@ -231,7 +231,7 @@ pub fn run_packing_for_phases(nodes: NodeVec, phases: &[Vec<usize>]) -> (NodeVec
     let config = annealer::PackingConfig::from_env();
     let result = annealer::pack(
         &nodes,
-        &crate::compiler::passes::fabric::default_fabric(),
+        &crate::compiler::fabric::default_fabric(),
         phases,
         &config,
     )

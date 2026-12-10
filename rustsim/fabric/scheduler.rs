@@ -100,7 +100,7 @@ pub struct SchedulerCore<C: SchedulableConfig + Clone + 'static> {
     pub to_fabric: Rc<Fifo<Packet>>,
     /// Relayed `Request`s (already-resolved streams) and answers to the
     /// scheduler's own control packets — fanned into the mesh at `(0,0)` by
-    /// a [`super::fabric::Uplink`], distinct from `to_fabric`'s config-burst
+    /// a [`crate::compiler::fabric::Uplink`], distinct from `to_fabric`'s config-burst
     /// delivery so resolution traffic gets real mesh-hop routing instead of
     /// `to_fabric`'s target-teleporting `SchedulerInjector` shortcut.
     pub relay_out: Rc<Fifo<Packet>>,
@@ -188,7 +188,7 @@ impl<C: SchedulableConfig + Clone + 'static> SchedulerCore<C> {
     }
 
     /// This scheduler's own resource index for `loc` (`None` outside its
-    /// grid), for callers (e.g. [`super::fabric::Fabric::wire_done`]) that
+    /// grid), for callers (e.g. [`crate::compiler::fabric::Fabric::wire_done`]) that
     /// need to address [`Self::put_done`] without reaching into private state.
     pub fn resource_index(&self, loc: Location) -> Option<usize> {
         self.grid.loc_to_idx(loc)
