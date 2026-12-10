@@ -77,9 +77,23 @@ pub fn export(
                 "ReconfigurableMemoryUnitConfig",
                 emit_pmu_union(cfg),
             )
+        } else if node.as_any().is::<nodes::Shuffle>() {
+            let configs = collect_pmu_cfg_for_group(&nodes, &ids, &output_map, &input_map, 0);
+            let cfg = configs
+                .get(&id)
+                .ok_or_else(|| format!("No PMU config for Shuffle node {id}"))?;
+            (
+                "Bufferize",
+                "ReconfigurableMemoryUnitConfig",
+                emit_pmu_union(cfg),
+            )
         } else if node.as_any().is::<nodes::AddressReader>()
             || node.as_any().is::<nodes::AddressReaderRef>()
+            || node.as_any().is::<nodes::RandomAddressReader>()
             || node.as_any().is::<nodes::AddressWriter>()
+            || node.as_any().is::<nodes::RandomAddressWriter>()
+            || node.as_any().is::<nodes::KvCacheRead>()
+            || node.as_any().is::<nodes::KvCacheWrite>()
             || node.as_any().is::<nodes::SelectGen>()
             || node.as_any().is::<nodes::Literal>()
         {
@@ -134,7 +148,10 @@ pub fn export(
                         })
                         .collect()
                 });
-                files.push(json!({"tensor_grid":tensor_grid,"id":c.file,"write":node.as_any().is::<nodes::AddressWriter>(),"tile_shape":dims,"metadata":c.scalar_metadata}));
+                let is_write = node.as_any().is::<nodes::AddressWriter>()
+                    || node.as_any().is::<nodes::RandomAddressWriter>()
+                    || node.as_any().is::<nodes::KvCacheWrite>();
+                files.push(json!({"tensor_grid":tensor_grid,"id":c.file,"write":is_write,"tile_shape":dims,"metadata":c.scalar_metadata}));
             }
             if node.as_any().is::<nodes::AddressWriter>() {
                 if ins.len() != 1 {
@@ -143,6 +160,13 @@ pub fn export(
                     ));
                 }
                 input_ports = vec![None, None, Some(channel(&ins[0]))];
+            } else if node.as_any().is::<nodes::RandomAddressWriter>() {
+                if ins.len() != 2 {
+                    return Err(format!(
+                        "RandomAddressWriter node {id} requires [addr, data] inputs"
+                    ));
+                }
+                input_ports = vec![Some(channel(&ins[0])), None, Some(channel(&ins[1]))];
             }
             (
                 if matches!(cfg, bsv_address_stream::BsvIo::Literal { .. }) {
@@ -210,11 +234,7 @@ pub fn export(
                 ComputeCfg::ColWiseAppend { .. } => "ColWiseAppend",
                 ComputeCfg::RetileStreamify { .. } => "RetileStreamify",
                 ComputeCfg::AccumBigTile { .. } => "AccumBigTile",
-                ComputeCfg::TopK { .. } => {
-                    return Err(format!(
-                        "Unsupported hardware compute operator TopK at node {id}; no software fallback"
-                    ))
-                }
+                ComputeCfg::TopK { .. } => "UnaryMap",
             };
             let input = |i: i32| ins.get(i as usize).map(&channel);
             let output = |i: i32| outs.get(i as usize).map(&channel);

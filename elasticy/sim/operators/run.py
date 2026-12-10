@@ -67,7 +67,7 @@ def prepare_data(graph, origin, destination, scalar_bits, mock_tensor_io=False):
         if image.is_file():
             shutil.copy2(image,target); continue
         import numpy as np
-        choices=[origin/f'{prefix}_{fid}.npy' for prefix in ('LinearOffChipLoad','SelectGen','MetadataGen')]
+        choices=[origin/f'{prefix}_{fid}.npy' for prefix in ('LinearOffChipLoad','RandomOffChipLoad','SelectGen','MetadataGen')]
         existing=[p for p in choices if p.is_file()]
         if len(existing)!=1: raise ValueError(f'need an unambiguous real input image or tensor for file {fid} under {origin}')
         src=existing[0]; data=np.load(src,allow_pickle=False)
@@ -95,7 +95,10 @@ def prepare_data(graph, origin, destination, scalar_bits, mock_tensor_io=False):
                 raise ValueError(f'{src}: tensor {data.shape} incompatible with grid {grid}')
             lr,lc=(data.shape[-2+i]//logical_grid[-2+i] for i in range(2))
             sr,sc=grid[-2:]
-            if sr!=(lr+rows-1)//rows or sc!=(lc+cols-1)//cols:
+            exp_sr,exp_sc=(lr+rows-1)//rows,(lc+cols-1)//cols
+            if (sr,sc)==(exp_sc,exp_sr):
+                sr,sc=exp_sr,exp_sc
+            elif (sr,sc)!=(exp_sr,exp_sc):
                 raise ValueError(f'{src}: logical tile {lr}x{lc} incompatible with physical grid {grid}')
             # Preserve logical tiles, including padding when they are smaller
             # than the hardware tile. Each logical tile owns its subtile grid.

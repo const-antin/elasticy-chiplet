@@ -408,7 +408,16 @@ fn align_reader_axes(c: &mut AddressStream, tensor: &[usize]) {
 /// or multiplicity. Do this AFTER redundant storage strides are removed.
 fn preserve_declared_linear_rank(c: &mut AddressStream, declared: Option<&[SymTileDim]>) {
     let Some(declared) = declared else { return; };
-    let declared = dims(declared);
+    let mut declared = dims(declared);
+    // Transposed linear readers swap the inner two physical subtile axes in
+    // out_shape_tiled (c.shape) while meta.out_shape retains the pre-transpose order.
+    if c.transposed && declared.len() >= 2 && c.shape.len() >= 2 && declared != c.shape {
+        let dn = declared.len();
+        let cn = c.shape.len();
+        if declared[dn - 2] == c.shape[cn - 1] && declared[dn - 1] == c.shape[cn - 2] {
+            declared.swap(dn - 2, dn - 1);
+        }
+    }
     if declared == c.shape { return; }
     let extra = declared.len().saturating_sub(c.shape.len());
     assert!(extra > 0 && declared[..extra].iter().all(|&d| d == 1)

@@ -101,9 +101,9 @@ def _compile(path, scalar_bits, pmu_sets):
     with (build/'build.log').open('w') as log:
         run([tool('bsc'), *flags, '-u', '-g', 'mkOperatorConfigs', str(path)], log)
         # The program prints constants once. Optimizing its C++ is wasted work.
-        run([tool('bsc'), *flags, '-e', 'mkOperatorConfigs', '-o', str(build/'encode'),
-             '-Xc++', '-O0'], log)
-    return subprocess.check_output([str(build/'encode')], text=True, cwd=path.parent)
+        run([tool('bsc'), *flags, '-e', 'mkOperatorConfigs', '-o', 'encode',
+             '-Xc++', '-O0'], log, cwd=build)
+    return subprocess.check_output(['./encode'], text=True, cwd=build)
 
 
 def _batch(entries, prefix, suffix, cache, scalar_bits, pmu_sets):

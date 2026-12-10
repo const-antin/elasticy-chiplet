@@ -76,8 +76,8 @@ def build_operator(kind, scalar_bits=4, pmu_sets=128):
         try:
             with (build/'build.log').open('w') as log:
                 run([bsc, *flags, '-u', '-aggressive-conditions', '-g', 'mkOperator', str(build/'Operator.bsv')], log, cwd=build)
-                run([cxx, '-std=c++17', '-O2', '-fPIC', '-c', str(ROOT/'bridge.cpp'), '-o', str(build/'bridge.o')], log)
-                run([bsc, *flags, '-e', 'mkOperator', '-o', str(build/'operator'), '-parallel-sim-link', '4', '-Xc++', '-O2', str(build/'bridge.o')], log, cwd=build)
+                run([cxx, '-std=c++17', '-O2', '-fPIC', '-c', str(ROOT/'bridge.cpp'), '-o', 'bridge.o'], log)
+                run([bsc, *flags, '-e', 'mkOperator', '-o', 'operator', '-parallel-sim-link', '4', '-Xc++', '-O2', 'bridge.o'], log, cwd=build)
                 helper = 'stackfix.dylib' if platform.system()=='Darwin' else 'stackfix.so'
                 extra = ['-arch','arm64e','-arch','arm64'] if platform.system()=='Darwin' and platform.machine()=='arm64' else []
                 run([tool('cc'), '-shared', '-fPIC', *extra, str(ELASTICY/'sim/dam/node/native/stackfix.c'), '-o', str(build/helper), '-lpthread', *([] if platform.system()=='Darwin' else ['-ldl'])], log)
@@ -97,8 +97,8 @@ def encode(source_path, scalar_bits, pmu_sets):
     flags = common(build, scalar_bits, pmu_sets)
     with (build/'build.log').open('w') as log:
         run([tool('bsc'), *flags, '-u', '-g', 'mkOperatorConfigs', str(source_path)], log, cwd=build)
-        run([tool('bsc'), *flags, '-e', 'mkOperatorConfigs', '-o', str(build/'encode')], log, cwd=build)
-    return subprocess.check_output([str(build/'encode')], text=True, cwd=source_path.parent)
+        run([tool('bsc'), *flags, '-e', 'mkOperatorConfigs', '-o', 'encode'], log, cwd=build)
+    return subprocess.check_output(['./encode'], text=True, cwd=build)
 
 
 if __name__ == '__main__':
