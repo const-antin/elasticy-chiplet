@@ -16,10 +16,8 @@ use dam::channel::ChannelID;
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_PORTS: u32 = 4;
-#[path = "packing_annealer.rs"]
 pub mod annealer;
 #[cfg(test)]
-#[path = "pmu_internal_ports_tests.rs"]
 mod pmu_internal_ports_tests;
 #[cfg(test)]
 #[path = "packing_regression_tests.rs"]

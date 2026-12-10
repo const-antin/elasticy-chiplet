@@ -19,12 +19,12 @@ pub(super) fn apply(packed:PackedPhaseGraph,reservations:&[ReservedGroup])
     assert_eq!(spec.baseline_positions.len(),packed.safe_packed.len());
     let requested:Vec<_>=spec.groups.iter().map(|g|(g.template.clone(),g.nodes.clone())).collect();
     if let Some(path)=std::env::var_os("HWSIM_SCAN_TEMPLATE_OPTIONS") {
-        let options=crate::compiler::passes::packed_packing::annealer::scan_template_layout_options(
+        let options=crate::compiler::passes::packing::annealer::scan_template_layout_options(
             &packed.all_nodes,&packed.safe_packed,&requested);
         std::fs::write(path,serde_json::to_string_pretty(&options).unwrap()).unwrap();
         std::process::exit(0);
     }
-    let groups=crate::compiler::passes::packed_packing::annealer::validate_scan_template_groups(
+    let groups=crate::compiler::passes::packing::annealer::validate_scan_template_groups(
         &packed.all_nodes,&packed.safe_packed,&requested).expect("invalid scan template regrouping");
     let mut retained=HashMap::new();
     for (new,g) in spec.groups.iter().enumerate() {

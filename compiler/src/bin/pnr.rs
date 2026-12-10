@@ -27,7 +27,7 @@ use compiler::compiler::passes::{
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
-    packed_packing::{run_packing_for_phases, write_packing_dot, write_packing_summary},
+    packing::{run_packing_for_phases, write_packing_dot, write_packing_summary},
     partition_to_tree::PartitionToTreePass,
     placer::{self},
     reassemble_to_tree::ReassembleToTreePass,

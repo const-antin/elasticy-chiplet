@@ -3601,7 +3601,7 @@ pub fn build_fabric(demand: &std::collections::HashMap<TileType, usize>) -> Cgra
 /// Run the packing pass on a prepared graph.
 /// Returns the (possibly modified) nodes and the packed groups.
 pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
-    crate::compiler::passes::packed_packing::run_packing(nodes)
+    crate::compiler::passes::packing::run_packing(nodes)
 }
 
 /// Write a DOT graph with packed groups highlighted in unique colors.

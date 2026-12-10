@@ -191,7 +191,7 @@ mod pipeline_tests {
 #[cfg(test)]
 mod default_group_tests {
     use super::*;
-    use crate::compiler::{graph::{tile::SymTileDim, function::{BaseOp, Operation, TypelessFunction, ValueType}}, passes::{packed_packing::hardware_groups_for_chiplets, port_assignment}};
+    use crate::compiler::{graph::{tile::SymTileDim, function::{BaseOp, Operation, TypelessFunction, ValueType}}, passes::{packing::hardware_groups_for_chiplets, port_assignment}};
     use dam::channel::ChannelID;
 
     #[test]

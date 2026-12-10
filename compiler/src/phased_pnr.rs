@@ -57,7 +57,7 @@ use crate::compiler::graph::nodes::Node;
 use crate::compiler::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
 use crate::compiler::passes::{
     nodetype::NodeType,
-    packed_packing::{hardware_groups, node_to_nodetype, pick_min_len_template_starting},
+    packing::{hardware_groups, node_to_nodetype, pick_min_len_template_starting},
     placer::{self, TileType},
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
@@ -3676,7 +3676,7 @@ mod tests {
             exp_silu_pass::SiluToExpPass,
             exp_taylor_pass::ExpToTaylorPass,
             expand_systolic_array::ExpandSystolicArrayPass,
-            packed_packing::run_packing,
+            packing::run_packing,
             partition_to_tree::PartitionToTreePass,
             reassemble_to_tree::ReassembleToTreePass,
         };

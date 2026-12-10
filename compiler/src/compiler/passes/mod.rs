@@ -25,7 +25,6 @@ pub mod moe_accelerator_placement;
 pub mod nodetype;
 pub mod operator_dfsim;
 pub mod packed_codegen;
-pub mod packed_packing;
 pub mod packing;
 pub mod parallelism_adapters;
 pub mod partition_to_tree;

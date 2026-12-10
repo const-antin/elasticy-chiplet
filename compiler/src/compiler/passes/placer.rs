@@ -381,7 +381,7 @@ pub fn group_is_forward_holding_buffer(
     nodes: &[Box<dyn Node>],
     group_node_ids: &[usize],
 ) -> bool {
-    use crate::compiler::passes::packed_packing::node_to_nodetype;
+    use crate::compiler::passes::packing::node_to_nodetype;
 
     let is_pmu = |nid: usize| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU);
     group_all_data_behind_pmu(nodes, group_node_ids)
@@ -396,7 +396,7 @@ pub fn group_all_data_behind_pmu(
     nodes: &[Box<dyn Node>],
     group_node_ids: &[usize],
 ) -> bool {
-    use crate::compiler::passes::packed_packing::node_to_nodetype;
+    use crate::compiler::passes::packing::node_to_nodetype;
 
     let is_pmu = |nid: usize| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU);
     if !group_node_ids.iter().copied().any(is_pmu) {

@@ -537,7 +537,7 @@ impl ConvertPackedToDynamicBluespecPass {
                 "PackedConfigs.bsv: Scan {} was not lowered into hardware operators", node.get_id());
         }
         // Every group arrives already tagged with a canonical hardware tile
-        // template name/type-composition (see `packed_packing::hardware_groups()`,
+        // template name/type-composition (see `packing::hardware_groups()`,
         // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
         // the packing annealer builds groups exclusively from that template set, so no re-classification
         // is needed here.
@@ -1301,7 +1301,7 @@ mod tests {
 
     #[test]
     fn migrated_payload_operators_only_emit_compute_configs() {
-        use super::super::packed_packing::node_to_nodetype;
+        use super::super::packing::node_to_nodetype;
         let input = ChannelID::new();
         let vector = ChannelID::new();
         let index = ChannelID::new();

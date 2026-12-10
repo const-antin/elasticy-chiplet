@@ -1521,8 +1521,8 @@ mod tests {
             .is_some_and(|o| o.domain == 9 && (o.grid_rows, o.grid_cols) == (2, 3))));
         // The 4-way downtiler needs additional IO at the owned output reassembly.
         let fabric = crate::compiler::passes::fabric::chiplet_fabric(3, 2, 6, 5.0);
-        let packed = crate::compiler::passes::packed_packing::annealer::pack(
-            &nodes, &fabric, &[], &crate::compiler::passes::packed_packing::annealer::PackingConfig {
+        let packed = crate::compiler::passes::packing::annealer::pack(
+            &nodes, &fabric, &[], &crate::compiler::passes::packing::annealer::PackingConfig {
                 seed: 42, iterations: 0,
             }).unwrap();
         assert_eq!(packed.score.overflow, 0);

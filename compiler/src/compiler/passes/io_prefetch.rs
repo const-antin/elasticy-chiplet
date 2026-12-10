@@ -130,7 +130,7 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
 /// disable buffering. Never infer FIFO capacity from a logical tensor shape.
 pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
     required: &HashSet<usize>, budget: usize) -> Vec<serde_json::Value> {
-    use crate::compiler::passes::{nodetype::NodeType, packed_packing::node_to_nodetype,
+    use crate::compiler::passes::{nodetype::NodeType, packing::node_to_nodetype,
         port_assignment::group_fits_ports};
     assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES).contains(&budget),
         "required FIFO budget exceeds physical PMU capacity");
@@ -225,7 +225,7 @@ pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::passes::{packed_packing::hardware_groups_for_chiplets, codegen_config::{collect_pmu_cfg_for_group, PMUCfg, DISABLED_PMU_TOKEN_PORT}, port_assignment};
+    use crate::compiler::passes::{packing::hardware_groups_for_chiplets, codegen_config::{collect_pmu_cfg_for_group, PMUCfg, DISABLED_PMU_TOKEN_PORT}, port_assignment};
     fn fixture() -> (NodeVec, PackedGroups) {
         let ch=ChannelID::new();
         let mut reader=AddressReader::new_with_tile_size(ch, 0,
@@ -492,7 +492,7 @@ mod tests {
 #[cfg(test)]
 mod fifo_weight_tests {
     use super::*;
-    use crate::compiler::passes::packed_packing::hardware_groups_for_chiplets;
+    use crate::compiler::passes::packing::hardware_groups_for_chiplets;
     #[test]
     fn bounded_fifo_supports_short_and_multi_tile_weight_chunks() {
         for count in [45usize, 180, 720] {
