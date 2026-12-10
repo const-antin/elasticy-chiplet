@@ -4324,35 +4324,35 @@ op_type: Some(op_type),
 
     #[test]
     fn parse_and_compile_simple_gemm() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
         let file_name = "examples/simple_gemm_hwsim_1103.pb";
         parse_and_compile(file_name);
     }
 
     #[test]
     fn parse_and_compile_paper_example() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
         let file_name = "examples/simple_plot_example.pb";
         parse_and_compile(file_name);
     }
 
     #[test]
     fn parse_and_compile_partition() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_partition --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::parse_and_compile_partition --exact --show-output
         let file_name = "examples/simple_partition_1101.pb";
         parse_and_compile(file_name);
     }
 
     #[test]
     fn parse_and_compile_reassemble() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_reassemble --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::parse_and_compile_reassemble --exact --show-output
         let file_name = "examples/simple_reassemble_1101.pb";
         parse_and_compile(file_name);
     }
 
     #[test]
     fn parse_and_compile_attention_layernorm() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_attention_layernorm --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::parse_and_compile_attention_layernorm --exact --show-output
         // Note: attention+layernorm at par_factor=4 exceeds single-context fabric capacity.
         // This test validates parsing through packing; placement requires extra context buffers.
         let file_name = "examples/attention_layernorm.pb";
@@ -4373,7 +4373,7 @@ op_type: Some(op_type),
 
     #[test]
     fn compile_parallel_gemm_par2() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_parallel_gemm_par2 --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::compile_parallel_gemm_par2 --exact --show-output
         use dam::channel::ChannelID;
         use crate::compiler::{
             graph::{
@@ -4589,7 +4589,7 @@ op_type: Some(op_type),
 
     #[test]
     fn build_gemm_programs_dot() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::build_gemm_programs_dot --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::build_gemm_programs_dot --exact --show-output
         let hardware_tile_size = 16;
 
         println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
@@ -4603,7 +4603,7 @@ op_type: Some(op_type),
 
     #[test]
     fn co_optimize_gemm_fabric_16() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::co_optimize_gemm_fabric_16 --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::co_optimize_gemm_fabric_16 --exact --show-output
         use crate::compiler::passes::placer::{
             self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
         };
@@ -4749,7 +4749,7 @@ op_type: Some(op_type),
 
     #[test]
     fn compile_simple_gemm_8x8x8() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_simple_gemm_8x8x8 --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::compile_simple_gemm_8x8x8 --exact --show-output
         use dam::channel::ChannelID;
         use crate::compiler::{
             graph::{
@@ -4863,7 +4863,7 @@ op_type: Some(op_type),
 
     #[test]
     fn compile_scan_loop_to_bluespec() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_scan_loop_to_bluespec --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::compile_scan_loop_to_bluespec --exact --show-output
         use dam::channel::ChannelID;
         use crate::compiler::{
             graph::{
@@ -4987,7 +4987,7 @@ op_type: Some(op_type),
 
     #[test]
     fn compile_swiglu_par1() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_swiglu_par1 --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::compile_swiglu_par1 --exact --show-output
         use dam::channel::ChannelID;
         use crate::compiler::{
             graph::{
@@ -5307,7 +5307,7 @@ op_type: Some(op_type),
 
     #[test]
     fn compile_dynamic_par_gemm() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_dynamic_par_gemm --exact --show-output
+        // cargo test --package hwsim --lib -- step_perf_parser::test::compile_dynamic_par_gemm --exact --show-output
         use dam::channel::ChannelID;
         use crate::compiler::{
             graph::{
@@ -7224,7 +7224,7 @@ mod topk_tests {
         let hex=rows.iter().flat_map(|r|r["tiles"].as_array().unwrap()).map(|s|s.as_str().unwrap()).collect::<Vec<_>>().join("\n");
         std::fs::write(dir.join("123.hex"),hex).unwrap();
         let output=std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact","simple_step_perf_parser::topk_tests::topk_lowered_graph_dfsim_child","--nocapture"])
+            .args(["--exact","step_perf_parser::topk_tests::topk_lowered_graph_dfsim_child","--nocapture"])
             .env("TOPK_TEST_HEX_DIR",&dir).output().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         let stderr=String::from_utf8_lossy(&output.stderr);
@@ -7249,7 +7249,7 @@ mod topk_tests {
         let hex=rows.iter().map(|r|r["tiles"].as_array().unwrap().iter().rev().map(|s|s.as_str().unwrap()).collect::<String>()).collect::<Vec<_>>().join("\n");
         std::fs::write(dir.join("123.hex"),hex).unwrap();
         let output=std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact","simple_step_perf_parser::topk_tests::topk_lowered_graph_dfsim_child","--nocapture"])
+            .args(["--exact","step_perf_parser::topk_tests::topk_lowered_graph_dfsim_child","--nocapture"])
             .env("TOPK_TEST_HEX_DIR",&dir).env("TOPK_DENSE","1").output().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         let stderr=String::from_utf8_lossy(&output.stderr);

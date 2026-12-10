@@ -670,7 +670,7 @@ pub enum IOCfg {
     /// token -- for compile-time-known constant metadata (e.g. a `Scan`'s
     /// real per-invocation `ctr_max`, synthesized from `nodes::Scan.rank`,
     /// which is already statically known at parse time -- see the `Scan`
-    /// parsing branch in `simple_step_perf_parser.rs`). Not routed through
+    /// parsing branch in `step_perf_parser.rs`). Not routed through
     /// a real off-chip read: `mkAR_Linear`'s own synthetic tile_counter
     /// payload can't carry an arbitrary configured value (see its own doc),
     /// so this needs its own minimal BSV unit (`mkAR_Const`) instead of an

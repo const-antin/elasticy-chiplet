@@ -3,7 +3,7 @@
 //!
 //! Both downstream simulators load the *same* protobuf and create a fresh
 //! `ChannelID` per `(producer_op_id, out_stream_idx)` in
-//! [`crate::simple_step_perf_parser`]. The raw `ChannelID` value is run-local
+//! [`crate::step_perf_parser`]. The raw `ChannelID` value is run-local
 //! (a process-global atomic counter, see `dam::channel::ChannelID`), so it
 //! cannot be used to correlate the two sims directly. The *origin* tuple,
 //! however, is derived purely from protobuf topology and is therefore stable

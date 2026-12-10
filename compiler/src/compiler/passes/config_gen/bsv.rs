@@ -1089,7 +1089,7 @@ mod tests {
     #[test]
     fn constant_accum_initializer_survives_parser_and_packed_codegen() {
         use crate::proto_driver::proto_headers::step_perf_ir_proto::{self, operation::OpType, accum_func::AccumFn, init_func::InitFn};
-        use crate::simple_step_perf_parser::parse_to_nodes_graph;
+        use crate::step_perf_parser::parse_to_nodes_graph;
         use prost::Message;
         use crate::compiler::scalar::Scalar;
         for (value, bits) in [(-1000.0f32, "c47a"), (f32::from_bits(0xff7f0000), "ff7f")] {
@@ -1498,7 +1498,7 @@ mod tests {
         if let Ok(path) = std::env::var("HWSIM_REAL_GRAPH") {
             let hardware = std::env::var("HWSIM_REAL_GRAPH_TILE").ok()
                 .map(|v| v.parse::<usize>().unwrap()).unwrap_or(16);
-            let nodes = crate::simple_step_perf_parser::load_graph_before_downtile(&path);
+            let nodes = crate::step_perf_parser::load_graph_before_downtile(&path);
             let nodes = super::super::downtiler::Downtiler::downtile(nodes, hardware);
             let outputs = nodes.iter().flat_map(|n| n.get_outputs().into_iter().map(|ch| (ch, 0))).collect();
             let inputs = nodes.iter().flat_map(|n| n.get_inputs().into_iter().enumerate().map(|(i,ch)| (ch, i as u32))).collect();

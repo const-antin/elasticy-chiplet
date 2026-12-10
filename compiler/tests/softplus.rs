@@ -43,7 +43,7 @@ fn softplus_program() -> ir::ProgramGraph {
 
 #[test]
 fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
-    use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
+    use compiler::{step_perf_parser::parse_to_nodes_graph,
         compiler::{graph::{nodes::{Map, AddressReader}, tile::SymTileDim::Static},
         passes::{downtiler::Downtiler, prepack_df_sim::{attach_prepack_df_simulation,
             run_prepack_df_simulation, PrepackDfSimConfig}}}};
@@ -68,14 +68,14 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
 #[should_panic(expected = "Softplus hardware lowering is not implemented")]
 fn softplus_cannot_silently_codegen_as_unknown_opcode() {
     use compiler::compiler::{graph::nodes::Map, passes::config_gen::config::opcode_tok};
-    let graph = compiler::simple_step_perf_parser::parse_to_nodes_graph(&softplus_program());
+    let graph = compiler::step_perf_parser::parse_to_nodes_graph(&softplus_program());
     let map = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     opcode_tok(&map.func.operations[0].0);
 }
 
 #[test]
 fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
-    use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
+    use compiler::{step_perf_parser::parse_to_nodes_graph,
         compiler::{graph::nodes::Map, passes::{rewrites::exp_taylor_pass::ExpToTaylorPass,
             config_gen::config::opcode_tok}}};
     let graph = parse_to_nodes_graph(&softplus_program());
@@ -94,7 +94,7 @@ fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
 #[test]
 fn softplus_taylor_polynomial_and_metadata() {
     use std::collections::HashMap;
-    use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
+    use compiler::{step_perf_parser::parse_to_nodes_graph,
         compiler::{graph::{nodes::{Map, Broadcast, Node}, function::{BaseOp, Operation, Value}},
         passes::rewrites::exp_taylor_pass::ExpToTaylorPass}};
     let graph = parse_to_nodes_graph(&softplus_program());

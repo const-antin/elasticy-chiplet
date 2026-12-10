@@ -1515,7 +1515,7 @@ mod tests {
     #[ignore = "run from STeP test_spatial_grid_serialization_and_native_placement with HWSIM_GRID_TEST_BIN"]
     fn regular_grid_serialized_spatial_kernel() {
         let path = std::env::var("HWSIM_GRID_PROTO").expect("HWSIM_GRID_PROTO");
-        let nodes = crate::simple_step_perf_parser::prepare_graph_for_packing(&path);
+        let nodes = crate::step_perf_parser::prepare_graph_for_packing(&path);
         assert!(!nodes.is_empty());
         assert!(nodes.iter().all(|n| n.get_meta().chiplet_placement
             .is_some_and(|o| o.domain == 9 && (o.grid_rows, o.grid_cols) == (2, 3))));

@@ -1311,7 +1311,7 @@ fn build_targets_for_group(
 /// A SimulationWithTracer containing both the simulation and its tracer (if enabled).
 pub fn build_simulation_from_graph(
     all_nodes: &[Box<dyn Node>],
-    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    packed_groups: &crate::step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
     trace_path: Option<&str>,
 ) -> SimulationWithTracer {
@@ -1416,7 +1416,7 @@ pub fn build_simulation_from_graph(
 /// A tuple of (total cycles run, simulation statistics).
 pub fn simulate_fabric(
     all_nodes: &[Box<dyn Node>],
-    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    packed_groups: &crate::step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
     max_cycles: u64,
 ) -> (u64, bsv_runtime::SimStats) {
@@ -1428,7 +1428,7 @@ pub fn simulate_fabric(
 /// be traced back to the producer lane that was supposed to feed it.
 fn dump_routing(
     all_nodes: &[Box<dyn Node>],
-    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    packed_groups: &crate::step_perf_parser::PackedGroups,
     ch_k: &HashMap<ChannelID, u32>,
     ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
 ) {
@@ -1480,7 +1480,7 @@ fn dump_routing(
 /// listing all 21 stalled groups hides the two that matter.
 fn print_stall_frontier(
     all_nodes: &[Box<dyn Node>],
-    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    packed_groups: &crate::step_perf_parser::PackedGroups,
     groups: &[PlacedGroup],
 ) {
     let mut node_to_group: HashMap<usize, usize> = HashMap::new();
@@ -1538,7 +1538,7 @@ fn print_stall_frontier(
 
 pub fn simulate_fabric_traced(
     all_nodes: &[Box<dyn Node>],
-    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    packed_groups: &crate::step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
     max_cycles: u64,
     trace_path: Option<&str>,
@@ -1678,7 +1678,7 @@ mod builder_tests {
     use crate::compiler::graph::nodes;
     use crate::compiler::graph::tile::SymTileDim;
     use crate::compiler::scalar::Scalar;
-    use crate::simple_step_perf_parser::PackedGroups;
+    use crate::step_perf_parser::PackedGroups;
 
     /// Run the real port-assignment pass over `groups` and hand the result to
     /// the production `build_targets_for_group`, so these tests exercise the

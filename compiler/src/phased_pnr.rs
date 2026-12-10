@@ -61,7 +61,7 @@ use crate::compiler::passes::{
     placer::{self, TileType},
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
-use crate::simple_step_perf_parser::{NodeVec, PackedGroups};
+use crate::step_perf_parser::{NodeVec, PackedGroups};
 
 
 // ============================== Phase specs ==============================
@@ -3229,7 +3229,7 @@ mod tests {
             rewrites::partition_to_tree::PartitionToTreePass,
             rewrites::reassemble_to_tree::ReassembleToTreePass,
         };
-        use crate::simple_step_perf_parser::{
+        use crate::step_perf_parser::{
             load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
         };
 

@@ -818,7 +818,7 @@ pub(crate) mod tests {
             ],
             ..Default::default()
         };
-        let nodes = crate::simple_step_perf_parser::parse_to_nodes_graph(&graph);
+        let nodes = crate::step_perf_parser::parse_to_nodes_graph(&graph);
         let lowered = crate::compiler::passes::downtiler::Downtiler::downtile(nodes, 16);
         let outputs = lowered
             .iter()

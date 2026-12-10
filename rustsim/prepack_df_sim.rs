@@ -2660,7 +2660,7 @@ mod tests {
             operation::OpType, data_type, DataType, F32, FilterLastTile as ProtoFilterLastTile,
             Operation, OffChipStore, ProgramGraph, SelectGen,
         };
-        use crate::simple_step_perf_parser::parse_to_nodes_graph;
+        use crate::step_perf_parser::parse_to_nodes_graph;
         use crate::compiler::passes::downtiler::Downtiler;
 
         // Create a protobuf with SelectGen (producer) and FilterLastTile (consumer)

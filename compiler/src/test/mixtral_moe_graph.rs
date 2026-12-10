@@ -18,7 +18,7 @@ use crate::compiler::{
         rewrites::reassemble_to_tree::ReassembleToTreePass,
     },
 };
-use crate::simple_step_perf_parser::load_graph_before_downtile_with_groups;
+use crate::step_perf_parser::load_graph_before_downtile_with_groups;
 
 /// Default paths relative to the workspace root (`CARGO_MANIFEST_DIR`).
 pub const DEFAULT_PB: &str = concat!(

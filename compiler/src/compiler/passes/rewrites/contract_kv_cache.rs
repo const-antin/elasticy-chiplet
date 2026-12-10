@@ -1,5 +1,5 @@
 //! Fuses the KV-cache address-generation node chains that
-//! `simple_step_perf_parser` produces (see `compiler::graph::nodes::{CacheReadAddrGen,
+//! `step_perf_parser` produces (see `compiler::graph::nodes::{CacheReadAddrGen,
 //! CacheWriteAddrGen}`) into single "KV$" mega-nodes, right after parsing and before
 //! downtiling.
 //!

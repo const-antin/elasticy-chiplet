@@ -36,7 +36,7 @@ use compiler::phased_pnr::{
     derive_phases_from_color_dag, phase_concat, phase_declared, read_phases_from_pb, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
-use compiler::simple_step_perf_parser::{
+use compiler::step_perf_parser::{
     load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
 };
 

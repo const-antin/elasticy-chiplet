@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 use crate::compiler::graph::{nodes::{self, AddressReader, Bufferize, Node}, tile::SymTileDim};
-use crate::simple_step_perf_parser::{NodeVec, PackedGroups};
+use crate::step_perf_parser::{NodeVec, PackedGroups};
 
 pub fn insert(nodes: &mut NodeVec, groups: &mut PackedGroups, tile_budget: usize) -> Vec<serde_json::Value> {
     insert_with_context_budgets(nodes, groups, tile_budget, &HashMap::new())

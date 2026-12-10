@@ -1114,7 +1114,7 @@ mod tests {
         use crate::phased_pnr::{
             apply_protobuf_colors, push_straddling_broadcast_to_consumer, PhaseSpec,
         };
-        use crate::simple_step_perf_parser::{
+        use crate::step_perf_parser::{
             load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
         };
         let pb = std::env::var("HWSIM_DISTRIBUTED_BROADCAST_PB").expect("protobuf path");

@@ -505,7 +505,7 @@ fn downtiled_matmul_t_no_retile_when_tiles_match() {
 /// End-to-end proof that the compiler (not a hand-wired test) produces a
 /// working Scan loop: hand-builds a `Scan` IR node (bypassing `step_tl`/proto
 /// parsing, which was validated separately at the type level in
-/// `simple_step_perf_parser.rs`'s `Scan` arm) wired to three `AddressReader`
+/// `step_perf_parser.rs`'s `Scan` arm) wired to three `AddressReader`
 /// sources (`input1`, `input2`, `ctr`) and two fold functions (`func1`,
 /// `func2`) — two real streamed operands combined in sequence, matching
 /// FlashAttention's real per-step shape (e.g. rescale-then-add) more
@@ -1463,7 +1463,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
     use crate::compiler::graph::tile::SymTileDim;
     use crate::compiler::passes::downtiler::Downtiler;
     use crate::compiler::scalar::Scalar;
-    use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
+    use crate::step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -1575,7 +1575,7 @@ fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
     use crate::compiler::graph::tile::SymTileDim;
     use crate::compiler::passes::downtiler::Downtiler;
     use crate::compiler::scalar::Scalar;
-    use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
+    use crate::step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -2146,7 +2146,7 @@ fn counter_2d_survives_downtiling_with_both_ports_rewired() {
 }
 
 /// Run the flash-decode chunked-cascade FIXTURE (the same protobuf
-/// `simple_step_perf_parser::test::flash_decode_chunked_cascade_compiles_to_bsv`
+/// `step_perf_parser::test::flash_decode_chunked_cascade_compiles_to_bsv`
 /// compiles to Bluespec) through the prepack DF sim, and report the TILE COUNT
 /// on every channel.
 ///
@@ -2168,7 +2168,7 @@ fn counter_2d_survives_downtiling_with_both_ports_rewired() {
 #[test]
 fn flash_decode_fixture_df_sim_channel_counts() {
     use crate::compiler::passes::downtiler::Downtiler;
-    use crate::simple_step_perf_parser::load_graph_before_downtile;
+    use crate::step_perf_parser::load_graph_before_downtile;
 
     // `FD_PB` points this at any protobuf -- notably the real decode layer
     // (`example/out/dynamic_combined_elasticy_fa/step/dynamic_combined_elasticy_fa.pb`),
@@ -2186,7 +2186,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
     // than the real pipeline -- the walk trace showed `colour=None` on all three
     // merge Accums, which is not what pnr sees.
     let (mut nodes, op_groups) = {
-        use crate::simple_step_perf_parser::{
+        use crate::step_perf_parser::{
             load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
         };
         load_graph_before_downtile_with_groups_and_options(&path, GraphLoadOptions::default())

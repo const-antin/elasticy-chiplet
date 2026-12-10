@@ -2,7 +2,7 @@
 //! Only private constant controls may disappear. Dynamic/shared controls remain.
 use crate::compiler::graph::nodes::{self, Node};
 use crate::compiler::scalar::Scalar;
-use crate::simple_step_perf_parser::NodeVec;
+use crate::step_perf_parser::NodeVec;
 use std::collections::{HashMap, HashSet};
 
 /// Fixed four-lane pipeline: Memory, two Meta, then interleaved arithmetic,

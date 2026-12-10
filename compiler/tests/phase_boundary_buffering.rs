@@ -3,7 +3,7 @@ use compiler::compiler::{
     graph::nodes::{Bufferize, Flatten},
     passes::{nodetype::NodeType, placer::detect_consumer_side_backward_blocking},
 };
-use compiler::simple_step_perf_parser::{NodeVec, PackedGroups};
+use compiler::step_perf_parser::{NodeVec, PackedGroups};
 
 #[test]
 fn crossing_into_pmu_group_bypass_needs_actual_boundary_storage() {

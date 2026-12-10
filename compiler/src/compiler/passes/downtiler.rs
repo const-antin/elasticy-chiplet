@@ -1136,7 +1136,7 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 /// the two arrive from different nodes -- the trigger `Counter` this pass
 /// synthesizes in [`Downtiler::visit_scan`], and the `Literal` on the `ctr`
 /// edge (whose [`nodes::Literal::count`] is set by the `OpType::Scan` branch
-/// of `simple_step_perf_parser.rs` and refined here in
+/// of `step_perf_parser.rs` and refined here in
 /// [`Downtiler::visit_literal`]). If those two cardinalities disagree,
 /// `Select` blocks forever on whichever side runs short, so the number is
 /// computed once, here, and both visitors read this one map.

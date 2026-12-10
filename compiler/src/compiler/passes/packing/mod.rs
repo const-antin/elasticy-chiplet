@@ -10,7 +10,7 @@ use crate::{
             port_assignment,
         },
     },
-    simple_step_perf_parser::{NodeVec, PackedGroups},
+    step_perf_parser::{NodeVec, PackedGroups},
 };
 use dam::channel::ChannelID;
 use std::collections::{HashMap, HashSet};

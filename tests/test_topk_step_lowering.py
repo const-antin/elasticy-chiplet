@@ -60,7 +60,7 @@ def check(binary, out, name, rows, cols, width, k, mock=False):
                 tiles.append(sum(int(v) << (16*i) for i,v in enumerate(vector.flatten())))
         Path(f'{load.instance_id}.hex').write_text(''.join(f'{v:01024x}\n' for v in tiles))
         result = subprocess.run([str(binary), '--exact',
-            'simple_step_perf_parser::topk_tests::topk_exported_step_program_lowers_and_runs',
+            'step_perf_parser::topk_tests::topk_exported_step_program_lowers_and_runs',
             '--ignored', '--nocapture'], env=dict(os.environ,
                 TOPK_EXPORTED_PROGRAM=str(directory/'program.pb'),
                 TOPK_EXPECT_GATHERS=str(int(rows == 1))),

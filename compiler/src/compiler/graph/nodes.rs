@@ -3980,7 +3980,7 @@ pub struct Literal {
     /// a flat stream). It also costs no extra IO tile, which matters on a
     /// fabric with ~12-15 of them. See `Scan`'s lowering in
     /// `passes/downtiler.rs` (`visit_scan`) and the `OpType::Scan` branch of
-    /// `simple_step_perf_parser.rs`, which must keep this consistent with the
+    /// `step_perf_parser.rs`, which must keep this consistent with the
     /// matching `Select` trigger `Counter`'s own `max`.
     pub count: usize,
 }
@@ -4161,7 +4161,7 @@ pub struct Scan {
     /// sub-tile fold contexts). Contract: when `chunk_factor > 1`, the
     /// `ctr` edge must already carry the PER-CHUNK trip count
     /// (`ceil(total/C)`; whoever sets this field divides — see
-    /// `simple_step_perf_parser`'s `HWSIM_SCAN_CHUNK_FACTOR` handling) and
+    /// `step_perf_parser`'s `HWSIM_SCAN_CHUNK_FACTOR` handling) and
     /// the scanned stream must supply exactly `C x per-chunk-count` tiles
     /// per invocation (pad with the fold's neutral elements if ragged).
     /// Each chunk computes an independent partial; a merge epilogue
