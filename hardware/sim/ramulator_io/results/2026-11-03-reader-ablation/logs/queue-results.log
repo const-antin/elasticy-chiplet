@@ -1,6 +1,0 @@
-{"queue": 32, "readers": 2, "cycles": 142786, "gbps": 469.9961060608183}
-{"queue": 32, "readers": 4, "cycles": 182020, "gbps": 368.68950664762116}
-{"queue": 64, "readers": 2, "cycles": 113874, "gbps": 589.3256054937914}
-{"queue": 64, "readers": 4, "cycles": 168275, "gbps": 398.8047184667954}
-{"queue": 256, "readers": 2, "cycles": 103825, "gbps": 646.3651721647002}
-{"queue": 256, "readers": 4, "cycles": 94934, "gbps": 706.9002043524976}

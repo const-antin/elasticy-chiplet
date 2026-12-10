@@ -1,3 +1,0 @@
-RAMIO_STATS cycles=2702 bursts=65536 returns=65536
-RAMIO_CHIPLET id=0 logical_reads=0 logical_bytes=0 physical_bytes=2097152 memory_tick_fs=312000
-RAMIO_BSV_PASS readers=4 tiles=4096 cycles=2957 stall=0

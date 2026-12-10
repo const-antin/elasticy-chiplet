@@ -1,4 +1,0 @@
-RAMIO_STATS cycles=95707 bursts=2097152 returns=2097152
-RAMIO_CHIPLET id=0 logical_reads=0 logical_bytes=0 physical_bytes=67108864 memory_tick_fs=312000
-PROBE no_offer=686208 backend_busy=279264 reservation_busy=0 highwater=2640 cycles=95707
-RAMIO_BSV_PASS readers=4 tiles=131072 cycles=95962 stall=0

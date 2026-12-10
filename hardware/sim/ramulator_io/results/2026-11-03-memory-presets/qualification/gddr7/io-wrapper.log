@@ -1,4 +1,0 @@
-RAMIO_STATS cycles=947 bursts=200 returns=200
-RAMIO_CHIPLET id=0 logical_reads=200 logical_bytes=800 physical_bytes=6400 memory_tick_fs=571000
-RAMIO_PHYSICAL transactions=200 bytes=6400 native_bytes=32 joined_bursts=0
-RAMIO_IO_WRAPPER_PASS no_ideal_credits=1 real_metadata=1 outputs=200

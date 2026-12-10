@@ -1,3 +1,0 @@
-RAMIO_STATS cycles=1024 bursts=768 returns=768
-RAMIO_CHIPLET id=0 logical_reads=0 logical_bytes=0 physical_bytes=24576 memory_tick_fs=0
-RAMIO_ADMISSION_PASS pc0=128 pc1=128 low_only=256 high_only=256

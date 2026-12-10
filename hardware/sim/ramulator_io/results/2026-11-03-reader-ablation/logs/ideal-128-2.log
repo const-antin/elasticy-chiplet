@@ -1,4 +1,0 @@
-RAMIO_STATS cycles=85317 bursts=2097152 returns=2097152
-RAMIO_CHIPLET id=0 logical_reads=0 logical_bytes=0 physical_bytes=67108864 memory_tick_fs=0
-IDEAL_ONLY latency=128 highwater=3200
-RAMIO_BSV_PASS readers=2 tiles=131072 cycles=85572 stall=0

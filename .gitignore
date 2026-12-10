@@ -1,8 +1,10 @@
+# Generated outputs & local virtualenvs / worktrees
 example/out/
 __pycache__/
 *.pyc
 .venv/
 .worktrees/
+worktrees/
 
 # macOS / Windows junk
 .DS_Store
@@ -18,38 +20,47 @@ Desktop.ini
 .ruff_cache/
 *.egg-info/
 
+# Rust build artifacts
+compiler/target/
+rustsim/**/target/
+hardware/sim/dam/runtime/target/
+hardware/sim/operators/runtime/target/
+
 # Editor / backup files
 .vscode/
+.idea/
 *~
 *.swp
 *.swo
-
-# Run logs and captured command output anywhere in the tree.
-*.log
-*.log.gz
-# ...except the validation evidence under docs/, which is committed on purpose.
-!docs/validation/**
-# That negation is broad enough to re-include bytecode caches; it should not.
-docs/validation/**/__pycache__/
-
-# Compiled shared libraries -- machine-specific, rebuild from source.
-*.dylib
-*.so
-
-# Merge and editor leftovers.
 *.orig
 *.rej
 *.bak
 
-# Build artifacts
+# Simulation logs, traces, waveforms, and experiment result dumps
+*.log
+*.log.gz
+*.csv.gz
+*.vcd
+hardware/sim/ramulator_io/results/
+hardware/sim/ramulator_io/build/
+hardware/sim/dam/results/
+hardware/sim/dam/artifacts/
+hardware/sim/dam/deps/
+hardware/sim/operators/artifacts/
+hardware/test/results/
+
+# Compiled shared libraries and Bluespec intermediates
+*.dylib
+*.so
+*.bo
+*.ba
+*.bi
+
+# Build & visualization artifacts
 graph.pb
 qkv_gen_attention_*.svg
 qkv_gen_attention_*.dot
 interconnect_viz.html
-docs/superpowers
-# git worktrees checked out inside the superproject (mask WIP, merges)
-hwsim-mask/
-step_tl-merge/
 
 # Designs generated on demand for a (grid_n, chips) combination with no
 # checked-in file. The fingerprint is in the DAM node-cache key, so these are
@@ -57,4 +68,4 @@ step_tl-merge/
 designs/.generated/
 
 # Serializes per-run instruction encoding.
-elasticy/instructions.hex.lock
+hardware/instructions.hex.lock
