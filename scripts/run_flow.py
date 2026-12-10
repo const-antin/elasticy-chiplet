@@ -469,7 +469,7 @@ def refresh_dfsim_viz(out_dir: Path) -> bool:
     hwsim_out = hwsim_dir(out_dir)
     trace_file = hwsim_out / "dfsim_trace.jsonl"
     graph_file = hwsim_out / "dfsim_graph.json"
-    viz_script = REPO_ROOT / "compiler" / "tools" / "visualize_df_sim.py"
+    viz_script = REPO_ROOT / "rustsim" / "tools" / "visualize_df_sim.py"
     viz_html = hwsim_out / "dfsim_viz.html"
 
     if not viz_script.exists():

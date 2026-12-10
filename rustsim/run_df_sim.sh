@@ -33,7 +33,7 @@ cargo test -p hwsim --lib -- --exact "$TEST" ${EXTRA_TEST_ARGS[@]+"${EXTRA_TEST_
 echo
 echo "=== trace: $(wc -l < "$TRACE") events ==="
 
-python3 tools/visualize_df_sim.py --graph "$GRAPH" --trace "$TRACE" -o "$VIZ"
+python3 "$(dirname "$0")/tools/visualize_df_sim.py" --graph "$GRAPH" --trace "$TRACE" -o "$VIZ"
 
 cp -f "$TRACE" "$TRACE_OUT"
 cp -f "$GRAPH" "$GRAPH_OUT"

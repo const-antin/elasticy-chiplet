@@ -1,21 +1,10 @@
 [package]
 name = "hwsim"
-version.workspace = true
-edition.workspace = true
-
-# bsv_runtime inherits edition/version from the workspace
-# (edition.workspace = true), so this manifest must BE a workspace root;
-# without this section a standalone hwsim checkout fails to resolve the
-# bsv_runtime path dependency at all.
-[workspace]
-members = ["bsv_runtime"]
-
-[workspace.package]
-edition = "2021"
 version = "0.1.0"
+edition = "2021"
 
 [dependencies]
-bsv_runtime = { path = "./bsv_runtime" }
+bsv_runtime = { path = "../rustsim/bsv_runtime" }
 dam = { git = "https://github.com/stanford-ppl/DAM-RS.git", branch = "master", default-features=false, features = ["os-threads", "dot"]}
 flamegraph = "0.6.5"
 itertools = "0.13.0"

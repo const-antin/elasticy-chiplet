@@ -233,6 +233,8 @@ mod tests {
 
         // Run visualizer via Python, locating the script relative to the current binary
         let script_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("rustsim")
             .join("tools")
             .join("visualize_elasticy.py");
         let output = std::process::Command::new("python3")
@@ -279,7 +281,7 @@ mod tests {
             }
             Err(e) => {
                 eprintln!("Warning: Could not run visualizer: {}", e);
-                eprintln!("Visualizer script expected at: tools/visualize_elasticy.py");
+                eprintln!("Visualizer script expected at: rustsim/tools/visualize_elasticy.py");
             }
         }
 

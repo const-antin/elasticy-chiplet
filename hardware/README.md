@@ -1,7 +1,7 @@
 # Elasticy
 This repository contains the source code of the Elasticy architecture. 
 
-![Elasticy Architecture](docs/elasticy.png)
+![Elasticy Architecture](../docs/hardware/elasticy.png)
 
   
 ## Prerequisites

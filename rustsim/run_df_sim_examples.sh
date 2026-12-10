@@ -67,7 +67,7 @@ fi
 
 echo
 if [[ -f "$GRAPH" && -f "$TRACE" ]]; then
-  python3 tools/visualize_df_sim.py --graph "$GRAPH" --trace "$TRACE" -o "$VIZ" || exit 1
+  python3 "$(dirname "$0")/tools/visualize_df_sim.py" --graph "$GRAPH" --trace "$TRACE" -o "$VIZ" || exit 1
   echo "=== wrote $VIZ ==="
   open "$VIZ" 2>/dev/null || true
 else

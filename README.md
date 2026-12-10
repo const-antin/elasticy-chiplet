@@ -17,10 +17,11 @@ flowchart LR
 | `designs/` | Single-source-of-truth fabric JSONs (`monolithic-*`, `chiplet-*`), generator, BSV layout emitter, and neighbor-topology checks ([designs/README.md](designs/README.md)) |
 | `example/programs/` | STeP Python workload programs |
 | `compiler/` | Rust STeP compiler, downtiler, chiplet-aware placer/router, and BSV config codegen (`bin/pnr`) |
-| `rustsim/` | Pure-Rust / DAM software operator simulator (`df/`, `prepack_df_sim.rs`) and Rust fabric simulator (`fabric/`) |
+| `rustsim/` | Pure-Rust / DAM software operator simulator (`df/`, `prepack_df_sim.rs`), Rust fabric simulator (`fabric/`, `bsv_runtime/`), and visualizers (`tools/`) |
 | `hardware/` | Bluespec hardware (`src/`), placed DAM multi-context simulator (`sim/dam/`), unplaced OOC Bluesim DAM simulator (`sim/operators/`), and Ramulator2 memory bridge (`sim/ramulator_io/`) |
-| `scripts/` | End-to-end flow runner (`run_flow.py`), DAM backend glue, instruction encoder, and bootstrap script |
-| `tests/` | Integration and regression test suites |
+| `docs/` | Architecture, compiler (`docs/compiler/`), and hardware (`docs/hardware/`) documentation |
+| `scripts/` | End-to-end flow runner (`run_flow.py`), DAM backend glue, instruction encoder, analysis/plotting scripts, and bootstrap script |
+| `tests/` | Integration, unit, and regression test suites |
 | `step_tl/` | STeP frontend submodule |
 
 ## Setup

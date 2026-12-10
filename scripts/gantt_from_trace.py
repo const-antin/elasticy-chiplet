@@ -31,9 +31,9 @@ if str(_scripts) not in sys.path:
 
 from example_out_layout import hwsim_dir, step_dir  # noqa: E402
 
-_hwsim_tools = _repo / "compiler" / "tools"
-if str(_hwsim_tools) not in sys.path:
-    sys.path.insert(0, str(_hwsim_tools))
+_rustsim_tools = _repo / "rustsim" / "tools"
+if str(_rustsim_tools) not in sys.path:
+    sys.path.insert(0, str(_rustsim_tools))
 
 from visualize_df_sim import load_graph, load_trace_jsonl  # noqa: E402
 
