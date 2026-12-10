@@ -10,6 +10,9 @@ measured cycle count to stdout, a JSON file, and $GITHUB_STEP_SUMMARY:
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import re
@@ -61,6 +64,23 @@ def ensure_step_tl_protos() -> None:
     subprocess.run(cmd, cwd=proto_dir, check=True)
 
 
+@contextmanager
+def symbolica_lock():
+    """Serialize pnr invocations across parallel runners on the same host (Symbolica single-instance limit)."""
+    lock_dir = Path(os.environ.get("TMPDIR", "/tmp"))
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "symbolica-pnr.lock"
+    with open(lock_path, "w") as fh:
+        print(f"[ci] waiting for Symbolica lock: {lock_path}", flush=True)
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        print(f"[ci] acquired Symbolica lock: {lock_path}", flush=True)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            print(f"[ci] released Symbolica lock: {lock_path}", flush=True)
+
+
 def run_cmd(cmd: list[str], *, env: dict[str, str], timeout: int, cwd: Path = REPO_ROOT) -> tuple[int, str]:
     print(f"+ {' '.join(cmd)}", flush=True)
     proc = subprocess.Popen(
@@ -72,7 +92,7 @@ def run_cmd(cmd: list[str], *, env: dict[str, str], timeout: int, cwd: Path = RE
         text=True,
         bufsize=1,
     )
-    lines: list[str] = []
+    lines: deque[str] = deque(maxlen=4000)
     assert proc.stdout is not None
     start = time.monotonic()
     try:
@@ -115,11 +135,30 @@ def write_summary(mode: str, program: str, status: str, cycles: int | None, wall
 
 
 def run_rust_dfsim(program: str, out_dir: Path, timeout: int, env: dict[str, str]) -> int:
+    rc, _ = run_cmd(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "run_flow.py"),
+            program,
+            "-c",
+            "--out-dir",
+            str(out_dir),
+        ],
+        env=env,
+        timeout=timeout,
+    )
+    if rc != 0:
+        raise RuntimeError(f"rust-dfsim compile (-c) failed with exit code {rc}")
+
+    # Give parallel bluesim-ooc / placed-dam-n4 jobs a short head-start so their
+    # ~10s pnr stages finish and release Symbolica before rust-dfsim holds it.
+    print("[ci] waiting 30s so parallel Bluesim jobs finish short pnr stages first...", flush=True)
+    time.sleep(30)
+
     cmd = [
         sys.executable,
         str(REPO_ROOT / "scripts" / "run_flow.py"),
         program,
-        "-c",
         "-d",
         "--dfsim-backend",
         "software",
@@ -129,7 +168,8 @@ def run_rust_dfsim(program: str, out_dir: Path, timeout: int, env: dict[str, str
         "--out-dir",
         str(out_dir),
     ]
-    rc, output = run_cmd(cmd, env=env, timeout=timeout)
+    with symbolica_lock():
+        rc, output = run_cmd(cmd, env=env, timeout=timeout)
     if rc != 0:
         raise RuntimeError(f"rust-dfsim failed with exit code {rc}")
     m = re.search(r"DF sim: elapsed cycles = Some\((\d+)\)", output)
@@ -177,11 +217,12 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     export_env["HWSIM_DFSIM_BACKEND"] = "bluesim"
     export_env["HWSIM_OPERATOR_DIR"] = str(ooc_dir)
     export_env["HWSIM_OPERATOR_EXPORT_ONLY"] = "1"
-    rc, _ = run_cmd(
-        [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(compiler_out), "--dfsim-only"],
-        env=export_env,
-        timeout=timeout,
-    )
+    with symbolica_lock():
+        rc, _ = run_cmd(
+            [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(compiler_out), "--dfsim-only"],
+            env=export_env,
+            timeout=timeout,
+        )
     if rc != 0:
         raise RuntimeError(f"pnr operator export failed with exit code {rc}")
     graph_json = ooc_dir / "graph.json"
@@ -230,15 +271,49 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
 
 
 def run_placed_dam_n4(program: str, out_dir: Path, timeout: int, env: dict[str, str]) -> int:
+    design = str(REPO_ROOT / "designs" / "monolithic-n4-2x2.json")
+    rc, _ = run_cmd(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "run_flow.py"),
+            program,
+            "-c",
+            "--design",
+            design,
+            "--out-dir",
+            str(out_dir),
+        ],
+        env=env,
+        timeout=timeout,
+    )
+    if rc != 0:
+        raise RuntimeError(f"placed-dam-n4 compile (-c) failed with exit code {rc}")
+
+    with symbolica_lock():
+        rc, _ = run_cmd(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "run_flow.py"),
+                program,
+                "-p",
+                "--design",
+                design,
+                "--out-dir",
+                str(out_dir),
+            ],
+            env=env,
+            timeout=timeout,
+        )
+    if rc != 0:
+        raise RuntimeError(f"placed-dam-n4 place-and-route (-p) failed with exit code {rc}")
+
     cmd = [
         sys.executable,
         str(REPO_ROOT / "scripts" / "run_flow.py"),
         program,
-        "-c",
-        "-p",
         "-e",
         "--design",
-        str(REPO_ROOT / "designs" / "monolithic-n4-2x2.json"),
+        design,
         "--elasticy-backend",
         "dam",
         "--dam-scalar-bits",
@@ -252,7 +327,7 @@ def run_placed_dam_n4(program: str, out_dir: Path, timeout: int, env: dict[str, 
     ]
     rc, output = run_cmd(cmd, env=env, timeout=timeout)
     if rc != 0:
-        raise RuntimeError(f"placed-dam-n4 failed with exit code {rc}")
+        raise RuntimeError(f"placed-dam-n4 elasticy (-e) failed with exit code {rc}")
 
     # Check DAM result.json first, fall back to stdout cycle regex
     for cand in sorted(out_dir.rglob("result.json"), key=lambda p: p.stat().st_mtime, reverse=True):
