@@ -1,7 +1,7 @@
 //! Optional simulation trace: channel traffic and graph export helpers.
 //!
 //! ## Environment
-//! - `HWSIM_DF_TRACE=1` or `text` — human-readable line per [`crate::hwsim::hwsim_df::operators::helpers::enqueue_now`].
+//! - `HWSIM_DF_TRACE=1` or `text` — human-readable line per [`crate::compiler::df::operators::helpers::enqueue_now`].
 //! - `HWSIM_DF_TRACE=jsonl` — one JSON object per line (see repo `tools/visualize_df_sim.py`).
 //! - Error lines use `"dir":"error"` with optional `graph_node_id` (matches graph JSON) for viz.
 
@@ -15,7 +15,7 @@ use serde_json::json;
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::hwsim_df::data::Message;
+use crate::compiler::df::data::Message;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DfTraceMode {

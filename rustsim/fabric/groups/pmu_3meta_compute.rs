@@ -113,7 +113,7 @@ impl Pmu3MetaCompute {
             .collect();
         // Sized to absorb reconvergent-join skew, not the credit window --
         // see `params::GROUP_SKEW_DEPTH` (the mesh-side ingress is separate).
-        let skew = crate::hwsim::elasticy::params::group_skew_depth();
+        let skew = crate::compiler::elasticy::params::group_skew_depth();
         let recvs: Layer = (0..NUM_PORTS)
             .map(|_| sim.fifo_with_capacity::<ChannelMessage>(skew))
             .collect();
@@ -272,7 +272,7 @@ impl Pmu3MetaCompute {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::types::Data;
+    use crate::compiler::elasticy::types::Data;
     use bsv_runtime::Commit;
 
     /// With only the PMU stage configured (the other three Meta stages and
@@ -341,7 +341,7 @@ mod tests {
 #[cfg(test)]
 mod scan_pipeline_tests {
     use super::*;
-    use crate::hwsim::elasticy::{configs::{Opcode, PrinterConfig, UnaryMapConfig}, types::{Data, ChannelMessageBody}};
+    use crate::compiler::elasticy::{configs::{Opcode, PrinterConfig, UnaryMapConfig}, types::{Data, ChannelMessageBody}};
     use bsv_runtime::Commit;
 
     #[test]

@@ -371,7 +371,7 @@ impl Module for InputHandshake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::types::{ChannelMessage, ComputeType, Data, StreamID, Tile};
+    use crate::compiler::elasticy::types::{ChannelMessage, ComputeType, Data, StreamID, Tile};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid(pid: u32) -> GlobalPortID {

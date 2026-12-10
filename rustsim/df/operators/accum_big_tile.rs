@@ -8,12 +8,12 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, Ref, TaggedTile, Tile},
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
 
-use crate::hwsim::hwsim_df::operators::types::BinaryTileFn;
+use crate::compiler::df::operators::types::BinaryTileFn;
 
 enum AccumBigPhase {
     Fill,

@@ -287,8 +287,8 @@ impl Module for MemoryUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::params::NUM_PORTS;
-    use crate::hwsim::elasticy::types::{ComputeType, Data, StreamID, Tile};
+    use crate::compiler::elasticy::params::NUM_PORTS;
+    use crate::compiler::elasticy::types::{ComputeType, Data, StreamID, Tile};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid() -> GlobalPortID {

@@ -1,5 +1,5 @@
 use dam::channel::ChannelID;
-use hwsim::hwsim::{
+use compiler::compiler::{
     graph::{nodes::{AddressReader, AddressWriter, Map, Node}, tile::SymTileDim::Static,
         function::{BaseOp, Operation, TypelessFunction, ValueType}},
     passes::{downtiler::Downtiler, prepack_df_sim::{attach_prepack_df_simulation,
@@ -36,7 +36,7 @@ fn row_broadcast_preserves_physical_row_boundaries_on_either_operand() {
 
 #[test]
 fn singleton_logical_repeat_then_flatten_preserves_stream_boundaries() {
-    use hwsim::hwsim::graph::nodes::{RepeatStatic, Flatten};
+    use compiler::compiler::graph::nodes::{RepeatStatic, Flatten};
     let a = ChannelID::new();
     let b = ChannelID::new();
     let repeated = ChannelID::new();

@@ -1352,8 +1352,8 @@ frag_enum_variants!(ReconfigurableIoUnitConfig {
 #[cfg(test)]
 mod fragment_codec_tests {
     use super::*;
-    use crate::hwsim::elasticy::groups::{Io3MetaConfig, MetaChain3Config};
-    use crate::hwsim::elasticy::types::{ComputeType, GlobalPortID, Location, StreamID};
+    use crate::compiler::elasticy::groups::{Io3MetaConfig, MetaChain3Config};
+    use crate::compiler::elasticy::types::{ComputeType, GlobalPortID, Location, StreamID};
 
     fn roundtrip<T: FragmentCodec + std::fmt::Debug + PartialEq>(v: T) {
         let mut w = FragWriter::new();
@@ -1484,7 +1484,7 @@ mod fragment_codec_tests {
                 id: 1,
                 compute_type: ComputeType::MU,
             },
-            targets: [None; crate::hwsim::elasticy::params::NUM_PORTS],
+            targets: [None; crate::compiler::elasticy::params::NUM_PORTS],
             mu1: None,
             mu2: None,
             mu3: None,

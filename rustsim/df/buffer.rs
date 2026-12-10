@@ -16,9 +16,9 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::{
+use crate::compiler::{
     graph::nodes::RetileConfig,
-    hwsim_df::{
+    df::{
         data::{Message, Ref, TaggedTile},
         operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
     },
@@ -1422,8 +1422,8 @@ use super::*;
     use dam::simulation::{ProgramBuilder, RunOptions};
     use dam::utility_contexts::GeneratorContext;
     use graphviz_rust::print;
-    use crate::hwsim::hwsim_df::data::Tile;
-use crate::hwsim::hwsim_df::test_utils::test_utils::*;
+    use crate::compiler::df::data::Tile;
+use crate::compiler::df::test_utils::test_utils::*;
 
     fn accum_fixture(ar: u8, logical: bool) -> BufferNode {
         let mut pb = ProgramBuilder::default();
@@ -1519,7 +1519,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
 
     #[test]
     fn empty_buffer_waits_for_external_replay_end() {
-        use crate::hwsim::hwsim_df::operators::RepeatStatic;
+        use crate::compiler::df::operators::RepeatStatic;
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
         let (s_out, r_out) = pb.unbounded::<Message>();

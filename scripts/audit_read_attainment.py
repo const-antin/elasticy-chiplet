@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def audit(out, plot):
-    hw = out / 'hwsim'
+    hw = out / 'compiler'
     completion = json.loads((hw / 'output-completion-audit.json').read_text())
     assert completion['passed'] and completion['layer']['passed'] and completion['kv']['passed']
     run = Path(completion['layer']['run'])

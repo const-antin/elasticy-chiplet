@@ -82,7 +82,7 @@ impl MetaChain3 {
             .collect();
         // Sized to absorb reconvergent-join skew, not the credit window --
         // see `params::GROUP_SKEW_DEPTH` (the mesh-side ingress is separate).
-        let skew = crate::hwsim::elasticy::params::group_skew_depth();
+        let skew = crate::compiler::elasticy::params::group_skew_depth();
         let recvs: Layer = (0..NUM_PORTS)
             .map(|_| sim.fifo_with_capacity::<ChannelMessage>(skew))
             .collect();
@@ -185,8 +185,8 @@ impl MetaChain3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::{PromoteConfig, ReconfigurableMetaUnitConfig as Mu};
-    use crate::hwsim::elasticy::types::{ChannelMessageBody, Data, Tile};
+    use crate::compiler::elasticy::configs::{PromoteConfig, ReconfigurableMetaUnitConfig as Mu};
+    use crate::compiler::elasticy::types::{ChannelMessageBody, Data, Tile};
     use bsv_runtime::Commit;
 
     #[test]
@@ -245,19 +245,19 @@ mod tests {
         group.set_config(MetaChain3Config {
             id: sid,
             targets: [None; NUM_PORTS],
-            mu1: Some(Mu::Flatten(crate::hwsim::elasticy::configs::FlattenConfig {
+            mu1: Some(Mu::Flatten(crate::compiler::elasticy::configs::FlattenConfig {
                 input_idx: 0,
                 output_idx: 0,
                 rank: 1,
             })),
-            mu2: Some(Mu::Reshape(crate::hwsim::elasticy::configs::ReshapeConfig {
+            mu2: Some(Mu::Reshape(crate::compiler::elasticy::configs::ReshapeConfig {
                 input_idx: 0,
                 output_idx: 0,
                 split_dim: 0,
                 chunk_size: 1,
                 pad_value: None,
             })),
-            mu3: Some(Mu::Printer(crate::hwsim::elasticy::configs::PrinterConfig { input_idx: 0 })),
+            mu3: Some(Mu::Printer(crate::compiler::elasticy::configs::PrinterConfig { input_idx: 0 })),
             placement: None,
             order_index: 0,
         });

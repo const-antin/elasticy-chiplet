@@ -1,7 +1,7 @@
-//! Pre-packing **decoupled** DAM simulation over [`crate::hwsim::hwsim_df`] message types.
+//! Pre-packing **decoupled** DAM simulation over [`crate::compiler::df`] message types.
 //!
 //! Runs on the same graph shape as packing (after downtiler + tree passes), **without**
-//! [`crate::hwsim::passes::packed_codegen`] / fabric synthesis. Intended as a fast sanity check
+//! [`crate::compiler::passes::packed_codegen`] / fabric synthesis. Intended as a fast sanity check
 //! that the streaming graph can be scheduled in DAM before expensive backend steps.
 //!
 //! ## Environment hooks
@@ -13,23 +13,23 @@
 //!   Each `Map` node includes `map_ops` (IR `func.operations` labels, e.g. `MatmulT`, `Mul`) for roofline FLOP accounting.
 //!   For `AddressReaderRef`, each DF JSON node includes `ir_out_shape_tiled` vs `df_sim_out_shape_tiled` (leading `1` prepended for DAM).
 //!   **DOT exports of the streaming graph are IR-only**; they do not show DAM-only shape tweaks from attach.
-//! - `HWSIM_DF_TRACE` / `HWSIM_DF_TRACE_FILE` — see [`crate::hwsim::hwsim_df::operators::trace`].
+//! - `HWSIM_DF_TRACE` / `HWSIM_DF_TRACE_FILE` — see [`crate::compiler::df::operators::trace`].
 //! - `HWSIM_PREPACK_DF_SIM_CUT_AFTER_FLATTEN_IDS` — comma-separated IR `Flatten` [`Node::get_id`] values:
 //!   for each, splice a graph [`Printer`] on a fresh output edge and delete all nodes downstream of
 //!   the old output (see [`cut_graph_after_flattens_with_printers`]). Non-empty env overrides the
 //!   optional slice passed into the phased df-sim harness (`run_phased_hwsim_df_sim`).
 //!
 //! ## Limitations (v1)
-//! - **Tile payload**: [`crate::hwsim::hwsim_df::data::Tile`] carries 256 bits (`data` low, `upper` high), enough for one BF16 row. **Linear address
+//! - **Tile payload**: [`crate::compiler::df::data::Tile`] carries 256 bits (`data` low, `upper` high), enough for one BF16 row. **Linear address
 //!   readers** optionally load `{file_path_id}.hex` (one hex word per line) when `file_path_id != 0`.
 //!   Paths are resolved under [`PrepackDfSimConfig::reader_hex_base_dir`] when set; otherwise relative to the process cwd.
 //!   **Partition** uses **multi-hot** masks in `Tile.data` (each set bit selects an output).
 //!   **Reassemble** expects a **one-hot** selector (`Tile.data`).
 //!   Other ops often still use zero payloads where modeled as stubs ([`UnaryMap`], etc.).
-//! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`]. IR `Parallelize` attaches to DAM `Parallelize`; IR `Deparallelize` attaches to DAM `Serialize` (lockstep per-row merge, matching `parallelize_then_serialize` in `parallelize.rs` tests). STeP-level `StepParallelize`/`StepDeparallelize` attach to their own dedicated DAM ops (`StepParallelize`/`StepDeparallelize`), which hold/lock onto one lane at a time based on `st >= rank` instead of Parallelize's odometer or Serialize's lockstep rows.
+//! - **Subset of ops**: unlisted node types become [`crate::compiler::df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`]. IR `Parallelize` attaches to DAM `Parallelize`; IR `Deparallelize` attaches to DAM `Serialize` (lockstep per-row merge, matching `parallelize_then_serialize` in `parallelize.rs` tests). STeP-level `StepParallelize`/`StepDeparallelize` attach to their own dedicated DAM ops (`StepParallelize`/`StepDeparallelize`), which hold/lock onto one lane at a time based on `st >= rank` instead of Parallelize's odometer or Serialize's lockstep rows.
 //! - **`Map`**: `TOPK_MULTIHOT` executes BF16 row selection numerically; other unary maps use [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
-//! - **`Accum`** (single input stream): [`crate::hwsim::hwsim_df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
-//! - **`Flatten`**: each [`crate::hwsim::hwsim_df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
+//! - **`Accum`** (single input stream): [`crate::compiler::df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
+//! - **`Flatten`**: each [`crate::compiler::df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -45,9 +45,9 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::graph::nodes::{RetileConfig, FlatmapCounter as GraphFlatmapCounter};
-use crate::hwsim::hwsim_df::operators::FlatmapCounter as DfFlatmapCounter;
-use crate::hwsim::{
+use crate::compiler::graph::nodes::{RetileConfig, FlatmapCounter as GraphFlatmapCounter};
+use crate::compiler::df::operators::FlatmapCounter as DfFlatmapCounter;
+use crate::compiler::{
     graph::{
         function::{Operation, BaseOp, Value, ValueType},
         nodes::{
@@ -72,7 +72,7 @@ use crate::hwsim::{
         },
         tile::SymTileDim,
     },
-    hwsim_df::{
+    df::{
         data::{Message, TaggedTile, Tile},
         BufferNode,
         operators::{
@@ -129,7 +129,7 @@ use super::prepack_reader_plan::{validate_reader_shape, ReaderPlanError};
 /// **Partition** / **Reassemble** selector ports (see `one_hot_routing` / DF operators).
 fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]) -> u128 {
     for n in nodes {
-        if let Some(s) = n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Shuffle>() {
+        if let Some(s) = n.as_any().downcast_ref::<crate::compiler::graph::nodes::Shuffle>() {
             if s.index == edge { return 1; }
         }
         if let Some(p) = n.as_any().downcast_ref::<GraphPartition>() {
@@ -157,7 +157,7 @@ fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]
 
 /// `logical_tile_size` for [`DfParallelize`] from a node's `logical_tile_size` field (used by
 /// [`IrParallelize`]'s odometer; [`GraphStepParallelize`] attaches to
-/// [`DfStepParallelize`](crate::hwsim::hwsim_df::operators::StepParallelize) instead, which does
+/// [`DfStepParallelize`](crate::compiler::df::operators::StepParallelize) instead, which does
 /// not use `logical_tile_size`).
 fn parallelize_logical_tile_size(
     logical_tile_size: &Option<[SymTileDim; 2]>,
@@ -188,8 +188,8 @@ fn tiled_reshape_dim_u8(dim: SymTileDim, what: &'static str) -> u8 {
     }
 }
 
-fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
-    use crate::hwsim::scalar::Scalar;
+fn tiled_reshape_pad_tile(elem: Option<crate::compiler::scalar::Scalar>) -> Tile {
+    use crate::compiler::scalar::Scalar;
     let data = match elem {
         Some(Scalar::I32(v)) => v as u128,
         Some(Scalar::U32(v)) => v as u128,
@@ -202,7 +202,7 @@ fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
 
 /// When `Some(dir)`, linear readers look for `{dir}/{file_path_id}.hex` instead of `{file_path_id}.hex` from cwd.
 ///
-/// If that file is missing, returns [`None`] so [`crate::hwsim::hwsim_df::operators::LinearAddressReader`]
+/// If that file is missing, returns [`None`] so [`crate::compiler::df::operators::LinearAddressReader`]
 /// emits zero payloads (pre-pack dfsim placeholder mode). Real runs should place sidecars next to the `.pb`.
 fn resolve_reader_hex_path(base_dir: &Option<PathBuf>, file_path_id: usize) -> Option<PathBuf> {
     let name = format!("{}.hex", file_path_id);
@@ -227,7 +227,7 @@ pub struct PrepackDfSimConfig {
     pub channel_capacity: usize,
     /// Reserved for future synthetic token sources (e.g. bootstrapping an orphan trigger edge).
     pub fallback_tile_count: usize,
-    /// Extent used for [`crate::hwsim::graph::tile::SymTileDim::Dynamic`] axes when planning reader streams.
+    /// Extent used for [`crate::compiler::graph::tile::SymTileDim::Dynamic`] axes when planning reader streams.
     pub reader_dynamic_extent: usize,
     /// Upper bound on linear reader burst length (product of static/dynamic extents); attach fails above this.
     pub max_reader_tiles: usize,
@@ -253,10 +253,10 @@ impl Default for PrepackDfSimConfig {
 
 /// See module docs (`HWSIM_PREPACK_DF_SIM_CUT_AFTER_FLATTEN_IDS`).
 pub fn cut_graph_after_flattens_with_printers(
-    mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>>,
+    mut nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>>,
     flatten_ids: &[usize],
 ) -> (
-    Vec<Box<dyn crate::hwsim::graph::nodes::Node>>,
+    Vec<Box<dyn crate::compiler::graph::nodes::Node>>,
     HashMap<ChannelID, String>,
 ) {
     let id_set: HashSet<usize> = flatten_ids.iter().copied().collect();
@@ -302,7 +302,7 @@ pub fn cut_graph_after_flattens_with_printers(
 
     let cmap = edge_to_consumer_indices(&nodes);
     let remove = downstream_indices_from_edges(&nodes, &old_outputs, &cmap);
-    let out: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = nodes
+    let out: Vec<Box<dyn crate::compiler::graph::nodes::Node>> = nodes
         .into_iter()
         .enumerate()
         .filter_map(|(i, n)| if remove.contains(&i) { None } else { Some(n) })
@@ -310,7 +310,7 @@ pub fn cut_graph_after_flattens_with_printers(
     (out, labels)
 }
 
-fn edge_to_consumer_indices(nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>]) -> HashMap<ChannelID, Vec<usize>> {
+fn edge_to_consumer_indices(nodes: &[Box<dyn crate::compiler::graph::nodes::Node>]) -> HashMap<ChannelID, Vec<usize>> {
     let mut m: HashMap<ChannelID, Vec<usize>> = HashMap::new();
     for (i, n) in nodes.iter().enumerate() {
         for e in n.get_inputs() {
@@ -321,7 +321,7 @@ fn edge_to_consumer_indices(nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>])
 }
 
 fn downstream_indices_from_edges(
-    nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>],
+    nodes: &[Box<dyn crate::compiler::graph::nodes::Node>],
     start_edges: &[ChannelID],
     cmap: &HashMap<ChannelID, Vec<usize>>,
 ) -> HashSet<usize> {
@@ -584,7 +584,7 @@ fn take_df_viz_aux_id(seq: &mut usize) -> usize {
 }
 
 fn dangling_edge_port_refs(
-    nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>],
+    nodes: &[Box<dyn crate::compiler::graph::nodes::Node>],
     edge: ChannelID,
 ) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -606,7 +606,7 @@ fn dangling_edge_port_refs(
     }
 }
 
-fn validate_single_producer(nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>]) -> Result<(), PrepackDfSimError> {
+fn validate_single_producer(nodes: &[Box<dyn crate::compiler::graph::nodes::Node>]) -> Result<(), PrepackDfSimError> {
     let mut producers: HashMap<ChannelID, usize> = HashMap::new();
     for n in nodes {
         for o in n.get_outputs() {
@@ -672,7 +672,7 @@ fn alloc_internal_edge<'a>(
 /// Does **not** run the simulation; call [`run_prepack_df_simulation`] if desired.
 pub fn attach_prepack_df_simulation<'a>(
     program_builder: &mut ProgramBuilder<'a>,
-    nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>],
+    nodes: &[Box<dyn crate::compiler::graph::nodes::Node>],
     cfg: PrepackDfSimConfig,
 ) -> Result<(), PrepackDfSimError> {
     validate_single_producer(nodes)?;
@@ -715,7 +715,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 "dam_ch": v.dam_ch,
                 // Cross-simulator correlation tag "{op_id}:{out_idx}"; null for
                 // synthetic edges minted by tree passes / downtiling.
-                "corr_key": crate::hwsim::graph::channel_provenance::corr_key(k),
+                "corr_key": crate::compiler::graph::channel_provenance::corr_key(k),
             })
         })
         .collect();
@@ -933,8 +933,8 @@ pub fn attach_prepack_df_simulation<'a>(
                 let i = dam_of(&slots, w.input);
                 let shape_strs: Vec<String> = w.tensor_shape_tiled.iter()
                     .map(|d| match d {
-                        crate::hwsim::graph::tile::SymTileDim::Static(v) => v.to_string(),
-                        crate::hwsim::graph::tile::SymTileDim::Dynamic(a) => format!("dyn({})", a),
+                        crate::compiler::graph::tile::SymTileDim::Static(v) => v.to_string(),
+                        crate::compiler::graph::tile::SymTileDim::Dynamic(a) => format!("dyn({})", a),
                     })
                     .collect();
                 df_nodes.push(json!({
@@ -1275,7 +1275,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     let rcv = take_recv(&mut slots, m.inputs[0])?;
                     let snd = take_send(&mut slots, m.output)?;
                     if let Some(Operation::TopKMultihot { k, width, columns, lanes, mock_file }) = m.func.operations.first().map(|(op, _)| op) {
-                        program_builder.add_child(crate::hwsim::hwsim_df::operators::TopKMultihot::new(
+                        program_builder.add_child(crate::compiler::df::operators::TopKMultihot::new(
                             *k, *width, *columns, *lanes, rcv, snd).with_mock_file(mock_file.map(|id| cfg.reader_hex_base_dir.clone().unwrap_or_default().join(format!("{id}.hex")))));
                         continue;
                     }
@@ -1500,13 +1500,13 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
-        if let Some(s) = n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Shuffle>() {
+        if let Some(s) = n.as_any().downcast_ref::<crate::compiler::graph::nodes::Shuffle>() {
             df_nodes.push(json!({ "graph_node_id": id, "operator": "Shuffle", "in_channels": [dam_of(&slots, s.input), dam_of(&slots, s.index)], "out_channels": [dam_of(&slots, s.output), dam_of(&slots, s.index_output)] }));
             let data = take_recv(&mut slots, s.input)?;
             let index = take_recv(&mut slots, s.index)?;
             let output = take_send(&mut slots, s.output)?;
             let index_output = take_send(&mut slots, s.index_output)?;
-            program_builder.add_child(crate::hwsim::hwsim_df::operators::Shuffle::new(data, index, output, index_output, s.rank as u8, s.logical_rank as u8, s.num_buckets));
+            program_builder.add_child(crate::compiler::df::operators::Shuffle::new(data, index, output, index_output, s.rank as u8, s.logical_rank as u8, s.num_buckets));
             continue;
         }
 
@@ -2632,7 +2632,7 @@ impl Context for SyntheticTileBurst {
 #[cfg(test)]
 mod map_ops_tests {
     use super::{map_ops_json, operation_label};
-    use crate::hwsim::graph::{
+    use crate::compiler::graph::{
         function::{BaseOp, Operation, TypelessFunction, ValueType},
         nodes::Map,
         tile::SymTileDim,
@@ -2686,7 +2686,7 @@ mod map_ops_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::graph::nodes::FilterLastTile;
+    use crate::compiler::graph::nodes::FilterLastTile;
     use dam::channel::ChannelID;
     use dam::simulation::ProgramBuilder;
 
@@ -2697,7 +2697,7 @@ mod tests {
         let output_edge = ChannelID::new();
         let flt = FilterLastTile::new(input_edge, output_edge);
 
-        let nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = vec![Box::new(flt)];
+        let nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>> = vec![Box::new(flt)];
 
         let mut pb = ProgramBuilder::default();
         let cfg = PrepackDfSimConfig::default();
@@ -2714,7 +2714,7 @@ mod tests {
             Operation, OffChipStore, ProgramGraph, SelectGen,
         };
         use crate::simple_step_perf_parser::parse_to_nodes_graph;
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
 
         // Create a protobuf with SelectGen (producer) and FilterLastTile (consumer)
         let select_gen_op = SelectGen {
@@ -2866,7 +2866,7 @@ mod shuffle_selector_tests {
 #[cfg(test)]
 mod scalar_metadata_tests {
     use super::*;
-    use crate::hwsim::graph::function::TypelessFunction;
+    use crate::compiler::graph::function::TypelessFunction;
     fn map(op: Operation, size: usize, n_inputs: usize) -> Map {
         Map::new_with_tile_size((0..n_inputs).map(|_|ChannelID::new()).collect(),ChannelID::new(),
             TypelessFunction {operations:vec![(op,vec![0])],n_inputs,n_outputs:1},

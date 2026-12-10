@@ -1,9 +1,9 @@
 use dam::channel::ChannelID;
-use hwsim::hwsim::{
+use compiler::compiler::{
     graph::nodes::{Bufferize, Flatten},
     passes::{nodetype::NodeType, placer::detect_consumer_side_backward_blocking},
 };
-use hwsim::simple_step_perf_parser::{NodeVec, PackedGroups};
+use compiler::simple_step_perf_parser::{NodeVec, PackedGroups};
 
 #[test]
 fn crossing_into_pmu_group_bypass_needs_actual_boundary_storage() {
@@ -49,7 +49,7 @@ fn crossing_into_actual_pmu_keeps_backward_reservation() {
 
 #[test]
 fn ordinary_buffer_reuse_requires_proven_whole_stream_framing() {
-    use hwsim::hwsim::{graph::{nodes::{AddressReader, Broadcast}, tile::SymTileDim},
+    use compiler::compiler::{graph::{nodes::{AddressReader, Broadcast}, tile::SymTileDim},
         passes::placer::pmu_holds_whole_stream, scalar::Scalar};
     let reader_out = ChannelID::new();
     let data = ChannelID::new();

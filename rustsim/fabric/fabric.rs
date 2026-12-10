@@ -840,13 +840,13 @@ impl Fabric {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::{
+    use crate::compiler::elasticy::configs::{
         AccumulateConfig, BroadcastConfig, Opcode, PrinterConfig,
         ReconfigurableComputeUnitConfig as Cu, ReconfigurableMetaUnitConfig as Mu, UnaryMapConfig,
     };
-    use crate::hwsim::elasticy::groups::{ComputeDirect, ComputeDirectConfig};
-    use crate::hwsim::elasticy::params::NUM_PORTS;
-    use crate::hwsim::elasticy::types::{ChannelMessage, Data, GlobalPortID, StreamID, Tile};
+    use crate::compiler::elasticy::groups::{ComputeDirect, ComputeDirectConfig};
+    use crate::compiler::elasticy::params::NUM_PORTS;
+    use crate::compiler::elasticy::types::{ChannelMessage, Data, GlobalPortID, StreamID, Tile};
     use bsv_runtime::Commit;
 
     /// Two `ComputeDirect` groups, placed at different mesh nodes and
@@ -969,7 +969,7 @@ mod tests {
         );
         let entry = log.borrow()[0].clone();
         match &entry.body {
-            crate::hwsim::elasticy::types::ChannelMessageBody::Inner((Data::Tile(t), _, end, _)) => {
+            crate::compiler::elasticy::types::ChannelMessageBody::Inner((Data::Tile(t), _, end, _)) => {
                 assert_eq!(t.vals[0], 99);
                 assert_eq!(*end, 1);
             }
@@ -1104,7 +1104,7 @@ mod tests {
         );
         let entry = log.borrow()[0].clone();
         match &entry.body {
-            crate::hwsim::elasticy::types::ChannelMessageBody::Inner((Data::Tile(t), _, end, _)) => {
+            crate::compiler::elasticy::types::ChannelMessageBody::Inner((Data::Tile(t), _, end, _)) => {
                 assert_eq!(t.vals[0], 42);
                 assert_eq!(*end, 1);
             }
@@ -1117,8 +1117,8 @@ mod tests {
     /// the fabric's relay/injector/dispatch paths, not just constructed.
     #[test]
     fn io_class_group_dispatches_on_io_scheduler() {
-        use crate::hwsim::elasticy::configs::{ArLinearConfig, ReconfigurableIoUnitConfig};
-        use crate::hwsim::elasticy::groups::{Io3Meta, Io3MetaConfig};
+        use crate::compiler::elasticy::configs::{ArLinearConfig, ReconfigurableIoUnitConfig};
+        use crate::compiler::elasticy::groups::{Io3Meta, Io3MetaConfig};
 
         let mut sim = Simulation::new();
         let fabric = Fabric::build(&mut sim, 4, 4);
@@ -1158,12 +1158,12 @@ mod tests {
                     ragged: [false; 8],
                     ragged_extents: Default::default(),
                 })),
-                mu1: Some(Mu::Promote(crate::hwsim::elasticy::configs::PromoteConfig {
+                mu1: Some(Mu::Promote(crate::compiler::elasticy::configs::PromoteConfig {
                     input_idx: 0,
                     output_idx: 0,
                     rank: 255,
                 })),
-                mu2: Some(Mu::Promote(crate::hwsim::elasticy::configs::PromoteConfig {
+                mu2: Some(Mu::Promote(crate::compiler::elasticy::configs::PromoteConfig {
                     input_idx: 0,
                     output_idx: 0,
                     rank: 255,
@@ -1343,7 +1343,7 @@ mod tests {
     /// Verify that inject events are recorded when tracing is enabled.
     #[test]
     fn inject_events_are_recorded_when_tracing_enabled() {
-        use crate::hwsim::elasticy::trace::Tracer;
+        use crate::compiler::elasticy::trace::Tracer;
 
         let mut sim = Simulation::new();
         let tracer = Tracer::new();

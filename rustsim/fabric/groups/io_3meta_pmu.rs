@@ -91,7 +91,7 @@ impl Io3MetaPmu {
             .collect();
         // Sized to absorb reconvergent-join skew, not the credit window --
         // see `params::GROUP_SKEW_DEPTH` (the mesh-side ingress is separate).
-        let skew = crate::hwsim::elasticy::params::group_skew_depth();
+        let skew = crate::compiler::elasticy::params::group_skew_depth();
         let recvs: Layer = (0..NUM_PORTS)
             .map(|_| sim.fifo_with_capacity::<ChannelMessage>(skew))
             .collect();
@@ -221,8 +221,8 @@ impl Io3MetaPmu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::{ArLinearConfig, PrinterConfig, ReconfigurableMetaUnitConfig as Mu};
-    use crate::hwsim::elasticy::types::{ChannelMessageBody, Data, Tile};
+    use crate::compiler::elasticy::configs::{ArLinearConfig, PrinterConfig, ReconfigurableMetaUnitConfig as Mu};
+    use crate::compiler::elasticy::types::{ChannelMessageBody, Data, Tile};
     use bsv_runtime::Commit;
 
     #[test]
@@ -251,12 +251,12 @@ mod tests {
                 ragged: [false; 8],
                 ragged_extents: Default::default(),
             })),
-            mu1: Some(Mu::Promote(crate::hwsim::elasticy::configs::PromoteConfig {
+            mu1: Some(Mu::Promote(crate::compiler::elasticy::configs::PromoteConfig {
                 input_idx: 0,
                 output_idx: 0,
                 rank: 255,
             })),
-            mu2: Some(Mu::Promote(crate::hwsim::elasticy::configs::PromoteConfig {
+            mu2: Some(Mu::Promote(crate::compiler::elasticy::configs::PromoteConfig {
                 input_idx: 0,
                 output_idx: 0,
                 rank: 255,

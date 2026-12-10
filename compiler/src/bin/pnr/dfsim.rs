@@ -20,12 +20,12 @@ pub fn dfsim_real_hex_enabled() -> bool {
         .unwrap_or(false)
 }
 
-fn static_dims(dims: &[hwsim::hwsim::graph::tile::SymTileDim]) -> Vec<Option<usize>> {
-    dims.iter().map(|d| match d { hwsim::hwsim::graph::tile::SymTileDim::Static(n)=>Some(*n), _=>None }).collect()
+fn static_dims(dims: &[compiler::compiler::graph::tile::SymTileDim]) -> Vec<Option<usize>> {
+    dims.iter().map(|d| match d { compiler::compiler::graph::tile::SymTileDim::Static(n)=>Some(*n), _=>None }).collect()
 }
 
 fn build_reader_hex_plan(
-    graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
+    graph: &[Box<dyn compiler::compiler::graph::nodes::Node>],
     dyn_extent: usize,
 ) -> Vec<serde_json::Value> {
     let mut plan: Vec<serde_json::Value> = graph
@@ -33,12 +33,12 @@ fn build_reader_hex_plan(
         .filter_map(|n| {
             if let Some(ar) = n
                 .as_any()
-                .downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>()
+                .downcast_ref::<compiler::compiler::graph::nodes::AddressReader>()
             {
                 let walk_shape = ar.out_shape_tiled.as_slice();
                 return Some(serde_json::json!({
                     "file_path_id": ar.file_path_id,
-                    "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                    "total_tiles": compiler::compiler::df::operators::linear_address_reader_tile_count(
                         walk_shape,
                         dyn_extent,
                     ),
@@ -51,12 +51,12 @@ fn build_reader_hex_plan(
             }
             let sg = n
                 .as_any()
-                .downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>()?;
+                .downcast_ref::<compiler::compiler::graph::nodes::SelectGen>()?;
             let shape = sg.tensor_shape_tiled.as_ref()?;
             let reader_kind = if sg.is_meta { "metadata_gen" } else { "select_gen" };
             Some(serde_json::json!({
                 "file_path_id": sg.file_path_id,
-                "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                "total_tiles": compiler::compiler::df::operators::linear_address_reader_tile_count(
                     shape,
                     dyn_extent,
                 ),
@@ -73,10 +73,10 @@ fn build_reader_hex_plan(
 /// attach one of that graph's operators.
 pub fn write_reader_hex_plan(
     pb_file: &str,
-    graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
+    graph: &[Box<dyn compiler::compiler::graph::nodes::Node>],
 ) {
     let dyn_extent =
-        hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default()
+        compiler::compiler::passes::prepack_df_sim::PrepackDfSimConfig::default()
             .reader_dynamic_extent;
     let pb_parent = std::path::Path::new(pb_file)
         .parent()
@@ -99,7 +99,7 @@ fn dfsim_uses_bluesim() -> bool {
 
 pub fn run_dfsim_only(
     pb_file: &str,
-    graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
+    graph: &[Box<dyn compiler::compiler::graph::nodes::Node>],
     hardware_tile_size: usize,
 ) {
     if dfsim_uses_bluesim() {
@@ -115,7 +115,7 @@ pub fn run_dfsim_only(
                     .unwrap()
                     .join("operator-dfsim")
             });
-        hwsim::hwsim::passes::operator_dfsim::export(graph, &directory, hardware_tile_size)
+        compiler::compiler::passes::operator_dfsim::export(graph, &directory, hardware_tile_size)
             .unwrap_or_else(|e| {
                 eprintln!("Hardware dfsim: {e}");
                 process::exit(1)
@@ -176,26 +176,26 @@ pub fn run_dfsim_only(
 
     let reader_hex_base_dir =
         std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
-    let defaults = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default();
+    let defaults = compiler::compiler::passes::prepack_df_sim::PrepackDfSimConfig::default();
     let override_value = env::var("HWSIM_DF_CHANNEL_CAPACITY").ok();
     let channel_capacity = parse_channel_capacity(override_value.as_deref(), defaults.channel_capacity)
         .unwrap_or_else(|error| { eprintln!("{error}"); process::exit(1) });
     println!("DF sim: graph channel capacity = {channel_capacity}");
-    let cfg = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
+    let cfg = compiler::compiler::passes::prepack_df_sim::PrepackDfSimConfig {
         reader_hex_base_dir,
         hardware_tile_size: Some(hardware_tile_size),
         channel_capacity,
         ..defaults
     };
     let mut pb = dam::simulation::ProgramBuilder::default();
-    match hwsim::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
+    match compiler::compiler::passes::prepack_df_sim::attach_prepack_df_simulation(
         &mut pb,
         &graph,
         cfg,
     ) {
         Ok(()) => {
             println!("DF sim: attached {} DAM contexts", pb.num_children());
-            match hwsim::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
+            match compiler::compiler::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
                 Ok(cycles) => println!("DF sim: elapsed cycles = {:?}", cycles),
                 Err(e) => {
                     eprintln!("DF sim run failed: {:?}", e);
@@ -282,9 +282,9 @@ mod tests {
     }
 
     use dam::channel::ChannelID;
-    use hwsim::hwsim::graph::nodes::{AddressReader, Broadcast, Node, SelectGen};
-    use hwsim::hwsim::graph::tile::SymTileDim;
-    use hwsim::hwsim::scalar::Scalar;
+    use compiler::compiler::graph::nodes::{AddressReader, Broadcast, Node, SelectGen};
+    use compiler::compiler::graph::tile::SymTileDim;
+    use compiler::compiler::scalar::Scalar;
 
     #[test]
     fn reader_hex_plan_skips_unrelated_graph_nodes() {

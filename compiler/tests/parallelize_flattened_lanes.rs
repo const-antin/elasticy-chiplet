@@ -1,5 +1,5 @@
 use dam::{simulation::{ProgramBuilder, RunOptions}, utility_contexts::GeneratorContext};
-use hwsim::hwsim::hwsim_df::{
+use compiler::compiler::df::{
     data::{Message, Tile}, operators::{Flatten, StepParallelize, Accum},
     test_utils::test_utils::{data_then_end, tile_msg, Collector},
 };
@@ -60,7 +60,7 @@ fn flattened_lane_accumulation_flushes_pending_sum_on_end() {
 
 #[test]
 fn singleton_reshape_reconstructs_axes_without_inventing_global_closure() {
-    use hwsim::hwsim::hwsim_df::operators::Reshape;
+    use compiler::compiler::df::operators::Reshape;
     for input_st in [0,1] {
         let mut pb=ProgramBuilder::default();
         let (tx,rx)=pb.bounded::<Message>(1);

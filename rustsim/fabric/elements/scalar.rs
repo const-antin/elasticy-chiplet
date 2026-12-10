@@ -445,7 +445,7 @@ impl Module for ScalarUnit {
 mod tests {
     #[test]
     fn binary_map_matches_native_logical_boundary_merge() {
-        use crate::hwsim::elasticy::configs::BinaryMapConfig;
+        use crate::compiler::elasticy::configs::BinaryMapConfig;
         // A promoted score boundary must not disappear in Rust simulation:
         // native input-1 mode merges it with the selected operand's marker.
         for (select_second, a_logical, b_logical, expected) in
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn retile_capacity_closure_saturates_stop_rank() {
-        use crate::hwsim::elasticy::configs::AccumRetileConfig;
+        use crate::compiler::elasticy::configs::AccumRetileConfig;
         let mut sim = Simulation::new();
         let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "masked retile extraction is not supported")]
     fn masked_extraction_configuration_is_rejected() {
-        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
+        use crate::compiler::elasticy::configs::TiledRetileStreamifyConfig;
         let mut sim = Simulation::new();
         let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
@@ -528,8 +528,8 @@ mod tests {
 
 
     use super::*;
-    use crate::hwsim::elasticy::configs::{Opcode, UnaryMapConfig};
-    use crate::hwsim::elasticy::types::{ComputeType, Data, StreamID, Tile};
+    use crate::compiler::elasticy::configs::{Opcode, UnaryMapConfig};
+    use crate::compiler::elasticy::types::{ComputeType, Data, StreamID, Tile};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid() -> GlobalPortID {
@@ -584,7 +584,7 @@ mod tests {
     }
     #[test]
     fn accum_retile_compute_packs_vectors_and_resets() {
-        use crate::hwsim::elasticy::configs::AccumRetileConfig;
+        use crate::compiler::elasticy::configs::AccumRetileConfig;
         let mut sim = Simulation::new();
         let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn retile_streamify_compute_extracts_and_advances_column() {
-        use crate::hwsim::elasticy::configs::TiledRetileStreamifyConfig;
+        use crate::compiler::elasticy::configs::TiledRetileStreamifyConfig;
         let mut sim = Simulation::new();
         let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
         let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();

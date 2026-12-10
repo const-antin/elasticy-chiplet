@@ -1,6 +1,6 @@
 //! Dynamic scalar counts, matching HwSimCounter's Tag_FlatMapCounter mode.
 use dam::{channel::{Receiver, Sender}, context::Context, dam_macros::context_macro, structures::ContextInfo};
-use crate::hwsim::hwsim_df::data::{Message, TaggedTile, Tile};
+use crate::compiler::df::data::{Message, TaggedTile, Tile};
 use super::helpers::enqueue_now;
 
 #[context_macro]
@@ -43,7 +43,7 @@ impl Context for FlatmapCounter {
 mod tests {
     use super::*;
     use dam::{simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions}, utility_contexts::GeneratorContext};
-    use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
+    use crate::compiler::df::test_utils::test_utils::Collector;
     use std::sync::{Arc, Mutex};
     fn tile(data: u128, st: u8, t_st: u8) -> Message { Message::Tile(TaggedTile { tile: Tile { data , ..Default::default() }, st, t_st }) }
     fn run(input: Vec<Message>) -> Vec<Message> {

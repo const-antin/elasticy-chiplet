@@ -88,12 +88,12 @@ pub fn build_dag_manifest(instructions: &[(&str, bool, ReconfigurableAnyConfig)]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::{
+    use crate::compiler::elasticy::configs::{
         ArLinearConfig, PrinterConfig, ReconfigurableIoUnitConfig,
         ReconfigurableMetaUnitConfig as Mu,
     };
-    use crate::hwsim::elasticy::groups::Io3MetaConfig;
-    use crate::hwsim::elasticy::types::StreamID;
+    use crate::compiler::elasticy::groups::Io3MetaConfig;
+    use crate::compiler::elasticy::types::StreamID;
 
     #[test]
     fn builds_nodes_with_placement_and_flattened_targets() {

@@ -494,7 +494,7 @@ pub fn build_pmu_scheduler(sim: &mut Simulation) -> Rc<SchedulerCore<Reconfigura
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::types::{ComputeType, StreamID};
+    use crate::compiler::elasticy::types::{ComputeType, StreamID};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid(sid: StreamID, pid: u32) -> GlobalPortID {

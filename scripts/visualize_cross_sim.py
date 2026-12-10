@@ -38,7 +38,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import analysis_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, compiler_dir, step_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -154,7 +154,7 @@ def _html_wrap(title: str, body: str, scripts: list[str] | None = None) -> str:
 
 def build_timeline(out_dir: Path, dest: Path) -> None:
     """Strip chart: one row per file_path_id, markers per simulator."""
-    graph_path = hwsim_dir(out_dir) / "dfsim_graph.json"
+    graph_path = compiler_dir(out_dir) / "dfsim_graph.json"
     graph_data = load_dfsim_graph(graph_path) if graph_path.exists() else {"nodes": [], "edges": []}
     ch_to_fpid = _build_ch_to_fpid(graph_data)
 
@@ -172,7 +172,7 @@ def build_timeline(out_dir: Path, dest: Path) -> None:
                 "type": "scatter",
             }))
 
-    df_path = hwsim_dir(out_dir) / "dfsim_trace.jsonl"
+    df_path = compiler_dir(out_dir) / "dfsim_trace.jsonl"
     if df_path.exists():
         df_events = load_dfsim_trace(df_path)
         sink_events = [e for e in df_events if ch_to_fpid.get(e.get("ch")) is not None]
@@ -185,7 +185,7 @@ def build_timeline(out_dir: Path, dest: Path) -> None:
                 "type": "scatter",
             }))
 
-    el_path = hwsim_dir(out_dir) / "elasticy_bluesim.log"
+    el_path = compiler_dir(out_dir) / "elasticy_bluesim.log"
     if el_path.exists():
         el_events = load_elasticy_log(el_path)
         if el_events:
@@ -218,7 +218,7 @@ Plotly.newPlot('timeline', [{",".join(traces_js)}], {layout});
 # ===================================================================
 
 def build_heatmap(out_dir: Path, dest: Path) -> None:
-    df_path = hwsim_dir(out_dir) / "dfsim_trace.jsonl"
+    df_path = compiler_dir(out_dir) / "dfsim_trace.jsonl"
     if not df_path.exists():
         print("  [viz] skipping heatmap: no dfsim_trace.jsonl")
         return
@@ -266,8 +266,8 @@ Plotly.newPlot('heatmap', [{trace}], {layout});
 # ===================================================================
 
 def build_waterfall(out_dir: Path, dest: Path) -> None:
-    graph_path = hwsim_dir(out_dir) / "dfsim_graph.json"
-    df_trace_path = hwsim_dir(out_dir) / "dfsim_trace.jsonl"
+    graph_path = compiler_dir(out_dir) / "dfsim_graph.json"
+    df_trace_path = compiler_dir(out_dir) / "dfsim_trace.jsonl"
     if not graph_path.exists() or not df_trace_path.exists():
         print("  [viz] skipping waterfall: missing dfsim_graph.json or dfsim_trace.jsonl")
         return
@@ -1169,13 +1169,13 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
     config = load_step_config(out_dir)
     golden = load_golden(out_dir)
 
-    graph_path = hwsim_dir(out_dir) / "dfsim_graph.json"
+    graph_path = compiler_dir(out_dir) / "dfsim_graph.json"
     graph_data = load_dfsim_graph(graph_path) if graph_path.exists() else {"nodes": [], "edges": []}
 
-    df_path = hwsim_dir(out_dir) / "dfsim_trace.jsonl"
+    df_path = compiler_dir(out_dir) / "dfsim_trace.jsonl"
     df_events = load_dfsim_trace(df_path) if df_path.exists() else []
 
-    el_path = hwsim_dir(out_dir) / "elasticy_bluesim.log"
+    el_path = compiler_dir(out_dir) / "elasticy_bluesim.log"
     el_events = load_elasticy_log(el_path) if el_path.exists() else []
 
     sp_path = step_dir(out_dir) / "step_perf_aw_trace.jsonl"

@@ -1,16 +1,16 @@
 use std::println;
 
-use crate::hwsim::graph::nodes::{
+use crate::compiler::graph::nodes::{
     Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify, Counter2D, Counter};
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
 };
 
-use crate::hwsim::graph::function::{BaseOp, TypelessFunction, Value, ValueType};
-use crate::hwsim::graph::tile::{to_symbolic, SymTileDim};
-use crate::hwsim::scalar::Scalar;
+use crate::compiler::graph::function::{BaseOp, TypelessFunction, Value, ValueType};
+use crate::compiler::graph::tile::{to_symbolic, SymTileDim};
+use crate::compiler::scalar::Scalar;
 
-use crate::hwsim::passes::{
+use crate::compiler::passes::{
     broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass
 };
 
@@ -219,7 +219,7 @@ fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
                             reshape.output,
                             reshape.split_dims[0],
                             tile_size,
-                        )) as Box<dyn crate::hwsim::graph::nodes::Node>,
+                        )) as Box<dyn crate::compiler::graph::nodes::Node>,
                         None => Box::new(Promote::new(
                             reshape.input,
                             reshape.output,
@@ -237,7 +237,7 @@ fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
 
 fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
     nodes = rewrite_reshape_chunk1_to_promote(nodes);
-    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    nodes = crate::compiler::passes::eliminate_streamify::EliminateStreamify::run(nodes);
     // After Streamify is folded out of the token loop, each Bufferize's
     // `token_requests` edges are produced directly by Repeat\* nodes (for
     // user-authored Bufferize→Repeat chains). Mark those Bufferizes so the
@@ -245,30 +245,30 @@ fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
     // last tile of each replay. The downtiler's per-lane scatter buffers
     // are inserted later and leave the flag at its default `false`, so
     // their physical-only replay semantics are unchanged.
-    nodes = crate::hwsim::passes::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
+    nodes = crate::compiler::passes::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
     let mut nodes = topological_sort_nodes(nodes);
     propagate_out_shapes(&mut nodes);
     nodes
 }
 
 /// A graph of hardware simulation nodes.
-pub type NodeVec = Vec<Box<dyn crate::hwsim::graph::nodes::Node>>;
+pub type NodeVec = Vec<Box<dyn crate::compiler::graph::nodes::Node>>;
 
 /// Packing result: each group is (name, node indices, node types).
-pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodetype::NodeType>)>;
+pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::compiler::passes::nodetype::NodeType>)>;
 
 pub fn parse_to_nodes_graph(
     program_graph: &ProgramGraph,
-) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+) -> Vec<Box<dyn crate::compiler::graph::nodes::Node>> {
     parse_to_nodes_graph_inner(program_graph, None)
 }
 
 #[cfg(test)]
 mod chiplet_metadata_tests {
     use super::*;
-    use crate::hwsim::graph::nodes::ChipletPlacement;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass;
+    use crate::compiler::graph::nodes::ChipletPlacement;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::passes::expand_systolic_array::ExpandSystolicArrayPass;
 
     #[test]
     fn chiplet_ownership_retile_accum_axes_reach_common_metadata_stamping() {
@@ -308,7 +308,7 @@ mod chiplet_metadata_tests {
         let groups = graph.operators.iter().map(|op| (op.id, 23)).collect();
         let nodes = parse_to_nodes_graph_with_groups(&graph, &groups);
         assert!(nodes.len() > graph.operators.len(), "fixture exercises parser expansion");
-        let check = |nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>]| {
+        let check = |nodes: &[Box<dyn crate::compiler::graph::nodes::Node>]| {
             assert!(!nodes.is_empty());
             for node in nodes {
                 assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
@@ -326,7 +326,7 @@ mod chiplet_metadata_tests {
 
     #[test]
     fn chiplet_ownership_survives_silu_and_exp_helpers() {
-        use crate::hwsim::graph::{nodes::{Map, Node}, function::{BaseOp, Operation, TypelessFunction, ValueType}};
+        use crate::compiler::graph::{nodes::{Map, Node}, function::{BaseOp, Operation, TypelessFunction, ValueType}};
         let mut node = Map::new(vec![ChannelID::new()], ChannelID::new(), TypelessFunction {
             operations: vec![(Operation::Silu(BaseOp::Variable(0, ValueType::Float)), vec![0])],
             n_inputs: 1, n_outputs: 1,
@@ -341,14 +341,14 @@ mod chiplet_metadata_tests {
 
     #[test]
     fn chiplet_ownership_rescale_helper_belongs_to_its_emitter() {
-        use crate::hwsim::graph::nodes::{Node, ParallelismRescale};
+        use crate::compiler::graph::nodes::{Node, ParallelismRescale};
         let channel = ChannelID::new();
         let mut producer = RepeatStatic::new(ChannelID::new(), 2, channel);
         producer.meta.parallel_factor = 2;
         producer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut consumer = RepeatStatic::new(channel, 2, ChannelID::new());
         consumer.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 3, grid_rows: 0, grid_cols: 0 });
-        let nodes = crate::hwsim::passes::parallelism_adapters::insert_parallelism_rescale_nodes(
+        let nodes = crate::compiler::passes::parallelism_adapters::insert_parallelism_rescale_nodes(
             vec![Box::new(producer) as Box<dyn Node>, Box::new(consumer)]);
         assert_eq!(nodes.len(), 3);
         let adapter = nodes.iter().find(|n| n.as_any().is::<ParallelismRescale>()).unwrap();
@@ -357,7 +357,7 @@ mod chiplet_metadata_tests {
 
     #[test]
     fn chiplet_ownership_survives_reshape_and_flatmap_rewrites() {
-        use crate::hwsim::graph::nodes::{Node, FlatMap};
+        use crate::compiler::graph::nodes::{Node, FlatMap};
         let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut reshape = Reshape::new(ChannelID::new(), ChannelID::new(), None, vec![1], vec![1], None);
         reshape.meta.chiplet_placement = owner;
@@ -366,13 +366,13 @@ mod chiplet_metadata_tests {
         assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
         let mut flatmap = FlatMap::new_no_send(ChannelID::new(), ChannelID::new(), 1);
         flatmap.meta.chiplet_placement = owner;
-        let nodes = crate::hwsim::passes::rewrite_flatmap::RewriteFlatmap::run(vec![Box::new(flatmap) as Box<dyn Node>]);
+        let nodes = crate::compiler::passes::rewrite_flatmap::RewriteFlatmap::run(vec![Box::new(flatmap) as Box<dyn Node>]);
         assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
     }
 
     #[test]
     fn chiplet_ownership_append_fusion_preserves_and_declines_conflicts() {
-        use crate::hwsim::graph::{nodes::Node, function::{Operation, ValueType}};
+        use crate::compiler::graph::{nodes::Node, function::{Operation, ValueType}};
         let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         for conflict in [false, true] {
             let mid = ChannelID::new();
@@ -385,7 +385,7 @@ mod chiplet_metadata_tests {
                 operations: vec![(Operation::RowWiseAppend(var(0), var(1)), vec![0])], n_inputs: 2, n_outputs: 1,
             });
             if conflict { append.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3, grid_rows: 0, grid_cols: 0 }); }
-            let nodes = crate::hwsim::passes::binarymap_to_append::BinaryMapToAppendPass::run(vec![Box::new(offset) as Box<dyn Node>, Box::new(append)]);
+            let nodes = crate::compiler::passes::binarymap_to_append::BinaryMapToAppendPass::run(vec![Box::new(offset) as Box<dyn Node>, Box::new(append)]);
             assert_eq!(nodes.len(), if conflict { 2 } else { 1 });
             assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
         }
@@ -393,7 +393,7 @@ mod chiplet_metadata_tests {
 
     #[test]
     fn chiplet_ownership_survives_concat_movement_and_hypernode_wrapper() {
-        use crate::hwsim::graph::nodes::{Node, Concatenate, Hypernode, next_id};
+        use crate::compiler::graph::nodes::{Node, Concatenate, Hypernode, next_id};
         let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let token = ChannelID::new();
         let mut concat = Concatenate::new(vec![ChannelID::new(), ChannelID::new()], token, 1);
@@ -401,7 +401,7 @@ mod chiplet_metadata_tests {
         let mut buffer = Bufferize::new_inlined_streamify(vec![ChannelID::new()], vec![ChannelID::new()],
             vec![token], vec![ChannelID::new()], 1, vec![], false, None, next_id());
         buffer.meta.chiplet_placement = owner;
-        let nodes = crate::hwsim::passes::push_concat::PushConcat::run(vec![Box::new(concat) as Box<dyn Node>, Box::new(buffer)]);
+        let nodes = crate::compiler::passes::push_concat::PushConcat::run(vec![Box::new(concat) as Box<dyn Node>, Box::new(buffer)]);
         assert_eq!(nodes.len(), 2);
         for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, owner); }
         let hypernode = Hypernode::new(nodes);
@@ -411,7 +411,7 @@ mod chiplet_metadata_tests {
     #[test]
     #[should_panic(expected = "incompatible chiplet ownership")]
     fn chiplet_ownership_rejects_conflicting_hypernode_wrapper() {
-        use crate::hwsim::graph::nodes::{Node, Hypernode};
+        use crate::compiler::graph::nodes::{Node, Hypernode};
         let nodes = [2, 3].into_iter().map(|shard| {
             let mut n = RepeatStatic::new(ChannelID::new(), 2, ChannelID::new());
             n.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard, grid_rows: 0, grid_cols: 0 });
@@ -435,7 +435,7 @@ mod chiplet_metadata_tests {
 pub fn parse_to_nodes_graph_with_groups(
     program_graph: &ProgramGraph,
     op_groups: &std::collections::HashMap<u32, u32>,
-) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+) -> Vec<Box<dyn crate::compiler::graph::nodes::Node>> {
     parse_to_nodes_graph_inner(program_graph, Some(op_groups))
 }
 
@@ -467,8 +467,8 @@ fn scan_index_is_consumed(program_graph: &ProgramGraph, scan_id: u32) -> bool {
 fn parse_to_nodes_graph_inner(
     program_graph: &ProgramGraph,
     op_groups: Option<&std::collections::HashMap<u32, u32>>,
-) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
-    let mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = Vec::new();
+) -> Vec<Box<dyn crate::compiler::graph::nodes::Node>> {
+    let mut nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>> = Vec::new();
 
     let mut input_channels: std::collections::HashMap<(u32, u32), Vec<ChannelID>> =
         std::collections::HashMap::new();
@@ -483,7 +483,7 @@ fn parse_to_nodes_graph_inner(
                 let cid = ChannelID::new();
                 // Record the protobuf origin (producer_op_id, out_stream_idx)
                 // for cross-simulator correlation. See channel_provenance.
-                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
+                crate::compiler::graph::channel_provenance::record(cid, $id, $idx);
                 output_channels
                     .entry(($id, $idx))
                     .or_insert(Vec::new())
@@ -503,7 +503,7 @@ fn parse_to_nodes_graph_inner(
                 let cid = ChannelID::new();
                 // Record the protobuf origin (producer_op_id, out_stream_idx)
                 // for cross-simulator correlation. See channel_provenance.
-                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
+                crate::compiler::graph::channel_provenance::record(cid, $id, $idx);
                 input_channels
                     .entry(($id, $idx))
                     .or_insert(Vec::new())
@@ -600,11 +600,11 @@ fn parse_to_nodes_graph_inner(
                     unary.dtype_b.clone().unwrap().r#type.clone().unwrap(),
                 ) {
                     (Type::MultiHot(_), Type::U64(_)) if matches!(unary.func.as_ref().and_then(|f| f.elem_elem_fn.as_ref()), Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::MultihotToU64(_)) | Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::SelectToScalar(_))) => {
-                        TypelessFunction { operations: vec![(crate::hwsim::graph::function::Operation::MultihotToU64(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
+                        TypelessFunction { operations: vec![(crate::compiler::graph::function::Operation::MultihotToU64(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
                     }
                     (Type::U64(_), Type::MultiHot(m)) if matches!(unary.func.as_ref().and_then(|f| f.elem_elem_fn.as_ref()), Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::U64ToMultihot(_))) => {
                         assert!((1..=128).contains(&m.width), "Routing mask width must be 1..=128");
-                        TypelessFunction { operations: vec![(crate::hwsim::graph::function::Operation::U64ToMultihot(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
+                        TypelessFunction { operations: vec![(crate::compiler::graph::function::Operation::U64ToMultihot(BaseOp::Variable(0, ValueType::UInt)), vec![0])], n_inputs: 1, n_outputs: 1 }
                     }
                     (Type::F32(_), Type::MultiHot(mask)) => {
                         let Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::TopkMultihot(topk)) =
@@ -622,7 +622,7 @@ fn parse_to_nodes_graph_inner(
                             && topk.k as usize <= width && mask.width as usize == width,
                             "TopKMultihot requires k <= width <= N <= 256 and a matching multihot width");
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::TopKMultihot {
+                            operations: vec![(crate::compiler::graph::function::Operation::TopKMultihot {
                                 k: topk.k as usize, width, columns, lanes: 0, mock_file: topk.mock_file.map(|id| { assert!(id < 512, "TopK mock file ID must be < 512"); id as usize }),
                             }, vec![0])], n_inputs: 1, n_outputs: 1,
                         }
@@ -633,7 +633,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::Silu(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Silu(
+                                            crate::compiler::graph::function::Operation::Silu(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -645,7 +645,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::Softplus(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Softplus(
+                                            crate::compiler::graph::function::Operation::Softplus(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -657,7 +657,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::Exp(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Exp(
+                                            crate::compiler::graph::function::Operation::Exp(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -669,7 +669,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseSum(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::RowWiseSum(
+                                            crate::compiler::graph::function::Operation::RowWiseSum(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -681,7 +681,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseMax(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::RowWiseMax(
+                                            crate::compiler::graph::function::Operation::RowWiseMax(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -698,7 +698,7 @@ fn parse_to_nodes_graph_inner(
                                     );
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Mul(
+                                            crate::compiler::graph::function::Operation::Mul(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Constant(Value::Float(c)),
                                             ),
@@ -711,7 +711,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::Rsqrt(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Rsqrt(
+                                            crate::compiler::graph::function::Operation::Rsqrt(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -723,7 +723,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::Pow2(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Pow(
+                                            crate::compiler::graph::function::Operation::Pow(
                                                 BaseOp::Constant(Value::Float(2.0)),
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
@@ -741,7 +741,7 @@ fn parse_to_nodes_graph_inner(
                                     );
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Add(
+                                            crate::compiler::graph::function::Operation::Add(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Constant(Value::Float(c)),
                                             ),
@@ -771,7 +771,7 @@ fn parse_to_nodes_graph_inner(
                                     && to_symbolic(&unary.dtype_b) == [SymTileDim::Static(1), SymTileDim::Static(1)] => {
                                     assert!(value.constant >= 0, "ToConstInt routing constant must be nonnegative");
                                     TypelessFunction {
-                                        operations: vec![(crate::hwsim::graph::function::Operation::ToConstInt(BaseOp::Constant(Value::UInt(value.constant as u32))), vec![0])],
+                                        operations: vec![(crate::compiler::graph::function::Operation::ToConstInt(BaseOp::Constant(Value::UInt(value.constant as u32))), vec![0])],
                                         n_inputs: 1, n_outputs: 1,
                                     }
                                 }
@@ -789,7 +789,7 @@ fn parse_to_nodes_graph_inner(
                                     add_constant,
                                 ) => TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Add(
+                                        crate::compiler::graph::function::Operation::Add(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Constant(Value::UInt(
                                                 add_constant.constant.unwrap() as u32,
@@ -804,7 +804,7 @@ fn parse_to_nodes_graph_inner(
                                     mul_constant,
                                 ) => TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Mul(
+                                        crate::compiler::graph::function::Operation::Mul(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Constant(Value::UInt(
                                                 mul_constant.constant.unwrap() as u32,
@@ -819,7 +819,7 @@ fn parse_to_nodes_graph_inner(
                                     sub_constant,
                                 ) => TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Sub(
+                                        crate::compiler::graph::function::Operation::Sub(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Constant(Value::UInt(
                                                 sub_constant.constant.unwrap() as u32,
@@ -848,7 +848,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MaskRow(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::MaskRow(
+                                            crate::compiler::graph::function::Operation::MaskRow(
                                                 BaseOp::Variable(0, ValueType::UInt),
                                             ),
                                             vec![0],
@@ -877,7 +877,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MaskCol(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::MaskRow(
+                                            crate::compiler::graph::function::Operation::MaskRow(
                                                 BaseOp::Variable(0, ValueType::UInt),
                                             ),
                                             vec![0],
@@ -944,7 +944,7 @@ fn parse_to_nodes_graph_inner(
                                 if matmul.weight_transposed {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::MatmulT(
+                                            crate::compiler::graph::function::Operation::MatmulT(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Variable(1, ValueType::Float),
                                             ),
@@ -956,7 +956,7 @@ fn parse_to_nodes_graph_inner(
                                 } else {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::Matmul(
+                                            crate::compiler::graph::function::Operation::Matmul(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Variable(1, ValueType::Float),
                                             ),
@@ -970,7 +970,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_mul) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Mul(
+                                        crate::compiler::graph::function::Operation::Mul(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -983,7 +983,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Add(_add) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Add(
+                                        crate::compiler::graph::function::Operation::Add(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -996,7 +996,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Div(_div) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Div(
+                                        crate::compiler::graph::function::Operation::Div(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1009,7 +1009,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Sub(_sub) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Sub(
+                                        crate::compiler::graph::function::Operation::Sub(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1022,7 +1022,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Max(_max) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Max(
+                                        crate::compiler::graph::function::Operation::Max(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1040,7 +1040,7 @@ fn parse_to_nodes_graph_inner(
                                 if matmul.weight_transposed {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::hwsim::graph::function::Operation::MatmulT(
+                                            crate::compiler::graph::function::Operation::MatmulT(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Variable(1, ValueType::Float),
                                             ),
@@ -1057,7 +1057,7 @@ fn parse_to_nodes_graph_inner(
                                 println!("[BinaryMap] RowWiseAppend (F32, F32) -> F32 - row-wise concatenation");
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::RowWiseAppend(
+                                        crate::compiler::graph::function::Operation::RowWiseAppend(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1071,7 +1071,7 @@ fn parse_to_nodes_graph_inner(
                                 println!("[BinaryMap] ColWiseAppend (F32, F32) -> F32 - column-wise concatenation");
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::ColWiseAppend(
+                                        crate::compiler::graph::function::Operation::ColWiseAppend(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1085,7 +1085,7 @@ fn parse_to_nodes_graph_inner(
                                 println!("[BinaryMap] SetOffset (F32, F32) -> F32 - memory offset operation");
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::SetOffset(
+                                        crate::compiler::graph::function::Operation::SetOffset(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1127,7 +1127,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Leq(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Leq(
+                                        crate::compiler::graph::function::Operation::Leq(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1140,7 +1140,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Mul(
+                                        crate::compiler::graph::function::Operation::Mul(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1153,7 +1153,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Sub(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Sub(
+                                        crate::compiler::graph::function::Operation::Sub(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1167,7 +1167,7 @@ fn parse_to_nodes_graph_inner(
                                 println!("[BinaryMap] SetOffset (F32, U64) -> F32 - applies offset to F32 tensor using U64 offset");
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::SetOffset(
+                                        crate::compiler::graph::function::Operation::SetOffset(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1208,7 +1208,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Mul(
+                                        crate::compiler::graph::function::Operation::Mul(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1226,7 +1226,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Sub(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Sub(
+                                        crate::compiler::graph::function::Operation::Sub(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1244,7 +1244,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Leq(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Leq(
+                                        crate::compiler::graph::function::Operation::Leq(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1257,7 +1257,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Add(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Add(
+                                        crate::compiler::graph::function::Operation::Add(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1269,7 +1269,7 @@ fn parse_to_nodes_graph_inner(
                             }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::CacheWriteAddrGen(cag) => {
                                 println!("[BinaryMap] CacheWriteAddrGen (U64, U64) -> U64 - generates write addresses for cache, offset_per_idx: {}", cag.offset_per_idx);
-                                // Dedicated node (see hwsim::graph::nodes::CacheWriteAddrGen)
+                                // Dedicated node (see compiler::graph::nodes::CacheWriteAddrGen)
                                 // instead of a generic Map+Operation, so
                                 // passes::contract_kv_cache::ContractKvWrites can pattern-match
                                 // on the concrete type. Bypasses the shared Map push below.
@@ -1311,7 +1311,7 @@ fn parse_to_nodes_graph_inner(
                                 // emit), so UInt like IsEqual rather than Float.
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Leq(
+                                        crate::compiler::graph::function::Operation::Leq(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1324,7 +1324,7 @@ fn parse_to_nodes_graph_inner(
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::IsEqual(_) => {
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::IsEqual(
+                                        crate::compiler::graph::function::Operation::IsEqual(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -1572,7 +1572,7 @@ fn parse_to_nodes_graph_inner(
                 let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::accum_func::AccumFn::Add(_add) => TypelessFunction {
                         operations: vec![(
-                            crate::hwsim::graph::function::Operation::Add(
+                            crate::compiler::graph::function::Operation::Add(
                                 BaseOp::Variable(0, ValueType::Float),
                                 BaseOp::Variable(1, ValueType::Float),
                             ),
@@ -1586,7 +1586,7 @@ fn parse_to_nodes_graph_inner(
                         if matmul.weight_transposed {
                             TypelessFunction {
                                 operations: vec![(
-                                    crate::hwsim::graph::function::Operation::MatmulT(
+                                    crate::compiler::graph::function::Operation::MatmulT(
                                         BaseOp::Variable(0, ValueType::Float),
                                         BaseOp::Variable(1, ValueType::Float),
                                     ),
@@ -1601,7 +1601,7 @@ fn parse_to_nodes_graph_inner(
                     }
                     step_perf_ir_proto::accum_func::AccumFn::Mul(_mul) => TypelessFunction {
                         operations: vec![(
-                            crate::hwsim::graph::function::Operation::Mul(
+                            crate::compiler::graph::function::Operation::Mul(
                                 BaseOp::Variable(0, ValueType::Float),
                                 BaseOp::Variable(1, ValueType::Float),
                             ),
@@ -1616,7 +1616,7 @@ fn parse_to_nodes_graph_inner(
                     // the first caller that reaches it via `Accum`'s reduction path specifically.
                     step_perf_ir_proto::accum_func::AccumFn::Max(_max) => TypelessFunction {
                         operations: vec![(
-                            crate::hwsim::graph::function::Operation::Max(
+                            crate::compiler::graph::function::Operation::Max(
                                 BaseOp::Variable(0, ValueType::Float),
                                 BaseOp::Variable(1, ValueType::Float),
                             ),
@@ -1629,7 +1629,7 @@ fn parse_to_nodes_graph_inner(
                         println!("SignalReqAllRead accumulation operation");
                         TypelessFunction {
                             operations: vec![(
-                                crate::hwsim::graph::function::Operation::SignalReqAllRead(
+                                crate::compiler::graph::function::Operation::SignalReqAllRead(
                                     BaseOp::Variable(0, ValueType::Float),
                                 ),
                                 vec![0],
@@ -1906,7 +1906,7 @@ fn parse_to_nodes_graph_inner(
                             let map_fn_matmul = match matmul.weight_transposed {
                                 true => TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::MatmulT(
+                                        crate::compiler::graph::function::Operation::MatmulT(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1917,7 +1917,7 @@ fn parse_to_nodes_graph_inner(
                                 },
                                 false => TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Matmul(
+                                        crate::compiler::graph::function::Operation::Matmul(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1932,14 +1932,14 @@ fn parse_to_nodes_graph_inner(
                                 to_symbolic(&accum.dtype_a),
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Add(
-                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                        crate::compiler::graph::function::Operation::Add(
+                                            crate::compiler::graph::function::BaseOp::Variable(
                                                 0,
-                                                crate::hwsim::graph::function::ValueType::Float,
+                                                crate::compiler::graph::function::ValueType::Float,
                                             ),
-                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                            crate::compiler::graph::function::BaseOp::Variable(
                                                 1,
-                                                crate::hwsim::graph::function::ValueType::Float,
+                                                crate::compiler::graph::function::ValueType::Float,
                                             ),
                                         ),
                                         vec![0],
@@ -1954,7 +1954,7 @@ fn parse_to_nodes_graph_inner(
                             let map_accum_fn = match dyn_matmul.weight_transposed {
                                 true => TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::MatmulT(
+                                        crate::compiler::graph::function::Operation::MatmulT(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1971,14 +1971,14 @@ fn parse_to_nodes_graph_inner(
                                 to_symbolic(&accum.dtype_a),
                                 TypelessFunction {
                                     operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Add(
-                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                        crate::compiler::graph::function::Operation::Add(
+                                            crate::compiler::graph::function::BaseOp::Variable(
                                                 0,
-                                                crate::hwsim::graph::function::ValueType::Float,
+                                                crate::compiler::graph::function::ValueType::Float,
                                             ),
-                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                            crate::compiler::graph::function::BaseOp::Variable(
                                                 1,
-                                                crate::hwsim::graph::function::ValueType::Float,
+                                                crate::compiler::graph::function::ValueType::Float,
                                             ),
                                         ),
                                         vec![0],
@@ -2023,7 +2023,7 @@ fn parse_to_nodes_graph_inner(
                     Some(step_perf_ir_proto::data_type::Type::MultiHot(m)) => m.width as usize,
                     _ => panic!("Shuffle index dtype must be MultiHot"),
                 };
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Shuffle::new(input, index, output, index_output, sh.rank as usize, width, to_symbolic(&sh.input_dtype))));
+                nodes.push(Box::new(crate::compiler::graph::nodes::Shuffle::new(input, index, output, index_output, sh.rank as usize, width, to_symbolic(&sh.input_dtype))));
             }
             Some(step_perf_ir_proto::operation::OpType::Topk(topk)) => {
                 if topk.rank != 0 {
@@ -2059,7 +2059,7 @@ fn parse_to_nodes_graph_inner(
 
                 let topk_fn = TypelessFunction {
                     operations: vec![(
-                        crate::hwsim::graph::function::Operation::TopKMultihot {
+                        crate::compiler::graph::function::Operation::TopKMultihot {
                             k,
                             width,
                             columns,
@@ -2091,7 +2091,7 @@ fn parse_to_nodes_graph_inner(
                     vec![sh_data_ch, sh_idx_ch],
                     scalar_tile.clone(),
                 )));
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Shuffle::new(
+                nodes.push(Box::new(crate::compiler::graph::nodes::Shuffle::new(
                     sh_data_ch,
                     sh_idx_ch,
                     unused_data_ch,
@@ -2100,13 +2100,13 @@ fn parse_to_nodes_graph_inner(
                     width,
                     scalar_tile.clone(),
                 )));
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Printer::new_with_tile_size(
+                nodes.push(Box::new(crate::compiler::graph::nodes::Printer::new_with_tile_size(
                     unused_data_ch,
                     scalar_tile.clone(),
                 )));
                 let to_u64_fn = TypelessFunction {
                     operations: vec![(
-                        crate::hwsim::graph::function::Operation::MultihotToU64(
+                        crate::compiler::graph::function::Operation::MultihotToU64(
                             BaseOp::Variable(0, ValueType::UInt),
                         ),
                         vec![0],
@@ -2295,14 +2295,14 @@ fn parse_to_nodes_graph_inner(
                 // Create a simple Map node for PrinterContext (just pass through)
                 let func = TypelessFunction {
                     operations: vec![(
-                        crate::hwsim::graph::function::Operation::Add(
-                            crate::hwsim::graph::function::BaseOp::Variable(
+                        crate::compiler::graph::function::Operation::Add(
+                            crate::compiler::graph::function::BaseOp::Variable(
                                 0,
-                                crate::hwsim::graph::function::ValueType::Float,
+                                crate::compiler::graph::function::ValueType::Float,
                             ),
-                            crate::hwsim::graph::function::BaseOp::Variable(
+                            crate::compiler::graph::function::BaseOp::Variable(
                                 0,
-                                crate::hwsim::graph::function::ValueType::Float,
+                                crate::compiler::graph::function::ValueType::Float,
                             ),
                         ),
                         vec![],
@@ -2324,14 +2324,14 @@ fn parse_to_nodes_graph_inner(
                 // Create a simple Map node for ConsumerContext (just pass through)
                 let func = TypelessFunction {
                     operations: vec![(
-                        crate::hwsim::graph::function::Operation::Add(
-                            crate::hwsim::graph::function::BaseOp::Variable(
+                        crate::compiler::graph::function::Operation::Add(
+                            crate::compiler::graph::function::BaseOp::Variable(
                                 0,
-                                crate::hwsim::graph::function::ValueType::Float,
+                                crate::compiler::graph::function::ValueType::Float,
                             ),
-                            crate::hwsim::graph::function::BaseOp::Variable(
+                            crate::compiler::graph::function::BaseOp::Variable(
                                 0,
-                                crate::hwsim::graph::function::ValueType::Float,
+                                crate::compiler::graph::function::ValueType::Float,
                             ),
                         ),
                         vec![],
@@ -2557,7 +2557,7 @@ fn parse_to_nodes_graph_inner(
                 let seq_len_channel = get_or_create_input!(cache_read.seq_len_id, cache_read.seq_len_stream_idx.unwrap_or(0));
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Dedicated node (see hwsim::graph::nodes::CacheReadAddrGen) instead of a
+                // Dedicated node (see compiler::graph::nodes::CacheReadAddrGen) instead of a
                 // generic Map+Operation, so passes::contract_kv_cache::ContractKvReads can
                 // pattern-match on the concrete type.
                 nodes.push(Box::new(CacheReadAddrGen::new_with_tile_size(
@@ -2660,7 +2660,7 @@ fn parse_to_nodes_graph_inner(
                     // Reference PromoteOuter has a separate legacy DFSIM contract.
                     // Keep reference routing unchanged; this normalization is for
                     // complete frontend data streams (including GEMM operands).
-                    nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
+                    nodes.push(Box::new(crate::compiler::graph::nodes::StepParallelize::new_with_tile_size(
                         input, outputs, parallelize.parallelize_rank as usize, switch_cycles,
                         to_symbolic(&parallelize.input_dtype), None,
                     )));
@@ -2674,7 +2674,7 @@ fn parse_to_nodes_graph_inner(
                     nodes.push(Box::new(Flatten::new_with_tile_size(
                         input, body, vec![parallelize.parallelize_rank as usize + 1], tile.clone(),
                     )));
-                    nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
+                    nodes.push(Box::new(crate::compiler::graph::nodes::StepParallelize::new_with_tile_size(
                         body,
                         outputs,
                         parallelize.parallelize_rank as usize,
@@ -2688,7 +2688,7 @@ fn parse_to_nodes_graph_inner(
                 // A consumer is a real sink: Shuffle's unused bucket mask must be
                 // drained, otherwise its mask-before-data protocol deadlocks.
                 let input = get_or_create_input!(consumer.input_id, consumer.stream_idx.unwrap_or(0));
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Printer::new_with_tile_size(
+                nodes.push(Box::new(crate::compiler::graph::nodes::Printer::new_with_tile_size(
                     input, to_symbolic(&consumer.dtype))))
             }
             Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
@@ -2743,15 +2743,15 @@ fn parse_to_nodes_graph_inner(
                 fn scan_elem_func(f: &step_perf_ir_proto::ElemtoElemFunc) -> TypelessFunction {
                     use step_perf_ir_proto::elemto_elem_func::ElemElemFn;
                     let op = match f.elem_elem_fn.as_ref().unwrap() {
-                        ElemElemFn::Add(_) => crate::hwsim::graph::function::Operation::Add(
+                        ElemElemFn::Add(_) => crate::compiler::graph::function::Operation::Add(
                             BaseOp::Variable(0, ValueType::Float),
                             BaseOp::Variable(1, ValueType::Float),
                         ),
-                        ElemElemFn::Mul(_) => crate::hwsim::graph::function::Operation::Mul(
+                        ElemElemFn::Mul(_) => crate::compiler::graph::function::Operation::Mul(
                             BaseOp::Variable(0, ValueType::Float),
                             BaseOp::Variable(1, ValueType::Float),
                         ),
-                        ElemElemFn::Max(_) => crate::hwsim::graph::function::Operation::Max(
+                        ElemElemFn::Max(_) => crate::compiler::graph::function::Operation::Max(
                             BaseOp::Variable(0, ValueType::Float),
                             BaseOp::Variable(1, ValueType::Float),
                         ),
@@ -2896,8 +2896,8 @@ fn parse_to_nodes_graph_inner(
                         };
                         let ctr = ChannelID::new();
                         let ctr_tile_size = to_symbolic(&scan.dtype_b);
-                        nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_count(
-                            crate::hwsim::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+                        nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
+                            crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
                             ctr,
                             ctr_tile_size,
                             invocations,
@@ -2924,13 +2924,13 @@ fn parse_to_nodes_graph_inner(
                     Some(step_perf_ir_proto::init_func::InitFn::Constant(c)) => c.value,
                     _ => 0.0,
                 };
-                let loop_init = crate::hwsim::graph::nodes::SelectInit {
+                let loop_init = crate::compiler::graph::nodes::SelectInit {
                     value: Scalar::FP32(init_value),
                     st: 1,
                     t_st: 0,
                 };
 
-                let mut scan_node = crate::hwsim::graph::nodes::Scan::new_with_loop_fields(
+                let mut scan_node = crate::compiler::graph::nodes::Scan::new_with_loop_fields(
                     input1,
                     ctr,
                     output,
@@ -3057,7 +3057,7 @@ fn parse_to_nodes_graph_inner(
                         if taps_scan { "a Scan" } else { "no Scan" },
                     );
                 }
-                nodes.push(Box::new(crate::hwsim::graph::nodes::TakeLast::new_with_rank(
+                nodes.push(Box::new(crate::compiler::graph::nodes::TakeLast::new_with_rank(
                     input,
                     output,
                     to_symbolic(&take_last.dtype),
@@ -3079,7 +3079,7 @@ fn parse_to_nodes_graph_inner(
             let meta = node.get_meta_mut();
             meta.parallel_factor = pf;
             meta.chiplet_placement = operation.chiplet_placement.as_ref().map(|p|
-                crate::hwsim::graph::nodes::ChipletPlacement { domain: p.domain, shard: p.shard, grid_rows: p.grid_rows, grid_cols: p.grid_cols });
+                crate::compiler::graph::nodes::ChipletPlacement { domain: p.domain, shard: p.shard, grid_rows: p.grid_rows, grid_cols: p.grid_cols });
         }
 
         // Stamp group_id as context on all nodes created by this operation
@@ -3155,7 +3155,7 @@ fn parse_to_nodes_graph_inner(
             nodes.iter().flat_map(|n| n.get_inputs()).collect();
         for n in nodes.iter_mut() {
             if let Some(scan) =
-                n.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::Scan>()
+                n.as_any_mut().downcast_mut::<crate::compiler::graph::nodes::Scan>()
             {
                 if let Some(ix) = scan.output_index {
                     if !consumed.contains(&ix) {
@@ -3220,7 +3220,7 @@ fn parse_to_nodes_graph_inner(
 
 fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
     use std::collections::{HashMap, HashSet, VecDeque};
-    use crate::hwsim::graph::nodes::{Bufferize, EdgeID};
+    use crate::compiler::graph::nodes::{Bufferize, EdgeID};
 
     let n = nodes.len();
     // Only map data_outputs (not token_outputs) for Bufferize to avoid
@@ -3293,7 +3293,7 @@ fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
         }
     }
 
-    let mut indexed: Vec<(usize, Box<dyn crate::hwsim::graph::nodes::Node>)> =
+    let mut indexed: Vec<(usize, Box<dyn crate::compiler::graph::nodes::Node>)> =
         nodes.into_iter().enumerate().collect();
     indexed.sort_by_key(|(i, _)| order.iter().position(|&o| o == *i).unwrap_or(*i));
     indexed.into_iter().map(|(_, n)| n).collect()
@@ -3312,8 +3312,8 @@ fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
 /// * **ExpandRef / RepeatRef** — prepends a dimension.
 /// * **All others** (Map, Broadcast, Bufferize, Promote, etc.) — pass the
 ///   first known input shape through.
-pub fn propagate_out_shapes(nodes: &mut [Box<dyn crate::hwsim::graph::nodes::Node>]) {
-    use crate::hwsim::graph::nodes;
+pub fn propagate_out_shapes(nodes: &mut [Box<dyn crate::compiler::graph::nodes::Node>]) {
+    use crate::compiler::graph::nodes;
     use std::collections::HashMap;
 
     let mut shapes: HashMap<ChannelID, Vec<SymTileDim>> = HashMap::new();
@@ -3479,17 +3479,17 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     // After BroadcastToTreePass (final Broadcast fan-out shape), before
     // packing: drop Broadcasts with <= 1 live consumer so they never
     // occupy a group slot. See the pass's module doc.
-    nodes = crate::hwsim::passes::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass::run(nodes);
+    nodes = crate::compiler::passes::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass::run(nodes);
 
     if std::env::var("HWSIM_PREPACK_DF_SIM").as_deref() == Ok("1") {
         let reader_hex_base_dir =
             std::path::Path::new(file_name).parent().map(|p| p.to_path_buf());
-        let cfg = crate::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
+        let cfg = crate::compiler::passes::prepack_df_sim::PrepackDfSimConfig {
             reader_hex_base_dir,
             ..Default::default()
         };
         let mut pb = dam::simulation::ProgramBuilder::default();
-        match crate::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
+        match crate::compiler::passes::prepack_df_sim::attach_prepack_df_simulation(
             &mut pb,
             &nodes,
             cfg,
@@ -3500,7 +3500,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
                     pb.num_children()
                 );
                 if std::env::var("HWSIM_PREPACK_DF_SIM_RUN").as_deref() == Ok("1") {
-                    match crate::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
+                    match crate::compiler::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
                         Ok(cycles) => eprintln!("[hwsim] prepack DF sim: elapsed cycles = {:?}", cycles),
                         Err(e) => eprintln!("[hwsim] prepack DF sim run failed: {:?}", e),
                     }
@@ -3511,15 +3511,15 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     }
 
     // Expand abstract SystolicArray nodes into n² MatmulT PE meshes for packing + BSV codegen.
-    nodes = crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
+    nodes = crate::compiler::passes::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
 
     nodes
 }
 
-use crate::hwsim::graph::nodes::Node;
-use crate::hwsim::passes::nodetype::NodeType;
+use crate::compiler::graph::nodes::Node;
+use crate::compiler::passes::nodetype::NodeType;
 
-use crate::hwsim::passes::placer::{CgraFabric, TileType};
+use crate::compiler::passes::placer::{CgraFabric, TileType};
 
 /// Auto-size a CGRA fabric grid to fit at least `demand` tiles of each type,
 /// using the same fixed row layout (IO top/bottom rows, alternating
@@ -3601,12 +3601,12 @@ pub fn build_fabric(demand: &std::collections::HashMap<TileType, usize>) -> Cgra
 /// Run the packing pass on a prepared graph.
 /// Returns the (possibly modified) nodes and the packed groups.
 pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
-    crate::hwsim::passes::packed_packing::run_packing(nodes)
+    crate::compiler::passes::packed_packing::run_packing(nodes)
 }
 
 /// Write a DOT graph with packed groups highlighted in unique colors.
 pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &PackedGroups) {
-    use crate::hwsim::dot::graph_dot::DotGenerator;
+    use crate::compiler::dot::graph_dot::DotGenerator;
     use std::collections::HashMap;
 
     let mut dot_gen = DotGenerator::new(false);
@@ -3752,7 +3752,7 @@ pub fn run_placement(
     file_name: &str,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
-) -> crate::hwsim::passes::placer::PlacementResult {
+) -> crate::compiler::passes::placer::PlacementResult {
     run_placement_with_fabric(file_name, nodes, packed_groups, None)
 }
 
@@ -3760,9 +3760,9 @@ pub fn run_placement_with_fabric(
     file_name: &str,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
-    custom_fabric: Option<crate::hwsim::passes::placer::CgraFabric>,
-) -> crate::hwsim::passes::placer::PlacementResult {
-    use crate::hwsim::passes::placer::{
+    custom_fabric: Option<crate::compiler::passes::placer::CgraFabric>,
+) -> crate::compiler::passes::placer::PlacementResult {
+    use crate::compiler::passes::placer::{
         self, AnnealConfig, PlacementProblem, TileType,
     };
 
@@ -3938,7 +3938,7 @@ pub fn run_bluespec_codegen(
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
 ) {
-    use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
+    use crate::compiler::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
 
     let empty = std::collections::HashMap::new();
     let placement = placement.unwrap_or(&empty);
@@ -3963,7 +3963,7 @@ mod test {
 
     #[test]
     fn random_store_without_done_stream_survives_parser_sweep_and_contracts() {
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::nodes::ChipletPlacement,
             passes::contract_kv_cache::ContractKvWrites,
         };
@@ -4094,7 +4094,7 @@ mod test {
             .iter()
             .find(|node| {
                 node.as_any()
-                    .downcast_ref::<crate::hwsim::graph::nodes::KvCacheWrite>()
+                    .downcast_ref::<crate::compiler::graph::nodes::KvCacheWrite>()
                     .is_some()
             })
             .expect("the surviving no-done store chain must contract into one KV$write");
@@ -4109,7 +4109,7 @@ mod test {
 
     #[test]
     fn annealing_packs_adjacent_metadata_with_its_host() {
-        use crate::hwsim::graph::{
+        use crate::compiler::graph::{
             nodes,
             tile::SymTileDim,
         };
@@ -4195,7 +4195,7 @@ mod test {
     /// Writes `examples/attention_dynamic_seq_len_pre_downtile.dot` (graph after parse + streamify elimination, before downtiling).
     #[test]
     fn write_attention_dynamic_seq_len_pre_downtile_dot() {
-        use crate::hwsim::dot::graph_dot::DotGenerator;
+        use crate::compiler::dot::graph_dot::DotGenerator;
         let file_name = "examples/attention_dynamic_seq_len.pb";
         let nodes = load_graph_before_downtile(file_name);
         let out = "examples/attention_dynamic_seq_len_pre_downtile.dot";
@@ -4206,7 +4206,7 @@ mod test {
     /// Writes `examples/attention_layernorm_pre_downtile.dot`.
     #[test]
     fn write_attention_layernorm_pre_downtile_dot() {
-        use crate::hwsim::dot::graph_dot::DotGenerator;
+        use crate::compiler::dot::graph_dot::DotGenerator;
         let file_name = "examples/attention_layernorm.pb";
         let nodes = load_graph_before_downtile(file_name);
         let out = "examples/attention_layernorm_pre_downtile.dot";
@@ -4398,7 +4398,7 @@ mod test {
         let nodes = prepare_graph_for_packing(file_name);
 
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(&nodes, None, &format!("{}.dot", file_name), false);
         }
 
@@ -4413,7 +4413,7 @@ mod test {
     fn compile_parallel_gemm_par2() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_parallel_gemm_par2 --exact --show-output
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
                 nodes::{AddressReader, AddressWriter, Map, Node},
@@ -4501,7 +4501,7 @@ mod test {
         nodes = BroadcastToTreePass::run(nodes, max_fan);
 
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(
                 &nodes,
                 None,
@@ -4533,7 +4533,7 @@ mod test {
         output_name: &str,
     ) -> NodeVec {
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
                 nodes::{AddressReader, AddressWriter, Map, Node},
@@ -4614,7 +4614,7 @@ mod test {
         nodes = BroadcastToTreePass::run(nodes, max_fan);
 
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(
                 &nodes, None,
                 &format!("{}_after_downtile.dot", output_name),
@@ -4642,7 +4642,7 @@ mod test {
     #[test]
     fn co_optimize_gemm_fabric_16() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::co_optimize_gemm_fabric_16 --exact --show-output
-        use crate::hwsim::passes::placer::{
+        use crate::compiler::passes::placer::{
             self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
         };
         use TileType::*;
@@ -4789,7 +4789,7 @@ mod test {
     fn compile_simple_gemm_8x8x8() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_simple_gemm_8x8x8 --exact --show-output
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
                 nodes::{AddressReader, AddressWriter, Map, Node},
@@ -4877,7 +4877,7 @@ mod test {
         nodes = BroadcastToTreePass::run(nodes, max_fan);
 
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(
                 &nodes,
                 None,
@@ -4903,7 +4903,7 @@ mod test {
     fn compile_scan_loop_to_bluespec() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_scan_loop_to_bluespec --exact --show-output
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
                 nodes::{AddressReader, Filter, Node, Printer, Scan, Select},
@@ -4956,7 +4956,7 @@ mod test {
                 n_inputs: 2,
                 n_outputs: 1,
             },
-            Some(crate::hwsim::graph::nodes::SelectInit {
+            Some(crate::compiler::graph::nodes::SelectInit {
                 value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
@@ -5027,7 +5027,7 @@ mod test {
     fn compile_swiglu_par1() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_swiglu_par1 --exact --show-output
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
                 nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote},
@@ -5316,7 +5316,7 @@ mod test {
 
         // Write pre-packing DOT
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(
                 &nodes,
                 None,
@@ -5347,7 +5347,7 @@ mod test {
     fn compile_dynamic_par_gemm() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_dynamic_par_gemm --exact --show-output
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
                 nodes::{
@@ -5586,7 +5586,7 @@ mod test {
 
         // ===== GENERATE DOT GRAPH =====
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(
                 &nodes, None,
                 &format!("{}.dot", output_name),
@@ -5605,7 +5605,7 @@ mod test {
     #[test]
     fn compile_flexible_downtiler_pass() {
         use dam::channel::ChannelID;
-        use crate::hwsim::{
+        use crate::compiler::{
             dot::graph_dot::DotGenerator,
             graph::{
                 function::{BaseOp, Operation, TypelessFunction, ValueType},
@@ -5686,7 +5686,7 @@ mod test {
         println!("Output graph: {} nodes", nodes.len());
 
         // Cleanup passes
-        use crate::hwsim::passes::{
+        use crate::compiler::passes::{
             broadcast_to_tree::BroadcastToTreePass,
             partition_to_tree::PartitionToTreePass,
             reassemble_to_tree::ReassembleToTreePass,
@@ -5726,7 +5726,7 @@ mod test {
 
         // 2. Write pre-packing DOT graph
         {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             DotGenerator::write_dot_graph(&nodes, None, &format!("{}_after_contract_experts.dot", file_name), false);
         }
 
@@ -5788,7 +5788,7 @@ mod test {
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
         if write_dot_graph {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             let mut dot_gen = DotGenerator::new(false);
             dot_gen.generate_dot_graph(&nodes, None);
             let dot_content = dot_gen.to_string();
@@ -5847,7 +5847,7 @@ mod test {
         nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
 
         if write_dot_graph {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
+            use crate::compiler::dot::graph_dot::DotGenerator;
             let mut dot_gen = DotGenerator::new(false);
             dot_gen.generate_dot_graph(&nodes, None);
             let dot_content = dot_gen.to_string();
@@ -6015,8 +6015,8 @@ mod test {
 
     #[test]
     fn linear_load_shape_override_propagates_to_address_reader() {
-        use crate::hwsim::graph::nodes::AddressReader;
-        use crate::hwsim::graph::tile::SymTileDim;
+        use crate::compiler::graph::nodes::AddressReader;
+        use crate::compiler::graph::tile::SymTileDim;
         use step_perf_ir_proto::operation::OpType;
 
         const X_LOAD_OP_ID: u32 = 0;
@@ -6078,7 +6078,7 @@ mod test {
 
     #[test]
     fn linear_load_tensor_ragged_sets_flag_on_marked_axes() {
-        use crate::hwsim::graph::nodes::AddressReader;
+        use crate::compiler::graph::nodes::AddressReader;
         use step_perf_ir_proto::operation::OpType;
 
         let path = "examples/attention_layernorm.pb";
@@ -6282,7 +6282,7 @@ mod test {
             operation::OpType,
             {DataType, Operation, F32},
         };
-        use crate::hwsim::graph::nodes::Scan;
+        use crate::compiler::graph::nodes::Scan;
 
         let dtype = || {
             Some(DataType {
@@ -6370,7 +6370,7 @@ mod test {
             }
         };
 
-        let scan_of = |nodes: &[Box<dyn Node>]| -> Option<Option<crate::hwsim::graph::nodes::EdgeID>> {
+        let scan_of = |nodes: &[Box<dyn Node>]| -> Option<Option<crate::compiler::graph::nodes::EdgeID>> {
             nodes.iter().find_map(|n| n.as_any().downcast_ref::<Scan>()).map(|s| s.output_index)
         };
 
@@ -6413,7 +6413,7 @@ mod test {
     #[test]
     fn parallelize_flattens_without_implicit_promote_outer() {
         use step_perf_ir_proto::{operation::OpType, DataType, F32, f32, Operation};
-        use crate::hwsim::graph::nodes::StepParallelize;
+        use crate::compiler::graph::nodes::StepParallelize;
         let dtype = Some(DataType { r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
             row_size: Some(f32::RowSize::RowStatic(16)),
             col_size: Some(f32::ColSize::ColStatic(16)),
@@ -6707,12 +6707,12 @@ mod test {
         let nodes = load_graph_before_downtile(path);
         println!("Parsed {} top-level nodes", nodes.len());
 
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
         let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
         println!("Downtiled to {} nodes", downtiled.len());
 
         let select_count = downtiled.iter()
-            .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>().is_some())
+            .filter(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>().is_some())
             .count();
         assert_eq!(select_count, 1, "the real Python Scan program should lower into exactly one Select node");
 
@@ -6753,17 +6753,17 @@ mod test {
     /// it at index 1.
     #[test]
     fn st_provenance_trusts_real_source_over_scan_next_tap() {
-        use crate::hwsim::graph::nodes;
+        use crate::compiler::graph::nodes;
         let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
         let mut graph = load_graph_before_downtile(path);
-        crate::hwsim::passes::downtiler::resolve_binarymap_st_provenance(&mut graph);
+        crate::compiler::passes::downtiler::resolve_binarymap_st_provenance(&mut graph);
 
         let mut trusts_input_0 = Vec::new();
         for n in graph.iter() {
             let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
             if m.inputs.len() != 2 { continue }
             if m.st_from_input == Some(0) {
-                trusts_input_0.push(crate::hwsim::passes::codegen_config::opcode_tok(
+                trusts_input_0.push(crate::compiler::passes::codegen_config::opcode_tok(
                     &m.func.operations[0].0,
                 ));
             }
@@ -6798,16 +6798,16 @@ mod test {
     /// this test passes even with the guard removed -- verified.
     #[test]
     fn take_last_provenance_rule_skips_non_matmuls() {
-        use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-        use crate::hwsim::graph::nodes::{self, Map, Node, TakeLast};
-        use crate::hwsim::passes::downtiler::resolve_binarymap_st_provenance;
+        use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+        use crate::compiler::graph::nodes::{self, Map, Node, TakeLast};
+        use crate::compiler::passes::downtiler::resolve_binarymap_st_provenance;
         use dam::channel::ChannelID;
 
         fn two_input(op: Operation) -> TypelessFunction {
             TypelessFunction { operations: vec![(op, vec![0])], n_inputs: 2, n_outputs: 1 }
         }
         let var = |i| BaseOp::Variable(i, ValueType::Float);
-        use crate::hwsim::graph::tile::SymTileDim;
+        use crate::compiler::graph::tile::SymTileDim;
         let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
 
         // src -> TakeLast -> { elementwise Sub , MatmulT }, each paired with an
@@ -6826,7 +6826,7 @@ mod test {
         let mut seen = 0;
         for n in graph.iter() {
             let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
-            let is_matmul = crate::hwsim::passes::codegen_config::map_is_matmul(m);
+            let is_matmul = crate::compiler::passes::codegen_config::map_is_matmul(m);
             seen += 1;
             if is_matmul {
                 assert_eq!(
@@ -6853,7 +6853,7 @@ mod test {
     fn st_from_input_0_emits_skip_stop_token_check_in_bsv() {
         let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
         let nodes = load_graph_before_downtile(path);
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
         let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
         let (packed_nodes, packed_groups) = run_packing(downtiled);
 
@@ -6902,12 +6902,12 @@ mod test {
         let nodes = load_graph_before_downtile(path);
         println!("Parsed {} top-level nodes", nodes.len());
 
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
         let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
         println!("Downtiled to {} nodes", downtiled.len());
 
         let select_count = downtiled.iter()
-            .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>().is_some())
+            .filter(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>().is_some())
             .count();
         assert_eq!(select_count, 3, "three independent Scans (m, l, O) should lower into three Select nodes");
 
@@ -6964,11 +6964,11 @@ mod test {
         let nodes = load_graph_before_downtile(path);
         println!("Parsed {} top-level nodes", nodes.len());
 
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
         let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
 
         let select_contexts: Vec<usize> = downtiled.iter()
-            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
             .map(|s| s.num_contexts)
             .collect();
         // `FD_CHUNKS` mirrors the generator's env knob so the C=1 control
@@ -6990,7 +6990,7 @@ mod test {
 
         // Print the reader file ids so the Bluesim-side hex can be staged.
         for n in &downtiled {
-            if let Some(r) = n.as_any().downcast_ref::<crate::hwsim::graph::nodes::AddressReader>() {
+            if let Some(r) = n.as_any().downcast_ref::<crate::compiler::graph::nodes::AddressReader>() {
                 println!("AddressReader file_path_id={}", r.file_path_id);
             }
         }
@@ -7031,11 +7031,11 @@ mod test {
         let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
         let nodes = load_graph_before_downtile(path);
 
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
         let downtiled = Downtiler::downtile_heterogeneous(nodes, 2);
 
         let select_contexts: Vec<usize> = downtiled.iter()
-            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
             .map(|s| s.num_contexts)
             .collect();
         assert_eq!(select_contexts, vec![4, 4, 4],
@@ -7074,11 +7074,11 @@ mod test {
         let path = format!("examples/flash_attention_cascade_tc{tc}_state{edge}x{edge}.pb");
         let nodes = load_graph_before_downtile(&path);
 
-        use crate::hwsim::passes::downtiler::Downtiler;
+        use crate::compiler::passes::downtiler::Downtiler;
         let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
 
         let select_contexts: Vec<usize> = downtiled.iter()
-            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
             .map(|s| s.num_contexts)
             .collect();
         assert_eq!(select_contexts, vec![expect_contexts; 3],
@@ -7167,14 +7167,14 @@ mod shuffle_tests {
             op(4, OpType::ConsumerContext(ConsumerContext { input_id: 3, dtype: scalar, ..Default::default() })),
         ], ..Default::default() };
         let graph = parse_to_nodes_graph(&graph);
-        let maps: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Map>()).collect();
+        let maps: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Map>()).collect();
         assert_eq!(maps.len(),2);
-        assert!(matches!(&maps[0].func.operations[0].0,crate::hwsim::graph::function::Operation::ToConstInt(BaseOp::Constant(Value::UInt(7)))));
+        assert!(matches!(&maps[0].func.operations[0].0,crate::compiler::graph::function::Operation::ToConstInt(BaseOp::Constant(Value::UInt(7)))));
         assert!(maps.iter().all(|m|m.func.n_inputs==1 && m.inputs.len()==1));
     }
     use super::*;
-    use crate::hwsim::graph::{nodes::{Node, Shuffle as GraphShuffle}, tile::SymTileDim};
-    use crate::hwsim::passes::{downtiler::{compute_select_channels, compute_token_channels}, codegen_config::{collect_pmu_cfg_for_group, PMUCfg}};
+    use crate::compiler::graph::{nodes::{Node, Shuffle as GraphShuffle}, tile::SymTileDim};
+    use crate::compiler::passes::{downtiler::{compute_select_channels, compute_token_channels}, codegen_config::{collect_pmu_cfg_for_group, PMUCfg}};
 
     #[test]
     fn shuffle_bucket_conversions_parse_as_real_unary_ops() {
@@ -7189,7 +7189,7 @@ mod shuffle_tests {
             op(4, OpType::ConsumerContext(ConsumerContext { input_id: 3, dtype: mask, ..Default::default() })),
         ], ..Default::default() };
         let graph = parse_to_nodes_graph(&graph);
-        let ops: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).map(|n| crate::hwsim::passes::codegen_config::opcode_tok(&n.func.operations[0].0)).collect();
+        let ops: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).map(|n| crate::compiler::passes::codegen_config::opcode_tok(&n.func.operations[0].0)).collect();
         assert_eq!(ops, vec!["MULTIHOT_TO_U64", "U64_TO_MULTIHOT"]);
         let down = Downtiler::downtile_heterogeneous(graph, 16);
         for map in down.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()) {
@@ -7199,7 +7199,7 @@ mod shuffle_tests {
 
     #[test]
     fn shuffle_scalar_ids_keep_logical_rank_and_control_output() {
-        use crate::hwsim::graph::nodes::{SelectGen, Printer};
+        use crate::compiler::graph::nodes::{SelectGen, Printer};
         let data = ChannelID::new(); let index = ChannelID::new();
         let output = ChannelID::new(); let masks = ChannelID::new();
         let tile = [SymTileDim::Static(1), SymTileDim::Static(1)];
@@ -7227,7 +7227,7 @@ mod shuffle_tests {
         let sh = nodes.iter().find_map(|n| n.as_any().downcast_ref::<GraphShuffle>()).unwrap();
         assert_eq!(sh.get_outputs().len(), 2);
         assert_ne!(sh.output, sh.index_output);
-        assert!(nodes.iter().any(|n| n.as_any().is::<crate::hwsim::graph::nodes::Printer>() && n.get_inputs() == vec![sh.index_output]));
+        assert!(nodes.iter().any(|n| n.as_any().is::<crate::compiler::graph::nodes::Printer>() && n.get_inputs() == vec![sh.index_output]));
         let selectors = compute_select_channels(&nodes);
         assert!(selectors.contains(&sh.index)); assert!(selectors.contains(&sh.index_output));
         assert!(!selectors.contains(&sh.output)); assert!(!compute_token_channels(&nodes).contains(&sh.index_output));
@@ -7247,14 +7247,14 @@ mod shuffle_tests {
 mod topk_tests {
     use super::*;
     use step_perf_ir_proto::{operation::OpType, elemto_elem_func::ElemElemFn, data_type::Type, *};
-    use crate::hwsim::passes::codegen_config::{collect_compute_cfg_for_group,ComputeCfg};
-    use crate::hwsim::passes::downtiler::compute_select_channels;
+    use crate::compiler::passes::codegen_config::{collect_compute_cfg_for_group,ComputeCfg};
+    use crate::compiler::passes::downtiler::compute_select_channels;
     /// Cross-language entry point used by scripts/test_topk_step_lowering.py.
     /// Require a real Python export; never substitute a hand-built graph here.
     #[test]
     #[ignore = "run through scripts/test_topk_step_lowering.py with exported STeP inputs"]
     fn topk_exported_step_program_lowers_and_runs() {
-        use crate::hwsim::passes::prepack_df_sim::{attach_prepack_df_simulation, PrepackDfSimConfig};
+        use crate::compiler::passes::prepack_df_sim::{attach_prepack_df_simulation, PrepackDfSimConfig};
         let path = std::env::var("TOPK_EXPORTED_PROGRAM").expect("Python-exported program required");
         let source = decode_program_graph(&path);
         let expected = source.operators.iter().find_map(|op| match &op.op_type {
@@ -7274,7 +7274,7 @@ mod topk_tests {
         assert!(matches!(&cfg[&map.id], ComputeCfg::TopK {k,width,mock_file,..}
             if *k == expected.k as usize && *width == expected.width as usize
             && *mock_file == expected.mock_file.map(|id| id as usize)));
-        let gathers = nodes.iter().filter(|n| n.as_any().is::<crate::hwsim::graph::nodes::AccumRetile>()).count();
+        let gathers = nodes.iter().filter(|n| n.as_any().is::<crate::compiler::graph::nodes::AccumRetile>()).count();
         assert_eq!(gathers, std::env::var("TOPK_EXPECT_GATHERS").unwrap().parse::<usize>().unwrap());
         let mut builder = dam::simulation::ProgramBuilder::default();
         attach_prepack_df_simulation(&mut builder, &nodes, PrepackDfSimConfig {
@@ -7286,8 +7286,8 @@ mod topk_tests {
     #[test]
     #[ignore = "requires QWEN_EXPORTED_PROGRAM from the Python Qwen reproduction"]
     fn qwen_exported_topk_moe_lowers() {
-        use crate::hwsim::graph::function::Operation as FnOp;
-        use crate::hwsim::passes::{contract_kv_cache::{ContractKvReads, ContractKvWrites},
+        use crate::compiler::graph::function::Operation as FnOp;
+        use crate::compiler::passes::{contract_kv_cache::{ContractKvReads, ContractKvWrites},
             binarymap_to_append::BinaryMapToAppendPass, push_transpose::PushTranspose};
         use crate::phased_pnr::{apply_protobuf_colors, push_straddling_broadcast_to_consumer, PhaseSpec};
         let path = std::env::var("QWEN_EXPORTED_PROGRAM").expect("exported Qwen program required");
@@ -7335,7 +7335,7 @@ mod topk_tests {
     }
     #[test]
     fn topk_parser_lowering_and_configuration_preserve_single_unary_operator() {
-        use crate::hwsim::graph::function::Operation as FnOp;
+        use crate::compiler::graph::function::Operation as FnOp;
         for (cols,width,k) in [(60,60,4),(64,60,4),(128,128,128),(256,256,256),(256,256,1),(1,1,0)] {
             let nodes=parse_to_nodes_graph(&graph(1,cols,k,width,width));
             let map=nodes.iter().find_map(|n|n.as_any().downcast_ref::<Map>()).unwrap();
@@ -7359,19 +7359,19 @@ mod topk_tests {
     #[test]
     fn topk_lowered_graph_dfsim_child() {
         let Ok(dir)=std::env::var("TOPK_TEST_HEX_DIR") else {return;};
-        use crate::hwsim::passes::prepack_df_sim::{attach_prepack_df_simulation,PrepackDfSimConfig};
+        use crate::compiler::passes::prepack_df_sim::{attach_prepack_df_simulation,PrepackDfSimConfig};
         let source=if std::env::var("TOPK_DENSE").is_ok() {graph(16,16,1,256,256)} else {graph(1,64,4,60,60)};
         let mut nodes=Downtiler::downtile_heterogeneous(parse_to_nodes_graph(&source),16);
-        let mut adapters: Vec<Box<dyn crate::hwsim::graph::nodes::Node>>=vec![];
+        let mut adapters: Vec<Box<dyn crate::compiler::graph::nodes::Node>>=vec![];
         for n in &mut nodes {
-            if let Some(reader)=n.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::AddressReader>() {
+            if let Some(reader)=n.as_any_mut().downcast_mut::<crate::compiler::graph::nodes::AddressReader>() {
                 reader.file_path_id=123;
             }
             // Emulate an explicit frontend RetileRow, without the compiler hint.
-            if let Some(gather)=n.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::AccumRetile>() {gather.bf16_rows=false;}
+            if let Some(gather)=n.as_any_mut().downcast_mut::<crate::compiler::graph::nodes::AccumRetile>() {gather.bf16_rows=false;}
             if let Some(map)=n.as_any_mut().downcast_mut::<Map>() {
                 let middle=ChannelID::new();
-                adapters.push(Box::new(crate::hwsim::graph::nodes::Flatten::new(map.inputs[0],middle,vec![4])));
+                adapters.push(Box::new(crate::compiler::graph::nodes::Flatten::new(map.inputs[0],middle,vec![4])));
                 map.inputs[0]=middle;
             }
         }
@@ -7408,7 +7408,7 @@ mod topk_tests {
     #[test]
     fn topk_dense_input_skips_gather_and_preserves_high_selector_bits() {
         let nodes=Downtiler::downtile_heterogeneous(parse_to_nodes_graph(&graph(16,16,1,256,256)),16);
-        assert!(!nodes.iter().any(|n|n.as_any().is::<crate::hwsim::graph::nodes::AccumRetile>()));
+        assert!(!nodes.iter().any(|n|n.as_any().is::<crate::compiler::graph::nodes::AccumRetile>()));
         let cases:serde_json::Value=serde_json::from_str(include_str!("../tests/data/topk_multihot.json")).unwrap();
         let rows=cases[12]["rows"].as_array().unwrap();
         let dir=std::env::temp_dir().join(format!("topk-dense-pipeline-{}",std::process::id()));

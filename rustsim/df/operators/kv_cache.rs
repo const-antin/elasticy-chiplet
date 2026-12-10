@@ -8,9 +8,9 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::{
+use crate::compiler::{
     graph::tile::SymTileDim,
-    hwsim_df::{
+    df::{
         data::{Message, Ref, TaggedTile, Tile},
         operators::{
             address_readers::{derive_meta, emit_dynamic_burst},

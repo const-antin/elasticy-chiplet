@@ -1,4 +1,4 @@
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::{
         address_readers::load_hex_tile_lines,
@@ -107,7 +107,7 @@ fn topk_matches_torch_oracle_with_stalls_padding_tags_and_end() {
         ));
         let (packed, packed_rx) = pb.bounded::<Message>(1);
         pb.add_child(
-            crate::hwsim::hwsim_df::operators::AccumRetile::new(2, 16, rx, packed)
+            crate::compiler::df::operators::AccumRetile::new(2, 16, rx, packed)
                 .with_bf16_rows(true),
         );
         pb.add_child(TopKMultihot::new(

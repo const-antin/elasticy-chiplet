@@ -1,4 +1,4 @@
-use hwsim::hwsim::{
+use compiler::compiler::{
     graph::{
         nodes::{next_id, Bufferize, EdgeID, Node, Printer, RepeatStatic},
         tile::SymTileDim::Static,
@@ -41,7 +41,7 @@ fn folds_closed_repeats_before_any_packing_decision() {
         let b = ns[0].as_any().downcast_ref::<Bufferize>().unwrap();
         assert_eq!(b.self_loop_repeat, count as u16);
         assert_eq!(b.token_outputs, b.token_requests);
-        let internal = hwsim::hwsim::passes::codegen_config::internal_pmu_token_channels(&ns, &[0]);
+        let internal = compiler::compiler::passes::codegen_config::internal_pmu_token_channels(&ns, &[0]);
         assert!(
             internal.contains(&b.token_outputs[0]),
             "folded loop must not consume a routing port"
@@ -75,7 +75,7 @@ fn internal_replay_preserves_payloads_stop_tokens_and_end() {
         simulation::{ProgramBuilder, RunOptions},
         utility_contexts::GeneratorContext,
     };
-    use hwsim::hwsim::hwsim_df::{
+    use compiler::compiler::df::{
         buffer::BufferNode,
         data::Message,
         operators::RepeatStatic as DfRepeat,

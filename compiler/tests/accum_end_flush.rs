@@ -1,5 +1,5 @@
 use dam::{channel::Receiver, context::Context, simulation::{ProgramBuilder, RunOptions}, structures::ContextInfo, utility_contexts::GeneratorContext};
-use hwsim::hwsim::hwsim_df::{data::{Message, Tile}, operators::Accum,
+use compiler::compiler::df::{data::{Message, Tile}, operators::Accum,
     test_utils::test_utils::{data_then_end, tile_msg}};
 use std::sync::{Arc,Mutex};
 
@@ -62,7 +62,7 @@ fn partial_tail_after_full_group_flushes_once_then_end() {
 
 #[test]
 fn pmu_pending_accumulation_replays_before_end_under_backpressure() {
-    use hwsim::hwsim::hwsim_df::buffer::BufferNode;
+    use compiler::compiler::df::buffer::BufferNode;
     for repeat in [0,1,2] {
         let mut builder=ProgramBuilder::default();
         let (tx,rx)=builder.unbounded::<Message>();

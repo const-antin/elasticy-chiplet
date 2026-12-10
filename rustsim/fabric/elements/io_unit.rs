@@ -648,9 +648,9 @@ impl Module for IoUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::{ArLinearConfig, AwLinearConfig};
-    use crate::hwsim::elasticy::params::NUM_PORTS;
-    use crate::hwsim::elasticy::types::{ComputeType, StreamID};
+    use crate::compiler::elasticy::configs::{ArLinearConfig, AwLinearConfig};
+    use crate::compiler::elasticy::params::NUM_PORTS;
+    use crate::compiler::elasticy::types::{ComputeType, StreamID};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid() -> GlobalPortID {
@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn ar_dynamic_waits_for_a_pulse_then_bursts() {
-        use crate::hwsim::elasticy::configs::ArDynamicConfig;
+        use crate::compiler::elasticy::configs::ArDynamicConfig;
         let mut sim = Simulation::new();
         let (unit, inputs, outputs) = build(&mut sim);
         unit.reconfigure(Some(ReconfigurableIoUnitConfig::ArDynamic(
@@ -868,7 +868,7 @@ mod tests {
 
     #[test]
     fn ar_random_expands_one_address_into_a_row_major_block() {
-        use crate::hwsim::elasticy::configs::ArRandomConfig;
+        use crate::compiler::elasticy::configs::ArRandomConfig;
         let mut sim = Simulation::new();
         let (unit, inputs, outputs) = build(&mut sim);
         unit.reconfigure(Some(ReconfigurableIoUnitConfig::ArRandom(ArRandomConfig {
@@ -897,7 +897,7 @@ mod tests {
 
     #[test]
     fn aw_random_drains_one_block_per_address() {
-        use crate::hwsim::elasticy::configs::AwRandomConfig;
+        use crate::compiler::elasticy::configs::AwRandomConfig;
         let mut sim = Simulation::new();
         let (unit, inputs, _outputs) = build(&mut sim);
         unit.reconfigure(Some(ReconfigurableIoUnitConfig::AwRandom(AwRandomConfig {
@@ -938,7 +938,7 @@ mod tests {
 
     #[test]
     fn unified_reader_walks_scalar_and_multidimensional_shapes() {
-        use crate::hwsim::elasticy::configs::SelectGenConfig;
+        use crate::compiler::elasticy::configs::SelectGenConfig;
         for (shape, expected) in [
             (vec![1, 6], vec![0, 0, 0, 0, 0, 2]),
             (vec![2, 3], vec![0, 0, 1, 0, 0, 2]),
@@ -963,7 +963,7 @@ mod tests {
 
     #[test]
     fn unified_reader_preserves_metadata_values_and_selector_payload_types() {
-        use crate::hwsim::elasticy::configs::SelectGenConfig;
+        use crate::compiler::elasticy::configs::SelectGenConfig;
         for is_meta in [false, true] {
             let mut sim = Simulation::new();
             let (unit, _, outputs) = build(&mut sim);

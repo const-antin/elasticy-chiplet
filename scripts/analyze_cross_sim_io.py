@@ -20,7 +20,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import analysis_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, compiler_dir, step_dir
 
 
 # ---------------------------------------------------------------------------
@@ -646,7 +646,7 @@ def main() -> None:
     ch_to_fpid: dict[int, int] = {}
 
     # 1) dfsim graph + trace
-    hw = hwsim_dir(out_dir)
+    hw = compiler_dir(out_dir)
     graph_path = hw / "dfsim_graph.json"
     trace_path = hw / "dfsim_trace.jsonl"
     if graph_path.exists():

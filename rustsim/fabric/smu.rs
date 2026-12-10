@@ -1006,7 +1006,7 @@ impl Module for Pmu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::types::{ComputeType, StreamID};
+    use crate::compiler::elasticy::types::{ComputeType, StreamID};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid() -> GlobalPortID {

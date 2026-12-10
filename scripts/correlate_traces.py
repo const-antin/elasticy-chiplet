@@ -26,11 +26,11 @@ per-level token-count distribution. No byte-level data comparison is performed.
 
 Usage:
     python3 scripts/correlate_traces.py \
-        --dfsim-graph  out/.../hwsim/dfsim_graph.json \
-        --dfsim-trace  out/.../hwsim/dfsim_trace.jsonl \
-        --bluesim-log  out/.../hwsim/elasticy_bluesim.log \
-        --channel-map  out/.../hwsim/graph/bluesim_channel_map.json \
-        --out          out/.../hwsim/analysis/trace_correlation.json \
+        --dfsim-graph  out/.../compiler/dfsim_graph.json \
+        --dfsim-trace  out/.../compiler/dfsim_trace.jsonl \
+        --bluesim-log  out/.../compiler/elasticy_bluesim.log \
+        --channel-map  out/.../compiler/graph/bluesim_channel_map.json \
+        --out          out/.../compiler/analysis/trace_correlation.json \
         [--program NAME]
 """
 

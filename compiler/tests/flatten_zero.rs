@@ -1,5 +1,5 @@
 use dam::channel::ChannelID;
-use hwsim::hwsim::{
+use compiler::compiler::{
     graph::nodes::{Flatten, Node},
     passes::codegen_config::{collect_meta_cfg_for_group, MetaCfg},
 };

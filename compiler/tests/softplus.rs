@@ -1,5 +1,5 @@
 //! Softplus is a real IR operation; dfsim checks shape/token flow, not its values.
-use hwsim::proto_driver::proto_headers::step_perf_ir_proto as ir;
+use compiler::proto_driver::proto_headers::step_perf_ir_proto as ir;
 use prost::Message;
 
 #[test]
@@ -43,8 +43,8 @@ fn softplus_program() -> ir::ProgramGraph {
 
 #[test]
 fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
-    use hwsim::{simple_step_perf_parser::parse_to_nodes_graph,
-        hwsim::{graph::{nodes::{Map, AddressReader}, tile::SymTileDim::Static},
+    use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
+        compiler::{graph::{nodes::{Map, AddressReader}, tile::SymTileDim::Static},
         passes::{downtiler::Downtiler, prepack_df_sim::{attach_prepack_df_simulation,
             run_prepack_df_simulation, PrepackDfSimConfig}}}};
     let graph = parse_to_nodes_graph(&softplus_program());
@@ -56,9 +56,9 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
     assert!(format!("{:?}", map.func.operations).contains("Softplus"));
     assert_eq!(map.tile_size, Some([Static(16), Static(16)]));
     let reader = graph.iter().find_map(|n| n.as_any().downcast_ref::<AddressReader>()).unwrap();
-    assert_eq!(hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+    assert_eq!(compiler::compiler::df::operators::linear_address_reader_tile_count(
         &reader.out_shape_tiled, 1), 6);
-    let graph = hwsim::hwsim::passes::exp_taylor_pass::ExpToTaylorPass::run(graph);
+    let graph = compiler::compiler::passes::exp_taylor_pass::ExpToTaylorPass::run(graph);
     let mut builder = dam::simulation::ProgramBuilder::default();
     attach_prepack_df_simulation(&mut builder, &graph, PrepackDfSimConfig::default()).unwrap();
     assert!(run_prepack_df_simulation(builder).unwrap().is_some());
@@ -67,16 +67,16 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
 #[test]
 #[should_panic(expected = "Softplus hardware lowering is not implemented")]
 fn softplus_cannot_silently_codegen_as_unknown_opcode() {
-    use hwsim::hwsim::{graph::nodes::Map, passes::codegen_config::opcode_tok};
-    let graph = hwsim::simple_step_perf_parser::parse_to_nodes_graph(&softplus_program());
+    use compiler::compiler::{graph::nodes::Map, passes::codegen_config::opcode_tok};
+    let graph = compiler::simple_step_perf_parser::parse_to_nodes_graph(&softplus_program());
     let map = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     opcode_tok(&map.func.operations[0].0);
 }
 
 #[test]
 fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
-    use hwsim::{simple_step_perf_parser::parse_to_nodes_graph,
-        hwsim::{graph::nodes::Map, passes::{exp_taylor_pass::ExpToTaylorPass,
+    use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
+        compiler::{graph::nodes::Map, passes::{exp_taylor_pass::ExpToTaylorPass,
             codegen_config::opcode_tok}}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let source = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
@@ -94,8 +94,8 @@ fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
 #[test]
 fn softplus_taylor_polynomial_and_metadata() {
     use std::collections::HashMap;
-    use hwsim::{simple_step_perf_parser::parse_to_nodes_graph,
-        hwsim::{graph::{nodes::{Map, Broadcast, Node}, function::{BaseOp, Operation, Value}},
+    use compiler::{simple_step_perf_parser::parse_to_nodes_graph,
+        compiler::{graph::{nodes::{Map, Broadcast, Node}, function::{BaseOp, Operation, Value}},
         passes::exp_taylor_pass::ExpToTaylorPass}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let mut original = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap().clone();

@@ -1,6 +1,6 @@
 use ndarray::ArrayViewD;
 
-use crate::hwsim::{scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+use crate::compiler::{scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
 // This reshapes a normal input into our tiles.
 pub fn reshape_tensor<T: Clone>(

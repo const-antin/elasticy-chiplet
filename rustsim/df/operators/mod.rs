@@ -1,5 +1,5 @@
 //! Simple DAM [`dam::context::Context`] implementations mirroring SCU Bluespec operators.
-//! See `crate::hwsim::hwsim_df::data::Message` — wire format stays minimal.
+//! See `crate::compiler::df::data::Message` — wire format stays minimal.
 
 mod address_readers;
 mod one_hot_routing;

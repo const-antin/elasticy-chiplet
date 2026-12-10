@@ -1,5 +1,5 @@
 use dam::channel::ChannelID;
-use hwsim::hwsim::{
+use compiler::compiler::{
     graph::nodes::{Bufferize, Node, RepeatStatic},
     passes::codegen_config::token_loop_repeat_static_count,
 };
@@ -16,7 +16,7 @@ fn folded_pmu_repeat_preserves_large_count() {
         false,
         None,
         0,
-        [const { hwsim::hwsim::graph::tile::SymTileDim::Static(16) }; 2],
+        [const { compiler::compiler::graph::tile::SymTileDim::Static(16) }; 2],
     );
     for count in [255, 256, 608, 65535] {
         let repeat = RepeatStatic::new(buffer.token_outputs[0], count, buffer.token_requests[0]);
@@ -34,7 +34,7 @@ fn dfsim_repeat_emits_all_tiles_and_end() {
         simulation::{ProgramBuilder, RunOptions},
         utility_contexts::GeneratorContext,
     };
-    use hwsim::hwsim::hwsim_df::{
+    use compiler::compiler::df::{
         data::Message,
         operators::RepeatStatic as DfRepeat,
         test_utils::test_utils::{tile_msg, Collector},

@@ -4,7 +4,7 @@
 //! admission, rather than during child startup.
 use dam::{channel::Receiver, context::Context, simulation::{ProgramBuilder,RunOptions},
     structures::ContextInfo, utility_contexts::GeneratorContext};
-use hwsim::hwsim::hwsim_df::{data::Message, operators::{Broadcast,Passthrough},
+use compiler::compiler::df::{data::Message, operators::{Broadcast,Passthrough},
     test_utils::test_utils::{data_then_end,tile_msg}};
 use std::{path::PathBuf,process::{Command,Stdio},time::{Duration,Instant}};
 

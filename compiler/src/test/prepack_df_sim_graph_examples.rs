@@ -1,4 +1,4 @@
-//! Hand-built streaming graphs for [`crate::hwsim::passes::prepack_df_sim`] attach + DAM run.
+//! Hand-built streaming graphs for [`crate::compiler::passes::prepack_df_sim`] attach + DAM run.
 //!
 //! ## Adding a case
 //! 1. Add `graphs::graph_my_case() -> Vec<Box<dyn Node>>`.
@@ -7,12 +7,12 @@
 //!    or `#[ignore]` on a full-run test and drive it with `./run_df_sim_examples.sh` (wall-clock kill + viz).
 //!
 //! ## Trace env (`HWSIM_DF_TRACE` / `HWSIM_DF_TRACE_FILE`)
-//! Trace mode is initialized once per process (`OnceLock` in `hwsim_df::operators::trace`).
+//! Trace mode is initialized once per process (`OnceLock` in `df::operators::trace`).
 //! Run these tests in isolation when you need JSONL, e.g.
 //! `cargo test -p hwsim --lib prepack_df_sim_graph_examples::df_sim_ -- --test-threads=1 --nocapture`.
 //!
 //! ## Simulation timeout
-//! [`run_prepack_df_simulation`](crate::hwsim::passes::prepack_df_sim::run_prepack_df_simulation)
+//! [`run_prepack_df_simulation`](crate::compiler::passes::prepack_df_sim::run_prepack_df_simulation)
 //! spawns a wall-clock thread that calls `process::exit(0)` when `HWSIM_DF_SIM_TIMEOUT_SECS` > 0.
 //! Default [`RunOpts`] uses `timeout_secs: 0` so the test process is not killed after the run returns.
 //!
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 
 use dam::simulation::ProgramBuilder;
 
-use crate::hwsim::passes::prepack_df_sim::{
+use crate::compiler::passes::prepack_df_sim::{
     attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig,
 };
 
@@ -48,7 +48,7 @@ pub enum RunKind {
     #[default]
     Full,
     /// Attach only: writes `graph.json`, does not run DAM (no trace). Use for PMU-style graphs that
-    /// often do not terminate under [`run_prepack_df_simulation`](crate::hwsim::passes::prepack_df_sim::run_prepack_df_simulation).
+    /// often do not terminate under [`run_prepack_df_simulation`](crate::compiler::passes::prepack_df_sim::run_prepack_df_simulation).
     AttachOnly,
 }
 
@@ -73,7 +73,7 @@ impl Default for RunOpts {
 ///
 /// Artifacts under `target/df_sim_examples/<slug>/`: `graph.json`; with [`RunKind::Full`], also `trace.jsonl`
 /// when trace env is set.
-pub fn run_example(slug: &str, nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>>, opts: RunOpts) {
+pub fn run_example(slug: &str, nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>>, opts: RunOpts) {
     let dir = example_out_dir(slug);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create_dir_all {dir:?}: {e}"));
     let trace_path = dir.join("trace.jsonl");
@@ -197,12 +197,12 @@ pub fn assert_no_panics<F: FnOnce()>(context: &str, f: F) {
 pub mod graphs {
     use dam::channel::ChannelID;
 
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{
         AddressReader, Broadcast, Bufferize, Literal, Map, Node, Printer, RepeatStatic, Select, next_id,
     };
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::scalar::Scalar;
 
     pub fn tile_16() -> [SymTileDim; 2] {
         [SymTileDim::Static(16), SymTileDim::Static(16)]
@@ -300,7 +300,7 @@ pub mod graphs {
         // max=1, reusing its pure-source mode) is definitionally the
         // same as "this is the (only, therefore final) invocation."
         let trigger = ChannelID::new();
-        let trigger_node = Box::new(crate::hwsim::graph::nodes::Counter::new_with_tile_size(
+        let trigger_node = Box::new(crate::compiler::graph::nodes::Counter::new_with_tile_size(
             None,
             trigger,
             1,
@@ -312,13 +312,13 @@ pub mod graphs {
         // per-step index stream -- `Literal` emits exactly that.
         let ctr_max_ch = ChannelID::new();
         let ctr_max_node = Box::new(Literal::new_with_tile_size(
-            crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+            crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
             ctr_max_ch,
             tile.clone(),
         ));
 
         let select = Box::new(Select::new_with_tile_size(
-            Some(crate::hwsim::graph::nodes::SelectInit {
+            Some(crate::compiler::graph::nodes::SelectInit {
                 value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
@@ -424,13 +424,13 @@ fn df_sim_ar_bufferize_r1_repeat8_printer_attaches() {
 /// When tile == hw_tile (e.g. 4×4 with hw=4), outer dims are 1×1 so no retile.
 #[test]
 fn downtiled_matmul_t_no_retile_when_tiles_match() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{
         AddressReader, Bufferize, Map, Node, Printer,
     };
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -552,11 +552,11 @@ fn scan_lowers_to_select_map_broadcast_and_runs_in_df_sim_exclusive() {
 /// lowered counts drain (no deadlock, no stop-token mismatch).
 #[test]
 fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Counter, Literal, Map, Node, Printer, Scan, Select};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Counter, Literal, Map, Node, Printer, Scan, Select};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     // [8,4] logical state at hw=4: col fold 2, row fold 1 -> S = 2.
@@ -581,7 +581,7 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
         false, Scalar::FP32(0.0),
     );
     let ctr_reader = Literal::new_with_tile_size(
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -602,8 +602,8 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
             n_inputs: 2,
             n_outputs: 1,
         },
-        Some(crate::hwsim::graph::nodes::SelectInit {
-            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+        Some(crate::compiler::graph::nodes::SelectInit {
+            value: crate::compiler::scalar::Scalar::FP32(0.0),
             st: 1,
             t_st: 0,
         }),
@@ -726,11 +726,11 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
 /// computation, so here the run proves the lowered counts drain.
 #[test]
 fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Counter, Literal, Node, Printer, Scan, Select};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Counter, Literal, Node, Printer, Scan, Select};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     // [4,4] logical state at hw=4: tile fold 1 — contexts come from
@@ -754,7 +754,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     // ctr VALUE = per-chunk trip count (whoever sets chunk_factor divides;
     // see the field's doc).
     let ctr_reader = Literal::new_with_tile_size(
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -775,8 +775,8 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
             n_inputs: 2,
             n_outputs: 1,
         },
-        Some(crate::hwsim::graph::nodes::SelectInit {
-            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+        Some(crate::compiler::graph::nodes::SelectInit {
+            value: crate::compiler::scalar::Scalar::FP32(0.0),
             st: 1,
             t_st: 0,
         }),
@@ -829,7 +829,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     assert_eq!(literals[0].count, 4, "ctr_max deliveries must match the trigger count");
     assert_eq!(
         literals[0].value,
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
         "ctr_max VALUE must stay the per-chunk trip count"
     );
 
@@ -866,12 +866,12 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
 /// head-dim x chunks along the KV axis).
 #[test]
 fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{Counter, Literal, Node, Printer, Scan, Select};
-    use crate::hwsim::graph::nodes::AddressReader;
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{Counter, Literal, Node, Printer, Scan, Select};
+    use crate::compiler::graph::nodes::AddressReader;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     // [8,4] logical state at hw=4: col fold 2, row fold 1 -> tile fold 2.
@@ -891,7 +891,7 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
         false, Scalar::FP32(0.0),
     );
     let ctr_reader = Literal::new_with_tile_size(
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -912,8 +912,8 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
             n_inputs: 2,
             n_outputs: 1,
         },
-        Some(crate::hwsim::graph::nodes::SelectInit {
-            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+        Some(crate::compiler::graph::nodes::SelectInit {
+            value: crate::compiler::scalar::Scalar::FP32(0.0),
             st: 1,
             t_st: 0,
         }),
@@ -990,13 +990,13 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
 /// proves the adapted counts drain.
 #[test]
 fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_sim() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{
         AddressReader, Counter, Flatten, Literal, Node, Printer, RepeatStatic, Scan, Select,
     };
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     // [4,8] logical state at hw=4: folds [1, 2] -> S = 2, along axis 1.
@@ -1017,7 +1017,7 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
         false, Scalar::FP32(0.0),
     );
     let ctr_reader = Literal::new_with_tile_size(
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
         state_tile.clone(),
     );
@@ -1038,8 +1038,8 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
             n_inputs: 2,
             n_outputs: 1,
         },
-        Some(crate::hwsim::graph::nodes::SelectInit {
-            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+        Some(crate::compiler::graph::nodes::SelectInit {
+            value: crate::compiler::scalar::Scalar::FP32(0.0),
             st: 1,
             t_st: 0,
         }),
@@ -1110,11 +1110,11 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
 }
 
 fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Filter, Literal, Map, Node, Printer, Scan, Select};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Filter, Literal, Map, Node, Printer, Scan, Select};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -1151,7 +1151,7 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
     // real tile carrying the count itself (real per-invocation metadata),
     // not a per-step index stream -- see `nodes::Select.ctr_max`'s doc.
     let ctr_reader = Literal::new_with_tile_size(
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -1172,8 +1172,8 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
             n_inputs: 2,
             n_outputs: 1,
         },
-        Some(crate::hwsim::graph::nodes::SelectInit {
-            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+        Some(crate::compiler::graph::nodes::SelectInit {
+            value: crate::compiler::scalar::Scalar::FP32(0.0),
             st: 1,
             t_st: 0,
         }),
@@ -1253,13 +1253,13 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
 /// buffers must be inserted for both gather (inputs) and scatter (output).
 #[test]
 fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{
         AddressReader, Bufferize, Map, Node, Printer,
     };
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
@@ -1356,14 +1356,14 @@ fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
 #[test]
 #[ignore = "measurement scratch, not a correctness check — run with --ignored --nocapture"]
 fn scan_loop_latency_sweep() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Literal, Node, Printer, Scan};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::passes::prepack_df_sim::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Literal, Node, Printer, Scan};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::passes::prepack_df_sim::{
         attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig,
     };
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
     use dam::simulation::ProgramBuilder;
 
@@ -1388,7 +1388,7 @@ fn scan_loop_latency_sweep() {
             false, Scalar::FP32(0.0),
         );
         let ctr_reader = Literal::new_with_tile_size(
-            crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)), ctr_out, tile.clone(),
+            crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)), ctr_out, tile.clone(),
         );
 
         let scan = Scan::new_with_loop_fields(
@@ -1400,7 +1400,7 @@ fn scan_loop_latency_sweep() {
                 )],
                 n_inputs: 2, n_outputs: 1,
             },
-            Some(crate::hwsim::graph::nodes::SelectInit {
+            Some(crate::compiler::graph::nodes::SelectInit {
                 value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
@@ -1458,11 +1458,11 @@ fn scan_loop_latency_sweep() {
 /// correctly, not just its old single `input_idx`).
 #[test]
 fn scan_lowers_and_compiles_to_real_bluespec() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Node, Printer, Scan};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Node, Printer, Scan};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
@@ -1494,7 +1494,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
             operations: vec![(Operation::Mul(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
             n_inputs: 2, n_outputs: 1,
         },
-        Some(crate::hwsim::graph::nodes::SelectInit {
+        Some(crate::compiler::graph::nodes::SelectInit {
             value: Scalar::FP32(0.0),
             st: 1, t_st: 0,
         }),
@@ -1570,11 +1570,11 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
 /// literal, not just a zero.
 #[test]
 fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Node, Printer, Scan};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Node, Printer, Scan};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
@@ -1604,7 +1604,7 @@ fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
         // A running max's real seed: no real score can ever be less than
         // this, so the first real comparison always wins -- the same role
         // -infinity plays in the textbook online-softmax recurrence.
-        Some(crate::hwsim::graph::nodes::SelectInit {
+        Some(crate::compiler::graph::nodes::SelectInit {
             value: Scalar::FP32(-1.0e30),
             st: 1, t_st: 0,
         }),
@@ -1673,20 +1673,20 @@ fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
 ///
 /// Numeric correctness of the recurrence itself (that it actually computes
 /// the right running max/softmax-denominator) is checked separately in
-/// [`super::super::super::hwsim::hwsim_df::operators::scan_cascade_tests`]
+/// [`super::super::super::compiler::df::operators::scan_cascade_tests`]
 /// (see that module for why: `attach_prepack_df_sim`'s `Map`/`BinaryMap`
 /// dispatch stubs out real arithmetic for timing-only simulation, so this
 /// test only proves the compiler accepts and lowers the topology).
 #[test]
 fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{
         AddressReader, Broadcast, Literal, Map, Node, Printer, Scan, SelectInit,
     };
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::types::Tile;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
+    use crate::compiler::types::Tile;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -1799,7 +1799,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
     ];
 
     {
-        use crate::hwsim::dot::graph_dot::DotGenerator;
+        use crate::compiler::dot::graph_dot::DotGenerator;
         let mut dg = DotGenerator::new(true);
         dg.generate_dot_graph(&graph, None);
         std::fs::write("/tmp/flash_attention_line9_conceptual.dot", dg.to_string()).unwrap();
@@ -1808,7 +1808,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
     let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
 
     {
-        use crate::hwsim::dot::graph_dot::DotGenerator;
+        use crate::compiler::dot::graph_dot::DotGenerator;
         let mut dg = DotGenerator::new(true);
         dg.generate_dot_graph(&downtiled, None);
         std::fs::write("/tmp/flash_attention_line9_lowered.dot", dg.to_string()).unwrap();
@@ -1816,7 +1816,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
 
     let select_count = downtiled
         .iter()
-        .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>().is_some())
+        .filter(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>().is_some())
         .count();
     assert_eq!(select_count, 2, "two independent Scans should lower into two Select nodes");
 
@@ -1863,14 +1863,14 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
 /// simpler cascade still works.
 #[test]
 fn flash_attention_line9_full_cascade_with_output_accumulator() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{
         AddressReader, Broadcast, Filter, Literal, Map, Node, Printer, Scan, Select, SelectInit,
     };
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::types::Tile;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
+    use crate::compiler::types::Tile;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -2018,9 +2018,9 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     // primitive, `TakeLast` just discards every tile but the final one
     // each stream already computed (see `nodes::TakeLast`'s doc comment).
     let l_final = ChannelID::new();
-    let take_last_l = crate::hwsim::graph::nodes::TakeLast::new_with_tile_size(l_next, l_final, tile.clone());
+    let take_last_l = crate::compiler::graph::nodes::TakeLast::new_with_tile_size(l_next, l_final, tile.clone());
     let o_final = ChannelID::new();
-    let take_last_o = crate::hwsim::graph::nodes::TakeLast::new_with_tile_size(o_next, o_final, tile.clone());
+    let take_last_o = crate::compiler::graph::nodes::TakeLast::new_with_tile_size(o_next, o_final, tile.clone());
 
     let attention_output = ChannelID::new();
     let normalize_map = Map::new_with_st_from_input(
@@ -2044,7 +2044,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     ];
 
     {
-        use crate::hwsim::dot::graph_dot::DotGenerator;
+        use crate::compiler::dot::graph_dot::DotGenerator;
         let mut dg = DotGenerator::new(true);
         dg.generate_dot_graph(&graph, None);
         std::fs::write("/tmp/flash_attention_line9_full_conceptual.dot", dg.to_string()).unwrap();
@@ -2053,7 +2053,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
 
     {
-        use crate::hwsim::dot::graph_dot::DotGenerator;
+        use crate::compiler::dot::graph_dot::DotGenerator;
         let mut dg = DotGenerator::new(true);
         dg.generate_dot_graph(&downtiled, None);
         std::fs::write("/tmp/flash_attention_line9_full_lowered.dot", dg.to_string()).unwrap();
@@ -2070,7 +2070,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     assert_eq!(filter_count, 0, "Scan's own lowering no longer applies a Filter, got {filter_count}");
 
     let take_last_count = downtiled.iter()
-        .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::TakeLast>().is_some())
+        .filter(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::TakeLast>().is_some())
         .count();
     assert_eq!(take_last_count, 2, "expected one TakeLast each for l_final and o_final");
 
@@ -2093,9 +2093,9 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
 /// matches `TILE_SIZE = 1` in the real configuration.
 #[test]
 fn counter_2d_survives_downtiling_with_both_ports_rewired() {
-    use crate::hwsim::graph::nodes::{Counter2D, Node, Printer};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::compiler::graph::nodes::{Counter2D, Node, Printer};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(1), SymTileDim::Static(1)];
@@ -2167,7 +2167,7 @@ fn counter_2d_survives_downtiling_with_both_ports_rewired() {
 /// ```
 #[test]
 fn flash_decode_fixture_df_sim_channel_counts() {
-    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::compiler::passes::downtiler::Downtiler;
     use crate::simple_step_perf_parser::load_graph_before_downtile;
 
     // `FD_PB` points this at any protobuf -- notably the real decode layer
@@ -2200,7 +2200,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
     // Both passes are no-ops on a graph without cache nodes, so this is
     // unconditional rather than gated.
     {
-        use crate::hwsim::passes::contract_kv_cache::{ContractKvReads, ContractKvWrites};
+        use crate::compiler::passes::contract_kv_cache::{ContractKvReads, ContractKvWrites};
         nodes = ContractKvReads::run(nodes);
         nodes = ContractKvWrites::run(nodes);
     }
@@ -2258,11 +2258,11 @@ fn flash_decode_fixture_df_sim_channel_counts() {
 /// routing pressure on every scan in every graph.
 #[test]
 fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Literal, Node, Printer, Scan, Select};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{AddressReader, Literal, Node, Printer, Scan, Select};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     // `want_index = false` reproduces today's graph exactly; `true` adds
@@ -2289,7 +2289,7 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
             false, Scalar::FP32(0.0),
         );
         let ctr_reader = Literal::new_with_tile_size(
-            crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+            crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
             ctr_out,
             tile.clone(),
         );
@@ -2310,7 +2310,7 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
                 n_inputs: 2,
                 n_outputs: 1,
             },
-            Some(crate::hwsim::graph::nodes::SelectInit {
+            Some(crate::compiler::graph::nodes::SelectInit {
                 value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
@@ -2409,11 +2409,11 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
 /// discovered again from a wrong answer on the fabric.
 #[test]
 fn maskcol_shaped_op_downtiling_characterisation() {
-    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{Literal, Map, Node, Printer};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::Downtiler;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::compiler::graph::nodes::{Literal, Map, Node, Printer};
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::passes::downtiler::Downtiler;
+    use crate::compiler::scalar::Scalar;
     use dam::channel::ChannelID;
 
     let count_ch = ChannelID::new();
@@ -2421,7 +2421,7 @@ fn maskcol_shaped_op_downtiling_characterisation() {
 
     // scalar count source
     let lit = Literal::new_with_tile_size(
-        crate::hwsim::types::Tile::from_scalar(Scalar::U32(5)),
+        crate::compiler::types::Tile::from_scalar(Scalar::U32(5)),
         count_ch,
         [SymTileDim::Static(1), SymTileDim::Static(1)],
     );
@@ -2469,7 +2469,7 @@ fn maskcol_shaped_op_downtiling_characterisation() {
     // this test should gain a ramp node and the node count changes.
     let repeats: Vec<usize> = downtiled
         .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::RepeatStatic>())
+        .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::RepeatStatic>())
         .map(|r| r.count)
         .collect();
     eprintln!("sub-tile adapters: RepeatStatic counts {:?}", repeats);

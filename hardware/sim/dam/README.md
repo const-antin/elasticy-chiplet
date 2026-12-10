@@ -4,7 +4,7 @@ This optional backend runs one persistent Bluesim process per node, controlled
 by parallel DAM contexts. Data and credit channels have depth 20.
 
 By default the mesh simulates **one chip**: the nodes compose into exactly the
-monolithic fabric, so a 4x4 mesh of local `n=1` nodes is `compiler/fabrics/default.json`
+monolithic fabric, so a 4x4 mesh of local `n=1` nodes is `designs/monolithic-n4-4x4.json`
 tile for tile (12 IO, 16 MMU, 36 PMU, 16 CU). Interior nodes carry no IO units and
 no blank routers; only nodes on a chip edge carry IO. The fabric and the cut come
 from a design file -- see [designs/README.md](../../../designs/README.md).

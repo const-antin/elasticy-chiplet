@@ -1879,9 +1879,9 @@ impl MetaUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::RepeatStaticConfig;
-    use crate::hwsim::elasticy::groups::adapters::Layer;
-    use crate::hwsim::elasticy::types::{ComputeType, StreamID};
+    use crate::compiler::elasticy::configs::RepeatStaticConfig;
+    use crate::compiler::elasticy::groups::adapters::Layer;
+    use crate::compiler::elasticy::types::{ComputeType, StreamID};
     use bsv_runtime::{Commit, Simulation};
 
     fn gid() -> GlobalPortID {
@@ -1970,7 +1970,7 @@ mod tests {
     // running, then drain the output afterward.
     mod select_take_last {
         use super::*;
-        use crate::hwsim::elasticy::configs::{SelectConfig, TakeLastConfig};
+        use crate::compiler::elasticy::configs::{SelectConfig, TakeLastConfig};
 
         fn build_wide(sim: &mut Simulation, cap: usize) -> (Rc<MetaUnit>, Layer, Layer) {
             let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo_with_capacity(cap)).collect();

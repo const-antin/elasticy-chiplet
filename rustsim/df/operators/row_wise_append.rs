@@ -2,9 +2,9 @@
 
 //! DAM [`Context`] — see crate-level `operators` docs.
 //!
-//! Stub for the graph [`crate::hwsim::graph::nodes::RowWiseAppend`] node: consumes one
+//! Stub for the graph [`crate::compiler::graph::nodes::RowWiseAppend`] node: consumes one
 //! [`Message`] from each of `tensor` / `vector` / `index` per step and forwards `tensor`'s
-//! tile unchanged. Data content is not modeled (see `crate::hwsim::hwsim_df::data::Tile`);
+//! tile unchanged. Data content is not modeled (see `crate::compiler::df::data::Tile`);
 //! this only reproduces the tile-wise consumption/timing semantics of a 3-input append.
 use std::{print, println};
 
@@ -15,7 +15,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::Message,
     operators::{
         helpers::{advance_on_nothing, enqueue_now, wait_until},

@@ -2,7 +2,7 @@
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::{
+use crate::compiler::{
     dot::graph_dot::DotGenerator,
     graph::{
         nodes::{next_id, Accum, Bufferize, Broadcast, Node, Reassemble},
@@ -30,7 +30,7 @@ pub const DEFAULT_DOT_OUT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/examples/smallermixtral_32/graph_moe_32_pre_downtile.dot"
 );
-/// Same graph with nodes filled by protobuf phase ([`crate::hwsim::graph::nodes::NodeMeta::context`] / `group_id`).
+/// Same graph with nodes filled by protobuf phase ([`crate::compiler::graph::nodes::NodeMeta::context`] / `group_id`).
 pub const DEFAULT_DOT_PHASES_OUT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/examples/smallermixtral_32/graph_moe_32_pre_downtile_phases.dot"
@@ -49,7 +49,7 @@ pub const DEFAULT_DOT_P1_POST_PASSES_PHASES: &str = concat!(
 /// Decode `graph_moe_32.pb`, run pre-downtile lowering, write a DOT graph.
 ///
 /// Loads with [`load_graph_before_downtile_with_groups`] so `group_id` is stamped as
-/// [`crate::hwsim::graph::nodes::NodeMeta::context`] (required for phase-colored output).
+/// [`crate::compiler::graph::nodes::NodeMeta::context`] (required for phase-colored output).
 ///
 /// `only_struct_names` matches other examples: `true` keeps labels readable.
 pub fn write_pre_downtile_dot(pb_path: &str, dot_path: &str, only_struct_names: bool) -> usize {
@@ -251,7 +251,7 @@ pub fn write_post_passes_dot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::graph::nodes::Partition;
+    use crate::compiler::graph::nodes::Partition;
     use std::collections::{HashMap, HashSet, VecDeque};
 
     use dam::channel::ChannelID;
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn mixtral_moe_accelerator_placement_metadata() {
         let mut graph = build_post_passes_graph(DEFAULT_PB, 16, 1, true, true);
-        let r = crate::hwsim::passes::moe_accelerator_placement::annotate_mixtral_moe_accelerator_placement(
+        let r = crate::compiler::passes::moe_accelerator_placement::annotate_mixtral_moe_accelerator_placement(
             &mut graph,
         );
         let Some((n_bridge, n_merge)) = r else {
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(n_bridge, 8);
         assert!(n_merge > 0, "merge subtree should tag Reassemble+downstream nodes");
 
-        use crate::hwsim::passes::moe_accelerator_placement::MOE_BRIDGE_PLACEMENT_GROUP_BASE;
+        use crate::compiler::passes::moe_accelerator_placement::MOE_BRIDGE_PLACEMENT_GROUP_BASE;
         let mut bridge_pgs = std::collections::HashSet::new();
         for n in &graph {
             let m = n.get_meta();

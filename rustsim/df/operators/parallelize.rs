@@ -26,7 +26,7 @@ use dam::{
     structures::{ContextInfo, TimeManager},
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, Ref, TaggedTile, Tile},
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
@@ -179,8 +179,8 @@ mod tests {
     use dam::structures::ContextInfo;
     use dam::utility_contexts::GeneratorContext;
 
-    use crate::hwsim::hwsim_df::data::{TaggedTile, Tile};
-    use crate::hwsim::hwsim_df::operators::serialize::Serialize;
+    use crate::compiler::df::data::{TaggedTile, Tile};
+    use crate::compiler::df::operators::serialize::Serialize;
 
     fn pair(st: u8, hi: u8) -> Message {
         Message::Tile(TaggedTile {

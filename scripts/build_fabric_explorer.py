@@ -4,7 +4,7 @@ from pathlib import Path
 parser=argparse.ArgumentParser(description='Build the navigable map from actual native placements and targets.')
 parser.add_argument('--out',type=Path,required=True)
 parser.add_argument('--output',type=Path,required=True)
-a=parser.parse_args();p=a.out/'hwsim'
+a=parser.parse_args();p=a.out/'compiler'
 r=json.loads((p/'spatial-attention-routes.json').read_text()); pack=json.loads((p/'packing-final-details.json').read_text())
 manifest=json.loads((a.out/'step/gpt_oss_layer_manifest.json').read_text())
 fp=manifest['flashdecode']['phase_groups']

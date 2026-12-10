@@ -37,7 +37,7 @@ use dam::{
     utility_contexts::GeneratorContext,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::{BinaryMap, Broadcast, Select},
 };

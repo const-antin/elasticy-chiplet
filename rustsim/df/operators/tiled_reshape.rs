@@ -12,7 +12,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
@@ -337,7 +337,7 @@ mod tests {
     use super::*;
     use dam::{simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions},
               utility_contexts::GeneratorContext};
-    use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
+    use crate::compiler::df::test_utils::test_utils::Collector;
     use std::sync::{Arc, Mutex};
 
     fn tile(value: u128, st: u8) -> Message {

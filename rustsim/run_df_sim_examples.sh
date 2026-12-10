@@ -50,12 +50,12 @@ echo "    slug    = $SLUG  (artifacts: $OUT/)"
 echo "    cap     = ${TIMEOUT_SECS}s wall-clock on \`cargo test\` after a separate \`cargo build\` (SIGTERM; partial trace is OK)"
 echo
 
-echo "=== cargo build -p hwsim --tests (no timeout) ==="
-cargo build -p hwsim --tests
+echo "=== cargo build -p compiler --tests (no timeout) ==="
+cargo build -p compiler --tests
 echo
 
 set +e
-run_with_timeout "$TIMEOUT_SECS" cargo test -p hwsim --lib "$TEST" -- "${HARNESS[@]}"
+run_with_timeout "$TIMEOUT_SECS" cargo test -p compiler --lib "$TEST" -- "${HARNESS[@]}"
 cargo_status=$?
 set -e
 

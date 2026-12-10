@@ -1,5 +1,5 @@
 //! Top-k over one held dense BF16 tile, with an optional timed simulation override.
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };

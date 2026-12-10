@@ -8,21 +8,21 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::hwsim::elasticy::fabric::Fabric;
-    use crate::hwsim::elasticy::groups::ComputeDirect;
-    use crate::hwsim::elasticy::types::{
+    use crate::compiler::elasticy::fabric::Fabric;
+    use crate::compiler::elasticy::groups::ComputeDirect;
+    use crate::compiler::elasticy::types::{
         ChannelMessage, ComputeType, Data, GlobalPortID, Location, StreamID, Tile,
     };
-    use crate::hwsim::elasticy::configs::{
+    use crate::compiler::elasticy::configs::{
         ReconfigurableAnyConfig,
         ReconfigurableComputeUnitConfig as Cu,
         ReconfigurableMetaUnitConfig as Mu,
         UnaryMapConfig, AccumulateConfig, BroadcastConfig, PrinterConfig, Opcode,
     };
-    use crate::hwsim::elasticy::groups::ComputeDirectConfig;
-    use crate::hwsim::elasticy::params::NUM_PORTS;
-    use crate::hwsim::elasticy::trace::{self, Tracer, write_log};
-    use crate::hwsim::elasticy::viz::DagManifest;
+    use crate::compiler::elasticy::groups::ComputeDirectConfig;
+    use crate::compiler::elasticy::params::NUM_PORTS;
+    use crate::compiler::elasticy::trace::{self, Tracer, write_log};
+    use crate::compiler::elasticy::viz::DagManifest;
     use bsv_runtime::{Simulation, Commit};
     use std::fs;
     use std::io::BufRead;

@@ -29,9 +29,9 @@ pub fn partition_multi_hot_ports(
     outputs_len: usize,
     active: &[bool],
 ) -> Vec<usize> {
-    partition_multi_hot_ports_wide(crate::hwsim::hwsim_df::data::Tile {data:bits,..Default::default()},min_sel_idx,outputs_len,active)
+    partition_multi_hot_ports_wide(crate::compiler::df::data::Tile {data:bits,..Default::default()},min_sel_idx,outputs_len,active)
 }
-pub fn partition_multi_hot_ports_wide(bits: crate::hwsim::hwsim_df::data::Tile,min_sel_idx:usize,outputs_len:usize,active:&[bool])->Vec<usize> {
+pub fn partition_multi_hot_ports_wide(bits: crate::compiler::df::data::Tile,min_sel_idx:usize,outputs_len:usize,active:&[bool])->Vec<usize> {
     if bits.data == 0 && bits.upper==0 {
         panic!("Partition: selector Tile.data must have at least one bit set");
     }

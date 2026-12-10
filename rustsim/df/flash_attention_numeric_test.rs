@@ -47,7 +47,7 @@ use dam::{
     utility_contexts::GeneratorContext,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::{
         BinaryMap, Broadcast, Counter2D, RepeatStatic, Select, TakeLast, UnaryMap,
@@ -319,7 +319,7 @@ fn flash_attention_line9_cascade_computes_correct_numbers() {
 /// pipeline just to show the same effect twice.
 #[test]
 fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
-    use crate::hwsim::hwsim_df::operators::{scan_tuple_predicate, Filter};
+    use crate::compiler::df::operators::{scan_tuple_predicate, Filter};
 
     let s_vals = [1.0f32, 3.0, 2.0];
     let tc = s_vals.len();

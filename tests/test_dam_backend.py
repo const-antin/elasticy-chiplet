@@ -56,7 +56,7 @@ def test_parent_prepares_inputs_and_delegates_to_elasticy(tmp_path, monkeypatch)
     assert config['chiplet'] is True
     assert kwargs['elasticy_root'] == elasticy
     assert kwargs['timeout_secs'] == 90
-    assert kwargs['log_path'] == repo / 'out/hwsim/elasticy_bluesim.log'
+    assert kwargs['log_path'] == repo / 'out/compiler/elasticy_bluesim.log'
 
 
 def test_backend_loads_from_elasticy_checkout():

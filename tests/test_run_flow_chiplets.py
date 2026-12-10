@@ -92,7 +92,7 @@ def test_chiplet_elasticy_uses_fresh_instructions_and_production_top(tmp_path, m
     elasticy = root / 'hardware'
     elasticy.mkdir(parents=True)
     out = root / 'example/out/test'
-    graph = flow.hwsim_dir(out) / 'graph'
+    graph = flow.compiler_dir(out) / 'graph'
     graph.mkdir(parents=True)
     (graph / 'PackedConfigs.bsv').touch()
     monkeypatch.setattr(flow, 'REPO_ROOT', root)

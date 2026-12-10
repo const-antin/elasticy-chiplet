@@ -14,9 +14,9 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::{
+use crate::compiler::{
     graph::tile::SymTileDim,
-    hwsim_df::{
+    df::{
         data::{Message, TaggedTile, Tile},
         operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
     },

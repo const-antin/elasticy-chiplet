@@ -1,7 +1,7 @@
 //! Check the exact stop-token semantics of downtiler operand replay.
 use std::sync::{Arc, Mutex};
 use dam::{simulation::{ProgramBuilder, RunOptions}, utility_contexts::GeneratorContext};
-use hwsim::hwsim::hwsim_df::{
+use compiler::compiler::df::{
     buffer::BufferNode,
     data::Message,
     operators::{Promote, RepeatStatic},
@@ -51,7 +51,7 @@ fn explicit_repeat_one_operand_equals_promote_including_end_and_both_tags() {
 
 fn operand_buffer_count(m: usize, n: usize) -> usize {
     use dam::channel::ChannelID;
-    use hwsim::hwsim::{
+    use compiler::compiler::{
         graph::{nodes::{AddressReader, Bufferize, Map, Node},
                 tile::SymTileDim::Static,
                 function::{BaseOp, Operation, TypelessFunction, ValueType}},
@@ -82,7 +82,7 @@ fn singleton_replay_does_not_allocate_operand_pmus() {
 
 #[test]
 fn tiled_reshape_supports_2048_tile_chunks() {
-    use hwsim::hwsim::hwsim_df::{operators::TiledReshape, data::Tile};
+    use compiler::compiler::df::{operators::TiledReshape, data::Tile};
     let mut pb = ProgramBuilder::default();
     let (send, recv) = pb.unbounded::<Message>();
     let (out, result) = pb.unbounded::<Message>();

@@ -28,7 +28,7 @@ HWSIM_DF_TRACE=jsonl \
 HWSIM_DF_TRACE_FILE="$TRACE" \
 HWSIM_DF_GRAPH_JSON="$GRAPH" \
 HWSIM_DF_SIM_TIMEOUT_SECS="$TIMEOUT" \
-cargo test -p hwsim --lib -- --exact "$TEST" ${EXTRA_TEST_ARGS[@]+"${EXTRA_TEST_ARGS[@]}"} --nocapture
+cargo test -p compiler --lib -- --exact "$TEST" ${EXTRA_TEST_ARGS[@]+"${EXTRA_TEST_ARGS[@]}"} --nocapture
 
 echo
 echo "=== trace: $(wc -l < "$TRACE") events ==="

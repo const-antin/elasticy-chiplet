@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-# Tile codes shared with compiler/fabrics/*.json. 'Rsv' is switch-only: the router
+# Tile codes shared with the compiler. 'Rsv' is switch-only: the router
 # exists and forwards traffic, but no compute/memory unit is attached.
 TILE_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'COMM', 'Rsv')
 UNIT_CODES = ('IO', 'MMU', 'PMU', 'CU', 'MU', 'COMM')

@@ -1195,7 +1195,7 @@ impl Module for Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::types::{ComputeType, Data, GlobalPortID, StreamID, Tile};
+    use crate::compiler::elasticy::types::{ComputeType, Data, GlobalPortID, StreamID, Tile};
     use bsv_runtime::{Commit, Simulation};
 
     fn pkt_on_port(val: i64, target: Location, pid: u32) -> Packet {
@@ -1243,7 +1243,7 @@ mod tests {
     #[test]
     fn build_with_tracer_records_the_same_delivery_a_plain_build_would_make() {
         let mut sim = Simulation::new();
-        let tracer = crate::hwsim::elasticy::trace::Tracer::new();
+        let tracer = crate::compiler::elasticy::trace::Tracer::new();
         let mesh = Mesh::build_with_tracer(&mut sim, 3, 3, Some(tracer.clone()));
         let src = mesh.node_index(0, 0);
         let dst_loc = Location { x: 2, y: 2 };
@@ -1484,7 +1484,7 @@ mod tests {
 
     #[test]
     fn cross_chip_hop_consumes_no_credit_at_the_boundary() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default(); // 14x16, chip0 x[0,6], chip1 x[7,13]
         let mesh = Mesh::build_multichip(&mut sim, topo, None, None);
@@ -1517,7 +1517,7 @@ mod tests {
 
     #[test]
     fn multi_hop_transit_is_credit_exempt_on_both_crossed_boundaries() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default();
         let mesh = Mesh::build_multichip(&mut sim, topo, None, None);
@@ -1555,7 +1555,7 @@ mod tests {
 
     #[test]
     fn boundary_latency_delays_a_cross_chip_flit_but_still_delivers_it() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // Same single-boundary route as the credit test, once with an ideal
         // link and once with a latency-8 link: the latency run must deliver the
         // *same* packet, just strictly later.
@@ -1595,7 +1595,7 @@ mod tests {
 
     #[test]
     fn boundary_bandwidth_throttles_the_cross_chip_link() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // A bandwidth-1 boundary link admits at most one flit per cycle across
         // the boundary, even though the fabric is otherwise dual-lane. Feed two
         // VCs at the boundary node and confirm only one crosses per cycle.
@@ -1652,7 +1652,7 @@ mod tests {
 
     #[test]
     fn on_chip_hop_in_a_multichip_mesh_still_uses_credit() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default();
         let mesh = Mesh::build_multichip(&mut sim, topo, None, None);
@@ -1681,7 +1681,7 @@ mod tests {
 
     #[test]
     fn on_chip_hop_bandwidth_is_not_throttled_by_a_slow_boundary_link() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // Regression test: `boundary_bandwidth`'s underlying `LinkModel` call
         // doesn't know it's only meant to be consulted for a hop that actually
         // crosses a chip boundary -- `Mesh::eval`'s Phase 2 must gate the call
@@ -1725,7 +1725,7 @@ mod tests {
 
     #[test]
     fn serdes_splits_a_tile_into_beats_and_reassembles_it_correctly() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // Same single-boundary route as the other boundary tests, once over
         // an ideal link and once over a `NarrowLink` a quarter of a tile's
         // width (`tile_bits() == 64` today, so `width_bits: 16` => 4 beats).
@@ -1745,7 +1745,7 @@ mod tests {
             assert!(ok, "cross-chip packet delivered");
             let delivered = dst_deliver.first();
             let val = match &delivered.msg.body {
-                ChannelMessageBody::Data((crate::hwsim::elasticy::types::Data::Tile(t), ..)) => t.vals[0],
+                ChannelMessageBody::Data((crate::compiler::elasticy::types::Data::Tile(t), ..)) => t.vals[0],
                 other => panic!("expected a Data(Tile) body, got {other:?}"),
             };
             (sim.cycle(), delivered.target, val)
@@ -1775,7 +1775,7 @@ mod tests {
 
     #[test]
     fn serdes_streams_back_to_back_tiles_with_no_idle_gap() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default();
         let link: Option<Rc<dyn LinkModel>> = Some(Rc::new(NarrowLink {
@@ -1828,7 +1828,7 @@ mod tests {
 
     #[test]
     fn serdes_latency_pipelines_with_the_serializer_not_serially_after_it() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // width_bits: 8 => 8 beats/tile; latency: 10 => 10 extra cycles of
         // propagation delay after the *last* beat. If latency were (wrongly)
         // applied serially -- i.e. the serializer waited for tile 1's full
@@ -1885,7 +1885,7 @@ mod tests {
 
     #[test]
     fn serdes_shares_one_serializer_across_vcs() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default();
         let link: Option<Rc<dyn LinkModel>> = Some(Rc::new(NarrowLink {
@@ -1918,7 +1918,7 @@ mod tests {
 
     #[test]
     fn serdes_aggregate_throughput_across_contending_vcs_matches_one_shared_serializer() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // Queue several tiles on each of two VCs at the same boundary hop --
         // if the two VCs wrongly got independent parallel serializers, the
         // combined crossing rate would be ~2/beats_per_tile; sharing one
@@ -2002,7 +2002,7 @@ mod tests {
 
     #[test]
     fn serdes_matches_ideal_behavior_when_the_link_is_wide_enough() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         // `width_bits >= tile_bits()` needs only 1 beat -- must deliver on
         // the exact same cycle as no `LinkModel` override at all (regression
         // safety for the existing `>=1 tile/cycle` case `NarrowLink` must
@@ -2048,7 +2048,7 @@ mod tests {
 
     #[test]
     fn creditless_boundary_never_stalls_a_source_while_the_receiver_drains() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default();
         let mesh = Mesh::build_multichip(&mut sim, topo, None, None); // ideal link
@@ -2090,7 +2090,7 @@ mod tests {
 
     #[test]
     fn a_jammed_boundary_receiver_bounds_in_flight_to_cross_chip_link_depth() {
-        use crate::hwsim::elasticy::topology::ChipTopology;
+        use crate::compiler::elasticy::topology::ChipTopology;
         let mut sim = Simulation::new();
         let topo = ChipTopology::default();
         // A latency link routes crossing flits through the `transit`
@@ -2133,7 +2133,7 @@ mod tests {
     #[test]
     fn record_deliver_with_group_registration() {
         let mut sim = Simulation::new();
-        let tracer = crate::hwsim::elasticy::trace::Tracer::new();
+        let tracer = crate::compiler::elasticy::trace::Tracer::new();
         let mesh = Mesh::build_with_tracer(&mut sim, 3, 3, Some(tracer.clone()));
         let src = mesh.node_index(0, 0);
         let dst_loc = Location { x: 2, y: 2 };

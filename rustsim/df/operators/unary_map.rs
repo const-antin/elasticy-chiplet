@@ -8,12 +8,12 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, Ref, TaggedTile, Tile},
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
 
-use crate::hwsim::hwsim_df::operators::types::UnaryTileFn;
+use crate::compiler::df::operators::types::UnaryTileFn;
 
 /// Exact operations on the scalar U64 routing path only.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,7 +93,7 @@ impl Context for UnaryMap {
 mod scalar_routing_tests {
     use super::*;
     use dam::{simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions}, utility_contexts::GeneratorContext};
-    use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
+    use crate::compiler::df::test_utils::test_utils::Collector;
     use std::sync::{Arc, Mutex};
     #[test]
     fn scalar_metadata_unary_preserves_tokens_and_end() {

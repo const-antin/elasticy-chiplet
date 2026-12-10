@@ -157,7 +157,7 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
 
     # 2. Build pnr binary and export operator-dfsim/graph.json + OperatorConfigs.bsv
     rc, _ = run_cmd(
-        ["cargo", "build", "--release", "--bin", "pnr", "-p", "hwsim"],
+        ["cargo", "build", "--release", "--bin", "pnr", "-p", "compiler"],
         cwd=REPO_ROOT / "compiler",
         env=env,
         timeout=timeout,
@@ -168,8 +168,8 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     target_dir = Path(env.get("CARGO_TARGET_DIR", str(REPO_ROOT / "compiler" / "target")))
     pnr_bin = target_dir / "release" / "pnr"
     step_dir = out_dir / "step"
-    hwsim_dir = out_dir / "hwsim"
-    ooc_dir = hwsim_dir / "operator-dfsim"
+    compiler_out = out_dir / "compiler"
+    ooc_dir = compiler_out / "operator-dfsim"
     ooc_dir.mkdir(parents=True, exist_ok=True)
     pb_path = step_dir / f"{program}.pb"
 
@@ -178,7 +178,7 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     export_env["HWSIM_OPERATOR_DIR"] = str(ooc_dir)
     export_env["HWSIM_OPERATOR_EXPORT_ONLY"] = "1"
     rc, _ = run_cmd(
-        [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(hwsim_dir), "--dfsim-only"],
+        [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(compiler_out), "--dfsim-only"],
         env=export_env,
         timeout=timeout,
     )

@@ -24,7 +24,7 @@ designs/
 }
 ```
 
-`grid` uses the same tile codes as `compiler/fabrics/*.json` (`IO`, `MMU`, `PMU`,
+`grid` uses standard tile codes (`IO`, `MMU`, `PMU`,
 `CU`, `MU`, `COMM`, `Rsv`), so the compiler (`compiler/`) loads a design directly and the placer and the
 compiled nodes can never disagree about the fabric. `Rsv` is switch-only: the
 router exists and forwards traffic, but no unit is attached.
@@ -49,7 +49,7 @@ in size.
 | Placement | flat fabric | chiplet-aware annealing |
 
 In non-chiplet mode the composite is exactly the monolithic fabric: a 4x4 mesh
-of `n=1` nodes reproduces `compiler/fabrics/default.json` tile for tile (12 IO,
+of `n=1` nodes reproduces the standard 10×9 monolithic fabric tile for tile (12 IO,
 16 MMU, 36 PMU, 16 CU, 10 Rsv), because the IO row and column belong to the
 *chip*, not to every node. Interior nodes are the bare `2n x 2n` motif with no
 IO and no blanks; only nodes on a chip edge carry IO units.

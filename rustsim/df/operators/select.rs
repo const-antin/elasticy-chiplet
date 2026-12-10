@@ -83,7 +83,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::helpers::{
         advance_on_nothing, dequeue_ctr_max_tile, enqueue_now, wait_until,

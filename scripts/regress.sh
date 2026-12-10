@@ -38,7 +38,7 @@ PY
 for prog in dynamic_combined_elasticy dynamic_combined_elasticy_fa; do
   OD=$OUT/out_$prog; rm -rf $OD
   cd $R && python scripts/run_flow.py $prog -c -p --out-dir $OD > $OUT/flow_$prog.log 2>&1
-  PC=$OD/hwsim/graph/PackedConfigs.bsv
+  PC=$OD/compiler/graph/PackedConfigs.bsv
   [ -f "$PC" ] || { echo "  $prog: NO CONFIG (pnr failed)"; continue; }
   retag "$PC"
   RD=$OUT/run_$prog; mkdir -p $RD; cp $R/hardware/1.hex $R/hardware/2.hex $R/hardware/3.hex $RD/

@@ -18,9 +18,9 @@ dfsim_only=grey, bluesim_only=purple.
 
 Usage:
     python3 scripts/visualize_trace_correlation.py \
-        --result out/.../hwsim/analysis/trace_correlation.json \
-        [--dfsim-graph out/.../hwsim/dfsim_graph.json] \
-        --out out/.../hwsim/analysis/trace_correlation.html
+        --result out/.../compiler/analysis/trace_correlation.json \
+        [--dfsim-graph out/.../compiler/dfsim_graph.json] \
+        --out out/.../compiler/analysis/trace_correlation.html
 """
 
 from __future__ import annotations

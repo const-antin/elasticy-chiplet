@@ -46,7 +46,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, Ref, TaggedTile},
     operators::{
         helpers::{advance_on_nothing, enqueue_now, wait_until},
@@ -75,7 +75,7 @@ fn cap_out_st(msg: Message, hold_rank: u8) -> Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::hwsim_df::data::Tile;
+    use crate::compiler::df::data::Tile;
     use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
     use dam::utility_contexts::{CheckerContext, GeneratorContext};
 

@@ -1,7 +1,7 @@
 pub mod test_utils {
     use dam::{channel::{Receiver, Sender}, simulation::ProgramBuilder, structures::ContextInfo, utility_contexts::GeneratorContext};
 
-use crate::hwsim::hwsim_df::data::{Message, TaggedTile, Tile};
+use crate::compiler::df::data::{Message, TaggedTile, Tile};
 
     
     pub fn tile_msg(val: u128, st: u8, t_st: u8, _end: bool) -> Message {

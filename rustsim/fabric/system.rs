@@ -111,12 +111,12 @@ impl ModernHeteroSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::{
+    use crate::compiler::elasticy::configs::{
         AccumulateConfig, BroadcastConfig, Opcode, ReconfigurableComputeUnitConfig as Cu,
         ReconfigurableMetaUnitConfig as Mu, UnaryMapConfig,
     };
-    use crate::hwsim::elasticy::params::NUM_PORTS;
-    use crate::hwsim::elasticy::types::{add_tile, ComputeType, GlobalPortID, StreamID, Tile};
+    use crate::compiler::elasticy::params::NUM_PORTS;
+    use crate::compiler::elasticy::types::{add_tile, ComputeType, GlobalPortID, StreamID, Tile};
 
     fn gid(sid: StreamID, pid: u32) -> GlobalPortID {
         GlobalPortID { sid, pid }

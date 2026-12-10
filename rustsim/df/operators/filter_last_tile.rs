@@ -8,7 +8,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, Ref, TaggedTile, Tile},
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
@@ -128,7 +128,7 @@ mod tests {
 
     use super::*;
 
-    use crate::hwsim::hwsim_df::test_utils::test_utils::*;
+    use crate::compiler::df::test_utils::test_utils::*;
 
 
     #[test]

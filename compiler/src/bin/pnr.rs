@@ -14,10 +14,10 @@ mod dfsim;
 
 use std::env;
 
-use hwsim::hwsim::dot::graph_dot::DotGenerator;
-use hwsim::hwsim::graph::nodes::Node;
-use hwsim::hwsim::passes::push_transpose::PushTranspose;
-use hwsim::hwsim::passes::{
+use compiler::compiler::dot::graph_dot::DotGenerator;
+use compiler::compiler::graph::nodes::Node;
+use compiler::compiler::passes::push_transpose::PushTranspose;
+use compiler::compiler::passes::{
     binarymap_to_append::BinaryMapToAppendPass,
     broadcast_to_tree::BroadcastToTreePass,
     contract_kv_cache::{ContractKvReads, ContractKvWrites},
@@ -32,13 +32,13 @@ use hwsim::hwsim::passes::{
     placer::{self},
     reassemble_to_tree::ReassembleToTreePass,
 };
-use hwsim::phased_pnr::{
+use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
     buffer_scan_fold_streams, compute_group_ctxs, retarget_one_buffer_to_mmu, separate_heavy_meta_streams,
     derive_phases_from_color_dag, phase_concat, phase_declared, read_phases_from_pb, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
-use hwsim::simple_step_perf_parser::{
+use compiler::simple_step_perf_parser::{
     load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
 };
 
@@ -144,7 +144,7 @@ fn run_pipeline(
         }
 
         nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
-        nodes = hwsim::hwsim::passes::fold_static_token_loops::fold_static_token_loops(nodes);
+        nodes = compiler::compiler::passes::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -210,7 +210,7 @@ fn run_pipeline(
     // Small immutable inputs can be loaded before QKV into bounded handoff
     // buffers, freeing their IO sites while the KV FIFOs remain reserved.
     if let Ok(path)=std::env::var("HWSIM_EARLY_CONSTANT_READERS") {
-        use hwsim::hwsim::graph::{nodes::AddressReader,tile::SymTileDim};
+        use compiler::compiler::graph::{nodes::AddressReader,tile::SymTileDim};
         let required:std::collections::HashSet<usize>=serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(!declared_phases.is_empty());
         assert!(!graph.iter().any(|n|n.get_meta().context==Some(999)));
@@ -229,7 +229,7 @@ fn run_pipeline(
         declared_phases.insert(0,PhaseSpec{name:"constant_prefetch".into(),group_ids:vec![999]});
     }
 
-    if hwsim::hwsim::passes::scan_pmu::enabled() { graph=hwsim::hwsim::passes::scan_pmu::fold_controls(graph); }
+    if compiler::compiler::passes::scan_pmu::enabled() { graph=compiler::compiler::passes::scan_pmu::fold_controls(graph); }
 
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
@@ -254,9 +254,9 @@ fn run_pipeline(
         let required_budget = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_TILES").ok()
             .map(|s| s.parse().expect("required FIFO capacity must be an integer"))
             .unwrap_or(512);
-        let mut report = hwsim::hwsim::passes::io_prefetch::insert_required_fifos(
+        let mut report = compiler::compiler::passes::io_prefetch::insert_required_fifos(
             &mut all_nodes, &mut safe_packed, &required, required_budget);
-        report.extend(hwsim::hwsim::passes::io_prefetch::insert_with_fifo_modes(
+        report.extend(compiler::compiler::passes::io_prefetch::insert_with_fifo_modes(
             &mut all_nodes, &mut safe_packed, budget, &context_budgets, &fifo_contexts, &all_fifo_contexts));
         println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
         std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();

@@ -1,5 +1,5 @@
 use dam::{channel::ChannelID, simulation::ProgramBuilder};
-use hwsim::hwsim::{
+use compiler::compiler::{
     graph::{
         function::{BaseOp, Operation, TypelessFunction, ValueType},
         nodes::{AddressReader, Map, Node, Printer, RetileStreamify},
@@ -95,7 +95,7 @@ fn column_vector_retile_restores_row_axis() {
 
 #[test]
 fn row_accum_retile_preserves_inner_column_boundaries() {
-    use hwsim::hwsim::graph::nodes::{AccumRetile, AccumRetileAxis};
+    use compiler::compiler::graph::nodes::{AccumRetile, AccumRetileAxis};
     for cols in [16, 32] {
         for chunks in [2, 4] {
             let input = ChannelID::new();
@@ -169,9 +169,9 @@ fn column_matrix_retile_preserves_rows_and_chunk_boundaries() {
 #[test]
 fn column_matrix_retile_preserves_payload_order_across_matrices() {
     use dam::{simulation::RunOptions, utility_contexts::GeneratorContext};
-    use hwsim::hwsim::{
+    use compiler::compiler::{
         graph::nodes::Bufferize,
-        hwsim_df::{
+        df::{
             buffer::BufferNode,
             data::Message,
             operators::Flatten,

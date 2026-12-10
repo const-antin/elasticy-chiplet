@@ -6,10 +6,10 @@ use core::panic;
 use std::collections::HashMap;
 use std::println;
 use std::rc::Rc;
-use crate::hwsim::elasticy::trace::Tracer;
+use crate::compiler::elasticy::trace::Tracer;
 
 use bsv_runtime::Simulation;
-use crate::hwsim::elasticy::configs::{
+use crate::compiler::elasticy::configs::{
     ReconfigurableAnyConfig, ReconfigurableMetaUnitConfig, ReconfigurableComputeUnitConfig,
     ReconfigurableIoUnitConfig, ReconfigurableMatmulUnitConfig,
     ParallelMode,
@@ -24,21 +24,21 @@ use crate::hwsim::elasticy::configs::{
     SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
 };
-use crate::hwsim::elasticy::groups::{Io3MetaPmu, Io3MetaPmuConfig, Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
-use crate::hwsim::elasticy::types::{ComputeType, GlobalPortID, Grid};
-use crate::hwsim::elasticy::fabric::Fabric;
-use crate::hwsim::elasticy::groups::{ComputeDirect, Io3Meta, Pmu3MetaCompute, Matmul0Pre0Post, MetaChain3};
-use crate::hwsim::elasticy::types::{Location, StreamID};
-use crate::hwsim::graph::tile::SymTileDim;
+use crate::compiler::elasticy::groups::{Io3MetaPmu, Io3MetaPmuConfig, Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
+use crate::compiler::elasticy::types::{ComputeType, GlobalPortID, Grid};
+use crate::compiler::elasticy::fabric::Fabric;
+use crate::compiler::elasticy::groups::{ComputeDirect, Io3Meta, Pmu3MetaCompute, Matmul0Pre0Post, MetaChain3};
+use crate::compiler::elasticy::types::{Location, StreamID};
+use crate::compiler::graph::tile::SymTileDim;
 
 // Re-export config enums from the codegen_config module
-use crate::hwsim::passes::codegen_config::{
+use crate::compiler::passes::codegen_config::{
     MetaCfg, IOCfg, ComputeCfg, PMUCfg, MMUCfg, ParallelCfg,
 };
-use crate::hwsim::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN, NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y};
-use crate::hwsim::graph::nodes::Node;
-use crate::hwsim::passes::nodetype::NodeType;
-use crate::hwsim::passes::port_assignment;
+use crate::compiler::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN, NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y};
+use crate::compiler::graph::nodes::Node;
+use crate::compiler::passes::nodetype::NodeType;
+use crate::compiler::passes::port_assignment;
 use dam::channel::ChannelID;
 
 /// A placed group's owning handle.
@@ -66,7 +66,7 @@ impl PlacedGroup {
     /// The group's inbound port FIFOs, as the mesh's `Demux` sees them. If
     /// these are full the mesh cannot deliver, and traffic backs up behind
     /// this group.
-    pub fn recvs(&self) -> &crate::hwsim::elasticy::groups::adapters::Layer {
+    pub fn recvs(&self) -> &crate::compiler::elasticy::groups::adapters::Layer {
         match self {
             PlacedGroup::Io3Meta(g) => &g.recvs,
             PlacedGroup::Io3MetaPmu(g) => &g.recvs,
@@ -98,7 +98,7 @@ pub struct SimulationWithTracer {
     /// see [`PlacedGroup`].
     pub groups: Vec<PlacedGroup>,
     /// Every config dispatched, as `(group name, config)`, for building a
-    /// [`crate::hwsim::elasticy::viz::DagManifest`] to pair with the trace.
+    /// [`crate::compiler::elasticy::viz::DagManifest`] to pair with the trace.
     pub dispatched: Vec<(String, ReconfigurableAnyConfig)>,
     /// Kept so callers can interrogate the interconnect after a run (see
     /// `Mesh::dump_stuck`).
@@ -923,7 +923,7 @@ pub fn build_simulation_from_configs(
         .unwrap_or(16) + 1;
 
     // Create tracer if tracing is enabled via env var or trace_path
-    let tracer: Option<Rc<Tracer>> = if trace_path.is_some() || crate::hwsim::elasticy::trace::tracing_enabled() {
+    let tracer: Option<Rc<Tracer>> = if trace_path.is_some() || crate::compiler::elasticy::trace::tracing_enabled() {
         Some(Tracer::new())
     } else {
         None
@@ -1080,7 +1080,7 @@ pub fn build_simulation_from_configs(
                 let cfg = ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
                     id: stream_id, targets, pmu1,
                     mu1: meta_at(1), mu2: meta_at(2), mu3: meta_at(4), cu1: compute_at(3),
-                    scan: Some(crate::hwsim::elasticy::groups::ScanPmuConfig {
+                    scan: Some(crate::compiler::elasticy::groups::ScanPmuConfig {
                         mu4: meta_at(6), mu5: meta_at(8), mu6: meta_at(10),
                         mu7: meta_at(13), mu8: meta_at(14),
                         cu2: compute_at(5), cu3: compute_at(7), cu4: compute_at(9),
@@ -1315,7 +1315,7 @@ pub fn build_simulation_from_graph(
     placement_pos: &HashMap<usize, Location>,
     trace_path: Option<&str>,
 ) -> SimulationWithTracer {
-    use crate::hwsim::passes::codegen_config::{
+    use crate::compiler::passes::codegen_config::{
         collect_meta_cfg_for_group, collect_io_cfg_for_group, collect_compute_cfg_for_group,
         collect_pmu_cfg_for_group, collect_mmu_cfg_for_group,
     };
@@ -1654,8 +1654,8 @@ pub fn simulate_fabric_traced(
             .iter()
             .map(|(name, cfg)| (name.as_str(), true, cfg.clone()))
             .collect();
-        let dag = crate::hwsim::elasticy::viz::build_dag_manifest(&instructions);
-        match crate::hwsim::elasticy::trace::write_log(&dag_path, &dag, elasticy_tracer) {
+        let dag = crate::compiler::elasticy::viz::build_dag_manifest(&instructions);
+        match crate::compiler::elasticy::trace::write_log(&dag_path, &dag, elasticy_tracer) {
             Ok(()) => println!(
                 "[elasticy-trace] wrote {} ({} injections, {} deliveries)",
                 dag_path,
@@ -1675,9 +1675,9 @@ pub fn simulate_fabric_traced(
 #[cfg(test)]
 mod builder_tests {
     use super::*;
-    use crate::hwsim::graph::nodes;
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::scalar::Scalar;
+    use crate::compiler::graph::nodes;
+    use crate::compiler::graph::tile::SymTileDim;
+    use crate::compiler::scalar::Scalar;
     use crate::simple_step_perf_parser::PackedGroups;
 
     /// Run the real port-assignment pass over `groups` and hand the result to
@@ -1688,7 +1688,7 @@ mod builder_tests {
         groups: &PackedGroups,
         group_idx: usize,
     ) -> [Option<GlobalPortID>; NUM_PORTS] {
-        let pa = crate::hwsim::passes::port_assignment::assign_ports(
+        let pa = crate::compiler::passes::port_assignment::assign_ports(
             all_nodes,
             groups,
             NUM_PORTS as u32,
@@ -1773,7 +1773,7 @@ mod builder_tests {
                 e.dst_group == 1
                     && !matches!(
                         e.msg.body,
-                        crate::hwsim::elasticy::types::ChannelMessageBody::ConfigFragment { .. }
+                        crate::compiler::elasticy::types::ChannelMessageBody::ConfigFragment { .. }
                     )
             })
             .count();

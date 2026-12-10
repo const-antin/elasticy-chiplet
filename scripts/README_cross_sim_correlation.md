@@ -45,11 +45,11 @@ the join but not the per-channel verdicts.)
 
 ```bash
 .venv/bin/python scripts/correlate_traces.py \
-  --dfsim-graph example/out/<program>/hwsim/dfsim_graph.json \
-  --dfsim-trace example/out/<program>/hwsim/dfsim_trace.jsonl \
-  --bluesim-log example/out/<program>/hwsim/elasticy_bluesim.log \
-  --channel-map example/out/<program>/hwsim/graph/bluesim_channel_map.json \
-  --out         example/out/<program>/hwsim/analysis/trace_correlation.json
+  --dfsim-graph example/out/<program>/compiler/dfsim_graph.json \
+  --dfsim-trace example/out/<program>/compiler/dfsim_trace.jsonl \
+  --bluesim-log example/out/<program>/compiler/elasticy_bluesim.log \
+  --channel-map example/out/<program>/compiler/graph/bluesim_channel_map.json \
+  --out         example/out/<program>/compiler/analysis/trace_correlation.json
 ```
 
 Prints a summary (`match / count_mismatch / shape_mismatch / dfsim_only /
@@ -59,9 +59,9 @@ bluesim_only`) and writes the result JSON.
 
 ```bash
 .venv/bin/python scripts/visualize_trace_correlation.py \
-  --result      example/out/<program>/hwsim/analysis/trace_correlation.json \
-  --dfsim-graph example/out/<program>/hwsim/dfsim_graph.json \
-  --out         example/out/<program>/hwsim/analysis/trace_correlation.html
+  --result      example/out/<program>/compiler/analysis/trace_correlation.json \
+  --dfsim-graph example/out/<program>/compiler/dfsim_graph.json \
+  --out         example/out/<program>/compiler/analysis/trace_correlation.html
 ```
 
 Open the HTML: color-coded DAG + filterable table (green=match, amber=count

@@ -13,7 +13,7 @@ use dam::{
     structures::{ContextInfo, Time},
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::Message,
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
@@ -134,7 +134,7 @@ mod tests {
     use dam::structures::ContextInfo;
     use dam::utility_contexts::GeneratorContext;
 
-    use crate::hwsim::hwsim_df::data::{Tile, TaggedTile};
+    use crate::compiler::df::data::{Tile, TaggedTile};
 
     fn tile_msg(data: u128, st: u8) -> Message {
         Message::Tile(TaggedTile {

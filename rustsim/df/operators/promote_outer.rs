@@ -16,7 +16,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::Message,
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };

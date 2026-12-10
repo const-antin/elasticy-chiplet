@@ -3,7 +3,7 @@ use dam::{
     structures::{Time, TimeManager},
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::Message,
     operators::trace::trace_channel_send,
 };

@@ -123,10 +123,10 @@ example/out/<program>/
 ├── step/        # graph.pb, *.npy, golden.json, *.hex
 ├── hex/         # tensor hex from npy_to_hex (-x)
 ├── analysis/    # analysis_report.json
-└── hwsim/       # PackedConfigs.bsv, placement.html, dam/run-*/
+└── compiler/       # PackedConfigs.bsv, placement.html, dam/run-*/
 ```
 
-After `-p`, open `hwsim/placement.html` in a browser to inspect chiplet boundaries, group IDs, emitted hardware SIDs, and cross-chiplet connections.
+After `-p`, open `compiler/placement.html` in a browser to inspect chiplet boundaries, group IDs, emitted hardware SIDs, and cross-chiplet connections.
 
 ## DAM Multi-Context Backend
 
@@ -134,7 +134,7 @@ Use `--elasticy-backend dam` to compose cached per-class Bluesim node models ins
 
 - Defaults to **hybrid VC transport**, **1-bit scalars** (`--dam-scalar-bits 4` for 4-bit), and C++ `-O2` (`--dam-opt-level 0..3`).
 - Control compilation with `CXX=clang++`, `DAM_BUILD_JOBS=<N>`, `--dam-max-cycles`, and `--dam-timeout-secs`.
-- Logs merge into `hwsim/elasticy_bluesim.log`, with per-node logs and `report.json` under `hwsim/dam/run-*/`.
+- Logs merge into `compiler/elasticy_bluesim.log`, with per-node logs and `report.json` under `compiler/dam/run-*/`.
 - See [hardware/sim/dam/README.md](hardware/sim/dam/README.md) for standalone usage.
 
 ## Instruction Encoding

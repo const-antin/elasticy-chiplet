@@ -19,12 +19,12 @@ pub(super) fn apply(packed:PackedPhaseGraph,reservations:&[ReservedGroup])
     assert_eq!(spec.baseline_positions.len(),packed.safe_packed.len());
     let requested:Vec<_>=spec.groups.iter().map(|g|(g.template.clone(),g.nodes.clone())).collect();
     if let Some(path)=std::env::var_os("HWSIM_SCAN_TEMPLATE_OPTIONS") {
-        let options=crate::hwsim::passes::packed_packing::annealer::scan_template_layout_options(
+        let options=crate::compiler::passes::packed_packing::annealer::scan_template_layout_options(
             &packed.all_nodes,&packed.safe_packed,&requested);
         std::fs::write(path,serde_json::to_string_pretty(&options).unwrap()).unwrap();
         std::process::exit(0);
     }
-    let groups=crate::hwsim::passes::packed_packing::annealer::validate_scan_template_groups(
+    let groups=crate::compiler::passes::packed_packing::annealer::validate_scan_template_groups(
         &packed.all_nodes,&packed.safe_packed,&requested).expect("invalid scan template regrouping");
     let mut retained=HashMap::new();
     for (new,g) in spec.groups.iter().enumerate() {
@@ -37,7 +37,7 @@ pub(super) fn apply(packed:PackedPhaseGraph,reservations:&[ReservedGroup])
         assert_eq!(spec.groups[new].position,spec.baseline_positions[old.gid],"scan template moved pinned handoff");
         assert_eq!(placer::node_type_to_tile_type(&groups[new].2),old.tile_type,"scan template changed pinned hardware type");
         let boundary:Vec<_>=packed.safe_packed[old.gid].1.iter().copied().filter(|&i| {
-            packed.all_nodes[i].as_any().is::<crate::hwsim::graph::nodes::Bufferize>() &&
+            packed.all_nodes[i].as_any().is::<crate::compiler::graph::nodes::Bufferize>() &&
             packed.all_nodes[i].get_outputs().iter().any(|c| consumers.get(c).is_some_and(|&j|
                 packed.all_nodes[i].get_meta().context!=packed.all_nodes[j].get_meta().context))
         }).collect();

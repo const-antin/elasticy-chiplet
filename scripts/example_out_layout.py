@@ -7,7 +7,7 @@ from pathlib import Path
 STEP = "step"
 STEP_GRAPH = "graph"
 ANALYSIS = "analysis"
-HWSIM = "hwsim"
+COMPILER = "compiler"
 FPGA = "fpga"
 
 
@@ -26,9 +26,9 @@ def analysis_dir(program_out: Path) -> Path:
     return program_out / ANALYSIS
 
 
-def hwsim_dir(program_out: Path) -> Path:
-    """hwsim PnR / dfsim outputs."""
-    return program_out / HWSIM
+def compiler_dir(program_out: Path) -> Path:
+    """compiler PnR / dfsim outputs."""
+    return program_out / COMPILER
 
 
 def fpga_dir(program_out: Path) -> Path:

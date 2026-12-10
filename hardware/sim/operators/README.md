@@ -20,7 +20,7 @@ frontend dependencies must be available. Initialize the pinned DAM checkout with
 branch's current `step_tl` gitlink after running that bootstrap (including the
 GPT-OSS import).
 
-The `-d` stage writes `example/out/<program>/hwsim/operator-dfsim/graph.json` and
+The `-d` stage writes `example/out/<program>/compiler/operator-dfsim/graph.json` and
 `OperatorConfigs.bsv`, followed by an isolated `runs/<run>/` directory containing:
 
 - `result.json`: completion or failure, cycle counts, FIFO occupancy peaks,

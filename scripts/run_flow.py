@@ -44,14 +44,14 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  Joins the default no-flag flow only when --fpga is set. Requires -p
                  output (PackedConfigs.bsv). Absorbs the former
                  design/scripts/rtl_collection.mk and software/Makefile recipes.
-  --fabric PATH   fabric JSON file for the hwsim stages, e.g. compiler/fabrics/mini_fabric.json. (default: compiler/fabrics/default.json)
+  --fabric PATH   fabric JSON file for the compiler stages, e.g. designs/monolithic-n2-1x1.json. (default: designs/monolithic-n4-4x4.json)
   --chiplets      Use a chiplet fabric. --chiplet-grid-x/y/n set chiplet columns,
                   rows and local GRID_N (defaults 2/2/1), for both PnR and Bluesim.
                   --chiplet-traffic-cost sets legacy placement cost (default 5;
                   ignored by the default physical-link overlap objective).
                   --chiplet-credits/period set runtime bandwidth (default 1/1);
                   --chiplet-bypass disables throttling. Incompatible with --fpga/--fabric.
-  --fpga          FPGA cycle-count shell: implies --fabric mini_fabric.json and builds
+  --fpga          FPGA cycle-count shell: implies --fabric designs/monolithic-n2-1x1.json and builds
                   elasticy with BSC_DEFS="-D FPGA" (GRID_N=2 → 5x6, TILE_SIZE=1, SCALAR_W=8),
                   Phase B running mkTopFPGAFSMTest. Mirrors elasticy's `make test_topfpgafsm_fpga`.
                   Requires a separate legacy elasticy checkout on its `fpga` branch
@@ -95,7 +95,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import analysis_dir, fpga_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, fpga_dir, compiler_dir, step_dir
 
 _log_file = None
 
@@ -434,7 +434,7 @@ def report_dfsim_errors(out_dir: Path) -> int:
     reports it in seconds -- but as a non-fatal record in dfsim_trace.jsonl that
     nobody greps. Print it loudly instead.
     """
-    trace_file = hwsim_dir(out_dir) / "dfsim_trace.jsonl"
+    trace_file = compiler_dir(out_dir) / "dfsim_trace.jsonl"
     if not trace_file.exists():
         return 0
     counts: dict = {}
@@ -466,7 +466,7 @@ def report_dfsim_errors(out_dir: Path) -> int:
 
 def refresh_dfsim_viz(out_dir: Path) -> bool:
     """Build hwsim/dfsim_viz.html from existing dfsim_graph.json + dfsim_trace.jsonl."""
-    hwsim_out = hwsim_dir(out_dir)
+    hwsim_out = compiler_dir(out_dir)
     trace_file = hwsim_out / "dfsim_trace.jsonl"
     graph_file = hwsim_out / "dfsim_graph.json"
     viz_script = REPO_ROOT / "rustsim" / "tools" / "visualize_df_sim.py"
@@ -531,7 +531,7 @@ def stage_dfsim(
     if pb_path is None:
         return False
 
-    hwsim_out = hwsim_dir(out_dir)
+    hwsim_out = compiler_dir(out_dir)
     hwsim_out.mkdir(parents=True, exist_ok=True)
 
     trace_file = hwsim_out / "dfsim_trace.jsonl"
@@ -566,7 +566,7 @@ def stage_dfsim(
         print("  [dfsim] real hex: loading .npy sidecars (SelectGen + tensors)")
 
     cmd = [
-        "cargo", "run", "--bin", "pnr", "-p", "hwsim", "--",
+        "cargo", "run", "--bin", "pnr", "-p", "compiler", "--",
         "--pb", str(pb_path),
         "--out-dir", str(hwsim_out),
         "--dfsim-only",
@@ -606,11 +606,11 @@ def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
     if pb_path is None:
         return False
 
-    hwsim_out = hwsim_dir(out_dir)
+    hwsim_out = compiler_dir(out_dir)
     hwsim_out.mkdir(parents=True, exist_ok=True)
 
     cmd = [
-        "cargo", "run", "--bin", "pnr", "-p", "hwsim", "--",
+        "cargo", "run", "--bin", "pnr", "-p", "compiler", "--",
         "--pb", str(pb_path),
         "--out-dir", str(hwsim_out),
     ]
@@ -661,7 +661,7 @@ def stage_hex(out_dir: Path) -> bool:
 def prepare_bluesim_data(out_dir: Path) -> Path:
     # Keep current instructions and program sidecars beside the simulation,
     # with Bluesim outputs separate from dfsim's files.
-    run_dir = hwsim_dir(out_dir) / 'bluesim_data'
+    run_dir = compiler_dir(out_dir) / 'bluesim_data'
     run_dir.mkdir(parents=True, exist_ok=True)
     for path in step_dir(out_dir).glob('*.hex'):
         if path.name != 'instructions.hex':
@@ -716,7 +716,7 @@ def stage_gantt(out_dir: Path) -> bool:
         return True
 
     sd = step_dir(out_dir)
-    hd = hwsim_dir(out_dir)
+    hd = compiler_dir(out_dir)
     has_step = (sd / "step_perf_trace.jsonl").is_file() and (sd / "step_perf_graph.json").is_file()
     has_dfsim = (hd / "dfsim_trace.jsonl").is_file() and (hd / "dfsim_graph.json").is_file()
     if not has_step and not has_dfsim:
@@ -834,7 +834,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
     if backend not in ('bluesim', 'dam') or (backend == 'dam' and (fpga or chiplets is None)):
         print('  error: DAM backend requires chiplet mode and cannot run FPGA', file=sys.stderr)
         return False, None
-    hwsim_out = hwsim_dir(out_dir)
+    hwsim_out = compiler_dir(out_dir)
     packed_bsv = hwsim_out / "graph" / "PackedConfigs.bsv"
     if not packed_bsv.exists():
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
@@ -1031,7 +1031,7 @@ def stage_fpga_collect(out_dir: Path, program: str, phase_a_done: bool) -> bool:
     """
     print("\n[stage: fpga-collect]")
     elasticy_dir = REPO_ROOT / "hardware"
-    packed_bsv = hwsim_dir(out_dir) / "graph" / "PackedConfigs.bsv"
+    packed_bsv = compiler_dir(out_dir) / "graph" / "PackedConfigs.bsv"
     if not packed_bsv.exists():
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
         return False
@@ -1051,7 +1051,7 @@ def stage_fpga_collect(out_dir: Path, program: str, phase_a_done: bool) -> bool:
         import fcntl
         with open(elasticy_dir / 'instructions.hex.lock', 'w') as encode_lock:
             fcntl.flock(encode_lock, fcntl.LOCK_EX)
-            rc = encode_instructions(packed_bsv, hwsim_dir(out_dir) / 'encoder',
+            rc = encode_instructions(packed_bsv, compiler_dir(out_dir) / 'encoder',
                                      ['BSC_DEFS=-D FPGA'], env)
         if rc != 0:
             return False
@@ -1203,7 +1203,7 @@ def main() -> None:
         help=(
             "FPGA mode: place onto the mini fabric and build elasticy with "
             "BSC_DEFS='-D FPGA' (GRID_N=2, TILE_SIZE=1, SCALAR_W=8), with Phase B "
-            "running the TopFPGAFSM shell. Implies --fabric compiler/fabrics/mini_fabric.json. "
+            "running the TopFPGAFSM shell. Implies --fabric designs/monolithic-n2-1x1.json. "
             "Skips -a/-v: under -D FPGA get_time() is 0, so [AW_TRACE] cycles are all 0 "
             "and cross-sim correlation would be silently wrong."
         ),
@@ -1214,7 +1214,7 @@ def main() -> None:
         default=None,
         metavar="PATH",
         help=(
-            "CGRA fabric JSON for the pnr/dfsim stages (e.g. compiler/fabrics/mini_fabric.json). "
+            "CGRA fabric JSON for the pnr/dfsim stages (e.g. designs/monolithic-n2-1x1.json). "
             "Omit to let hwsim auto-size a fabric to fit the packed tile demand. "
             "Must match elasticy's GRID_N or the emitted PackedConfigs.bsv will reference "
             "tiles that do not exist in the elaborated hardware."
@@ -1344,7 +1344,7 @@ def main() -> None:
     # tiles the hardware does not have.
     fabric = args.fabric
     if args.fpga:
-        mini = REPO_ROOT / "compiler" / "fabrics" / "mini_fabric.json"
+        mini = REPO_ROOT / "designs" / "monolithic-n2-1x1.json"
         if fabric is not None and fabric.expanduser().resolve() != mini:
             print(
                 f"[run_flow] error: --fpga requires {mini} but --fabric {fabric} was given.\n"
@@ -1436,7 +1436,7 @@ def main() -> None:
     # When -a runs without -e, reuse the bluesim log saved by a previous -e
     # run so elasticy checks still participate in the comparison.
     if elasticy_log is None:
-        saved_log = hwsim_dir(out_dir) / "elasticy_bluesim.log"
+        saved_log = compiler_dir(out_dir) / "elasticy_bluesim.log"
         if saved_log.exists():
             elasticy_log = saved_log
 

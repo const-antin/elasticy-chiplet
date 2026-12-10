@@ -240,7 +240,7 @@ pub fn write_log(dag_path: &str, dag: &super::viz::DagManifest, tracer: &Tracer)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::elasticy::types::{ComputeType, Data, GlobalPortID, StreamID, Tile};
+    use crate::compiler::elasticy::types::{ComputeType, Data, GlobalPortID, StreamID, Tile};
     use std::sync::{Mutex, OnceLock};
 
     fn env_lock() -> &'static Mutex<()> {

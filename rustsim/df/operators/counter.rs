@@ -19,7 +19,7 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
+use crate::compiler::df::{
     data::{Message, TaggedTile, Tile},
     operators::helpers::{dequeue_trigger_and_check_is_last, enqueue_now},
 };

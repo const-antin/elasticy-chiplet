@@ -335,7 +335,7 @@ mod tests {
         // With SCALAR_W=64, scalar_mask is the identity; no truncation occurs.
         let m1 = Tile::from_scalar(-1);
         let r = add_tile(&m1, &m1); // -1 + -1 = -2 (no wrap at SCALAR_W=64)
-        use crate::hwsim::elasticy::params::scalar_mask;
+        use crate::compiler::elasticy::params::scalar_mask;
         assert_eq!(r.vals[0], scalar_mask(-2));
     }
 

@@ -52,10 +52,10 @@ use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::color_dag::{contract_color_cycles, topological_color_order};
-use crate::hwsim::graph::nodes::Node;
-use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
-use crate::hwsim::passes::{
+use crate::compiler::color_dag::{contract_color_cycles, topological_color_order};
+use crate::compiler::graph::nodes::Node;
+use crate::compiler::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
+use crate::compiler::passes::{
     nodetype::NodeType,
     packed_packing::{hardware_groups, node_to_nodetype, pick_min_len_template_starting},
     placer::{self, TileType},
@@ -145,8 +145,8 @@ pub struct PackedPhaseGraph {
 pub fn retarget_one_buffer_to_mmu(
     nodes: &NodeVec, groups: &mut PackedGroups, contexts: &[usize], context: usize,
 ) -> Result<(usize, usize), String> {
-    use crate::hwsim::graph::nodes::Bufferize;
-    use crate::hwsim::passes::port_assignment;
+    use crate::compiler::graph::nodes::Bufferize;
+    use crate::compiler::passes::port_assignment;
     let template = hardware_groups().into_iter()
         .find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
     let mut eligible = Vec::new();
@@ -179,8 +179,8 @@ pub fn separate_heavy_meta_streams(
     nodes: &NodeVec, groups: &mut PackedGroups, contexts: &[usize], context: usize,
     volumes: &HashMap<ChannelID, u64>, count: usize,
 ) -> Result<Vec<usize>, String> {
-    use crate::hwsim::graph::nodes::Flatten;
-    use crate::hwsim::passes::port_assignment;
+    use crate::compiler::graph::nodes::Flatten;
+    use crate::compiler::passes::port_assignment;
     if count == 0 { return Err("Meta separation count must be positive".into()); }
     let cu = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
     let mut candidates = Vec::new();
@@ -427,7 +427,7 @@ fn group_buffers_input_with(
     nodes: &[Box<dyn Node>], group: &[usize], consumer: usize, channel: ChannelID,
     whole_stream: bool,
 ) -> bool {
-    use crate::hwsim::graph::nodes::Bufferize;
+    use crate::compiler::graph::nodes::Bufferize;
     let members: HashSet<usize> = group.iter().copied().collect();
     let mut pending = vec![(consumer, channel)];
     let mut seen = HashSet::new();
@@ -521,7 +521,7 @@ fn debug_crossing(
     ch_to_prod: &HashMap<ChannelID, usize>, prod_group: usize, cons_group: usize,
     prod_ctx: usize, cons_ctx: usize, cons_idx: usize, ch: ChannelID, kind: CrossingKind,
 ) {
-    use crate::hwsim::graph::nodes::{Bufferize, Shuffle};
+    use crate::compiler::graph::nodes::{Bufferize, Shuffle};
     let old_kind = if placer::group_all_data_behind_pmu(all_nodes, &safe_packed[prod_group].1) {
         CrossingKind::ForwardBuffered
     } else if group_buffers_input_with(all_nodes, &safe_packed[cons_group].1, cons_idx, ch, false) {
@@ -595,7 +595,7 @@ fn plan_upstream_splices(
     group_ctxs: &[usize],
     crossings: &[ContextCrossing],
 ) -> Vec<Option<UpstreamSplice>> {
-    use crate::hwsim::graph::nodes::Bufferize;
+    use crate::compiler::graph::nodes::Bufferize;
 
     if std::env::var("HWSIM_NO_UPSTREAM_BARRIER_SPLICE").is_ok() {
         return vec![None; crossings.len()];
@@ -616,7 +616,7 @@ fn plan_upstream_splices(
         let mut prod = 1usize;
         for d in dims {
             match d {
-                crate::hwsim::graph::tile::SymTileDim::Static(v) => prod *= v,
+                crate::compiler::graph::tile::SymTileDim::Static(v) => prod *= v,
                 _ => return None,
             }
         }
@@ -661,7 +661,7 @@ fn plan_upstream_splices(
                 let mut cuts = planned_cuts.clone();
                 cuts.push(ch);
                 let group = &safe_packed[up_g];
-                let ports_fit = crate::hwsim::passes::port_assignment::group_fits_ports_with_cuts(
+                let ports_fit = crate::compiler::passes::port_assignment::group_fits_ports_with_cuts(
                     all_nodes, &group.1, &group.2, 4, &cuts);
                 if v.saturating_mul(2) <= full_vol
                     && ports_fit
@@ -761,11 +761,11 @@ pub fn pmu_on_chip_entries() -> usize {
 /// below the last known value in a way that matters for a full-stream hold.
 fn crossing_volume_tiles(all_nodes: &[Box<dyn Node>], prod_idx: usize) -> Option<usize> {
     const MAX_DEPTH: usize = 12;
-    let static_product = |dims: &Vec<crate::hwsim::graph::tile::SymTileDim>| -> Option<usize> {
+    let static_product = |dims: &Vec<crate::compiler::graph::tile::SymTileDim>| -> Option<usize> {
         let mut prod = 1usize;
         for d in dims {
             match d {
-                crate::hwsim::graph::tile::SymTileDim::Static(v) => prod *= v,
+                crate::compiler::graph::tile::SymTileDim::Static(v) => prod *= v,
                 _ => return None,
             }
         }
@@ -815,8 +815,8 @@ fn splice_boundary_pmu(
     crossing: &ContextCrossing,
     upstream: Option<&UpstreamSplice>,
 ) -> usize {
-    use crate::hwsim::graph::nodes::{next_id, Bufferize};
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::{next_id, Bufferize};
+    use crate::compiler::graph::tile::SymTileDim;
 
     // [T5] With an upstream plan, the barrier gates the small pre-expansion
     // edge rather than the expanded crossing edge -- see [`UpstreamSplice`].
@@ -871,17 +871,17 @@ fn reuse_boundary_pmu_slots(
     packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
     reservations: &mut Vec<ReservedGroup>, boundary_groups: &[usize],
     capacity: &HashMap<TileType, usize>,
-    fabric: Option<&crate::hwsim::passes::fabric::CgraFabric>,
+    fabric: Option<&crate::compiler::passes::fabric::CgraFabric>,
 ) -> usize {
-    use crate::hwsim::graph::nodes::{Bufferize, Select};
-    use crate::hwsim::passes::port_assignment::CandidatePortChecker;
+    use crate::compiler::graph::nodes::{Bufferize, Select};
+    use crate::compiler::passes::port_assignment::CandidatePortChecker;
     let count = packed.safe_packed.len();
     let phase_of_ctx: HashMap<_, _> = phases.iter().enumerate()
         .flat_map(|(p, spec)| spec.group_ids.iter().map(move |&ctx| (ctx as usize, p))).collect();
     let types: Vec<_> = packed.safe_packed.iter()
         .map(|(_, _, ts)| placer::node_type_to_tile_type(ts)).collect();
     let owners: Vec<_> = packed.safe_packed.iter().map(|(_, ids, _)|
-        crate::hwsim::graph::nodes::merged_chiplet_placement(
+        crate::compiler::graph::nodes::merged_chiplet_placement(
             ids.iter().map(|&n| packed.all_nodes[n].get_meta())).expect("valid packed ownership")).collect();
     let mut spans: Vec<_> = packed.group_ctxs.iter().map(|ctx| {
         let p = phase_of_ctx[ctx]; (p, p)
@@ -1035,8 +1035,8 @@ fn reuse_boundary_pmu_slots(
 /// `hidden_dim/16` physical sub-tiles the reconvergence needs. Bounded by
 /// `hidden_dim`, independent of sequence length and batch.
 pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
-    use crate::hwsim::graph::nodes::Bufferize;
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::Bufferize;
+    use crate::compiler::graph::tile::SymTileDim;
 
     let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
     for (idx, n) in nodes.iter().enumerate() {
@@ -1096,7 +1096,7 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
     // the merge edge without paying for the other eight.
     let chunked_only = std::env::var("HWSIM_RECONV_CHUNKED_ONLY").is_ok();
     let derives_from_chunked_tap = |start: ChannelID, nodes: &Vec<Box<dyn Node>>| -> bool {
-        use crate::hwsim::graph::nodes as N;
+        use crate::compiler::graph::nodes as N;
         let mut cur = Some(start);
         let mut hops = 0;
         while hops < 12 {
@@ -1147,11 +1147,11 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
     let mut todo: Vec<(usize, ChannelID)> = Vec::new();
     for r in 0..nodes.len() {
         let factor = match nodes[r].as_any()
-            .downcast_ref::<crate::hwsim::graph::nodes::RepeatStatic>() {
+            .downcast_ref::<crate::compiler::graph::nodes::RepeatStatic>() {
             Some(rs) if rs.count > threshold => rs.count,
             _ => {
                 let is_rref = nodes[r].as_any()
-                    .downcast_ref::<crate::hwsim::graph::nodes::RepeatRef>()
+                    .downcast_ref::<crate::compiler::graph::nodes::RepeatRef>()
                     .is_some();
                 if repeatref_on && is_rref { 0 } else { continue }
             }
@@ -1164,7 +1164,7 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
             for och in nodes[n].get_outputs() {
                 for &c in ch_to_cons.get(&och).into_iter().flatten() {
                     let is_two_in_map = nodes[c].as_any()
-                        .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+                        .downcast_ref::<crate::compiler::graph::nodes::Map>()
                         .map(|x| x.inputs.len() == 2).unwrap_or(false);
                     if is_two_in_map {
                         let ins = nodes[c].get_inputs();
@@ -1220,7 +1220,7 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         let data_out = ChannelID::new();
         let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
             vec![ch], vec![tok], vec![tok], vec![data_out],
-            1, vec![], false, None, crate::hwsim::graph::nodes::next_id(), tile_size,
+            1, vec![], false, None, crate::compiler::graph::nodes::next_id(), tile_size,
         );
         buf.meta.context = nodes[cons].get_meta().context;
         buf.meta.chiplet_placement = nodes[cons].get_meta().chiplet_placement;
@@ -1257,8 +1257,8 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
 /// Pair with `HWSIM_MIN_STORAGE_LIMIT` >= the mask chain depth (~13 steps;
 /// the sweep uses 512): the RMU input gate has no passthrough exemption.
 pub fn buffer_scan_fold_streams(nodes: &mut Vec<Box<dyn Node>>) -> usize {
-    use crate::hwsim::graph::nodes::{Bufferize, Scan};
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::{Bufferize, Scan};
+    use crate::compiler::graph::tile::SymTileDim;
 
     let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
     for (idx, n) in nodes.iter().enumerate() {
@@ -1295,7 +1295,7 @@ pub fn buffer_scan_fold_streams(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         let data_out = ChannelID::new();
         let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
             vec![ch], vec![tok], vec![tok], vec![data_out],
-            1, vec![], false, None, crate::hwsim::graph::nodes::next_id(), tile_size,
+            1, vec![], false, None, crate::compiler::graph::nodes::next_id(), tile_size,
         );
         buf.passthrough = true;
         buf.meta.context = nodes[cons].get_meta().context;
@@ -1330,8 +1330,8 @@ fn buffer_edge_any_group(
     ctx: usize,
     rank: usize,
 ) -> bool {
-    use crate::hwsim::graph::nodes::{next_id, Bufferize};
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::{next_id, Bufferize};
+    use crate::compiler::graph::tile::SymTileDim;
 
     if buffer_edge_in_place(all_nodes, safe_packed, cons_idx, ch, ctx, rank) {
         return true;
@@ -1392,8 +1392,8 @@ fn buffer_edge_in_place(
     ctx: usize,
     rank: usize,
 ) -> bool {
-    use crate::hwsim::graph::nodes::{next_id, Bufferize};
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::{next_id, Bufferize};
+    use crate::compiler::graph::tile::SymTileDim;
 
     // The consumer's group, and whether its template still has a PMU slot free.
     let Some(gid) = safe_packed.iter().position(|(_, nids, _)| nids.contains(&cons_idx)) else {
@@ -1437,8 +1437,8 @@ fn splice_barrier_on_edge(
     ch: ChannelID,
     ctx: usize,
 ) -> usize {
-    use crate::hwsim::graph::nodes::{next_id, Bufferize};
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::{next_id, Bufferize};
+    use crate::compiler::graph::tile::SymTileDim;
 
     let tile_size = all_nodes[cons_idx].get_tile_size()
         .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
@@ -1494,8 +1494,8 @@ fn splice_passthrough_pmu_on_edge(
     ch: ChannelID,
     ctx: usize,
 ) -> usize {
-    use crate::hwsim::graph::nodes::{next_id, Bufferize};
-    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::compiler::graph::nodes::{next_id, Bufferize};
+    use crate::compiler::graph::tile::SymTileDim;
 
     let tile_size = all_nodes[cons_idx].get_tile_size()
         .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
@@ -1961,7 +1961,7 @@ fn phase_concat_with_policy(
                     let mut prod: Option<usize> = Some(1);
                     for d in dims {
                         match d {
-                            crate::hwsim::graph::tile::SymTileDim::Static(v) => {
+                            crate::compiler::graph::tile::SymTileDim::Static(v) => {
                                 prod = prod.map(|p| p * v);
                             }
                             _ => { prod = None; }
@@ -2018,7 +2018,7 @@ fn phase_concat_with_policy(
                                 let mut prod: Option<usize> = Some(1);
                                 for dd in d {
                                     match dd {
-                                        crate::hwsim::graph::tile::SymTileDim::Static(v) =>
+                                        crate::compiler::graph::tile::SymTileDim::Static(v) =>
                                             prod = prod.map(|q| q * v),
                                         _ => prod = None,
                                     }
@@ -2158,7 +2158,7 @@ fn phase_concat_with_policy(
         boundary_groups.push(gid);
         if mmu_crossing == Some(ci) {
             let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
-            assert!(crate::hwsim::passes::port_assignment::group_fits_ports(
+            assert!(crate::compiler::passes::port_assignment::group_fits_ports(
                 &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));
             packed.safe_packed[gid].0 = template.name;
             packed.safe_packed[gid].2 = template.types;
@@ -2188,7 +2188,7 @@ fn phase_concat_with_policy(
             // input cannot exhibit it.
             let is_two_input_map = packed.all_nodes[cons_idx]
                 .as_any()
-                .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+                .downcast_ref::<crate::compiler::graph::nodes::Map>()
                 .map(|m| m.inputs.len() >= 2)
                 .unwrap_or(false);
             if !is_two_input_map { continue; }
@@ -2208,7 +2208,7 @@ fn phase_concat_with_policy(
                 // pre-existing rank-15 hold)? Then this operand is gated.
                 let already_barrier = packed.all_nodes[prod_idx]
                     .as_any()
-                    .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>()
+                    .downcast_ref::<crate::compiler::graph::nodes::Bufferize>()
                     .map(|b| b.rank == 15)
                     .unwrap_or(false);
                 if already_barrier { continue; }
@@ -2284,7 +2284,7 @@ fn phase_concat_with_policy(
         let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
         for m in 0..packed.all_nodes.len() {
             let Some(map) = packed.all_nodes[m].as_any()
-                .downcast_ref::<crate::hwsim::graph::nodes::Map>() else { continue };
+                .downcast_ref::<crate::compiler::graph::nodes::Map>() else { continue };
             if map.st_from_input != Some(1) { continue; }
             if map.inputs.len() != 2 { continue; }
             // Only the RESCALE folds: scan_l and scan_o combine the carried
@@ -2298,7 +2298,7 @@ fn phase_concat_with_policy(
             // skip if that edge is already produced by a Bufferize
             if let Some(&prod) = ch_to_prod.get(&ch) {
                 if packed.all_nodes[prod].as_any()
-                    .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>().is_some() { continue; }
+                    .downcast_ref::<crate::compiler::graph::nodes::Bufferize>().is_some() { continue; }
             }
             let ctx = packed.all_nodes[m].get_meta().context.unwrap_or(0);
             todo.push((m, ch, ctx));
@@ -2358,7 +2358,7 @@ fn phase_concat_with_policy(
         let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
         for m in 0..packed.all_nodes.len() {
             let two_in = packed.all_nodes[m].as_any()
-                .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+                .downcast_ref::<crate::compiler::graph::nodes::Map>()
                 .map(|x| x.inputs.len() == 2).unwrap_or(false);
             if !two_in { continue; }
             let ins = packed.all_nodes[m].get_inputs();
@@ -2383,7 +2383,7 @@ fn phase_concat_with_policy(
             // Already buffered by a PMU on that edge? then nothing to do.
             let prod = if shallow == 0 { p0 } else { p1 };
             let already = packed.all_nodes[prod].as_any()
-                .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>().is_some();
+                .downcast_ref::<crate::compiler::graph::nodes::Bufferize>().is_some();
             if already { continue; }
             let ctx = packed.all_nodes[m].get_meta().context
                 .or(packed.all_nodes[prod].get_meta().context).unwrap_or(0);
@@ -2418,7 +2418,7 @@ fn phase_concat_with_policy(
         // the cycle we are breaking only involves barriers that already exist.
         let orig_barriers: Vec<usize> = (0..packed.all_nodes.len())
             .filter(|&i| packed.all_nodes[i].as_any()
-                .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>()
+                .downcast_ref::<crate::compiler::graph::nodes::Bufferize>()
                 .map(|b| b.rank == 15).unwrap_or(false))
             .collect();
 
@@ -2551,7 +2551,7 @@ pub fn propagate_contexts(nodes: &mut [Box<dyn Node>]) {
 /// relocating it doesn't strand a long-lived value the way relocating a
 /// Bufferize would -- Bufferize nodes are deliberately left uncolored by any
 /// fixup pass here; see
-/// [`detect_consumer_side_backward_blocking`](crate::hwsim::passes::placer::detect_consumer_side_backward_blocking)'s
+/// [`detect_consumer_side_backward_blocking`](crate::compiler::passes::placer::detect_consumer_side_backward_blocking)'s
 /// doc comment for why their write-time tile requirement is tracked via
 /// reservation bookkeeping instead of recoloring (an earlier attempt at
 /// recoloring/dragging Bufferize companions toward their producer's phase
@@ -2561,7 +2561,7 @@ fn push_straddling_broadcast_to_consumer_impl(
     graph: &mut Vec<Box<dyn Node>>,
     phases: &[(&str, Vec<usize>)],
 ) {
-    use crate::hwsim::graph::nodes::Broadcast;
+    use crate::compiler::graph::nodes::Broadcast;
 
     let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
     for (pi, (_, ctxs)) in phases.iter().enumerate() {
@@ -2674,7 +2674,7 @@ pub fn place_packed_phases(
     }
 
     if let Some(path)=std::env::var_os("HWSIM_EXPORT_CHANNEL_PORTS") {
-        use crate::hwsim::passes::port_assignment;
+        use crate::compiler::passes::port_assignment;
         let ports=port_assignment::assign_ports(&all_nodes,&safe_packed,4);
         let mut owner=HashMap::new(); let mut stage=HashMap::new();
         for (g,(_,ids,nts)) in safe_packed.iter().enumerate() {
@@ -2687,7 +2687,7 @@ pub fn place_packed_phases(
         for (n,node) in all_nodes.iter().enumerate() { for ch in node.get_outputs() {
             if let (Some(&dst),Some(&(dg,port)))=(consumers.get(&ch),ports.ch_to_dst.get(&ch)) {
                 let sg=owner[&n];
-                if sg!=dg || (stage[&n]>=stage[&dst] && !crate::hwsim::passes::port_assignment::is_comm(&safe_packed[sg].2)) {
+                if sg!=dg || (stage[&n]>=stage[&dst] && !crate::compiler::passes::port_assignment::is_comm(&safe_packed[sg].2)) {
                     rows.push(serde_json::json!({"channel":format!("{ch:?}"),"producer_id":node.get_id(),"consumer_id":all_nodes[dst].get_id(),"src":sg,"dst":dg,"port":port,"context":node.get_meta().context}));
                 }
             }
@@ -2744,7 +2744,7 @@ pub fn place_packed_phases(
         let mut found=HashSet::new();let mut early=Vec::new();
         for (gid,(_,ids,types)) in safe_packed.iter().enumerate() {
             for &n in ids {
-                if let Some(reader)=all_nodes[n].as_any().downcast_ref::<crate::hwsim::graph::nodes::AddressReader>() {
+                if let Some(reader)=all_nodes[n].as_any().downcast_ref::<crate::compiler::graph::nodes::AddressReader>() {
                     if !required.contains(&reader.file_path_id) {continue;}
                     assert!(found.insert(reader.file_path_id));
                     let end=ctx_to_phase[&group_ctxs[gid]];
@@ -3071,7 +3071,7 @@ mod tests {
     use super::*;
 
     fn attach_test_endpoints(nodes: &mut NodeVec) {
-        use crate::hwsim::graph::nodes::Flatten;
+        use crate::compiler::graph::nodes::Flatten;
         let inputs: Vec<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect();
         let outputs: Vec<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
         for ch in inputs { nodes.push(Box::new(Flatten::new(ChannelID::new(), ch, vec![1]))); }
@@ -3080,7 +3080,7 @@ mod tests {
 
     #[test]
     fn boundary_slot_reuse_preserves_edges_ownership_and_lifetime() {
-        use crate::hwsim::graph::nodes::{Bufferize, ChipletPlacement, Flatten};
+        use crate::compiler::graph::nodes::{Bufferize, ChipletPlacement, Flatten};
         for matmul in [false, true] {
             let owner = ChipletPlacement { domain: 1, shard: 7, grid_rows: 8, grid_cols: 8 };
             let mut nodes: NodeVec = vec![
@@ -3118,7 +3118,7 @@ mod tests {
 
     #[test]
     fn boundary_slot_reuse_rejects_full_ports_and_wrong_context() {
-        use crate::hwsim::graph::nodes::{Broadcast, Bufferize, Flatten};
+        use crate::compiler::graph::nodes::{Broadcast, Bufferize, Flatten};
         // The host already uses four lanes; the buffer would need a fifth.
         let mut nodes: NodeVec = (0..3).map(|_| Box::new(Flatten::new(
             ChannelID::new(), ChannelID::new(), vec![1])) as Box<dyn Node>).collect();
@@ -3135,7 +3135,7 @@ mod tests {
         let cap = HashMap::from([(TileType::PMU, 8)]);
         assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0);
         packed.group_ctxs[0] = 1;
-        assert!(!crate::hwsim::passes::port_assignment::group_fits_ports(
+        assert!(!crate::compiler::passes::port_assignment::group_fits_ports(
             &packed.all_nodes, &[0, 1, 2, 3], &packed.safe_packed[0].2, 4));
         assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0);
         assert_eq!(packed.safe_packed.len(), 2);
@@ -3143,7 +3143,7 @@ mod tests {
 
     #[test]
     fn boundary_slot_reuse_rejects_external_dependency_detour() {
-        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        use crate::compiler::graph::nodes::{Bufferize, Flatten};
         let a = ChannelID::new(); let b = ChannelID::new();
         let mut nodes: NodeVec = vec![
             Box::new(Flatten::new(ChannelID::new(), a, vec![1])),
@@ -3169,7 +3169,7 @@ mod tests {
 
     #[test]
     fn boundary_slot_reuse_checks_host_capacity_through_consumer_phase() {
-        use crate::hwsim::graph::nodes::Bufferize;
+        use crate::compiler::graph::nodes::Bufferize;
         let mut nodes: NodeVec = (0..3).map(|_| Box::new(Bufferize::new(
             ChannelID::new(), ChannelID::new(), 15)) as Box<dyn Node>).collect();
         attach_test_endpoints(&mut nodes);
@@ -3193,8 +3193,8 @@ mod tests {
 
     #[test]
     fn boundary_reuse_cannot_borrow_another_chiplets_spare_mmu() {
-        use crate::hwsim::graph::nodes::{Bufferize,ChipletPlacement};
-        use crate::hwsim::passes::fabric::{CgraFabric,ChipletTopology};
+        use crate::compiler::graph::nodes::{Bufferize,ChipletPlacement};
+        use crate::compiler::passes::fabric::{CgraFabric,ChipletTopology};
         let owner=ChipletPlacement{domain:1,shard:0,grid_rows:1,grid_cols:2};
         let mut nodes:NodeVec=(0..3).map(|_|Box::new(Bufferize::new(ChannelID::new(),ChannelID::new(),15)) as Box<dyn Node>).collect();
         for node in &mut nodes {node.get_meta_mut().chiplet_placement=Some(owner);}
@@ -3213,7 +3213,7 @@ mod tests {
 
     #[test]
     fn spatial_boundary_storage_stays_at_producer() {
-        use crate::hwsim::graph::nodes::{Flatten, ChipletPlacement};
+        use crate::compiler::graph::nodes::{Flatten, ChipletPlacement};
         let a = ChipletPlacement { domain: 1, shard: 0, grid_rows: 8, grid_cols: 8 };
         let b = ChipletPlacement { shard: 1, ..a };
         let ch = ChannelID::new();
@@ -3236,7 +3236,7 @@ mod tests {
 
     #[test]
     fn spatial_edge_buffers_keep_consumer_ownership() {
-        use crate::hwsim::graph::nodes::{Flatten, ChipletPlacement};
+        use crate::compiler::graph::nodes::{Flatten, ChipletPlacement};
         let owner = ChipletPlacement { domain: 1, shard: 7, grid_rows: 8, grid_cols: 8 };
         for passthrough in [false, true] {
             let ch = ChannelID::new();
@@ -3284,7 +3284,7 @@ mod tests {
 
     #[test]
     fn heavy_meta_separation_preserves_nodes_and_checks_ports() {
-        use crate::hwsim::graph::nodes::{Flatten, NodeMeta};
+        use crate::compiler::graph::nodes::{Flatten, NodeMeta};
         let mut graph: NodeVec = (0..3).map(|i| {
             let mut f = Flatten::new(ChannelID::new(), ChannelID::new(), vec![4]);
             f.meta = NodeMeta { context: Some(5), placement_group: Some(100+i), ..Default::default() };
@@ -3301,7 +3301,7 @@ mod tests {
         assert_eq!(groups.len(),3);
         for group in &groups[1..] {
             assert_eq!(group.0,"COMPUTE_DIRECT");
-            assert!(crate::hwsim::passes::port_assignment::group_fits_ports(&graph,&group.1,&group.2,4));
+            assert!(crate::compiler::passes::port_assignment::group_fits_ports(&graph,&group.1,&group.2,4));
         }
         let (physical,_) = placer::extract_problem(&graph,&groups);
         assert_eq!(physical.iter().filter(|g| g.tile_type==TileType::CU).count(),2);
@@ -3314,8 +3314,8 @@ mod tests {
 
     #[test]
     fn handpack_single_buffer_mmu_preserves_ports_and_physical_cost() {
-        use crate::hwsim::graph::{nodes, tile::SymTileDim};
-        use crate::hwsim::passes::port_assignment;
+        use crate::compiler::graph::{nodes, tile::SymTileDim};
+        use crate::compiler::passes::port_assignment;
         let input = ChannelID::new();
         let output = ChannelID::new();
         let token = ChannelID::new();
@@ -3326,7 +3326,7 @@ mod tests {
         let mut graph: NodeVec = vec![Box::new(buffer),
             Box::new(nodes::AddressReader::new_with_tile_size(input, 0, tile,
                 vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
-                vec![SymTileDim::Static(1)], false, crate::hwsim::scalar::Scalar::FP32(0.0))),
+                vec![SymTileDim::Static(1)], false, crate::compiler::scalar::Scalar::FP32(0.0))),
             Box::new(nodes::Printer::new(output))];
         let templates = hardware_groups();
         let pmu = templates.iter().find(|t| t.name == "PMU_SCAN").unwrap();
@@ -3401,7 +3401,7 @@ mod tests {
 
     #[test]
     fn crossing_into_pmu_bypass_lane_needs_its_own_buffer() {
-        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        use crate::compiler::graph::nodes::{Bufferize, Flatten};
         let source_in = ChannelID::new();
         let crossing = ChannelID::new();
         let unrelated = ChannelID::new();
@@ -3426,7 +3426,7 @@ mod tests {
 
     #[test]
     fn crossing_into_buffer_data_can_follow_an_internal_unary_path() {
-        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
+        use crate::compiler::graph::nodes::{Bufferize, Flatten};
         let input = ChannelID::new();
         let middle = ChannelID::new();
         let nodes: NodeVec = vec![
@@ -3452,8 +3452,8 @@ mod tests {
         // real boundary barrier; a release-on-End hold does not.
         // Strict: even a rank that covers the declared stream depth does not
         // count, because declared depth (`out_shape`) can be too small.
-        use crate::hwsim::graph::nodes::{Bufferize, Flatten};
-        use crate::hwsim::graph::tile::SymTileDim;
+        use crate::compiler::graph::nodes::{Bufferize, Flatten};
+        use crate::compiler::graph::tile::SymTileDim;
         for (rank, depth, expected) in [
             (3, Some(5), CrossingKind::NeedsPmu),
             (3, None, CrossingKind::NeedsPmu),
@@ -3487,8 +3487,8 @@ mod tests {
         // A Shuffle drains each rank region without accepting input and can
         // never be release-on-End, so under the strict rule it never carries
         // a stream across a phase boundary on its own.
-        use crate::hwsim::graph::nodes::{Flatten, Shuffle};
-        use crate::hwsim::graph::tile::SymTileDim;
+        use crate::compiler::graph::nodes::{Flatten, Shuffle};
+        use crate::compiler::graph::tile::SymTileDim;
         for (rank, expected) in [(3, CrossingKind::NeedsPmu), (2, CrossingKind::NeedsPmu)] {
             let data = ChannelID::new();
             let index = ChannelID::new();
@@ -3665,8 +3665,8 @@ mod tests {
     /// including) `phase_concat`: load, pre-passes, downtile, tree passes,
     /// pack, and bundle derivation. No annealing, no Symbolica, no codegen.
     fn load_packed_from_pb(pb: &str) -> (Vec<PhaseSpec>, PackedPhaseGraph) {
-        use crate::hwsim::passes::push_transpose::PushTranspose;
-        use crate::hwsim::passes::{
+        use crate::compiler::passes::push_transpose::PushTranspose;
+        use crate::compiler::passes::{
             binarymap_to_append::BinaryMapToAppendPass,
             broadcast_to_tree::BroadcastToTreePass,
             contract_kv_cache::{ContractKvReads, ContractKvWrites},
@@ -3800,7 +3800,7 @@ mod tests {
     /// restores the old placement, proving this test discriminates.
     #[test]
     fn fa_decode_boundary_barriers_hold_pre_expansion_volume() {
-        use crate::hwsim::graph::nodes::Bufferize;
+        use crate::compiler::graph::nodes::Bufferize;
         if !std::path::Path::new(FA_PB).exists() {
             eprintln!("fixture {FA_PB} missing; skipping");
             return;

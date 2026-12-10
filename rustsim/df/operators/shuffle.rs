@@ -1,6 +1,6 @@
 //! Stable, multi-hot bucket shuffle. Selectors describe rank-(R-1) items.
 use super::helpers::enqueue_now;
-use crate::hwsim::hwsim_df::data::{Message, TaggedTile, Tile};
+use crate::compiler::df::data::{Message, TaggedTile, Tile};
 use dam::{
     channel::{Receiver, Sender},
     context::Context,
@@ -207,7 +207,7 @@ impl Context for Shuffle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::hwsim_df::data::{TaggedTile, Tile};
+    use crate::compiler::df::data::{TaggedTile, Tile};
     fn tile(data: u128, st: u8, t_st: u8) -> TaggedTile {
         TaggedTile {
             tile: Tile { data , ..Default::default() },
@@ -354,7 +354,7 @@ mod tests {
     }
     #[test]
     fn shuffle_context_holds_selector_across_physical_pieces_and_flushes_twice() {
-        use crate::hwsim::hwsim_df::test_utils::test_utils::Collector;
+        use crate::compiler::df::test_utils::test_utils::Collector;
         use dam::{
             simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions},
             utility_contexts::GeneratorContext,

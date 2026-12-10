@@ -29,7 +29,7 @@ _repo = _scripts.parent
 if str(_scripts) not in sys.path:
     sys.path.insert(0, str(_scripts))
 
-from example_out_layout import hwsim_dir, step_dir  # noqa: E402
+from example_out_layout import compiler_dir, step_dir  # noqa: E402
 
 _rustsim_tools = _repo / "rustsim" / "tools"
 if str(_rustsim_tools) not in sys.path:
@@ -232,10 +232,10 @@ def main() -> int:
     if args.sim in ("dfsim", "both"):
         print("[gantt] dfsim …")
         ok = build_one(
-            graph_path=hwsim_dir(out_dir) / "dfsim_graph.json",
-            trace_path=hwsim_dir(out_dir) / "dfsim_trace.jsonl",
-            csv_path=hwsim_dir(out_dir) / "dfsim_gantt.csv",
-            html_path=hwsim_dir(out_dir) / "dfsim_gantt.html",
+            graph_path=compiler_dir(out_dir) / "dfsim_graph.json",
+            trace_path=compiler_dir(out_dir) / "dfsim_trace.jsonl",
+            csv_path=compiler_dir(out_dir) / "dfsim_gantt.csv",
+            html_path=compiler_dir(out_dir) / "dfsim_gantt.html",
         ) and ok
 
     return 0 if ok else 1
