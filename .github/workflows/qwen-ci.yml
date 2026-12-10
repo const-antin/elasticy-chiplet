@@ -64,7 +64,9 @@ jobs:
           git -C step_tl submodule update --init step_perf_ir
       - name: Run Qwen in unplaced Bluesim DAM
         run: |
-          mkdir -p "$TMPDIR" ci-out/bluesim-ooc
+          mkdir -p "$TMPDIR" ci-out/bluesim-ooc /local/ssd/scratch/hossfeld/ci-cache/operators-artifacts hardware/sim/operators
+          rm -rf hardware/sim/operators/artifacts
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/operators-artifacts hardware/sim/operators/artifacts
           python3 scripts/ci_qwen_lagos.py \
             --mode bluesim-ooc \
             --program "${{ inputs.program || 'dynamic_combined_elasticy_qwen_real' }}" \
@@ -93,7 +95,9 @@ jobs:
           git -C step_tl submodule update --init step_perf_ir
       - name: Run Qwen placed on grid_n=4 single-chip 4-DAM-context Elasticy
         run: |
-          mkdir -p "$TMPDIR" ci-out/placed-dam-n4
+          mkdir -p "$TMPDIR" ci-out/placed-dam-n4 /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts
+          rm -rf hardware/sim/dam/artifacts/node-cache
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts/node-cache
           python3 scripts/ci_qwen_lagos.py \
             --mode placed-dam-n4 \
             --program "${{ inputs.program || 'dynamic_combined_elasticy_qwen_real' }}" \
