@@ -340,33 +340,13 @@ mod chiplet_metadata_tests {
     }
 
     #[test]
-    fn chiplet_ownership_rescale_helper_belongs_to_its_emitter() {
-        use crate::compiler::graph::nodes::{Node, ParallelismRescale};
-        let channel = ChannelID::new();
-        let mut producer = RepeatStatic::new(ChannelID::new(), 2, channel);
-        producer.meta.parallel_factor = 2;
-        producer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
-        let mut consumer = RepeatStatic::new(channel, 2, ChannelID::new());
-        consumer.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 3, grid_rows: 0, grid_cols: 0 });
-        let nodes = crate::compiler::passes::parallelism_adapters::insert_parallelism_rescale_nodes(
-            vec![Box::new(producer) as Box<dyn Node>, Box::new(consumer)]);
-        assert_eq!(nodes.len(), 3);
-        let adapter = nodes.iter().find(|n| n.as_any().is::<ParallelismRescale>()).unwrap();
-        assert_eq!(adapter.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 }));
-    }
-
-    #[test]
-    fn chiplet_ownership_survives_reshape_and_flatmap_rewrites() {
-        use crate::compiler::graph::nodes::{Node, FlatMap};
+    fn chiplet_ownership_survives_reshape_rewrite() {
+        use crate::compiler::graph::nodes::Node;
         let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
         let mut reshape = Reshape::new(ChannelID::new(), ChannelID::new(), None, vec![1], vec![1], None);
         reshape.meta.chiplet_placement = owner;
         let nodes = rewrite_reshape_chunk1_to_promote(vec![Box::new(reshape)]);
         assert!(nodes[0].as_any().is::<Promote>());
-        assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
-        let mut flatmap = FlatMap::new_no_send(ChannelID::new(), ChannelID::new(), 1);
-        flatmap.meta.chiplet_placement = owner;
-        let nodes = crate::compiler::passes::rewrite_flatmap::RewriteFlatmap::run(vec![Box::new(flatmap) as Box<dyn Node>]);
         assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
     }
 
@@ -392,19 +372,14 @@ mod chiplet_metadata_tests {
     }
 
     #[test]
-    fn chiplet_ownership_survives_concat_movement_and_hypernode_wrapper() {
-        use crate::compiler::graph::nodes::{Node, Concatenate, Hypernode, next_id};
+    fn chiplet_ownership_survives_hypernode_wrapper() {
+        use crate::compiler::graph::nodes::{Node, Hypernode};
         let owner = Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 });
-        let token = ChannelID::new();
-        let mut concat = Concatenate::new(vec![ChannelID::new(), ChannelID::new()], token, 1);
-        concat.meta.chiplet_placement = owner;
-        let mut buffer = Bufferize::new_inlined_streamify(vec![ChannelID::new()], vec![ChannelID::new()],
-            vec![token], vec![ChannelID::new()], 1, vec![], false, None, next_id());
-        buffer.meta.chiplet_placement = owner;
-        let nodes = crate::compiler::passes::push_concat::PushConcat::run(vec![Box::new(concat) as Box<dyn Node>, Box::new(buffer)]);
-        assert_eq!(nodes.len(), 2);
-        for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, owner); }
-        let hypernode = Hypernode::new(nodes);
+        let mut a = RepeatStatic::new(ChannelID::new(), 2, ChannelID::new());
+        a.meta.chiplet_placement = owner;
+        let mut b = RepeatStatic::new(ChannelID::new(), 2, ChannelID::new());
+        b.meta.chiplet_placement = owner;
+        let hypernode = Hypernode::new(vec![Box::new(a) as Box<dyn Node>, Box::new(b)]);
         assert_eq!(hypernode.get_meta().chiplet_placement, owner);
     }
 

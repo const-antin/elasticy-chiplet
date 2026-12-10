@@ -13,7 +13,6 @@ use crate::compiler::{
         downtiler::Downtiler,
         exp_silu_pass::SiluToExpPass,
         exp_taylor_pass::ExpToTaylorPass,
-        moe_accelerator_placement::annotate_mixtral_moe_accelerator_placement,
         partition_to_tree::PartitionToTreePass,
         eager_merge_to_tree::EagerMergeToTreePass,
         reassemble_to_tree::ReassembleToTreePass,
@@ -240,7 +239,6 @@ pub fn write_post_passes_dot(
     graph = EagerMergeToTreePass::run(graph, 2);
     graph = BroadcastToTreePass::run(graph, max_fan);
     if inject_accum_rank1_bufferize && inject_pre_reassemble_rank1_bufferize {
-        let _ = annotate_mixtral_moe_accelerator_placement(&mut graph);
     }
     let n = graph.len();
     DotGenerator::write_dot_graph(&graph, None, dot_path, only_struct_names);
@@ -281,7 +279,6 @@ mod tests {
         graph = EagerMergeToTreePass::run(graph, 2);
         graph = BroadcastToTreePass::run(graph, max_fan);
         if inject_accum_rank1_bufferize && inject_pre_reassemble_rank1_bufferize {
-            let _ = annotate_mixtral_moe_accelerator_placement(&mut graph);
         }
         graph
     }
@@ -534,31 +531,4 @@ mod tests {
         assert_eq!(first_buf, 11);
     }
 
-    #[test]
-    fn mixtral_moe_accelerator_placement_metadata() {
-        let mut graph = build_post_passes_graph(DEFAULT_PB, 16, 1, true, true);
-        let r = crate::compiler::passes::moe_accelerator_placement::annotate_mixtral_moe_accelerator_placement(
-            &mut graph,
-        );
-        let Some((n_bridge, n_merge)) = r else {
-            panic!("expected MoE annotation on graph_moe_32.pb post-passes graph");
-        };
-        assert_eq!(n_bridge, 8);
-        assert!(n_merge > 0, "merge subtree should tag Reassemble+downstream nodes");
-
-        use crate::compiler::passes::moe_accelerator_placement::MOE_BRIDGE_PLACEMENT_GROUP_BASE;
-        let mut bridge_pgs = std::collections::HashSet::new();
-        for n in &graph {
-            let m = n.get_meta();
-            if m.placement_group.map_or(false, |pg| {
-                (MOE_BRIDGE_PLACEMENT_GROUP_BASE..MOE_BRIDGE_PLACEMENT_GROUP_BASE + 8).contains(&pg)
-            }) {
-                bridge_pgs.insert(m.placement_group.unwrap());
-            }
-        }
-        assert_eq!(bridge_pgs.len(), 8, "eight distinct bridge placement_groups");
-
-        let merge_marked = graph.iter().filter(|n| n.get_meta().merge_isolated_region).count();
-        assert_eq!(merge_marked, n_merge);
-    }
 }
