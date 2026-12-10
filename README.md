@@ -103,36 +103,33 @@ The `dynamic_combined_elasticy_qwen_real` program (`example/programs/dynamic_com
 1. **Rust software dataflow simulator (`rustsim/df`)** — unplaced functional/dataflow simulation:
 
 ```bash
+PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 \
 python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cd \
   --dfsim-backend software \
   --dfsim-real-hex \
   --dfsim-timeout-secs 0
 ```
 
-2. **Unplaced Bluesim (`hardware/sim/operators/`)** — independent cycle-accurate Bluesim operators wrapped in DAM contexts:
+2. **Unplaced Bluesim (`hardware/sim/operators/`, symbolic)** — independent cycle-accurate Bluesim operators wrapped in DAM contexts (1-bit scalars, mocked tensor IO, 1-hour timeout):
 
 ```bash
-# Quick end-to-end run with default operator settings
+HWSIM_OPERATOR_TENSOR_IO=mock HWSIM_OPERATOR_SCALAR_BITS=1 \
+HWSIM_OPERATOR_TRACE=off HWSIM_OPERATOR_THREADS=16 \
+HWSIM_OPERATOR_MAX_CYCLES=5000000 HWSIM_DF_SIM_TIMEOUT_SECS=3600 \
 python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cd \
   --dfsim-backend bluesim
-
-# Fast timing run (1-bit scalars, mocked tensor IO, trace disabled, 16 threads)
-HWSIM_OPERATOR_EXPORT_ONLY=1 python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cd \
-  --dfsim-backend bluesim
-python3 hardware/sim/operators/run.py \
-  example/out/dynamic_combined_elasticy_qwen_real/compiler/operator-dfsim/graph.json \
-  --data-dir example/out/dynamic_combined_elasticy_qwen_real/step \
-  --scalar-bits 1 --tensor-io mock --trace off --threads 16 --max-cycles 5000000
 ```
 
-3. **Placed Bluesim using 4 DAM contexts (`hardware/sim/dam/`)** — full place-and-route and cycle-accurate fabric simulation on `GRID_N=4` split into 2×2 DAM contexts:
+3. **Placed Bluesim using 4 DAM contexts (`hardware/sim/dam/`, symbolic)** — full place-and-route and cycle-accurate fabric simulation on `GRID_N=4` split into 2×2 DAM contexts (1-bit scalars, mocked tensor IO, 3-hour timeout):
 
 ```bash
+DAM_MOCK_TENSOR_READS=1 DAM_MOCK_TENSOR_WRITES=1 \
 python3 scripts/run_flow.py dynamic_combined_elasticy_qwen_real -cpe \
   --design monolithic-n4-2x2 \
   --elasticy-backend dam \
   --dam-scalar-bits 1 \
-  --dam-max-cycles 5000000
+  --dam-max-cycles 5000000 \
+  --dam-timeout-secs 10800
 ```
 
 > All three modes can also be invoked via the CI wrapper `scripts/ci_qwen_lagos.py --mode {rust-dfsim,bluesim-ooc,placed-dam-n4} --out-dir <dir>`.
