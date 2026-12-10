@@ -722,27 +722,16 @@ pub fn collect_io_cfg_for_group(
 
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
             let oo = port_or(&ar.get_outputs()[0]);
-            // Match dfsim's `normalize_reader_out_shape` (applied inside
-            // `LinearAddressReader::new`): when the last tiled axis has extent
-            // > 1, prepend a leading singleton so the stop-token walk matches.
-            // dfsim only touches out_shape (it never uses stride); the BSV
-            // reader indexes out_shape / stride / tensor_shape / ragged
-            // together, so shift all four to keep them aligned (leading dim is
-            // extent 1, stride 0, not ragged).
-            let (tensor_shape, out_shape, stride, ragged) = normalize_ar_linear_shapes(
-                ar.tensor_shape_tiled.clone(),
-                ar.out_shape_tiled.clone(),
-                ar.stride_tiled.clone(),
-                ar.ragged.clone(),
-            );
+            // AddressReader shapes are normalized once in Downtiler::visit_address_reader;
+            // pass them straight through so BSV and rustsim dfsim always see identical shapes.
             m.insert(id, IOCfg::ARLinear{
                 output_idx: oo,
-                tensor_shape,
-                out_shape,
-                stride,
+                tensor_shape: ar.tensor_shape_tiled.clone(),
+                out_shape: ar.out_shape_tiled.clone(),
+                stride: ar.stride_tiled.clone(),
                 transposed:  ar.transposed_read,
                 file_path_id: ar.file_path_id as i32,
-                ragged,
+                ragged: ar.ragged.clone(),
                 ragged_file_path_id: ar.ragged_file_path_id,
             });
             continue;

@@ -271,7 +271,8 @@ impl LinearAddressReader {
         output: Sender<Message>,
         hex_path: Option<PathBuf>,
     ) -> Self {
-        let out_shape = normalize_reader_out_shape(out_shape, dynamic_default);
+        // Shapes are normalized once in the compiler (Downtiler::visit_address_reader);
+        // walk `out_shape` directly without mutating it here.
         let s = Self {
             out_shape,
             dynamic_default,

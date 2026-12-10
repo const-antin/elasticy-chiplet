@@ -2401,6 +2401,21 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 }
             }
 
+            // Normalize linear AddressReader shapes once in the compiler IR so
+            // both BSV codegen and rustsim dfsim consume the exact same shape
+            // without any backend-specific leading-singleton fixups.
+            (
+                my_reader.tensor_shape_tiled,
+                my_reader.out_shape_tiled,
+                my_reader.stride_tiled,
+                my_reader.ragged,
+            ) = crate::compiler::passes::codegen_config::normalize_ar_linear_shapes(
+                my_reader.tensor_shape_tiled,
+                my_reader.out_shape_tiled,
+                my_reader.stride_tiled,
+                my_reader.ragged,
+            );
+
             for (k, orig_out) in orig_outputs.iter().enumerate() {
                 my_reader.rewrite_target(*orig_out, vec![output_channels[k][par_idx]]);
             }
