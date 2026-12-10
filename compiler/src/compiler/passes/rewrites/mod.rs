@@ -10,7 +10,6 @@ pub mod exp_taylor_pass;
 pub mod expand_systolic_array;
 pub mod fold_static_token_loops;
 pub mod io_prefetch;
-pub mod large_gemm;
 pub mod partition_to_tree;
 pub mod push_transpose;
 pub mod reassemble_to_tree;

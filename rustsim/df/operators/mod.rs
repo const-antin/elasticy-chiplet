@@ -1,6 +1,8 @@
 //! Simple DAM [`dam::context::Context`] implementations mirroring SCU Bluespec operators.
 //! See `crate::compiler::df::data::Message` — wire format stays minimal.
 
+pub mod large_gemm;
+
 mod address_readers;
 mod one_hot_routing;
 mod accum;
