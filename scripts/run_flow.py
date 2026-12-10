@@ -795,7 +795,7 @@ def encode_instructions(packed_bsv, output_dir, build_args, env):
     try:
         encoded = encode(packed_bsv, output_dir, defs, make_cmd=native_make(), env=env,
                          backend=os.environ.get('ELASTICY_ENCODER_BACKEND', 'constants'))
-        shutil.copy2(encoded, REPO_ROOT / 'elasticy/instructions.hex')
+        shutil.copy2(encoded, REPO_ROOT / 'hardware/instructions.hex')
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'  instruction encoding failed: {exc}; logs: {output_dir}', file=sys.stderr)
         return 1
