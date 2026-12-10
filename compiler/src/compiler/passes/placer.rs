@@ -3121,7 +3121,7 @@ mod tests {
 
     #[test]
     fn trace_volume_objective_prefers_verified_mamba_swap() {
-        let f: serde_json::Value = serde_json::from_str(include_str!("fixtures/mamba_recurrence_volumes.json")).unwrap();
+        let f: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/data/mamba_recurrence_volumes.json")).unwrap();
         let positions: Vec<Vec<usize>> = serde_json::from_value(f["positions"].clone()).unwrap();
         let edges: Vec<Vec<u64>> = serde_json::from_value(f["edges"].clone()).unwrap();
         let groups: Vec<_> = positions.iter().map(|p| GroupInfo { id:p[0], tile_type:TileType::PMU, chiplet_placement:None }).collect();
