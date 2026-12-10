@@ -1261,7 +1261,7 @@ mod tests {
     #[test]
     fn dedicated_collective_template_requires_its_collective_node() {
         use crate::compiler::graph::nodes::Broadcast;
-        use crate::compiler::passes::nodetype::NodeType;
+        use crate::compiler::graph::nodetype::NodeType;
         let mut nodes = chain(&[0]);
         let input = nodes[0].get_outputs()[0];
         let mut branch = Broadcast::new(input, vec![ChannelID::new(), ChannelID::new()]);

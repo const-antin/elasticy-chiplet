@@ -1,7 +1,7 @@
 use dam::channel::ChannelID;
 use compiler::compiler::{
     graph::nodes::{Bufferize, Flatten},
-    passes::{nodetype::NodeType, placer::detect_consumer_side_backward_blocking},
+    graph::nodetype::NodeType, passes::{placer::detect_consumer_side_backward_blocking},
 };
 use compiler::step_perf_parser::{NodeVec, PackedGroups};
 

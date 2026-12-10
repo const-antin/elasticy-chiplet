@@ -55,11 +55,9 @@ use dam::channel::ChannelID;
 use crate::compiler::color_dag::{contract_color_cycles, topological_color_order};
 use crate::compiler::graph::nodes::Node;
 use crate::compiler::passes::config_gen::bsv::ConvertPackedToDynamicBluespecPass;
-use crate::compiler::passes::{
-    nodetype::NodeType,
-    packing::{hardware_groups, node_to_nodetype, pick_min_len_template_starting},
+use crate::compiler::{graph::nodetype::NodeType, passes::{packing::{hardware_groups, node_to_nodetype, pick_min_len_template_starting},
     placer::{self, TileType},
-};
+}};
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
 use crate::step_perf_parser::{NodeVec, PackedGroups};
 

@@ -255,7 +255,7 @@ fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
 pub type NodeVec = Vec<Box<dyn crate::compiler::graph::nodes::Node>>;
 
 /// Packing result: each group is (name, node indices, node types).
-pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::compiler::passes::nodetype::NodeType>)>;
+pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::compiler::graph::nodetype::NodeType>)>;
 
 pub fn parse_to_nodes_graph(
     program_graph: &ProgramGraph,
@@ -3480,7 +3480,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 }
 
 use crate::compiler::graph::nodes::Node;
-use crate::compiler::passes::nodetype::NodeType;
+use crate::compiler::graph::nodetype::NodeType;
 
 use crate::compiler::passes::placer::{CgraFabric, TileType};
 

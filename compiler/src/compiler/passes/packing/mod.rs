@@ -5,10 +5,7 @@ use crate::{
     compiler::{
         fabric::{node_type_to_tile_type, TileType},
         graph::nodes::Node,
-        passes::{
-            nodetype::{NodeType, NodeTypeVisitor},
-            port_assignment,
-        },
+        graph::nodetype::{NodeType, NodeTypeVisitor}, passes::port_assignment,
     },
     step_perf_parser::{NodeVec, PackedGroups},
 };

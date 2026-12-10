@@ -37,7 +37,7 @@ use crate::compiler::passes::config_gen::config::{
 };
 use crate::compiler::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN, NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y};
 use crate::compiler::graph::nodes::Node;
-use crate::compiler::passes::nodetype::NodeType;
+use crate::compiler::graph::nodetype::NodeType;
 use crate::compiler::passes::port_assignment;
 use dam::channel::ChannelID;
 

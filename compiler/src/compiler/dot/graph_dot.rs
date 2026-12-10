@@ -253,7 +253,7 @@ pub fn concise_label(node: &dyn Node) -> String {
 pub fn write_detailed_dot_graph(
     filename: &str,
     nodes: &[Box<dyn Node>],
-    packed_groups: &[(String, Vec<usize>, Vec<crate::compiler::passes::nodetype::NodeType>)],
+    packed_groups: &[(String, Vec<usize>, Vec<crate::compiler::graph::nodetype::NodeType>)],
 ) {
     write_detailed_dot_graph_filtered(filename, nodes, packed_groups, None);
 }
@@ -266,7 +266,7 @@ pub fn write_detailed_dot_graph(
 pub fn write_detailed_dot_graph_filtered(
     filename: &str,
     nodes: &[Box<dyn Node>],
-    packed_groups: &[(String, Vec<usize>, Vec<crate::compiler::passes::nodetype::NodeType>)],
+    packed_groups: &[(String, Vec<usize>, Vec<crate::compiler::graph::nodetype::NodeType>)],
     visible_nodes: Option<&HashSet<usize>>,
 ) {
     let mut dot = String::from("digraph G {\n  rankdir=TB;\n  node [shape=box, fontsize=10];\n  edge [fontsize=8];\n");

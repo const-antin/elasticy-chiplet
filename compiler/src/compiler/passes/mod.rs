@@ -1,7 +1,6 @@
 pub mod config_gen;
 pub mod downtiler;
 pub mod local_stream_ids;
-pub mod nodetype;
 pub mod packing;
 pub mod placer;
 pub mod port_assignment;

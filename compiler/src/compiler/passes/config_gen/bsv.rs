@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 use crate::compiler::{
     graph::{nodes, nodes::Node},
-    passes::nodetype::NodeType,
+    graph::nodetype::NodeType,
     passes::port_assignment,
     passes::config_gen::config::*,
 };

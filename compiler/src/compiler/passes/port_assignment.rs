@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use dam::channel::ChannelID;
 use crate::compiler::graph::nodes::Node;
-use crate::compiler::passes::nodetype::NodeType;
+use crate::compiler::graph::nodetype::NodeType;
 use crate::compiler::passes::packing::node_to_nodetype;
 use crate::compiler::passes::config_gen::config::internal_pmu_token_channels;
 

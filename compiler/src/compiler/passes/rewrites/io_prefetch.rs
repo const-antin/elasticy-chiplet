@@ -130,8 +130,8 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
 /// disable buffering. Never infer FIFO capacity from a logical tensor shape.
 pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
     required: &HashSet<usize>, budget: usize) -> Vec<serde_json::Value> {
-    use crate::compiler::passes::{nodetype::NodeType, packing::node_to_nodetype,
-        port_assignment::group_fits_ports};
+    use crate::compiler::{graph::nodetype::NodeType, passes::{packing::node_to_nodetype,
+        port_assignment::group_fits_ports}};
     assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES).contains(&budget),
         "required FIFO budget exceeds physical PMU capacity");
     // Moving an unrelated PMU must not fold an external dependency path

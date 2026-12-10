@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Fixed four-lane pipeline: Memory, two Meta, then interleaved arithmetic,
 /// with two trailing Meta slots for state fanout and TakeLast.
-pub fn pipeline_types() -> Vec<super::super::nodetype::NodeType> {
-    use super::super::nodetype::NodeType::{PMU,Meta as M,ElementWise as C};
+pub fn pipeline_types() -> Vec<crate::compiler::graph::nodetype::NodeType> {
+    use crate::compiler::graph::nodetype::NodeType::{PMU,Meta as M,ElementWise as C};
     vec![PMU,M,M,C,M,C,M,C,M,C,M,C,C,M,M]
 }
 /// Scan-PMU is the only standalone PMU group. Legacy environment flags cannot disable it.
@@ -207,7 +207,7 @@ mod default_group_tests {
 
     #[test]
     fn scan_pmu_packs_full_ordinary_pipeline_without_select() {
-        use crate::compiler::passes::nodetype::NodeType;
+        use crate::compiler::graph::nodetype::NodeType;
         let types = pipeline_types();
         let ch: Vec<_> = (0..=types.len()).map(|_| ChannelID::new()).collect();
         let mut graph: NodeVec = Vec::new();

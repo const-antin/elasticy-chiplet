@@ -7,7 +7,7 @@ use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::graph::nodes::Node;
-use crate::compiler::passes::nodetype::NodeType;
+use crate::compiler::graph::nodetype::NodeType;
 
 #[path = "chiplet.rs"]
 mod chiplet_placer;
