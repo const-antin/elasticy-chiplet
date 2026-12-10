@@ -16,7 +16,6 @@ pub mod exp_taylor_pass;
 pub mod expand_systolic_array;
 pub mod fabric;
 pub mod fabric_io;
-pub mod flexible_downtiler;
 pub mod fold_static_token_loops;
 pub mod io_prefetch;
 pub mod large_gemm;
