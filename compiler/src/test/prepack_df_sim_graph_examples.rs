@@ -312,7 +312,7 @@ pub mod graphs {
         // per-step index stream -- `Literal` emits exactly that.
         let ctr_max_ch = ChannelID::new();
         let ctr_max_node = Box::new(Literal::new_with_tile_size(
-            crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
             ctr_max_ch,
             tile.clone(),
         ));
@@ -581,7 +581,7 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
         false, Scalar::FP32(0.0),
     );
     let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -754,7 +754,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     // ctr VALUE = per-chunk trip count (whoever sets chunk_factor divides;
     // see the field's doc).
     let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -829,7 +829,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     assert_eq!(literals[0].count, 4, "ctr_max deliveries must match the trigger count");
     assert_eq!(
         literals[0].value,
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
         "ctr_max VALUE must stay the per-chunk trip count"
     );
 
@@ -891,7 +891,7 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
         false, Scalar::FP32(0.0),
     );
     let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -1017,7 +1017,7 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
         false, Scalar::FP32(0.0),
     );
     let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
         state_tile.clone(),
     );
@@ -1151,7 +1151,7 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
     // real tile carrying the count itself (real per-invocation metadata),
     // not a per-step index stream -- see `nodes::Select.ctr_max`'s doc.
     let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
         tile.clone(),
     );
@@ -1388,7 +1388,7 @@ fn scan_loop_latency_sweep() {
             false, Scalar::FP32(0.0),
         );
         let ctr_reader = Literal::new_with_tile_size(
-            crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)), ctr_out, tile.clone(),
+            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(ctr_max as u32)), ctr_out, tile.clone(),
         );
 
         let scan = Scan::new_with_loop_fields(
@@ -1686,7 +1686,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
     use crate::compiler::graph::tile::SymTileDim;
     use crate::compiler::passes::downtiler::Downtiler;
     use crate::compiler::scalar::Scalar;
-    use crate::compiler::types::Tile;
+    use crate::compiler::graph::tile::Tile;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -1870,7 +1870,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     use crate::compiler::graph::tile::SymTileDim;
     use crate::compiler::passes::downtiler::Downtiler;
     use crate::compiler::scalar::Scalar;
-    use crate::compiler::types::Tile;
+    use crate::compiler::graph::tile::Tile;
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -2289,7 +2289,7 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
             false, Scalar::FP32(0.0),
         );
         let ctr_reader = Literal::new_with_tile_size(
-            crate::compiler::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
             ctr_out,
             tile.clone(),
         );
@@ -2421,7 +2421,7 @@ fn maskcol_shaped_op_downtiling_characterisation() {
 
     // scalar count source
     let lit = Literal::new_with_tile_size(
-        crate::compiler::types::Tile::from_scalar(Scalar::U32(5)),
+        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(5)),
         count_ch,
         [SymTileDim::Static(1), SymTileDim::Static(1)],
     );

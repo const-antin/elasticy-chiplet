@@ -48,7 +48,7 @@ fn multi_tile_scan_retains_a_full_round_of_feedback() {
 
 #[test]
 fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
-    use compiler::compiler::{types::Tile, passes::prepack_df_sim::{
+    use compiler::compiler::{graph::tile::Tile, passes::prepack_df_sim::{
         attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig}};
     // Two-entry channels. An opted-out round must fit them: two contexts do.
     for (contexts, feedback_buffer) in [(1, None), (2, None), (96, None), (2, Some(false))] {

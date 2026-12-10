@@ -60,7 +60,7 @@ pub fn recurrences(graph: &NodeVec) -> Vec<Vec<usize>> {
 mod tests {
     use super::*;
     use dam::channel::ChannelID;
-    use crate::compiler::{types::Tile,graph::tile::SymTileDim};
+    use crate::compiler::{graph::tile::Tile,graph::tile::SymTileDim};
     fn control_graph(k:usize,n:u32,c:usize)->NodeVec {
         let trigger=ChannelID::new();let count=ChannelID::new();
         let mut select=nodes::Select::new(None,trigger,ChannelID::new(),ChannelID::new(),count);

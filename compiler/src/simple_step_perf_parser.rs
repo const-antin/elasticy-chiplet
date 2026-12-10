@@ -2897,7 +2897,7 @@ fn parse_to_nodes_graph_inner(
                         let ctr = ChannelID::new();
                         let ctr_tile_size = to_symbolic(&scan.dtype_b);
                         nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
-                            crate::compiler::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+                            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
                             ctr,
                             ctr_tile_size,
                             invocations,

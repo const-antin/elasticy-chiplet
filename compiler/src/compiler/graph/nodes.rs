@@ -2,7 +2,7 @@ use std::{any::Any, collections::HashMap, fmt::Debug};
 
 use dam::channel::ChannelID;
 
-use crate::compiler::{graph::function::TypelessFunction, scalar::Scalar, types::Tile};
+use crate::compiler::{graph::function::TypelessFunction, scalar::Scalar, graph::tile::Tile};
 
 use super::node_visitor::NodeVisitor;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4073,7 +4073,7 @@ impl Node for Counter2D {
 /// itself is real per-invocation metadata, not derivable from a counter.
 #[derive(Debug, Clone)]
 pub struct Literal {
-    pub value: crate::compiler::types::Tile,
+    pub value: crate::compiler::graph::tile::Tile,
     pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
@@ -4094,7 +4094,7 @@ pub struct Literal {
 
 impl Literal {
     pub fn new_with_tile_size(
-        value: crate::compiler::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
+        value: crate::compiler::graph::tile::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {
             value,
@@ -4109,7 +4109,7 @@ impl Literal {
     /// Same as [`Literal::new_with_tile_size`], but emits `count` copies of
     /// `value` (see the field's doc) instead of exactly one.
     pub fn new_with_count(
-        value: crate::compiler::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
+        value: crate::compiler::graph::tile::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
         count: usize,
     ) -> Self {
         Self { count: count.max(1), ..Self::new_with_tile_size(value, output, tile_size) }

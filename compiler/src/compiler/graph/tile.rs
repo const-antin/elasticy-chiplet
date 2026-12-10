@@ -165,3 +165,21 @@ pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
         _ => panic!("Unsupported data type: {:?}", datatype_pb),
     }
 }
+
+/// Concrete scalar-tile constant value carried by IR nodes such as `ConstantGen`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tile {
+    pub data: Vec<Vec<crate::compiler::scalar::Scalar>>,
+}
+
+impl Tile {
+    pub fn new(data: Vec<Vec<crate::compiler::scalar::Scalar>>) -> Self {
+        Self { data }
+    }
+
+    pub fn from_scalar(scalar: crate::compiler::scalar::Scalar) -> Self {
+        Self {
+            data: vec![vec![scalar]],
+        }
+    }
+}

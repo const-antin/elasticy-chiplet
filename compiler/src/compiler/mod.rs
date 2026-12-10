@@ -1,4 +1,3 @@
-pub mod types;
 #[path = "../../../rustsim/df/mod.rs"]
 pub mod df;
 pub mod scalar;
