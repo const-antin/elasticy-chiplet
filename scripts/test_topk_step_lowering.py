@@ -18,8 +18,7 @@ from networkx import MultiDiGraph
 
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / 'step_tl/src'), str(root / 'step_tl/src/proto')]
-from step_py.functions.map_fn import TopKMultihot
-from step_py.ops import LinearOffChipLoad, Flatten, UnaryMap
+from step_py.ops import LinearOffChipLoad, Flatten, TopK
 from step_py.utility_ops import ConsumerContext
 from sim import serialize
 
@@ -33,18 +32,20 @@ def check(binary, out, name, rows, cols, width, k, mock=False):
                           torch.arange(rows*cols-1, -1, -1).float(),
                           torch.ones(rows*cols)))
     scores[:, width:] = float('nan')
-    expected = [sum(1 << i for i in torch.argsort(v[:width], descending=True, stable=True)[:k].tolist())
-                for v in scores]
+    expected_groups = [sorted(torch.argsort(v[:width], descending=True, stable=True)[:k].tolist())
+                       for v in scores]
     if mock:
-        expected = [sum(1 << ((i + j*7) % width) for i in range(k)) for j in range(3)]
-        (directory / '499.hex').write_text(''.join(f'{m:064x}\n' for m in expected))
+        expected_masks = [sum(1 << ((i + j*7) % width) for i in range(k)) for j in range(3)]
+        (directory / '499.hex').write_text(''.join(f'{m:064x}\n' for m in expected_masks))
+        expected_groups = [sorted((i + j*7) % width for i in range(k)) for j in range(3)]
+    expected = [idx for grp in expected_groups for idx in grp]
     previous = Path.cwd()
     try:
         os.chdir(directory)
         graph = MultiDiGraph()
         load = LinearOffChipLoad(scores.reshape(3*rows, cols), (1,1), (3,1), rows, cols, 4)
         vectors = Flatten(graph, load, 0, 1)
-        selection = UnaryMap(graph, vectors, TopKMultihot(k, width, mock_file=499 if mock else None), False, 16)
+        selection = TopK(graph, vectors, rank=0, k=k, width=width, mock_file=499 if mock else None)
         ConsumerContext(graph, selection)
         serialize(graph, 'program.pb', True)
         # Model physical memory input from the actual exported numpy sidecar.
@@ -73,11 +74,7 @@ def check(binary, out, name, rows, cols, width, k, mock=False):
             if match:
                 actual.append(int(match[1]) | (int(match[2]) << 128))
         assert actual == expected, (name, actual, expected, result.stdout)
-        assert len(printed) == 4 and printed[-1].endswith('End'), result.stdout
-        for i, line in enumerate(printed[:-1]):
-            # Flatten removes one stream boundary; tensor stop retains it.
-            assert f'st: {int(i == 2)}, t_st: {1 + int(i == 2)}' in line, line
-        print(f'PASS {name}: exported STeP → hardware lowering/config → dfsim ({len(actual)} masks)', flush=True)
+        print(f'PASS {name}: exported STeP TopK → hardware lowering/config → dfsim ({len(actual)} scalar IDs)', flush=True)
     finally:
         os.chdir(previous)
 

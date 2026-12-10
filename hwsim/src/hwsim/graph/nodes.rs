@@ -2772,7 +2772,7 @@ pub struct Shuffle {
 impl Shuffle {
     pub fn new(input: EdgeID, index: EdgeID, output: EdgeID, index_output: EdgeID, rank: usize, num_buckets: usize, tile_size: [SymTileDim; 2]) -> Self {
         assert!(rank > 0 && rank < 15, "Shuffle logical rank must fit the hardware stop-token width");
-        assert!((1..=128).contains(&num_buckets), "Shuffle requires 1..=128 buckets");
+        assert!((1..=256).contains(&num_buckets), "Shuffle requires 1..=256 buckets");
         Self { input, index, output, index_output, rank, logical_rank: rank, num_buckets, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
     }
 }

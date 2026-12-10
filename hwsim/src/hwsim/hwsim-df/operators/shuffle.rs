@@ -9,7 +9,7 @@ use dam::{
 };
 
 fn shuffle_group(
-    storage: &[(TaggedTile, u128)],
+    storage: &[(TaggedTile, u128, u128)],
     rank: u8,
     logical_rank: u8,
     num_buckets: usize,
@@ -18,15 +18,27 @@ fn shuffle_group(
 ) -> Vec<(TaggedTile, Vec<TaggedTile>)> {
     assert!(group_stop < 15, "Shuffle stop overflow");
     let mut buckets = std::collections::BTreeMap::<usize, Vec<TaggedTile>>::new();
-    for &(mut tile, mask) in storage {
-        assert!(
-            num_buckets == 128 || mask >> num_buckets == 0,
-            "Shuffle mask exceeds bucket count"
-        );
+    for &(mut tile, mask_lo, mask_hi) in storage {
+        if num_buckets <= 128 {
+            assert!(
+                mask_hi == 0 && (num_buckets == 128 || mask_lo >> num_buckets == 0),
+                "Shuffle mask exceeds bucket count"
+            );
+        } else if num_buckets < 256 {
+            assert!(
+                mask_hi >> (num_buckets - 128) == 0,
+                "Shuffle mask exceeds bucket count"
+            );
+        }
         tile.st = tile.st.min(rank - 1);
         tile.t_st = tile.t_st.min(logical_rank - 1);
         for bucket in 0..num_buckets {
-            if mask & (1u128 << bucket) != 0 {
+            let bit_set = if bucket < 128 {
+                mask_lo & (1u128 << bucket) != 0
+            } else {
+                mask_hi & (1u128 << (bucket - 128)) != 0
+            };
+            if bit_set {
                 buckets.entry(bucket).or_default().push(tile);
             }
         }
@@ -58,10 +70,10 @@ fn shuffle_group(
                 rank
             };
             // Physical data stop has R-r additional levels; selector is already logical.
+            let mut mask_tile = Tile::default();
+            mask_tile.select(bucket);
             let mask = TaggedTile {
-                tile: Tile {
-                    data: 1u128 << bucket,
-                 ..Default::default() },
+                tile: mask_tile,
                 st: if bucket == last_bucket {
                     group_stop - (rank - 1)
                 } else {
@@ -99,7 +111,7 @@ impl Shuffle {
         num_buckets: usize,
     ) -> Self {
         assert!(logical_rank > 0 && rank >= logical_rank && rank < u8::MAX);
-        assert!((1..=128).contains(&num_buckets));
+        assert!((1..=256).contains(&num_buckets));
         let s = Self {
             data,
             index,
@@ -155,8 +167,8 @@ impl Context for Shuffle {
                     _ => panic!("Shuffle incomplete tile item"),
                 };
                 // A dropped item is consumed but incurs no storage write.
-                if index.tile.data != 0 {
-                    storage.push((tile, index.tile.data));
+                if index.tile.data != 0 || index.tile.upper != 0 {
+                    storage.push((tile, index.tile.data, index.tile.upper));
                     self.time.incr_cycles(1);
                 }
                 if tile.st >= self.rank - 1 {
