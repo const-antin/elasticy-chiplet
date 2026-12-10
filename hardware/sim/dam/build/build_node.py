@@ -76,14 +76,31 @@ def descriptor(build, helper):
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(str(path))
             server.listen(1)
-            server.settimeout(60)
+            server.settimeout(1.0)
             preload = 'DYLD_INSERT_LIBRARIES' if platform.system() == 'Darwin' else 'LD_PRELOAD'
             env = dict(os.environ, DAM_NODE_SOCKET=str(path))
             env[preload] = str(helper) + (':' + env[preload] if env.get(preload) else '')
             with (build/'abi-probe.log').open('w') as log:
                 process = subprocess.Popen([str(build/'node')], cwd=temporary, env=env, stdout=log, stderr=subprocess.STDOUT)
                 try:
-                    conn, _ = server.accept()
+                    conn = None
+                    for _ in range(600):
+                        try:
+                            conn, _ = server.accept()
+                            break
+                        except socket.timeout:
+                            if process.poll() is not None:
+                                log.flush()
+                                raise RuntimeError(
+                                    f'ABI probe exited {process.returncode} before connecting: '
+                                    + (build/'abi-probe.log').read_text()
+                                )
+                    if conn is None:
+                        log.flush()
+                        raise TimeoutError(
+                            'ABI probe did not connect within 600s: '
+                            + (build/'abi-probe.log').read_text()
+                        )
                     with conn:
                         conn.settimeout(60)
                         data = bytearray()
