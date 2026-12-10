@@ -63,8 +63,6 @@ use crate::compiler::passes::{
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
 use crate::simple_step_perf_parser::{NodeVec, PackedGroups};
 
-#[path = "scan_template_replay.rs"]
-mod scan_template_replay;
 
 // ============================== Phase specs ==============================
 
@@ -2292,8 +2290,6 @@ pub fn place_packed_phases(
     let output_name = format!("{out_dir}/graph");
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
-    let (packed, replay_reservations, replay_positions) = scan_template_replay::apply(packed, reservations);
-    let reservations = replay_reservations.as_slice();
     let PackedPhaseGraph { mut all_nodes, safe_packed, group_ctxs } = packed;
 
     // Template replay can regroup nodes after phase-boundary insertion. Export
@@ -2525,23 +2521,6 @@ pub fn place_packed_phases(
             ..Default::default()
         };
         let mut result = placer::anneal_with_config(&problem, &config);
-        if let Some(seed) = &replay_positions {
-            let mut state=placer::PlacementState::new(); let mut occupied=HashSet::new();
-            for (&global,&local) in &old_to_new {
-                let &(r,c)=seed.get(&global).expect("template missing position");
-                assert!(occupied.insert((r,c)),"template overlapping phase positions");
-                if let Some(p)=config.fixed_positions.get(&local) {assert_eq!(*p,(r,c),"template moved carried anchor");}
-                else {
-                    assert_eq!(phase_fabric.tile_type_at(r,c),groups[global].tile_type,"template tile mismatch");
-                    if let Some(owner)=groups[global].chiplet_placement {
-                        let chip=phase_fabric.chiplet_at((r,c));
-                        assert_eq!(chip,(owner.shard as usize / owner.grid_cols as usize,owner.shard as usize % owner.grid_cols as usize),"template changed owner");
-                    }
-                }
-                state.place(local,r,c);
-            }
-            result.state=state.clone(); result.initial_state=state;
-        }
 
         // These endpoints are not movable native groups, but their routed
         // traffic must remain visible to audits and placement visualizations.
