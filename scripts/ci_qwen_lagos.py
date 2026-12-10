@@ -31,6 +31,7 @@ def ensure_step_tl_protos() -> None:
     subprocess.run(
         [
             "protoc",
+            "--experimental_allow_proto3_optional",
             f"--python_out={proto_out}",
             "graph.proto",
             "ops.proto",
