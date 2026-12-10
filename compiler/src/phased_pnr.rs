@@ -500,10 +500,6 @@ fn classify_context_crossings(
                 CrossingKind::NeedsPmu
             };
 
-            if std::env::var("HWSIM_DEBUG_CROSSINGS").is_ok() {
-                debug_crossing(all_nodes, safe_packed, &ch_to_prod, prod_group, cons_group,
-                    prod_ctx, cons_ctx, cons_idx, ch, kind);
-            }
             crossings.push(ContextCrossing {
                 prod_idx, cons_idx, ch, prod_group, cons_group, prod_ctx, cons_ctx, kind,
             });
@@ -597,9 +593,6 @@ fn plan_upstream_splices(
 ) -> Vec<Option<UpstreamSplice>> {
     use crate::compiler::graph::nodes::Bufferize;
 
-    if std::env::var("HWSIM_NO_UPSTREAM_BARRIER_SPLICE").is_ok() {
-        return vec![None; crossings.len()];
-    }
 
     let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
     let mut ch_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
@@ -942,7 +935,6 @@ fn reuse_boundary_pmu_slots(
         // Never consume a different owner's stage or a differently timed host.
         let mut hosts: Vec<_> = (0..count).filter(|&g| !boundary_set.contains(&g)
             && packed.group_ctxs[g] == packed.group_ctxs[source] && owners[g] == owners[source]
-            && !(packed.group_ctxs[source]==999 && std::env::var_os("HWSIM_EARLY_CONSTANT_READERS").is_some() && types[g]==TileType::IO)
             && spans[g].0 == spans[source].0
             && packed.safe_packed[g].2.iter().filter(|&&t| t == NodeType::PMU).count()
                 > packed.safe_packed[g].1.iter().filter(|&&n|
@@ -1909,18 +1901,7 @@ fn phase_concat_with_policy(
 
     // Explicitly target one closed, inserted boundary (not an existing PMU's
     // possibly exposed references). Select a stable source/consumer node pair.
-    let mmu_crossing = std::env::var("HWSIM_BOUNDARY_MMU_CONTEXT").ok().map(|value| {
-        let context: usize = value.parse().expect("HWSIM_BOUNDARY_MMU_CONTEXT must be a context index");
-        let mut candidates: Vec<_> = crossings.iter().enumerate()
-            .filter(|(ci,c)| c.cons_ctx == context && c.kind == CrossingKind::NeedsPmu
-                && upstream_splices[*ci].is_none())
-            .map(|(ci,c)| (packed.all_nodes[c.prod_idx].get_id(), packed.all_nodes[c.cons_idx].get_id(), ci))
-            .collect();
-        candidates.sort_unstable();
-        let &(producer, consumer, ci) = candidates.first().expect("no direct inserted boundary eligible for MMU hand placement");
-        eprintln!("Boundary MMU hand placement: context={} crossing={} producer_node={} consumer_node={}", context, ci, producer, consumer);
-        ci
-    });
+    let mmu_crossing: Option<usize> = None;
 
     let (final_phases, mut reservations, splice_order) =
         match plan_phases_with_boundary_host(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity, exact, mmu_crossing) {
@@ -1936,113 +1917,6 @@ fn phase_concat_with_policy(
     // then packed 11 -> 4, so a crossing whose endpoints land in the SAME final
     // phase does not need a release-on-end-token hold at all -- and such a hold
     // is exactly what creates the fan-out cycle that wedges this layer.
-    if std::env::var("HWSIM_DEBUG_SPLICES").is_ok() {
-        let phase_of_ctx: HashMap<usize, usize> = final_phases.iter().enumerate()
-            .flat_map(|(pi, ph)| ph.group_ids.iter().map(move |&c| (c as usize, pi)))
-            .collect();
-        for &ci in &splice_order {
-            let c = &crossings[ci];
-            let pp = phase_of_ctx.get(&c.prod_ctx);
-            let cp = phase_of_ctx.get(&c.cons_ctx);
-            let same = matches!((pp, cp), (Some(a), Some(b)) if a == b);
-            // [T1] VOLUME. A spliced barrier is rank-15 (release-on-end-token):
-            // it must hold the producer's ENTIRE stream on ONE PMU. On-chip
-            // capacity is SETS(128) * FRAMES_PER_SET(8) = 1024 entries. If the
-            // crossing carries more tiles than that, the barrier can never
-            // release -- it fills, backpressures its producer, and the end
-            // token it is waiting for can never be produced. Measured
-            // fingerprint: `sets_free` near 0 with `served` << `stored_on`.
-            const PMU_ON_CHIP_ENTRIES: usize = 128 * 8;
-            let shape = packed.all_nodes[c.prod_idx].get_meta().out_shape.clone();
-            let (shape_str, vol) = match &shape {
-                None => ("<none>".to_string(), None),
-                Some(dims) => {
-                    let txt = dims.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("x");
-                    let mut prod: Option<usize> = Some(1);
-                    for d in dims {
-                        match d {
-                            crate::compiler::graph::tile::SymTileDim::Static(v) => {
-                                prod = prod.map(|p| p * v);
-                            }
-                            _ => { prod = None; }
-                        }
-                    }
-                    (txt, prod)
-                }
-            };
-            let verdict = match vol {
-                Some(v) if v > PMU_ON_CHIP_ENTRIES =>
-                    format!("   <== OVERFLOWS: {} tiles > {} entries on one PMU", v, PMU_ON_CHIP_ENTRIES),
-                Some(v) => format!("   (fits: {} <= {})", v, PMU_ON_CHIP_ENTRIES),
-                None => "   (dynamic extent -- volume unknown at compile time)".to_string(),
-            };
-            let kind_of = |n: &Box<dyn Node>| -> String {
-                let dbg = format!("{:?}", n);
-                dbg.split([' ', '{']).next().unwrap_or("?").to_string()
-            };
-            eprintln!(
-                "[T1 splice] prod_ctx={} (phase {:?}) -> cons_ctx={} (phase {:?}) kind={:?} same_final_phase={} prod={}#{} -> cons={} out_shape={}{}{}",
-                c.prod_ctx, pp, c.cons_ctx, cp, c.kind, same,
-                kind_of(&packed.all_nodes[c.prod_idx]),
-                packed.all_nodes[c.prod_idx].get_id(),
-                kind_of(&packed.all_nodes[c.cons_idx]),
-                shape_str, verdict,
-                if same { "   <== SPURIOUS: no phase boundary crossed" } else { "" },
-            );
-            // [T1] For the unknown-volume cases, dump the producer's full
-            // config and its upstream shape: the volume a rank-15 barrier must
-            // hold is what decides whether this crossing is placeable at all.
-            if vol.is_none() {
-                let dbg = format!("{:?}", packed.all_nodes[c.prod_idx]);
-                eprintln!("[T1 splice]   prod#{} full = {}", packed.all_nodes[c.prod_idx].get_id(),
-                          &dbg[..dbg.len().min(600)]);
-                let ins = packed.all_nodes[c.prod_idx].get_inputs();
-                let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
-                for (i, n) in packed.all_nodes.iter().enumerate() {
-                    for o in n.get_outputs() { ch_prod.insert(o, i); }
-                }
-                // Walk UP until a node with a populated out_shape is found:
-                // that is the last point where the volume was known, and the
-                // chain from there to here is what dropped it.
-                let mut frontier: Vec<usize> = ins.iter()
-                    .filter_map(|ich| ch_prod.get(ich).copied()).collect();
-                let mut seen: std::collections::HashSet<usize> = frontier.iter().copied().collect();
-                let mut depth = 0usize;
-                while !frontier.is_empty() && depth < 12 {
-                    let mut next: Vec<usize> = Vec::new();
-                    for &up in &frontier {
-                        let n = &packed.all_nodes[up];
-                        match n.get_meta().out_shape.as_ref() {
-                            Some(d) => {
-                                let txt = d.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("x");
-                                let mut prod: Option<usize> = Some(1);
-                                for dd in d {
-                                    match dd {
-                                        crate::compiler::graph::tile::SymTileDim::Static(v) =>
-                                            prod = prod.map(|q| q * v),
-                                        _ => prod = None,
-                                    }
-                                }
-                                eprintln!("[T1 splice]     ^{} {}#{} out_shape={} (tiles={:?})  <== LAST KNOWN",
-                                          depth, kind_of(n), n.get_id(), txt, prod);
-                            }
-                            None => {
-                                eprintln!("[T1 splice]     ^{} {}#{} out_shape=<none>",
-                                          depth, kind_of(n), n.get_id());
-                                for ich2 in n.get_inputs() {
-                                    if let Some(&u2) = ch_prod.get(&ich2) {
-                                        if seen.insert(u2) { next.push(u2); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    frontier = next;
-                    depth += 1;
-                }
-            }
-        }
-    }
 
     // [T1] CAPACITY GUARD. A rank-15 barrier holds the producer's whole stream
     // on ONE PMU. If that stream exceeds the PMU's on-chip tile capacity the
@@ -2143,10 +2017,6 @@ fn phase_concat_with_policy(
              Set HWSIM_STRICT_BARRIER_CAPACITY=1 to make this a hard error.",
             over.len(), splice_order.len(),
         );
-        if std::env::var("HWSIM_STRICT_BARRIER_CAPACITY").is_ok() {
-            eprintln!("[T1] HWSIM_STRICT_BARRIER_CAPACITY set -- refusing to emit a config that cannot drain.");
-            std::process::exit(1);
-        }
     }
 
     let mut boundary_groups = Vec::new();
@@ -2177,50 +2047,6 @@ fn phase_concat_with_policy(
     // stalled mid-walk with every internal gate open. Gate the siblings too, so
     // both operands are buffered and released together.
     let mut sibling_spliced = 0usize;
-    if std::env::var("HWSIM_GATE_SIBLING_OPERANDS").is_ok() {
-        // Consumers that just received a barrier, and the channel each barrier
-        // now feeds them on (so we do not re-gate the barrier's own output).
-        let barriered: Vec<usize> =
-            splice_order.iter().map(|&ci| crossings[ci].cons_idx).collect();
-
-        for cons_idx in barriered {
-            // Only 2-operand Maps: that is the anti-pattern. Anything with one
-            // input cannot exhibit it.
-            let is_two_input_map = packed.all_nodes[cons_idx]
-                .as_any()
-                .downcast_ref::<crate::compiler::graph::nodes::Map>()
-                .map(|m| m.inputs.len() >= 2)
-                .unwrap_or(false);
-            if !is_two_input_map { continue; }
-
-            let ctx = packed.all_nodes[cons_idx].get_meta().context.unwrap_or(0);
-            let inputs = packed.all_nodes[cons_idx].get_inputs();
-
-            // Producer map has to be rebuilt: the splice loop added nodes.
-            let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-            for (idx, node) in packed.all_nodes.iter().enumerate() {
-                for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
-            }
-
-            for ch in inputs {
-                let Some(&prod_idx) = ch_to_prod.get(&ch) else { continue };
-                // Already a barrier (either the one just spliced, or a
-                // pre-existing rank-15 hold)? Then this operand is gated.
-                let already_barrier = packed.all_nodes[prod_idx]
-                    .as_any()
-                    .downcast_ref::<crate::compiler::graph::nodes::Bufferize>()
-                    .map(|b| b.rank == 15)
-                    .unwrap_or(false);
-                if already_barrier { continue; }
-
-                splice_barrier_on_edge(
-                    &mut packed.all_nodes, &mut packed.safe_packed,
-                    &mut packed.group_ctxs, cons_idx, ch, ctx,
-                );
-                sibling_spliced += 1;
-            }
-        }
-    }
 
     // [T1] FAN-OUT SIBLING RULE. The deadlock is not about phase crossings at
     // all -- it is about a fan-out with mixed absorbency, inside ONE phase:
@@ -2276,200 +2102,9 @@ fn phase_concat_with_policy(
     // the edge is severed, 0 discards), pre-downtile insertion (the packer
     // groups the 4-channel node with neighbours and port assignment panics
     // with "out-degree 5 exceeds usable_ports=4").
-    if std::env::var("HWSIM_BUFFER_SCAN_FOLD").is_ok() {
-        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-        for (idx, node) in packed.all_nodes.iter().enumerate() {
-            for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
-        }
-        let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
-        for m in 0..packed.all_nodes.len() {
-            let Some(map) = packed.all_nodes[m].as_any()
-                .downcast_ref::<crate::compiler::graph::nodes::Map>() else { continue };
-            if map.st_from_input != Some(1) { continue; }
-            if map.inputs.len() != 2 { continue; }
-            // Only the RESCALE folds: scan_l and scan_o combine the carried
-            // state with `rescale` via Mul. scan_m's fold is Max, and the
-            // second folds (Add) take rowsum/pv, not rescale. Without this
-            // filter the pass finds 7 candidates and spends the one free PMU
-            // slot on the wrong edge.
-            let fdesc = format!("{:?}", map.func);
-            if !fdesc.contains("Mul") { continue; }
-            let ch = map.inputs[1];                       // the streamed operand
-            // skip if that edge is already produced by a Bufferize
-            if let Some(&prod) = ch_to_prod.get(&ch) {
-                if packed.all_nodes[prod].as_any()
-                    .downcast_ref::<crate::compiler::graph::nodes::Bufferize>().is_some() { continue; }
-            }
-            let ctx = packed.all_nodes[m].get_meta().context.unwrap_or(0);
-            todo.push((m, ch, ctx));
-        }
-        todo.sort(); todo.dedup();
-        eprintln!("[scan-fold] {} Scan-fold streamed operand(s) to buffer", todo.len());
-        if std::env::var("HWSIM_SCAN_FOLD_DIAG").is_ok() {
-            for (cons, ch, _ctx) in todo.iter() {
-                let prod = ch_to_prod.get(ch).copied();
-                for (label, who) in [("consumer", Some(*cons)), ("producer", prod)] {
-                    let Some(w) = who else { continue };
-                    let Some(gid) = packed.safe_packed.iter()
-                        .position(|(_, nids, _)| nids.contains(&w)) else { continue };
-                    let tpl: Vec<String> = packed.safe_packed[gid].2.iter()
-                        .map(|t| format!("{:?}", t)).collect();
-                    let members: Vec<String> = packed.safe_packed[gid].1.iter()
-                        .map(|&nid| format!("{:?}", node_to_nodetype(&packed.all_nodes[nid])))
-                        .collect();
-                    eprintln!("[scan-fold-diag] {label} node {w} -> group {gid} \n\
-                               [scan-fold-diag]    template: {tpl:?}\n\
-                               [scan-fold-diag]    members : {members:?}");
-                }
-            }
-        }
-        let mut ok = 0usize;
-        for (cons, ch, ctx) in todo {
-            let gid = splice_passthrough_pmu_on_edge(
-                &mut packed.all_nodes, &mut packed.safe_packed,
-                &mut packed.group_ctxs, cons, ch, ctx,
-            );
-            eprintln!("[scan-fold] passthrough Bufferize spliced for consumer {cons} in NEW group {gid} (ctx {ctx})");
-            ok += 1;
-        }
-        eprintln!("[scan-fold] {ok} placed in fresh single-node PMU group(s)");
-    }
 
-    if std::env::var("HWSIM_BUFFER_RECONVERGENT").is_ok() {
-        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-        for (idx, node) in packed.all_nodes.iter().enumerate() {
-            for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
-        }
-        // Ancestors of a node, with hop distance, bounded.
-        let ancestors = |start: usize, nodes: &Vec<Box<dyn Node>>| -> HashMap<usize, usize> {
-            let mut d: HashMap<usize, usize> = HashMap::new();
-            let mut q = vec![(start, 0usize)];
-            while let Some((n, k)) = q.pop() {
-                if k > 8 { continue; }
-                if let Some(&prev) = d.get(&n) { if prev <= k { continue; } }
-                d.insert(n, k);
-                for ich in nodes[n].get_inputs() {
-                    if let Some(&p) = ch_to_prod.get(&ich) { q.push((p, k + 1)); }
-                }
-            }
-            d
-        };
-
-        let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
-        for m in 0..packed.all_nodes.len() {
-            let two_in = packed.all_nodes[m].as_any()
-                .downcast_ref::<crate::compiler::graph::nodes::Map>()
-                .map(|x| x.inputs.len() == 2).unwrap_or(false);
-            if !two_in { continue; }
-            let ins = packed.all_nodes[m].get_inputs();
-            if ins.len() != 2 { continue; }
-            let (Some(&p0), Some(&p1)) = (ch_to_prod.get(&ins[0]), ch_to_prod.get(&ins[1])) else { continue };
-            let a0 = ancestors(p0, &packed.all_nodes);
-            let a1 = ancestors(p1, &packed.all_nodes);
-            // Reconvergence: a common ancestor, reached at DIFFERENT depths.
-            let mut best: Option<(usize, usize, usize)> = None; // (depth_gap, shallow_side, _)
-            for (&n, &d0) in a0.iter() {
-                if let Some(&d1) = a1.get(&n) {
-                    if d0 == d1 { continue; }
-                    let gap = d0.abs_diff(d1);
-                    if best.map(|(g, _, _)| gap > g).unwrap_or(true) {
-                        best = Some((gap, if d0 < d1 { 0 } else { 1 }, n));
-                    }
-                }
-            }
-            let Some((gap, shallow, _)) = best else { continue };
-            if gap < 2 { continue; }               // only genuinely unequal paths
-            let ch = ins[shallow];
-            // Already buffered by a PMU on that edge? then nothing to do.
-            let prod = if shallow == 0 { p0 } else { p1 };
-            let already = packed.all_nodes[prod].as_any()
-                .downcast_ref::<crate::compiler::graph::nodes::Bufferize>().is_some();
-            if already { continue; }
-            let ctx = packed.all_nodes[m].get_meta().context
-                .or(packed.all_nodes[prod].get_meta().context).unwrap_or(0);
-            todo.push((m, ch, ctx));
-        }
-        todo.sort(); todo.dedup();
-        eprintln!("[T1] reconvergent fan-out: {} edge(s) to buffer", todo.len());
-        let mut in_place = 0usize;
-        let mut skipped = 0usize;
-        for (cons, ch, ctx) in todo {
-            // rank 2, not 15: this is an elastic buffer so the fast operand has
-            // somewhere to sit while the reducing path accumulates. A
-            // release-on-end-token hold here would be both overkill and a new
-            // ordering constraint.
-            if buffer_edge_in_place(&mut packed.all_nodes, &mut packed.safe_packed, cons, ch, ctx, 2) {
-                in_place += 1;
-                reconv_spliced += 1;
-            } else {
-                // No free PMU slot. Adding a tile is what overflowed the fabric
-                // (39 needed vs 32), so skip and report rather than fail to place.
-                skipped += 1;
-            }
-        }
-        eprintln!("[T1] reconvergent buffering: {} placed in free PMU slots, {} skipped (no slot)",
-                  in_place, skipped);
-    }
 
     let mut fanout_spliced = 0usize;
-    if std::env::var("HWSIM_GATE_FANOUT_SIBLINGS").is_ok() {
-        // Snapshot the ORIGINAL barriers once. Gating adds barriers, and
-        // iterating over those cascades (measured: 65 splices, runaway) --
-        // the cycle we are breaking only involves barriers that already exist.
-        let orig_barriers: Vec<usize> = (0..packed.all_nodes.len())
-            .filter(|&i| packed.all_nodes[i].as_any()
-                .downcast_ref::<crate::compiler::graph::nodes::Bufferize>()
-                .map(|b| b.rank == 15).unwrap_or(false))
-            .collect();
-
-        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-        for (idx, node) in packed.all_nodes.iter().enumerate() {
-            for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
-        }
-        let mut ch_to_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
-        for (idx, node) in packed.all_nodes.iter().enumerate() {
-            for ich in node.get_inputs() { ch_to_cons.entry(ich).or_default().push(idx); }
-        }
-
-        // Only gate a sibling branch when its consumer is TRANSITIVELY
-        // DOWNSTREAM of the barrier. That is the actual cycle: the consumer
-        // needs something the barrier will only release after the producer's
-        // stream ends, while itself refusing that producer's stream. Gating
-        // every sibling of every barrier is far too broad.
-        let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
-        for &bidx in &orig_barriers {
-            let mut reach: std::collections::HashSet<usize> = std::collections::HashSet::new();
-            let mut stack: Vec<usize> = vec![bidx];
-            while let Some(n) = stack.pop() {
-                if !reach.insert(n) { continue; }
-                if reach.len() > 4096 { break; }
-                for och in packed.all_nodes[n].get_outputs() {
-                    for &c in ch_to_cons.get(&och).into_iter().flatten() { stack.push(c); }
-                }
-            }
-            for ch_b in packed.all_nodes[bidx].get_inputs() {
-                let Some(&prod) = ch_to_prod.get(&ch_b) else { continue };
-                for ch_o in packed.all_nodes[prod].get_outputs() {
-                    if ch_o == ch_b { continue; }
-                    for &cons in ch_to_cons.get(&ch_o).into_iter().flatten() {
-                        if orig_barriers.contains(&cons) { continue; }
-                        if !reach.contains(&cons) { continue; }   // no cycle -> leave alone
-                        let ctx = packed.all_nodes[cons].get_meta().context
-                            .or(packed.all_nodes[prod].get_meta().context).unwrap_or(0);
-                        todo.push((cons, ch_o, ctx));
-                    }
-                }
-            }
-        }
-        todo.sort(); todo.dedup();
-        for (cons, ch, ctx) in todo {
-            splice_barrier_on_edge(
-                &mut packed.all_nodes, &mut packed.safe_packed,
-                &mut packed.group_ctxs, cons, ch, ctx,
-            );
-            fanout_spliced += 1;
-        }
-    }
 
     println!(
         "[auto-split] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
@@ -2673,50 +2308,8 @@ pub fn place_packed_phases(
             serde_json::to_string_pretty(&details).unwrap()).unwrap();
     }
 
-    if let Some(path)=std::env::var_os("HWSIM_EXPORT_CHANNEL_PORTS") {
-        use crate::compiler::passes::port_assignment;
-        let ports=port_assignment::assign_ports(&all_nodes,&safe_packed,4);
-        let mut owner=HashMap::new(); let mut stage=HashMap::new();
-        for (g,(_,ids,nts)) in safe_packed.iter().enumerate() {
-            for (i,n) in port_assignment::canonical_stage_order(&all_nodes,ids,nts).into_iter().enumerate() {
-                owner.insert(n,g);stage.insert(n,i);
-            }
-        }
-        let consumers:HashMap<_,_>=all_nodes.iter().enumerate().flat_map(|(n,v)|v.get_inputs().into_iter().map(move |c|(c,n))).collect();
-        let mut rows=Vec::new();
-        for (n,node) in all_nodes.iter().enumerate() { for ch in node.get_outputs() {
-            if let (Some(&dst),Some(&(dg,port)))=(consumers.get(&ch),ports.ch_to_dst.get(&ch)) {
-                let sg=owner[&n];
-                if sg!=dg || (stage[&n]>=stage[&dst] && !crate::compiler::passes::port_assignment::is_comm(&safe_packed[sg].2)) {
-                    rows.push(serde_json::json!({"channel":format!("{ch:?}"),"producer_id":node.get_id(),"consumer_id":all_nodes[dst].get_id(),"src":sg,"dst":dg,"port":port,"context":node.get_meta().context}));
-                }
-            }
-        } }
-        std::fs::write(path,serde_json::to_vec_pretty(&rows).unwrap()).expect("channel-port export");
-        // Optional diagnostic graph uses compiler port identities, including
-        // internal packed edges; textual Debug parsing cannot infer these safely.
-        if let Some(path) = std::env::var_os("HWSIM_EXPORT_SCAN_GRAPH") {
-            let nodes: Vec<_> = all_nodes.iter().enumerate().map(|(n,node)| {
-                serde_json::json!({"index":n,"id":node.get_id(),"group":owner[&n],
-                    "stage":stage[&n],"context":node.get_meta().context,
-                    "operator":format!("{node:?}"),
-                    "inputs":node.get_inputs().iter().map(|c|format!("{c:?}")).collect::<Vec<_>>(),
-                    "outputs":node.get_outputs().iter().map(|c|format!("{c:?}")).collect::<Vec<_>>()})
-            }).collect();
-            let holds: Vec<_> = reservations.iter().map(|r|serde_json::json!({
-                "group":r.gid,"anneal_phase":r.anneal_phase,"hold_through_phase":r.hold_through_phase,
-                "tile_type":format!("{:?}",r.tile_type)})).collect();
-            let packed: Vec<_> = safe_packed.iter().enumerate().map(|(g,(template,ids,_))|
-                serde_json::json!({"group":g,"template":template,"nodes":ids})).collect();
-            std::fs::write(path,serde_json::to_vec_pretty(&serde_json::json!({
-                "nodes":nodes,"groups":packed,"reservations":holds})).unwrap()).expect("scan graph export");
-        }
-        if std::env::var_os("HWSIM_EXPORT_CHANNEL_PORTS_ONLY").is_some() { return; }
-    }
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
-    let scan_recurrences = if std::env::var("HWSIM_SCAN_PLACEMENT").as_deref() == Ok("1") {
-        placer::extract_scan_recurrences(&all_nodes, &safe_packed)
-    } else { Vec::new() };
+    let scan_recurrences: Vec<placer::ScanRecurrence> = Vec::new();
 
     let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -2739,28 +2332,6 @@ pub fn place_packed_phases(
 
     // Mandatory read-ahead sites are placed in phase zero and kept through
     // their consumer phase. Earlier QKV programs cannot occupy these IO tiles.
-    if let Ok(path)=std::env::var("HWSIM_IO_PREFETCH_EARLY_READERS") {
-        let required:HashSet<usize>=serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let mut found=HashSet::new();let mut early=Vec::new();
-        for (gid,(_,ids,types)) in safe_packed.iter().enumerate() {
-            for &n in ids {
-                if let Some(reader)=all_nodes[n].as_any().downcast_ref::<crate::compiler::graph::nodes::AddressReader>() {
-                    if !required.contains(&reader.file_path_id) {continue;}
-                    assert!(found.insert(reader.file_path_id));
-                    let end=ctx_to_phase[&group_ctxs[gid]];
-                    let ty=placer::node_type_to_tile_type(types);
-                    assert_eq!(ty,TileType::IO);
-                    hold.entry(gid).and_modify(|(a,h,_)|{*a=0;*h=(*h).max(end);})
-                        .or_insert((0,end,ty));
-                    early.push(serde_json::json!({"file_path_id":reader.file_path_id,"group":gid,
-                        "anneal_phase":0,"hold_through_phase":end}));
-                }
-            }
-        }
-        assert_eq!(found,required,"missing early prefetch reservations");
-        std::fs::write(format!("{out_dir}/early-prefetch-reservations.json"),
-            serde_json::to_string_pretty(&early).unwrap()).unwrap();
-    }
 
     let group_phase: Vec<usize> = group_ctxs
         .iter()
@@ -2860,7 +2431,7 @@ pub fn place_packed_phases(
             .map(|(new_id, &old_id)| (old_id, new_id))
             .collect();
 
-        let include_carry = carry_traffic_enabled(std::env::var("HWSIM_PLACER_CARRY_TRAFFIC").ok().as_deref());
+        let include_carry = false;
         let mut fixed_positions = HashMap::new();
         if include_carry {
             let mut fixed: Vec<_> = reserved_only.iter().copied().collect();
@@ -2981,7 +2552,7 @@ pub fn place_packed_phases(
 
         // Scan selection follows explicit context IDs too, including auto-derived
         // color phases. A presentation name must not silently disable refinement.
-        if scan_refinement_enabled_for_phase(ph, std::env::var("HWSIM_SCAN_CONTEXTS").ok().as_deref()) {
+        if false && scan_refinement_enabled_for_phase(ph, None) {
             let mut scan_config=config;
             for &g in hold.keys() { if let Some(&local)=old_to_new.get(&g) {
                 scan_config.fixed_positions.insert(local,result.state.pos[&local]);
