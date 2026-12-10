@@ -176,13 +176,14 @@ def run_bluesim_ooc(program: str, out_dir: Path, timeout: int, threads: int, env
     export_env = env.copy()
     export_env["HWSIM_DFSIM_BACKEND"] = "bluesim"
     export_env["HWSIM_OPERATOR_DIR"] = str(ooc_dir)
-    # pnr exports graph.json + OperatorConfigs.bsv before invoking run.py; ignore
-    # non-zero exit if run.py rejects real-tensor-io on dynamic random loads.
-    run_cmd(
+    export_env["HWSIM_OPERATOR_EXPORT_ONLY"] = "1"
+    rc, _ = run_cmd(
         [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(hwsim_dir), "--dfsim-only"],
         env=export_env,
         timeout=timeout,
     )
+    if rc != 0:
+        raise RuntimeError(f"pnr operator export failed with exit code {rc}")
     graph_json = ooc_dir / "graph.json"
     if not graph_json.is_file():
         raise RuntimeError(f"pnr did not emit {graph_json}")
