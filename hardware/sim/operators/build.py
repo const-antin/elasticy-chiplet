@@ -42,14 +42,19 @@ def common(build, scalar_bits=4, pmu_sets=128, source_root=None):
             '-p', ':'.join(['+', str(build), *paths])]
 
 
-def run(cmd, log, **kwargs):
-    subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, env=dict(os.environ, LC_ALL="C"), **kwargs)
+def run(cmd, log, env_extra=None, **kwargs):
+    env = dict(os.environ, LC_ALL="C")
+    if env_extra: env.update(env_extra)
+    subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, env=env, **kwargs)
 
 
 def build_operator(kind, scalar_bits=4, pmu_sets=128):
     wrapper = source(kind)
     source_root = Path(os.environ.get('ELASTICY_SHARED_PMU_SOURCE', str(ELASTICY))) if kind == 'IOPrefetch' else ELASTICY
-    bsc, cxx = tool('bsc'), tool('c++')
+    bsc = tool('bsc')
+    cxx_pref = os.environ.get('CXX') or shutil.which('clang++') or 'c++'
+    cxx = str(Path(shutil.which(cxx_pref) or tool('c++')).resolve())
+    is_clang = 'clang' in Path(cxx).name
     files = [ROOT/'bridge.cpp', ROOT/'build.py',
              ELASTICY/'sim/dam/node/native/stackfix.c']
     files += sorted((source_root/'src').rglob('*.bsv'))
@@ -58,7 +63,7 @@ def build_operator(kind, scalar_bits=4, pmu_sets=128):
                     platform=platform.platform(),
                     compiler=subprocess.check_output([bsc, '-v'], text=True),
                     cxx_version=subprocess.check_output([cxx, '--version'], text=True),
-                    files={str(p):digest(p) for p in files})
+                    files={str(p.relative_to(source_root) if p.is_relative_to(source_root) else p.relative_to(ELASTICY)):digest(p) for p in files})
     if os.environ.get('DAM_PIPELINE_ALUS') == '1':
         identity['pipeline_alus'] = True
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -80,7 +85,8 @@ def build_operator(kind, scalar_bits=4, pmu_sets=128):
             with (build/'build.log').open('w') as log:
                 run([bsc, *flags, '-u', '-aggressive-conditions', '-g', 'mkOperator', str(build/'Operator.bsv')], log, cwd=build)
                 run([cxx, '-std=c++17', '-O2', '-fPIC', '-c', str(ROOT/'bridge.cpp'), '-o', 'bridge.o'], log, cwd=build)
-                run([bsc, *flags, '-e', 'mkOperator', '-o', 'operator', '-parallel-sim-link', '4', '-Xc++', '-O2', 'bridge.o'], log, cwd=build)
+                cxx_flags = ['-Xc++', '-O2'] + (['-Xc++', '-fbracket-depth=4096', '-Xc++', '-fno-strict-aliasing'] if is_clang else [])
+                run([bsc, *flags, '-e', 'mkOperator', '-o', 'operator', '-parallel-sim-link', '4', *cxx_flags, 'bridge.o'], log, env_extra={'CXX': cxx}, cwd=build)
                 helper = 'stackfix.dylib' if platform.system()=='Darwin' else 'stackfix.so'
                 extra = ['-arch','arm64e','-arch','arm64'] if platform.system()=='Darwin' and platform.machine()=='arm64' else []
                 run([tool('cc'), '-shared', '-fPIC', *extra, str(ELASTICY/'sim/dam/node/native/stackfix.c'), '-o', str(build/helper), '-lpthread', *([] if platform.system()=='Darwin' else ['-ldl'])], log)
