@@ -161,7 +161,7 @@ V_RTL_DIR ?= $(V_BUILD_DIR)/rtl
 BIN_DIR ?= $(BUILD_ROOT)/bin/$(MEMORY_BACKEND)_$(MEMORY_BUILD_KEY)
 BUILD_DIR ?= $(B_SIM_BUILD_DIR)
 
-B_SIM_DIRS = -simdir $(B_SIM_BUILD_DIR) -bdir $(B_SIM_BUILD_DIR) -info-dir $(B_SIM_BUILD_DIR)
+B_SIM_DIRS = -simdir "$(B_SIM_BUILD_DIR)" -bdir "$(B_SIM_BUILD_DIR)" -info-dir "$(B_SIM_BUILD_DIR)"
 B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
 
 # BDPI objects and flags (must be after build directories are defined)
@@ -191,22 +191,22 @@ BSC_SINGLE = bsc -Xcpp -Wno-invalid-pp-token -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS
 
 .PHONY: b_compile
 b_compile:
-	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
-	@BSC_DEFS='$(BSC_DEFS)' python3 $(RESOURCES_DIR)/validate_program.py $(TOPFILE)
+	mkdir -p "$(B_SIM_BUILD_DIR)" "$(BIN_DIR)"
+	@BSC_DEFS='$(BSC_DEFS)' python3 "$(RESOURCES_DIR)/validate_program.py" "$(TOPFILE)"
 	@echo "=== Generating dependency graph ==="
-	@BSC_DEFS='$(BSC_DEFS)' BSC_PATHS='$(BSC_PATHS)' python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src test --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
+	@BSC_DEFS='$(BSC_DEFS)' BSC_PATHS='$(BSC_PATHS)' python3 "$(RESOURCES_DIR)/gen_bsv_deps.py" "$(B_SIM_BUILD_DIR)" "$(TOPFILE)" src test --top $(TOPMODULE) > "$(B_SIM_BUILD_DIR)/bsv_deps.mk"
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
 	@echo "=== Compiling with dependency-aware parallelism ==="
-	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_SINGLE)' all
+	@$(MAKE) -j$(NPROC) -f "$(B_SIM_BUILD_DIR)/bsv_deps.mk" 'BSC_CMD=$(BSC_SINGLE)' all
 	@echo "=== Top-level: $(TOPMODULE) ==="
-	$(BSC_BASE) -g $(TOPMODULE) $(TOPFILE)
+	$(BSC_BASE) -g $(TOPMODULE) "$(TOPFILE)"
 	@echo "Compiling finished"
 
 .PHONY: b_compile_mono
 b_compile_mono:
-	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
+	mkdir -p "$(B_SIM_BUILD_DIR)" "$(BIN_DIR)"
 	@echo Compiling for Bluesim ...
-	bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
+	bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) "$(TOPFILE)"
 	@echo Compiling for Bluesim finished
 
 BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
@@ -214,7 +214,7 @@ BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
 .PHONY: b_link
 b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
-	CXX="$(BSC_CXX_WRAPPER)" bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
+	CXX="$(BSC_CXX_WRAPPER)" bsc -e $(TOPMODULE) -sim -o "$(B_SIM_EXE)" $(B_SIM_DIRS) \
 	    $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BSC_LD_OBJS)
 	@# On some setups bsc writes the launcher to -o, but the .so to CWD.
 	@# Ensure the runtime-shared object sits next to the launcher in $(BIN_DIR).
@@ -290,7 +290,7 @@ time-build:
 # ================================================================
 # Verilog
 # ================================================================
-V_DIRS = -vdir $(V_RTL_DIR) -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
+V_DIRS = -vdir "$(V_RTL_DIR)" -bdir "$(V_BUILD_DIR)" -info-dir "$(V_BUILD_DIR)"
 V_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_v_sim
 
 # Verilog sim also needs the BDPI/DPI C objects linked (e.g. for `import "BDPI" ...`),
@@ -320,21 +320,21 @@ v_all: v_compile v_link v_sim
 
 .PHONY: v_compile
 v_compile:
-	mkdir -p $(V_BUILD_DIR) $(V_RTL_DIR) $(BIN_DIR)
+	mkdir -p "$(V_BUILD_DIR)" "$(V_RTL_DIR)" "$(BIN_DIR)"
 	@echo Compiling for Verilog ...
-	bsc -u -verilog $(V_DIRS) $(BSC_VERILOG_FLAGS) -use-dpi $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
+	bsc -u -verilog $(V_DIRS) $(BSC_VERILOG_FLAGS) -use-dpi $(BSC_PATHS) -g $(TOPMODULE) "$(TOPFILE)"
 	@echo Compiling for Verilog finished
 
 .PHONY: v_link
 v_link: $(V_DPI_OBJS)
 	@echo Linking for Verilog sim ...
-	bsc -e $(TOPMODULE) -verilog -use-dpi -o $(V_SIM_EXE) $(V_DIRS) -vsim $(V_SIM) $(V_VERILATOR_ARGS) $(V_VERILATOR_LDFLAGS) $(V_RTL_DIR)/$(TOPMODULE).v
+	bsc -e $(TOPMODULE) -verilog -use-dpi -o "$(V_SIM_EXE)" $(V_DIRS) -vsim $(V_SIM) $(V_VERILATOR_ARGS) $(V_VERILATOR_LDFLAGS) "$(V_RTL_DIR)/$(TOPMODULE).v"
 	@echo Linking for Verilog sim finished
 
 .PHONY: v_sim
 v_sim:
 	@echo Verilog simulation...
-	$(V_SIM_EXE)
+	"$(V_SIM_EXE)"
 	@echo Verilog simulation finished
 
 .PHONY: v_sim_vcd
