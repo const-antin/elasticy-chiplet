@@ -16,6 +16,7 @@ interface QueuedIOPrefetch;
     method Action start();
     interface Get#(PrefetchDescriptor) store_context;
     method Bool has_unissued();
+    method Bool request_is_ooo();
     interface Vector#(2,Put#(ChannelMessageBits)) triggers;
     method Maybe#(StreamID) trigger_owner();
     method Maybe#(LocalPortID) trigger_port0();
@@ -144,6 +145,7 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
     method Action start();engine.start;endmethod
     interface store_context=engine.store_context;
     method Bool has_unissued=engine.has_unissued;
+    method Bool request_is_ooo=engine.request_is_ooo;
     interface triggers=engine.triggers;
     method Maybe#(StreamID) trigger_owner=engine.trigger_owner;
     method Maybe#(LocalPortID) trigger_port0=engine.trigger_port0;

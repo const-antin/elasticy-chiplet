@@ -1190,8 +1190,8 @@ module mkMemoryUnitWithPoolPolicy#(
     end
 
 `ifdef IO_PMU_TRACE
-    Reg#(UInt#(32)) fifo_occupancy_snapshot <- mkReg(0);
-    rule trace_fifo_occupancy;fifo_occupancy_snapshot<=pmu.fifo_context.occupied_and_reserved;endrule
+    Reg#(UInt#(32)) fifo_occupancy_snapshot[2] <- mkCReg(2, 0);
+    rule trace_fifo_occupancy;fifo_occupancy_snapshot[0]<=pmu.fifo_context.occupied_and_reserved;endrule
 `endif
     Vector#(NUM_PORTS, Wire#(Bool)) w_fifo_input <- replicateM(mkDWire(False));
     for(Integer lane=0;lane<valueOf(NUM_PORTS);lane=lane+1) begin
@@ -1217,7 +1217,7 @@ module mkMemoryUnitWithPoolPolicy#(
             input_fifos[i].deq;
 `ifdef IO_PMU_TRACE
             let ticks<-$time;
-            $display("DB_STORE cycle=%0d config=%0d port=%0d end=%0d occupied=%0d",ticks/10,m.id.sid.id,i,pack(m.body==tagged Tag_EndToken),fifo_occupancy_snapshot);
+            $display("DB_STORE cycle=%0d config=%0d port=%0d end=%0d occupied=%0d",ticks/10,m.id.sid.id,i,pack(m.body==tagged Tag_EndToken),fifo_occupancy_snapshot[1]);
 `endif
             if(m.body==tagged Tag_EndToken) accepted_end=True;
         end
@@ -1739,7 +1739,7 @@ module mkMemoryUnitWithPoolPolicy#(
         method Action reservation_demand(Bool needed);pmu.fifo_context.reservation_demand(needed);endmethod
         method UInt#(32) available=pmu.fifo_context.available;
         method Action reserve();pmu.fifo_context.reserve;endmethod
-        method Action configure_input(GlobalPortID owner) if(!isValid(fifo_input_owner));
+        method Action configure_input(GlobalPortID owner);
             pmu.fifo_context.configure_input(owner);fifo_input_owner<=tagged Valid owner;
         endmethod
         method Action configure_output(GlobalPortID owner, Bool replay) if(!rg_pmu_config_pending);
