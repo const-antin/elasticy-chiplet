@@ -307,6 +307,27 @@ def run_placed_dam_n4(program: str, out_dir: Path, timeout: int, env: dict[str, 
     if rc != 0:
         raise RuntimeError(f"placed-dam-n4 place-and-route (-p) failed with exit code {rc}")
 
+    # Stage real metadata/selector .npy inputs as <id>.hex in step/ (data_dir)
+    # and mock bulk tensor reads/writes, matching bluesim-ooc --tensor-io mock.
+    import numpy as np
+    step_dir = out_dir / "step"
+    for src in sorted(step_dir.glob("*.npy")):
+        stem = src.stem
+        if stem.startswith("MetadataGen_"):
+            fid = stem.split("_", 1)[1]
+            data = np.load(src, allow_pickle=False)
+            values = (f"{int(v) & 0xffffffff:08x}" for v in data.ravel())
+            (step_dir / f"{fid}.hex").write_text("\n".join(values) + "\n")
+        elif stem.startswith("SelectGen_"):
+            fid = stem.split("_", 1)[1]
+            data = np.load(src, allow_pickle=False)
+            values = (
+                f"{sum((1 << i) for i, b in enumerate(row) if b):032x}"
+                for row in data.reshape(-1, data.shape[-1])
+            )
+            (step_dir / f"{fid}.hex").write_text("\n".join(values) + "\n")
+
+    dam_env = dict(env, DAM_MOCK_TENSOR_READS="1", DAM_MOCK_TENSOR_WRITES="1")
     cmd = [
         sys.executable,
         str(REPO_ROOT / "scripts" / "run_flow.py"),
@@ -325,7 +346,7 @@ def run_placed_dam_n4(program: str, out_dir: Path, timeout: int, env: dict[str, 
         "--out-dir",
         str(out_dir),
     ]
-    rc, output = run_cmd(cmd, env=env, timeout=timeout)
+    rc, output = run_cmd(cmd, env=dam_env, timeout=timeout)
     if rc != 0:
         raise RuntimeError(f"placed-dam-n4 elasticy (-e) failed with exit code {rc}")
 
