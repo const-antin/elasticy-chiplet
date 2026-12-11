@@ -454,7 +454,7 @@ pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], mut edge: ChannelID) -
 /// chunked scan. Must run pre-downtile, where `TakeLast -> Broadcast ->
 /// Scan` is still intact (the downtiler lowers `Scan` to its Select ring;
 /// `num_contexts` on the lowered Select is NOT a usable chunk marker, since
-/// sub-tile folding also multiplies it). The caller translates these
+/// physical tile folding also multiplies it). The caller translates these
 /// indices through the downtiler's node `mapping`, because the visitor
 /// rewires channel IDs even at parallel factor 1.
 pub(crate) fn chunked_takelast_indices(nodes: &[Box<dyn Node>]) -> Vec<usize> {
@@ -606,7 +606,7 @@ found.insert(acc.id);
                 continue;
             }
             // `AccumRetile` is the same reduction for a logical tile that spans
-            // several hw tiles (the decode layer's `o_glob`, [rows, head_dim]).
+            // several physical tiles (the decode layer's `o_glob`, [rows, head_dim]).
             // It carries the frontend `Accum.rank` too, but its lowering hardcodes
             // `accum_rank = 4` as a LITERAL, so `HWSIM_ACCUM_RANK` never reaches
             // it -- measured asymmetry: the layer's m_glob/l_glob flush at 3 while
@@ -937,7 +937,7 @@ pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
 }
 
 pub struct Downtiler<'a> {
-    hardware_tile_size: usize,
+    physical_tile_size: usize,
     #[allow(dead_code)]
     nodes: &'a Vec<Box<dyn Node>>,
     /// Maps original channel ID -> vec of parallel replicated channel IDs.
@@ -959,7 +959,7 @@ pub struct Downtiler<'a> {
     scan_invocations: HashMap<ChannelID, usize>,
     /// Output channels of `Literal` nodes (pre-downtile). `visit_scan` uses
     /// this to tell a Literal-fed `ctr` stream (whose burst count
-    /// `visit_literal` already scales by the state's sub-tile fold) apart
+    /// `visit_literal` already scales by the state's physical tile fold) apart
     /// from a dynamic one, which needs an explicit `RepeatStatic` xS so
     /// each of the S control contexts gets its own `ctr_max` tile.
     literal_outputs: HashSet<ChannelID>,
@@ -1149,10 +1149,10 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 ///   axes count as 1: a genuinely dynamic invocation count would need a real
 ///   trigger stream instead of a compile-time-constant `Counter`.
 /// * **The scan state's own tile fold** — [`Downtiler::scale_shape`] splits
-///   each logical tile into `fold_r * fold_c` hardware tiles and appends
+///   each logical tile into `fold_r * fold_c` physical tiles and appends
 ///   those axes *inside* the scanned one (`downtile`'s `extended` stamps
 ///   `pre_shape ++ fold_dims` as the post-downtile `out_shape`). Each
-///   hardware sub-tile of the running state is its own independent loop
+///   physical tile of the running state is its own independent loop
 ///   carry -- a `[32,1]` running-max column split into two `[16,1]` hardware
 ///   tiles covers two disjoint row ranges -- so each needs its own
 ///   invocation. Skipping this factor is what made a `Scan`'s output stream
@@ -1165,11 +1165,11 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 /// propagation never touches) gets 1: nothing there declares a stream to
 /// derive either factor from, and those graphs are all single-invocation.
 pub fn compute_scan_invocations(
-    nodes: &[Box<dyn Node>], hardware_tile_size: usize,
+    nodes: &[Box<dyn Node>], physical_tile_size: usize,
 ) -> HashMap<ChannelID, usize> {
     let fold = |dim: &SymTileDim| -> usize {
         match dim {
-            SymTileDim::Static(v) => (*v + hardware_tile_size - 1) / hardware_tile_size,
+            SymTileDim::Static(v) => (*v + physical_tile_size - 1) / physical_tile_size,
             SymTileDim::Dynamic(_) => 1,
         }
     };
@@ -1200,7 +1200,7 @@ pub fn compute_scan_invocations(
                     None => 1,
                 };
                 // Flash-decoding chunks are extra independent loop carries,
-                // exactly like state sub-tile folds: each consumes one
+                // exactly like state physical tile folds: each consumes one
                 // trigger + one `ctr_max` per outer invocation. Must match
                 // `visit_scan`'s `num_contexts` product.
                 (outer * tile_fold * scan.chunk_factor.max(1)).max(1)
@@ -1333,12 +1333,12 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 
 impl<'a> Downtiler<'a> {
     pub fn new(
-        hardware_tile_size: usize,
+        physical_tile_size: usize,
         nodes: &'a Vec<Box<dyn Node>>,
     ) -> Self {
         let token_channels = compute_token_channels(nodes);
         let select_channels = compute_select_channels(nodes);
-        let scan_invocations = compute_scan_invocations(nodes, hardware_tile_size);
+        let scan_invocations = compute_scan_invocations(nodes, physical_tile_size);
         let literal_outputs = nodes
             .iter()
             .filter_map(|n| n.as_any().downcast_ref::<nodes::Literal>())
@@ -1375,7 +1375,7 @@ impl<'a> Downtiler<'a> {
         let chunked_finals_repeats = chunked_finals_repeat_ids(nodes, &chunked_taps);
 
         Self {
-            hardware_tile_size,
+            physical_tile_size,
             nodes,
             channel_map: HashMap::new(),
             channel_par: HashMap::new(),
@@ -1430,24 +1430,24 @@ impl<'a> Downtiler<'a> {
         }
     }
 
-    /// Downtile all nodes in `graph` to `hardware_tile_size`.
+    /// Downtile all nodes in `graph` to `physical_tile_size`.
     /// Parallelism is represented explicitly in STeP rather than via a per-node factor.
     pub fn downtile(
         graph: Vec<Box<dyn Node>>,
-        hardware_tile_size: usize,
+        physical_tile_size: usize,
     ) -> Vec<Box<dyn Node>> {
-        Self::downtile_with_mapping(graph, hardware_tile_size).0
+        Self::downtile_with_mapping(graph, physical_tile_size).0
     }
 
     pub fn downtile_with_mapping(
         mut graph: Vec<Box<dyn Node>>,
-        hardware_tile_size: usize,
+        physical_tile_size: usize,
     ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
         resolve_binarymap_st_provenance(&mut graph);
         // Chunked-finals taps must be found BEFORE lowering: the walk needs
         // the intact `TakeLast -> Broadcast -> Scan` chain.
         let chunked_tl_idxs = chunked_takelast_indices(&graph);
-        let mut downtiler = Downtiler::new(hardware_tile_size, &graph);
+        let mut downtiler = Downtiler::new(physical_tile_size, &graph);
 
         for node in graph.iter() {
             if let Some(tile_size) = node.get_tile_size() {
@@ -1580,10 +1580,10 @@ impl<'a> Downtiler<'a> {
 
     /// Tiled input stream shape: \[Dn, ..., D0, LR, LC\] => \[Dn, ..., D0, LR // PR, LC // PC, PR, PC\]
     /// - LR means logical row, PR means physical row
-    /// - The inner two dimensions are the physical tiling dimensions (=self.hardware_tile_size)
+    /// - The inner two dimensions are the physical tiling dimensions (=self.physical_tile_size)
     ///
     /// Scalar input stream shape: [Dn, ..., D0, 1, 1] => [Dn, ..., D0, 1, 1, 1, 1]
-    /// - The inner two dimensions are not the hardware tile size as this can be processed through the scalar pipeline
+    /// - The inner two dimensions are not the physical tile size as this can be processed through the scalar pipeline
     fn scale_shape(&self, shape: &[SymTileDim]) -> Vec<SymTileDim> {
         let row_size = &shape[shape.len() - 1];
         let col_size = &shape[shape.len() - 2];
@@ -1594,23 +1594,23 @@ impl<'a> Downtiler<'a> {
                 SymTileDim::Static(val) => {
                     // Check constraints only for static dimensions
                     // assert!(
-                    //     *val >= self.hardware_tile_size && *val % self.hardware_tile_size == 0
+                    //     *val >= self.physical_tile_size && *val % self.physical_tile_size == 0
                     //         || *val == 1,
-                    //     "val: {} hardware_tile_size: {}",
+                    //     "val: {} physical_tile_size: {}",
                     //     val,
-                    //     self.hardware_tile_size
+                    //     self.physical_tile_size
                     // );
 
-                    let fold_dim = (*val + self.hardware_tile_size - 1) / self.hardware_tile_size;
-                    (SymTileDim::Static(fold_dim), self.hardware_tile_size)
+                    let fold_dim = (*val + self.physical_tile_size - 1) / self.physical_tile_size;
+                    (SymTileDim::Static(fold_dim), self.physical_tile_size)
                 }
                 SymTileDim::Dynamic(atom) => {
                     // If the tile is a dynamic size, we require the dynamic size will
                     // satisfy the conditions we checked for static dimensions
-                    let numerator = atom.clone() + self.hardware_tile_size - 1;
+                    let numerator = atom.clone() + self.physical_tile_size - 1;
                     (
-                        SymTileDim::Dynamic(numerator / self.hardware_tile_size),
-                        self.hardware_tile_size,
+                        SymTileDim::Dynamic(numerator / self.physical_tile_size),
+                        self.physical_tile_size,
                     )
                 }
             }
@@ -1632,11 +1632,11 @@ impl<'a> Downtiler<'a> {
 
     /// Exact PMU chunk length in physical tile entries. The two axes introduced
     /// by downtiling close a row at rank 1 and the logical tile at rank 2.
-    /// Never infer from the cropped hardware tile size or truncate an oversized
+    /// Never infer from the cropped physical tile size or truncate an oversized
     /// count: zero is reserved for "unknown" in the hardware configuration.
     fn bufferize_size_hint(&self, rank: usize, logical_tile: &[SymTileDim; 2]) -> Option<u16> {
         let [Static(rows), Static(cols)] = logical_tile else { return None };
-        let hw = self.hardware_tile_size;
+        let hw = self.physical_tile_size;
         if hw == 0 || *rows == 0 || *cols == 0 { return None; }
         let tile_rows = rows / hw + usize::from(rows % hw != 0);
         let tile_cols = cols / hw + usize::from(cols % hw != 0);
@@ -1763,16 +1763,16 @@ impl<'a> Downtiler<'a> {
         1
     }
 
-    /// Accept full hardware tiles and subtiles that divide a hardware tile.
-    /// Subtile lanes are padded by scale_shape; retiling retains the logical extent. Panics with a descriptive error if validation fails.
+    /// Accept full physical tiles and physical tiles that divide a physical tile.
+    /// Physical tile lanes are padded by scale_shape; retiling retains the logical extent. Panics with a descriptive error if validation fails.
     fn validate_tile_size(&self, tile_size: &[SymTileDim; 2], transformation_name: &str, source: &str) {
         for (dim_idx, dim) in tile_size.iter().enumerate() {
             if let SymTileDim::Static(size) = dim {
-                if *size == 0 || (*size % self.hardware_tile_size != 0 && self.hardware_tile_size % *size != 0) {
+                if *size == 0 || (*size % self.physical_tile_size != 0 && self.physical_tile_size % *size != 0) {
                     let dim_name = if dim_idx == 0 { "x" } else { "y" };
                     panic!(
-                        "downtiler does not support transformation {} for {} tile size {:?}: {} dimension {} neither divides nor is a multiple of hardware tile size {}",
-                        transformation_name, source, tile_size, dim_name, size, self.hardware_tile_size
+                        "downtiler does not support transformation {} for {} tile size {:?}: {} dimension {} neither divides nor is a multiple of physical tile size {}",
+                        transformation_name, source, tile_size, dim_name, size, self.physical_tile_size
                     );
                 }
             }
@@ -2221,24 +2221,24 @@ impl<'a> Downtiler<'a> {
     /// they never pass through `visit_map`'s
     /// `handle_implicit_broadcast_map_elementwise` adapter -- yet exactly
     /// the same mismatch arises. The state tile folds into
-    /// `fold(d0) * fold(d1)` hardware sub-tiles per step (arriving
+    /// `fold(d0) * fold(d1)` physical tiles per step (arriving
     /// d0-fold-major, d1-fold innermost -- `scale_shape` appends
     /// `[fold(d0), fold(d1)]` in that order), while a broadcast operand
     /// like a per-row `[R, 1]` rescale folds into fewer; zipping them raw
-    /// pairs sub-tiles by arrival order and computes garbage (this is the
+    /// pairs physical tiles by arrival order and computes garbage (this is the
     /// "o-scan fold zipped 8 against 32" failure at `[32,64]`).
     ///
     /// Same `RepeatStatic(n) + Flatten` recipe as the `visit_map` adapter:
-    /// - `[R, 1]` against `[R, C]`: repeat each operand sub-tile
+    /// - `[R, 1]` against `[R, C]`: repeat each operand physical tile
     ///   `fold(C)` times consecutively (d1 folds are innermost, so
     ///   consecutive repetition lands each copy on the right state
-    ///   sub-tile); `Flatten` on axis 1.
+    ///   physical tile); `Flatten` on axis 1.
     /// - `[1, C]` against `[R, C]`: repeat by `fold(R)`; `Flatten` axis 0.
     /// - `[1, 1]` scalar: repeat by the full `fold(R) * fold(C)`.
     ///
-    /// In-tile broadcast (e.g. a folded `[16,1]` sub-tile zipped against a
+    /// In-tile broadcast (e.g. a folded `[16,1]` physical tile zipped against a
     /// `[16,16]` one) stays the compute unit's own elementwise-broadcast
-    /// job, as everywhere else -- this only fixes the sub-tile
+    /// job, as everywhere else -- this only fixes the physical tile
     /// *multiplicity*. Returns the channel to feed the fold `Map` (the
     /// operand itself when no adaptation is needed).
     fn adapt_scan_fold_operand(
@@ -2255,7 +2255,7 @@ impl<'a> Downtiler<'a> {
         }
         let fold = |dim: &SymTileDim| -> usize {
             match dim {
-                SymTileDim::Static(v) => (*v + self.hardware_tile_size - 1) / self.hardware_tile_size,
+                SymTileDim::Static(v) => (*v + self.physical_tile_size - 1) / self.physical_tile_size,
                 SymTileDim::Dynamic(_) => 1,
             }
         };
@@ -2281,7 +2281,7 @@ impl<'a> Downtiler<'a> {
         };
         if n <= 1 {
             // The state doesn't fold along the broadcast axis, so the
-            // sub-tile cardinalities already agree.
+            // physical tile cardinalities already agree.
             return operand;
         }
         let op_tile = Downtiler::crop_shape(&self.scale_shape(&op_shape));
@@ -2299,7 +2299,7 @@ impl<'a> Downtiler<'a> {
             vec![flatten_axis],
             op_tile,
         )));
-        // The adapted stream now matches the state's sub-tile multiplicity.
+        // The adapted stream now matches the state's physical tile multiplicity.
         self.original_tile_sizes.insert(flattened, state_shape.clone());
         flattened
     }
@@ -2564,7 +2564,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         match &node.func.operations[0].0 {
             Operation::TopKMultihot { k, width, columns, mock_file, .. } => {
                 assert_eq!(node.inputs.len(), 1, "TopKMultihot is unary");
-                assert!(self.hardware_tile_size == 16, "TopKMultihot currently targets 16-column hardware rows");
+                assert!(self.physical_tile_size == 16, "TopKMultihot currently targets 16-column hardware rows");
                 assert!(*width > 0 && *width <= *columns && *columns <= 256 && *k <= *width);
                 let input_shape = self.get_original_shape_of_input(node.inputs[0]).expect("TopKMultihot input shape");
                 assert!(mock_file.is_none() || ctx.pf==1, "Mock TopK currently requires parallel factor 1; use per-lane files for replicated operators");
@@ -2659,20 +2659,20 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         // GH#3 [T5]: `MaskCol`/`MaskRow` are the only ops here
                         // with NO tiled input -- a scalar COUNT in, a whole
                         // tile out. Downtiling turns their [1, tileN] output
-                        // into `fold` physical sub-tiles, but the count stays
+                        // into `fold` physical tiles, but the count stays
                         // one message, so without an adapter the output stream
                         // is short by `fold - 1` per logical tile and the zip
                         // that consumes it mismatches. (At the decode layer
-                        // tileN=32 against a 16-wide hardware tile, so fold=2
+                        // tileN=32 against a 16-wide physical tile, so fold=2
                         // and HALF the mask never arrives.) Replicating the
                         // count gives the stream the right CARDINALITY.
                         //
-                        // The per-sub-tile column OFFSET -- sub-tile k masks
+                        // The per-physical-tile column OFFSET -- physical tile k masks
                         // columns [16k, 16k+16) and so wants `count - 16k` --
                         // is deliberately NOT carried as data. It is derived
                         // from position inside the mask op itself (`st` counts
                         // physical rollovers within a logical tile, which is
-                        // exactly the sub-tile index). Carrying it as a stream
+                        // exactly the physical tile index). Carrying it as a stream
                         // would cost an extra arithmetic node per mask on a
                         // fabric that is already at capacity. If that decision
                         // is ever reversed, the ramp belongs HERE, beside this
@@ -2686,12 +2686,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 &node.get_tile_size().unwrap()[1],
                             ) {
                                 (SymTileDim::Static(r), SymTileDim::Static(c)) => (
-                                    1.max(*r / self.hardware_tile_size),
-                                    1.max(*c / self.hardware_tile_size),
+                                    1.max(*r / self.physical_tile_size),
+                                    1.max(*c / self.physical_tile_size),
                                 ),
                                 _ => panic!(
                                     "Map (fn: {:?}, id: {}) has only scalar inputs and a \
-                                     DYNAMIC output tile; the sub-tile fan-out factor is not \
+                                     DYNAMIC output tile; the physical tile fan-out factor is not \
                                      statically known, so the count cannot be replicated",
                                     &node.func.operations[0].0, my_map.id
                                 ),
@@ -2736,7 +2736,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 my_map.inputs[i] = internal_a;
                             } else {
                                 let (repeat_row, repeat_col) = match (&node.get_tile_size().unwrap()[0], &node.get_tile_size().unwrap()[1]) {
-                                    (SymTileDim::Static(r), SymTileDim::Static(c)) => (*r / self.hardware_tile_size, *c / self.hardware_tile_size),
+                                    (SymTileDim::Static(r), SymTileDim::Static(c)) => (*r / self.physical_tile_size, *c / self.physical_tile_size),
                                     _ => panic!(
                                         "Something went wrong while tiling the Map (fn: {:?}) (id: {})",
                                         &node.func.operations[0].0, my_map.id
@@ -3135,8 +3135,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             node.retile_until
                         }
                         SymTileDim::Static(n) => {
-                            if (self.hardware_tile_size % n) == 0 {
-                                // n divides hardware_tile_size but is neither 1 nor a multiple
+                            if (self.physical_tile_size % n) == 0 {
+                                // n divides physical_tile_size but is neither 1 nor a multiple
                                 // of it, so AccumRetile can't gather directly from this
                                 // granularity. Decompose into RetileStreamify(this axis -> 1) +
                                 // AccumRetile(1 -> n), mirroring visit_retile_streamify's own
@@ -3179,10 +3179,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 );
                                 return Box::new(result);
                             }
-                            else if (n % self.hardware_tile_size) != 0 {
-                                panic!("Accum Retile only works with multiples of the hardware tile size, or with vectors.");
+                            else if (n % self.physical_tile_size) != 0 {
+                                panic!("Accum Retile only works with multiples of the physical tile size, or with vectors.");
                             } else {
-                                return self.visit_accum_retile_full_hw_tiles(node);
+                                return self.visit_accum_retile_full_physical_tiles(node);
                             }
                         }
                         _ => {
@@ -3195,9 +3195,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             node.retile_until
                         }
                         SymTileDim::Static(n) => {
-                            if (n % self.hardware_tile_size) == 0 {
-                                return self.visit_accum_retile_full_hw_tiles(node);
-                            } else if (self.hardware_tile_size % n) == 0 {
+                            if (n % self.physical_tile_size) == 0 {
+                                return self.visit_accum_retile_full_physical_tiles(node);
+                            } else if (self.physical_tile_size % n) == 0 {
                                 // Mirror of the Row-axis case above: index 1 is the Col-axis
                                 // dimension (matching the tile_size[1] match above), so it's
                                 // the one collapsed to 1 for the intermediate RetileStreamify.
@@ -3237,7 +3237,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 );
                                 return Box::new(result);
                             } else {
-                                panic!("Accum Retile only works with multiples of the hardware tile size, or with vectors.");
+                                panic!("Accum Retile only works with multiples of the physical tile size, or with vectors.");
                             }
                         }
                         _ => {
@@ -3269,8 +3269,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             // PMU sum (the FlashDecode chunk merge depends on this).
             if matches!(node.fold.operations.first(), Some((Operation::Max(..), _))) {
                 assert!(node.tile_size.as_ref().unwrap().iter().all(|dim|
-                    matches!(dim, SymTileDim::Static(n) if *n <= self.hardware_tile_size)),
-                    "Max accumulation spanning multiple hardware tiles is not supported");
+                    matches!(dim, SymTileDim::Static(n) if *n <= self.physical_tile_size)),
+                    "Max accumulation spanning multiple physical tiles is not supported");
                 let reduced = ChannelID::new();
                 let promoted = ChannelID::new();
                 let output = par_node.output;
@@ -3387,7 +3387,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 next_id(),
                 [
                     new_dim[new_dim.len() - 2].clone() * new_dim[new_dim.len() - 1].clone(),
-                    SymTileDim::Static(self.hardware_tile_size),
+                    SymTileDim::Static(self.physical_tile_size),
                 ],
             );
             partial_sum.size_hint = self.bufferize_size_hint(partial_sum.rank, &node.get_tile_size().unwrap());
@@ -3615,9 +3615,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             tile_size.clone(),
         )));
 
-        // S independent control contexts, one per hardware sub-tile of the
-        // carried state (`docs/scan-multi-subtile-state-design.md` §6): the
-        // fold axes land *inside* the scanned axis, so sub-tiles arrive
+        // S independent control contexts, one per physical tile of the
+        // carried state (`docs/scan-multi-physical-tile-state-design.md` §6): the
+        // fold axes land *inside* the scanned axis, so physical tiles arrive
         // interleaved per step and each is an independent loop carry.
         // Same fold arithmetic as `compute_scan_invocations`' tile-fold
         // factor -- the two must agree, since each context consumes one
@@ -3625,7 +3625,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // `outer x fold` on both sides.
         let fold = |dim: &SymTileDim| -> usize {
             match dim {
-                SymTileDim::Static(v) => (*v + self.hardware_tile_size - 1) / self.hardware_tile_size,
+                SymTileDim::Static(v) => (*v + self.physical_tile_size - 1) / self.physical_tile_size,
                 SymTileDim::Dynamic(_) => 1,
             }
         };
@@ -3634,7 +3634,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // over stream elements `j ≡ c (mod C)` (strided dealing), and under
         // strided dealing the natural stream order IS the (step, context)
         // round-robin order `Select` expects — so chunks compose with the
-        // state's sub-tile fold contexts with no stream restructuring. The
+        // state's physical tile fold contexts with no stream restructuring. The
         // `ctr` edge carries the PER-CHUNK trip count by contract (see
         // `nodes::Scan::chunk_factor`), so no trip-count math here; the
         // dynamic-ctr replication below and the trigger/literal counts
@@ -3650,7 +3650,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // is cheaper than widening the field.
         assert!(
             num_contexts < crate::compiler::elasticy::params::MAX_SCAN_CONTEXTS,
-            "Scan state tile {:?} folds into {} hardware sub-tiles, which does not fit \
+            "Scan state tile {:?} folds into {} physical tiles, which does not fit \
              below MAX_SCAN_CONTEXTS = {} (Select's hardware context bound, and the \
              u8 the config field uses); shrink the state tile or raise the fabric parameter",
             tile_size,
@@ -3745,7 +3745,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // doesn't have meaningful stop tokens of its own; only the real
         // streamed operand (`adapted_input1`, index 1) should drive them.
         // Each streamed operand is broadcast-adapted against the state's
-        // sub-tile fold first (see `adapt_scan_fold_operand`); the state
+        // physical tile fold first (see `adapt_scan_fold_operand`); the state
         // side (`map_input` / `map1_out`) IS the reference multiplicity
         // and never needs adapting.
         let fold_input1 =
@@ -3834,8 +3834,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let mut carry = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                 vec![feedback_write], vec![token], vec![token], vec![feedback],
                 1, vec![], false, None, next_id(),
-                [SymTileDim::Static(self.hardware_tile_size),
-                 SymTileDim::Static(self.hardware_tile_size)],
+                [SymTileDim::Static(self.physical_tile_size),
+                 SymTileDim::Static(self.physical_tile_size)],
             );
             carry.passthrough = true;
             carry.size_hint = Some(num_contexts.try_into().expect("bounded Scan contexts"));
@@ -4238,7 +4238,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 result.push(Box::new(rpt) as Box<dyn Node>);
             } else {
                 let fb = ChannelID::new();
-                // Replay unit. 2 = one logical tile's physical sub-tile fold,
+                // Replay unit. 2 = one logical tile's physical tile fold,
                 // the right unit for a folded stream. On a chunked scan's
                 // REDUCED finals stream (one tile per invocation) it instead
                 // makes the unit the whole stream: O(invocations) storage and
@@ -4417,7 +4417,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             // The input already arrives in exactly the shape this node would produce,
             // so retiling moves zero data - elide the node entirely and alias its
             // output directly onto its (parallel-adapted) input, the same pattern as
-            // the narrower hardware_tile_size identity check below.
+            // the narrower physical_tile_size identity check below.
             println!(
                 "RetileStreamify: input shape already matches tile_size {:?}; node is an identity op, eliding",
                 node.tile_size
@@ -4450,16 +4450,16 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         }.unwrap();
         println!("RetileStreamify: output_dimension_to_tile={}, other_output_dimension={}, input_dimension_to_tile={}", output_dimension_to_tile, other_output_dimension, input_dimension_to_tile);
         let input_dimension_to_tile_per_tile = 
-            if *input_dimension_to_tile > self.hardware_tile_size  && input_dimension_to_tile % self.hardware_tile_size == 0 {
-            self.hardware_tile_size
-        } else if *input_dimension_to_tile <= self.hardware_tile_size {
+            if *input_dimension_to_tile > self.physical_tile_size  && input_dimension_to_tile % self.physical_tile_size == 0 {
+            self.physical_tile_size
+        } else if *input_dimension_to_tile <= self.physical_tile_size {
             *input_dimension_to_tile
         } else {
-            panic!("RetileStreamify: input dimension to tile ({}) is not a multiple or 1/2^nth of hardware tile size ({})", input_dimension_to_tile, self.hardware_tile_size);
+            panic!("RetileStreamify: input dimension to tile ({}) is not a multiple or 1/2^nth of physical tile size ({})", input_dimension_to_tile, self.physical_tile_size);
         };
 
-        if node.split_row && output_dimension_to_tile % self.hardware_tile_size == 0
-            && input_dimension_to_tile % self.hardware_tile_size == 0 {
+        if node.split_row && output_dimension_to_tile % self.physical_tile_size == 0
+            && input_dimension_to_tile % self.physical_tile_size == 0 {
             // Whole-row partitioning never changes row-major payload order.
             // Merge the old matrix boundary into the row axis, then split
             // that axis at the target row count. Preserve all column stops.
@@ -4472,7 +4472,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     copy.input, rows, vec![2], cropped.clone())) as Box<dyn Node>);
                 result.push(Box::new(nodes::Reshape::new_with_tile_size(
                     rows, copy.output, None, vec![1],
-                    vec![output_dimension_to_tile / self.hardware_tile_size], None,
+                    vec![output_dimension_to_tile / self.physical_tile_size], None,
                     cropped.clone())) as Box<dyn Node>);
             }
             return Box::new(result);
@@ -4481,16 +4481,16 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // A column partition of several physical rows must shuffle complete
         // tiles into chunk-major order. The scalar path cannot retain each
         // row boundary. Use the PMU's existing forward block permutation.
-        let physical_rows = *other_output_dimension / self.hardware_tile_size;
-        let physical_cols = *input_dimension_to_tile / self.hardware_tile_size;
-        let chunk_cols = output_dimension_to_tile / self.hardware_tile_size;
+        let physical_rows = *other_output_dimension / self.physical_tile_size;
+        let physical_cols = *input_dimension_to_tile / self.physical_tile_size;
+        let chunk_cols = output_dimension_to_tile / self.physical_tile_size;
         // A whole-tile column partition must preserve each physical row's
         // boundaries. The scalar fallback does not support multi-row shapes
         // outside the PMU permutation limits: fail before emitting that graph.
         if !node.split_row && physical_rows >= 2
-            && *other_output_dimension % self.hardware_tile_size == 0
-            && output_dimension_to_tile % self.hardware_tile_size == 0
-            && input_dimension_to_tile % self.hardware_tile_size == 0 {
+            && *other_output_dimension % self.physical_tile_size == 0
+            && output_dimension_to_tile % self.physical_tile_size == 0
+            && input_dimension_to_tile % self.physical_tile_size == 0 {
             assert!(physical_rows <= 128,
                 "column RetileStreamify requires {} PMU row heads, exceeding the supported 128; split the matrix into smaller row groups (node {})",
                 physical_rows, node.get_id());
@@ -4498,9 +4498,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 "column RetileStreamify requires {} physical columns, exceeding the 8-bit PMU layout limit 255 (node {})",
                 physical_cols, node.get_id());
         }
-        if !node.split_row && *other_output_dimension % self.hardware_tile_size == 0
-            && output_dimension_to_tile % self.hardware_tile_size == 0
-            && input_dimension_to_tile % self.hardware_tile_size == 0
+        if !node.split_row && *other_output_dimension % self.physical_tile_size == 0
+            && output_dimension_to_tile % self.physical_tile_size == 0
+            && input_dimension_to_tile % self.physical_tile_size == 0
             && (2..=128).contains(&physical_rows) && physical_cols <= 255
             && chunk_cols > 0 && physical_cols % chunk_cols == 0 {
             let (ctx, mut result) = self.begin_visit(node, cropped.clone());
@@ -4569,15 +4569,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 result.push(Box::new(bufferize) as Box<dyn Node>);
             }
             Box::new(result)
-        } else if output_dimension_to_tile == self.hardware_tile_size && *input_dimension_to_tile == self.hardware_tile_size {
-            // The retile target already matches the physical hardware tile size, so after
+        } else if output_dimension_to_tile == self.physical_tile_size && *input_dimension_to_tile == self.physical_tile_size {
+            // The retile target already matches the physical tile size, so after
             // downtiling this node moves zero data: the incoming stream already arrives
             // chunked exactly the way this node would produce it. It's an identity op -
             // elide it entirely and alias its output directly onto its (parallel-adapted)
             // input instead of emitting a RetileStreamify(1) + AccumRetile chain (the
-            // AccumRetile would be a no-op accumulation of exactly one hardware tile).
+            // AccumRetile would be a no-op accumulation of exactly one physical tile).
             println!(
-                "RetileStreamify: tile_dim=({}) matches hardware_tile_size; node is an identity op, eliding",
+                "RetileStreamify: tile_dim=({}) matches physical_tile_size; node is an identity op, eliding",
                 output_dimension_to_tile
             );
             let pf = self.get_node_par_factor(node);
@@ -4592,7 +4592,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             self.channel_map.insert(node.output, source_channels);
             self.channel_par.insert(node.output, pf);
             return Box::new(adapter_nodes);
-        } else if *other_output_dimension <= self.hardware_tile_size && output_dimension_to_tile % self.hardware_tile_size == 0 && *input_dimension_to_tile % self.hardware_tile_size == 0 {
+        } else if *other_output_dimension <= self.physical_tile_size && output_dimension_to_tile % self.physical_tile_size == 0 && *input_dimension_to_tile % self.physical_tile_size == 0 {
                 // In this case we just have to reshape a vector which we can do using promote and flatten operations
                 let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
@@ -4607,7 +4607,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     let flatten_1 = nodes::Flatten::new(par_node.input, interm_1, vec![1]);
                     let flatten_2 = nodes::Flatten::new(interm_1, interm_2, vec![1]);
                     println!("Output dimension to tile: {}, input dimension to tile: {}", output_dimension_to_tile, input_dimension_to_tile);
-                    let retile = nodes::Reshape::new(interm_2, interm_3, None, vec![0], vec![output_dimension_to_tile / self.hardware_tile_size], None);
+                    let retile = nodes::Reshape::new(interm_2, interm_3, None, vec![0], vec![output_dimension_to_tile / self.physical_tile_size], None);
                     // Restore the singleton physical axis removed above. Row
                     // partitioning leaves a column vector (one column), so
                     // every tile closes that innermost axis. Column partitioning
@@ -4624,7 +4624,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         } else {
             println!("RetileStreamify: Decomposing RetileStreamify with split_row=({}), tile_dim=({}) into RetileStreamify(1) + AccumRetile({})", node.split_row, output_dimension_to_tile, output_dimension_to_tile);
             // Decompose by creating RetileStreamify(1) + AccumRetile chain.
-            // If dimension_to_tile > hardware_tile_size, we'll recursively decompose through AccumRetile.
+            // If dimension_to_tile > physical_tile_size, we'll recursively decompose through AccumRetile.
             // split_row selects which index holds the dimension being tiled (index 0 for
             // rows, index 1 for cols - matching the output_dimension_to_tile selection
             // above and AccumRetile's own axis check in visit_accum_retile). The recursive
@@ -4777,7 +4777,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // innermost (row-major) axes of the tensor stream. `grid_cols` is the period the
         // hardware needs for `ColWiseAppendConfig.num_cols` ("a column recurs every
         // num_cols elements of the row-major tensor stream") -- NOT the physical tile
-        // width `cropped[1]`, which is always the hardware tile size.
+        // width `cropped[1]`, which is always the physical tile size.
         let logical_tile_size =
             Some(Self::adapter_logical_over_physical_tile(&old_dim, &cropped));
 
@@ -5172,7 +5172,7 @@ mod tests {
 */
 
 impl<'a> Downtiler<'a> {
-    fn visit_accum_retile_full_hw_tiles(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
+    fn visit_accum_retile_full_physical_tiles(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
         
         let tile_size = node.get_tile_size().unwrap();
         self.validate_node_tile_sizes(node, "Retile_full_tile");
@@ -5213,11 +5213,11 @@ impl<'a> Downtiler<'a> {
 
             let length = match node.axis {
                 AccumRetileAxis::Row => match &node.get_tile_size().unwrap()[1] {
-                    SymTileDim::Static(v) => v / self.hardware_tile_size,
+                    SymTileDim::Static(v) => v / self.physical_tile_size,
                     SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                 },
                 AccumRetileAxis::Col => match &node.get_tile_size().unwrap()[0] {
-                    SymTileDim::Static(v) => v / self.hardware_tile_size,
+                    SymTileDim::Static(v) => v / self.physical_tile_size,
                     SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                 },
             };
@@ -5247,51 +5247,51 @@ impl<'a> Downtiler<'a> {
 
                 assert!(
                     length > 0,
-                    "AccumRetile ({:?} axis): tile dim is smaller than hardware_tile_size ({}), so \
+                    "AccumRetile ({:?} axis): tile dim is smaller than physical_tile_size ({}), so \
                     n_heads would truncate to 0 via integer division. A RetileConfig with n_heads=0 \
                     makes BufferNode::try_retile_emit_pending_into spin forever without making \
                     progress (silent deadlock, not a panic). This tile shape ({:?}) should route \
                     through visit_accum_retile_vector / visit_accum_retile_row_vector instead of \
-                    visit_accum_retile_full_hw_tiles — check the axis dispatch in visit_accum_retile.",
-                    node.axis, self.hardware_tile_size, node.get_tile_size().unwrap(),
+                    visit_accum_retile_full_physical_tiles — check the axis dispatch in visit_accum_retile.",
+                    node.axis, self.physical_tile_size, node.get_tile_size().unwrap(),
                 );
 
                 let target_tile_length = match node.axis {
                     AccumRetileAxis::Row => match &self.get_original_shape_of_input(node.input).unwrap()[0] {
-                        SymTileDim::Static(v) => v / self.hardware_tile_size,
+                        SymTileDim::Static(v) => v / self.physical_tile_size,
                         SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                     },
                     AccumRetileAxis::Col => match &self.get_original_shape_of_input(node.input).unwrap()[1] {
-                        SymTileDim::Static(v) => v / self.hardware_tile_size,
+                        SymTileDim::Static(v) => v / self.physical_tile_size,
                         SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                     },
                 };
                 assert!(
                     target_tile_length > 0,
                     "AccumRetile ({:?} axis): original input shape dim is smaller than \
-                    hardware_tile_size ({}), so RetileConfig.target_tile would truncate to 0. This \
+                    physical_tile_size ({}), so RetileConfig.target_tile would truncate to 0. This \
                     tile shape ({:?}) should route through the vector/row_vector path instead of \
-                    visit_accum_retile_full_hw_tiles.",
-                    node.axis, self.hardware_tile_size, self.get_original_shape_of_input(node.input).unwrap(),
+                    visit_accum_retile_full_physical_tiles.",
+                    node.axis, self.physical_tile_size, self.get_original_shape_of_input(node.input).unwrap(),
                 );
 
                 let other_col_length = match node.axis {
                     AccumRetileAxis::Row => match &node.get_tile_size().unwrap()[0] {
-                        SymTileDim::Static(v) => v / self.hardware_tile_size,
+                        SymTileDim::Static(v) => v / self.physical_tile_size,
                         SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                     },
                     AccumRetileAxis::Col => match &node.get_tile_size().unwrap()[1] {
-                        SymTileDim::Static(v) => v / self.hardware_tile_size,
+                        SymTileDim::Static(v) => v / self.physical_tile_size,
                         SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
                     },
                 };
                 assert!(
                     other_col_length > 0,
-                    "AccumRetile ({:?} axis): tile dim is smaller than hardware_tile_size ({}), so \
+                    "AccumRetile ({:?} axis): tile dim is smaller than physical_tile_size ({}), so \
                     RetileConfig.burst/source_tile would truncate to 0 (burst=0 also panics inside \
                     Iterator::step_by). This tile shape ({:?}) should route through the \
-                    vector/row_vector path instead of visit_accum_retile_full_hw_tiles.",
-                    node.axis, self.hardware_tile_size, node.get_tile_size().unwrap(),
+                    vector/row_vector path instead of visit_accum_retile_full_physical_tiles.",
+                    node.axis, self.physical_tile_size, node.get_tile_size().unwrap(),
                 );
 
                 buf_pmu.retile = Some(RetileConfig {
@@ -5318,7 +5318,7 @@ impl<'a> Downtiler<'a> {
                 });
                 
                 let (out_x, out_y) = match node.get_tile_size().unwrap() {
-                    [SymTileDim::Static(x), SymTileDim::Static(y)] => (x / self.hardware_tile_size, y / self.hardware_tile_size),
+                    [SymTileDim::Static(x), SymTileDim::Static(y)] => (x / self.physical_tile_size, y / self.physical_tile_size),
                     _ => panic!("Dynamic tile dims not supported in AccumRetile"),
                 };
                 println!("AccumRetile: output tile size: ({}, {})", out_x, out_y);
@@ -5351,8 +5351,8 @@ impl<'a> Downtiler<'a> {
             SymTileDim::Static(v) => v,
             SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
         };
-        assert!(output_tile_size < self.hardware_tile_size || output_tile_size % self.hardware_tile_size == 0, "AccumRetile: retile_until must be less than or equal to hardware_tile_size or a multiple of hardware_tile_size");
-        let output_tile_size = *[output_tile_size, self.hardware_tile_size].iter().min().unwrap();
+        assert!(output_tile_size < self.physical_tile_size || output_tile_size % self.physical_tile_size == 0, "AccumRetile: retile_until must be less than or equal to physical_tile_size or a multiple of physical_tile_size");
+        let output_tile_size = *[output_tile_size, self.physical_tile_size].iter().min().unwrap();
 
         println!("AccumRetile: Visiting node {:?} with retile_until={} and output_tile_size={}", node, retile_until, output_tile_size);
 
@@ -5370,7 +5370,7 @@ impl<'a> Downtiler<'a> {
                 vec![2], 
                 vec![output_tile_size], 
                 None, 
-                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)],);
+                [SymTileDim::Static(self.physical_tile_size), SymTileDim::Static(self.physical_tile_size)],);
 
             let feedback_loop = ChannelID::new();
 
@@ -5378,7 +5378,7 @@ impl<'a> Downtiler<'a> {
                 reshape_out,
                 feedback_loop,
                 2,
-                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+                [SymTileDim::Static(self.physical_tile_size), SymTileDim::Static(self.physical_tile_size)]);
             accum_bufferize.size_hint = self.get_original_shape_of_input(node.input)
                 .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
@@ -5414,7 +5414,7 @@ impl<'a> Downtiler<'a> {
             ctx.wire_copy(&mut par_node, par_idx);
 
             let reshape_out = ChannelID::new();
-            let chunk_size = retile_until.min(self.hardware_tile_size);
+            let chunk_size = retile_until.min(self.physical_tile_size);
             println!("AccumRetileRowVector: Visiting node {:?} with retile_until={} and output_tile_size={}", node, retile_until, retile_until);
             let r1 = Reshape::new_with_tile_size(
                 par_node.input, 
@@ -5423,7 +5423,7 @@ impl<'a> Downtiler<'a> {
                 vec![2], 
                 vec![chunk_size], 
                 None, 
-                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)],);
+                [SymTileDim::Static(self.physical_tile_size), SymTileDim::Static(self.physical_tile_size)],);
 
             let feedback_loop = ChannelID::new();
             let pmu_data_output = ChannelID::new();
@@ -5432,7 +5432,7 @@ impl<'a> Downtiler<'a> {
                 reshape_out, 
                 feedback_loop, 
                 2, 
-                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+                [SymTileDim::Static(self.physical_tile_size), SymTileDim::Static(self.physical_tile_size)]);
             accum_bufferize.size_hint = self.get_original_shape_of_input(node.input)
                 .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
@@ -5680,13 +5680,13 @@ mod par_tests {
 
     #[test]
     fn test_retile_streamify_trivial_identity_elided() {
-        // Row dim (32) is a multiple of hardware_tile_size but not equal to it, so
+        // Row dim (32) is a multiple of physical_tile_size but not equal to it, so
         // only the fully-general "input shape already equals output tile_size"
-        // trivial case (not the narrower hardware_tile_size == input_dimension_to_tile
-        // elision at output_dimension_to_tile == hardware_tile_size) can explain a
+        // trivial case (not the narrower physical_tile_size == input_dimension_to_tile
+        // elision at output_dimension_to_tile == physical_tile_size) can explain a
         // no-op result; without it the visitor needlessly decomposes into a
         // RetileStreamify(1) + AccumRetile(32) chain.
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
         let par_factor = 1;
 
         let out_a = ChannelID::new();
@@ -5720,7 +5720,7 @@ mod par_tests {
 
         let nodes: Vec<Box<dyn Node>> = vec![Box::new(a), Box::new(retile), Box::new(writer)];
 
-        let graph = Downtiler::downtile(nodes, hardware_tile_size);
+        let graph = Downtiler::downtile(nodes, physical_tile_size);
 
         println!("Downtiled graph has {} nodes", graph.len());
         for (i, node) in graph.iter().enumerate() {
@@ -5744,7 +5744,7 @@ mod par_tests {
     /// re-derived from the post-downtile `tile_size` (always `[16, 16]`).
     #[test]
     fn test_append_ops_record_tile_grid_for_codegen() {
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
         let logical_tile = [SymTileDim::Static(64), SymTileDim::Static(64)];
 
         let tensor = ChannelID::new();
@@ -5770,7 +5770,7 @@ mod par_tests {
             )),
         ];
 
-        let graph = Downtiler::downtile(nodes, hardware_tile_size);
+        let graph = Downtiler::downtile(nodes, physical_tile_size);
 
         let rw = graph
             .iter()
@@ -5779,8 +5779,8 @@ mod par_tests {
         assert_eq!(
             rw.tile_size,
             Some([
-                SymTileDim::Static(hardware_tile_size),
-                SymTileDim::Static(hardware_tile_size)
+                SymTileDim::Static(physical_tile_size),
+                SymTileDim::Static(physical_tile_size)
             ]),
             "downtiling should crop tile_size to the physical tile"
         );

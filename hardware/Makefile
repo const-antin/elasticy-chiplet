@@ -347,7 +347,7 @@ test_l1_dealloc_all: test_l1_retain test_l1_dealloc
 .PHONY: test_cache_all
 test_cache_all: cache_elab_all test_kvcache_all test_l1_dealloc_all
 
-# KvCacheRead multi-sub-tile fold, as a differential test: the same four
+# KvCacheRead multi-physical tile fold, as a differential test: the same four
 # out_shape/stride pairs the small (drains) and big (deadlocks) FA graphs
 # actually use. See the header of test/SCU/elements/KvCacheFoldedReadTest.bsv.
 .PHONY: test_kvread_unfolded_a

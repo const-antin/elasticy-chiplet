@@ -40,15 +40,15 @@
 //!
 //! ## Multiple control contexts (`num_contexts` > 1)
 //!
-//! When a `Scan`'s carried state is larger than one hardware tile, the
-//! downtiler splits it into `S = fold_r * fold_c` independent sub-tile
+//! When a `Scan`'s carried state is larger than one physical tile, the
+//! downtiler splits it into `S = fold_r * fold_c` independent physical tile
 //! recurrences and delivers them interleaved per step:
 //! `step0: sub0..subS-1, step1: sub0..subS-1, ...` (the fold axes are
 //! appended *inside* the scanned axis). A single-context `Select` chains
 //! "whatever arrived last into whatever arrives next", which feeds
-//! sub-tile s's accumulator into sub-tile s+1's recurrence — every count
+//! physical tile s's accumulator into physical tile s+1's recurrence — every count
 //! stays right (so the graph drains and looks healthy) but the numbers
-//! are wrong. See `docs/scan-multi-subtile-state-design.md` §5-§6.
+//! are wrong. See `docs/scan-multi-physical-tile-state-design.md` §5-§6.
 //!
 //! The fix is S independent *control contexts* — just
 //! `(idx, ctr_max, is_last_invocation, pending_discard)` each; no tile
@@ -103,8 +103,8 @@ pub struct Select {
     feedback: Receiver<Message>,
     output: Sender<Message>,
     /// Number of independent control contexts -- one per hardware
-    /// sub-tile of the carried state (see module doc). `1` for a state
-    /// that fits one hardware tile.
+    /// physical tile of the carried state (see module doc). `1` for a state
+    /// that fits one physical tile.
     num_contexts: usize,
     /// OPTIONAL per-step index output (GH#3 ragged-padding mask).
     ///
@@ -314,7 +314,7 @@ impl Select {
 }
 
 /// Per-context control state (see module doc: ~4 fields per hardware
-/// sub-tile of the carried state, no tile data whatsoever).
+/// physical tile of the carried state, no tile data whatsoever).
 #[derive(Clone, Copy, Debug)]
 struct CtxState {
     /// `0` = next real action is step 0 (joint trigger+ctr_max read plus
@@ -387,7 +387,7 @@ impl Context for Select {
                                     other.ctr_max, ctr_max,
                                     "Select: concurrent invocations with different trip counts \
                                      (context {c} got ctr_max={ctr_max}, context {o} is mid-loop \
-                                     with ctr_max={}); the interleaved sub-tile stream cannot \
+                                     with ctr_max={}); the interleaved physical tile stream cannot \
                                      express this",
                                     other.ctr_max
                                 );
@@ -780,7 +780,7 @@ mod tests {
     /// is `[init, init, fb0, fb1, fb2, fb3]` with `fb4`/`fb5` (each
     /// context's stale final fold) discarded at the trailing drain. The
     /// old single-context chaining would instead have produced
-    /// `[init, fb0, fb1, init, fb3, fb4]` -- mixing the two sub-tiles'
+    /// `[init, fb0, fb1, init, fb3, fb4]` -- mixing the two physical tiles'
     /// recurrences -- which is exactly the §5 bug this distinguishes.
     #[test]
     fn select_two_contexts_interleave_round_robin() {
@@ -843,7 +843,7 @@ mod tests {
     }
 
     /// Concurrent invocations with DIFFERENT trip counts are a contract
-    /// violation (the interleaved sub-tile stream cannot express them) and
+    /// violation (the interleaved physical tile stream cannot express them) and
     /// must panic loudly rather than silently desync.
     #[test]
     fn select_contexts_panic_on_concurrent_trip_count_mismatch() {
@@ -961,7 +961,7 @@ mod tests {
 
     /// S=1: the index is just the step number, restarting at 0 each
     /// invocation. This is the ragged-decode case (`query_per_kvhead *
-    /// head_dim` fits one hardware tile), i.e. today's shipped baseline.
+    /// head_dim` fits one physical tile), i.e. today's shipped baseline.
     #[test]
     fn select_index_single_context_counts_steps_and_resets_per_invocation() {
         let (data, index, tags) = run_select_with_index(

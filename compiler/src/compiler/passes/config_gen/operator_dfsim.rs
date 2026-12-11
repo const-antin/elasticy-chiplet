@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path};
 pub fn export(
     graph: &[Box<dyn Node>],
     directory: &Path,
-    hardware_tile: usize,
+    physical_tile: usize,
 ) -> Result<(), String> {
     let nodes = graph.to_vec();
     let mut encoder = String::from("package OperatorConfigs;\nimport Configs::*; import Parameters::*; import Types::*; import Vector::*; import List::*;\n");
@@ -104,7 +104,7 @@ pub fn export(
                 &input_map,
                 &destination_map,
                 0,
-                hardware_tile,
+                physical_tile,
             );
             let cfg = configs
                 .get(&id)
@@ -183,7 +183,7 @@ pub fn export(
         } else if node.as_any().is::<nodes::Map>()
             || node.as_any().is::<nodes::Accum>()
             || node.as_any().is::<nodes::AccumRetile>()
-            || node.as_any().is::<nodes::AccumBigTile>()
+            || node.as_any().is::<nodes::AccumLogicalTile>()
             || node.as_any().is::<nodes::RetileStreamify>()
             || node.as_any().is::<nodes::TiledRetileStreamify>()
             || node.as_any().is::<nodes::RowWiseAppend>()
@@ -230,7 +230,7 @@ pub fn export(
                 ComputeCfg::RowWiseAppend { .. } => "RowWiseAppend",
                 ComputeCfg::ColWiseAppend { .. } => "ColWiseAppend",
                 ComputeCfg::RetileStreamify { .. } => "RetileStreamify",
-                ComputeCfg::AccumBigTile { .. } => "AccumBigTile",
+                ComputeCfg::AccumLogicalTile { .. } => "AccumLogicalTile",
                 ComputeCfg::TopK { .. } => "UnaryMap",
             };
             let input = |i: i32| ins.get(i as usize).map(&channel);
@@ -248,7 +248,7 @@ pub fn export(
                     index_idx,
                     ..
                 } => input_ports = vec![input(*tensor_idx), input(*vector_idx), input(*index_idx)],
-                ComputeCfg::AccumBigTile {
+                ComputeCfg::AccumLogicalTile {
                     input_idx,
                     partial_input_idx,
                     output_idx,

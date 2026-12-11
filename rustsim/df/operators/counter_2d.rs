@@ -10,8 +10,8 @@
 //! counter so we can causal-mask logical tiles").
 //!
 //! The coordinates are **logical**-tile coordinates. A logical tile spans
-//! several hardware tiles, and the mask predicate has to compare positions in
-//! logical space, not within-hardware-tile space — which is why this cannot
+//! several physical tiles, and the mask predicate has to compare positions in
+//! logical space, not within-physical-tile space — which is why this cannot
 //! just be two independent [`super::Counter`]s driven off the same trigger.
 //!
 //! ## Stop tokens

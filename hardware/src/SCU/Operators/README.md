@@ -24,7 +24,7 @@ This directory contains compute operators and standalone stream-operator referen
 | `UnaryMap.bsv` | Applies a configurable unary ALU operation (e.g., negate, identity) to each input tile. Single input, single output, parameterized by an opcode and an externally-supplied `compute_unary` function. |
 | `BinaryMap.bsv` | Applies a configurable binary ALU operation (e.g., add, multiply) element-wise to two synchronized input tile streams. Two inputs, one output; validates that both inputs carry matching stop tokens. |
 | `Accum.bsv` | Reduction accumulator: accumulates tiles using a binary ALU op until the stop token reaches the configured rank, then emits the accumulated result and resets. Internal accumulator stored as `Maybe#(Tile)`. |
-| `AccumBigTile.bsv` | Three-phase PMU-backed accumulator for large reductions that exceed on-chip register capacity. Operates in Fill→Accum→Drain phases: fills a PMU buffer, accumulates incoming tiles against stored partial sums, then drains results. Has separate CommitIfc ports for external data and PMU access. |
+| `AccumLogicalTile.bsv` | Three-phase PMU-backed accumulator for large reductions that exceed on-chip register capacity. Operates in Fill→Accum→Drain phases: fills a PMU buffer, accumulates incoming tiles against stored partial sums, then drains results. Has separate CommitIfc ports for external data and PMU access. |
 | `AccumRetile.bsv` | Accumulates scalar-width tiles into full-width tiles by packing them into successive column positions via bit-shifting and OR. Emits the assembled tile when `TILE_SIZE` scalars have been collected or a stop token at the configured rank arrives. |
 | `Scan.bsv` | Prefix-scan operator (stub). Interface defined with two inputs and one output; body is unimplemented (`TODO`). |
 
@@ -86,7 +86,7 @@ endinterface
 Multi-input operators (e.g., BinaryMap, GemmNode, Partition, Reassemble) expose a `Vector` of `RecvCommit` ports or named ports (`recv_a`, `recv_b`, `recv_selector`). Multi-output operators (e.g., Broadcast, Partition, Rotate) expose a `Vector` of `SendCommit` ports or named ports (`send_1`, `send_2`, `send_data`, `send_pred`).
 
 Configuration is delivered through two tagged-union hierarchies:
-- `ReconfigurableComputeUnitConfig` — for arithmetic operators (UnaryMap, BinaryMap, Accum, AccumBigTile, Scan)
+- `ReconfigurableComputeUnitConfig` — for arithmetic operators (UnaryMap, BinaryMap, Accum, AccumLogicalTile, Scan)
 - `ReconfigurableMetaUnitConfig` — for stream-manipulation operators (everything else)
 
 GemmNode uses a dedicated `set_new_config_raw(Maybe#(GemmNodeConfig))` method instead.

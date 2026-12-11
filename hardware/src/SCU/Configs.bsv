@@ -56,7 +56,7 @@ typedef struct {
 typedef 256 MAX_PARTITION;
 
 // Hardware bound on Select's independent scan control contexts (one per
-// hardware sub-tile of a Scan's carried state). Costs ONE BIT per context
+// physical tile of a Scan's carried state). Costs ONE BIT per context
 // per Select -- the phase flag -- and every meta unit in the fabric holds a
 // Select, so that per-bit cost is what sets the ceiling here. The step index
 // and trip count used to be banked per context too, at 32 bits each; they
@@ -286,13 +286,13 @@ typedef struct {
     Scalar    init_data;
     StopToken init_st;
     TileSt    init_t_st;
-    // Independent control contexts, one per hardware sub-tile of the
+    // Independent control contexts, one per physical tile of the
     // Scan's carried state (downtiling appends the state's fold axes
-    // INSIDE the scanned axis, so sub-tiles arrive interleaved per step
+    // INSIDE the scanned axis, so physical tiles arrive interleaved per step
     // and each is an independent loop carry; messages are dealt to
     // contexts round-robin, arrival_index mod num_contexts). `1` = the
     // original single-loop behaviour. Bounded by MAX_SCAN_CONTEXTS. See
-    // docs/scan-multi-subtile-state-design.md §6 and Select.bsv.
+    // docs/scan-multi-physical-tile-state-design.md §6 and Select.bsv.
     UInt#(TLog#(TAdd#(MAX_SCAN_CONTEXTS, 1))) num_contexts;
     // OPTIONAL second output: this step's index along the scanned axis
     // (GH#3 / CHECKLIST [T5] ragged-padding mask). `tagged Invalid` -- what
@@ -636,7 +636,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[1] = tagged Valid x.input_idx[1];
             output_indices[0] = tagged Valid x.output_idx;
         end
-        tagged Tag_AccumBigTile .x: begin
+        tagged Tag_AccumLogicalTile .x: begin
             input_indices[0] = tagged Valid x.input_idx;
             input_indices[1] = tagged Valid x.partial_input_idx;
             output_indices[0] = tagged Valid x.output_idx;
@@ -733,7 +733,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) partial_input_idx;
     UInt#(TLog#(NUM_PORTS)) partial_output_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumulateBigTileConfig deriving (Bits, FShow, Eq);
+} AccumulateLogicalTileConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
@@ -748,7 +748,7 @@ typedef union tagged {
     RowWiseAppendConfig Tag_RowWiseAppend;
     ColWiseAppendConfig Tag_ColWiseAppend;
     TiledRetileStreamifyConfig Tag_RetileStreamify;
-    AccumulateBigTileConfig Tag_AccumBigTile;
+    AccumulateLogicalTileConfig Tag_AccumLogicalTile;
     AccumulateConfig Tag_Accum;
     UnaryMapConfig Tag_UnaryMap;
     BinaryMapConfig Tag_BinaryMap;
@@ -895,7 +895,7 @@ function Maybe#(Vector#(8, UInt#(64))) addressStreamDenseStride(Vector#(8, UInt#
     return valid ? tagged Valid strides : tagged Invalid;
 endfunction
 
-// The two innermost active axes are physical subtiles of one logical tile.
+// The two innermost active axes are physical tiles of one logical tile.
 // Retain the full product until the caller has validated the address width.
 function UInt#(128) addressStreamLogicalTileBytes(Vector#(8, UInt#(32)) shape);
     UInt#(128) bytes = fromInteger(valueOf(SizeOf#(Tile))/8);
@@ -1147,7 +1147,7 @@ function Bool supportedCUConfig(Maybe#(ReconfigurableComputeUnitConfig) cfg);
   tagged Valid (tagged Tag_BinaryMap .v): return supportedCUBinaryOpcode(v.opc);
   // Accum is a first-input fold; its legacy init field is not applied.
   tagged Valid (tagged Tag_Accum .v): return supportedCUBinaryOpcode(v.opc) && v.init == 0;
-  tagged Valid (tagged Tag_AccumBigTile .v): return supportedCUBinaryOpcode(v.opc);
+  tagged Valid (tagged Tag_AccumLogicalTile .v): return supportedCUBinaryOpcode(v.opc);
   default: return True;
  endcase
 endfunction

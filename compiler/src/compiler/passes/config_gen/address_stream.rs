@@ -88,7 +88,7 @@ pub fn collect(
     inputs: &HashMap<ChannelID, u32>,
     _destinations: &HashMap<ChannelID, (usize, u32)>,
     _sid: usize,
-    hardware_tile: usize,
+    physical_tile: usize,
 ) -> HashMap<usize, BsvIo> {
     let mut result = HashMap::new();
     let out_port = |ch| *outputs.get(&ch).expect("AddressStream output lane missing");
@@ -257,9 +257,9 @@ pub fn collect(
                 c.stride = dense(&c.shape, if sg.is_meta { "4" } else { "16" });
                 if tile != [1, 1] {
                     c.shape
-                        .extend(tile.iter().map(|v| v.div_ceil(hardware_tile)));
+                        .extend(tile.iter().map(|v| v.div_ceil(physical_tile)));
                     // The file stores one selector per LOGICAL tile. Each
-                    // physical subtile reuses that selector, not the next word.
+                    // physical tile reuses that selector, not the next word.
                     c.stride.extend(["0".into(), "0".into()]);
                 }
                 c.file = sg.file_path_id.try_into().unwrap();
@@ -281,7 +281,7 @@ pub fn collect(
                     &bytes,
                 );
                 // CacheReadAddrGen emits logical tile indices. The downtiler
-                // appends two physical subtile axes inside each logical tile.
+                // appends two physical tile axes inside each logical tile.
                 let physical_beats = physical_beats(&dims(&kr.tensor_shape_tiled));
                 let logical_bytes = format!("({physical_beats} * {bytes})");
                 c.start = format!("tagged IndexedRange {{idx_in_idx: {idx_in_idx}, len_in_idx: {len_in_idx}, row_stride: ({} * {logical_bytes}), position_stride: {logical_bytes}, last_only: False, trigger_rank: {trigger_rank}}}", kr.row_offset);
@@ -331,7 +331,7 @@ pub fn collect(
             c.shape.iter().all(|&d| u32::try_from(d).is_ok()),
             "AddressStream extent exceeds UInt32"
         );
-        validate_transpose(c.transposed, &tile, hardware_tile);
+        validate_transpose(c.transposed, &tile, physical_tile);
         result.insert(n.get_id(), BsvIo::Stream(c));
     }
     result
@@ -383,7 +383,7 @@ fn align_reader_axes(c: &mut AddressStream, tensor: &[usize]) {
 fn preserve_declared_linear_rank(c: &mut AddressStream, declared: Option<&[SymTileDim]>) {
     let Some(declared) = declared else { return; };
     let mut declared = dims(declared);
-    // Transposed linear readers swap the inner two physical subtile axes in
+    // Transposed linear readers swap the inner two physical tile axes in
     // out_shape_tiled (c.shape) while meta.out_shape retains the pre-transpose order.
     if c.transposed && declared.len() >= 2 && c.shape.len() >= 2 && declared != c.shape {
         let dn = declared.len();
@@ -402,15 +402,15 @@ fn preserve_declared_linear_rank(c: &mut AddressStream, declared: Option<&[SymTi
     c.stride.splice(0..0, std::iter::repeat("0".to_string()).take(extra));
 }
 
-fn validate_transpose(transposed: bool, tile: &[usize], hardware_tile: usize) {
-    assert!(!transposed || tile == [hardware_tile, hardware_tile],
-        "AddressStream narrow transposed beat is unsupported: tile {tile:?}, hardware {hardware_tile}; full-tile transpose followed by a narrow mask loses data");
+fn validate_transpose(transposed: bool, tile: &[usize], physical_tile: usize) {
+    assert!(!transposed || tile == [physical_tile, physical_tile],
+        "AddressStream narrow transposed beat is unsupported: tile {tile:?}, hardware {physical_tile}; full-tile transpose followed by a narrow mask loses data");
 }
 
 fn physical_beats(shape: &[usize]) -> usize {
     assert!(
         shape.len() >= 2,
-        "KV stream needs its physical subtile axes"
+        "KV stream needs its physical tile axes"
     );
     shape[shape.len() - 2..]
         .iter()

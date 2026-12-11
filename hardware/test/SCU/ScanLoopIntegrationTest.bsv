@@ -552,7 +552,7 @@ endmodule
 // faith: each instantiation prints a `[SCAN_LOOP_UTIL]` line.
 //
 // Work is S independent recurrences of tc=8 steps each (one invocation per
-// context, all concurrent -- the downtiler's interleaved sub-tile layout),
+// context, all concurrent -- the downtiler's interleaved physical tile layout),
 // so total emissions = 8*S and MORE work at higher S; utilization is
 // per-cycle emission density over the window, which is directly comparable
 // across S.
@@ -740,7 +740,7 @@ endmodule
 
 // S above L: still full, extra contexts just wait their turn (backpressure,
 // no deadlock). S=8 is also exactly the FlashAttention [32,64] O-state
-// fold at hw tile 16.
+// fold at physical tile 16.
 module mkScanLoopUtilizationS8Test (Test);
     Test t <- mkScanLoopUtil(8, 90, 100);
     return t;

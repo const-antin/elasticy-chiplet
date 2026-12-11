@@ -5,7 +5,7 @@
 
 use super::params::{MAX_FANIN, REASSEMBLE_MAX_NUM_INPUTS};
 use super::types::{
-    add_tile, div_tile, mul_tile, negate_tile, sub_tile, ComputeType, GlobalPortID, Location,
+    add_tile, div_tile, mul_tile, negate_tile, physical_tile, ComputeType, GlobalPortID, Location,
     OrderIndex, Scalar, StopToken, StreamID, Tile,
 };
 
@@ -491,7 +491,7 @@ frag_fieldless_enum!(Opcode {
 pub fn compute_binary(x: &Tile, y: &Tile, opc: Opcode) -> Tile {
     match opc {
         Opcode::AddBf16 | Opcode::ScaleAddBf16 => add_tile(x, y),
-        Opcode::SubBf16 => sub_tile(x, y),
+        Opcode::SubBf16 => physical_tile(x, y),
         Opcode::MulBf16 => mul_tile(x, y),
         Opcode::DivBf16 => div_tile(x, y),
         Opcode::MaxBf16 => map2(x, y, |a, b| a.max(b)),
@@ -540,9 +540,9 @@ frag_struct!(AccumulateConfig {
     output_idx
 });
 
-/// `AccumulateBigTileConfig` (`Tag_AccumBigTile`).
+/// `AccumulateLogicalTileConfig` (`Tag_AccumLogicalTile`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct AccumulateBigTileConfig {
+pub struct AccumulateLogicalTileConfig {
     pub opc: Opcode,
     pub rank: StopToken,
     pub input_idx: usize,
@@ -550,7 +550,7 @@ pub struct AccumulateBigTileConfig {
     pub partial_output_idx: usize,
     pub output_idx: usize,
 }
-frag_struct!(AccumulateBigTileConfig {
+frag_struct!(AccumulateLogicalTileConfig {
     opc,
     rank,
     input_idx,
@@ -607,7 +607,7 @@ frag_struct!(BinaryMapConfig {
 pub enum ReconfigurableComputeUnitConfig {
     AccumRetile(AccumRetileConfig),
     TiledRetileStreamify(TiledRetileStreamifyConfig),
-    AccumBigTile(AccumulateBigTileConfig),
+    AccumLogicalTile(AccumulateLogicalTileConfig),
     Accum(AccumulateConfig),
     UnaryMap(UnaryMapConfig),
     BinaryMap(BinaryMapConfig),
@@ -615,7 +615,7 @@ pub enum ReconfigurableComputeUnitConfig {
 frag_enum_variants!(ReconfigurableComputeUnitConfig {
     AccumRetile(AccumRetileConfig) = 0,
     TiledRetileStreamify(TiledRetileStreamifyConfig) = 3,
-    AccumBigTile(AccumulateBigTileConfig) = 4,
+    AccumLogicalTile(AccumulateLogicalTileConfig) = 4,
     Accum(AccumulateConfig) = 5,
     UnaryMap(UnaryMapConfig) = 6,
     BinaryMap(BinaryMapConfig) = 7,
@@ -717,10 +717,10 @@ pub struct SelectConfig {
     pub init_value: u16,
     pub init_st: u8,
     pub init_t_st: u8,
-    /// Independent control contexts, one per hardware sub-tile of the
+    /// Independent control contexts, one per physical tile of the
     /// `Scan`'s carried state (`1` = original single-loop behaviour).
     /// Bounded by `params::MAX_SCAN_CONTEXTS`; set by the downtiler's
-    /// `visit_scan`. See `docs/scan-multi-subtile-state-design.md` §6.
+    /// `visit_scan`. See `docs/scan-multi-physical-tile-state-design.md` §6.
     pub num_contexts: u16,
     /// OPTIONAL per-step index port (GH#3 ragged-padding mask). `None`
     /// routes no second output. Encoded as BSV `Maybe#(UInt#(TLog#(NUM_PORTS)))`,
@@ -748,7 +748,7 @@ frag_struct!(SelectConfig {
 /// stream (mirrors `TakeLast.bsv` / DAM's `take_last.rs`). `rank` is the
 /// logical level the scanned axis closes at, compared against `t_st` and
 /// never against `st`: a downtiled logical tile arrives as several
-/// physical sub-tiles which all have to survive, and `t_st` (unlike `st`)
+/// physical tiles which all have to survive, and `t_st` (unlike `st`)
 /// is constant across them. No ctr/tc parameters needed.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct TakeLastConfig {

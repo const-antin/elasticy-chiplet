@@ -2,7 +2,7 @@
 
 The packed BSV generator emits `Tag_AddressStream` for Linear, Dynamic,
 Random, KV and SelectGen readers and all writers. Compile-time literal sources
-retain `Tag_AR_Const`; their value is now independent of the hardware Tile width.
+retain `Tag_AR_Const`; their value is now independent of the physical Tile width.
 The BSV collector is separate from the Rust simulator's legacy IOCfg collector.
 Rust simulation retains its IOCfg representation, including explicit numeric-metadata
 payload identity and shape-derived source boundaries.
@@ -51,7 +51,7 @@ Python scan fixture does), only its redundant storage stride/ragged entry is
 removed. The output token shape and two physical axes retain their positions.
 
 Scalar SelectGen/MetadataGen keeps exactly its graph shape. A normal tensor
-source gains its physical subtile axes. Those added axes have ZERO strides:
+source gains its physical tile axes. Those added axes have ZERO strides:
 one logical file word is reused for all its physical beats, so expansion
 does not require extra file entries or a fixed stop-token policy.
 SelectGen and MetadataGen set scalar_metadata=True: their st follows the full
@@ -152,7 +152,7 @@ LC_ALL=C bsc -u -sim -cpp \
   target/unified-tiny-linear/graph/PackedConfigs.bsv
 ```
 
-The real Python scan fixture requires hardware tile 4 (the pnr executable
+The real Python scan fixture requires physical tile 4 (the pnr executable
 currently fixes tile 16). The IO fixture harness accepts that program directly:
 
 ```sh

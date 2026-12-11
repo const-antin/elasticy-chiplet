@@ -152,16 +152,16 @@ module mkReconfigurableMetaUnitTakeLastTest (Test);
 
             // Scenario 2, the regression: a downtiled multi-context Scan
             // output, out_shape (1,3,2,2). Each of the 3 steps carries a 2x2
-            // logical tile as 4 physical sub-tiles, one control context each,
+            // logical tile as 4 physical tiles, one control context each,
             // so `st` repeats 0,1,0,2 within every step while `t_st` stays
-            // constant across the step (0, 0, then 2). All FOUR sub-tiles of
+            // constant across the step (0, 0, then 2). All FOUR physical tiles of
             // the final step must survive, since each is an independent loop
             // carry. Judging by `st` instead read the interior drops as six
             // invocation closes and over-fed a writer expecting four, which
             // is what deadlocked flash attention's multictx_s4.
             //
             // The outputs are depth-1 pipeline FIFOs, so each surviving
-            // sub-tile is drained before the next is sent; the 8 interior
+            // physical tile is drained before the next is sent; the 8 interior
             // ones produce no output and need no draining.
             configure(1);
 
@@ -175,7 +175,7 @@ module mkReconfigurableMetaUnitTakeLastTest (Test);
             sendTile(23, 2, 0);
 
             delay(20);
-            expectDrained("interior sub-tiles");
+            expectDrained("interior physical tiles");
 
             sendTile(30, 0, 2);
             delay(10);

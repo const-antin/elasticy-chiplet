@@ -30,7 +30,7 @@ contract every operator must follow when it constructs an output flit.
 ## 1. Why two hierarchies
 
 `st` is the **physical-tile** stop-token hierarchy. The downtiler manipulates
-it at every level: hardware-tile bursts inside a logical sub-piece, scatter
+it at every level: physical-tile bursts inside a logical sub-piece, scatter
 heads, K-fold drains, retile boundaries, PMU sub-piece / drain triggers,
 Deparallelize / Serialize lane merges, etc. By the time data flows through
 several stages, `st` is dominated by these physical artifacts.
@@ -127,7 +127,7 @@ choose `t_st` according to one of three rules:
 
 Multi-input operators inherit `t_st` from a designated "primary" input:
 
-- `BinaryMap`, `AccumBigTile`, `BigAccumRetile` → use `ta.t_st` (the `in0`
+- `BinaryMap`, `AccumLogicalTile`, `LogicalTileAccumRetile` → use `ta.t_st` (the `in0`
   side). It's a (debug-)invariant that the two inputs are aligned, so
   `tb.t_st` would be equivalent.
 - `ParallelSync` → each lane forwards its own `t_st`.

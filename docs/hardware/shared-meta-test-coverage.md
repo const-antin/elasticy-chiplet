@@ -109,7 +109,7 @@ a complete chiplet/fabric scheduler or all 11 nodes concurrently.
   data then End); this is not a claim of equivalence with the pre-existing
   differing/stub implementations in the older DAM reference backend.
 - Append bounds are limited to the physical row/matrix boundaries available in
-  the stream. Logical scalar extents inside padded hardware tiles are not
+  the stream. Logical scalar extents inside padded physical tiles are not
   encoded by these interfaces (`num_cols` denotes tile-grid columns).
 - The Rust scalar simulator and BSV regressions are validated here. The older
   DAM prepack backend has separate pre-existing retile/counter limitations;

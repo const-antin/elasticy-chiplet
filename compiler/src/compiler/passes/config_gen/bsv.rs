@@ -317,8 +317,8 @@ pub(crate) fn emit_compute_union(c: &ComputeCfg) -> String {
         ComputeCfg::Accum{opc_tok,rank,init_value,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: unpack(truncate(16'h{:04x})), input_idx: {}, output_idx: {} }})",
                 opc_tok, bsv_u32(*rank), init_value, bsv_u32((*input_idx).try_into().unwrap()), bsv_u32((*output_idx).try_into().unwrap())),
-        ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} =>
-            format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})",
+        ComputeCfg::AccumLogicalTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} =>
+            format!("tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})",
                 opc_tok, bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*partial_input_idx), bsv_i32(*partial_output_idx), bsv_i32(*output_idx)),
     }
 }
@@ -333,7 +333,7 @@ pub(crate) fn emit_io_union(c: &super::address_stream::BsvIo) -> (String, bool) 
         BsvIo::Stream(c) => {
             // Pad all dimensions together: inactive axes precede graph axes.
             // Hardware dimension 7 is fastest, and the last two active axes
-            // describe physical subtiles. Never remove graph singleton axes.
+            // describe physical tiles. Never remove graph singleton axes.
             let pad = |items: Vec<String>, zero: &str| {
                 let mut full = vec![zero.to_string(); 8 - items.len()];
                 full.extend(items);
@@ -487,13 +487,13 @@ impl ConvertPackedToDynamicBluespecPass {
             return !map_is_matmul(m);
         }
         n.as_any().downcast_ref::<nodes::Accum>().is_some()
-            || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
+            || n.as_any().downcast_ref::<nodes::AccumLogicalTile>().is_some()
             || n.as_any().is::<nodes::AccumRetile>()
             || n.as_any().is::<nodes::RetileStreamify>()
             || n.as_any().is::<nodes::TiledRetileStreamify>()
             || n.as_any().is::<nodes::RowWiseAppend>()
             || n.as_any().is::<nodes::ColWiseAppend>()
-            || n.as_any().is::<nodes::BigAccumRetile>()
+            || n.as_any().is::<nodes::LogicalTileAccumRetile>()
 
     }
     fn is_io(n:&Box<dyn Node>)->bool{
@@ -524,7 +524,7 @@ impl ConvertPackedToDynamicBluespecPass {
             assert!(!node.as_any().is::<nodes::Scan>(),
                 "PackedConfigs.bsv: Scan {} was not lowered into hardware operators", node.get_id());
         }
-        // Every group arrives already tagged with a canonical hardware tile
+        // Every group arrives already tagged with a canonical physical tile
         // template name/type-composition (see `packing::hardware_groups()`,
         // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
         // the packing annealer builds groups exclusively from that template set, so no re-classification
@@ -1499,7 +1499,7 @@ mod tests {
                 let (text, _) = emit_io_union(cfg);
                 pkg.push_str(&format!("function Maybe#(ReconfigurableIOUnitConfig) realProgram{i}();\nreturn {text};\nendfunction\n"));
             }
-            println!("Real program {path}: generated {} IO configs at hardware tile {hardware}", configs.len());
+            println!("Real program {path}: generated {} IO configs at physical tile {hardware}", configs.len());
         }
         pkg.push_str(r#"
 function AddressStreamCfg stream(Maybe#(ReconfigurableIOUnitConfig) c);

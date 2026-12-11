@@ -38,7 +38,7 @@ fn set_msg_st(m: &mut Message, st: u8) {
 }
 
 #[context_macro]
-pub struct AccumBigTile {
+pub struct AccumLogicalTile {
     rank: u8,
     f: BinaryTileFn,
     phase: AccumBigPhase,
@@ -48,7 +48,7 @@ pub struct AccumBigTile {
     send_pmu: Sender<Message>,
 }
 
-impl AccumBigTile {
+impl AccumLogicalTile {
     pub fn new(
         rank: u8,
         f: BinaryTileFn,
@@ -75,7 +75,7 @@ impl AccumBigTile {
     }
 }
 
-impl Context for AccumBigTile {
+impl Context for AccumLogicalTile {
     fn init(&mut self) {}
 
     fn run(&mut self) {
@@ -107,14 +107,14 @@ impl Context for AccumBigTile {
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                     PeekResult::Closed => {
-                        panic!("AccumBigTile: recv_ext closed without Message::End");
+                        panic!("AccumLogicalTile: recv_ext closed without Message::End");
                     }
                 },
                 AccumBigPhase::Accum => {
                     if matches!(self.recv_ext.peek(), PeekResult::Closed)
                         || matches!(self.recv_pmu.peek(), PeekResult::Closed)
                     {
-                        panic!("AccumBigTile: channel closed without Message::End");
+                        panic!("AccumLogicalTile: channel closed without Message::End");
                     }
                     let ea = self.recv_ext.peek();
                     let eb = self.recv_pmu.peek();
@@ -131,7 +131,7 @@ impl Context for AccumBigTile {
                     let mb = self.recv_pmu.dequeue(&self.time).unwrap().data;
                     if matches!(ma, Message::End) {
                         debug_assert!(matches!(mb, Message::End),
-                            "AccumBigTile: recv_ext End without recv_pmu End");
+                            "AccumLogicalTile: recv_ext End without recv_pmu End");
                         enqueue_now(&self.time, &self.send_pmu, Message::End);
                         self.time.incr_cycles(1);
                         ext_ended = true;
@@ -160,7 +160,7 @@ impl Context for AccumBigTile {
                         let mut m = self.recv_pmu.dequeue(&self.time).unwrap().data;
                         if matches!(m, Message::End) {
                             debug_assert!(ext_ended,
-                                "AccumBigTile: recv_pmu End before recv_ext End");
+                                "AccumLogicalTile: recv_pmu End before recv_ext End");
                             enqueue_now(&self.time, &self.send_ext, Message::End);
                             self.time.incr_cycles(1);
                             return;
@@ -180,7 +180,7 @@ impl Context for AccumBigTile {
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                     PeekResult::Closed => {
-                        panic!("AccumBigTile: recv_pmu closed without Message::End");
+                        panic!("AccumLogicalTile: recv_pmu closed without Message::End");
                     }
                 },
             }

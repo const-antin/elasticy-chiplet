@@ -5,9 +5,9 @@
 mod address_readers;
 mod one_hot_routing;
 mod accum;
-mod accum_big_tile;
+mod accum_logical_tile;
 mod accum_retile;
-mod big_accum_retile;
+mod logical_tile_accum_retile;
 mod binary_map;
 mod broadcast;
 mod col_wise_append;
@@ -56,9 +56,9 @@ pub use address_readers::{
     LinearAddressReader, RandomAddressReaderSim,
 };
 pub use accum::Accum;
-pub use accum_big_tile::AccumBigTile;
+pub use accum_logical_tile::AccumLogicalTile;
 pub use accum_retile::AccumRetile;
-pub use big_accum_retile::BigAccumRetile;
+pub use logical_tile_accum_retile::LogicalTileAccumRetile;
 pub use binary_map::BinaryMap;
 pub use broadcast::Broadcast;
 pub use col_wise_append::ColWiseAppend;

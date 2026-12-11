@@ -278,7 +278,7 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
-    fn visit_accum_big_tile(&mut self, _node: &crate::compiler::graph::nodes::AccumBigTile) -> Box<dyn std::any::Any> {
+    fn visit_accum_logical_tile(&mut self, _node: &crate::compiler::graph::nodes::AccumLogicalTile) -> Box<dyn std::any::Any> {
         return Box::new(());
     }
     

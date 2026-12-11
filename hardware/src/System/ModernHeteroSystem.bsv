@@ -1400,7 +1400,7 @@ Integer n_resources = valueOf(NUM_RESOURCES);
 // locations, scheduler reconfig targets, and router coordinates are all absolute.
 `ifdef DAM_SPLIT_LOWER
 // This constructor takes the parent worker's seam-frame interface and must
-// inline into that worker. Individual hardware tiles retain their boundaries.
+// inline into that worker. Individual physical tiles retain their boundaries.
 module mkModernHeteroSystemWithSeams #(UInt#(32) x_off, UInt#(32) y_off,
     RWire#(Bit#(2112)) seam_frame) (ModernHeteroSystem);
 `else

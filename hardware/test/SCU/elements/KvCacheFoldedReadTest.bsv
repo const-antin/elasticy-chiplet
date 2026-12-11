@@ -1,7 +1,7 @@
 package KvCacheFoldedReadTest;
 
 // ============================================================================
-// KvCacheRead: the multi-sub-tile fold, as a differential test.
+// KvCacheRead: the multi-physical tile fold, as a differential test.
 //
 // WHY THIS FILE EXISTS
 // The FlashAttention layer that drains and the one that deadlocks differ, among
@@ -17,7 +17,7 @@ package KvCacheFoldedReadTest;
 // lines 270/281 and 246/257. trigger_rank 0 and row_offset 257 in all four.)
 //
 // The `8` is head_dim/tile (128/16 vs 16/16): one logical tile spanning 8
-// hardware sub-tiles. It takes totalTiles per burst from 2 to 16. The leading
+// physical tiles. It takes totalTiles per burst from 2 to 16. The leading
 // 0 is NOT the interesting part -- it is a dynamic-axis placeholder, since the
 // outer extent comes from the runtime seq_len (ReconfigurableIOUnit.bsv:856,
 // :1009).

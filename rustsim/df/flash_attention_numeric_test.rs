@@ -77,12 +77,12 @@ fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
 
 /// Closes a logical level on the final logical tile of an operand stream,
 /// the way a real `AR_Linear` does via `logical_tile_stop`. `t_st` closes
-/// logical levels only, so it is constant across the `sub_tiles` physical
+/// logical levels only, so it is constant across the `physical_tiles` physical
 /// tiles that make up one logical tile -- hence the whole trailing group is
 /// marked, not just the last message. `TakeLast` keys off exactly this, so
 /// without it a cascade's final fold value is never recognised as final.
-fn close_last_logical(mut msgs: Vec<Message>, sub_tiles: usize) -> Vec<Message> {
-    let from = msgs.len().saturating_sub(sub_tiles);
+fn close_last_logical(mut msgs: Vec<Message>, physical_tiles: usize) -> Vec<Message> {
+    let from = msgs.len().saturating_sub(physical_tiles);
     for m in msgs.iter_mut().skip(from) {
         if let Message::Tile(t) = m {
             t.t_st = 1;
@@ -434,16 +434,16 @@ fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
     );
 }
 
-/// The MULTI-hardware-sub-tile cascade oracle (design doc §6's "how to
+/// The MULTI-hardware-physical tile cascade oracle (design doc §6's "how to
 /// validate it"): the same line-9 cascade as
 /// [`flash_attention_line9_cascade_computes_correct_numbers`], but with the
-/// carried state spanning multiple hardware sub-tiles -- the regime of the
-/// chaining bug. Models a `[32,64]` O state at a 16-elem hardware tile:
+/// carried state spanning multiple physical tiles -- the regime of the
+/// chaining bug. Models a `[32,64]` O state at a 16-elem physical tile:
 ///
 /// * `R = 2` row-fold groups (independent softmax row blocks) and
 ///   `C = 4` column-fold groups, so the O scan carries `S = R*C = 8`
-///   sub-tiles per step (8 `Select` contexts);
-/// * the m and l scans carry `[32,1]`-shaped state -> `R = 2` sub-tiles
+///   physical tiles per step (8 `Select` contexts);
+/// * the m and l scans carry `[32,1]`-shaped state -> `R = 2` physical tiles
 ///   per step (2 contexts each);
 /// * `rescale`/`exp_term` are per-`(step, r)` streams that must be
 ///   repeated `C = 4x` consecutively to zip against the O scan's
@@ -456,12 +456,12 @@ fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
 /// inside the scanned axis, d0(row)-fold outer / d1(col)-fold inner, i.e.
 /// per step j: `(r0,c0) (r0,c1) .. (r0,c3) (r1,c0) .. (r1,c3)`.
 ///
-/// Sub-tiles are scalar stand-ins (one f32 per sub-tile, as everywhere in
+/// Physical tiles are scalar stand-ins (one f32 per physical tile, as everywhere in
 /// this file) -- enough to detect any cross-context chaining or repeat
 /// misalignment numerically. Reference is the independent closed-form
 /// softmax per row group, NOT the incremental recurrence being tested.
 #[test]
-fn flash_attention_multi_subtile_cascade_s8_computes_correct_numbers() {
+fn flash_attention_multi_physical_tile_cascade_s8_computes_correct_numbers() {
     const R: usize = 2;
     const C: usize = 4;
     const S: usize = R * C;
@@ -562,7 +562,7 @@ fn flash_attention_multi_subtile_cascade_s8_computes_correct_numbers() {
 
     // THE broadcast adaptation under test: the per-(step, r) streams are
     // repeated C times consecutively to match the O scan's (step, r, c)
-    // sub-tile layout (col folds innermost => consecutive repetition).
+    // physical tile layout (col folds innermost => consecutive repetition).
     let (s_rescale_o, r_rescale_o) = pb.unbounded();
     pb.add_child(RepeatStatic::new(C as u16, r_rescale_o_raw, s_rescale_o));
     let (s_expterm_pv, r_expterm_pv) = pb.unbounded();

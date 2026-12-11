@@ -27,15 +27,15 @@ from example_out_layout import analysis_dir, compiler_dir, step_dir
 # Shape normalization (downtiler inverse)
 # ---------------------------------------------------------------------------
 
-def normalize_shape(shape: list[int], hw_tile: tuple[int, int]) -> list[int]:
+def normalize_shape(shape: list[int], physical_tile: tuple[int, int]) -> list[int]:
     """Invert Downtiler::scale_shape.
 
     Post-downtile: [..., LR//PR, LC//PC, PR, PC]
     Returns:       [..., LR, LC]
 
-    Scalar pipeline special case: [1,1,1,1] -> [1,1] when hw_tile != (1,1).
+    Scalar pipeline special case: [1,1,1,1] -> [1,1] when physical_tile != (1,1).
     """
-    pr, pc = hw_tile
+    pr, pc = physical_tile
     if len(shape) < 4:
         return list(shape)
     lr_over_pr, lc_over_pc, pr_actual, pc_actual = shape[-4:]
@@ -434,12 +434,12 @@ def check_elasticy_stop_sequence(sink: SinkInfo) -> CheckResult:
     return CheckResult("elasticy_stop_sequence", ok, detail)
 
 
-def check_shape(sink: SinkInfo, hw_tile: tuple[int, int]) -> CheckResult:
+def check_shape(sink: SinkInfo, physical_tile: tuple[int, int]) -> CheckResult:
     """After normalization, dfsim/elasticy shapes should match step_perf."""
     if sink.tensor_shape_tiled is None:
         return CheckResult("shape", True, "no shape available")
 
-    normalized = normalize_shape(sink.tensor_shape_tiled, hw_tile)
+    normalized = normalize_shape(sink.tensor_shape_tiled, physical_tile)
     if any(d < 0 for d in normalized):
         return CheckResult("shape", True, f"dynamic dims, normalized={normalized}")
 
@@ -502,7 +502,7 @@ def check_elasticy_completeness(sink: SinkInfo,
 # ---------------------------------------------------------------------------
 
 def run_checks(sinks: dict[int, SinkInfo],
-               hw_tile: tuple[int, int],
+               physical_tile: tuple[int, int],
                elasticy_status: ElasticyStatus | None = None,
                ignore_performance: bool = False) -> dict:
     es = elasticy_status or ElasticyStatus()
@@ -529,7 +529,7 @@ def run_checks(sinks: dict[int, SinkInfo],
             check_token_counts(sink),
             check_stop_sequence(sink),
             check_elasticy_stop_sequence(sink),
-            check_shape(sink, hw_tile),
+            check_shape(sink, physical_tile),
             check_performance(sink),
         ]
         if es.ran:
@@ -540,7 +540,7 @@ def run_checks(sinks: dict[int, SinkInfo],
             "graph_node_id": sink.graph_node_id,
             "tensor_shape_tiled": sink.tensor_shape_tiled,
             "step_perf_shape": sink.step_perf_shape,
-            "normalized_shape": normalize_shape(sink.tensor_shape_tiled, hw_tile) if sink.tensor_shape_tiled else None,
+            "normalized_shape": normalize_shape(sink.tensor_shape_tiled, physical_tile) if sink.tensor_shape_tiled else None,
             "event_counts": {
                 "step_perf": len(sink.step_perf_events),
                 "dfsim": len(sink.dfsim_events),
@@ -625,8 +625,8 @@ def main() -> None:
     )
     parser.add_argument("--out-dir", type=Path, required=True,
                         help="Program output dir (e.g. example/out/tiny_linear)")
-    parser.add_argument("--hw-tile", type=str, default="16,16",
-                        help="Hardware tile size as PR,PC (default: 16,16)")
+    parser.add_argument("--physical tile", type=str, default="16,16",
+                        help="Physical tile size as PR,PC (default: 16,16)")
     parser.add_argument("--elasticy-log", type=Path, default=None,
                         help="Path to Bluesim stdout log")
     parser.add_argument("--report-json", type=Path, default=None,
@@ -638,8 +638,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    hw_tile = tuple(int(x) for x in args.hw_tile.split(","))
-    assert len(hw_tile) == 2
+    physical_tile = tuple(int(x) for x in args.physical_tile.split(","))
+    assert len(physical_tile) == 2
 
     out_dir: Path = args.out_dir
     sinks: dict[int, SinkInfo] = {}
@@ -694,7 +694,7 @@ def main() -> None:
     # 5) Run checks
     report = run_checks(
         sinks,
-        hw_tile,
+        physical_tile,
         elasticy_status=elasticy_status,
         ignore_performance=args.ignore_performance,
     )

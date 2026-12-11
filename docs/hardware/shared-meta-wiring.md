@@ -137,7 +137,7 @@ flowchart TB
   L1 --> COLAPP
   L2 --> COLAPP
   L0 --> EX["mkTiledRetileStreamify: full row/column extraction into row zero"]
-  L0 --> BIG["mkAccumBigTile: external + PMU input"]
+  L0 --> BIG["mkAccumLogicalTile: external + PMU input"]
   L1 --> BIG
   BA["Dedicated big-accumulator ALU"] --> BIG
   L0 --> UN["mkUnaryMap"]

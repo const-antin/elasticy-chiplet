@@ -2157,7 +2157,7 @@ use crate::compiler::df::test_utils::test_utils::*;
         
     }
     
-    /// Retile an 8×8 stream of hw-tiles (already at hw granularity) into
+    /// Retile an 8×8 stream of physical tiles (already at hw granularity) into
     /// 2×2 blocks of 4 tiles each, matching a 2×2 systolic array window.
     ///
     /// Input: 8 "rows" of 8 tiles = 64 tiles, st=1 at each row end.
@@ -2251,7 +2251,7 @@ use crate::compiler::df::test_utils::test_utils::*;
         assert_eq!(got, expected, "retiled 8×8 → 2×2 block grouping mismatch");
     }
 
-    /// Feed an [8, 4] grid of hw-tiles row-major, retile to [4, 2, 2, 2].
+    /// Feed an [8, 4] grid of physical tiles row-major, retile to [4, 2, 2, 2].
     ///
     /// Input: 8 rows × 4 cols = 32 tiles, st=1 at row ends, st=3 at stream end.
     /// RetileConfig { n_heads: 2, burst: 2 } groups them into

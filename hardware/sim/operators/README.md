@@ -129,7 +129,7 @@ are unchanged.
 
 Existing BSV arithmetic, including placeholder/stub results, runs as-is. Completion
 and timing are the goal; output files are not a floating-point reference result.
-Tensor `.npy` inputs are packed into hardware tiles with padding within each
+Tensor `.npy` inputs are packed into physical tiles with padding within each
 logical tile. Values are truncated to signed reduced-width integers. Explicit
 positive/negative infinities in tensor inputs map to the signed maximum/minimum,
 respectively; `data/input-conversion.json` records their counts. NaN inputs fail.
@@ -151,7 +151,7 @@ remain errors. `tests/mock_io.py` checks real metadata read/write values, tensor
 stream counts and bounded backpressure across native and process backends.
 
 Supported lowering covers real file address readers/writers and selectors;
-Bufferize; unary/binary maps, matmul, Accum/AccumRetile/AccumBigTile, retile-streamify,
+Bufferize; unary/binary maps, matmul, Accum/AccumRetile/AccumLogicalTile, retile-streamify,
 row/column append; and the production metadata configurations for broadcast,
 flatten/promote, partition/reassemble, eager merge, repeats, reshapes, reference
 expansion, scan select/filter/counter, take-last, rotate, parallelization and
@@ -241,7 +241,7 @@ The full-dimension, context-2048, TP64/EP1 layer now completes with depth-20
 transport FIFOs in both backends. The graph retains reduction and residual
 bypass streams in 132 explicit passthrough PMUs (9,536 operators total). This
 avoids filling a short bypass FIFO while its reduction still needs upstream
-data. Reader row strides count physical subtiles rather than scalar columns.
+data. Reader row strides count physical tiles rather than scalar columns.
 
 For hardware timing, use mock tensor I/O and real metadata I/O. Real-file mode
 rescans each tensor image from its beginning for every beat, one character per

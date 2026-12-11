@@ -2729,7 +2729,7 @@ fn parse_to_nodes_graph_inner(
                 //
                 // This is the *declared* (pre-downtile) count. Downtiling
                 // splits each logical tile of the running state into
-                // independent hardware sub-tiles, each of which is its own
+                // independent physical tiles, each of which is its own
                 // loop carry and so its own extra invocation, so
                 // `passes/downtiler.rs`'s `compute_scan_invocations` refines
                 // this number and feeds both halves of `Select`'s
@@ -3379,9 +3379,9 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     let mut nodes = load_graph_before_downtile(file_name);
 
-    // Transform into hardware tile size
-    let hardware_tile_size = 16;
-    nodes = Downtiler::downtile(nodes, hardware_tile_size);
+    // Transform into physical tile size
+    let physical_tile_size = 16;
+    nodes = Downtiler::downtile(nodes, physical_tile_size);
 
     // Cleanup passes: replace silu/exp with Taylor expansions
     nodes = SiluToExpPass::run(nodes);
@@ -3847,7 +3847,7 @@ pub fn run_placement_with_fabric(
 /// changes here.
 pub fn run_bluespec_codegen(
     file_name: &str,
-    hardware_tile_size: usize,
+    physical_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
@@ -3860,7 +3860,7 @@ pub fn run_bluespec_codegen(
     // Templates (Reconfigurable_*.bsv) are hand-maintained; only PackedConfigs.bsv
     // is generated here.
     let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
-        hardware_tile_size,
+        physical_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
     packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
@@ -4072,7 +4072,7 @@ op_type: Some(op_type),
 
         let file_name = "examples/small_mixtral_dyn_tile_b64_1103.pb";
         // parse_and_compile(file_name);
-        // let hwtile_size = 16;
+        // let physical_tile_size = 16;
         parse_and_compile(file_name);
     }
     
@@ -4082,7 +4082,7 @@ op_type: Some(op_type),
 
         let file_name = "examples/small_mixtral_static_16_b64_1103.pb";
         // parse_and_compile(file_name);
-        // let hwtile_size = 16;
+        // let physical_tile_size = 16;
         parse_and_compile(file_name);
     }
 
@@ -4092,7 +4092,7 @@ op_type: Some(op_type),
 
         let file_name = "examples/small_mixtral_static_64_b64_1103.pb";
         // parse_and_compile(file_name);
-        // let hwtile_size = 16;
+        // let physical_tile_size = 16;
         parse_and_compile(file_name);
     }
 
@@ -4101,7 +4101,7 @@ op_type: Some(op_type),
         // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
         let file_name = "examples/attention_dynamic_seq_len.pb";
         // parse_and_compile(file_name);
-        // let hwtile_size = 16;
+        // let physical_tile_size = 16;
         parse_and_compile(file_name);
     }
 
@@ -4336,7 +4336,7 @@ op_type: Some(op_type),
             scalar::Scalar,
         };
 
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
         let par_factor = 2;
         let output_name = "examples/parallel_gemm_par2.pb";
 
@@ -4404,7 +4404,7 @@ op_type: Some(op_type),
         ];
 
         // Downtile with par_factor=2
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -4431,7 +4431,7 @@ op_type: Some(op_type),
 
         let placement = run_placement(output_name, &nodes, &packed_groups);
 
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+        run_bluespec_codegen(output_name, physical_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("Parallel GEMM par2 compiled successfully!");
         println!("BSV output: examples/parallel_gemm_par2/PackedConfigs.bsv");
@@ -4442,7 +4442,7 @@ op_type: Some(op_type),
     fn build_gemm_chain(
         n_gemms: usize,
         par_factor: usize,
-        hardware_tile_size: usize,
+        physical_tile_size: usize,
         output_name: &str,
     ) -> NodeVec {
         use dam::channel::ChannelID;
@@ -4456,9 +4456,9 @@ op_type: Some(op_type),
             scalar::Scalar,
         };
 
-        let spatial = par_factor * hardware_tile_size;
+        let spatial = par_factor * physical_tile_size;
         let tile = SymTileDim::Static(spatial);
-        let k_first = SymTileDim::Static(hardware_tile_size);
+        let k_first = SymTileDim::Static(physical_tile_size);
         let batch = vec![SymTileDim::Static(2)];
         let stride = vec![SymTileDim::Static(1)];
         let out_shape = vec![SymTileDim::Static(2)];
@@ -4517,7 +4517,7 @@ op_type: Some(op_type),
             Scalar::FP32(0.0),
         )));
 
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -4541,13 +4541,13 @@ op_type: Some(op_type),
     #[test]
     fn build_gemm_programs_dot() {
         // cargo test --package hwsim --lib -- step_perf_parser::test::build_gemm_programs_dot --exact --show-output
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
 
         println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
-        let _nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2");
+        let _nodes_a = build_gemm_chain(4, 2, physical_tile_size, "examples/gemm_chain_4x_par2");
 
         println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
-        let _nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4");
+        let _nodes_b = build_gemm_chain(1, 4, physical_tile_size, "examples/gemm_single_par4");
 
         println!("\nDOT files written. Convert with dot -Tpdf.");
     }
@@ -4561,17 +4561,17 @@ op_type: Some(op_type),
         use TileType::*;
         use std::collections::HashMap;
 
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
 
         // --- Program A: 4 serial GEMMs, par_factor=2 ---
         println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
-        let nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2.pb");
+        let nodes_a = build_gemm_chain(4, 2, physical_tile_size, "examples/gemm_chain_4x_par2.pb");
         let (nodes_a, groups_a) = run_packing(nodes_a);
         write_packing_summary("examples/gemm_chain_4x_par2.pb", &groups_a);
 
         // --- Program B: 1 GEMM, par_factor=4 ---
         println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
-        let nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4.pb");
+        let nodes_b = build_gemm_chain(1, 4, physical_tile_size, "examples/gemm_single_par4.pb");
         let (nodes_b, groups_b) = run_packing(nodes_b);
         write_packing_summary("examples/gemm_single_par4.pb", &groups_b);
 
@@ -4712,12 +4712,12 @@ op_type: Some(op_type),
             scalar::Scalar,
         };
 
-        let hardware_tile_size = 8;
+        let physical_tile_size = 8;
         let par_factor = 2;
         let output_name = "examples/simple_gemm_8x8x8_par2";
 
-        // GEMM: C[16,16] = A[16,16] * B[16,16]^T → tiled into 8x8 hw tiles
-        // A: [M, K] = [16, 16] → 2x2 hw tiles
+        // GEMM: C[16,16] = A[16,16] * B[16,16]^T → tiled into 8x8 physical tiles
+        // A: [M, K] = [16, 16] → 2x2 physical tiles
         let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
@@ -4731,7 +4731,7 @@ op_type: Some(op_type),
             Scalar::FP32(0.0),
         );
 
-        // B: [N, K] = [16, 16] → 2x2 hw tiles
+        // B: [N, K] = [16, 16] → 2x2 physical tiles
         let in_b = ChannelID::new();
         let out_b = ChannelID::new();
         let b = AddressReader::new_with_tile_size(
@@ -4745,7 +4745,7 @@ op_type: Some(op_type),
             Scalar::FP32(0.0),
         );
 
-        // MatmulT: C = A * B^T, output [M, N] = [16, 16] → 2x2 hw tiles
+        // MatmulT: C = A * B^T, output [M, N] = [16, 16] → 2x2 physical tiles
         let out_c = ChannelID::new();
         let matmul = Map::new_with_tile_size(
             vec![out_a, out_b],
@@ -4780,7 +4780,7 @@ op_type: Some(op_type),
             Box::new(writer),
         ];
 
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -4806,7 +4806,7 @@ op_type: Some(op_type),
         write_packing_summary(output_name, &packed_groups);
 
         let placement = run_placement(output_name, &nodes, &packed_groups);
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+        run_bluespec_codegen(output_name, physical_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("Simple GEMM 8x8x8 par2 compiled successfully!");
         println!("BSV output: examples/simple_gemm_8x8x8_par2/PackedConfigs.bsv");
@@ -4826,7 +4826,7 @@ op_type: Some(op_type),
             scalar::Scalar,
         };
 
-        let hardware_tile_size = 4;
+        let physical_tile_size = 4;
         let output_name = "examples/scan_loop_par1";
         let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
         let ctr_max = 4usize;
@@ -4900,9 +4900,9 @@ op_type: Some(op_type),
             Box::new(printer_prior),
         ];
 
-        // tile == hw_tile (4x4 with hw=4) => no retiling => exercises visit_scan directly,
+        // tile == physical_tile (4x4 with hw=4) => no retiling => exercises visit_scan directly,
         // same as `scan_lowers_to_select_map_broadcast_and_runs_in_df_sim`.
-        let nodes = Downtiler::downtile(graph, hardware_tile_size);
+        let nodes = Downtiler::downtile(graph, physical_tile_size);
 
         let select_count = nodes.iter().filter(|n| n.as_any().downcast_ref::<Select>().is_some()).count();
         assert_eq!(select_count, 1, "Scan should lower into exactly one Select node");
@@ -4917,7 +4917,7 @@ op_type: Some(op_type),
         write_packing_summary(output_name, &packed_groups);
 
         let placement = run_placement(output_name, &nodes, &packed_groups);
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+        run_bluespec_codegen(output_name, physical_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         let bsv = fs::read_to_string(format!("{}/PackedConfigs.bsv", output_name))
             .expect("PackedConfigs.bsv should have been generated");
@@ -4950,7 +4950,7 @@ op_type: Some(op_type),
             scalar::Scalar,
         };
 
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
         let par_factor = 1;
         let output_name = "examples/swiglu_par1";
 
@@ -5217,7 +5217,7 @@ op_type: Some(op_type),
         ];
 
         // Downtile
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         // Cleanup passes
         nodes = SiluToExpPass::run(nodes);
@@ -5248,7 +5248,7 @@ op_type: Some(op_type),
 
         // Placement + Bluespec codegen
         let placement = run_placement(output_name, &nodes, &packed_groups);
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+        run_bluespec_codegen(output_name, physical_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("SwiGLU par1 compiled successfully!");
         println!("DOT graph: {}.dot", output_name);
@@ -5275,7 +5275,7 @@ op_type: Some(op_type),
         };
 
         let output_name = "examples/dynamic_par_gemm";
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
 
         // Build a base GEMM graph for downtiling (A*B^T)
         let make_base_gemm = || -> Vec<Box<dyn Node>> {
@@ -5394,8 +5394,8 @@ op_type: Some(op_type),
         }
 
         // ===== DOWNTILE both GEMM subgraphs =====
-        let par2_all = Downtiler::downtile(make_base_gemm(), hardware_tile_size, 1);
-        let par4_all = Downtiler::downtile(make_base_gemm(), hardware_tile_size, 2);
+        let par2_all = Downtiler::downtile(make_base_gemm(), physical_tile_size, 1);
+        let par4_all = Downtiler::downtile(make_base_gemm(), physical_tile_size, 2);
 
         let (a2_ins, b2_ins, c2_outs, par2_internal) = extract_subgraph(par2_all);
         let (a4_ins, b4_ins, c4_outs, par4_internal) = extract_subgraph(par4_all);
@@ -5508,8 +5508,8 @@ op_type: Some(op_type),
         }
 
         println!("Dynamic parallelism GEMM graph written to {}.dot", output_name);
-        println!("Par=1 path: single MatmulT + Bufferize + AccumBigTile");
-        println!("Par=2 path: 2x2 systolic MatmulT grid (4 PEs) + Bufferize + AccumBigTile");
+        println!("Par=1 path: single MatmulT + Bufferize + AccumLogicalTile");
+        println!("Par=2 path: 2x2 systolic MatmulT grid (4 PEs) + Bufferize + AccumLogicalTile");
     }
 
 
@@ -5517,7 +5517,7 @@ op_type: Some(op_type),
 
 
     fn parse_and_compile(file_name: &str) {
-        let hardware_tile_size = 16;
+        let physical_tile_size = 16;
         println!("Testing simple parser with {}...", file_name);
 
         // 1. Load, parse, downtile, and run cleanup passes
@@ -5541,7 +5541,7 @@ op_type: Some(op_type),
         let placement = run_placement(file_name, &nodes, &packed_groups);
 
         // 6. Generate templates + Bluespec codegen
-        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+        run_bluespec_codegen(file_name, physical_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("Parser test completed successfully!");
     }
@@ -5605,7 +5605,7 @@ op_type: Some(op_type),
     }
 
     #[allow(dead_code)]
-    fn test_parsing_downtile(file_name: &str, hardware_tile_size: usize, write_dot_graph: bool) {
+    fn test_parsing_downtile(file_name: &str, physical_tile_size: usize, write_dot_graph: bool) {
         println!("Testing simple parser with {}...", file_name);
 
         // Read the protobuf file
@@ -5642,8 +5642,8 @@ op_type: Some(op_type),
         let mut nodes = parse_to_nodes_graph(&program_graph);
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
-        // Transform into hardware tile size
-        nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
+        // Transform into physical tile size
+        nodes = Downtiler::downtile(nodes, physical_tile_size, 1);
 
         if write_dot_graph {
             use crate::compiler::dot::graph_dot::DotGenerator;
@@ -5658,8 +5658,8 @@ op_type: Some(op_type),
             }
         }
         print!(
-            "✓ Successfully downtiled the graph to hardware tile size {}\n",
-            hardware_tile_size
+            "✓ Successfully downtiled the graph to physical tile size {}\n",
+            physical_tile_size
         );
     }
 
@@ -6750,17 +6750,17 @@ chiplet_placement: None,
     }
 
     /// Same Python-authored FlashAttention cascade, but downtiled 4 -> 2 so
-    /// every Scan's carried state spans MULTIPLE hardware sub-tiles: all
+    /// every Scan's carried state spans MULTIPLE physical tiles: all
     /// three states are carried as [4,4] tiles in this graph (m/l are
     /// tile-padded), so each folds 2x2 = S=4 contexts. This is the first
     /// end-to-end BSV fixture that exercises the
     /// multi-context Select (num_contexts > 1) on the real fabric -- the
-    /// bug it guards against (adjacent sub-tiles chained into each other's
+    /// bug it guards against (adjacent physical tiles chained into each other's
     /// state) drains cleanly and is only visible numerically, so the
     /// Bluesim run this fixture feeds checks the control side: S
     /// interleaved loop carries all complete and the graph drains.
     #[test]
-    fn flash_attention_cascade_multi_subtile_state_to_bsv() {
+    fn flash_attention_cascade_multi_physical_tile_state_to_bsv() {
         let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
         let nodes = load_graph_before_downtile(path);
 
@@ -6786,14 +6786,14 @@ chiplet_placement: None,
             .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
         assert!(generated.matches("num_contexts: 4").count() >= 3,
             "expected three SelectConfig literals with num_contexts: 4 in:\n{generated}");
-        println!("Multi-subtile-state FlashAttention cascade BSV codegen succeeded.");
+        println!("Multi-physical-tile-state FlashAttention cascade BSV codegen succeeded.");
     }
 
     /// Compile a big-logical-state FlashAttention cascade at the REAL
-    /// hardware tile size.
+    /// physical tile size.
     ///
-    /// `flash_attention_cascade_multi_subtile_state_to_bsv` above reaches
-    /// S=4 by downtiling the 4x4-state graph at `hardware_tile_size=2` --
+    /// `flash_attention_cascade_multi_physical_tile_state_to_bsv` above reaches
+    /// S=4 by downtiling the 4x4-state graph at `physical_tile_size=2` --
     /// shrinking the hardware instead of growing the program. That proves the
     /// multi-context path works but leaves open whether a real program with a
     /// large logical tile actually compiles into it. Here the state tile is
@@ -6801,7 +6801,7 @@ chiplet_placement: None,
     /// `num_contexts = (edge/4)^2` is produced by the compiler from the
     /// program's own shapes. Protobufs come from
     /// `step_tl/tests/gen_flash_attention_bigtile_cascade.py`.
-    fn compile_bigtile_cascade(edge: usize, tc: usize) -> String {
+    fn compile_logical_tile_cascade(edge: usize, tc: usize) -> String {
         let fold = edge / 4;
         let expect_contexts = fold * fold;
         let path = format!("examples/flash_attention_cascade_tc{tc}_state{edge}x{edge}.pb");
@@ -6816,7 +6816,7 @@ chiplet_placement: None,
             .collect();
         assert_eq!(select_contexts, vec![expect_contexts; 3],
             "a {edge}x{edge} state should fold {fold}x{fold} into S={expect_contexts} \
-             contexts at hardware tile 4, got {select_contexts:?}");
+             contexts at physical tile 4, got {select_contexts:?}");
 
         let (packed_nodes, packed_groups) = run_packing(downtiled);
 
@@ -6835,21 +6835,21 @@ chiplet_placement: None,
     }
 
     #[test]
-    fn flash_attention_bigtile_state_8x8_compiles_to_4_contexts() {
-        compile_bigtile_cascade(8, 1024);
+    fn flash_attention_logical_tile_state_8x8_compiles_to_4_contexts() {
+        compile_logical_tile_cascade(8, 1024);
     }
 
     #[test]
-    fn flash_attention_bigtile_state_16x16_compiles_to_16_contexts() {
-        compile_bigtile_cascade(16, 1024);
+    fn flash_attention_logical_tile_state_16x16_compiles_to_16_contexts() {
+        compile_logical_tile_cascade(16, 1024);
     }
 
     /// 25 contexts is the first size past the ~23-cycle loop recurrence
     /// measured on the single-context tc1024 fixture, so this is the one that
     /// should be able to hide the recurrence entirely.
     #[test]
-    fn flash_attention_bigtile_state_20x20_compiles_to_25_contexts() {
-        compile_bigtile_cascade(20, 1024);
+    fn flash_attention_logical_tile_state_20x20_compiles_to_25_contexts() {
+        compile_logical_tile_cascade(20, 1024);
     }
 }
 

@@ -157,7 +157,7 @@ main sources, with a nonzero process exit status.
 - Generic accumulation lowering silently mapped Max onto an add-only PMU.
   Chunk merge Max now stays on a CU, with its constant initializer preserved
   and its physical tile axes restored. A directed lowering/codegen test checks
-  those properties. Multi-hardware-tile Max remains explicitly unsupported.
+  those properties. Multi-physical-tile Max remains explicitly unsupported.
 - Hardware passthrough preserves stop tokens, but its frontend Streamify adds
   a singleton axis. Lowering now materializes that axis before the following
   Flatten. Previously adjacent heads collapsed into three outputs instead

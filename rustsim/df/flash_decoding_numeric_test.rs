@@ -8,8 +8,8 @@
 //!
 //! ## The key structural insight this file demonstrates
 //! Chunks map onto `Select`'s **contexts** (the same `num_contexts`
-//! machinery `scan_multi_subtile_numeric_test.rs` verifies for multi-
-//! sub-tile states), with chunk `c` owning KV tiles `j ≡ c (mod C)`
+//! machinery `scan_multi_physical_tile_numeric_test.rs` verifies for multi-
+//! physical tile states), with chunk `c` owning KV tiles `j ≡ c (mod C)`
 //! (strided dealing). Under strided dealing the NATURAL stream order
 //! `j = 0, 1, 2, ...` **is already** the `(step, context)`-interleaved
 //! order the multi-context `Select` expects — so, unlike the
@@ -82,14 +82,14 @@ fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
     Box::new(data.into_iter().chain(std::iter::once(Message::End)))
 }
 
-/// Closes the final logical tile (`t_st = 1` on the trailing `sub_tiles`
+/// Closes the final logical tile (`t_st = 1` on the trailing `physical_tiles`
 /// physical tiles — one per context here) AND the invocation's stream
 /// level (`st = 1` on the very last tile), the way real `AR_Linear`
 /// address walks do. `TakeLast` keys on the `t_st` close to keep every
 /// context's final value; the merge's `Accum`s key on the `st` close to
 /// know when the `C`-long finals stream is complete.
-fn close_last_logical(mut msgs: Vec<Message>, sub_tiles: usize) -> Vec<Message> {
-    let from = msgs.len().saturating_sub(sub_tiles);
+fn close_last_logical(mut msgs: Vec<Message>, physical_tiles: usize) -> Vec<Message> {
+    let from = msgs.len().saturating_sub(physical_tiles);
     for m in msgs.iter_mut().skip(from) {
         if let Message::Tile(t) = m {
             t.t_st = 1;
@@ -445,13 +445,13 @@ fn mul_big_fn(a: Tile) -> Tile { from_f32(to_f32(a) * MASK_BIG) }
 /// across steps -- this is the `RepeatRef` half of the predicate, which
 /// `mask_wip` confirms already runs. Only the INDEX half needed new
 /// hardware.
-fn limit_stream(n_valid: usize, count: usize, sub_tiles: usize) -> Vec<Message> {
+fn limit_stream(n_valid: usize, count: usize, physical_tiles: usize) -> Vec<Message> {
     let msgs: Vec<Message> = (0..count)
         .map(|_| Message::Tile(TaggedTile {
             tile: Tile { data: n_valid as u128 , ..Default::default() }, st: 0, t_st: 0,
         }))
         .collect();
-    close_last_logical(msgs, sub_tiles)
+    close_last_logical(msgs, physical_tiles)
 }
 
 /// Same cascade as `run_flash_decoding`, but `s` is masked by a predicate

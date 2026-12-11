@@ -25,7 +25,7 @@ pub type TileSt = u8;
 pub type OrderIndex = u8;
 
 /// `satSubTileSt`: saturating subtraction on [`TileSt`] (floors at 0).
-pub fn sat_sub_tile_st(a: TileSt, b: TileSt) -> TileSt {
+pub fn sat_physical_tile_st(a: TileSt, b: TileSt) -> TileSt {
     a.saturating_sub(b)
 }
 
@@ -62,8 +62,8 @@ impl Tile {
 pub fn add_tile(a: &Tile, b: &Tile) -> Tile {
     Tile::map2(a, b, |x, y| x.wrapping_add(y))
 }
-/// `sub_tile`.
-pub fn sub_tile(a: &Tile, b: &Tile) -> Tile {
+/// `physical_tile`.
+pub fn physical_tile(a: &Tile, b: &Tile) -> Tile {
     Tile::map2(a, b, |x, y| x.wrapping_sub(y))
 }
 /// `mul_tile`.

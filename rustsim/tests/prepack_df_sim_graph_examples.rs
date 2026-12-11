@@ -127,7 +127,7 @@ pub fn run_example(slug: &str, nodes: Vec<Box<dyn crate::compiler::graph::nodes:
             .map(std::path::PathBuf::from),
         // Must match what the graph was downtiled to (FD_TILE above), or the
         // hex is chopped into the wrong tile shape.
-        hardware_tile_size: std::env::var("FD_TILE")
+        physical_tile_size: std::env::var("FD_TILE")
             .ok()
             .and_then(|v| v.trim().parse().ok()),
         ..PrepackDfSimConfig::default()
@@ -421,7 +421,7 @@ fn df_sim_ar_bufferize_r1_repeat8_printer_attaches() {
 /// (not 1×1 scalars) the retile buffers should be omitted.  Builds a
 /// pre-downtile graph with `par=2`, runs `Downtiler::downtile`, and
 /// checks for valid prepack attachment.
-/// When tile == hw_tile (e.g. 4×4 with hw=4), outer dims are 1×1 so no retile.
+/// When tile == physical_tile (e.g. 4×4 with hw=4), outer dims are 1×1 so no retile.
 #[test]
 fn downtiled_matmul_t_no_retile_when_tiles_match() {
     use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
@@ -478,7 +478,7 @@ fn downtiled_matmul_t_no_retile_when_tiles_match() {
         Box::new(printer),
     ];
 
-    // tile == hw_tile (4×4 with hw=4) => outer dims 1×1 => no retile
+    // tile == physical_tile (4×4 with hw=4) => outer dims 1×1 => no retile
     let downtiled = Downtiler::downtile(graph, 4);
 
     let retile_count: usize = downtiled
@@ -489,7 +489,7 @@ fn downtiled_matmul_t_no_retile_when_tiles_match() {
 
     assert_eq!(
         retile_count, 0,
-        "no retile nodes expected when tile == hw_tile, got {retile_count}"
+        "no retile nodes expected when tile == physical_tile, got {retile_count}"
     );
 
     run_example(
@@ -530,13 +530,13 @@ fn scan_lowers_to_select_map_broadcast_and_runs_in_df_sim_exclusive() {
     scan_lowering_runs_in_df_sim(false, "scan_downtiled_to_select_map_broadcast_exclusive");
 }
 
-/// A `Scan` whose carried state spans MULTIPLE hardware sub-tiles (`[8,4]`
+/// A `Scan` whose carried state spans MULTIPLE physical tiles (`[8,4]`
 /// state at hw=4 -> S = 2), pushed through the real `visit_scan` lowering
-/// (`docs/scan-multi-subtile-state-design.md` §6). Asserts the three
+/// (`docs/scan-multi-physical-tile-state-design.md` §6). Asserts the three
 /// invariants the multi-context design rests on, then runs the lowered
 /// graph end to end in the prepack df-sim:
 ///
-/// 1. the lowered `Select` carries `num_contexts = 2` (one per sub-tile);
+/// 1. the lowered `Select` carries `num_contexts = 2` (one per physical tile);
 /// 2. trigger `Counter` max and `ctr` `Literal` count both equal
 ///    `compute_scan_invocations`' `outer x tile_fold` = `1 x 2 = 2` --
 ///    UNCHANGED by the context design (each context consumes one
@@ -547,11 +547,11 @@ fn scan_lowers_to_select_map_broadcast_and_runs_in_df_sim_exclusive() {
 ///    round-robin `arrival_index mod S` context assignment valid.
 ///
 /// Numeric correctness of the contexts themselves is asserted separately
-/// (with real arithmetic) in `hwsim-df/scan_multi_subtile_numeric_test.rs`;
+/// (with real arithmetic) in `hwsim-df/scan_multi_physical_tile_numeric_test.rs`;
 /// this dispatcher stubs computation, so here the run only proves the
 /// lowered counts drain (no deadlock, no stop-token mismatch).
 #[test]
-fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
+fn scan_with_multi_physical_tile_state_lowers_with_contexts_and_runs_in_df_sim() {
     use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::compiler::graph::nodes::{AddressReader, Counter, Literal, Map, Node, Printer, Scan, Select};
     use crate::compiler::graph::tile::SymTileDim;
@@ -642,7 +642,7 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
 
     let downtiled = Downtiler::downtile(graph, 4);
 
-    // (1) One Select, with one context per hardware sub-tile of the state.
+    // (1) One Select, with one context per physical tile of the state.
     let selects: Vec<&Select> = downtiled
         .iter()
         .filter_map(|n| n.as_any().downcast_ref::<Select>())
@@ -650,7 +650,7 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
     assert_eq!(selects.len(), 1, "Scan should lower into exactly one Select node");
     assert_eq!(
         selects[0].num_contexts, 2,
-        "an [8,4] state at hw=4 folds into 2 sub-tiles -> Select must get 2 contexts"
+        "an [8,4] state at hw=4 folds into 2 physical tiles -> Select must get 2 contexts"
     );
 
     // (2) Trigger and ctr_max cardinalities are outer x tile_fold = 2,
@@ -692,10 +692,10 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
     assert_eq!(maps.len(), 2, "Scan with func1+func2 should lower into two Map nodes");
 
     assert_no_panics(
-        "scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim",
+        "scan_with_multi_physical_tile_state_lowers_with_contexts_and_runs_in_df_sim",
         move || {
             run_example(
-                "scan_multi_subtile_downtiled",
+                "scan_multi_physical_tile_downtiled",
                 downtiled,
                 RunOpts::default(),
             );
@@ -707,7 +707,7 @@ fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
 /// `visit_scan` lowering: a single-tile state (`[4,4]` at hw=4, tile fold
 /// 1) with `chunk_factor = 4` and a per-chunk trip count of 3 over a
 /// 12-long scanned axis. Asserts the three invariants the chunked design
-/// rests on (mirroring the multi-sub-tile test above, whose context
+/// rests on (mirroring the multi-physical tile test above, whose context
 /// machinery chunking reuses):
 ///
 /// 1. the lowered `Select` carries `num_contexts = 4` (one per chunk,
@@ -810,7 +810,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     assert_eq!(selects.len(), 1, "Scan should lower into exactly one Select node");
     assert_eq!(
         selects[0].num_contexts, 4,
-        "chunk_factor=4 on a single-sub-tile state must give Select 4 contexts"
+        "chunk_factor=4 on a single-physical tile state must give Select 4 contexts"
     );
 
     // (2) Trigger and ctr_max cardinalities are outer x tile_fold x
@@ -834,7 +834,7 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     );
 
     // (3) The scanned stream is untouched: the reader still walks the flat
-    // 12-long axis (fold axes of a single-sub-tile state append [1, 1]).
+    // 12-long axis (fold axes of a single-physical tile state append [1, 1]).
     let readers: Vec<&AddressReader> = downtiled
         .iter()
         .filter_map(|n| n.as_any().downcast_ref::<AddressReader>())
@@ -858,14 +858,14 @@ fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
     );
 }
 
-/// Chunking composes with multi-sub-tile state folds: the same `[8,4]`
-/// state at hw=4 as the multi-sub-tile test (tile fold 2) with
+/// Chunking composes with multi-physical tile state folds: the same `[8,4]`
+/// state at hw=4 as the multi-physical tile test (tile fold 2) with
 /// `chunk_factor = 3` must produce `2 x 3 = 6` contexts, with trigger/ctr
 /// cardinalities to match, and still drain. This is the exact shape the
 /// chunked O-ring of the FA decode cascade will have (state folds along
 /// head-dim x chunks along the KV axis).
 #[test]
-fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
+fn scan_chunk_factor_composes_with_multi_physical_tile_state_and_runs_in_df_sim() {
     use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::compiler::graph::nodes::{Counter, Literal, Node, Printer, Scan, Select};
     use crate::compiler::graph::nodes::AddressReader;
@@ -963,10 +963,10 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
     assert_eq!(literals[0].count, 6, "ctr_max deliveries must match the trigger count");
 
     assert_no_panics(
-        "scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim",
+        "scan_chunk_factor_composes_with_multi_physical_tile_state_and_runs_in_df_sim",
         move || {
             run_example(
-                "scan_chunk_factor_multi_subtile_downtiled",
+                "scan_chunk_factor_multi_physical_tile_downtiled",
                 downtiled,
                 RunOpts::default(),
             );
@@ -974,18 +974,18 @@ fn scan_chunk_factor_composes_with_multi_subtile_state_and_runs_in_df_sim() {
     );
 }
 
-/// A multi-sub-tile `Scan` where one fold operand is BROADCAST against the
+/// A multi-physical tile `Scan` where one fold operand is BROADCAST against the
 /// carried state -- the cascade's `[32,1]` rescale against a `[32,64]` O
 /// state, shrunk to `[4,1]` against `[4,8]` at hw=4 (S = 2, folding along
 /// the state's second axis). Exercises `Downtiler::adapt_scan_fold_operand`
 /// (design doc §6's "also needed for the cascade"): `visit_scan` must
 /// insert a `RepeatStatic(col_fold) + Flatten` pair so the operand's
-/// per-step sub-tile count matches the state's -- without it the fold
+/// per-step physical tile count matches the state's -- without it the fold
 /// `Map` zips 3 operand tiles against 6 state tiles and the loop deadlocks
 /// (the o-scan's "zipped 8 against 32" failure, in miniature).
 ///
-/// Numeric proof that the repeated operand lands on the RIGHT sub-tiles is
-/// `flash_attention_multi_subtile_cascade_s8_computes_correct_numbers`
+/// Numeric proof that the repeated operand lands on the RIGHT physical tiles is
+/// `flash_attention_multi_physical_tile_cascade_s8_computes_correct_numbers`
 /// (real arithmetic); this dispatcher stubs computation, so here the run
 /// proves the adapted counts drain.
 #[test]
@@ -1001,7 +1001,7 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
 
     // [4,8] logical state at hw=4: folds [1, 2] -> S = 2, along axis 1.
     let state_tile = [SymTileDim::Static(4), SymTileDim::Static(8)];
-    // The broadcast operand: per-row [4,1], folds [1, 1] -> 1 sub-tile/step.
+    // The broadcast operand: per-row [4,1], folds [1, 1] -> 1 physical tile/step.
     let operand_tile = [SymTileDim::Static(4), SymTileDim::Static(1)];
     let ctr_max = 3usize;
     let stream_shape = vec![SymTileDim::Static(ctr_max)];
@@ -1080,7 +1080,7 @@ fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_si
 
     // THE point of this test: the broadcast operand got the
     // RepeatStatic(2) + Flatten adaptation so each of its 3 tiles is
-    // dealt to both of the state's per-step sub-tiles.
+    // dealt to both of the state's per-step physical tiles.
     let repeats: Vec<&RepeatStatic> = downtiled
         .iter()
         .filter_map(|n| n.as_any().downcast_ref::<RepeatStatic>())
@@ -1206,7 +1206,7 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
         Box::new(printer_prior),
     ];
 
-    // tile == hw_tile (4×4 with hw=4) => no retiling => exercises visit_scan directly.
+    // tile == physical_tile (4×4 with hw=4) => no retiling => exercises visit_scan directly.
     let downtiled = Downtiler::downtile(graph, 4);
 
     let select_count = downtiled
@@ -1249,7 +1249,7 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
     });
 }
 
-/// When tile > hw_tile (16×16 with hw=4), outer dims are 4×4 so retile
+/// When tile > physical_tile (16×16 with hw=4), outer dims are 4×4 so retile
 /// buffers must be inserted for both gather (inputs) and scatter (output).
 #[test]
 fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
@@ -2204,7 +2204,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
         nodes = ContractIndexedRangeReads::run(nodes);
         nodes = ContractIndexedRangeWrites::run(nodes);
     }
-    // FD_TILE: the hardware tile size to downtile to. The L3 fixture is built
+    // FD_TILE: the physical tile size to downtile to. The L3 fixture is built
     // with 4x4 tiles, but the L4 region test
     // (`step_tl/tests/test_flash_decode_region.py`, FD_PB=
     // examples/flash_decode_region_c2.pb) and the real decode layer both use the
@@ -2247,7 +2247,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
 /// GH#3 / M2: a `Scan` that requests the per-step index port lowers into a
 /// `Select` carrying it, and the resulting graph still drains.
 ///
-/// Built on the multi-sub-tile state ([8,4] at hw=4 -> S=2) deliberately:
+/// Built on the multi-physical tile state ([8,4] at hw=4 -> S=2) deliberately:
 /// with one context the index degenerates to a plain step counter and a
 /// wrong implementation still looks right, which is the same degeneracy
 /// that let C=2/4/8 silently compute C=1 elsewhere in this project.
@@ -2377,7 +2377,7 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
     );
     assert_eq!(
         selects[0].num_contexts, 2,
-        "an [8,4] state at hw=4 folds into 2 sub-tiles -> 2 contexts; the index \
+        "an [8,4] state at hw=4 folds into 2 physical tiles -> 2 contexts; the index \
          is only non-degenerate when S > 1"
     );
     // The index edge has to appear as a real output for graph traversal, or
@@ -2401,8 +2401,8 @@ fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
 ///
 /// `MaskCol` is `[1,1] -> [1, tileN]`: a scalar COUNT in, a per-column mask
 /// tile out. It is the only op in the mask chain with NO tiled input, and the
-/// decode layer runs `tile_seq_len = 32` against a 16-wide hardware tile, so
-/// its output spans TWO hardware sub-tiles while its input stays scalar.
+/// decode layer runs `tile_seq_len = 32` against a 16-wide physical tile, so
+/// its output spans TWO physical tiles while its input stays scalar.
 ///
 /// Recorded as a characterisation test: it asserts what the downtiler ACTUALLY
 /// does today, so the behaviour is pinned and the gap is visible rather than
@@ -2455,15 +2455,15 @@ fn maskcol_shaped_op_downtiling_characterisation() {
     // The physical tile is ALWAYS [16,16] after downtiling -- `scale_shape`
     // appends [col_outer, row_outer, 16, 16] and `crop_shape` takes the last
     // two -- so that part is not the interesting bit.
-    assert_eq!(masks.len(), 1, "one mask node, processing a stream of sub-tiles");
+    assert_eq!(masks.len(), 1, "one mask node, processing a stream of physical tiles");
 
-    // The interesting bit: a [1,32] output is TWO 16-wide sub-tiles, but the
+    // The interesting bit: a [1,32] output is TWO 16-wide physical tiles, but the
     // count is ONE message. Without replication the mask stream is short by
     // fold-1 per logical tile and the zip that consumes it mismatches --
     // which on this fabric is a deadlock, not a wrong number.
     //
     // GH#3 [T5] decision (b): only the CARDINALITY is carried in the graph.
-    // The per-sub-tile column offset (sub-tile k wants `count - 16k`) is
+    // The per-physical-tile column offset (physical tile k wants `count - 16k`) is
     // derived from position inside the mask op, not streamed -- see the
     // comment in downtiler.rs beside this adapter. If that is ever reversed,
     // this test should gain a ramp node and the node count changes.
@@ -2472,11 +2472,11 @@ fn maskcol_shaped_op_downtiling_characterisation() {
         .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::RepeatStatic>())
         .map(|r| r.count)
         .collect();
-    eprintln!("sub-tile adapters: RepeatStatic counts {:?}", repeats);
+    eprintln!("physical tile adapters: RepeatStatic counts {:?}", repeats);
     assert_eq!(
         repeats.iter().product::<usize>(),
         2,
-        "the scalar count must be replicated across the 2 sub-tiles of a \
+        "the scalar count must be replicated across the 2 physical tiles of a \
          [1,32] tile at hw=16; got RepeatStatic counts {:?}",
         repeats
     );

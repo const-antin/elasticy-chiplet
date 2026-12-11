@@ -207,9 +207,9 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         Box::new(propagate_up!(self, node.inputs[0], node.output))
     }
 
-    fn visit_accum_big_tile(
+    fn visit_accum_logical_tile(
         &mut self,
-        node: &crate::compiler::graph::nodes::AccumBigTile,
+        node: &crate::compiler::graph::nodes::AccumLogicalTile,
     ) -> Box<dyn std::any::Any> {
         Box::new(propagate_up!(self, node.input_in, node.sum))
     }

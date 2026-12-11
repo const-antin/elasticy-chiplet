@@ -60,7 +60,7 @@ class InputImages(unittest.TestCase):
             np.testing.assert_array_equal(tile[:2,:2],data[r*2:r*2+2,c*2:c*2+2])
             self.assertFalse(tile[2:,:].any());self.assertFalse(tile[:,2:].any())
 
-    def test_large_logical_tile_subtiles_stay_contiguous(self):
+    def test_large_logical_tile_physical_tiles_stay_contiguous(self):
         data,tiles=self.image((4,8),(2,2),[1,2,2,2])
         self.assertEqual(len(tiles),8)
         for logical in range(2):

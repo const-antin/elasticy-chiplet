@@ -12,7 +12,7 @@ Two things to expect when reading the results:
 
 - The accumulators move out of a PMU and into fabric-round-trip `Scan` loops. A
   `Scan` carries state through Select -> fold -> Select, so it runs at ~1/L for
-  L = that round trip unless the carried state tile spans several hardware tiles
+  L = that round trip unless the carried state tile spans several physical tiles
   and the downtiler can hand it that many independent contexts to interleave. At
   SmallerQwen1_5b's shapes the output accumulator is
   [query_per_kvhead, head_dim] = [1, 16], i.e. exactly one 16x16 tile, so every
@@ -71,7 +71,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         scale_seq=1,
         is_small=True,
         online_softmax=True,
-        # head_dim=128 -> O accumulator state [1,128] = 8 hardware tiles ->
+        # head_dim=128 -> O accumulator state [1,128] = 8 physical tiles ->
         # the O Scan gets num_contexts: 8 instead of 1, so the loop-carried
         # recurrence interleaves 8 ways instead of running serially.
         model_config_override=dynamic_elasticy_orig.WideHeadQwen1_5b(),

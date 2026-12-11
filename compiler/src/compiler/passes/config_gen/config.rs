@@ -66,7 +66,7 @@ pub enum MetaCfg {
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32, scan_predicate: Option<(bool, usize)> },
-    /// `nodes::TakeLast`: keeps the last logical tile's sub-tiles, selected
+    /// `nodes::TakeLast`: keeps the last logical tile's physical tiles, selected
     /// by `t_st >= rank` (see `TakeLast.bsv`) -- no ctr/tc parameters
     /// needed. `rank` is a logical level, so downtiling does not shift it.
     TakeLastMeta { input_idx: i32, output_idx: i32, rank: u32 },
@@ -676,7 +676,7 @@ pub enum IOCfg {
     /// `count` is how many times that value is answered: once per `Scan`
     /// loop invocation per `Select` control context (`nodes::Literal::count`,
     /// which `visit_literal` sizes from `compute_scan_invocations` -- the
-    /// outer-invocations x state-sub-tile-fold product). It IS emitted into
+    /// outer-invocations x state-physical-tile-fold product). It IS emitted into
     /// `AR_ConstCfg`: `Select` dequeues one `ctr_max` message per
     /// invocation per context, so a single always-ready register (the old
     /// reading) starves every context after the first.
@@ -841,7 +841,7 @@ pub enum ComputeCfg {
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     Accum    { opc_tok: String, rank: u32, init_value: u16, input_idx: i32, output_idx: i32 },
-    AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
+    AccumLogicalTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
 
 pub fn opcode_tok(op: &crate::compiler::graph::function::Operation) -> &'static str {
@@ -996,7 +996,7 @@ pub fn collect_compute_cfg_for_group(
             // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
             // row boundaries), NOT a tile extent -- the downtiler derives it from the
             // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
-            // emit the hardware tile size (16) into a `UInt#(4)` field.
+            // emit the physical tile size (16) into a `UInt#(4)` field.
             let row_rank = rw.row_rank as u32;
             assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
             m.insert(id, ComputeCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
@@ -1024,8 +1024,8 @@ pub fn collect_compute_cfg_for_group(
             m.insert(id, ComputeCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
             continue;
         }
-        if n.as_any().is::<nodes::BigAccumRetile>() {
-            panic!("BigAccumRetile requires a PMU-backed compute implementation; cannot emit AccumRetile");
+        if n.as_any().is::<nodes::LogicalTileAccumRetile>() {
+            panic!("LogicalTileAccumRetile requires a PMU-backed compute implementation; cannot emit AccumRetile");
         }
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
             if map_is_matmul(u) { continue; }
@@ -1065,13 +1065,13 @@ pub fn collect_compute_cfg_for_group(
             m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, init_value: scalar_to_bf16_bits(&a.init), input_idx: ii, output_idx: oo });
             continue;
         }
-        if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
+        if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumLogicalTile>() {
             let main_i = *in_lane.get(&abt.get_inputs()[0]).expect("port missing") as i32;
             let part_i = *in_lane.get(&abt.get_inputs()[1]).expect("port missing") as i32;
             let part_o = ch_k.get(&abt.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let sum_o  = ch_k.get(&abt.get_outputs()[1]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let opc = opcode_tok(&abt.fold.operations[0].0).to_string();
-            m.insert(id, ComputeCfg::AccumBigTile{
+            m.insert(id, ComputeCfg::AccumLogicalTile{
                 opc_tok: opc, rank: abt.rank as u32,
                 input_idx: main_i, partial_input_idx: part_i,
                 partial_output_idx: part_o, output_idx: sum_o
@@ -1289,7 +1289,7 @@ pub fn collect_pmu_cfg_for_group(
 
             // Emit the BSV ParallelConfig verbatim from the resolved geometry the
             // downtiler captured: `retile_tile_dims` ([tile_rows, tile_cols], in
-            // hw-tile units — NOT the physical inner `tile_size`) and
+            // physical tile units — NOT the physical inner `tile_size`) and
             // `parallel_reorder` (rows_per_mgroup, cols_per_chunk, direction).
             // codegen does no geometry inference; it only divides to get n/m.
             let parallel: Option<ParallelCfg> =
@@ -1554,8 +1554,8 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "requires a PMU-backed compute implementation")]
-    fn big_accum_retile_cannot_silently_use_simple_gather() {
-        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::BigAccumRetile::new(
+    fn logical_tile_accum_retile_cannot_silently_use_simple_gather() {
+        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::LogicalTileAccumRetile::new(
             ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new(),
             2, 16, nodes::AccumRetileAxis::Col,
         ))];
@@ -1639,9 +1639,9 @@ mod tests {
     }
 
     /// The physical tile size the downtiler leaves on a post-downtile node: always the
-    /// hardware tile size, and the value the old (buggy) derivation used to emit as
+    /// physical tile size, and the value the old (buggy) derivation used to emit as
     /// `row_rank` / `num_cols`.
-    fn hw_tile() -> [SymTileDim; 2] {
+    fn physical_tile() -> [SymTileDim; 2] {
         [SymTileDim::Static(16), SymTileDim::Static(16)]
     }
 
@@ -1654,7 +1654,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let mut rw =
-            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
         rw.row_rank = 1;
         let id = rw.id;
 
@@ -1679,7 +1679,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let mut rw =
-            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
         rw.row_rank = 16;
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
@@ -1695,7 +1695,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let mut cw =
-            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
         cw.logical_tile_size = Some([SymTileDim::Static(4), SymTileDim::Static(4)]);
         let id = cw.id;
 
@@ -1720,7 +1720,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let cw =
-            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];

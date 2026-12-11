@@ -851,7 +851,7 @@ pub fn write_placement_map_html(
 </head>
 <body>
   <h1>{title_esc}</h1>
-  <p class="sub">Fabric {rows}×{cols}: hardware tile type (label on each cell) and packed groups placed there. Gold inset = multiple contexts on the same physical tile.</p>
+  <p class="sub">Fabric {rows}×{cols}: physical tile type (label on each cell) and packed groups placed there. Gold inset = multiple contexts on the same physical tile.</p>
   {notes_block}
   <section>
     <h2>Tile legend</h2>

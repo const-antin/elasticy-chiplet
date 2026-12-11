@@ -9,10 +9,10 @@ import Connectable::*;
 
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
-`define DEBUG_ACCUMBIGTILE 0
-`define DEBUG_ACCUMBIGTILE_DISPLAY(args) (`DEBUG_ACCUMBIGTILE != 0 ? $display args : noAction)
+`define DEBUG_ACCUMLOGICALTILE 0
+`define DEBUG_ACCUMLOGICALTILE_DISPLAY(args) (`DEBUG_ACCUMLOGICALTILE != 0 ? $display args : noAction)
 
-interface AccumBigTile_IFC;
+interface AccumLogicalTile_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_from_ext;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_to_ext;
     interface RecvCommit#(ChannelMessageBits) recv_from_pmu;
@@ -24,12 +24,12 @@ interface AccumBigTile_IFC;
 endinterface
 
 typedef enum {
-    AccumBigTile_Fill,
-    AccumBigTile_Accum,
-    AccumBigTile_Drain
-} AccumBigTileState deriving (Bits, FShow, Eq);
+    AccumLogicalTile_Fill,
+    AccumLogicalTile_Accum,
+    AccumLogicalTile_Drain
+} AccumLogicalTileState deriving (Bits, FShow, Eq);
 
-module mkAccumBigTile#(
+module mkAccumLogicalTile#(
     // Interface to ALU
 `ifdef RTL_FREEZE
     function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
@@ -40,7 +40,7 @@ module mkAccumBigTile#(
 `ifdef RTL_FREEZE
     , Wire#(Bool) alu_requested
 `endif
-    ) (AccumBigTile_IFC);
+    ) (AccumLogicalTile_IFC);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
@@ -49,8 +49,8 @@ module mkAccumBigTile#(
     
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
 
-    Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
-    Wire#(AccumBigTileState) next_state <- mkWire;
+    Reg#(AccumLogicalTileState) state <- mkReg(AccumLogicalTile_Fill);
+    Wire#(AccumLogicalTileState) next_state <- mkWire;
     // dfsim's local `ext_ended`: latched once recv_ext's End is seen (in Fill
     // or Accum phase), so Drain knows not to loop back to Fill and instead
     // waits for the PMU's own End echo before forwarding the real terminal
@@ -70,7 +70,7 @@ module mkAccumBigTile#(
     Wire#(Bool) input_from_pmu_used_b <- mkDWire(False);
 
 `ifdef RTL_FREEZE
-    rule request_arithmetic (!reconfiguring && configured == CONFIGURED && state == AccumBigTile_Accum);
+    rule request_arithmetic (!reconfiguring && configured == CONFIGURED && state == AccumLogicalTile_Accum);
         if (input_from_ext matches tagged Valid .a &&& a.body matches tagged Tag_Data {.ad,.as_,.al} &&& ad matches tagged Tag_Tile .x
             &&& input_from_pmu matches tagged Valid .b &&& b.body matches tagged Tag_Data {.bd,.bs,.bl} &&& bd matches tagged Tag_Tile .y)
             alu_requested <= True;
@@ -78,15 +78,15 @@ module mkAccumBigTile#(
 `endif
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
-        if (input_from_ext matches tagged Valid .cur &&& state == AccumBigTile_Fill) begin
+        if (input_from_ext matches tagged Valid .cur &&& state == AccumLogicalTile_Fill) begin
             if (cur.body matches tagged Tag_Data .inner_tuple) begin
                 let data = tpl_1(inner_tuple); let st = tpl_2(inner_tuple); let t_st = tpl_3(inner_tuple);
                 if (st >= rank) begin
-                    next_state <= AccumBigTile_Drain;
+                    next_state <= AccumLogicalTile_Drain;
                 end else if (st == 2) begin
-                    next_state <= AccumBigTile_Accum;
+                    next_state <= AccumLogicalTile_Accum;
                 end else begin
-                    next_state <= AccumBigTile_Fill;
+                    next_state <= AccumLogicalTile_Fill;
                 end
 
                 output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(data, st, t_st), id: cur.id};
@@ -94,7 +94,7 @@ module mkAccumBigTile#(
                 // dfsim Fill: forward End to the PMU feedback loop, then wait
                 // in Drain for the PMU's own End echo before telling our real
                 // downstream (send_ext) we're done.
-                next_state <= AccumBigTile_Drain;
+                next_state <= AccumLogicalTile_Drain;
                 rg_ext_ended <= True;
                 output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: cur.id};
             end
@@ -102,7 +102,7 @@ module mkAccumBigTile#(
         else if (
             input_from_ext matches tagged Valid .cur &&&
             input_from_pmu matches tagged Valid .acc &&&
-            state == AccumBigTile_Accum) begin
+            state == AccumLogicalTile_Accum) begin
             if (cur.body matches tagged Tag_Data .cur_inner &&& acc.body matches tagged Tag_Data .acc_inner) begin
                 `ifdef RTL_FREEZE
                 let out <- compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
@@ -112,9 +112,9 @@ module mkAccumBigTile#(
 
                 let st = tpl_2(cur_inner);
                 if (st >= rank) begin
-                    next_state <= AccumBigTile_Drain;
+                    next_state <= AccumLogicalTile_Drain;
                 end else begin
-                    next_state <= AccumBigTile_Accum;
+                    next_state <= AccumLogicalTile_Accum;
                 end
 
                 output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile out, st, tpl_3(cur_inner)), id: cur.id};
@@ -122,14 +122,14 @@ module mkAccumBigTile#(
                 // dfsim: recv_ext End in Accum phase arrives lockstep with
                 // recv_pmu's own End; forward End onward to the PMU loop and
                 // move to Drain to wait for its echo.
-                next_state <= AccumBigTile_Drain;
+                next_state <= AccumLogicalTile_Drain;
                 rg_ext_ended <= True;
                 output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: cur.id};
             end
         end // drain
         else if (
             input_from_pmu matches tagged Valid .cur &&&
-            state == AccumBigTile_Drain) begin
+            state == AccumLogicalTile_Drain) begin
             if (cur.body matches tagged Tag_Data .cur_inner) begin
                 let data = tpl_1(cur_inner); let st = tpl_2(cur_inner); let t_st = tpl_3(cur_inner);
 
@@ -141,9 +141,9 @@ module mkAccumBigTile#(
                 end
 
                 if (st >= rank && !rg_ext_ended) begin
-                    next_state <= AccumBigTile_Fill;
+                    next_state <= AccumLogicalTile_Fill;
                 end else begin
-                    next_state <= AccumBigTile_Drain;
+                    next_state <= AccumLogicalTile_Drain;
                 end
 
                 output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(data, out_st, t_st), id: cur.id};
@@ -151,7 +151,7 @@ module mkAccumBigTile#(
                 // dfsim: recv_pmu's End in Drain is the PMU's echo confirming
                 // the feedback loop has drained; forward the real terminal
                 // End to send_ext (our actual downstream).
-                next_state <= AccumBigTile_Drain;
+                next_state <= AccumLogicalTile_Drain;
                 output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: cur.id};
             end
         end
@@ -164,9 +164,9 @@ module mkAccumBigTile#(
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         
-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumLogicalTile .x) begin
             rank <= x.rank; opc <= x.opc;
-            state <= AccumBigTile_Fill;
+            state <= AccumLogicalTile_Fill;
             rg_ext_ended <= False;
             configured <= CONFIGURED;
             rg_end_ext[0] <= False;
@@ -224,9 +224,9 @@ module mkAccumBigTile#(
                 rg_end_pmu[1] <= True;
             end
             if (output_to_pmu matches tagged Valid .msg) begin
-                if (state == AccumBigTile_Fill) begin 
+                if (state == AccumLogicalTile_Fill) begin 
                     input_from_ext_used <= True;
-                end else if (state == AccumBigTile_Accum) begin
+                end else if (state == AccumLogicalTile_Accum) begin
                     input_from_pmu_used_b <= True;
                     input_from_ext_used <= True;
                 end

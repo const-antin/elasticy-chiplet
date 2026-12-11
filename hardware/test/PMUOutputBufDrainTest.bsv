@@ -18,7 +18,7 @@ import ConfigReg::*;
 // pages, and 4096 tiles spilled off-chip -- while reporting tiles_loaded=0. In
 // 2.95M cycles it never served a single read.
 //
-// s3 is fed by the AccumBigTile CU (which closes groups at rank 3) and its token
+// s3 is fed by the AccumLogicalTile CU (which closes groups at rank 3) and its token
 // output is wired straight back to its own token input, so it triggers its own
 // reads. The question this test answers is whether such a buffer emits a token
 // once per completed rank-3 group -- draining as it goes -- or holds everything

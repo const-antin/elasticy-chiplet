@@ -34,7 +34,7 @@ pub const DEFAULT_DOT_PHASES_OUT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/examples/smallermixtral_32/graph_moe_32_pre_downtile_phases.dot"
 );
-/// After downtile + cleanup passes (`par_factor=1`, hardware tile 16), plain labels.
+/// After downtile + cleanup passes (`par_factor=1`, physical tile 16), plain labels.
 pub const DEFAULT_DOT_P1_POST_PASSES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/examples/smallermixtral_32/graph_moe_32_p1_post_passes.dot"
@@ -204,7 +204,7 @@ pub fn insert_rank1_bufferize_before_reassemble_data_inputs(
 }
 
 /// Downtile then run the same cleanup passes as the PB PnR test pipeline (`max_fan=3`).
-/// `hardware_tile_size` is typically 16; `par_factor` matches attention `p1` / `p2` naming.
+/// `physical_tile_size` is typically 16; `par_factor` matches attention `p1` / `p2` naming.
 ///
 /// When `inject_accum_rank1_bufferize` is true (Mixtral expert fan-out), inserts rank-1 bufferizes on
 /// direct Accum→Broadcast edges before downtiling; see [`insert_rank1_bufferize_direct_accum_to_broadcast`].
@@ -215,7 +215,7 @@ pub fn write_post_passes_dot(
     pb_path: &str,
     dot_path: &str,
     dot_path_phases: &str,
-    hardware_tile_size: usize,
+    physical_tile_size: usize,
     par_factor: usize,
     only_struct_names: bool,
     inject_accum_rank1_bufferize: bool,
@@ -230,7 +230,7 @@ pub fn write_post_passes_dot(
         let (g, _n_ins) = insert_rank1_bufferize_before_reassemble_data_inputs(nodes);
         nodes = g;
     }
-    let mut graph = Downtiler::downtile(nodes, hardware_tile_size);
+    let mut graph = Downtiler::downtile(nodes, physical_tile_size);
     graph = SiluToExpPass::run(graph);
     graph = ExpToTaylorPass::run(graph);
     let max_fan = 3;
@@ -256,7 +256,7 @@ mod tests {
 
     fn build_post_passes_graph(
         pb_path: &str,
-        hardware_tile_size: usize,
+        physical_tile_size: usize,
         par_factor: usize,
         inject_accum_rank1_bufferize: bool,
         inject_pre_reassemble_rank1_bufferize: bool,
@@ -270,7 +270,7 @@ mod tests {
             let (g, _n_ins) = insert_rank1_bufferize_before_reassemble_data_inputs(nodes);
             nodes = g;
         }
-        let mut graph = Downtiler::downtile(nodes, hardware_tile_size);
+        let mut graph = Downtiler::downtile(nodes, physical_tile_size);
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
         let max_fan = 3;

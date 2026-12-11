@@ -12,11 +12,11 @@ import Connectable::*;
 import ConfigReg::*;
 
 // ============================================================================
-// GH issue #2 isolated repro: AccumBigTile scratch-PMU echo freeze.
+// GH issue #2 isolated repro: AccumLogicalTile scratch-PMU echo freeze.
 //
 // In tiny_linear_two, PMU s2 at (1,2) (config_7: plain Bufferize rank=2,
 // storage_limit=5, evict_priority=4, repeat{count 0, rank 2, promotes True})
-// acts as the scratchpad for CU s0's AccumBigTile: the CU streams partial
+// acts as the scratchpad for CU s0's AccumLogicalTile: the CU streams partial
 // tiles in (groups of 32, st=1 closes, st=2 every 1024th tile) and the PMU
 // echoes each group back out.
 //
@@ -93,7 +93,7 @@ module mkPMUScratchEchoTest(Empty);
         rmu.offchip_write_credit_grant(rmu.offchip_write_credit_wanted());
     endrule
 
-    // Reader lag: in the real system the AccumBigTile CU reads a full
+    // Reader lag: in the real system the AccumLogicalTile CU reads a full
     // superblock behind its writes, so >1024 tiles (the on-chip capacity)
     // pile up unread and spill off-chip. Hold the drain until 3072 tiles
     // are fed to recreate that backlog, then drain freely.
@@ -267,7 +267,7 @@ module mkPMUScratchChainClobberTest(Empty);
         rmu.offchip_write_credit_grant(rmu.offchip_write_credit_wanted());
     endrule
 
-    // Reader runs CONCURRENTLY with the writer (like the AccumBigTile RMW
+    // Reader runs CONCURRENTLY with the writer (like the AccumLogicalTile RMW
     // steady state, where the CU reads chunk k back while writing chunk
     // k+1). Concurrent reads matter: read-side rules (off-chip load issue
     // marks NEXT_PENDING in mem_nk) block the pending-NONE drain on the gap

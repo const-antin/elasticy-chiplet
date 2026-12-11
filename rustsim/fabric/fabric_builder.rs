@@ -19,7 +19,7 @@ use crate::compiler::elasticy::configs::{
     TiledRetileStreamifyConfig, AccumRetileConfig, ThresholdConfig, ReshapeConfig,
     TiledReshapeConfig, PartitionConfig, ParallelizeConfig, EagerMergeConfig,
     SelectConfig, TakeLastConfig,
-    UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
+    UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateLogicalTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
     SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
@@ -517,8 +517,8 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 output_idx: *output_idx as usize,
             })
         }
-        ComputeCfg::AccumBigTile { opc_tok, rank, input_idx, partial_input_idx, partial_output_idx, output_idx } => {
-            ReconfigurableComputeUnitConfig::AccumBigTile(AccumulateBigTileConfig {
+        ComputeCfg::AccumLogicalTile { opc_tok, rank, input_idx, partial_input_idx, partial_output_idx, output_idx } => {
+            ReconfigurableComputeUnitConfig::AccumLogicalTile(AccumulateLogicalTileConfig {
                 opc: string_to_opcode(opc_tok),
                 rank: (*rank as u8).min(255),
                 input_idx: *input_idx as usize,

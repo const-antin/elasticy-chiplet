@@ -670,7 +670,7 @@ def prepare_bluesim_data(out_dir: Path) -> Path:
     return run_dir
 
 
-def stage_analysis(out_dir: Path, hw_tile: str,
+def stage_analysis(out_dir: Path, physical_tile: str,
                    elasticy_log: Path | None = None,
                    ignore_performance: bool = False) -> bool:
     """Stage -a: cross-simulator IO analysis (step_perf + dfsim + elasticy)."""
@@ -681,8 +681,8 @@ def stage_analysis(out_dir: Path, hw_tile: str,
         str(REPO_ROOT / "scripts" / "analyze_cross_sim_io.py"),
         "--out-dir",
         str(out_dir),
-        "--hw-tile",
-        hw_tile,
+        "--physical tile",
+        physical_tile,
         "--report-json",
         str(report_path),
     ]
@@ -1195,7 +1195,7 @@ def main() -> None:
         ),
     )
     parser.add_argument(
-        "--hw-tile",
+        "--physical tile",
         type=str,
         default="16,16",
         help="PR,PC for analysis shape normalization (analysis stage; default: 16,16)",
@@ -1472,7 +1472,7 @@ def main() -> None:
         # Analysis is a reporting stage: run it even when elasticy crashed so
         # the report captures what went wrong.
         if run_all or args.a:
-            ok = stage_analysis(out_dir, args.hw_tile, elasticy_log=elasticy_log,
+            ok = stage_analysis(out_dir, args.physical_tile, elasticy_log=elasticy_log,
                                 ignore_performance=args.ignore_performance) and ok
 
         # Visualizations (roofline, etc.) run with -a or -v, per full-decoder.

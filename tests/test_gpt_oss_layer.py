@@ -319,7 +319,7 @@ def test_hardware_example_has_acyclic_context_schedule(tmp_path, monkeypatch, at
     manifest = json.loads(Path('gpt_oss_layer_manifest.json').read_text())
     assert manifest['hardware_phased']
     assert manifest['expert_kernel']['rank_count'] == 8
-    # Top-k=4 fits a single 16-wide hardware tile; no unsupported narrow PMU row.
+    # Top-k=4 fits a single 16-wide physical tile; no unsupported narrow PMU row.
     assert manifest['reconvergence_buffers']
     assert not any(item['role'].startswith('routing.')
                    for item in manifest['reconvergence_buffers'])

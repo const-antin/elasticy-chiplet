@@ -13,7 +13,7 @@ import ALU::*;
 `ifdef PIPELINE_ALUS
 import PipelinedReduction::*;
 `endif
-import AccumBigTile::*;
+import AccumLogicalTile::*;
 
 import Accum::*;
 import RowWiseAppend::*;
@@ -31,7 +31,7 @@ typedef enum {
     Accum_Selected,
     UnaryMap_Selected,
     BinaryMap_Selected,
-    AccumBigTile_Selected,
+    AccumLogicalTile_Selected,
     RowWiseAppend_Selected,
     ColWiseAppend_Selected,
     RetileStreamify_Selected,
@@ -55,7 +55,7 @@ function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_
             tagged Tag_Accum .x: return Accum_Selected;
             tagged Tag_UnaryMap .x: return UnaryMap_Selected;
             tagged Tag_BinaryMap .x: return BinaryMap_Selected;
-            tagged Tag_AccumBigTile .x: return AccumBigTile_Selected;
+            tagged Tag_AccumLogicalTile .x: return AccumLogicalTile_Selected;
         endcase
     end else begin
         return None_Selected;
@@ -84,7 +84,7 @@ module mkReconfigurableComputeUnit#(
     ALU alu_accum <- mkALU();
     ALU alu_unary <- mkALU();
     ALU alu_binary <- mkALU();
-    ALU alu_accumbigtile <- mkALU();
+    ALU alu_accumlogicaltile <- mkALU();
 `endif
     PulseWire reconfiguring <- mkPulseWire;
 
@@ -101,7 +101,7 @@ module mkReconfigurableComputeUnit#(
         shared_alu.request(alu_requests[0] || alu_requests[1] || alu_requests[2] || alu_requests[3]);
     endrule
     let accum <- mkAccum(shared_alu.compute, id, alu_requests[0]);
-    let accumbigtile <- mkAccumBigTile(shared_alu.compute, id, alu_requests[1]);
+    let accumlogicaltile <- mkAccumLogicalTile(shared_alu.compute, id, alu_requests[1]);
     let unarymap <- mkUnaryMap(unaryCompute, id, alu_requests[2]
 `ifdef PIPELINE_ALUS
         , reduction
@@ -110,7 +110,7 @@ module mkReconfigurableComputeUnit#(
     let binarymap <- mkBinaryMap(shared_alu.compute, id, alu_requests[3]);
 `else
     let accum <- mkAccum(alu_accum.compute_binary, id);
-    let accumbigtile <- mkAccumBigTile(alu_accumbigtile.compute_binary, id);
+    let accumlogicaltile <- mkAccumLogicalTile(alu_accumlogicaltile.compute_binary, id);
     let unarymap <- mkUnaryMap(alu_unary.compute_unary, id
 `ifdef PIPELINE_ALUS
         , reduction
@@ -140,7 +140,7 @@ module mkReconfigurableComputeUnit#(
             row_wise_append.recv_tensor.datain(m);
             col_wise_append.recv_tensor.datain(m);
             tiledretilestreamify.recv.datain(m);
-            accumbigtile.recv_from_ext.datain(m);
+            accumlogicaltile.recv_from_ext.datain(m);
             unarymap.recv.datain(m);
             binarymap.recv[0].datain(m);
         end
@@ -150,7 +150,7 @@ module mkReconfigurableComputeUnit#(
             binarymap.recv[1].datain(m);
             row_wise_append.recv_vector.datain(m);
             col_wise_append.recv_vector.datain(m);
-            accumbigtile.recv_from_pmu.datain(m);
+            accumlogicaltile.recv_from_pmu.datain(m);
         end
         if (demuxed_inputs[2] matches tagged Valid .m) begin
             row_wise_append.recv_index.datain(m);
@@ -169,16 +169,16 @@ module mkReconfigurableComputeUnit#(
                 r = tagged Valid tuple2(v, col_wise_append.send.ack);
             end else if (tiledretilestreamify.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
-            end else if (accumbigtile.send_to_ext.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), accumbigtile.send_to_ext.ack);
+            end else if (accumlogicaltile.send_to_ext.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(pack(v), accumlogicaltile.send_to_ext.ack);
             end else if (unarymap.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), unarymap.send.ack);
             end else if (binarymap.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), binarymap.send.ack);
             end
         end else if (i == 1) begin
-            if (accumbigtile.send_to_pmu.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), accumbigtile.send_to_pmu.ack);
+            if (accumlogicaltile.send_to_pmu.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(pack(v), accumlogicaltile.send_to_pmu.ack);
             end
         end
         return r;
@@ -259,18 +259,18 @@ module mkReconfigurableComputeUnit#(
     rule dequeue_inputs if (!reconfiguring);
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
 
-        // Logical input 0 can be consumed by Accum/AccumBigTile/UnaryMap/BinaryMap(op0)
+        // Logical input 0 can be consumed by Accum/AccumLogicalTile/UnaryMap/BinaryMap(op0)
         deq_from[0] =
             row_wise_append.recv_tensor.accept || col_wise_append.recv_tensor.accept || tiledretilestreamify.recv.accept ||
             accum.recv.accept
-            || accumbigtile.recv_from_ext.accept
+            || accumlogicaltile.recv_from_ext.accept
             || unarymap.recv.accept
             || binarymap.recv[0].accept;
 
         // Logical input 1 is consumed by BinaryMap(op1)
         deq_from[1] =
             row_wise_append.recv_vector.accept || col_wise_append.recv_vector.accept ||
-            accumbigtile.recv_from_pmu.accept || 
+            accumlogicaltile.recv_from_pmu.accept || 
             binarymap.recv[1].accept;
 
         deq_from[2] = row_wise_append.recv_index.accept || col_wise_append.recv_index.accept;
@@ -306,7 +306,7 @@ module mkReconfigurableComputeUnit#(
         col_wise_append.set_new_config(new_config);
         tiledretilestreamify.set_new_config(new_config);
         accum.set_new_config(new_config);
-        accumbigtile.set_new_config(new_config);
+        accumlogicaltile.set_new_config(new_config);
         unarymap.set_new_config(new_config);
         binarymap.set_new_config(new_config);
     endmethod
@@ -316,7 +316,7 @@ module mkReconfigurableComputeUnit#(
             && col_wise_append.all_outputs_end_token_dequeued()
             && tiledretilestreamify.all_outputs_end_token_dequeued()
             && accum.all_outputs_end_token_dequeued()
-            && accumbigtile.all_outputs_end_token_dequeued()
+            && accumlogicaltile.all_outputs_end_token_dequeued()
             && unarymap.all_outputs_end_token_dequeued()
             && binarymap.all_outputs_end_token_dequeued();
     endmethod

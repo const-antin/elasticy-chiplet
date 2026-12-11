@@ -1,4 +1,4 @@
-# FlashAttention in the decode layer: state of play, and the `Scan` multi-sub-tile design
+# FlashAttention in the decode layer: state of play, and the `Scan` multi-physical tile design
 
 **Branch:** `integration/flashattention-decode-merge` (same name in `elasticy-integrated`, `hwsim`, `step_tl`, `elasticy`)
 **Written:** 2026-08-14, after a long debugging session. Read §1-§3 before touching anything; several
@@ -75,7 +75,7 @@ the one with a green baseline.** (a) needs the MoE front-end gap fixed first, wh
 | `prepack_df_sim_graph_examples::` (13 tests, `--test-threads=1`) | **11 passed**, 2 failed (`downtiled_matmul_t_*`, pre-existing, unrelated) |
 | `step_tl/tests/test_flash_attention_full_cascade.py` | builds; its Bluesim fixture `elasticy/test/flash_attention_full_cascade_realmatmul` was validated on the `scan` branch |
 
-⚠️ Note the numeric test uses a **single hardware tile**. See §5 — that's exactly the regime where the
+⚠️ Note the numeric test uses a **single physical tile**. See §5 — that's exactly the regime where the
 bug in §5 cannot appear. So "FlashAttention is numerically verified" is true only for 1-tile states.
 
 ### The decode layer
@@ -144,7 +144,7 @@ wiring the cascade into decode layer (b). Plus `ca1ee99` reverting the wrong-tar
   so one `mkAR_Const` answers N times: no extra nodes, **no extra IO slots** (the fabric has only
   ~12-15 IO tiles).
 - **Invocations ≠ product of outer stream axes.** The downtiler appends the state tile's fold axes
-  *inside* the scanned axis, and each hardware sub-tile is an independent loop carry, so
+  *inside* the scanned axis, and each physical tile is an independent loop carry, so
   `invocations = outer axes × tile fold`. Verified against post-downtile stream lengths: m-scan 4,
   o-scan 16, l-scan 4.
 - **`IOCfg::ARConst` carries `count`, but `packed_codegen.rs` destructures it away with `..`.** Real
@@ -157,13 +157,13 @@ wiring the cascade into decode layer (b). Plus `ca1ee99` reverting the wrong-tar
 ## 5. The remaining problem — and it's about numerics, not just draining
 
 **The hardware only ever operates on 16×16 tiles.** A larger logical tile is split into several
-hardware tiles by the downtiler.
+physical tiles by the downtiler.
 
 The cascade's output accumulator carries state of shape `[tile_n, head_dim]`. At `[32, 64]` that's
-**8 hardware sub-tiles** (2 rows × 4 cols). Each sub-tile's recurrence is **completely independent** —
+**8 physical tiles** (2 rows × 4 cols). Each physical tile's recurrence is **completely independent** —
 it's 8 separate accumulators that merely happen to be described as one tensor.
 
-The downtiler flattens the axes so sub-tiles arrive *consecutively within each step*:
+The downtiler flattens the axes so physical tiles arrive *consecutively within each step*:
 
 ```
 step 0: sub0 sub1 ... sub7    step 1: sub0 sub1 ... sub7   ...
@@ -173,12 +173,12 @@ step 0: sub0 sub1 ... sub7    step 1: sub0 sub1 ... sub7   ...
 `sub0 → sub1 → … → sub7 → step1's sub0` — **feeding column 0's accumulator into column 1's.** Unrelated
 columns of the head dimension get mixed.
 
-The *tile count* is right either way (8 sub-tiles × 2 steps = 16 messages), so **the design can drain
+The *tile count* is right either way (8 physical tiles × 2 steps = 16 messages), so **the design can drain
 and look healthy while computing the wrong answer.** Nothing in rustsim or Bluesim checks numerics
-here; the only numeric check that exists (`flash_attention_numeric_test`) uses one hardware tile.
+here; the only numeric check that exists (`flash_attention_numeric_test`) uses one physical tile.
 
 **This is not FlashAttention-specific.** *Any* `Scan` whose carried state exceeds 16×16 has it. It went
-unnoticed because every prior `Scan` user is a toy test with 4×4 tiles → one hardware tile per state →
+unnoticed because every prior `Scan` user is a toy test with 4×4 tiles → one physical tile per state →
 one loop → trivially correct chaining. The cascade's own correctness was established in exactly the
 regime where the bug cannot appear, which is why "it worked standalone, so it should be plug-and-play"
 was a reasonable expectation and still wrong.
@@ -186,7 +186,7 @@ was a reasonable expectation and still wrong.
 ### The current uncommitted working state
 
 `step_tl/tests/test_elasticy_full_decoder.py::test_full_decoder_flashattn` is set to
-`n=64, d=d_qkv=16, tile_n=tile_d=tile_d_qkv=16` so **every** scan state is one hardware tile
+`n=64, d=d_qkv=16, tile_n=tile_d=tile_d_qkv=16` so **every** scan state is one physical tile
 (`[16,1]` and `[16,16]`). This is **not a fix** — it's a restriction that stays inside the regime where
 the lowering is sound, so the numbers mean something. It takes the target 79/89 → **87/89**.
 Also uncommitted: a doc-comment update on `full_stitched_flashattn.rs`, and the regenerated
@@ -231,9 +231,9 @@ for same-cycle rule ordering — **not** thread banks.)
 
 ### The design
 
-Give `Select` **S independent control contexts** — one per hardware sub-tile of the carried state —
+Give `Select` **S independent control contexts** — one per physical tile of the carried state —
 where a context is just `(cur_idx, max_idx, phase, captured_trigger_et, truly_done)`. Select among them
-per arriving sub-tile.
+per arriving physical tile.
 
 Cost: **~50 bits of counters and flags per context.** No tile storage, no datapath replication, no
 memory. For `[32,64]` (S=8) that's a few hundred bits total.
@@ -251,17 +251,17 @@ This is classic C-slow retiming, and it comes for free from the ordering that cu
    bounded by the largest supported tile ratio) since it's a property of the graph, not the unit.
    `SelectConfig` in `elasticy/src/SCU/Configs.bsv` and hwsim's
    `passes/codegen_config.rs::MetaCfg::SelectMeta` grow a field.
-2. **Context index derivation.** The unit must know which sub-tile an arriving message belongs to. Two
+2. **Context index derivation.** The unit must know which physical tile an arriving message belongs to. Two
    options: (i) a modulo-S counter advanced per message — trivial, valid because arrival order is a
    dense `(step, sub)` walk; (ii) derive from the message's stop-token/`t_st` depth. (i) is simpler;
    confirm against the actual `st`/`t_st` pattern in a trace before committing.
 3. **rustsim** (`hwsim/src/hwsim/elasticy/elements/meta.rs`, `Cfg::Select` arm): its state is already
    banked as `[Reg<…>; NUM_THREADS]` — the right *shape*, wrong index (a thread id nothing assigns) and
-   wrong bound (`NUM_THREADS = 2`). Re-index by sub-tile context and size by S.
+   wrong bound (`NUM_THREADS = 2`). Re-index by physical tile context and size by S.
 4. **DAM dfsim** (`hwsim/src/hwsim/hwsim-df/operators/select.rs`): same change; single-context today.
 5. **Lowering** (`hwsim/src/hwsim/passes/downtiler.rs::visit_scan`): compute S from the state tile's
    fold (it already computes the closely-related `compute_scan_invocations` — note the *invocation*
-   count currently multiplies in the tile fold, so if `Select` handles sub-tiles as contexts, that
+   count currently multiplies in the tile fold, so if `Select` handles physical tiles as contexts, that
    multiplication likely moves here and should be re-derived, not just copied).
 6. **Also needed for the cascade specifically:** `visit_scan` builds its fold `Map`s directly from the
    `Scan`'s logical tile size and so never gets `visit_map`'s
@@ -272,7 +272,7 @@ This is classic C-slow retiming, and it comes for free from the ordering that cu
 ### How to validate it
 
 Numerics are the point, so a drain check is not sufficient. Extend
-`hwsim_df::flash_attention_numeric_test` to a **multi-hardware-tile** state (e.g. `[32,64]`) and assert
+`hwsim_df::flash_attention_numeric_test` to a **multi-physical-tile** state (e.g. `[32,64]`) and assert
 the values — that test is the only real numeric oracle in the tree, and it currently only covers S=1.
 Then re-run `rustsim_instantiator_full_decode_stitched_flashattn` at a realistic `head_dim` (64) and
 confirm both drain **and** agreement with a PyTorch reference.
@@ -284,10 +284,10 @@ confirm both drain **and** agreement with a PyTorch reference.
 | Option | Why rejected |
 |---|---|
 | **S replicated `Select` units** | Assumed it replicated a datapath; it doesn't (see §6 — no tile state), but it still replicates whole fabric tiles, ports, routing and placement pressure for what is ~50 bits of counters. Strictly worse than S contexts inside one unit. |
-| **Reorder so the scanned axis is innermost** (arrive `(sub, step)`) | Correct, and needs only one context — but upstream *produces* `(step, sub)`, so it requires transposing the stream: buffer `ctr_max × S` tiles before emitting anything, plus it serializes the sub-tiles and throws away the latency-hiding opportunity. Pays memory *and* latency to avoid a few counters. |
+| **Reorder so the scanned axis is innermost** (arrive `(sub, step)`) | Correct, and needs only one context — but upstream *produces* `(step, sub)`, so it requires transposing the stream: buffer `ctr_max × S` tiles before emitting anything, plus it serializes the physical tiles and throws away the latency-hiding opportunity. Pays memory *and* latency to avoid a few counters. |
 | **PMU-resident loop state** (like `Accum`'s `accum_rank` Bufferize) | Tempting because `Accum` demonstrably scales to `[32,64]` this way, which is exactly why the naive decoder has no such trouble. But `Accum`'s fold is a *single* elementwise op that fits the PMU group's one compute slot; a `Scan` fold is `fn1` **and** `fn2` (`O_prior*rescale + pv` = Mul + Add) — too much logic for a PMU group. Splitting state-in-PMU from logic-in-CU would work but is far heavier than §6, and unnecessary once you know `Select` holds no tile data. |
 | **Use the fabric's existing thread mechanism** (`NUM_THREADS`, per-thread banks, `RoundRobin`) | This is the *right idea* and §6 is its narrow form. But: (a) **the real Bluespec has no thread concept at all** — zero mentions of "thread" in `Select.bsv` or fabric-wide, no thread tag on `ChannelMessage` in `Types.bsv`; `NUM_THREADS = 2` is a **rustsim-only modelling construct**; and (b) **no compiler pass ever assigns a nonzero thread id** — every `with_thread` call merely forwards an incoming one. So the general mechanism is unexercised and unimplemented in hardware. §6 gets the same benefit for this specific case without inventing fabric-wide multithreading. |
-| **Shrink tiles so every state is one hardware tile** | What the current uncommitted config does. Fine as an honest smoke config; useless at realistic `head_dim`. Not a fix. |
+| **Shrink tiles so every state is one physical tile** | What the current uncommitted config does. Fine as an honest smoke config; useless at realistic `head_dim`. Not a fix. |
 
 ---
 

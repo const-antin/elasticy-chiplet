@@ -4,7 +4,7 @@
 //!
 //! Three-phase FSM:
 //! - **Fill**: forward an entire inner frame (until `st >= 2`) to the PMU buffer.
-//!   This is "row 0" of the big tile.
+//!   This is "row 0" of the logical tile.
 //! - **Accum**: read back from PMU frame-tile-by-tile AND read ext frame-tile-by-tile,
 //!   shift-OR each ext tile into the current row position, write combined tile to PMU.
 //!   After each complete frame (`st >= 2`), increment row counter.
@@ -46,7 +46,7 @@ fn set_msg_st(m: &mut Message, st: u8) {
 }
 
 #[context_macro]
-pub struct BigAccumRetile {
+pub struct LogicalTileAccumRetile {
     rank: u8,
     col_limit: u8,
     phase: Phase,
@@ -57,7 +57,7 @@ pub struct BigAccumRetile {
     send_pmu: Sender<Message>,
 }
 
-impl BigAccumRetile {
+impl LogicalTileAccumRetile {
     pub fn new(
         rank: u8,
         col_limit: u8,
@@ -85,7 +85,7 @@ impl BigAccumRetile {
     }
 }
 
-impl Context for BigAccumRetile {
+impl Context for LogicalTileAccumRetile {
     fn init(&mut self) {}
 
     fn run(&mut self) {
@@ -117,7 +117,7 @@ impl Context for BigAccumRetile {
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                     PeekResult::Closed => {
-                        panic!("BigAccumRetile: recv_ext closed without Message::End");
+                        panic!("LogicalTileAccumRetile: recv_ext closed without Message::End");
                     }
                 },
 
@@ -127,7 +127,7 @@ impl Context for BigAccumRetile {
                     if matches!(self.recv_ext.peek(), PeekResult::Closed)
                         || matches!(self.recv_pmu.peek(), PeekResult::Closed)
                     {
-                        panic!("BigAccumRetile: channel closed without Message::End");
+                        panic!("LogicalTileAccumRetile: channel closed without Message::End");
                     }
                     let ea = self.recv_ext.peek();
                     let eb = self.recv_pmu.peek();
@@ -144,7 +144,7 @@ impl Context for BigAccumRetile {
                     let mb = self.recv_pmu.dequeue(&self.time).unwrap().data;
                     if matches!(ma, Message::End) {
                         debug_assert!(matches!(mb, Message::End),
-                            "BigAccumRetile: recv_ext End without recv_pmu End");
+                            "LogicalTileAccumRetile: recv_ext End without recv_pmu End");
                         enqueue_now(&self.time, &self.send_pmu, Message::End);
                         self.time.incr_cycles(1);
                         ext_ended = true;
@@ -185,7 +185,7 @@ impl Context for BigAccumRetile {
                         let mut m = self.recv_pmu.dequeue(&self.time).unwrap().data;
                         if matches!(m, Message::End) {
                             debug_assert!(ext_ended,
-                                "BigAccumRetile: recv_pmu End before recv_ext End");
+                                "LogicalTileAccumRetile: recv_pmu End before recv_ext End");
                             enqueue_now(&self.time, &self.send_ext, Message::End);
                             self.time.incr_cycles(1);
                             return;
@@ -206,7 +206,7 @@ impl Context for BigAccumRetile {
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                     PeekResult::Closed => {
-                        panic!("BigAccumRetile: recv_pmu closed without Message::End");
+                        panic!("LogicalTileAccumRetile: recv_pmu closed without Message::End");
                     }
                 },
             }
