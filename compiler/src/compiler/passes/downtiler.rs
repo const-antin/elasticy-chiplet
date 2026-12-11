@@ -2562,12 +2562,33 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
         match &node.func.operations[0].0 {
-            Operation::TopKMultihot { k, width, columns, mock_file, .. } => {
+            Operation::TopKMultihot { k, width, columns, rank, serial_stream, mock_file, .. } => {
                 assert_eq!(node.inputs.len(), 1, "TopKMultihot is unary");
+                assert!(mock_file.is_none() || ctx.pf==1, "Mock TopK currently requires parallel factor 1; use per-lane files for replicated operators");
+                if *serial_stream {
+                    assert!(*k > 0 && *k <= 65535, "TopK serial_stream k must be in 1..=65535");
+                    let phys_rank = if *rank > 0 { *rank + 2 } else { 0 };
+                    assert!(phys_rank <= 7, "TopK serial_stream physical rank {phys_rank} exceeds 3-bit limit");
+                    for par_idx in 0..ctx.pf {
+                        let mut copy = node.clone();
+                        ctx.wire_copy(&mut copy, par_idx);
+                        copy.tile_size = Some([SymTileDim::Static(1), SymTileDim::Static(1)]);
+                        copy.func.operations[0].0 = Operation::TopKMultihot {
+                            k: *k,
+                            width: *width,
+                            columns: *columns,
+                            lanes: 0,
+                            rank: phys_rank,
+                            serial_stream: true,
+                            mock_file: *mock_file,
+                        };
+                        result.push(Box::new(copy) as Box<dyn Node>);
+                    }
+                    return Box::new(result);
+                }
                 assert!(self.hardware_tile_size == 16, "TopKMultihot currently targets 16-column hardware rows");
                 assert!(*width > 0 && *width <= *columns && *columns <= 256 && *k <= *width);
                 let input_shape = self.get_original_shape_of_input(node.inputs[0]).expect("TopKMultihot input shape");
-                assert!(mock_file.is_none() || ctx.pf==1, "Mock TopK currently requires parallel factor 1; use per-lane files for replicated operators");
                 let already_dense=input_shape[0]!=SymTileDim::Static(1);
                 if already_dense {assert_eq!(input_shape[1],SymTileDim::Static(16));}
                 for par_idx in 0..ctx.pf {
@@ -2575,7 +2596,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     ctx.wire_copy(&mut copy, par_idx);
                     copy.tile_size = Some([SymTileDim::Static(1), SymTileDim::Static(1)]);
                     copy.func.operations[0].0 = Operation::TopKMultihot {
-                        k: *k, width: *width, columns: *columns, lanes: 256, mock_file: *mock_file,
+                        k: *k, width: *width, columns: *columns, lanes: 256, rank: 0, serial_stream: false, mock_file: *mock_file,
                     };
                     // Pack low physical rows into one dense 16x16 tile. The
                     // gather removes the two physical subdivision ranks.
@@ -2614,6 +2635,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::Tanh(_)
             | Operation::Silu(_)
             | Operation::Softplus(_)
+            | Operation::Log(_)
             | Operation::Rsqrt(_)
             | Operation::IsEqual(_, _)
             | Operation::ToConstInt(_)
@@ -2621,6 +2643,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::U64ToMultihot(_)
             | Operation::Identity(_)
             | Operation::MaskRow(_)
+            | Operation::MaskCol(_)
             | Operation::Modulo(_, _)
             | Operation::RowWiseAppend(_, _)
             | Operation::ColWiseAppend(_, _)
@@ -3150,7 +3173,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                     node.input, interm, true, None, row_shape.clone(),
                                 );
                                 let new_accum_retile = nodes::AccumRetile::new_with_tile_size(
-                                    interm, node.output, node.rank, n, node.axis, out_tile_size,
+                                    interm, node.output, node.rank, node.retile_until, node.axis, out_tile_size,
                                 );
 
                                 // `interm` is synthetic, not part of the original graph, so it
@@ -3209,7 +3232,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 );
                                 let to_flatten = ChannelID::new();
                                 let new_accum_retile = nodes::AccumRetile::new_with_tile_size(
-                                    interm, to_flatten, node.rank, n, node.axis, out_tile_size.clone(),
+                                    interm, to_flatten, node.rank, node.retile_until, node.axis, out_tile_size.clone(),
                                 );
 
                                 self.original_tile_sizes.insert(interm, col_shape);

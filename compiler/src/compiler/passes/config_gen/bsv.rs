@@ -280,7 +280,7 @@ pub(crate) fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
     (cfg, out_bool)
 }
 
-pub(crate) fn emit_compute_union(c: &ComputeCfg) -> String {
+pub fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
         ComputeCfg::AccumRetile{rank,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
@@ -293,8 +293,14 @@ pub(crate) fn emit_compute_union(c: &ComputeCfg) -> String {
             format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
                 bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
 
-        ComputeCfg::TopK {input_idx,output_idx,k,width,mock_file} => {
-            let mut bits=(*width as u32)<<9 | *k as u32;
+        ComputeCfg::TopK {input_idx,output_idx,k,width,rank,serial_stream,mock_file} => {
+            let mut bits: u32 = if *serial_stream {
+                assert!(*k > 0 && *k <= 65535);
+                assert!(*rank <= 7);
+                (1u32 << 31) | ((*rank as u32) << 28) | (1u32 << 16) | (*k as u32)
+            } else {
+                ((*width as u32) << 9) | (*k as u32)
+            };
             if let Some(id)=mock_file {assert!(*id<512);bits |= (1<<27)|((*id as u32)<<18);}
             format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: TOPK_MULTIHOT, input_idx: {}, output_idx: {}, constant: 32'h{:08x} }})",bsv_i32(*input_idx),bsv_i32(*output_idx),bits)
         },
@@ -1068,10 +1074,20 @@ mod tests {
     use super::*;
     #[test]
     fn topk_emits_real_unary_opcode_and_raw_width_k_immediate() {
-        let cfg=ComputeCfg::TopK {input_idx:0,output_idx:1,k:4,width:60,mock_file:Some(499)};
+        let cfg=ComputeCfg::TopK {input_idx:0,output_idx:1,k:4,width:60,rank:0,serial_stream:false,mock_file:Some(499)};
         let emitted=emit_compute_union(&cfg);
         assert!(emitted.contains("opc: TOPK_MULTIHOT"),"{emitted}");
         assert!(emitted.contains("32'h0fcc7804"),"{emitted}");
+    }
+
+    #[test]
+    fn topk_serial_stream_emits_bit31_rank_and_16bit_k() {
+        let cfg=ComputeCfg::TopK {input_idx:0,output_idx:1,k:2048,width:0,rank:3,serial_stream:true,mock_file:Some(7)};
+        let emitted=emit_compute_union(&cfg);
+        assert!(emitted.contains("opc: TOPK_MULTIHOT"),"{emitted}");
+        // bit31=1, rank=3 (0x3<<28), enable_mock=1 (1<<27), mock_file=7 (7<<18), min_st=1 (1<<16), k=2048 (0x0800)
+        // = 0xb81d0800
+        assert!(emitted.contains("32'hb81d0800"),"{emitted}");
     }
 
     #[test]

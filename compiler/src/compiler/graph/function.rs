@@ -79,6 +79,7 @@ pub enum Operation {
     Negate(BaseOp),
     ScaleAdd(BaseOp, BaseOp, BaseOp), // a * x + b, a being the accumulator
     Exp(BaseOp),
+    Log(BaseOp),
     Square(BaseOp),
     Pow(BaseOp, BaseOp),
     Sin(BaseOp),
@@ -92,8 +93,18 @@ pub enum Operation {
     ToConstInt(BaseOp),
     MultihotToU64(BaseOp),
     U64ToMultihot(BaseOp),
-    /// Logical score row -> one selection. lanes=0 before physical lowering.
-    TopKMultihot { k: usize, width: usize, columns: usize, lanes: usize, mock_file: Option<usize> },
+    /// Logical score row / stream -> TopK selection.
+    /// When `serial_stream == false`: emits one 256-bit MultiHot mask per tile (`lanes=0` before physical lowering).
+    /// When `serial_stream == true`: streaming reduction over `rank` inner stream dims emitting `k` scalar `Uint64` index tiles.
+    TopKMultihot {
+        k: usize,
+        width: usize,
+        columns: usize,
+        lanes: usize,
+        rank: usize,
+        serial_stream: bool,
+        mock_file: Option<usize>,
+    },
     Modulo(BaseOp, BaseOp),
     Matmul(BaseOp, BaseOp),
     MatmulT(BaseOp, BaseOp),
@@ -102,6 +113,7 @@ pub enum Operation {
     Rsqrt(BaseOp),
     IsEqual(BaseOp, BaseOp),
     MaskRow(BaseOp),
+    MaskCol(BaseOp),
 
     // todo: We should maybe remove those later.
     RepeatStatic(RepeatStatic),
