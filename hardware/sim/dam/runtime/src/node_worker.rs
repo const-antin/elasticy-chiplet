@@ -347,11 +347,14 @@ impl NodeWorker {
                         } else {
                             0
                         });
-                // v7 legacy envelopes also carry spill payloads the hello does
-                // not describe, so only they may exceed the minimal envelope.
+                // v7+ envelopes use a fixed shared WireBits across grid sizes,
+                // spill lanes, and wide-credit lanes.
                 ensure!(
-                    hello.data_words == maximum.div_ceil(32)
-                        || (version >= 7 && hello.transport_mode == 0),
+                    hello.data_words >= maximum.div_ceil(32),
+                    "truncated data envelope"
+                );
+                ensure!(
+                    hello.data_words == maximum.div_ceil(32) || version >= 7,
                     "nonminimal v5 data envelope"
                 );
             }

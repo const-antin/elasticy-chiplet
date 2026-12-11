@@ -383,11 +383,10 @@ def validate_model_metadata(metadata: dict, grid_n: int, opt_level: int, scalar_
     elif any((data_vcs, data_depth, control_depth, skid_slots)):
         raise ValueError('built model descriptor has invalid legacy capacities')
     maximum = max(data_bits, control_bits, data_vcs+3 if hybrid else 0)
-    # A legacy envelope also carries spill payloads, which the descriptor does
-    # not size, so only hybrid can insist on minimality; the width checks above
-    # already stop an envelope from truncating the transport payloads.
-    if hybrid and data_words != (maximum+31)//32:
-        raise ValueError('built model descriptor has a nonminimal data envelope')
+    # v7+ envelopes use a fixed shared WireBits across grid sizes, spill lanes,
+    # and wide-credit lanes, so reject only envelopes that would truncate payloads.
+    if data_words < (maximum+31)//32:
+        raise ValueError('built model descriptor data envelope truncates transport payloads')
 
 
 def load_prebuilt_design_models(manifest_path: Path, design, grid_n: int,
@@ -524,7 +523,8 @@ def ensure_driver(repo: Path) -> Path:
              or key.startswith('CARGO_PROFILE_RELEASE_')}
     identity = ''.join(f'{p}:{digest(p)}\n' for p in paths) + toolchain + json.dumps(flags, sort_keys=True)
     key = hashlib.sha256(identity.encode()).hexdigest()
-    executable = runtime / 'target/release/elasticy-dam'
+    target_dir = Path(os.environ['CARGO_TARGET_DIR']).resolve() if os.environ.get('CARGO_TARGET_DIR') else runtime / 'target'
+    executable = target_dir / 'release/elasticy-dam'
     marker = simulator / 'artifacts/driver.json'
     with locked(marker.with_suffix('.lock')):
         try:

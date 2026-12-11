@@ -134,8 +134,9 @@ void connect_socket(uint32_t version, uint32_t data_words, uint32_t config_words
         const uint32_t maximum = data_bits > control_bits ?
             (data_bits > feedback_bits ? data_bits : feedback_bits) :
             (control_bits > feedback_bits ? control_bits : feedback_bits);
-        // v7 legacy envelopes also carry spill payloads the descriptor does not size.
-        if (data_words != (maximum + 31) / 32 && (version < 7 || mode == 1)) fail("nonminimal data envelope");
+        // v7+ envelopes use a fixed shared WireBits across grid sizes, spill lanes, and wide-credit lanes.
+        if (data_words < (maximum + 31) / 32) fail("truncated data envelope");
+        if (data_words != (maximum + 31) / 32 && version < 7) fail("nonminimal data envelope");
         lanes = (mode == 1 ? 5 : 2) * plane_lanes;
         if (spill_w) { spill_base = lanes; lanes += (version >= 9 ? 14 : 12) * (spill_w + spill_h); }
         // Cache seam lanes follow every plane, spill included.

@@ -164,7 +164,8 @@ def main():
             resource.setrlimit(resource.RLIMIT_NOFILE,(required if hard==resource.RLIM_INFINITY else min(required,hard),hard))
         if resource.getrlimit(resource.RLIMIT_NOFILE)[0]<required:
             raise ValueError(f'native graph requires room for {required} open files')
-    runtime=a.runtime.resolve() if a.runtime else ROOT/'runtime/target/release/elasticy-operators'
+    target_dir=Path(os.environ['CARGO_TARGET_DIR']).resolve() if os.environ.get('CARGO_TARGET_DIR') else ROOT/'runtime/target'
+    runtime=a.runtime.resolve() if a.runtime else target_dir/'release/elasticy-operators'
     if not a.runtime:
         subprocess.run(['cargo','build','--locked','--release','--manifest-path',str(ROOT/'runtime/Cargo.toml')],check=True)
     directory=a.graph.resolve().parent/'runs'/f'{time.strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:8]}'
