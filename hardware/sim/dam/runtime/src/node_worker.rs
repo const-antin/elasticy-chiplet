@@ -284,9 +284,12 @@ impl NodeWorker {
                 hello.spill_height
             );
             let fixed_lanes = mesh_lanes + (if version >= 9 { 14 } else { 12 }) * (hello.spill_width + hello.spill_height);
+            // v9+ nodes may append odd extra lanes (a 5-lane gateway port and/or
+            // a single wide-credit lane); fabric.rs validates the exact breakdown
+            // against model metadata.
             ensure!(
                 hello.lanes >= fixed_lanes
-                    && (composed || (hello.lanes - fixed_lanes) % CACHE_SEAM_LANES == 0)
+                    && (composed || version >= 9 || (hello.lanes - fixed_lanes) % CACHE_SEAM_LANES == 0)
                     && hello.lanes <= MAX_LANES,
                 "invalid node lane count {} (mesh and spill {} plus whole seam pairs)",
                 hello.lanes,
