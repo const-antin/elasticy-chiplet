@@ -550,7 +550,7 @@ fn parse_to_nodes_graph_inner(
                             "TopKMultihot requires k <= width <= N <= 256 and a matching multihot width");
                         TypelessFunction {
                             operations: vec![(crate::compiler::graph::function::Operation::TopKMultihot {
-                                k: topk.k as usize, width, columns, lanes: 0, mock_file: topk.mock_file.map(|id| { assert!(id < 512, "TopK mock file ID must be < 512"); id as usize }),
+                                k: topk.k as usize, width, columns, lanes: 0, rank: 0, serial_stream: false, mock_file: topk.mock_file.map(|id| { assert!(id < 512, "TopK mock file ID must be < 512"); id as usize }),
                             }, vec![0])], n_inputs: 1, n_outputs: 1,
                         }
                     }
@@ -573,6 +573,18 @@ fn parse_to_nodes_graph_inner(
                                     TypelessFunction {
                                         operations: vec![(
                                             crate::compiler::graph::function::Operation::Softplus(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Log(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::compiler::graph::function::Operation::Log(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -804,7 +816,7 @@ fn parse_to_nodes_graph_inner(
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MaskCol(_) => {
                                     TypelessFunction {
                                         operations: vec![(
-                                            crate::compiler::graph::function::Operation::MaskRow(
+                                            crate::compiler::graph::function::Operation::MaskCol(
                                                 BaseOp::Variable(0, ValueType::UInt),
                                             ),
                                             vec![0],
@@ -1953,100 +1965,131 @@ fn parse_to_nodes_graph_inner(
                 nodes.push(Box::new(crate::compiler::graph::nodes::Shuffle::new(input, index, output, index_output, sh.rank as usize, width, to_symbolic(&sh.input_dtype))));
             }
             Some(step_perf_ir_proto::operation::OpType::Topk(topk)) => {
-                if topk.rank != 0 {
-                    panic!(
-                        "TopK with rank={} (> 0) is not yet supported by hardware lowering; only rank=0 (single-tile) is supported",
-                        topk.rank
-                    );
-                }
                 let input = get_or_create_input!(topk.input_id, topk.stream_idx.unwrap_or(0));
                 let output = get_or_create_output!(operation.id, 0);
-                let shape = to_symbolic(&topk.input_dtype);
-                let [SymTileDim::Static(rows), SymTileDim::Static(cols)] = shape else {
-                    panic!("TopK(rank=0) hardware lowering requires a static 1xN or dense Rx16 input tile");
-                };
-                assert!(
-                    rows == 1 || ((1..=16).contains(&rows) && cols == 16),
-                    "TopK(rank=0) requires 1xN or dense Rx16 input tile"
-                );
-                let columns = rows * cols;
-                let width = if topk.width == 0 { columns } else { topk.width as usize };
-                let k = topk.k as usize;
-                assert!(
-                    (1..=256).contains(&columns) && width > 0 && width <= columns && k > 0 && k <= width,
-                    "TopK(rank=0) requires 1 <= k <= width <= N <= 256"
-                );
                 let scalar_tile = [SymTileDim::Static(1), SymTileDim::Static(1)];
-                let mask_ch = ChannelID::new();
-                let promoted_ch = ChannelID::new();
-                let sh_data_ch = ChannelID::new();
-                let sh_idx_ch = ChannelID::new();
-                let unused_data_ch = ChannelID::new();
-                let onehot_ch = ChannelID::new();
+                if topk.rank > 0 {
+                    let k = topk.k as usize;
+                    assert!(k > 0 && k <= 65535, "TopK(rank>0) requires 1 <= k <= 65535, got {k}");
+                    assert!(
+                        topk.rank <= 5,
+                        "TopK(rank>0) physical rank (rank+2) must fit 3 bits, got rank={}",
+                        topk.rank
+                    );
+                    let topk_fn = TypelessFunction {
+                        operations: vec![(
+                            crate::compiler::graph::function::Operation::TopKMultihot {
+                                k,
+                                width: topk.width as usize,
+                                columns: 0,
+                                lanes: 0,
+                                rank: topk.rank as usize,
+                                serial_stream: true,
+                                mock_file: topk.mock_file.map(|id| {
+                                    assert!(id < 512, "TopK mock file ID must be < 512");
+                                    id as usize
+                                }),
+                            },
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
+                    };
+                    nodes.push(Box::new(Map::new_with_tile_size(
+                        vec![input],
+                        output,
+                        topk_fn,
+                        scalar_tile,
+                    )));
+                } else {
+                    let shape = to_symbolic(&topk.input_dtype);
+                    let [SymTileDim::Static(rows), SymTileDim::Static(cols)] = shape else {
+                        panic!("TopK(rank=0) hardware lowering requires a static 1xN or dense Rx16 input tile");
+                    };
+                    assert!(
+                        rows == 1 || ((1..=16).contains(&rows) && cols == 16),
+                        "TopK(rank=0) requires 1xN or dense Rx16 input tile"
+                    );
+                    let columns = rows * cols;
+                    let width = if topk.width == 0 { columns } else { topk.width as usize };
+                    let k = topk.k as usize;
+                    assert!(
+                        (1..=256).contains(&columns) && width > 0 && width <= columns && k > 0 && k <= width,
+                        "TopK(rank=0) requires 1 <= k <= width <= N <= 256"
+                    );
+                    let mask_ch = ChannelID::new();
+                    let promoted_ch = ChannelID::new();
+                    let sh_data_ch = ChannelID::new();
+                    let sh_idx_ch = ChannelID::new();
+                    let unused_data_ch = ChannelID::new();
+                    let onehot_ch = ChannelID::new();
 
-                let topk_fn = TypelessFunction {
-                    operations: vec![(
-                        crate::compiler::graph::function::Operation::TopKMultihot {
-                            k,
-                            width,
-                            columns,
-                            lanes: 0,
-                            mock_file: topk.mock_file.map(|id| {
-                                assert!(id < 512, "TopK mock file ID must be < 512");
-                                id as usize
-                            }),
-                        },
-                        vec![0],
-                    )],
-                    n_inputs: 1,
-                    n_outputs: 1,
-                };
-                nodes.push(Box::new(Map::new_with_tile_size(
-                    vec![input],
-                    mask_ch,
-                    topk_fn,
-                    scalar_tile.clone(),
-                )));
-                nodes.push(Box::new(Promote::new_with_tile_size(
-                    mask_ch,
-                    promoted_ch,
-                    0,
-                    scalar_tile.clone(),
-                )));
-                nodes.push(Box::new(Broadcast::new_with_tile_size(
-                    promoted_ch,
-                    vec![sh_data_ch, sh_idx_ch],
-                    scalar_tile.clone(),
-                )));
-                nodes.push(Box::new(crate::compiler::graph::nodes::Shuffle::new(
-                    sh_data_ch,
-                    sh_idx_ch,
-                    unused_data_ch,
-                    onehot_ch,
-                    1,
-                    width,
-                    scalar_tile.clone(),
-                )));
-                nodes.push(Box::new(crate::compiler::graph::nodes::Printer::new_with_tile_size(
-                    unused_data_ch,
-                    scalar_tile.clone(),
-                )));
-                let to_u64_fn = TypelessFunction {
-                    operations: vec![(
-                        crate::compiler::graph::function::Operation::MultihotToU64(
-                            BaseOp::Variable(0, ValueType::UInt),
-                        ),
-                        vec![0],
-                    )],
-                    n_inputs: 1,
-                    n_outputs: 1,
-                };
-                nodes.push(Box::new(Map::new_with_tile_size(
-                    vec![onehot_ch],
-                    output,
-                    to_u64_fn,
-                    scalar_tile,
-                )));
+                    let topk_fn = TypelessFunction {
+                        operations: vec![(
+                            crate::compiler::graph::function::Operation::TopKMultihot {
+                                k,
+                                width,
+                                columns,
+                                lanes: 0,
+                                rank: 0,
+                                serial_stream: false,
+                                mock_file: topk.mock_file.map(|id| {
+                                    assert!(id < 512, "TopK mock file ID must be < 512");
+                                    id as usize
+                                }),
+                            },
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
+                    };
+                    nodes.push(Box::new(Map::new_with_tile_size(
+                        vec![input],
+                        mask_ch,
+                        topk_fn,
+                        scalar_tile.clone(),
+                    )));
+                    nodes.push(Box::new(Promote::new_with_tile_size(
+                        mask_ch,
+                        promoted_ch,
+                        0,
+                        scalar_tile.clone(),
+                    )));
+                    nodes.push(Box::new(Broadcast::new_with_tile_size(
+                        promoted_ch,
+                        vec![sh_data_ch, sh_idx_ch],
+                        scalar_tile.clone(),
+                    )));
+                    nodes.push(Box::new(crate::compiler::graph::nodes::Shuffle::new(
+                        sh_data_ch,
+                        sh_idx_ch,
+                        unused_data_ch,
+                        onehot_ch,
+                        1,
+                        width,
+                        scalar_tile.clone(),
+                    )));
+                    nodes.push(Box::new(crate::compiler::graph::nodes::Printer::new_with_tile_size(
+                        unused_data_ch,
+                        scalar_tile.clone(),
+                    )));
+                    let to_u64_fn = TypelessFunction {
+                        operations: vec![(
+                            crate::compiler::graph::function::Operation::MultihotToU64(
+                                BaseOp::Variable(0, ValueType::UInt),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
+                    };
+                    nodes.push(Box::new(Map::new_with_tile_size(
+                        vec![onehot_ch],
+                        output,
+                        to_u64_fn,
+                        scalar_tile,
+                    )));
+                }
             }
             Some(step_perf_ir_proto::operation::OpType::FlatPartition(partition)) => {
                 // Input channel

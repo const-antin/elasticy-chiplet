@@ -58,6 +58,9 @@ struct Link {
     #[serde(default)]
     route: Vec<(usize,usize)>,
 }
+fn default_no_transfer_cycles() -> u64 {
+    5000
+}
 #[derive(Deserialize)]
 struct Config {
     nodes: Vec<Node>,
@@ -67,8 +70,7 @@ struct Config {
     depth: usize,
     latency: u64,
     max_cycles: u64,
-    // Optional diagnostic stop; zero preserves all existing benchmark runs.
-    #[serde(default)]
+    #[serde(default = "default_no_transfer_cycles")]
     no_transfer_cycles: u64,
     timeout_secs: u64,
     // Older saved runs retain their original cold-start timing.
@@ -570,6 +572,10 @@ fn run(c: Config) -> Result<serde_json::Value> {
 
    let mut network=c.mesh_hop_cycles.map(|l|mesh::Mesh::new(c.links.iter().map(|e|e.route.clone()).collect(),l,c.links.iter().map(|e|e.depth.unwrap_or(c.depth)).collect())).transpose()?;
    ensure!(network.is_some()||c.links.iter().all(|e|e.route.is_empty()),"mesh routes require mesh_hop_cycles");
+   let skip_idle = c.native;
+   let has_inputs: Vec<bool> = incoming.iter().map(|ins| ins.iter().any(|e| e.is_some())).collect();
+   let mut ever_woke: Vec<bool> = has_inputs.iter().map(|&hi| !hi).collect();
+   let mut done_streak: Vec<u8> = vec![0; count];
    for cycle in 0..c.max_cycles {
     if let Some(m)=network.as_mut(){m.advance(cycle);}
     if cycle==0 || last_progress.elapsed()>=Duration::from_secs(5) {
@@ -594,6 +600,22 @@ fn run(c: Config) -> Result<serde_json::Value> {
     let mut requests=Vec::new();
     for i in 0..count {
       let inputs:Vec<_>=incoming[i].iter().enumerate().filter_map(|(p,e)|e.and_then(|e|heads[e].clone().map(|t|(p,t)))).collect();
+      if skip_idle && cycle >= c.nodes[i].hold_output_until {
+        if done_streak[i] >= 4 && inputs.is_empty() {
+          requests.push(Request { opcode: 4, inputs, ready: 0 });
+          continue;
+        }
+        if !ever_woke[i] {
+          if inputs.is_empty() {
+            requests.push(Request { opcode: 3, inputs, ready: 0 });
+            continue;
+          } else {
+            ever_woke[i] = true;
+          }
+        }
+      } else if !inputs.is_empty() {
+        ever_woke[i] = true;
+      }
       let mut ready=(0..4).fold(0,|m,p|m|if outgoing[i][p].is_none_or(|e|capacity[e]){1<<p}else{full[i]+=1;0});
       if cycle<c.nodes[i].hold_output_until {ready=0;}
       if let Some(selected)=selected.as_ref(){ready|=1<<8;if selected[i]{ready|=1<<9;}}
@@ -613,6 +635,17 @@ fn run(c: Config) -> Result<serde_json::Value> {
      }
     }
     let all_done=replies.iter().all(|r|r.status&2!=0);let mut transfers=0;
+    if skip_idle {
+      for (i, r) in replies.iter().enumerate() {
+        if requests[i].opcode == 0 {
+          if (r.status & 2) != 0 && r.accepted == 0 && r.outputs.is_empty() && (r.status & ((1<<6)|(1<<7))) == 0 {
+            done_streak[i] = done_streak[i].saturating_add(1);
+          } else {
+            done_streak[i] = 0;
+          }
+        }
+      }
+    }
     for (i,r) in replies.iter().enumerate(){
       for p in 0..4 {if r.accepted&(1<<p)!=0{
         let e=incoming[i][p].context("accepted unconnected input")?;

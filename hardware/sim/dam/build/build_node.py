@@ -584,6 +584,55 @@ def main():
     subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, str(obj)],
                    cwd=build, env=env, check=True)
+    if darwin and (build / 'node').is_file():
+        # Replace bsc's #!/bin/sh wrapper with a native Mach-O launcher so macOS SIP
+        # does not strip DYLD_INSERT_LIBRARIES=stackfix.dylib on /bin/sh exec.
+        script_txt = (build / 'node').read_text(errors='replace')
+        m_ct = re.search(r'--creation_time\s+(\d+)', script_txt)
+        ct = m_ct.group(1) if m_ct else '0'
+        bluedir = subprocess.check_output([bsc, '-print-flags'], text=True, stderr=subprocess.DEVNULL)
+        m_bd = re.search(r'BLUESPECDIR\s*=\s*(\S+)', bluedir)
+        bd = m_bd.group(1) if m_bd else str(Path(bsc).resolve().parent.parent / 'lib')
+        core_bt = Path(bd).parent / 'bin' / 'core' / 'bluetcl'
+        if not core_bt.is_file():
+            for cand in [
+                Path(bsc).resolve().parent / 'core' / 'bluetcl',
+                Path(shutil.which('bluetcl') or '').resolve().parent / 'core' / 'bluetcl',
+            ]:
+                if cand.is_file():
+                    core_bt = cand
+                    if (cand.parent.parent.parent / 'lib' / 'tcllib' / 'bluespec' / 'bluesim.tcl').is_file():
+                        bd = str(cand.parent.parent.parent / 'lib')
+                    break
+        tcl_script = f'{bd}/tcllib/bluespec/bluesim.tcl'
+        dyld_path = f'{bd}/SAT:{bd}/VPI:{bd}/Bluesim:{bd}/bin/Darwin'
+        launcher_c = build / 'node_launcher.c'
+        launcher_c.write_text(
+            '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n'
+            'int main(int argc, char **argv) {\n'
+            f'    setenv("BLUESPECDIR", "{bd}", 0);\n'
+            f'    setenv("DYLD_LIBRARY_PATH", "{dyld_path}", 0);\n'
+            '    char so_path[4096];\n'
+            '    snprintf(so_path, sizeof(so_path), "%s.so", argv[0]);\n'
+            '    char **args = (char **)calloc((size_t)(argc + 10), sizeof(char *));\n'
+            '    int k = 0;\n'
+            f'    args[k++] = "{core_bt}";\n'
+            f'    args[k++] = "{tcl_script}";\n'
+            '    args[k++] = so_path;\n'
+            f'    args[k++] = "{top}";\n'
+            '    args[k++] = "--script_name";\n'
+            '    args[k++] = "node";\n'
+            '    args[k++] = "--creation_time";\n'
+            f'    args[k++] = "{ct}";\n'
+            '    for (int i = 1; i < argc; i++) args[k++] = argv[i];\n'
+            '    args[k] = NULL;\n'
+            f'    execv("{core_bt}", args);\n'
+            '    perror("execv bluetcl");\n'
+            '    return 127;\n}\n'
+        )
+        subprocess.run([compiler, '-O2', str(launcher_c), '-o', str(build / 'node.bin')], check=True)
+        (build / 'node.sh').write_text(script_txt)
+        (build / 'node.bin').replace(build / 'node')
     # Verify selection against compiled packages, before accepting the model.
     # A misspelled/ignored flag must never qualify a PMU as a cache model.
     if args.l2_node:

@@ -146,7 +146,7 @@ pub(super) struct Pool {
     // Keep DSOs loaded through thread-local destructor execution at join.
     _libraries: Vec<Arc<Library>>,
     count: usize,
-    cycle: u64,
+    node_cycles: Vec<u64>,
     profile: bool,
     profile_path: std::path::PathBuf,
     // Coordinator wall time: packing, dispatch, receive waits, reply conversion.
@@ -194,7 +194,7 @@ impl Pool {
             shards: Vec::new(),
             _libraries: libraries.values().cloned().collect(),
             count: c.nodes.len(),
-            cycle: 0,
+            node_cycles: vec![0; c.nodes.len()],
             profile: std::env::var_os("ELASTICY_PROFILE").is_some(),
             profile_path: c.run_dir.join("profile-pool.json"),
             timings: [0.0; 4],
@@ -258,15 +258,11 @@ impl Pool {
                     while let Ok(Some(mut frames)) = requests.recv() {
                         let timer = (profile && frames.first().is_some_and(|(_, f)|f.opcode == 0)).then(Instant::now);
                         let response = (|| -> Result<()> {
-                            ensure!(
-                                frames.len() == instances.len(),
-                                "native batch length mismatch"
-                            );
-                            for ((i, frame), instance) in frames.iter_mut().zip(&instances) {
-                                ensure!(*i == instance.id, "native instance order mismatch");
+                            for (local_idx, frame) in &mut frames {
+                                let instance = &instances[*local_idx];
                                 let status =
                                     unsafe { (instance.library.step)(instance.handle, frame) };
-                                ensure!(status == 0, "node {i}: {}", instance.error());
+                                ensure!(status == 0, "node {}: {}", instance.id, instance.error());
                             }
                             Ok(())
                         })();
@@ -321,23 +317,39 @@ impl Pool {
         if profiling {
             self.profile_steps += 1;
         }
+        let n_shards = self.shards.len();
         let mut batches: Vec<Vec<(usize, Frame)>> =
-            (0..self.shards.len()).map(|_| Vec::new()).collect();
+            (0..n_shards).map(|_| Vec::new()).collect();
+        let mut replies: Vec<Option<Reply>> = (0..self.count).map(|_| None).collect();
         for (i, request) in requests.iter().enumerate() {
-            batches[i % self.shards.len()].push((i, Frame::new(request)));
+            if request.opcode == 3 {
+                replies[i] = Some(Reply { accepted: 0, outputs: Vec::new(), status: 0 });
+                continue;
+            }
+            if request.opcode == 4 {
+                replies[i] = Some(Reply { accepted: 0, outputs: Vec::new(), status: 2 });
+                continue;
+            }
+            batches[i % n_shards].push((i / n_shards, Frame::new(request)));
         }
         if let Some(t) = timer {
             self.timings[0] += t.elapsed().as_secs_f64();
             timer = Some(Instant::now());
         }
-        for (shard, batch) in self.shards.iter().zip(batches) {
-            shard.send.send(Some(batch))?;
+        let mut active_shards = vec![false; n_shards];
+        for (s, (shard, batch)) in self.shards.iter().zip(batches).enumerate() {
+            if !batch.is_empty() {
+                active_shards[s] = true;
+                shard.send.send(Some(batch))?;
+            }
         }
         if let Some(t) = timer {
             self.timings[1] += t.elapsed().as_secs_f64();
         }
-        let mut replies: Vec<Option<Reply>> = (0..self.count).map(|_| None).collect();
-        for shard in &self.shards {
+        for (s, shard) in self.shards.iter().enumerate() {
+            if !active_shards[s] {
+                continue;
+            }
             let timer = profiling.then(Instant::now);
             let frames = shard
                 .recv
@@ -350,8 +362,10 @@ impl Pool {
                 self.timings[2] += t.elapsed().as_secs_f64();
             }
             let timer = profiling.then(Instant::now);
-            for (i, f) in frames {
-                ensure!(f.cycle == self.cycle, "native batch clock drift");
+            for (local_idx, f) in frames {
+                let i = local_idx * n_shards + s;
+                ensure!(f.cycle == self.node_cycles[i], "native batch clock drift");
+                self.node_cycles[i] += 1;
                 let outputs = (0..4)
                     .filter(|p| f.output_mask & (1 << p) != 0)
                     .map(|p| (p, Token(f.outputs[p].to_vec())))
@@ -366,7 +380,6 @@ impl Pool {
                 self.timings[3] += t.elapsed().as_secs_f64();
             }
         }
-        self.cycle += 1;
         replies
             .into_iter()
             .map(|r| r.context("missing native reply"))
