@@ -167,6 +167,9 @@ def main():
     target_dir=Path(os.environ['CARGO_TARGET_DIR']).resolve() if os.environ.get('CARGO_TARGET_DIR') else ROOT/'runtime/target'
     runtime=a.runtime.resolve() if a.runtime else target_dir/'release/elasticy-operators'
     if not a.runtime:
+        dam_dep = ROOT.parent / 'dam/deps/dam/Cargo.toml'
+        if not dam_dep.exists():
+            subprocess.run([sys.executable, str(ROOT.parent / 'dam/setup_dam.py')], check=True)
         subprocess.run(['cargo','build','--locked','--release','--manifest-path',str(ROOT/'runtime/Cargo.toml')],check=True)
     directory=a.graph.resolve().parent/'runs'/f'{time.strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:8]}'
     directory.mkdir(parents=True)

@@ -12,5 +12,6 @@ git -C step_tl submodule update --init step_perf_ir
 if ! git -C step_tl submodule update --init step-perf; then
   echo "Warning: optional submodule step_tl/step-perf could not be checked out (only needed for -s)." >&2
 fi
+python3 hardware/sim/dam/setup_dam.py
 
 echo "Dependencies initialized under: $ROOT"
