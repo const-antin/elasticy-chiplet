@@ -361,7 +361,7 @@ def run_placed_dam_n4(program: str, out_dir: Path, timeout: int, env: dict[str, 
     for pat in (
         r'"cycles"\s*:\s*(\d+)',
         r"total[_\s]+cycles\s*[=:]\s*(\d+)",
-        r"elapsed\s+cycles\s*[=:]\s*(\d+)",
+        r"(?:elapsed|execution)\s+cycles\s*[=:]\s*(\d+)",
     ):
         m = re.search(pat, output, re.IGNORECASE)
         if m:
